@@ -141,7 +141,8 @@ fn outputs_side_by_side_meet_at_their_logical_edges() {
         state.set_backend(crowbar_compositor::backend::headless::Headless::default());
     });
 
-    let rects: Vec<Rect> = compositor.with(|state| state.outputs().iter().map(|output| output.rect()).collect());
+    let rects: Vec<Rect> =
+        compositor.with(|state| state.outputs().iter().map(crowbar_compositor::Output::rect).collect());
 
     assert_eq!(rects, [Rect::new(0, 0, 1280, 800), Rect::new(1280, 0, 1920, 1080)]);
 

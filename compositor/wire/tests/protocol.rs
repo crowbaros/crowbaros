@@ -7,6 +7,8 @@
 //!
 //! The cases come from a fixed seed, so a failure repeats.
 
+#![expect(clippy::expect_used, reason = "integration test helpers")]
+
 use std::{collections::VecDeque, os::fd::OwnedFd, os::unix::net::UnixStream};
 
 use fulcrum_wire::{
@@ -47,7 +49,7 @@ impl Random {
 }
 
 fn fd() -> OwnedFd {
-    rustix::pipe::pipe().expect("a pipe").0
+    std::io::pipe().expect("a pipe").0.into()
 }
 
 fn random_args(info: &MessageInfo, random: &mut Random) -> Vec<Arg> {

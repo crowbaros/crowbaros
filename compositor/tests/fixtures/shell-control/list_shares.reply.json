@@ -1,0 +1,18 @@
+{
+  "reply": "shares",
+  "allowances": [
+    {
+      "thread": "t-0123456789ab",
+      "kind": "use_window",
+      "target": "0x1"
+    }
+  ],
+  "turn_uses": [
+    {
+      "thread": "t-0123456789ab",
+      "kind": "use_display",
+      "target": "DP-1"
+    }
+  ],
+  "stopped": true
+}

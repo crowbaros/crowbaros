@@ -1,64 +1,53 @@
 //! Permission Request lifecycle (recording, answering, and withdrawal).
 
 use super::Service;
-use super::turns::Waiting;
-use super::wire::{
-    Broadcast, Effects, RequestOutcome, act_event_json, error_json, error_outcome, request_event_json, store_failed,
-    subagent_act_event_json, unix_now,
-};
+use super::wire::{Effects, RequestOutcome, error_outcome, error_reply, ok_reply};
 use crate::log::Log;
 use crate::store::{ActPatch, NewRequest, SubagentActPatch};
-use crowbar_ipc::protocol::RequestQuestion;
-use serde_json::{Value, json};
+use crowbar_protocol::lever::{ErrorCode, RequestQuestion, RequestState, SubagentState};
 use std::collections::BTreeMap;
 
+pub(super) struct RecordedRequest<'a> {
+    pub(super) thread_id: &'a str,
+    pub(super) harness_subagent_id: Option<&'a str>,
+    pub(super) subagent_title: Option<&'a str>,
+    pub(super) handle: u64,
+    pub(super) harness_call_id: &'a str,
+    pub(super) kind: Option<&'a str>,
+    pub(super) title: &'a str,
+    pub(super) detail: Option<&'a str>,
+    pub(super) path: Option<&'a str>,
+    pub(super) answers: &'a [(String, String)],
+    pub(super) questions: &'a [RequestQuestion],
+}
+
 impl Service {
-    pub(super) fn handle_answer(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(thread_id) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string thread field.");
-        };
-        let Some(request_id) = value.get("request").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string request field.");
-        };
-        let Some(answer) = value.get("answer").and_then(Value::as_str) else {
-            return error_outcome("invalid-request", "Expected a string answer field.");
-        };
-        let responses: Option<BTreeMap<String, String>> = match value.get("responses") {
-            None | Some(Value::Null) => None,
-            Some(Value::Object(map)) => {
-                let mut parsed = BTreeMap::new();
-                for (k, v) in map {
-                    let Some(val) = v.as_str() else {
-                        return error_outcome("invalid-request", "Expected question responses to be strings.");
-                    };
-                    if k.is_empty() || val.contains('\0') {
-                        return error_outcome("invalid-request", "Invalid question response.");
-                    }
-                    parsed.insert(k.clone(), val.to_string());
-                }
-                Some(parsed)
-            }
-            Some(_) => {
-                return error_outcome(
-                    "invalid-request",
-                    "Expected responses to be an object mapping question IDs to answers.",
-                );
-            }
-        };
+    pub(super) fn handle_answer(
+        &mut self,
+        thread_id: &str,
+        request_id: &str,
+        answer: &str,
+        responses: Option<BTreeMap<String, String>>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         // Query SQLite only on miss to explain why no request is held.
-        let no_request = || error_outcome("no-request", "That request no longer waits.");
-        let Some(waiting) = self.turns.waiting.get(request_id).filter(|w| w.thread_id == thread_id) else {
-            return match self.store.thread_meta(thread_id) {
+        let no_request = || error_outcome(ErrorCode::NoRequest, "That request no longer waits.");
+        let Some(waiting) = self
+            .recorded()
+            .waiting_request(request_id)
+            .filter(|w| w.thread_id == thread_id)
+        else {
+            return match self.recorded().meta(thread_id) {
                 Ok(Some(_)) => no_request(),
-                Ok(None) => error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
-                Err(err) => error_outcome("storage-error", &err),
+                Ok(None) => error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
+                Err(err) => error_outcome(ErrorCode::StorageError, &err),
             };
         };
         let handle = waiting.handle;
         let (answered, stored_answer) = if let Some(ref map) = responses {
             if waiting.record.kind != "question" || waiting.record.questions.is_empty() {
                 return error_outcome(
-                    "invalid-answer",
+                    ErrorCode::InvalidAnswer,
                     "This request does not accept structured question responses.",
                 );
             }
@@ -69,7 +58,7 @@ impl Service {
                     .any(|qid| !waiting.record.questions.iter().any(|q| &q.id == qid))
                 || waiting.record.questions.iter().any(|q| !map.contains_key(&q.id))
             {
-                return error_outcome("invalid-answer", "Provide an answer for each question ID.");
+                return error_outcome(ErrorCode::InvalidAnswer, "Provide an answer for each question ID.");
             }
             let summary = summarize_question_responses(&waiting.record.questions, map);
             let ok = self
@@ -78,7 +67,10 @@ impl Service {
             (ok, summary)
         } else {
             let Some((_, answer_label)) = waiting.record.answers.iter().find(|(a, _)| a == answer) else {
-                return error_outcome("invalid-answer", &format!("This request does not offer {answer}."));
+                return error_outcome(
+                    ErrorCode::InvalidAnswer,
+                    &format!("This request does not offer {answer}."),
+                );
             };
             let stored = if waiting.record.kind == "question" && answer != "no" && !answer_label.trim().is_empty() {
                 answer_label.trim().to_string()
@@ -91,114 +83,45 @@ impl Service {
             (ok, stored)
         };
         if !answered {
-            let broadcasts = self.end_request(request_id, "withdrawn", None, log);
+            let broadcasts = self
+                .record()
+                .request_ended(request_id, RequestState::Withdrawn, None, log);
             return RequestOutcome {
-                reply: Some(error_json("no-request", "That request no longer waits.")),
+                reply: Some(error_reply(ErrorCode::NoRequest, "That request no longer waits.")),
                 subscribe: None,
                 broadcasts,
             };
         }
         RequestOutcome {
-            reply: Some(json!({ "reply": "ok" })),
+            reply: Some(ok_reply()),
             subscribe: None,
-            broadcasts: self.end_request(request_id, "answered", Some(&stored_answer), log),
+            broadcasts: self
+                .record()
+                .request_ended(request_id, RequestState::Answered, Some(&stored_answer), log),
         }
-    }
-
-    /// Ends a request Lever holds, in the record, and tells who watches its
-    /// thread. An end the database does not take is kept, said to whoever
-    /// asks, and tried again on each wake.
-    pub(super) fn end_request(
-        &mut self,
-        request_id: &str,
-        state: &'static str,
-        answer: Option<&str>,
-        log: &mut Log,
-    ) -> Vec<Broadcast> {
-        let Some(waiting) = self.turns.waiting.remove(request_id) else {
-            return Vec::new();
-        };
-        self.turns.heard_from(&waiting.thread_id);
-        let (thread_id, turn, record) = match self.store.end_request(request_id, state, answer, unix_now()) {
-            Ok(Some(ended)) => ended,
-            Ok(None) => return Vec::new(),
-            Err(err) => {
-                store_failed(log, &err);
-                self.journal
-                    .push_request_end(request_id, &waiting.thread_id, state, answer);
-                let mut record = waiting.record;
-                record.state = state.to_string();
-                record.answer = answer.map(str::to_string);
-                (waiting.thread_id, waiting.turn, record)
-            }
-        };
-        vec![Broadcast {
-            thread_id: thread_id.clone(),
-            message: request_event_json(&thread_id, turn, &record),
-        }]
-    }
-
-    /// Withdraws the requests that wait and match, answering each
-    /// `cancelled` to a harness that still runs.
-    pub(super) fn withdraw_requests(&mut self, which: impl Fn(&Waiting) -> bool, log: &mut Log) -> Vec<Broadcast> {
-        let mut ids: Vec<String> = self
-            .turns
-            .waiting
-            .iter()
-            .filter(|(_, w)| which(w))
-            .map(|(id, _)| id.clone())
-            .collect();
-        ids.sort();
-        let mut broadcasts = Vec::new();
-        for id in ids {
-            if let Some((tid, handle)) = self.turns.waiting.get(&id).map(|w| (w.thread_id.clone(), w.handle))
-                && let Some(harness) = self.thread_harness_mut(&tid)
-            {
-                harness.answer_permission(handle, None);
-            }
-            broadcasts.extend(self.end_request(&id, "withdrawn", None, log));
-        }
-        broadcasts
     }
 
     /// Keeps a request the harness asked, and tells who watches its thread.
     /// A request the database does not take is answered `cancelled`: what the
     /// record cannot hold, nobody could answer after a restart either.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn record_request(
-        &mut self,
-        thread_id: &str,
-        harness_subagent_id: Option<&str>,
-        subagent_title: Option<&str>,
-        handle: u64,
-        harness_call_id: &str,
-        kind: Option<&str>,
-        title: &str,
-        detail: Option<&str>,
-        path: Option<&str>,
-        answers: &[(String, String)],
-        questions: &[RequestQuestion],
-        log: &mut Log,
-    ) -> Effects {
+    pub(super) fn record_request(&mut self, req: RecordedRequest<'_>, log: &mut Log) -> Effects {
+        let RecordedRequest {
+            thread_id,
+            harness_subagent_id,
+            subagent_title,
+            handle,
+            harness_call_id,
+            kind,
+            title,
+            detail,
+            path,
+            answers,
+            questions,
+        } = req;
         let mut effects = Effects::default();
         // Reject requests on deleting/stopped turns or subagents; older-turn subagents stay allowed unless their turn stopped.
-        let stopped_turn = self
-            .turns
-            .working_turns
-            .get(thread_id)
-            .filter(|active| active.stop_asked.is_some())
-            .map(|active| active.turn);
-        let stopping = self.turns.deleting(thread_id)
-            || harness_subagent_id.is_some_and(|cid| self.subagent_owned_by_other_in_instance(thread_id, cid))
-            || match harness_subagent_id {
-                None => stopped_turn.is_some(),
-                Some(cid) => self
-                    .turns
-                    .working_subagents
-                    .values()
-                    .find(|s| s.thread_id == thread_id && s.harness_session_id == cid)
-                    .is_some_and(|s| s.stop_asked.is_some() || stopped_turn == Some(s.turn)),
-            };
+        let stopping = self.recorded().request_comes_too_late(thread_id, harness_subagent_id)
+            || harness_subagent_id.is_some_and(|cid| self.subagent_owned_by_other_in_instance(thread_id, cid));
         // Main-session requests can start a wake turn after subagents ran; subagent requests stay on the current turn.
         let turn = if stopping {
             None
@@ -214,14 +137,7 @@ impl Service {
             return effects;
         };
         // Cancel main-session requests if a held Stop caught or started this turn.
-        if harness_subagent_id.is_none()
-            && (self.turns.held_stops.contains(thread_id)
-                || self
-                    .turns
-                    .working_turns
-                    .get(thread_id)
-                    .is_some_and(|active| active.turn == turn && active.stop_asked.is_some()))
-        {
+        if harness_subagent_id.is_none() && self.recorded().stop_caught(thread_id, turn) {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.answer_permission(handle, None);
             }
@@ -237,13 +153,7 @@ impl Service {
                 return effects;
             };
             // Cancel if ensure_subagent created/found it already stopped or ended.
-            if sub.state != "working"
-                || self
-                    .turns
-                    .working_subagents
-                    .get(&sub.id)
-                    .is_some_and(|s| s.stop_asked.is_some())
-            {
+            if sub.state != SubagentState::Working || self.recorded().subagent_stop_asked(&sub.id) {
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.answer_permission(handle, None);
                 }
@@ -262,19 +172,12 @@ impl Service {
                     detail: None,
                     replace_detail: false,
                 };
-                match self.store.upsert_subagent_act(&patch, unix_now()) {
-                    Ok(act) => {
-                        effects.broadcasts.push(Broadcast {
-                            thread_id: thread_id.to_string(),
-                            message: subagent_act_event_json(thread_id, sub_turn, &sub.id, &act),
-                        });
-                        Some(act.id)
-                    }
-                    Err(err) => {
-                        self.could_not_save(thread_id, &err, log);
-                        None
-                    }
-                }
+                self.record()
+                    .subagent_harness_act(&patch, sub_turn, log)
+                    .map(|(act_id, event)| {
+                        effects.broadcasts.push(event);
+                        act_id
+                    })
             };
             (sub_turn, Some(sub.id), act)
         } else {
@@ -293,21 +196,10 @@ impl Service {
                     detail: None,
                     replace_detail: false,
                 };
-                match self.store.upsert_act(&patch, unix_now()) {
-                    Ok((act_turn, act)) => {
-                        // Track the act in working_turns even when the permission request arrives before the tool-call event.
-                        self.turns.note_harness_act(thread_id, act_turn, &act.id, &act.state);
-                        effects.broadcasts.push(Broadcast {
-                            thread_id: thread_id.to_string(),
-                            message: act_event_json(thread_id, act_turn, &act),
-                        });
-                        Some(act.id)
-                    }
-                    Err(err) => {
-                        self.could_not_save(thread_id, &err, log);
-                        None
-                    }
-                }
+                self.record().harness_act(&patch, log).map(|(act_id, event)| {
+                    effects.broadcasts.push(event);
+                    act_id
+                })
             };
             (turn, None, act)
         };
@@ -323,24 +215,9 @@ impl Service {
             answers,
             questions,
         };
-        match self.store.insert_request(&request, unix_now()) {
-            Ok(record) => {
-                self.turns.waiting.insert(
-                    record.id.clone(),
-                    Waiting {
-                        handle,
-                        thread_id: thread_id.to_string(),
-                        turn: recorded_turn,
-                        record: record.clone(),
-                    },
-                );
-                effects.broadcasts.push(Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: request_event_json(thread_id, recorded_turn, &record),
-                });
-            }
-            Err(err) => {
-                self.could_not_save(thread_id, &err, log);
+        match self.record().request_waits(&request, handle, log) {
+            Some(event) => effects.broadcasts.push(event),
+            None => {
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.answer_permission(handle, None);
                 }
@@ -428,7 +305,7 @@ fn summarize_question_responses(questions: &[RequestQuestion], map: &BTreeMap<St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_ipc::protocol::RequestQuestionOption;
+    use crowbar_protocol::lever::RequestQuestionOption;
 
     #[test]
     fn summarize_question_responses_resolves_option_ids_and_avoids_raw_question_ids() {

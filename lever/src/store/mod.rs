@@ -20,11 +20,12 @@ mod tests;
 pub use records::*;
 pub use root_asks::RootAskRecord;
 pub use turns::ANSWER_BREAK;
+pub(crate) use turns::NewQueuedTurn;
 pub use waits::WaitRecord;
 
 use crate::harness::STARTING_MODE;
 use crate::sys;
-use crowbar_ipc::protocol::LastPick;
+use crowbar_protocol::lever::LastPick;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::borrow::Cow;
 use std::fs::OpenOptions;
@@ -449,8 +450,8 @@ fn trailing_magic_prefix_len(s: &str) -> usize {
 }
 
 pub struct Store {
-    pub(super) path: PathBuf,
-    pub(super) conn: Connection,
+    path: PathBuf,
+    conn: Connection,
 }
 
 impl Store {

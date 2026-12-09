@@ -18,70 +18,19 @@ use fulcrum_wire::protocol::{
 
 use crate::{
     State,
-    client::{Client, ClientId, ObjectKind, ProtocolError},
-    globals::GlobalKind,
+    client::{Client, ObjectKind, ProtocolError},
+    json::quote,
+    model::{
+        globals::GlobalKind,
+        ids::ClientId,
+        output::{Output, SCALE_ONE},
+    },
 };
 
 /// The `wl_output` version Fulcrum offers: name and description included.
-pub const OUTPUT_VERSION: u32 = 4;
-
-#[derive(Clone, Debug)]
-pub struct Output {
-    pub number: u64,
-    pub name: String,
-    /// What the layout is kept by: the monitor's identity, or its name
-    /// where the backend knows no other (see `layout.rs`).
-    pub identity: String,
-    /// The modes it can show: width, height, and refresh in millihertz.
-    pub modes: Vec<(i32, i32, i32)>,
-    /// In pixels: its mode.
-    pub size: (i32, i32),
-    /// In millihertz.
-    pub refresh: i32,
-    /// Its top-left corner on the desktop.
-    pub position: (i32, i32),
-    /// Its scale in 120ths: from 120 to 360, in steps of 30.
-    pub scale_120: u32,
-    /// The scale rounded up, as `wl_output.scale` says it.
-    pub scale: i32,
-    pub global: u32,
-    pub(crate) redraw: crate::redraw::Redraw,
-    /// How many times it was drawn, or looked at for drawing.
-    pub(crate) draws: u64,
-    /// The last draw the display showed, by its number in `draws`.
-    pub(crate) presented: u64,
-    /// The draw on its way to the display, which will say when it shows it.
-    /// A backend whose session pauses says so too, though the frame never
-    /// shows: another virtual terminal shows instead of the desktop, so the
-    /// desktop is off the display all the same.
-    pub(crate) flipping: Option<u64>,
-    /// Presentation feedback for the frame on its way to the display.
-    pub(crate) presenting: Vec<(ClientId, u32)>,
-}
-
-/// The scale every output starts at, in 120ths.
-pub const SCALE_ONE: u32 = 120;
-
-impl Output {
-    /// Its size on the desktop: its pixels over its scale.
-    pub fn logical_size(&self) -> (i32, i32) {
-        let scale = i64::from(self.scale_120.max(1));
-        let over = |pixels: i32| ((i64::from(pixels) * 120 + scale / 2) / scale) as i32;
-        (over(self.size.0), over(self.size.1))
-    }
-
-    /// The rectangle it covers on the desktop.
-    pub fn rect(&self) -> crate::geometry::Rect {
-        let (width, height) = self.logical_size();
-        crate::geometry::Rect::new(self.position.0, self.position.1, width, height)
-    }
-}
+pub(crate) const OUTPUT_VERSION: u32 = 4;
 
 impl State {
-    pub fn outputs(&self) -> &[Output] {
-        &self.outputs
-    }
-
     /// Adds an output to the right of the others, and its global. `refresh`
     /// is in millihertz.
     pub fn add_output(&mut self, name: &str, size: (i32, i32), refresh: i32) -> u64 {
@@ -90,7 +39,7 @@ impl State {
         let x = self
             .outputs
             .iter()
-            .map(|output| output.rect())
+            .map(Output::rect)
             .map(|rect| rect.x + rect.width)
             .max()
             .unwrap_or(0);
@@ -106,7 +55,7 @@ impl State {
             scale_120: SCALE_ONE,
             scale: 1,
             global,
-            redraw: crate::redraw::Redraw::Idle,
+            redraw: crate::model::redraw::Redraw::Idle,
             draws: 0,
             presented: 0,
             flipping: None,
@@ -126,6 +75,7 @@ impl State {
         };
         let output = self.outputs.remove(index);
         self.shares_display_removed(&output.name);
+        self.agent_input_display_removed();
         self.emit_outputs_changed();
         self.remove_global(output.global);
         // The frame it was showing never will be.
@@ -166,7 +116,7 @@ impl State {
             }
         }
         self.agent_workspaces_outputs_changed();
-        let windows: Vec<_> = self.windows.iter().map(|window| window.surface).collect();
+        let windows: Vec<_> = self.window_stack().iter().map(|window| window.surface).collect();
         for surface in windows {
             self.update_outputs_of(surface);
         }
@@ -184,7 +134,7 @@ impl State {
 
     /// An output now shows another mode: width, height, and refresh in
     /// millihertz.
-    pub fn set_output_mode(&mut self, number: u64, mode: (i32, i32, i32)) {
+    pub(crate) fn set_output_mode(&mut self, number: u64, mode: (i32, i32, i32)) {
         self.reshape_output(number, |output| {
             output.size = (mode.0, mode.1);
             output.refresh = mode.2;
@@ -222,13 +172,14 @@ impl State {
             }
         }
         if !kept {
-            self.set_output_scale(number, default)
-                .expect("default_scale_120 always produces a valid output scale");
-            crate::log::info!(
-                "output scale from its density name={name} scale={default} physical={}x{}mm",
-                physical_mm.0,
-                physical_mm.1
-            );
+            match self.set_output_scale(number, default) {
+                Ok(()) => crate::log::info!(
+                    "output scale from its density name={name} scale={default} physical={}x{}mm",
+                    physical_mm.0,
+                    physical_mm.1
+                ),
+                Err(error) => crate::log::warning!("default output scale was not taken: {error}"),
+            }
         }
         if let Some(position) = placement.position {
             self.set_output_position(number, position);
@@ -266,7 +217,7 @@ impl State {
             self.output_bound(client, object, number);
         }
         self.rearrange(number);
-        let windows: Vec<_> = self.windows.iter().map(|window| window.surface).collect();
+        let windows: Vec<_> = self.window_stack().iter().map(|window| window.surface).collect();
         for surface in windows {
             self.update_outputs_of(surface);
         }
@@ -339,7 +290,7 @@ impl State {
                 );
             }
         }
-        let windows: Vec<_> = self.windows.iter().map(|window| window.surface).collect();
+        let windows: Vec<_> = self.window_stack().iter().map(|window| window.surface).collect();
         for surface in windows {
             self.update_outputs_of(surface);
         }
@@ -358,7 +309,7 @@ impl State {
         let zxdg_output_manager_v1::Request::GetXdgOutput { id, output } = request else {
             return Ok(());
         };
-        let client = self.clients.get_mut(&client_id).expect("client dispatching");
+        let client = self.dispatching_client(client_id);
         let Some(ObjectKind::Output(number)) = client.objects.get(&output.0).map(|o| &o.kind) else {
             return Err(ProtocolError {
                 object,
@@ -374,7 +325,8 @@ impl State {
             version,
             ObjectKind::XdgOutput(number),
         )?;
-        if let Some(output) = self.outputs.iter().find(|o| o.number == number) {
+        if let Some(output) = self.outputs.iter().find(|o| o.number == number).cloned() {
+            let client = self.dispatching_client(client_id);
             if version >= 2 {
                 client.send(
                     id.0,
@@ -389,7 +341,7 @@ impl State {
                     },
                 );
             }
-            send_xdg_geometry(client, id.0, output);
+            send_xdg_geometry(client, id.0, &output);
         }
         Ok(())
     }
@@ -416,7 +368,7 @@ impl State {
         let Some(output) = self.outputs.iter().find(|output| output.number == number).cloned() else {
             return;
         };
-        let Some(client) = self.clients.get_mut(&client_id) else {
+        let Some(client) = self.client_mut(client_id) else {
             return;
         };
         let version = client.objects.get(&object).map_or(1, |object| object.version);
@@ -462,6 +414,14 @@ impl State {
         if version >= 2 {
             client.send(object, wl_output::Event::Done);
         }
+    }
+
+    /// Broadcasts the current connected output names to every shell control
+    /// connection when a display is plugged in or removed.
+    pub(crate) fn emit_outputs_changed(&mut self) {
+        let names: Vec<String> = self.outputs.iter().map(|o| quote(&o.name)).collect();
+        let fields = format!(r#""outputs":[{}]"#, names.join(","));
+        self.control_event_with("outputs", &fields);
     }
 }
 

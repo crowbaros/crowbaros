@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Typed error kinds and exit codes shared by the actions library and `crowbar`.
 
+pub use crowbar_ipc::root_helper::AskRefusal;
+use crowbar_ipc::root_helper::ask_refusal;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -86,6 +88,15 @@ impl ActionError {
 
     pub fn permission_denied(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::PermissionDenied, message)
+    }
+
+    /// Which no at Fulcrum's ask this error is, as the root helper reports
+    /// one, or `None` for any other error.
+    pub fn ask_refusal(&self) -> Option<AskRefusal> {
+        match self.kind {
+            ErrorKind::PermissionDenied => ask_refusal(AskRefusal::CODE, &self.message),
+            _ => None,
+        }
     }
 
     pub fn corrupt_state(message: impl Into<String>) -> Self {

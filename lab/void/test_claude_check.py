@@ -1,6 +1,7 @@
 """Unit tests for the Claude Code Void boot check and security verification helpers."""
 import json
 from pathlib import Path
+import shlex
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -30,45 +31,6 @@ class ClaudeCheckHelperTests(unittest.TestCase):
         self.assertFalse(claude_check.version_at_least("2.1.284 (Claude Code)"))
         self.assertFalse(claude_check.version_at_least("not-a-version"))
         self.assertFalse(claude_check.version_at_least(None))
-
-    def test_inspect_proc_security_verifies_argv_env_and_private_permissions(self):
-        clean_cmd = b"claude\x00--print\x00--mcp-config\x00/run/user/1003/crowbar-lever/claude-mcp/m.json\x00"
-        clean_env = b"HOME=/home/crowbar\x00ANTHROPIC_BASE_URL=http://127.0.0.1:9999\x00"
-        ok, _, mcp_path = claude_check.inspect_proc_security(
-            clean_cmd,
-            clean_env,
-            0o100600,
-            parent_mode=0o040700,
-            forbidden_secret="SECRET_VAL",
-        )
-        self.assertTrue(ok)
-        self.assertEqual(mcp_path, "/run/user/1003/crowbar-lever/claude-mcp/m.json")
-
-        ok, why, _ = claude_check.inspect_proc_security(
-            clean_cmd + b"CROWBAR_MCP_AUTH=abc\x00",
-            clean_env,
-            0o100600,
-        )
-        self.assertFalse(ok)
-        self.assertIn("argv", why)
-
-        ok, why, _ = claude_check.inspect_proc_security(
-            clean_cmd,
-            clean_env + b"CROWBAR_MCP_AUTH=secret\x00",
-            0o100600,
-        )
-        self.assertFalse(ok)
-        self.assertIn("environ", why)
-
-        ok, why, _ = claude_check.inspect_proc_security(clean_cmd, clean_env, 0o100644)
-        self.assertFalse(ok)
-        self.assertIn("0600", why)
-
-        ok, why, _ = claude_check.inspect_proc_security(
-            clean_cmd, clean_env, 0o100600, parent_mode=0o040755
-        )
-        self.assertFalse(ok)
-        self.assertIn("0700", why)
 
     def test_verify_turns_report_accepts_clean_run_and_flags_leaks(self):
         base_report = {
@@ -107,11 +69,47 @@ class ClaudeCheckHelperTests(unittest.TestCase):
         results = claude_check.verify_turns_report(base_report)
         self.assertEqual(len(results), 9)
         self.assertTrue(all(passed for _, passed, _ in results), results)
+        self.assertEqual(results[0][0], "crowbar vendor-apps installed real Claude Code >= 2.1.285")
+        too_old = dict(base_report, claude_cli_version="2.1.284 (Claude Code)")
+        self.assertFalse(claude_check.verify_turns_report(too_old)[0][1])
 
         leaked = dict(base_report)
         leaked["wire_text"] = '{"title":"mcp__crowbar__desktop_context"}'
         leaked_results = dict((name, ok) for name, ok, _ in claude_check.verify_turns_report(leaked))
         self.assertFalse(leaked_results["CrowbarOS MCP tool auto-allows without prompt and normalizes to crowbar_*"])
+
+    def test_claude_code_is_installed_first_as_the_person_through_crowbar_vendor_apps(self):
+        self.assertEqual(
+            claude_check.INSTALL_CLAUDE_CODE,
+            "PATH=/home/crowbar/.local/bin:/usr/local/bin:/usr/bin:/bin "
+            "/usr/local/bin/crowbar vendor-apps install claude-code",
+        )
+
+        class InstallFailed(Exception):
+            pass
+
+        class FakeVm:
+            work = Path("/nonexistent")
+
+            def __init__(self):
+                self.sent = []
+
+            def ssh(self, command, **options):
+                self.sent.append((command, options))
+                raise InstallFailed
+
+        class FakeLog:
+            def log(self, message=""):
+                pass
+
+        vm = FakeVm()
+        with self.assertRaises(InstallFailed):
+            claude_check.run_guest_check(vm, FakeLog())
+        command, options = vm.sent[0]
+        self.assertEqual(command, "su -s /bin/sh crowbar -c " + shlex.quote(claude_check.INSTALL_CLAUDE_CODE))
+        self.assertEqual(options["user"], "root")
+        self.assertTrue(options["check"])
+        self.assertFalse(any("crowbar-install" in sent for sent, _ in vm.sent))
 
     def test_no_build_writes_not_evidence_results_and_discards_disk_on_pass(self):
         tmp = tempfile.TemporaryDirectory()

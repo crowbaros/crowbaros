@@ -1,0 +1,45 @@
+use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1;
+
+use crate::{
+    geometry::Rect,
+    model::ids::{ClientId, SurfaceId},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Placement {
+    pub(crate) size: (u32, u32),
+    pub(crate) anchor: u32,
+    pub(crate) exclusive_zone: i32,
+    /// Top, right, bottom, left.
+    pub(crate) margin: (i32, i32, i32, i32),
+    pub(crate) keyboard: u32,
+    pub(crate) layer: u32,
+}
+
+pub(crate) struct LayerSurface {
+    pub surface: SurfaceId,
+    pub client: ClientId,
+    pub object: u32,
+    pub output: u64,
+    pub namespace: String,
+    pub(crate) pending: Placement,
+    pub(crate) current: Placement,
+    /// Where it is on the desktop, from the last arrangement.
+    pub rect: Rect,
+    pub(crate) sent: Vec<u32>,
+    pub(crate) configured: bool,
+    pub(crate) initial_commit: bool,
+    pub mapped: bool,
+}
+
+impl LayerSurface {
+    /// Whether it takes the keyboard when clicked.
+    pub(crate) fn takes_keys(&self) -> bool {
+        self.current.keyboard != zwlr_layer_surface_v1::keyboard_interactivity::NONE
+    }
+
+    /// Which of the four layers it is in.
+    pub(crate) fn layer(&self) -> u32 {
+        self.current.layer
+    }
+}

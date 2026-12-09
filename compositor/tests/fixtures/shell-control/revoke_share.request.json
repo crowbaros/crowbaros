@@ -1,0 +1,7 @@
+{
+  "op": "revoke_share",
+  "thread": "t-0123456789ab",
+  "kind": "use_display",
+  "target": "DP-1",
+  "token": "tok:t-0123456789ab:use"
+}

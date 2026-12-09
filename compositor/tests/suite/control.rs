@@ -396,7 +396,7 @@ fn a_window_that_opens_while_locked_wants_attention_until_it_has_it() {
     let compositor = Compositor::start();
     compositor.with(|state| state.lock("test"));
     let _client = window(&compositor, "test.quiet");
-    compositor.with(|state| state.unlock());
+    compositor.with(crowbar_compositor::State::unlock);
 
     let mut control = Control::connect(&compositor);
     let snapshot = control.ask(r#"{"op":"snapshot"}"#);

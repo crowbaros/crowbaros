@@ -3,12 +3,12 @@
 use crowbar_theme::{ActiveTheme, ThemeStore};
 
 /// The portal's `color-scheme` values, from the Settings interface.
-pub const PREFER_DARK: u32 = 1;
-pub const PREFER_LIGHT: u32 = 2;
+const PREFER_DARK: u32 = 1;
+const PREFER_LIGHT: u32 = 2;
 
 /// The colour scheme of a saved appearance. Studio mode draws in its own
 /// neutral dark colours, so it is dark, as foot's theme takes it.
-pub fn color_scheme(active: &ActiveTheme) -> u32 {
+fn color_scheme(active: &ActiveTheme) -> u32 {
     if active.studio || active.appearance.is_dark() {
         PREFER_DARK
     } else {
@@ -20,14 +20,14 @@ pub fn color_scheme(active: &ActiveTheme) -> u32 {
 /// file has changed. With no saved appearance, or one that cannot be read,
 /// the store gives CrowbarOS's default, Nullkeel Dark, as the shell and the
 /// apps draw then.
-pub struct Watcher {
+pub(crate) struct Watcher {
     store: ThemeStore,
     fingerprint: Option<(u64, u64)>,
     scheme: u32,
 }
 
 impl Watcher {
-    pub fn new(store: ThemeStore) -> Self {
+    pub(crate) fn new(store: ThemeStore) -> Self {
         let fingerprint = store.active_fingerprint();
         let scheme = color_scheme(&store.load_active());
         Self {
@@ -38,14 +38,14 @@ impl Watcher {
     }
 
     /// The colour scheme as last read.
-    pub fn scheme(&self) -> u32 {
+    pub(crate) fn scheme(&self) -> u32 {
         self.scheme
     }
 
     /// Looks at the saved appearance again, and gives the new colour scheme
     /// when it differs from the last one. A file that changed while its
     /// scheme did not, as with a new background, gives nothing.
-    pub fn poll(&mut self) -> Option<u32> {
+    pub(crate) fn poll(&mut self) -> Option<u32> {
         let fingerprint = self.store.active_fingerprint();
         if fingerprint == self.fingerprint {
             return None;
@@ -64,30 +64,23 @@ impl Watcher {
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::Duration;
 
-    struct TempDir(PathBuf);
+    struct TempDir(tempfile::TempDir);
 
     impl TempDir {
         fn new() -> Self {
-            let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-            let path = std::env::temp_dir().join(format!("crowbar-portal-{}-{unique}", std::process::id()));
-            std::fs::create_dir_all(path.join("crowbaros")).unwrap();
-            Self(path)
+            let dir = tempfile::Builder::new().prefix("crowbar-portal-").tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join("crowbaros")).unwrap();
+            Self(dir)
         }
 
         fn store(&self) -> ThemeStore {
-            ThemeStore::new(self.0.join("crowbaros"), self.0.join("system"))
+            ThemeStore::new(self.0.path().join("crowbaros"), self.0.path().join("system"))
         }
 
         fn appearance(&self) -> PathBuf {
-            self.0.join("crowbaros/appearance.json")
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            self.0.path().join("crowbaros/appearance.json")
         }
     }
 

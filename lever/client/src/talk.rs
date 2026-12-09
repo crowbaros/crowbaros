@@ -2,26 +2,18 @@
 //! thread a line at a time, watching live events and answering requests.
 
 use crate::connection::{Connection, Happening, Typing, plain};
+use crate::ended::Ended;
 use crate::onboarding;
 use crate::render::{
     Answer, Subagents, answers_of, message_line, refused, show_act, show_note, show_queued, show_request,
     show_subagent, show_subagent_act, show_subagent_answer, write_answer,
 };
-use crowbar_ipc::protocol::{ClientRequest, Event, Reply, RequestQuestion, RequestWire, ServerMessage};
+use crowbar_protocol::lever::{
+    ClientRequest, ErrorCode, Event, QueuedState, Reply, RequestQuestion, RequestState, RequestWire, ServerMessage,
+    SubagentState, TurnOrigin, TurnState,
+};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, IsTerminal, Result, Write, stderr};
-
-/// How a turn ended, as the client's exit status says it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Ended {
-    Done,
-    /// The Agent gave no answer, the turn was interrupted, or no harness is available.
-    Failed,
-    /// The person stopped it.
-    Stopped,
-    /// This thread was still working on the turn before it.
-    Refused,
-}
 
 fn current_cwd() -> Option<String> {
     std::env::current_dir()
@@ -152,7 +144,7 @@ fn turn(
         }
     })?;
     if let Some(code) = refused(&reply) {
-        return Ok(if code == "working" {
+        return Ok(if *code == ErrorCode::Working {
             Ended::Refused
         } else {
             Ended::Failed
@@ -228,7 +220,7 @@ fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str) -> Result<O
                         return Ok(None);
                     }
                     // Already promoted to a turn; keep waiting for its Message event so watch() follows it.
-                    Some("no-queued") => continue,
+                    Some(ErrorCode::NoQueued) => continue,
                     // Thread gone or unrecoverable error; stop waiting.
                     Some(_) => return Ok(None),
                 }
@@ -245,17 +237,17 @@ fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str) -> Result<O
             }
             Event::Queued {
                 thread: tid, queued, ..
-            } if tid == thread && queued.id == queued_id => match queued.state.as_str() {
-                "sent" => went = true,
-                "dropped" => {
+            } if tid == thread && queued.id == queued_id => match queued.state {
+                QueuedState::Sent => went = true,
+                QueuedState::Dropped => {
                     eprintln!("Not sent: the turn before it was stopped.");
                     return Ok(None);
                 }
-                "removed" => {
+                QueuedState::Removed => {
                     eprintln!("Taken back.");
                     return Ok(None);
                 }
-                _ => {}
+                QueuedState::Queued | QueuedState::Steering | QueuedState::Going | QueuedState::Other(_) => {}
             },
             Event::Message { thread: tid, turn, .. } if went && tid == thread => return Ok(Some(turn)),
             _ => {}
@@ -516,11 +508,11 @@ fn watch(
                 continue;
             }
         };
-        let event = match msg {
+        let event = match msg.into_event() {
             // Re-queue the prompt if Lever refused our answer while the request is still open (except "no-request").
-            ServerMessage::Reply(reply) => {
+            Err(reply) => {
                 if let Some(code) = refused(&reply)
-                    && code != "no-request"
+                    && *code != ErrorCode::NoRequest
                     && asking.is_none()
                     && let Some((req_turn, request)) = taken.take()
                     && open.iter().any(|r| r == &plain(&request.id))
@@ -529,7 +521,7 @@ fn watch(
                 }
                 continue;
             }
-            ServerMessage::Event(event) => event,
+            Ok(event) => event,
         };
         if event_thread(&event) != Some(thread) {
             continue;
@@ -550,7 +542,7 @@ fn watch(
         {
             let id = plain(&request.id).into_owned();
             let sub_title = subagents.title_for_request(&request);
-            if request.state == "waiting" {
+            if request.state == RequestState::Waiting {
                 if !open.contains(&id) {
                     open.push(id);
                 }
@@ -581,9 +573,9 @@ fn watch(
             ..
         } = &event
         {
-            if (only_requests || origin.as_deref() == Some("harness")) && (turn.is_none() || ended.is_some()) {
+            if (only_requests || origin.as_ref() == Some(&TurnOrigin::Harness)) && (turn.is_none() || ended.is_some()) {
                 answer.end()?;
-                answer.write(&format!("\n{}\n", message_line(origin.as_deref(), text)))?;
+                answer.write(&format!("\n{}\n", message_line(origin.as_ref(), text)))?;
                 turn = Some(*msg_turn);
                 ended = None;
             }
@@ -689,13 +681,13 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
             if !sid.is_empty() && !title.is_empty() {
                 subagent_titles.insert(sid.clone(), title);
             }
-            if !sid.is_empty() && sub.state == "working" {
+            if !sid.is_empty() && sub.state == SubagentState::Working {
                 working_subagents.insert(sid);
             }
         }
     }
     for turn in &resumed.turns {
-        answer.write(&format!("{}\n", message_line(turn.origin.as_deref(), &turn.message)))?;
+        answer.write(&format!("{}\n", message_line(turn.origin.as_ref(), &turn.message)))?;
         for act in &turn.acts {
             show_act(&mut answer, act)?;
         }
@@ -713,7 +705,7 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
         }
         for request in &turn.requests {
             // Skip waiting requests here; `watch` prints and prompts them via `Resumed::waiting`.
-            if request.state != "waiting" {
+            if request.state != RequestState::Waiting {
                 let sub_title = request
                     .subagent
                     .as_deref()
@@ -732,32 +724,32 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
         for queued in &turn.queued {
             show_queued(&mut answer, queued, thread)?;
         }
-        match turn.state.as_str() {
+        match &turn.state {
             // Keep the open output line intact so live events append directly to it.
-            "working" => break,
-            "stopped" => {
+            TurnState::Working => break,
+            TurnState::Stopped => {
                 answer.end()?;
                 eprintln!("(stopped)");
             }
-            "interrupted" => {
+            TurnState::Interrupted => {
                 answer.end()?;
                 eprintln!("(interrupted)");
             }
-            "failed" => {
+            TurnState::Failed => {
                 answer.end()?;
                 let err = turn.error.as_deref().map(plain).unwrap_or_default();
                 eprintln!("(the Agent gave no answer: {err})");
             }
-            _ => answer.end()?,
+            TurnState::Done | TurnState::Other(_) => answer.end()?,
         }
     }
-    let newest = resumed.turns.last().map(|turn| turn.state.as_str()).unwrap_or_default();
+    let newest = resumed.turns.last().map(|turn| &turn.state);
     let working = resumed
         .turns
         .last()
-        .filter(|_| newest == "working")
+        .filter(|_| newest == Some(&TurnState::Working))
         .map(|turn| turn.turn);
-    let last = if matches!(newest, "failed" | "interrupted") {
+    let last = if matches!(newest, Some(TurnState::Failed | TurnState::Interrupted)) {
         Ended::Failed
     } else {
         Ended::Done
@@ -769,7 +761,7 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
             let number = turn.turn;
             turn.requests
                 .into_iter()
-                .filter(|request| request.state == "waiting")
+                .filter(|request| request.state == RequestState::Waiting)
                 .map(move |request| (number, request))
         })
         .collect();
@@ -784,7 +776,7 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
 }
 
 /// `crowbar-agent [--resume ID] [--harness ID] [--model M] "<request>"`: one turn, and out.
-pub fn once(
+pub(crate) fn once(
     lever: &mut Connection,
     resumed: Option<&str>,
     instance: Option<&str>,
@@ -816,7 +808,7 @@ fn left(last: Ended) -> Ended {
 /// `crowbar-agent [--resume ID] [--harness ID] [--model M]`: a thread, a line at a time. A
 /// thread starts with its first message, so leaving at once leaves none behind.
 /// Ctrl-D leaves, and so does Ctrl-C between turns.
-pub fn repl(
+pub(crate) fn repl(
     lever: &mut Connection,
     resumed: Option<&str>,
     instance: Option<&str>,
@@ -876,9 +868,9 @@ pub fn repl(
                     }
                     return Ok(left(last));
                 }
-                Happening::Server(msg) => match *msg {
-                    ServerMessage::Reply(_) => {}
-                    ServerMessage::Event(event) => {
+                Happening::Server(msg) => match msg.into_event() {
+                    Err(_) => {}
+                    Ok(event) => {
                         let mut answer = Answer::new();
                         if subagents.handle_shared_event(&mut answer, &event)? {
                             continue;
@@ -891,7 +883,7 @@ pub fn repl(
                                 origin,
                                 ..
                             } => {
-                                answer.write(&format!("\n{}\n", message_line(origin.as_deref(), &text)))?;
+                                answer.write(&format!("\n{}\n", message_line(origin.as_ref(), &text)))?;
                                 let watched = watch(
                                     lever,
                                     &tid,
@@ -923,7 +915,7 @@ pub fn repl(
                                 thread: asked,
                                 turn: req_turn,
                                 request,
-                            } if request.state == "waiting" && prompted => {
+                            } if request.state == RequestState::Waiting && prompted => {
                                 eprintln!();
                                 let watched = watch(
                                     lever,
@@ -978,7 +970,7 @@ pub fn repl(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_ipc::protocol::RequestQuestionOption;
+    use crowbar_protocol::lever::RequestQuestionOption;
 
     #[test]
     fn resolves_cli_structured_question_inputs_for_single_multi_and_custom() {

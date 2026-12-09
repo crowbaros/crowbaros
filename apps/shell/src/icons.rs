@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: MIT
+//! The icons of the apps the launcher and the dock show.
+
+use gpui::{prelude::*, *};
+use std::{collections::HashMap, sync::Arc};
+
+use crate::{catalog, launcher_client, ui::icon};
+
+/// An app's icon: the shell's own for one of Base's apps, in `color`; the
+/// one its entry names, in its own colours; or the generic one.
+pub(crate) fn app_icon(app: &catalog::AppEntry, icons: &Icons, color: u32, size: f32) -> AnyElement {
+    if let Some(name) = app.builtin_icon() {
+        return icon(name, color, size).into_any_element();
+    }
+    match icons.get(&app.icon_name) {
+        Some((_, image)) => img(image.clone()).size(px(size)).into_any_element(),
+        None => icon("application", color, size).into_any_element(),
+    }
+}
+
+/// The icons launcher entries name, each with the pixels it was made from,
+/// by the `Icon=` value that names it.
+pub(crate) type Icons = HashMap<String, (Arc<Vec<u8>>, Arc<RenderImage>)>;
+
+/// The image for straight RGBA pixels `ICON_EDGE` on a side.
+fn icon_image(rgba: &[u8]) -> Option<Arc<RenderImage>> {
+    let edge = launcher_client::ICON_EDGE as u32;
+    crowbar_ui::render_image_from_rgba(edge, edge, rgba.to_vec())
+}
+
+/// Takes the icons of a new catalog, keeping each image whose pixels have
+/// not changed. Returns the images no longer used, to be dropped.
+pub(crate) fn next_icons(current: &mut Icons, new: HashMap<String, Arc<Vec<u8>>>) -> Vec<Arc<RenderImage>> {
+    let mut old = std::mem::take(current);
+    let mut gone = Vec::new();
+    for (name, rgba) in new {
+        let image = match old.remove(&name) {
+            Some((was, image)) if was == rgba => Some(image),
+            Some((_, image)) => {
+                gone.push(image);
+                icon_image(&rgba)
+            }
+            None => icon_image(&rgba),
+        };
+        if let Some(image) = image {
+            current.insert(name, (rgba, image));
+        }
+    }
+    gone.extend(old.into_values().map(|(_, image)| image));
+    gone
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Icons, next_icons};
+    use crate::launcher_client::ICON_EDGE;
+    use std::{collections::HashMap, sync::Arc};
+
+    #[test]
+    fn an_icon_is_made_once_and_dropped_when_it_changes_or_goes() {
+        let pixels = |v: u8| Arc::new(vec![v; ICON_EDGE * ICON_EDGE * 4]);
+        let mut icons = Icons::new();
+        let catalog = |list: &[(&str, u8)]| -> HashMap<String, Arc<Vec<u8>>> {
+            list.iter().map(|(name, v)| (name.to_string(), pixels(*v))).collect()
+        };
+        assert!(next_icons(&mut icons, catalog(&[("a", 1), ("b", 2)])).is_empty());
+        let (a, b) = (icons["a"].1.clone(), icons["b"].1.clone());
+        assert!(next_icons(&mut icons, catalog(&[("a", 1), ("b", 2)])).is_empty());
+        assert!(Arc::ptr_eq(&icons["a"].1, &a));
+        let gone = next_icons(&mut icons, catalog(&[("a", 3)]));
+        assert_eq!(gone.len(), 2);
+        assert!(gone.iter().any(|g| Arc::ptr_eq(g, &a)) && gone.iter().any(|g| Arc::ptr_eq(g, &b)));
+        assert!(!Arc::ptr_eq(&icons["a"].1, &a));
+        assert_eq!(icons.len(), 1);
+    }
+}

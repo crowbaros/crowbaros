@@ -18,16 +18,18 @@
 use crate::error::ActionError;
 use crate::root_helper;
 use crowbar_ipc::root_helper::{
-    OutputStream, SERVICE_DIR, is_valid_service_name, kept_up_service, service_act_refusal,
+    OutputStream, RootAct, SERVICE_DIR, is_valid_service_name, kept_up_service, service_act_refusal,
 };
+pub use crowbar_ipc::root_helper::{ServiceAct, ServiceActResult};
+use crowbar_protocol::service_report::{self, Line, StateWord, Status};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Where Base publishes `sv status` of every enabled service.
-pub const DEFAULT_REPORT_PATH: &str = "/run/crowbar-monitor/services";
+pub const DEFAULT_REPORT_PATH: &str = service_report::PATH;
 
 /// Optional environment variable overriding [`DEFAULT_REPORT_PATH`] (for tests).
 pub const ENV_REPORT_PATH: &str = "CROWBAR_SERVICES_REPORT";
@@ -36,7 +38,7 @@ pub const ENV_REPORT_PATH: &str = "CROWBAR_SERVICES_REPORT";
 pub const MAX_REPORT_AGE: Duration = Duration::from_secs(20);
 
 /// Base's publisher writes at most 64 KiB; anything longer is not its report.
-const MAX_REPORT_BYTES: u64 = 64 * 1024;
+const MAX_REPORT_BYTES: u64 = service_report::MAX_BYTES;
 
 /// The report's path: [`ENV_REPORT_PATH`] when set and non-empty, otherwise
 /// [`DEFAULT_REPORT_PATH`].
@@ -117,34 +119,6 @@ pub struct ServiceList {
     pub report_age_secs: u64,
 }
 
-/// One of the three acts on a service, each carried out as root behind the ask.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ServiceAct {
-    Start,
-    Stop,
-    Restart,
-}
-
-impl ServiceAct {
-    /// The act's word in its action name: `services start`, and so on.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Start => "start",
-            Self::Stop => "stop",
-            Self::Restart => "restart",
-        }
-    }
-}
-
-/// Answer after `sv` brought the service to its new state.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ServiceActResult {
-    pub action: String,
-    pub service: String,
-    pub exit_code: i32,
-}
-
 /// Lists every enabled service from Base's report.
 pub fn list() -> Result<ServiceList, ActionError> {
     list_from(&report_path())
@@ -209,7 +183,7 @@ pub fn run_act_at(
     if let Some(reason) = refusal(act, name) {
         return Err(ActionError::permission_denied(reason));
     }
-    let value = root_helper::run_action_streaming(socket, "services", act.name(), json!({ "name": name }), on_output)?;
+    let value = root_helper::run_acts_streaming(socket, &[RootAct::service(act, name)], on_output)?;
     serde_json::from_value(value).map_err(|e| {
         ActionError::corrupt_state(format!(
             "Unreadable services {} result from root helper: {e}",
@@ -309,31 +283,18 @@ pub fn parse_report(text: &str) -> Vec<Service> {
 }
 
 fn parse_line(line: &str) -> Option<Service> {
-    let (word, rest) = line.split_once(": ")?;
-    // Service names may contain ": ", so split before "(pid " or the duration field.
-    let status_at = matches!(word, "run" | "down" | "finish")
-        .then(|| {
-            rest.match_indices(": ").map(|(at, _)| at).find(|&at| {
-                let after = &rest[at + 2..];
-                after.starts_with("(pid ") || after.starts_with(|c: char| c.is_ascii_digit())
-            })
-        })
-        .flatten()
-        .or_else(|| rest.find(": "));
-    let (path, rest) = match status_at {
-        Some(at) => (&rest[..at], &rest[at + 2..]),
-        None => (rest.strip_suffix(':').unwrap_or(rest), ""),
-    };
+    let line = service_report::parse_line(line)?;
+    let (path, status) = path_and_status(&line);
     let name = path.strip_prefix(SERVICE_DIR)?.strip_prefix('/')?;
     if !is_listable_name(name) {
         return None;
     }
     let kept_up = kept_up_service(name).map(str::to_string);
-    let state = match word {
-        "run" => ServiceState::Run,
-        "down" => ServiceState::Down,
-        "finish" => ServiceState::Finish,
-        _ => {
+    let state = match line.state {
+        Some(StateWord::Run) => ServiceState::Run,
+        Some(StateWord::Down) => ServiceState::Down,
+        Some(StateWord::Finish) => ServiceState::Finish,
+        None => {
             return Some(Service {
                 name: name.to_string(),
                 state: ServiceState::Unknown,
@@ -343,49 +304,49 @@ fn parse_line(line: &str) -> Option<Service> {
                 paused: false,
                 want: None,
                 kept_up,
-                detail: Some(format!("{word}: {}", rest.trim())),
+                detail: Some(format!("{}: {}", line.word, status.text.trim())),
             });
         }
     };
-    // Only the service's own part: its log service follows after "; ".
-    let own = rest.split("; ").next().unwrap_or("");
-    let (pid, after_pid) = match own.strip_prefix("(pid ") {
-        Some(tail) => {
-            let (pid, tail) = tail.split_once(") ")?;
-            (pid.parse::<u32>().ok(), tail)
-        }
-        None => (None, own),
-    };
-    let mut parts = after_pid.split(", ");
-    let seconds = parts
-        .next()
-        .and_then(|s| s.strip_suffix('s'))
-        .and_then(|s| s.parse::<u64>().ok());
-    // sv omits "normally up/down" when it matches the current state, so default from pid presence.
-    let mut normally_up = pid.is_some();
-    let mut paused = false;
-    let mut want = None;
-    for flag in parts {
-        match flag.trim() {
-            "normally up" => normally_up = true,
-            "normally down" => normally_up = false,
-            "paused" => paused = true,
-            "want up" => want = Some("up".to_string()),
-            "want down" => want = Some("down".to_string()),
-            _ => {}
-        }
-    }
+    let own = status.own?;
     Some(Service {
         name: name.to_string(),
         state,
-        pid,
-        seconds,
-        normally_up: Some(normally_up),
-        paused,
-        want,
+        pid: own.pid,
+        seconds: own.seconds,
+        // sv omits "normally up/down" when it matches the current state, so default from pid presence.
+        normally_up: Some(own.normally_up.unwrap_or(own.pid.is_some())),
+        paused: own.paused,
+        want: own.want.map(|want| want.as_str().to_string()),
         kept_up,
         detail: None,
     })
+}
+
+fn path_and_status<'a>(line: &Line<'a>) -> (Cow<'a, str>, Status<'a>) {
+    let Some(status) = line.status else {
+        return (
+            line.path.strip_suffix(':').unwrap_or(line.path).into(),
+            Status::parse(""),
+        );
+    };
+    let begins = |text: &str| text.starts_with("(pid ") || text.starts_with(|c: char| c.is_ascii_digit());
+    if line.state.is_none() || begins(status.text) {
+        return (line.path.into(), status);
+    }
+    // Service names may contain ": ", so split before "(pid " or the duration field.
+    let later = status
+        .text
+        .match_indices(": ")
+        .map(|(at, _)| at)
+        .find(|&at| begins(&status.text[at + 2..]));
+    match later {
+        Some(at) => (
+            format!("{}: {}", line.path, &status.text[..at]).into(),
+            Status::parse(&status.text[at + 2..]),
+        ),
+        None => (line.path.into(), status),
+    }
 }
 
 /// How long, in a few characters: `42s`, `5m`, `3h 20m`, `2d 4h`.
@@ -435,7 +396,8 @@ mod tests {
     use super::*;
     use crate::error::ErrorKind;
     use crowbar_ipc::frames::{self, FramedStream};
-    use crowbar_ipc::root_helper::{MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootAct, RootReply, RootRequest};
+    use crowbar_ipc::root_helper::{MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootReply, RootRequest};
+    use serde_json::json;
     use std::fs::File;
     use std::os::unix::net::UnixListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -555,6 +517,240 @@ run: /var/service/../etc: (pid 1) 1s
         assert_eq!(names, ["a: b", "worker: metrics"]);
         assert_eq!((colon[1].pid, colon[1].seconds), (Some(7), Some(4)));
         assert_eq!(colon[0].seconds, Some(2));
+    }
+
+    fn read(name: &str, state: ServiceState, pid: Option<u32>, seconds: Option<u64>, normally_up: bool) -> Service {
+        Service {
+            name: name.to_string(),
+            state,
+            pid,
+            seconds,
+            normally_up: Some(normally_up),
+            paused: false,
+            want: None,
+            kept_up: None,
+            detail: None,
+        }
+    }
+
+    fn unknown(name: &str, detail: &str) -> Service {
+        Service {
+            name: name.to_string(),
+            state: ServiceState::Unknown,
+            pid: None,
+            seconds: None,
+            normally_up: None,
+            paused: false,
+            want: None,
+            kept_up: None,
+            detail: Some(detail.to_string()),
+        }
+    }
+
+    fn paused(service: Service) -> Service {
+        Service {
+            paused: true,
+            ..service
+        }
+    }
+
+    fn want(want: &str, service: Service) -> Service {
+        Service {
+            want: Some(want.to_string()),
+            ..service
+        }
+    }
+
+    fn lines() -> [(&'static str, Option<Service>); service_report::TABLE_LINES.len()] {
+        use ServiceState::{Down, Finish, Run};
+        [
+            (
+                "run: /var/service/sshd: (pid 812) 3600s",
+                Some(read("sshd", Run, Some(812), Some(3600), true)),
+            ),
+            (
+                "down: /var/service/cups: 5s",
+                Some(read("cups", Down, None, Some(5), false)),
+            ),
+            (
+                "down: /var/service/cups: 5s, normally up",
+                Some(read("cups", Down, None, Some(5), true)),
+            ),
+            (
+                "down: /var/service/cups: 5s, normally up, want up",
+                Some(want("up", read("cups", Down, None, Some(5), true))),
+            ),
+            (
+                "run: /var/service/old: (pid 77) 3s, want down",
+                Some(want("down", read("old", Run, Some(77), Some(3), true))),
+            ),
+            (
+                "run: /var/service/extra: (pid 1211) 50s, normally down",
+                Some(read("extra", Run, Some(1211), Some(50), false)),
+            ),
+            (
+                "run: /var/service/iwd: (pid 900) 30s, paused",
+                Some(paused(read("iwd", Run, Some(900), Some(30), true))),
+            ),
+            (
+                "run: /var/service/iwd: (pid 900) 30s, paused, want down, got TERM",
+                Some(want("down", paused(read("iwd", Run, Some(900), Some(30), true)))),
+            ),
+            (
+                "finish: /var/service/dhcpcd: (pid 77) 1s",
+                Some(read("dhcpcd", Finish, Some(77), Some(1), true)),
+            ),
+            (
+                "finish: /var/service/dhcpcd: (pid 78) 0s, want down",
+                Some(want("down", read("dhcpcd", Finish, Some(78), Some(0), true))),
+            ),
+            (
+                "run: /var/service/worker: metrics: (pid 7) 4s",
+                Some(read("worker: metrics", Run, Some(7), Some(4), true)),
+            ),
+            (
+                "down: /var/service/a: b: 2s, want up",
+                Some(want("up", read("a: b", Down, None, Some(2), false))),
+            ),
+            (
+                "down: /var/service/a: b;c: 2s, want up",
+                Some(want("up", read("a: b;c", Down, None, Some(2), false))),
+            ),
+            (
+                "run: /var/service/sshd: (pid 812) 3600s; run: log: (pid 811) 3600s",
+                Some(read("sshd", Run, Some(812), Some(3600), true)),
+            ),
+            (
+                "down: /var/service/cups: 5s, normally up; run: log: (pid 811) 3600s, want down",
+                Some(read("cups", Down, None, Some(5), true)),
+            ),
+            (
+                "run: /var/service/x: (pid 5) 3s;, want down",
+                Some(want("down", read("x", Run, Some(5), None, true))),
+            ),
+            ("", None),
+            ("   ", None),
+            (
+                "fail: /var/service/gone: unable to change to service directory: file does not exist",
+                Some(unknown(
+                    "gone",
+                    "fail: unable to change to service directory: file does not exist",
+                )),
+            ),
+            (
+                "warning: /var/service/odd: unable to open supervise/ok: file does not exist",
+                Some(unknown(
+                    "odd",
+                    "warning: unable to open supervise/ok: file does not exist",
+                )),
+            ),
+            ("timeout 3 got cut here", None),
+            ("error: stray: words from sv's stderr", None),
+            (
+                "run: /var/service/x: (pid abc) 5s",
+                Some(read("x", Run, None, Some(5), false)),
+            ),
+            (
+                "run: /var/service/x: (pid 4294967296) 5s",
+                Some(read("x", Run, None, Some(5), false)),
+            ),
+            ("run: /var/service/x: (pid 81", None),
+            ("run: /var/service/x: (pid 812)", None),
+            ("run: /var/service/x: (pid 812)3s", None),
+            (
+                "run: /var/service/x: (pid 5)) 3s",
+                Some(read("x", Run, None, Some(3), false)),
+            ),
+            (
+                "down: /var/service/x: abcs, want up",
+                Some(want("up", read("x", Down, None, None, false))),
+            ),
+            (
+                "run: /var/service/x: (pid 5) 3",
+                Some(read("x", Run, Some(5), None, true)),
+            ),
+            (
+                "run: /var/service/x: (pid 5) 3s extra",
+                Some(read("x", Run, Some(5), None, true)),
+            ),
+            (
+                "down: /var/service/x: 5s, want upstairs",
+                Some(read("x", Down, None, Some(5), false)),
+            ),
+            (
+                "run: /var/service/x: (pid 5) 3s, want down, want up",
+                Some(want("up", read("x", Run, Some(5), Some(3), true))),
+            ),
+            (
+                "run: /var/service/worker+metrics: (pid 6) 3s",
+                Some(read("worker+metrics", Run, Some(6), Some(3), true)),
+            ),
+            (
+                "run: /var/service/a b: (pid 6) 3s",
+                Some(read("a b", Run, Some(6), Some(3), true)),
+            ),
+            ("run: /var/service/.hidden: (pid 6) 3s", None),
+            ("run: sshd-bare: (pid 3) 1s", None),
+            ("run: /etc/sv/dbus: (pid 4) 1s", None),
+            ("run: /var/service/a/b: (pid 1) 1s", None),
+            ("run: /var/service/../etc: (pid 1) 1s", None),
+            ("run: /var/service/x", Some(read("x", Run, None, None, false))),
+            ("run: /var/service/x:", Some(read("x", Run, None, None, false))),
+            ("run: ", None),
+            (
+                " run: /var/service/x: (pid 1) 1s",
+                Some(unknown("x", " run: (pid 1) 1s")),
+            ),
+            ("down: /var/service/x: 5s ", Some(read("x", Down, None, None, false))),
+            ("run:/var/service/x: (pid 1) 1s", None),
+        ]
+    }
+
+    #[test]
+    fn each_line_of_the_table_yields_what_it_did() {
+        let recorded = lines();
+        for line in service_report::TABLE_LINES {
+            let (_, expected) = recorded
+                .iter()
+                .find(|(recorded, _)| *recorded == line)
+                .unwrap_or_else(|| panic!("nothing is recorded for {line:?}"));
+            let expected: Vec<Service> = expected.clone().into_iter().collect();
+            assert_eq!(parse_report(&format!("{line}\n")), expected, "{line:?}");
+            assert!(parse_report(line).is_empty(), "{line:?} with no newline");
+        }
+    }
+
+    #[test]
+    fn a_name_is_taken_up_to_its_longest_and_no_longer() {
+        for (len, taken) in [(64, true), (65, true), (255, true), (256, false)] {
+            let name = "n".repeat(len);
+            let services = parse_report(&format!("run: /var/service/{name}: (pid 9) 1s\n"));
+            let names: Vec<&str> = services.iter().map(|s| s.name.as_str()).collect();
+            assert_eq!(names, if taken { vec![name.as_str()] } else { vec![] }, "{len}");
+        }
+    }
+
+    #[test]
+    fn a_report_is_read_up_to_what_base_publishes_and_refused_past_it() {
+        let report = Temp::new("long");
+        let line = |i: usize| format!("run: /var/service/s{i:05}: (pid {}) 1s\n", 10_000 + i);
+        let mut text = String::new();
+        let mut count = 0;
+        while text.len() + line(count).len() <= MAX_REPORT_BYTES as usize {
+            text.push_str(&line(count));
+            count += 1;
+        }
+        text.push_str(&" ".repeat(MAX_REPORT_BYTES as usize - text.len() - 1));
+        text.push('\n');
+        assert_eq!(text.len(), 64 * 1024);
+        std::fs::write(&report.0, &text).unwrap();
+        assert_eq!(list_from(&report.0).unwrap().services.len(), count);
+
+        text.push_str(&line(count));
+        std::fs::write(&report.0, &text).unwrap();
+        let err = list_from(&report.0).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::CorruptState);
+        assert_eq!(err.message, "Base's service report is longer than 64 KiB.");
     }
 
     #[test]

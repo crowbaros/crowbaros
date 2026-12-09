@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-pub use crowbar_actions::software::{SoftwarePackage, SoftwareSearchHit as SearchHit};
+use crowbar_actions::software::InstalledSizes;
+pub use crowbar_actions::software::{SoftwarePackage, SoftwareSearchHit as SearchHit, TransactionPreview as Preview};
 pub use crowbar_actions::vendor_apps::{VendorAppDetails, VendorAppList, VendorAppSummary};
-use crowbar_actions::{ErrorKind, root_helper, software, vendor_apps};
+use crowbar_actions::{ErrorKind, root_helper, software};
 use std::{
-    collections::HashMap,
     fs,
     path::Path,
     process::{Command, Stdio},
@@ -17,35 +17,21 @@ pub enum Operation {
 }
 
 impl Operation {
-    fn command(&self, preview: bool) -> Result<(&'static str, Vec<&str>), String> {
-        let (tool, mut args, target) = match self {
-            Self::Install(name) => ("/usr/bin/xbps-install", vec![], Some(name)),
-            Self::Remove(name) => ("/usr/bin/xbps-remove", vec!["-R"], Some(name)),
-            // -M fetches indexes in memory so unprivileged dry runs work with a read-only system index.
-            Self::Updates => (
-                "/usr/bin/xbps-install",
-                vec![if preview { "-M" } else { "-S" }, "-u"],
-                None,
-            ),
-        };
-        if preview {
-            args.push("-n");
+    fn dry_run(&self) -> software::DryRun<'_> {
+        match self {
+            Self::Install(name) => software::DryRun::Install(name),
+            Self::Remove(name) => software::DryRun::Remove(name),
+            Self::Updates => software::DryRun::Updates,
         }
-        if let Some(name) = target {
-            if !valid_name(name) {
-                return Err("Invalid package name".into());
-            }
-            args.extend(["--", name]);
-        }
-        Ok((tool, args))
     }
 
-    fn system_command(&self, preview: bool) -> Result<(&'static str, Vec<&str>), String> {
-        let (tool, mut args) = self.command(preview)?;
-        if matches!(self, Self::Install(_)) && software::needs_index().map_err(|e| e.message)? {
-            args.insert(0, if preview { "-M" } else { "-S" });
-        }
-        Ok((tool, args))
+    fn validate(&self) -> Result<(), String> {
+        self.dry_run().validate().map_err(|e| e.message)
+    }
+
+    #[cfg(test)]
+    fn dry_run_command(&self) -> Result<(&'static str, Vec<&str>), String> {
+        self.dry_run().command(false).map_err(|e| e.message)
     }
 
     pub fn title(&self) -> String {
@@ -55,11 +41,6 @@ impl Operation {
             Self::Updates => "System updates".into(),
         }
     }
-}
-
-fn valid_name(name: &str) -> bool {
-    name.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
 }
 
 fn output(program: &str, args: &[&str]) -> Result<String, String> {
@@ -75,11 +56,7 @@ fn output(program: &str, args: &[&str]) -> Result<String, String> {
 fn check_output(program: &str, out: std::process::Output) -> Result<String, String> {
     let err = String::from_utf8_lossy(&out.stderr);
     // Some XBPS operations return success after reporting an unusable mirror.
-    if !out.status.success()
-        || err
-            .lines()
-            .any(|l| l.starts_with("ERROR:") || l.contains("failed to fetch"))
-    {
+    if !out.status.success() || software::has_xbps_stderr_error(&err) {
         let diagnostic = if err.trim().is_empty() {
             String::from_utf8_lossy(&out.stdout)
         } else {
@@ -88,12 +65,6 @@ fn check_output(program: &str, out: std::process::Output) -> Result<String, Stri
         return Err(format!("{program} ({})\n{}", out.status, diagnostic.trim()));
     }
     String::from_utf8(out.stdout).map_err(|_| format!("{program} returned invalid text"))
-}
-
-fn split_id(id: &str) -> Result<(&str, &str), String> {
-    id.rsplit_once('-')
-        .filter(|(name, v)| valid_name(name) && !v.is_empty())
-        .ok_or_else(|| format!("Invalid XBPS package identifier: {id}"))
 }
 
 pub fn search(query: &str) -> Result<Vec<SearchHit>, String> {
@@ -126,14 +97,7 @@ pub fn format_details(pkg: &SoftwarePackage) -> String {
     )
 }
 
-#[derive(Debug, PartialEq)]
-pub struct Preview {
-    pub rows: Vec<String>,
-    pub download: u128,
-    pub disk_change: i128,
-}
-
-fn installed_sizes(db: &str) -> Result<HashMap<String, (String, u64)>, String> {
+fn installed_sizes(db: &str) -> Result<InstalledSizes, String> {
     let xml = roxmltree::Document::parse_with_options(
         db,
         roxmltree::ParsingOptions {
@@ -147,7 +111,7 @@ fn installed_sizes(db: &str) -> Result<HashMap<String, (String, u64)>, String> {
         .first_element_child()
         .filter(|n| n.has_tag_name("dict"))
         .ok_or("Missing XBPS database dictionary")?;
-    let mut sizes = HashMap::new();
+    let mut sizes = InstalledSizes::new();
     for item in dict.children().filter(|n| n.has_tag_name("dict")) {
         let get = |key: &str| {
             item.children()
@@ -157,7 +121,10 @@ fn installed_sizes(db: &str) -> Result<HashMap<String, (String, u64)>, String> {
         };
         if let (Some(id), Some(size)) = (get("pkgver"), get("installed_size")) {
             sizes.insert(
-                split_id(id)?.0.to_owned(),
+                software::split_preview_package_identifier(id)
+                    .map_err(|e| e.message)?
+                    .0
+                    .to_owned(),
                 (id.to_owned(), size.parse().map_err(|_| "Invalid installed size")?),
             );
         }
@@ -165,55 +132,14 @@ fn installed_sizes(db: &str) -> Result<HashMap<String, (String, u64)>, String> {
     Ok(sizes)
 }
 
-fn summarize(text: &str, installed: &HashMap<String, (String, u64)>) -> Result<Preview, String> {
-    let mut plan = Preview {
-        rows: Vec::new(),
-        download: 0,
-        disk_change: 0,
-    };
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        // -M announces remote index downloads on stdout before the dry run.
-        if line.starts_with("[*] Updating repository ") {
-            continue;
-        }
-        let columns: Vec<_> = line.split_whitespace().collect();
-        let [id, action, _arch, repo, size, archive] = columns.as_slice() else {
-            return Err(format!("Unexpected XBPS transaction row: {line}"));
-        };
-        let size = size.parse::<u64>().map_err(|_| "Invalid installed size")?;
-        let archive = archive.parse::<u64>().map_err(|_| "Invalid download size")?;
-        // A local repository supplies its archive without a network transfer.
-        let remote_bytes = if repo.contains("://") { u128::from(archive) } else { 0 };
-        let (name, _) = split_id(id)?;
-        let mut label = format!("{action}   {id}");
-        match *action {
-            "install" => {
-                plan.disk_change += i128::from(size);
-                plan.download += remote_bytes;
-            }
-            "update" | "reinstall" | "downgrade" => {
-                let (old_id, old_size) = installed
-                    .get(name)
-                    .ok_or_else(|| format!("Installed size unavailable for {name}. Refresh the preview."))?;
-                plan.disk_change += i128::from(size) - i128::from(*old_size);
-                plan.download += remote_bytes;
-                label = format!("{action}   {old_id} → {id}");
-            }
-            "remove" => plan.disk_change -= i128::from(size),
-            "configure" | "hold" => (),
-            other => return Err(format!("Unknown XBPS transaction action: {other}")),
-        }
-        plan.rows.push(label);
-    }
-    Ok(plan)
-}
-
 pub fn preview(op: &Operation) -> Result<Preview, String> {
-    let (tool, args) = op.system_command(true)?;
+    let dry_run = op.dry_run();
+    dry_run.validate().map_err(|e| e.message)?;
+    let index_missing = dry_run.reads_indexes_from_disk() && software::needs_index().map_err(|e| e.message)?;
+    let (tool, args) = dry_run.command(index_missing).map_err(|e| e.message)?;
     let text = output(tool, &args)?;
-    let db =
-        fs::read_to_string("/var/db/xbps/pkgdb-0.38.plist").map_err(|e| format!("Reading installed sizes: {e}"))?;
-    summarize(&text, &installed_sizes(&db)?)
+    let db = fs::read_to_string(software::PACKAGE_DATABASE).map_err(|e| format!("Reading installed sizes: {e}"))?;
+    software::summarize_dry_run(&text, &installed_sizes(&db)?).map_err(|e| e.message)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,14 +162,14 @@ impl VendorOperation {
 }
 
 pub fn vendor_list() -> Result<VendorAppList, String> {
-    vendor_apps::list().map_err(|e| e.message)
+    crowbar_vendor_apps::list().map_err(|e| e.message)
 }
 
 pub fn vendor_show(name: &str) -> Result<VendorAppDetails, String> {
-    vendor_apps::show(name).map_err(|e| e.message)
+    crowbar_vendor_apps::show(name).map_err(|e| e.message)
 }
 
-/// Carries out a vendor-app install, update, or remove through `crowbar-actions`,
+/// Carries out a vendor-app install, update, or remove through `crowbar-vendor-apps`,
 /// streaming live progress (and any root-helper output for `[root]` recipes)
 /// into `progress`.
 pub fn vendor_execute(op: &VendorOperation, progress: impl FnMut(&str)) -> Result<(), String> {
@@ -253,12 +179,18 @@ pub fn vendor_execute(op: &VendorOperation, progress: impl FnMut(&str)) -> Resul
 /// Same as [`vendor_execute`] targeting an explicit root helper socket path (for tests).
 pub fn vendor_execute_at(socket: &Path, op: &VendorOperation, mut progress: impl FnMut(&str)) -> Result<(), String> {
     let err = match op {
-        VendorOperation::Install(name) => vendor_apps::install_at(socket, name, |_, chunk| progress(chunk)).map(|_| ()),
-        VendorOperation::Update(name) => {
-            vendor_apps::update_at(socket, std::slice::from_ref(name), |_, chunk| progress(chunk)).map(|_| ())
+        VendorOperation::Install(name) => {
+            crowbar_vendor_apps::install_at(socket, name, |_, chunk| progress(chunk)).map(|_| ())
         }
-        VendorOperation::UpdateAll => vendor_apps::update_at(socket, &[], |_, chunk| progress(chunk)).map(|_| ()),
-        VendorOperation::Remove(name) => vendor_apps::remove_at(socket, name, |_, chunk| progress(chunk)).map(|_| ()),
+        VendorOperation::Update(name) => {
+            crowbar_vendor_apps::update_at(socket, std::slice::from_ref(name), |_, chunk| progress(chunk)).map(|_| ())
+        }
+        VendorOperation::UpdateAll => {
+            crowbar_vendor_apps::update_at(socket, &[], |_, chunk| progress(chunk)).map(|_| ())
+        }
+        VendorOperation::Remove(name) => {
+            crowbar_vendor_apps::remove_at(socket, name, |_, chunk| progress(chunk)).map(|_| ())
+        }
     };
     err.map_err(|e| match e.kind {
         ErrorKind::PermissionDenied => e.message,
@@ -276,7 +208,7 @@ pub fn execute(op: &Operation, progress: impl FnMut(&str)) -> Result<(), String>
 
 /// Same as [`execute`] targeting an explicit root helper socket path (for tests).
 pub fn execute_at(socket: &Path, op: &Operation, mut progress: impl FnMut(&str)) -> Result<(), String> {
-    op.command(false)?;
+    op.validate()?;
     let res = match op {
         Operation::Install(name) => software::install_at(socket, std::slice::from_ref(name), None, |_, chunk| {
             progress(chunk);
@@ -299,33 +231,17 @@ pub fn execute_at(socket: &Path, op: &Operation, mut progress: impl FnMut(&str))
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            static SEQ: AtomicU64 = AtomicU64::new(0);
-            let id = SEQ.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("cb-sw-tx-{}-{label}-{id}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    fn summarize(text: &str, installed: &InstalledSizes) -> Result<Preview, String> {
+        software::summarize_dry_run(text, installed).map_err(|e| e.message)
     }
 
     #[test]
     fn search_and_details_use_crowbar_actions_for_results_older_versions_empty_and_missing() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = TempDir::new("search-details");
-        let script = dir.0.join("fake-xbps-query.sh");
+        let dir = tempfile::Builder::new().prefix("cb-sw-tx-").tempdir().unwrap();
+        let script = dir.path().join("fake-xbps-query.sh");
         fs::write(
             &script,
             r#"#!/bin/sh
@@ -480,6 +396,62 @@ esac
             assert!(summarize(row, &sizes).is_err());
         }
     }
+
+    #[test]
+    fn the_database_gives_each_package_with_a_size_and_refuses_what_it_cannot_read() {
+        let sizes = installed_sizes(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>tool</key>
+	<dict>
+		<key>installed_size</key>
+		<integer>100</integer>
+		<key>pkgver</key>
+		<string>tool-1_1</string>
+	</dict>
+	<key>font-util</key>
+	<dict>
+		<key>pkgver</key>
+		<string>font-util-1.4.1_1</string>
+		<key>installed_size</key>
+		<integer>7</integer>
+	</dict>
+	<key>meta</key>
+	<dict>
+		<key>pkgver</key>
+		<string>meta-1_1</string>
+	</dict>
+</dict>
+</plist>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            sizes,
+            InstalledSizes::from([
+                ("tool".to_owned(), ("tool-1_1".to_owned(), 100)),
+                ("font-util".to_owned(), ("font-util-1.4.1_1".to_owned(), 7)),
+            ])
+        );
+        for (db, message) in [
+            ("<plist><array/></plist>", "Missing XBPS database dictionary"),
+            ("<plist/>", "Missing XBPS database dictionary"),
+            (
+                "<plist><dict><key>a</key><dict><key>pkgver</key><string>a-1</string><key>installed_size</key><integer>big</integer></dict></dict></plist>",
+                "Invalid installed size",
+            ),
+            (
+                "<plist><dict><key>a</key><dict><key>pkgver</key><string>a</string><key>installed_size</key><integer>1</integer></dict></dict></plist>",
+                "Invalid XBPS package identifier: a",
+            ),
+        ] {
+            assert_eq!(installed_sizes(db).unwrap_err(), message, "{db:?}");
+        }
+        let unreadable = installed_sizes("not xml").unwrap_err();
+        assert!(unreadable.starts_with("Reading XBPS database: "), "{unreadable}");
+    }
+
     #[test]
     fn unreachable_repository_with_zero_exit_is_an_error() {
         use std::os::unix::process::ExitStatusExt;
@@ -496,18 +468,54 @@ esac
     }
 
     #[test]
-    fn only_valid_package_operands_reach_interactive_commands() {
-        for name in ["--repository", "./tool", "-y", "a b", ""] {
-            assert!(Operation::Install(name.into()).command(false).is_err());
-        }
-        for op in [
-            Operation::Updates,
-            Operation::Remove("test-thing".into()),
-            Operation::Install("libc++".into()),
+    fn check_output_treats_xbps_stderr_error_markers_as_failures() {
+        use std::os::unix::process::ExitStatusExt;
+        for (stderr, is_err) in [
+            ("", false),
+            ("warning: benign notice\n", false),
+            ("ERROR: failed to open repository: Input/output error", true),
+            ("ERROR:", true),
+            ("  ERROR: indented\n", false),
+            ("prefix ERROR: mid-line\n", false),
+            ("ok line\nERROR: second line\n", true),
+            ("[*] Updating repository\nmirror failed to fetch index\n", true),
+            ("Failed to fetch (capitalized)\n", false),
         ] {
-            assert!(op.command(true).unwrap().1.contains(&"-n"));
-            assert!(!op.command(false).unwrap().1.contains(&"-y"));
+            let out = std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: b"ok".to_vec(),
+                stderr: stderr.as_bytes().to_vec(),
+            };
+            let res = check_output("xbps-install", out);
+            assert_eq!(res.is_err(), is_err, "stderr={stderr:?}, res={res:?}");
         }
+    }
+
+    #[test]
+    fn only_valid_package_names_reach_a_dry_run_or_the_root_helper() {
+        let sock = PathBuf::from("/tmp/cb-sw-invalid-name-unused.sock");
+        for name in ["--repository", "./tool", "-y", "a b", ""] {
+            for op in [Operation::Install(name.into()), Operation::Remove(name.into())] {
+                assert_eq!(op.dry_run_command().unwrap_err(), "Invalid package name");
+                assert_eq!(execute_at(&sock, &op, |_| {}).unwrap_err(), "Invalid package name");
+            }
+        }
+    }
+
+    #[test]
+    fn each_operation_builds_its_dry_run_command() {
+        assert_eq!(
+            Operation::Updates.dry_run_command().unwrap(),
+            ("/usr/bin/xbps-install", vec!["-M", "-u", "-n"])
+        );
+        assert_eq!(
+            Operation::Remove("test-thing".into()).dry_run_command().unwrap(),
+            ("/usr/bin/xbps-remove", vec!["-R", "-n", "--", "test-thing"])
+        );
+        assert_eq!(
+            Operation::Install("libc++".into()).dry_run_command().unwrap(),
+            ("/usr/bin/xbps-install", vec!["-n", "--", "libc++"])
+        );
     }
 
     #[test]

@@ -15,7 +15,8 @@
 //!
 //! A service taken down on purpose (`sv down`) neither starts nor fails.
 
-use crate::inotify::Inotify;
+use crowbar_fs::inotify::Inotify;
+use crowbar_protocol::service_report::{self as base_report, StateWord};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -23,11 +24,11 @@ use std::path::{Path, PathBuf};
 /// The most of the report Lever reads. `crowbar-monitor-status` writes at most 64 KiB.
 const MAX_REPORT: u64 = 128 * 1024;
 /// The longest service name Lever takes from the report.
-pub const MAX_NAME: usize = 64;
+pub(crate) const MAX_NAME: usize = 64;
 
 /// How one service stands in one report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ServiceState {
+pub(crate) struct ServiceState {
     pub running: bool,
     pub pid: Option<u32>,
     /// runit wants it up: it was not taken down on purpose.
@@ -36,13 +37,13 @@ pub struct ServiceState {
 
 /// What happened to a service between two reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Change {
+pub(crate) enum Change {
     Started,
     Failed,
 }
 
 impl Change {
-    pub fn event_name(self) -> &'static str {
+    pub(crate) fn event_name(self) -> &'static str {
         match self {
             Self::Started => "service_started",
             Self::Failed => "service_failed",
@@ -52,7 +53,7 @@ impl Change {
 
 /// Whether `name` is a service name Lever passes on: a runit service
 /// directory's name, of letters, digits, and `._@+-`.
-pub fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_NAME
         && !name.starts_with('.')
@@ -64,26 +65,26 @@ pub fn valid_name(name: &str) -> bool {
 /// Reads one line `sv status` prints, as
 /// `run: /var/service/sshd: (pid 812) 4021s; run: log: (pid 811) 4021s`.
 fn parse_line(line: &str) -> Option<(String, ServiceState)> {
-    let (state, rest) = line.split_once(": ")?;
-    let running = match state {
-        "run" => true,
-        "down" | "finish" => false,
-        _ => return None,
+    let line = base_report::parse_line(line)?;
+    let running = match line.state? {
+        StateWord::Run => true,
+        StateWord::Down | StateWord::Finish => false,
     };
-    let (path, rest) = rest.split_once(": ")?;
-    if path.split('/').any(|part| part == "..") {
+    let status = line.status?;
+    if line.path.split('/').any(|part| part == "..") {
         return None;
     }
-    let name = path.rsplit('/').next()?;
+    let name = line.path.rsplit('/').next()?;
     if !valid_name(name) {
         return None;
     }
     // Strip trailing `; run: log: ...` status segment.
-    let main = rest.split(';').next().unwrap_or("");
-    let pid = main
-        .strip_prefix("(pid ")
-        .and_then(|r| r.split_once(')'))
-        .and_then(|(n, _)| n.parse::<u32>().ok());
+    let main = status.text.split(';').next().unwrap_or("");
+    let pid = status.own.and_then(|own| own.pid).or_else(|| {
+        main.strip_prefix("(pid ")
+            .and_then(|r| r.split_once(')'))
+            .and_then(|(n, _)| n.parse::<u32>().ok())
+    });
     // In runit `sv status`, a live PID implies want-up unless ", want down" appears; without a PID it implies want-down unless ", want up" appears.
     let want_up = if pid.is_some() {
         !main.contains(", want down")
@@ -94,7 +95,7 @@ fn parse_line(line: &str) -> Option<(String, ServiceState)> {
 }
 
 /// Reads a whole report. A service named twice keeps its first line.
-pub fn parse(text: &str) -> BTreeMap<String, ServiceState> {
+pub(crate) fn parse(text: &str) -> BTreeMap<String, ServiceState> {
     let mut services = BTreeMap::new();
     for line in text.lines() {
         if let Some((name, state)) = parse_line(line.trim()) {
@@ -108,7 +109,7 @@ pub fn parse(text: &str) -> BTreeMap<String, ServiceState> {
 /// `before` said of a service `now` leaves out. `crowbar-monitor-status`
 /// cuts `sv status` off after 3 s, so a report may be short; a service it
 /// leaves out has not started again when the next one names it.
-pub fn merge(
+pub(crate) fn merge(
     mut before: BTreeMap<String, ServiceState>,
     now: BTreeMap<String, ServiceState>,
 ) -> BTreeMap<String, ServiceState> {
@@ -117,7 +118,10 @@ pub fn merge(
 }
 
 /// What changed from `before` to `now`, in the order of the services' names.
-pub fn changes(before: &BTreeMap<String, ServiceState>, now: &BTreeMap<String, ServiceState>) -> Vec<(String, Change)> {
+pub(crate) fn changes(
+    before: &BTreeMap<String, ServiceState>,
+    now: &BTreeMap<String, ServiceState>,
+) -> Vec<(String, Change)> {
     let mut out = Vec::new();
     for (name, new) in now {
         let Some(old) = before.get(name) else {
@@ -146,7 +150,7 @@ pub fn changes(before: &BTreeMap<String, ServiceState>, now: &BTreeMap<String, S
 }
 
 /// Reads the report at `path`, at most [`MAX_REPORT`] of it.
-pub fn read(path: &Path) -> std::io::Result<String> {
+pub(crate) fn read(path: &Path) -> std::io::Result<String> {
     let mut text = String::new();
     std::fs::File::open(path)?.take(MAX_REPORT).read_to_string(&mut text)?;
     Ok(text)
@@ -154,13 +158,13 @@ pub fn read(path: &Path) -> std::io::Result<String> {
 
 /// Watches the report's directory, as `crowbar-monitor-status` puts each
 /// report in place with a rename.
-pub struct ReportWatcher {
+pub(crate) struct ReportWatcher {
     inotify: Inotify,
     path: PathBuf,
 }
 
 impl ReportWatcher {
-    pub fn open(path: &Path) -> std::io::Result<Self> {
+    pub(crate) fn open(path: &Path) -> std::io::Result<Self> {
         let dir = path
             .parent()
             .filter(|d| !d.as_os_str().is_empty())
@@ -177,18 +181,18 @@ impl ReportWatcher {
         })
     }
 
-    pub fn raw_fd(&self) -> std::os::fd::RawFd {
+    pub(crate) fn raw_fd(&self) -> std::os::fd::RawFd {
         self.inotify.raw_fd()
     }
 
     /// Whether a new report is in place since the last look.
-    pub fn changed(&self) -> bool {
+    pub(crate) fn changed(&self) -> bool {
         let name = self.path.file_name();
         let batch = self.inotify.read(64 * 1024);
         batch.overflowed || batch.more || batch.events.iter().any(|e| e.name.as_deref() == name)
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 }
@@ -229,6 +233,197 @@ run: /var/service/../../etc: (pid 1) 1s
         assert!(!services.contains_key("gone"));
         assert!(!services.contains_key("etc") && !services.contains_key(".."));
         assert_eq!(services.len(), 6);
+    }
+
+    type Yield = Option<(&'static str, bool, Option<u32>, bool)>;
+
+    const LINES: [(&str, Yield); base_report::TABLE_LINES.len()] = [
+        (
+            "run: /var/service/sshd: (pid 812) 3600s",
+            Some(("sshd", true, Some(812), true)),
+        ),
+        ("down: /var/service/cups: 5s", Some(("cups", false, None, false))),
+        (
+            "down: /var/service/cups: 5s, normally up",
+            Some(("cups", false, None, false)),
+        ),
+        (
+            "down: /var/service/cups: 5s, normally up, want up",
+            Some(("cups", false, None, true)),
+        ),
+        (
+            "run: /var/service/old: (pid 77) 3s, want down",
+            Some(("old", true, Some(77), false)),
+        ),
+        (
+            "run: /var/service/extra: (pid 1211) 50s, normally down",
+            Some(("extra", true, Some(1211), true)),
+        ),
+        (
+            "run: /var/service/iwd: (pid 900) 30s, paused",
+            Some(("iwd", true, Some(900), true)),
+        ),
+        (
+            "run: /var/service/iwd: (pid 900) 30s, paused, want down, got TERM",
+            Some(("iwd", true, Some(900), false)),
+        ),
+        (
+            "finish: /var/service/dhcpcd: (pid 77) 1s",
+            Some(("dhcpcd", false, Some(77), true)),
+        ),
+        (
+            "finish: /var/service/dhcpcd: (pid 78) 0s, want down",
+            Some(("dhcpcd", false, Some(78), false)),
+        ),
+        (
+            "run: /var/service/worker: metrics: (pid 7) 4s",
+            Some(("worker", true, None, false)),
+        ),
+        ("down: /var/service/a: b: 2s, want up", Some(("a", false, None, true))),
+        (
+            "down: /var/service/a: b;c: 2s, want up",
+            Some(("a", false, None, false)),
+        ),
+        (
+            "run: /var/service/sshd: (pid 812) 3600s; run: log: (pid 811) 3600s",
+            Some(("sshd", true, Some(812), true)),
+        ),
+        (
+            "down: /var/service/cups: 5s, normally up; run: log: (pid 811) 3600s, want down",
+            Some(("cups", false, None, false)),
+        ),
+        (
+            "run: /var/service/x: (pid 5) 3s;, want down",
+            Some(("x", true, Some(5), true)),
+        ),
+        ("", None),
+        ("   ", None),
+        (
+            "fail: /var/service/gone: unable to change to service directory: file does not exist",
+            None,
+        ),
+        (
+            "warning: /var/service/odd: unable to open supervise/ok: file does not exist",
+            None,
+        ),
+        ("timeout 3 got cut here", None),
+        ("error: stray: words from sv's stderr", None),
+        ("run: /var/service/x: (pid abc) 5s", Some(("x", true, None, false))),
+        (
+            "run: /var/service/x: (pid 4294967296) 5s",
+            Some(("x", true, None, false)),
+        ),
+        ("run: /var/service/x: (pid 81", Some(("x", true, None, false))),
+        ("run: /var/service/x: (pid 812)", Some(("x", true, Some(812), true))),
+        ("run: /var/service/x: (pid 812)3s", Some(("x", true, Some(812), true))),
+        ("run: /var/service/x: (pid 5)) 3s", Some(("x", true, Some(5), true))),
+        ("down: /var/service/x: abcs, want up", Some(("x", false, None, true))),
+        ("run: /var/service/x: (pid 5) 3", Some(("x", true, Some(5), true))),
+        (
+            "run: /var/service/x: (pid 5) 3s extra",
+            Some(("x", true, Some(5), true)),
+        ),
+        (
+            "down: /var/service/x: 5s, want upstairs",
+            Some(("x", false, None, true)),
+        ),
+        (
+            "run: /var/service/x: (pid 5) 3s, want down, want up",
+            Some(("x", true, Some(5), false)),
+        ),
+        (
+            "run: /var/service/worker+metrics: (pid 6) 3s",
+            Some(("worker+metrics", true, Some(6), true)),
+        ),
+        ("run: /var/service/a b: (pid 6) 3s", None),
+        ("run: /var/service/.hidden: (pid 6) 3s", None),
+        ("run: sshd-bare: (pid 3) 1s", Some(("sshd-bare", true, Some(3), true))),
+        ("run: /etc/sv/dbus: (pid 4) 1s", Some(("dbus", true, Some(4), true))),
+        ("run: /var/service/a/b: (pid 1) 1s", Some(("b", true, Some(1), true))),
+        ("run: /var/service/../etc: (pid 1) 1s", None),
+        ("run: /var/service/x", None),
+        ("run: /var/service/x:", None),
+        ("run: ", None),
+        (" run: /var/service/x: (pid 1) 1s", Some(("x", true, Some(1), true))),
+        ("down: /var/service/x: 5s ", Some(("x", false, None, false))),
+        ("run:/var/service/x: (pid 1) 1s", None),
+    ];
+
+    fn yielded(report: &str) -> Vec<(String, bool, Option<u32>, bool)> {
+        parse(report)
+            .into_iter()
+            .map(|(name, state)| (name, state.running, state.pid, state.want_up))
+            .collect()
+    }
+
+    #[test]
+    fn each_line_of_the_table_yields_what_it_did() {
+        for line in base_report::TABLE_LINES {
+            let (_, expected) = LINES
+                .into_iter()
+                .find(|(recorded, _)| *recorded == line)
+                .unwrap_or_else(|| panic!("nothing is recorded for {line:?}"));
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|(name, running, pid, want_up)| (name.to_string(), running, pid, want_up))
+                .collect();
+            assert_eq!(yielded(&format!("{line}\n")), expected, "{line:?}");
+            assert_eq!(yielded(line), expected, "{line:?} with no newline");
+        }
+    }
+
+    #[test]
+    fn a_name_is_taken_up_to_its_longest_and_no_longer() {
+        for (len, taken) in [(MAX_NAME, true), (MAX_NAME + 1, false), (255, false), (256, false)] {
+            let name = "n".repeat(len);
+            let services = parse(&format!("run: /var/service/{name}: (pid 9) 1s\n"));
+            assert_eq!(services.contains_key(&name), taken, "{len}");
+            assert_eq!(services.len(), usize::from(taken), "{len}");
+        }
+    }
+
+    #[test]
+    fn a_report_is_read_past_what_base_publishes_and_cut_at_lever_s_own_limit() {
+        let path = std::env::temp_dir().join(format!("crowbar-lever-service-report-{}", std::process::id()));
+        let line = |i: usize| format!("run: /var/service/s{i:05}: (pid {}) 1s\n", 10_000 + i);
+        let mut text = String::new();
+        let mut starts = Vec::new();
+        while text.len() <= MAX_REPORT as usize + 1024 {
+            starts.push(text.len());
+            text.push_str(&line(starts.len() - 1));
+        }
+        std::fs::write(&path, &text).unwrap();
+        let got = read(&path);
+        let _ = std::fs::remove_file(&path);
+        let got = got.unwrap();
+        assert_eq!(got, text[..MAX_REPORT as usize]);
+
+        let services = parse(&got);
+        let past_what_base_publishes = starts.iter().position(|&at| at > 64 * 1024).unwrap();
+        assert!(services.contains_key(&format!("s{past_what_base_publishes:05}")));
+        let whole = starts
+            .iter()
+            .filter(|&&at| at + line(0).len() <= MAX_REPORT as usize)
+            .count();
+        assert_eq!(
+            services[&format!("s{:05}", whole - 1)].pid,
+            Some(10_000 + whole as u32 - 1)
+        );
+        assert!(
+            got.ends_with(&format!("s{whole:05}: (pid {}", 10_000 + whole)),
+            "{}",
+            &got[got.len() - 41..]
+        );
+        assert_eq!(
+            services[&format!("s{whole:05}")],
+            ServiceState {
+                running: true,
+                pid: None,
+                want_up: false
+            }
+        );
+        assert!(!services.contains_key(&format!("s{:05}", whole + 1)));
+        assert_eq!(services.len(), whole + 1);
     }
 
     #[test]

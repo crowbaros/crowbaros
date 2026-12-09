@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
 use crate::metrics::*;
+use rustix::{
+    io::Errno,
+    process::{Pid, PidfdFlags, pidfd_open, pidfd_send_signal},
+};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::Path,
     process::{Command, Stdio},
     sync::mpsc,
@@ -286,18 +289,15 @@ fn rates(
     (Some(r), Some(w))
 }
 fn page_size() -> u64 {
-    // SAFETY: sysconf takes a constant selector and does not access pointers.
-    let n = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let n = rustix::param::page_size();
     if n > 0 { n as u64 } else { 4096 }
 }
 fn clock_ticks() -> u64 {
-    // SAFETY: sysconf takes a constant selector and does not access pointers.
-    let n = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    if n > 0 { n as u64 } else { 100 }
+    let n = rustix::param::clock_ticks_per_second();
+    if n > 0 { n } else { 100 }
 }
 pub fn person_uid() -> u32 {
-    // SAFETY: geteuid has no arguments or memory requirements.
-    unsafe { libc::geteuid() }
+    rustix::process::geteuid().as_raw()
 }
 fn read_process(path: &Path) -> io::Result<Process> {
     parse_process(&read(path.join("stat"))?, &read(path.join("status"))?, page_size())
@@ -316,36 +316,21 @@ pub fn signal_process(selected: &Process, signal: Signal) -> Result<(), String> 
     if !can_signal(selected, uid, std::process::id()) {
         return Err("Only your own running processes can be ended.".into());
     }
-    // SAFETY: pidfd_open takes a positive PID and zero flags; no pointers.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, selected.pid as libc::pid_t, 0u32) };
-    if fd < 0 {
-        return Err(format!("Could not open the process: {}", io::Error::last_os_error()));
-    }
-    // SAFETY: syscall returned a new, owned descriptor. RAII closes it once.
-    let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+    let fd = i32::try_from(selected.pid)
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or(Errno::INVAL)
+        .and_then(|pid| pidfd_open(pid, PidfdFlags::empty()))
+        .map_err(|e| format!("Could not open the process: {}", io::Error::from(e)))?;
     let current = read_process(&Path::new("/proc").join(selected.pid.to_string())).map_err(|e| e.to_string())?;
     if current.start != selected.start || !can_signal(&current, uid, std::process::id()) {
         return Err("The process changed or is no longer yours. Select it again.".into());
     }
     let sig = match signal {
-        Signal::Terminate => libc::SIGTERM,
-        Signal::Kill => libc::SIGKILL,
+        Signal::Terminate => rustix::process::Signal::TERM,
+        Signal::Kill => rustix::process::Signal::KILL,
     };
-    // SAFETY: valid owned pidfd, supported signal, null siginfo requests kernel defaults.
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_pidfd_send_signal,
-            fd.as_raw_fd(),
-            sig,
-            std::ptr::null::<libc::siginfo_t>(),
-            0u32,
-        )
-    };
-    if result < 0 {
-        Err(format!("Could not end the process: {}", io::Error::last_os_error()))
-    } else {
-        Ok(())
-    }
+    pidfd_send_signal(&fd, sig).map_err(|e| format!("Could not end the process: {}", io::Error::from(e)))
 }
 
 fn number(path: impl AsRef<Path>) -> Option<u64> {
@@ -445,13 +430,7 @@ fn details() -> Details {
     }
 }
 fn root_usage() -> io::Result<String> {
-    let mut out = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: '/' is NUL-terminated; out points to sufficient writable storage.
-    if unsafe { libc::statvfs(c"/".as_ptr(), out.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: statvfs initialized the structure on success.
-    let s = unsafe { out.assume_init() };
+    let s = rustix::fs::statvfs("/")?;
     let total = s.f_blocks.saturating_mul(s.f_frsize);
     let free = s.f_bfree.saturating_mul(s.f_frsize);
     let available = s.f_bavail.saturating_mul(s.f_frsize);
@@ -581,7 +560,10 @@ mod tests {
         let p = read_process(&Path::new("/proc").join(child.id().to_string())).unwrap();
         signal_process(&p, Signal::Kill).unwrap();
         use std::os::unix::process::ExitStatusExt;
-        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+        assert_eq!(
+            child.wait().unwrap().signal(),
+            Some(rustix::process::Signal::KILL.as_raw())
+        );
     }
     #[test]
     fn root_and_self_are_refused() {

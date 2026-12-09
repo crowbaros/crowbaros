@@ -19,7 +19,7 @@ const REQUEST: &[u8] = b"ctrl-alt-del\n";
 
 /// Whether a peer with this user ID, saying what `stream` holds, is the
 /// compositor saying `ctrl-alt-del`. Only the compositor's is read.
-pub fn heard(peer: u32, compositor_uid: u32, stream: &mut impl Read) -> bool {
+fn heard(peer: u32, compositor_uid: u32, stream: &mut impl Read) -> bool {
     if peer != compositor_uid {
         return false;
     }
@@ -28,7 +28,7 @@ pub fn heard(peer: u32, compositor_uid: u32, stream: &mut impl Read) -> bool {
 }
 
 /// Answers one connection, and reboots if the compositor asked.
-pub fn serve_one(listener: &UnixListener, compositor_uid: u32, reboot: &mut impl FnMut()) {
+fn serve_one(listener: &UnixListener, compositor_uid: u32, reboot: &mut impl FnMut()) {
     let Ok((mut connection, _)) = listener.accept() else {
         return;
     };
@@ -44,7 +44,7 @@ pub fn serve_one(listener: &UnixListener, compositor_uid: u32, reboot: &mut impl
 }
 
 /// `crowbar-ctrl-alt-del`, as runit starts it.
-pub fn main(args: &[String]) -> Result<(), String> {
+pub(crate) fn main(args: &[String]) -> Result<(), String> {
     if !args.is_empty() {
         return Err("usage: crowbar-ctrl-alt-del".into());
     }
@@ -73,6 +73,18 @@ mod tests {
     }
 
     #[test]
+    fn the_request_it_takes_is_fulcrums_reboot_shortcut_message() {
+        let message: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../compositor/tests/fixtures/ctrl-alt-del/ctrl-alt-del.request.txt"
+        ));
+        assert_eq!(REQUEST, message);
+        assert!(said(message, COMPOSITOR));
+        assert!(!said(&message[..message.len() - 1], COMPOSITOR));
+        assert!(!said(message, COMPOSITOR + 1));
+    }
+
+    #[test]
     fn anyone_else_or_anything_else_is_not() {
         assert!(!said(b"ctrl-alt-del\n", 1003));
         assert!(!said(b"ctrl-alt-del\n", 1001));
@@ -83,8 +95,8 @@ mod tests {
     }
 
     fn rebooted_over_socket(data: &'static [u8], compositor_uid: u32) -> bool {
-        let dir = crate::sys::tests::TempDir::new();
-        let path = dir.0.join("socket");
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("socket");
         let listener = UnixListener::bind(&path).unwrap();
         let sender = std::thread::spawn(move || {
             let mut stream = UnixStream::connect(&path).unwrap();

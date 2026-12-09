@@ -1,0 +1,133 @@
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
+
+use crate::model::ids::ClientId;
+
+/// How long Agent input stays held in a window (and its app process) after the
+/// person's last key or pointer button there (ADR 0046).
+pub const HUMAN_HOLD_DURATION: Duration = Duration::from_secs(2);
+
+/// Identifies an app process for the "person wins" human-input hold (ADR 0046).
+/// External processes group by kernel PID so multiple Wayland connections from
+/// one process share a hold; in-process test clients group by `ClientId`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ProcessKey {
+    Pid(u32),
+    Client(ClientId),
+}
+
+/// A key or pointer button the person pressed, by its evdev code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum HumanInput {
+    Key(u32),
+    Button(u32),
+}
+
+/// The app processes the person has stepped in to, where Agent input is
+/// held until the quiet period after their last key or button there.
+pub(crate) struct HumanHolds {
+    /// Per-process quiet deadlines while the person stepped in with a key or click.
+    holds: HashMap<ProcessKey, Instant>,
+    /// The app process each key or button the person holds down went to, so
+    /// its release starts the quiet period there however long it was held.
+    presses: HashMap<HumanInput, ProcessKey>,
+    /// Quiet period duration for human-input holds (defaults to [`HUMAN_HOLD_DURATION`]).
+    duration: Duration,
+}
+
+impl Default for HumanHolds {
+    fn default() -> Self {
+        Self {
+            holds: HashMap::new(),
+            presses: HashMap::new(),
+            duration: HUMAN_HOLD_DURATION,
+        }
+    }
+}
+
+impl HumanHolds {
+    /// Whether the person holds `pkey` via an active key or button or an
+    /// unexpired quiet period, refreshing or pruning its deadline.
+    pub(crate) fn is_held(&mut self, pkey: ProcessKey, now: Instant) -> bool {
+        if self.presses.values().any(|held| *held == pkey) {
+            self.holds.insert(pkey, now + self.duration);
+            return true;
+        }
+        if let Some(&until) = self.holds.get(&pkey) {
+            if until > now {
+                return true;
+            }
+            self.holds.remove(&pkey);
+        }
+        false
+    }
+
+    /// Holds `pkey` for the person's press, tracking `input` if given so its
+    /// release restarts the quiet period there.
+    pub(crate) fn press(&mut self, pkey: ProcessKey, input: Option<HumanInput>, now: Instant) {
+        if let Some(input) = input {
+            self.presses.insert(input, pkey);
+        }
+        self.holds.insert(pkey, now + self.duration);
+    }
+
+    /// Stops tracking `input` as held in any app process.
+    pub(crate) fn forget_press(&mut self, input: HumanInput) {
+        self.presses.remove(&input);
+    }
+
+    /// Releases `input` and restarts the quiet period on the process it was
+    /// pressed in. Returns whether `input` was held in a process.
+    pub(crate) fn release(&mut self, input: HumanInput, now: Instant) -> bool {
+        if let Some(pkey) = self.presses.remove(&input) {
+            self.holds.insert(pkey, now + self.duration);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Stops tracking held pointer buttons and returns whether any were
+    /// forgotten.
+    pub(crate) fn forget_button_presses(&mut self) -> bool {
+        let before = self.presses.len();
+        self.presses.retain(|input, _| !matches!(input, HumanInput::Button(_)));
+        self.presses.len() < before
+    }
+
+    /// Drops holds and presses for every process not in `live`.
+    pub(crate) fn retain_processes(&mut self, live: &HashSet<ProcessKey>) {
+        self.holds.retain(|pk, _| live.contains(pk));
+        self.presses.retain(|_, pk| live.contains(pk));
+    }
+
+    /// Overrides the quiet period duration (for tests).
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_duration(&mut self, duration: Duration) {
+        self.duration = duration;
+    }
+
+    /// Prunes expired human holds and returns the set of process keys currently
+    /// held by real human input.
+    pub(crate) fn active_keys(&mut self, now: Instant) -> HashSet<ProcessKey> {
+        let mut active: HashSet<ProcessKey> = self.presses.values().copied().collect();
+        self.holds.retain(|pkey, until| active.contains(pkey) || *until > now);
+        active.extend(self.holds.keys().copied());
+        active
+    }
+
+    /// Earliest quiet-period expiry among processes that have no key or button
+    /// currently held down. Processes with an active press stay held until the
+    /// release arrives (which refreshes the deadline and reschedules the timer),
+    /// so excluding them avoids re-arming a past deadline in a busy loop.
+    pub(crate) fn next_expiry(&self) -> Option<Instant> {
+        let pressed: HashSet<ProcessKey> = self.presses.values().copied().collect();
+        self.holds
+            .iter()
+            .filter(|(pkey, _)| !pressed.contains(pkey))
+            .map(|(_, until)| *until)
+            .min()
+    }
+}

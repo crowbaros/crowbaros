@@ -1,0 +1,55 @@
+[graph]
+targets = ["x86_64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+yanked = "deny"
+ignore = []
+
+[licenses]
+confidence-threshold = 0.8
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+deny = [
+    { crate = "smithay", reason = "ADR 0028: Fulcrum is built without Smithay" },
+    { crate = "smithay-client-toolkit", reason = "ADR 0028: Fulcrum uses fulcrum-wire directly" },
+    { crate = "wayland-server", reason = "ADR 0028: Fulcrum implements Wayland protocol handling in-tree" },
+    { crate = "wayland-client", reason = "ADR 0028: Fulcrum uses fulcrum-wire directly" },
+    { crate = "wayland-backend", reason = "ADR 0028: Fulcrum uses fulcrum-wire directly" },
+    { crate = "wayland-protocols", reason = "ADR 0028: Fulcrum generates protocol bindings from protocols/" },
+    { crate = "wayland-protocols-wlr", reason = "ADR 0028: Fulcrum generates protocol bindings from protocols/" },
+    { crate = "wayland-sys", reason = "ADR 0028: Fulcrum does not link libwayland" },
+    { crate = "png", reason = "ADR 0047: Fulcrum never encodes or links PNG" },
+    { crate = "image", reason = "ADR 0047: Fulcrum never pulls image codecs" },
+    { crate = "resvg", reason = "compositor stays free of SVG/rendering stacks" },
+    { crate = "usvg", reason = "compositor stays free of SVG/rendering stacks" },
+    { crate = "fontconfig-sys", reason = "ADR 0055: Fulcrum never uses Fontconfig" },
+    { crate = "yeslogic-fontconfig-sys", reason = "ADR 0055: Fulcrum never uses Fontconfig" },
+    { crate = "freetype-sys", reason = "ADR 0055: Fulcrum shapes text with pure-Rust cosmic-text/swash" },
+    { crate = "gpui-pre", reason = "compositor must stay free of UI crates" },
+    { crate = "gpui-component", reason = "compositor must stay free of UI crates" },
+    { crate = "openssl", reason = "compositor must stay free of TLS/OpenSSL" },
+    { crate = "openssl-sys", reason = "compositor must stay free of TLS/OpenSSL" },
+]
+skip = [
+    { crate = "ttf-parser@0.20.0", reason = "pulled by fontdb 0.16 inside cosmic-text 0.14 alongside ttf-parser 0.21" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -69,59 +69,18 @@
 //! The compositor raises its own descriptor limit to the hard limit when it
 //! starts, so the budgets are a small part of what it has.
 
-use crate::{State, client::ClientId, identity::Identity, shm::Source};
-
-/// Descriptors kept free for the shell and the compositor's own work.
-pub const RESERVE: usize = 64;
-/// Shared-memory pools one client may hold.
-pub const CLIENT_POOLS: usize = 128;
-/// Live `wl_buffer` objects (shared memory or dma-buf) one client may hold at once.
-pub const CLIENT_BUFFERS: usize = 256;
-/// Bytes of shared-memory pools one client may hold mapped: address space,
-/// room for `foot`'s sparse pools of 512 MiB for a window each.
-pub const CLIENT_POOL_BYTES: usize = 8 * 1024 * 1024 * 1024;
-/// Bytes of pixels the compositor may hold for one client's surfaces.
-pub const CLIENT_PIXEL_BYTES: usize = 512 * 1024 * 1024;
-/// Windows one client may hold exported with xdg-foreign, each with a
-/// handle the compositor keeps: many more than an app that asks a portal
-/// for a dialog at a time needs.
-pub const CLIENT_EXPORTS: usize = 256;
-/// Per-thread Wayland sockets Lever may hold open at once (ADR 0047).
-pub const MAX_THREAD_SOCKETS: usize = 64;
-/// Outstanding desktop screencopy frame objects per connection.
-pub const CLIENT_SCREENCOPY_FRAMES: usize = 16;
-/// Active `ext_image_copy_capture_session_v1` objects one client may hold at once.
-pub const CLIENT_CAPTURE_SESSIONS: usize = 16;
-/// Active `ext_image_capture_source_v1` objects one client may hold at once.
-pub const CLIENT_CAPTURE_SOURCES: usize = 64;
-/// Active `ext_foreign_toplevel_list_v1` objects one client may hold at once.
-pub const CLIENT_TOPLEVEL_LISTS: usize = 16;
-/// Active `crowbar_agent_context_v1` objects one client may hold at once.
-pub const CLIENT_AGENT_CONTEXT_WATCHERS: usize = 16;
-/// Active `crowbar_agent_ops_v1` objects one client may hold at once.
-pub const CLIENT_AGENT_OPS_WATCHERS: usize = 16;
-/// Active `crowbar_agent_clipboard_read_v1` objects one client may hold at once.
-pub const CLIENT_AGENT_CLIPBOARD_READS: usize = 4;
-/// Live `crowbar_agent_tree_v1` reads one client may hold at once.
-pub const CLIENT_TREE_READS: usize = 16;
-/// Uncommitted `crowbar_agent_tree_update_v1` changes Lever's bridge may hold at once.
-pub const CLIENT_TREE_UPDATES: usize = 8;
-/// The most nodes Fulcrum holds in one window's tree (#530).
-pub const TREE_NODES: usize = 4096;
-/// The most bytes Fulcrum holds in one window's tree: the text of its nodes,
-/// and a little for each. Small enough that the whole tree, sent to a reader,
-/// stays well under what a client may have waiting.
-pub const TREE_BYTES: usize = 512 * 1024;
-/// The longest role, name, and value a node may carry.
-pub const TREE_ROLE_BYTES: usize = 48;
-pub const TREE_NAME_BYTES: usize = 1024;
-pub const TREE_VALUE_BYTES: usize = 2048;
-
-/// The descriptors this process may hold, as its soft limit says.
-pub fn descriptor_limit() -> usize {
-    let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile);
-    limit.current.map_or(usize::MAX, |current| current as usize)
-}
+pub use crate::model::limits::{
+    CLIENT_AGENT_CLIPBOARD_READS, CLIENT_AGENT_CONTEXT_WATCHERS, CLIENT_AGENT_OPS_WATCHERS, CLIENT_BUFFERS,
+    CLIENT_CAPTURE_SESSIONS, CLIENT_CAPTURE_SOURCES, CLIENT_EXPORTS, CLIENT_PIXEL_BYTES, CLIENT_POOL_BYTES,
+    CLIENT_POOLS, CLIENT_SCREENCOPY_FRAMES, CLIENT_TOPLEVEL_LISTS, CLIENT_TREE_READS, CLIENT_TREE_UPDATES,
+    MAX_THREAD_SOCKETS, OverBudget, RESERVE, TREE_BYTES, TREE_NAME_BYTES, TREE_NODES, TREE_ROLE_BYTES,
+    TREE_VALUE_BYTES, descriptor_limit,
+};
+use crate::{
+    State,
+    identity::Identity,
+    model::{ids::ClientId, shm::Source},
+};
 
 /// Raises this process's soft descriptor limit to its hard limit. The
 /// compositor calls it once, before it listens.
@@ -139,32 +98,6 @@ pub fn raise_descriptor_limit() {
     }
 }
 
-/// Why something was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OverBudget {
-    Reserve,
-    Pools,
-    Buffers,
-    PoolBytes,
-    PixelBytes,
-    Exports,
-    ThreadSockets,
-}
-
-impl std::fmt::Display for OverBudget {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            OverBudget::Reserve => write!(f, "fewer than {RESERVE} descriptors are left"),
-            OverBudget::Pools => write!(f, "the client holds {CLIENT_POOLS} pools"),
-            OverBudget::Buffers => write!(f, "the client holds {CLIENT_BUFFERS} buffers"),
-            OverBudget::PoolBytes => write!(f, "the client holds {CLIENT_POOL_BYTES} bytes of shared memory"),
-            OverBudget::PixelBytes => write!(f, "the client's surfaces hold {CLIENT_PIXEL_BYTES} bytes of pixels"),
-            OverBudget::Exports => write!(f, "the client holds {CLIENT_EXPORTS} exported windows"),
-            OverBudget::ThreadSockets => write!(f, "already holding {MAX_THREAD_SOCKETS} thread sockets"),
-        }
-    }
-}
-
 impl State {
     /// The descriptors the compositor holds now: its event loop's, its
     /// listeners, its per-thread listeners, its connections, the descriptors
@@ -174,11 +107,10 @@ impl State {
     pub fn descriptors_held(&self) -> usize {
         // The event loop's epoll and its waker.
         let own = 2;
-        let listeners = self.listeners.len() + self.thread_socket_count();
+        let listeners = self.listeners.len() + self.thread_sockets.count();
         let connections: usize = self
-            .clients
-            .values()
-            .map(|client| 1 + client.conn.queued_fds() + client.conn.waiting_fds())
+            .connected_clients()
+            .map(|(_, client)| 1 + client.conn.queued_fds() + client.conn.waiting_fds())
             .sum();
         let dmabufs = self
             .buffers
@@ -189,7 +121,7 @@ impl State {
                 .dmabufs
                 .params
                 .keys()
-                .map(|params| self.params_descriptors(*params))
+                .map(|params| self.dmabufs.params_descriptors(*params))
                 .sum::<usize>();
         let held_commits = self.explicit_sync.held.len();
         own + listeners + connections + self.pools.len() + dmabufs + held_commits + self.virtual_keymap_descriptors()
@@ -208,9 +140,7 @@ impl State {
     }
 
     fn is_unprivileged(&self, client_id: ClientId) -> bool {
-        self.clients
-            .get(&client_id)
-            .is_some_and(|client| !client.identity.is_shell())
+        self.client(client_id).is_some_and(|client| !client.identity.is_shell())
     }
 
     /// Whether the compositor may make one more descriptor for a client, or
@@ -274,7 +204,7 @@ impl State {
     /// Whether a client's surfaces may hold `bytes` more of pixels, where a
     /// commit replaces `replaced` bytes.
     pub(crate) fn may_hold_pixels(&self, client_id: ClientId, replaced: usize, bytes: usize) -> Result<(), OverBudget> {
-        let held = self.clients.get(&client_id).map_or(0, |client| client.pixel_bytes);
+        let held = self.client(client_id).map_or(0, |client| client.pixel_bytes);
         if held.saturating_sub(replaced).saturating_add(bytes) > self.pixel_budget {
             return Err(OverBudget::PixelBytes);
         }
@@ -287,7 +217,7 @@ impl State {
             .pools
             .values()
             .filter(|pool| pool.client == client_id)
-            .map(|pool| pool.size())
+            .map(crate::model::shm::Pool::size)
             .sum();
         if held.saturating_add(bytes) > CLIENT_POOL_BYTES {
             return Err(OverBudget::PoolBytes);
@@ -301,5 +231,18 @@ impl State {
             return Err(OverBudget::Exports);
         }
         Ok(())
+    }
+
+    /// The descriptors the virtual keyboards' keymaps hold, each counted once.
+    pub(crate) fn virtual_keymap_descriptors(&self) -> usize {
+        let mut ids: Vec<u64> = self
+            .virtual_input
+            .keymap_ids()
+            .into_iter()
+            .chain(self.agent_client_keymap_ids())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.len()
     }
 }

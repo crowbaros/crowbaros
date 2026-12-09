@@ -53,6 +53,46 @@ impl std::error::Error for LineError {
     }
 }
 
+/// Reads one `\n`-terminated line of at most `max_bytes` bytes (including the
+/// trailing `\n`) from an existing [`BufRead`] and returns the bytes before `\n`.
+///
+/// When `wipe_on_error` is `true`, any partial bytes buffered before an I/O,
+/// EOF, or size error are zeroed via [`crate::secret::wipe`] before returning.
+pub fn read_buffered_bounded_bytes(
+    reader: &mut impl BufRead,
+    max_bytes: usize,
+    wipe_on_error: bool,
+) -> Result<Vec<u8>, LineError> {
+    let mut buf = Vec::new();
+    let limit = (max_bytes as u64).saturating_add(1);
+    let read = match reader.take(limit).read_until(b'\n', &mut buf) {
+        Ok(read) => read,
+        Err(err) => {
+            if wipe_on_error {
+                crate::secret::wipe(&mut buf);
+            }
+            return Err(LineError::Io(err));
+        }
+    };
+    let fail = |buf: &mut Vec<u8>, err: LineError| {
+        if wipe_on_error {
+            crate::secret::wipe(buf);
+        }
+        Err(err)
+    };
+    if read == 0 {
+        return fail(&mut buf, LineError::Incomplete);
+    }
+    if buf.len() > max_bytes {
+        return fail(&mut buf, LineError::Oversized { limit: max_bytes });
+    }
+    if !buf.ends_with(b"\n") {
+        return fail(&mut buf, LineError::Incomplete);
+    }
+    buf.pop();
+    Ok(buf)
+}
+
 /// Reads one newline-terminated line of at most `max_bytes` bytes (including
 /// the trailing `\n`). Returns the line without its trailing `\n` (or `\r\n`).
 ///
@@ -60,22 +100,8 @@ impl std::error::Error for LineError {
 /// discard bytes arriving after the first `\n`. Use it only for one-shot
 /// request/reply exchanges, not multi-line streaming over a shared reader.
 pub fn read_bounded_line(reader: impl Read, max_bytes: usize) -> Result<String, LineError> {
-    let mut buf = Vec::new();
-    let limit = (max_bytes as u64).saturating_add(1);
-    let read = BufReader::new(reader)
-        .take(limit)
-        .read_until(b'\n', &mut buf)
-        .map_err(LineError::Io)?;
-    if read == 0 {
-        return Err(LineError::Incomplete);
-    }
-    if buf.len() > max_bytes {
-        return Err(LineError::Oversized { limit: max_bytes });
-    }
-    if !buf.ends_with(b"\n") {
-        return Err(LineError::Incomplete);
-    }
-    buf.pop();
+    let mut reader = BufReader::new(reader);
+    let mut buf = read_buffered_bounded_bytes(&mut reader, max_bytes, false)?;
     if buf.ends_with(b"\r") {
         buf.pop();
     }
@@ -90,19 +116,42 @@ pub fn write_json_line<Req: Serialize + ?Sized>(writer: &mut impl Write, req: &R
     let mut body = Vec::with_capacity(256);
     let encoded = serde_json::to_writer(&mut body, req);
     if let Err(err) = encoded {
-        zeroize_bytes(&mut body);
+        crate::secret::wipe(&mut body);
         return Err(LineError::Json(err));
     }
     body.push(b'\n');
     let sent = writer.write_all(&body);
-    zeroize_bytes(&mut body);
+    crate::secret::wipe(&mut body);
     sent.map_err(LineError::Io)
 }
 
-/// Zeroes a byte buffer before it is dropped, with writes the compiler may
-/// not leave out ([`crate::secret::wipe`]).
-pub fn zeroize_bytes(bytes: &mut [u8]) {
-    crate::secret::wipe(bytes);
+/// The longest request line Base's unlock helper and launcher read, newline
+/// included.
+pub const MAX_REQUEST: usize = 4096;
+
+/// One request line of at most `max` bytes, ended by a newline, as the
+/// sockets of Base's unlock helper and launcher read one.
+pub fn read_request_line(stream: &mut impl Read, max: usize) -> Result<Vec<u8>, String> {
+    read_buffered_request_line(&mut BufReader::new(stream), max)
+}
+
+/// One request line of at most `max` bytes, ended by a newline, from a
+/// reader that keeps what follows the line.
+pub fn read_buffered_request_line(stream: &mut impl BufRead, max: usize) -> Result<Vec<u8>, String> {
+    read_buffered_bounded_bytes(stream, max, true).map_err(|e| e.to_string())
+}
+
+/// A request line as a JSON object.
+pub fn parse_request_object(line: &[u8]) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    match serde_json::from_slice(line).map_err(|e| e.to_string())? {
+        serde_json::Value::Object(object) => Ok(object),
+        _ => Err("Request must be an object".into()),
+    }
+}
+
+/// The one-line reply for a refused or failed request.
+pub fn refusal(error: impl std::fmt::Display) -> serde_json::Value {
+    serde_json::json!({"ok": false, "error": error.to_string()})
 }
 
 /// Sends one newline-delimited JSON request over an already-connected
@@ -133,16 +182,7 @@ where
 }
 
 /// Connects to `path`, sends one newline-delimited JSON request, and reads one
-/// bounded newline-delimited JSON reply using `timeout` for both read and write.
-pub fn line_exchange<Req, Resp>(path: &Path, req: &Req, max_bytes: usize, timeout: Duration) -> Result<Resp, LineError>
-where
-    Req: Serialize + ?Sized,
-    Resp: DeserializeOwned,
-{
-    line_exchange_with_timeouts(path, req, max_bytes, timeout, timeout)
-}
-
-/// Like [`line_exchange`], with separate read and write timeouts.
+/// bounded newline-delimited JSON reply, with separate read and write timeouts.
 pub fn line_exchange_with_timeouts<Req, Resp>(
     path: &Path,
     req: &Req,
@@ -185,7 +225,9 @@ mod tests {
             stream.write_all(b"{\"reply\":\"pong\"}\n").unwrap();
         });
 
-        let reply: Value = line_exchange(&path, &json!({ "op": "ping" }), 4096, Duration::from_secs(2)).unwrap();
+        let timeout = Duration::from_secs(2);
+        let reply: Value =
+            line_exchange_with_timeouts(&path, &json!({ "op": "ping" }), 4096, timeout, timeout).unwrap();
         assert_eq!(reply, json!({ "reply": "pong" }));
         server.join().unwrap();
         let _ = std::fs::remove_file(&path);
@@ -231,7 +273,8 @@ mod tests {
     fn line_exchange_reports_connect_error_for_missing_socket() {
         let path = temp_sock("missing");
         let _ = std::fs::remove_file(&path);
-        let err = line_exchange::<Value, Value>(&path, &json!({}), 1024, Duration::from_secs(1)).unwrap_err();
+        let timeout = Duration::from_secs(1);
+        let err = line_exchange_with_timeouts::<Value, Value>(&path, &json!({}), 1024, timeout, timeout).unwrap_err();
         assert!(matches!(err, LineError::Connect(_)), "{err:?}");
     }
 
@@ -243,5 +286,22 @@ mod tests {
 
         let ok = read_bounded_line(b"{\"ok\":true}\n".as_slice(), usize::MAX).unwrap();
         assert_eq!(ok, "{\"ok\":true}");
+    }
+
+    #[test]
+    fn read_buffered_bounded_bytes_preserves_remaining_stream_and_bounds() {
+        let mut reader = BufReader::new(b"first\nsecond\n".as_slice());
+        assert_eq!(read_buffered_bounded_bytes(&mut reader, 16, true).unwrap(), b"first");
+        assert_eq!(read_buffered_bounded_bytes(&mut reader, 16, true).unwrap(), b"second");
+        assert!(matches!(
+            read_buffered_bounded_bytes(&mut reader, 16, true),
+            Err(LineError::Incomplete)
+        ));
+
+        let mut short_reader = BufReader::new(b"12345\n".as_slice());
+        assert!(matches!(
+            read_buffered_bounded_bytes(&mut short_reader, 5, true),
+            Err(LineError::Oversized { limit: 5 })
+        ));
     }
 }

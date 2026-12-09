@@ -1,0 +1,28 @@
+use crate::{geometry::Rect, model::ids::SurfaceId};
+
+pub(crate) struct Window {
+    pub surface: SurfaceId,
+    /// Where the window geometry's top-left corner is on the desktop.
+    pub location: (i32, i32),
+    /// The workspace it is on, from 1 to 9.
+    pub workspace: u32,
+    pub mode: crate::model::modes::Mode,
+    /// Where it floated, to go back to when it leaves its mode.
+    pub floating: Option<Rect>,
+    /// The size to tell it once, as it goes back to floating.
+    pub restore: Option<(i32, i32)>,
+    /// The rectangle its mode last gave it.
+    pub fitted: Option<Rect>,
+    /// The size a resize asks of it.
+    pub requested: Option<(i32, i32)>,
+    /// It opened without the keyboard, and has not had it since: the bar
+    /// shows that it wants attention (ADR 0020).
+    pub attention: bool,
+    /// The thread whose program opened it on that thread's Wayland socket,
+    /// or none for the person's window (`agent_workspaces.rs`).
+    pub thread: Option<String>,
+}
+
+/// The colour behind everything, until the shell's wallpaper covers it:
+/// CrowbarOS Nullkeel Void (`#080D12`).
+pub const BACKGROUND: u32 = 0xff08_0d12;

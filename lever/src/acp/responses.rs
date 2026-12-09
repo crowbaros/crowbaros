@@ -1,11 +1,11 @@
 //! Decomposed JSON-RPC response handlers for [`AcpHarness`].
 
 use super::discovery::{MAX_LIST_PAGES, session_info_to_external};
-use super::format::{extract_effort, extract_model_catalog, extract_modes, model_option, redact_ids};
+use super::format::{extract_effort, extract_model_catalog, extract_modes, model_option};
 use super::history::HistoryBuilder;
 use super::{AcpHarness, PendingRpc};
-use crate::harness::{Harness, HarnessEvent, ModelCatalog, TurnOutcome};
-use crate::mcp::McpServerSpec;
+use crate::format::redact_ids;
+use crate::harness::{HarnessEvent, ModelCatalog, TurnOutcome};
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, CloseSessionRequest, Error as AcpError, ErrorCode, InitializeResponse, ListSessionsRequest,
@@ -47,14 +47,7 @@ impl AcpHarness {
                 afresh,
                 epoch,
             } => self.on_new_session_result(thread_id, turn, afresh, epoch, result, events),
-            PendingRpc::LoadSession {
-                thread_id,
-                turn,
-                session_id,
-                cwd,
-                mcp_servers,
-                epoch,
-            } => self.on_load_session_result(thread_id, turn, session_id, cwd, mcp_servers, epoch, result, events),
+            PendingRpc::LoadSession(ctx) => self.on_load_session_result(ctx, result, events),
             PendingRpc::LoadHistory { thread_id, session_id } => {
                 self.on_load_history_result(thread_id, session_id, result, events);
             }
@@ -139,17 +132,10 @@ impl AcpHarness {
                     });
                 }
             }
-            PendingRpc::LoadSession {
-                thread_id,
-                turn,
-                session_id,
-                cwd,
-                mcp_servers,
-                epoch,
-            } => {
-                self.loading_sessions.remove(&session_id);
-                if epoch == self.current_session_gen(&thread_id) {
-                    self.request_new_session(&thread_id, turn, &cwd, true, &mcp_servers, epoch);
+            PendingRpc::LoadSession(ctx) => {
+                self.loading_sessions.remove(&ctx.session_id);
+                if ctx.epoch == self.current_session_gen(&ctx.thread_id) {
+                    self.request_new_session(&ctx.thread_id, ctx.turn, &ctx.cwd, true, &ctx.mcp_servers, ctx.epoch);
                 }
             }
             PendingRpc::LoadHistory { thread_id, session_id } => {
@@ -380,25 +366,27 @@ impl AcpHarness {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn on_load_session_result(
         &mut self,
-        thread_id: String,
-        turn: u64,
-        session_id: String,
-        cwd: String,
-        mcp_servers: Vec<McpServerSpec>,
-        epoch: u64,
+        ctx: super::LoadSessionContext,
         result: Value,
         events: &mut Vec<HarnessEvent>,
     ) {
+        let super::LoadSessionContext {
+            thread_id,
+            turn,
+            session_id,
+            cwd,
+            mcp_servers,
+            epoch,
+        } = ctx;
         self.loading_sessions.remove(&session_id);
         if epoch != self.current_session_gen(&thread_id) {
             if self.supports_close_session {
                 let close = CloseSessionRequest::new(SessionId::new(session_id));
                 let id = self.transport.send_request(AGENT_METHOD_NAMES.session_close, &close);
                 self.pending.insert(id, PendingRpc::CloseProbe);
-                let _ = self.transport.on_writable();
+                let _ = self.transport.process.on_writable();
             }
             return;
         }
@@ -472,7 +460,10 @@ impl AcpHarness {
                     .unwrap_or_else(HistoryBuilder::new)
                     .finish(current_model.clone(), effort);
                 if !tool_ids.is_empty() {
-                    self.remember_tool_ids(&thread_id, tool_ids);
+                    self.thread_tool_ids
+                        .entry(thread_id.clone())
+                        .or_default()
+                        .extend(tool_ids);
                 }
                 if !subagent_ids.is_empty() {
                     for cid in &subagent_ids {
@@ -535,7 +526,7 @@ impl AcpHarness {
                             prev_cursor: Some(cursor),
                         },
                     );
-                    let _ = self.transport.on_writable();
+                    let _ = self.transport.process.on_writable();
                 } else {
                     self.listing_sessions = false;
                     let sessions = std::mem::take(&mut self.live_sessions_acc);
@@ -699,7 +690,7 @@ impl AcpHarness {
                         .send_request(AGENT_METHOD_NAMES.session_set_config_option, &req);
                     self.pending
                         .insert(id, PendingRpc::ProbeEffortModel { model, session_id });
-                    let _ = self.transport.on_writable();
+                    let _ = self.transport.process.on_writable();
                 }
             }
             _ => {

@@ -17,13 +17,14 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
     io::{Seek, SeekFrom},
     os::fd::{AsFd, OwnedFd},
     rc::Rc,
 };
 
 use fulcrum_sys::{
+    drm::{FORMAT_ARGB8888, FORMAT_XRGB8888},
+    gbm::MODIFIER_LINEAR,
     gles::{self, DmabufPlane, Gles},
     shm::BufferFile,
 };
@@ -37,81 +38,42 @@ use fulcrum_wire::{
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    globals::GlobalKind,
+    client::{ObjectKind, ProtocolError},
     image::format,
-    shm::{Buffer, Source},
+    model::{
+        dmabuf::{Params, Plane},
+        globals::GlobalKind,
+        ids::{ClientId, ParamsId},
+        shm::{Buffer, Source},
+    },
 };
 
 /// The `zwp_linux_dmabuf_v1` version Fulcrum offers.
-pub const DMABUF_VERSION: u32 = 4;
-
-const fn fourcc(code: &[u8; 4]) -> u32 {
-    u32::from_le_bytes(*code)
-}
-
-pub const FOURCC_XRGB8888: u32 = fourcc(b"XR24");
-pub const FOURCC_ARGB8888: u32 = fourcc(b"AR24");
-/// Rows, with no tiling.
-pub const MODIFIER_LINEAR: u64 = 0;
+pub(crate) const DMABUF_VERSION: u32 = 4;
 
 /// What the compositor takes with no GPU's import, first in the format
 /// table. The CPU copies them.
-pub const FORMATS: [(u32, u64); 2] = [(FOURCC_XRGB8888, MODIFIER_LINEAR), (FOURCC_ARGB8888, MODIFIER_LINEAR)];
+pub(crate) const FORMATS: [(u32, u64); 2] = [(FORMAT_XRGB8888, MODIFIER_LINEAR), (FORMAT_ARGB8888, MODIFIER_LINEAR)];
 
 /// The most entries the format table holds: a tranche names them by 16-bit
 /// index.
 const MAX_FORMATS: usize = 1 << 16;
 
-pub(crate) type ParamsId = u64;
 /// One renderable DRM fourcc and its supported format modifiers.
 pub(crate) type DmabufCaptureFormat = (u32, Vec<u64>);
 
-/// One plane a client added.
-pub(crate) struct Plane {
-    pub fd: OwnedFd,
-    offset: u32,
-    stride: u32,
-    modifier: u64,
-}
-
-/// A `zwp_linux_buffer_params_v1`: planes on their way to a buffer.
-#[derive(Default)]
-pub(crate) struct Params {
-    pub planes: [Option<Plane>; 4],
-    used: bool,
-}
-
-#[derive(Default)]
-pub(crate) struct Dmabufs {
-    pub params: HashMap<ParamsId, Params>,
-    next: ParamsId,
-    /// The format table, sealed, and its size.
-    table: Option<(OwnedFd, u32)>,
-    /// What the table lists, in its order.
-    formats: Vec<(u32, u64)>,
-    /// Renderable dma-buf `(fourcc, modifiers)` pairs advertised to
-    /// `ext_image_copy_capture_session_v1` clients when GPU rendering is active.
-    capture_formats: Vec<(u32, Vec<u64>)>,
-    /// The `dev_t` of the device clients should allocate on.
-    device: u64,
-    /// The GPU that imports dma-bufs: the renderer's.
-    gpu: Option<Gles>,
-    /// For the tests, whose machines have no dma-bufs to make: memfds go to
-    /// the GPU's import too.
-    import_memfds: bool,
-}
-
-impl Dmabufs {
-    pub(crate) fn gpu_context(&self) -> Option<Gles> {
-        self.gpu.clone()
-    }
+struct DmabufBufferSpec {
+    params_id: ParamsId,
+    width: i32,
+    height: i32,
+    fourcc: u32,
+    flags: u32,
 }
 
 /// A buffer made from params: where its pixels are, and the first plane's
 /// layout, which the CPU's copy reads.
 struct Made {
-    buffer: crate::shm::BufferId,
+    buffer: crate::model::ids::BufferId,
     source: Source,
     offset: u32,
     stride: u32,
@@ -139,7 +101,7 @@ impl State {
             }
         }
         let mut capture_formats = Vec::new();
-        for fourcc in [FOURCC_ARGB8888, FOURCC_XRGB8888] {
+        for fourcc in [FORMAT_ARGB8888, FORMAT_XRGB8888] {
             let mut modifiers = Vec::new();
             for format in &queried {
                 if format.format == fourcc && !format.external_only && !modifiers.contains(&format.modifier) {
@@ -204,6 +166,7 @@ impl State {
     }
 
     /// The GPU that imports dma-bufs, for a test's renderer to draw with.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn dmabuf_gpu(&self) -> Option<Gles> {
         self.dmabufs.gpu.clone()
@@ -211,6 +174,7 @@ impl State {
 
     /// Lets memfds go to the GPU's import, as the tests' stand-ins for
     /// dma-bufs. Never in the compositor itself: see the module's comment.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn import_memfds_for_tests(&mut self) {
         self.dmabufs.import_memfds = true;
@@ -228,7 +192,7 @@ impl State {
             zwp_linux_dmabuf_v1::Request::CreateParams { params_id } => {
                 self.dmabufs.next += 1;
                 let params = self.dmabufs.next;
-                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                let client = self.dispatching_client(client_id);
                 client.create(
                     params_id,
                     Cow::Borrowed(zwp_linux_buffer_params_v1::NAME),
@@ -261,7 +225,10 @@ impl State {
         })?;
         let (fd, size) = (table.try_clone(), *size);
         let device = self.dmabufs.device.to_ne_bytes().to_vec();
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let indices: Vec<u8> = (0..self.dmabufs.formats.len())
+            .flat_map(|index| (index as u16).to_ne_bytes())
+            .collect();
+        let client = self.dispatching_client(client_id);
         client.create(
             id,
             Cow::Borrowed(zwp_linux_dmabuf_feedback_v1::NAME),
@@ -272,9 +239,6 @@ impl State {
         let Ok(fd) = fd else {
             return Ok(());
         };
-        let indices: Vec<u8> = (0..self.dmabufs.formats.len())
-            .flat_map(|index| (index as u16).to_ne_bytes())
-            .collect();
         client.send(id.0, zwp_linux_dmabuf_feedback_v1::Event::FormatTable { fd, size });
         client.send(
             id.0,
@@ -344,9 +308,19 @@ impl State {
                 height,
                 format,
                 flags,
-            } => match self.make_dmabuf_buffer(client_id, object, params_id, width, height, format, flags)? {
+            } => match self.make_dmabuf_buffer(
+                client_id,
+                object,
+                DmabufBufferSpec {
+                    params_id,
+                    width,
+                    height,
+                    fourcc: format,
+                    flags,
+                },
+            )? {
                 Some(made) => {
-                    let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                    let client = self.dispatching_client(client_id);
                     let id = client.create_server_object(
                         Cow::Borrowed(wl_buffer::NAME),
                         Some(&wl_buffer::INFO),
@@ -357,7 +331,7 @@ impl State {
                     self.add_dmabuf_buffer(client_id, id, made, (width, height), format);
                 }
                 None => {
-                    let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                    let client = self.dispatching_client(client_id);
                     client.send(object, zwp_linux_buffer_params_v1::Event::Failed);
                 }
             },
@@ -367,9 +341,19 @@ impl State {
                 height,
                 format,
                 flags,
-            } => match self.make_dmabuf_buffer(client_id, object, params_id, width, height, format, flags)? {
+            } => match self.make_dmabuf_buffer(
+                client_id,
+                object,
+                DmabufBufferSpec {
+                    params_id,
+                    width,
+                    height,
+                    fourcc: format,
+                    flags,
+                },
+            )? {
                 Some(made) => {
-                    let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                    let client = self.dispatching_client(client_id);
                     client.create(
                         buffer_id,
                         Cow::Borrowed(wl_buffer::NAME),
@@ -396,17 +380,19 @@ impl State {
     /// the GPU where it takes it, or else mapped for the CPU to copy. A
     /// protocol error for what the protocol forbids; `None` for a buffer
     /// that is valid but that the compositor cannot show.
-    #[allow(clippy::too_many_arguments)]
     fn make_dmabuf_buffer(
         &mut self,
         client_id: ClientId,
         object: u32,
-        params_id: ParamsId,
-        width: i32,
-        height: i32,
-        fourcc: u32,
-        flags: u32,
+        spec: DmabufBufferSpec,
     ) -> Result<Option<Made>, ProtocolError> {
+        let DmabufBufferSpec {
+            params_id,
+            width,
+            height,
+            fourcc,
+            flags,
+        } = spec;
         let fail = |code, message: String| ProtocolError { object, code, message };
         self.may_make_buffer(client_id).map_err(|over| ProtocolError {
             object: 1,
@@ -414,7 +400,9 @@ impl State {
             message: format!("no buffer: {over}"),
         })?;
         let on_gpu = self.dmabufs.gpu.is_some();
-        let params = self.dmabufs.params.get_mut(&params_id).expect("checked by the caller");
+        let Some(params) = self.dmabufs.params.get_mut(&params_id) else {
+            return Ok(None);
+        };
         if params.used {
             return Err(fail(
                 zwp_linux_buffer_params_v1::error::ALREADY_USED,
@@ -490,7 +478,9 @@ impl State {
         if !readable {
             return Ok(None);
         }
-        let plane = planes.into_iter().next().expect("one plane");
+        let Ok([plane]) = <[Plane; 1]>::try_from(planes) else {
+            return Ok(None);
+        };
         let Some(size) = file_size(&plane.fd).and_then(|size| usize::try_from(size).ok()) else {
             return Ok(None);
         };
@@ -545,7 +535,7 @@ impl State {
     }
 
     fn add_dmabuf_buffer(&mut self, client_id: ClientId, object: u32, made: Made, size: (i32, i32), fourcc: u32) {
-        let format = if fourcc == FOURCC_ARGB8888 {
+        let format = if fourcc == FORMAT_ARGB8888 {
             format::ARGB8888
         } else {
             format::XRGB8888
@@ -562,14 +552,6 @@ impl State {
                 format,
             ),
         );
-    }
-
-    /// Descriptors a client's params hold.
-    pub(crate) fn params_descriptors(&self, params: ParamsId) -> usize {
-        self.dmabufs
-            .params
-            .get(&params)
-            .map_or(0, |params| params.planes.iter().filter(|plane| plane.is_some()).count())
     }
 }
 
@@ -603,4 +585,17 @@ fn format_table(formats: &[(u32, u64)]) -> std::io::Result<(OwnedFd, u32)> {
         SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL,
     )?;
     Ok((fd, bytes.len() as u32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FORMATS;
+
+    #[test]
+    fn the_formats_the_cpu_copies_are_xr24_and_ar24_laid_out_in_rows() {
+        assert_eq!(
+            FORMATS,
+            [(u32::from_le_bytes(*b"XR24"), 0), (u32::from_le_bytes(*b"AR24"), 0)]
+        );
+    }
 }

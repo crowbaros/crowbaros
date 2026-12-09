@@ -1,0 +1,289 @@
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use fulcrum_wire::client::{self, Connect, Received, SendError, Session};
+use fulcrum_wire::protocol::crowbar_windows_v1::{crowbar_windows_list_v1, crowbar_windows_op_v1, crowbar_windows_v1};
+use fulcrum_wire::protocol::wayland::wl_callback;
+use fulcrum_wire::{ArgReader, ConnectionError, Encode, Incoming, NewId};
+
+use super::door::{Door, resolve_door};
+use super::{Answer, Refusal, WindowInfo, WindowList, WindowOp, WindowsPort};
+use crate::error::ActionError;
+
+/// How long one call may take, from connecting to Fulcrum's answer.
+const CALL_TIMEOUT: Duration = Duration::from_secs(4);
+/// The most windows one list may hold.
+const MAX_LISTED_WINDOWS: usize = 4096;
+const WAIT_SLICE: Duration = Duration::from_millis(100);
+
+#[derive(Clone, Debug)]
+enum SocketMode {
+    FromEnv,
+    Disabled,
+}
+
+/// Bounded Wayland client for `crowbar_windows_v1`.
+#[derive(Clone, Debug)]
+pub struct SocketWindows {
+    mode: SocketMode,
+}
+
+impl SocketWindows {
+    /// Chooses the door from the process environment at each call
+    /// ([`resolve_door`]).
+    pub fn from_env() -> Self {
+        Self {
+            mode: SocketMode::FromEnv,
+        }
+    }
+
+    /// Never connects: every call is unavailable.
+    pub fn disabled() -> Self {
+        Self {
+            mode: SocketMode::Disabled,
+        }
+    }
+
+    fn door(&self) -> Result<Door, ActionError> {
+        match self.mode {
+            SocketMode::Disabled => Err(ActionError::unavailable(
+                "Fulcrum's actions on windows are not available here.",
+            )),
+            SocketMode::FromEnv => resolve_door(|name| std::env::var_os(name)),
+        }
+    }
+}
+
+impl WindowsPort for SocketWindows {
+    fn list(&self) -> Result<Answer<WindowList>, ActionError> {
+        let door = self.door()?;
+        let mut client = Client::connect(door.path(), Instant::now() + CALL_TIMEOUT)?;
+        let windows = client.bind_windows()?;
+        let list_id = client.session.alloc_id();
+        client.send(windows, crowbar_windows_v1::Request::List { id: NewId(list_id) })?;
+        let mut out = Vec::new();
+        let answer = loop {
+            let msg = client.next_for(list_id)?;
+            let mut reader = ArgReader::new(&msg.body, client.session.fds());
+            let event = crowbar_windows_list_v1::Event::decode(msg.header.opcode, &mut reader).map_err(|e| {
+                ActionError::unavailable(format!("Fulcrum sent a list event that could not be read: {e}"))
+            })?;
+            match event {
+                crowbar_windows_list_v1::Event::Window {
+                    id,
+                    app_id,
+                    title,
+                    workspace,
+                    display,
+                    focused,
+                } => {
+                    if out.len() >= MAX_LISTED_WINDOWS {
+                        return Err(ActionError::unavailable(format!(
+                            "Fulcrum listed more than {MAX_LISTED_WINDOWS} windows."
+                        )));
+                    }
+                    out.push(WindowInfo {
+                        id,
+                        app_id,
+                        title,
+                        workspace,
+                        display,
+                        focused: focused != 0,
+                    });
+                }
+                crowbar_windows_list_v1::Event::Done { workspace } => {
+                    break Answer::Done(WindowList {
+                        workspace,
+                        windows: std::mem::take(&mut out),
+                    });
+                }
+                crowbar_windows_list_v1::Event::Refused { reason, message } => {
+                    break Answer::Refused(Refusal { reason, message });
+                }
+            }
+        };
+        client.finish(list_id, crowbar_windows_list_v1::Request::Destroy, windows);
+        Ok(answer)
+    }
+
+    fn perform(&self, op: &WindowOp) -> Result<Answer<()>, ActionError> {
+        let door = self.door()?;
+        let mut client = Client::connect(door.path(), Instant::now() + CALL_TIMEOUT)?;
+        let windows = client.bind_windows()?;
+        let op_id = client.session.alloc_id();
+        let id = NewId(op_id);
+        let request = match op.clone() {
+            WindowOp::ShowWorkspace { workspace } => crowbar_windows_v1::Request::ShowWorkspace { id, workspace },
+            WindowOp::MoveWindow { window, workspace } => {
+                crowbar_windows_v1::Request::MoveWindow { id, window, workspace }
+            }
+            WindowOp::FocusWindow { window } => crowbar_windows_v1::Request::FocusWindow { id, window },
+            WindowOp::CloseWindow { window } => crowbar_windows_v1::Request::CloseWindow { id, window },
+            WindowOp::StartingApp => {
+                if client.windows_version < 2 {
+                    return Err(ActionError::unavailable(
+                        "Fulcrum is too old to keep the person's keyboard while an app starts.",
+                    ));
+                }
+                crowbar_windows_v1::Request::StartingApp { id }
+            }
+        };
+        client.send(windows, request)?;
+        let msg = client.next_for(op_id)?;
+        let mut reader = ArgReader::new(&msg.body, client.session.fds());
+        let event = crowbar_windows_op_v1::Event::decode(msg.header.opcode, &mut reader)
+            .map_err(|e| ActionError::unavailable(format!("Fulcrum sent an answer that could not be read: {e}")))?;
+        let answer = match event {
+            crowbar_windows_op_v1::Event::Done => Answer::Done(()),
+            crowbar_windows_op_v1::Event::Refused { reason, message } => Answer::Refused(Refusal { reason, message }),
+        };
+        client.finish(op_id, crowbar_windows_op_v1::Request::Destroy, windows);
+        Ok(answer)
+    }
+}
+
+/// One blocking Wayland connection with a deadline over every step.
+struct Client {
+    session: Session,
+    path: PathBuf,
+    deadline: Instant,
+    /// The version of `crowbar_windows_v1` bound.
+    windows_version: u32,
+}
+
+impl Client {
+    fn connect(path: &Path, deadline: Instant) -> Result<Self, ActionError> {
+        let stream = client::connect(path, Connect::Before(deadline)).map_err(|e| {
+            ActionError::unavailable(format!(
+                "Could not reach Fulcrum's actions on windows at {}: {e}. Is the desktop running?",
+                path.display()
+            ))
+        })?;
+        let session = Session::new(stream)
+            .map_err(|e| ActionError::unavailable(format!("Could not use {}: {e}", path.display())))?;
+        let mut client = Self {
+            session,
+            path: path.to_path_buf(),
+            deadline,
+            windows_version: 0,
+        };
+        let asked = client.session.get_registry();
+        client.sent(asked)?;
+        Ok(client)
+    }
+
+    fn lost(&self, err: impl std::fmt::Display) -> ActionError {
+        ActionError::unavailable(format!(
+            "Lost the connection to Fulcrum at {}: {err}",
+            self.path.display()
+        ))
+    }
+
+    fn timed_out(&self) -> ActionError {
+        ActionError::unavailable(format!(
+            "Fulcrum at {} did not answer within {} seconds.",
+            self.path.display(),
+            CALL_TIMEOUT.as_secs()
+        ))
+    }
+
+    fn send(&mut self, object: u32, message: impl Encode) -> Result<(), ActionError> {
+        let queued = self.session.queue(object, message);
+        self.sent(queued)
+    }
+
+    fn sent<T>(&mut self, queued: Result<T, SendError>) -> Result<T, ActionError> {
+        let made = match queued {
+            Ok(made) => made,
+            Err(SendError::TooLong(e)) => {
+                return Err(ActionError::invalid_input(format!(
+                    "The request is too long for Fulcrum: {e}"
+                )));
+            }
+            Err(SendError::Connection(e)) => return Err(self.lost(e)),
+        };
+        match self.session.flush_before(self.deadline, WAIT_SLICE) {
+            Ok(true) => Ok(made),
+            Ok(false) => Err(self.timed_out()),
+            Err(e) => Err(self.lost(e)),
+        }
+    }
+
+    /// The next message that is not the display's or the registry's. The
+    /// session keeps the globals the registry announces.
+    fn next_message(&mut self) -> Result<Incoming, ActionError> {
+        loop {
+            let msg = match self.session.next_before(self.deadline, WAIT_SLICE) {
+                Ok(Some(msg)) => msg,
+                Ok(None) => return Err(self.timed_out()),
+                Err(ConnectionError::Closed) => {
+                    return Err(ActionError::unavailable(format!(
+                        "Fulcrum at {} closed the connection before it answered.",
+                        self.path.display()
+                    )));
+                }
+                Err(e) => return Err(self.lost(e)),
+            };
+            match self.session.sort(msg) {
+                Received::Error(error) => {
+                    return Err(ActionError::unavailable(format!(
+                        "Fulcrum refused the connection (protocol error {}): {}",
+                        error.code, error.message
+                    )));
+                }
+                Received::Handled => {}
+                Received::Unreadable(_, e) => return Err(self.lost(e)),
+                Received::Event(msg) => return Ok(msg),
+            }
+        }
+    }
+
+    /// The next message for `object`, skipping any other.
+    fn next_for(&mut self, object: u32) -> Result<Incoming, ActionError> {
+        loop {
+            let msg = self.next_message()?;
+            if msg.header.object == object {
+                return Ok(msg);
+            }
+        }
+    }
+
+    /// Reads every global, then binds `crowbar_windows_v1` at the highest
+    /// version both sides speak.
+    fn bind_windows(&mut self) -> Result<u32, ActionError> {
+        let asked = self.session.sync();
+        let callback = self.sent(asked)?;
+        loop {
+            let msg = self.next_message()?;
+            if msg.header.object == callback {
+                let mut reader = ArgReader::new(&msg.body, self.session.fds());
+                if wl_callback::Event::decode(msg.header.opcode, &mut reader).is_ok() {
+                    break;
+                }
+            }
+        }
+        let Some((name, offered)) = self
+            .session
+            .global(crowbar_windows_v1::NAME)
+            .map(|global| (global.name, global.version))
+        else {
+            return Err(ActionError::unavailable(format!(
+                "Fulcrum at {} does not offer {}, so windows cannot be arranged through it.",
+                self.path.display(),
+                crowbar_windows_v1::NAME
+            )));
+        };
+        let version = offered.clamp(1, crowbar_windows_v1::VERSION);
+        let bound = self.session.bind(name, crowbar_windows_v1::NAME, version);
+        let id = self.sent(bound)?;
+        self.windows_version = version;
+        Ok(id)
+    }
+
+    /// Destroys the answer object and the windows object, as a courtesy: the
+    /// connection closes next either way.
+    fn finish(mut self, answer: u32, destroy: impl Encode, windows: u32) {
+        let _ = self.send(answer, destroy);
+        let _ = self.send(windows, crowbar_windows_v1::Request::Destroy);
+    }
+}

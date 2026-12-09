@@ -4,9 +4,9 @@
 
 use crate::error::ActionError;
 use crate::root_helper;
-use crowbar_ipc::root_helper::is_valid_snapshot_label;
+use crowbar_ipc::root_helper::{RootAct, RootAction, is_valid_snapshot_label};
+pub use crowbar_ipc::root_helper::{STORAGE_TOP, Snapshot, SnapshotChange, SnapshotInventory};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::path::Path;
 
 /// Empty arguments object for `snapshots list` (rejects unknown fields).
@@ -21,29 +21,6 @@ pub struct SnapshotLabelArgs {
     pub label: String,
 }
 
-/// Answer after a snapshot was made, or staged to restore at the next boot.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SnapshotChange {
-    pub action: String,
-    pub label: String,
-}
-
-/// One read-only Btrfs system snapshot reported by Base's root helper.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Snapshot {
-    pub label: String,
-    pub created: String,
-    pub exclusive_bytes: Option<u64>,
-}
-
-/// System snapshot inventory and any rollback staged for the next boot.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SnapshotInventory {
-    pub snapshots: Vec<Snapshot>,
-    pub pending: Option<String>,
-}
-
 /// Lists read-only system snapshots through Base's root helper, with no
 /// password and no ask.
 pub fn list() -> Result<SnapshotInventory, ActionError> {
@@ -53,7 +30,7 @@ pub fn list() -> Result<SnapshotInventory, ActionError> {
 /// Lists read-only system snapshots through the root helper listening at
 /// `socket`.
 pub fn list_at(socket: &Path) -> Result<SnapshotInventory, ActionError> {
-    let value = root_helper::run_action(socket, "snapshots", "list", json!({}))?;
+    let value = root_helper::run_query(socket, RootAct::snapshots_list())?;
     serde_json::from_value(value)
         .map_err(|e| ActionError::corrupt_state(format!("Unreadable snapshot inventory from root helper: {e}")))
 }
@@ -61,35 +38,44 @@ pub fn list_at(socket: &Path) -> Result<SnapshotInventory, ActionError> {
 /// Makes a read-only snapshot of the system files named `label` through
 /// Base's root helper, behind Fulcrum's ask.
 pub fn create(label: &str) -> Result<SnapshotChange, ActionError> {
-    change_at(&root_helper::default_socket_path(), "create", label)
+    create_at(&root_helper::default_socket_path(), label)
 }
 
 /// Stages the snapshot named `label` to restore the system files at the next
 /// boot through Base's root helper, behind Fulcrum's ask. Home stays as it is.
 pub fn restore(label: &str) -> Result<SnapshotChange, ActionError> {
-    change_at(&root_helper::default_socket_path(), "restore", label)
+    restore_at(&root_helper::default_socket_path(), label)
 }
 
 /// Same as [`create`] targeting an explicit root helper socket path.
 pub fn create_at(socket: &Path, label: &str) -> Result<SnapshotChange, ActionError> {
-    change_at(socket, "create", label)
+    change_at(socket, RootAction::SnapshotsCreate, RootAct::snapshots_create, label)
 }
 
 /// Same as [`restore`] targeting an explicit root helper socket path.
 pub fn restore_at(socket: &Path, label: &str) -> Result<SnapshotChange, ActionError> {
-    change_at(socket, "restore", label)
+    change_at(socket, RootAction::SnapshotsRestore, RootAct::snapshots_restore, label)
 }
 
-fn change_at(socket: &Path, act: &str, label: &str) -> Result<SnapshotChange, ActionError> {
+fn change_at(
+    socket: &Path,
+    action: RootAction,
+    request: fn(&str) -> RootAct,
+    label: &str,
+) -> Result<SnapshotChange, ActionError> {
     if !is_valid_snapshot_label(label) {
         return Err(ActionError::invalid_input(format!(
             "Invalid snapshot label '{}': use 1 to 48 letters, digits, hyphens, or underscores, starting with a letter or digit.",
             label.escape_default()
         )));
     }
-    let value = root_helper::run_action_streaming(socket, "snapshots", act, json!({ "label": label }), |_, _| {})?;
-    serde_json::from_value(value)
-        .map_err(|e| ActionError::corrupt_state(format!("Unreadable snapshots {act} result from root helper: {e}")))
+    let value = root_helper::run_acts_streaming(socket, &[request(label)], |_, _| {})?;
+    serde_json::from_value(value).map_err(|e| {
+        ActionError::corrupt_state(format!(
+            "Unreadable snapshots {} result from root helper: {e}",
+            action.act()
+        ))
+    })
 }
 
 #[cfg(test)]
@@ -100,6 +86,7 @@ mod tests {
     use crowbar_ipc::root_helper::{
         MAX_REQUEST_FRAME, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
     };
+    use serde_json::json;
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};

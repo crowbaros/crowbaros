@@ -1,0 +1,625 @@
+use super::MAX_INPUT_BYTES;
+use crowbar_actions::appearance::{Theme, Wallpaper};
+use crowbar_actions::describe::ActionId;
+use crowbar_actions::error::ActionError;
+use crowbar_actions::{apps, input, power, software};
+use serde_json::{Map, Value, json};
+use std::io::Read;
+use std::str::FromStr;
+
+fn parse_bool(flag: &str, value: &str) -> Result<bool, ActionError> {
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(ActionError::invalid_input(format!(
+            "Invalid boolean for {flag}: '{other}'. Expected 'true' or 'false'."
+        ))),
+    }
+}
+
+fn parse_i32(flag: &str, value: &str) -> Result<i32, ActionError> {
+    value.parse::<i32>().map_err(|_| {
+        ActionError::invalid_input(format!(
+            "Invalid integer for {flag}: '{value}'. Expected a whole number."
+        ))
+    })
+}
+
+fn parse_u32(flag: &str, value: &str) -> Result<u32, ActionError> {
+    value.parse::<u32>().map_err(|_| {
+        ActionError::invalid_input(format!(
+            "Invalid non-negative integer for {flag}: '{value}'. Expected a whole number >= 0."
+        ))
+    })
+}
+
+pub(crate) fn split_flag(arg: &str) -> (&str, Option<&str>) {
+    match arg.split_once('=') {
+        Some((k, v)) => (k, Some(v)),
+        None => (arg, None),
+    }
+}
+
+pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
+    match id {
+        ActionId::AppearanceGet
+        | ActionId::AppsList
+        | ActionId::InputGet
+        | ActionId::PowerGet
+        | ActionId::PowerRestart
+        | ActionId::PowerOff
+        | ActionId::PowerSleep
+        | ActionId::SnapshotsList
+        | ActionId::ServicesList
+        | ActionId::WindowsList
+        | ActionId::VendorAppsList => {
+            if let Some(unexpected) = flags.first() {
+                return Err(ActionError::invalid_input(format!(
+                    "Unexpected argument '{unexpected}' for {} {}.",
+                    id.thing(),
+                    id.act()
+                )));
+            }
+            Ok(json!({}))
+        }
+        ActionId::WorkspacesShow => parse_window_flags(id, flags, false, true),
+        ActionId::WindowsMove => parse_window_flags(id, flags, true, true),
+        ActionId::WindowsFocus | ActionId::WindowsClose => parse_window_flags(id, flags, true, false),
+        ActionId::SoftwareSearch => parse_software_search_flags(flags),
+        ActionId::SoftwareShow => match flags {
+            [package] if !package.starts_with('-') => Ok(json!({ "package": package })),
+            _ => Err(ActionError::invalid_input("Usage: crowbar software show <package>")),
+        },
+        ActionId::VendorAppsShow | ActionId::VendorAppsInstall | ActionId::VendorAppsRemove => match flags {
+            [name] if !name.starts_with('-') => Ok(json!({ "name": name })),
+            _ => Err(ActionError::invalid_input(format!(
+                "Usage: crowbar vendor-apps {} <name>",
+                id.act()
+            ))),
+        },
+        ActionId::VendorAppsUpdate => {
+            if let Some(bad) = flags.iter().find(|f| f.starts_with('-')) {
+                return Err(ActionError::invalid_input(format!(
+                    "Unknown option '{bad}' for vendor-apps update."
+                )));
+            }
+            Ok(json!({ "names": flags }))
+        }
+        ActionId::VendorAppsSave => parse_vendor_apps_save_flags(flags),
+        ActionId::SoftwareUpdate => {
+            if let Some(unexpected) = flags.first() {
+                return Err(ActionError::invalid_input(format!(
+                    "Unexpected argument '{unexpected}' for software update."
+                )));
+            }
+            Ok(json!({}))
+        }
+        ActionId::SoftwareInstall => {
+            let mut packages = Vec::new();
+            let mut sync: Option<bool> = None;
+            let mut i = 0;
+            while i < flags.len() {
+                let arg = &flags[i];
+                let (flag, inline_val) = split_flag(arg);
+                if flag == "--sync" {
+                    let val = if let Some(v) = inline_val {
+                        v.to_string()
+                    } else {
+                        i += 1;
+                        flags
+                            .get(i)
+                            .cloned()
+                            .ok_or_else(|| ActionError::invalid_input("Missing value for --sync."))?
+                    };
+                    sync = Some(parse_bool("--sync", &val)?);
+                } else if arg.starts_with('-') {
+                    return Err(ActionError::invalid_input(format!(
+                        "Unknown option '{arg}' for software install."
+                    )));
+                } else {
+                    packages.push(arg.clone());
+                }
+                i += 1;
+            }
+            if packages.is_empty() {
+                return Err(ActionError::invalid_input("Usage: crowbar software install <pkg>..."));
+            }
+            let mut map = Map::new();
+            map.insert("packages".to_string(), json!(packages));
+            if let Some(s) = sync {
+                map.insert("sync".to_string(), Value::Bool(s));
+            }
+            Ok(Value::Object(map))
+        }
+        ActionId::SnapshotsCreate | ActionId::SnapshotsRestore => match flags {
+            [label] if !label.starts_with('-') => Ok(json!({ "label": label })),
+            _ => Err(ActionError::invalid_input(format!(
+                "Usage: crowbar snapshots {} <label>",
+                id.act()
+            ))),
+        },
+        ActionId::ServicesShow | ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {
+            match flags {
+                [name] if !name.starts_with('-') => Ok(json!({ "name": name })),
+                _ => Err(ActionError::invalid_input(format!(
+                    "Usage: crowbar services {} <name>",
+                    id.act()
+                ))),
+            }
+        }
+        ActionId::SoftwareRemove => {
+            let mut packages = Vec::new();
+            for arg in flags {
+                if arg.starts_with('-') {
+                    return Err(ActionError::invalid_input(format!(
+                        "Unknown option '{arg}' for software remove."
+                    )));
+                }
+                packages.push(arg.clone());
+            }
+            if packages.is_empty() {
+                return Err(ActionError::invalid_input("Usage: crowbar software remove <pkg>..."));
+            }
+            Ok(json!({ "packages": packages }))
+        }
+        ActionId::AppearanceSet => {
+            let mut map = Map::new();
+            let mut i = 0;
+            while i < flags.len() {
+                let (flag, inline_val) = split_flag(&flags[i]);
+                let take_val = |i: &mut usize| -> Result<String, ActionError> {
+                    if let Some(v) = inline_val {
+                        Ok(v.to_string())
+                    } else {
+                        *i += 1;
+                        flags
+                            .get(*i)
+                            .cloned()
+                            .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
+                    }
+                };
+                match flag {
+                    "--theme" => {
+                        let val = take_val(&mut i)?;
+                        let theme = Theme::from_str(&val)?;
+                        map.insert("theme".to_string(), Value::from(theme.slug()));
+                    }
+                    "--wallpaper" => {
+                        let val = take_val(&mut i)?;
+                        let wp = Wallpaper::from_str(&val)?;
+                        map.insert("wallpaper".to_string(), Value::from(wp.slug()));
+                    }
+                    "--studio" => {
+                        let val = take_val(&mut i)?;
+                        map.insert("studio".to_string(), Value::from(parse_bool(flag, &val)?));
+                    }
+                    "--reduced-motion" => {
+                        let val = take_val(&mut i)?;
+                        map.insert("reduced_motion".to_string(), Value::from(parse_bool(flag, &val)?));
+                    }
+                    other => {
+                        return Err(ActionError::invalid_input(format!(
+                            "Unknown option '{other}' for appearance set."
+                        )));
+                    }
+                }
+                i += 1;
+            }
+            Ok(Value::Object(map))
+        }
+        ActionId::AppsStart => {
+            let mut app_id: Option<String> = None;
+            let mut files: Vec<String> = Vec::new();
+            let mut link: Option<String> = None;
+            let mut start_for: Option<String> = None;
+            let mut literal = false;
+            let mut i = 0;
+            while i < flags.len() {
+                let raw = &flags[i];
+                if !literal && raw == "--" {
+                    literal = true;
+                    i += 1;
+                    continue;
+                }
+                if !literal && raw.starts_with('-') {
+                    let (flag, inline_val) = split_flag(raw);
+                    let take_val = |i: &mut usize| -> Result<String, ActionError> {
+                        if let Some(v) = inline_val {
+                            Ok(v.to_string())
+                        } else {
+                            *i += 1;
+                            flags
+                                .get(*i)
+                                .cloned()
+                                .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
+                        }
+                    };
+                    match flag {
+                        "--id" => {
+                            let val = take_val(&mut i)?;
+                            if app_id.is_some() {
+                                return Err(ActionError::invalid_input("App ID may only be specified once."));
+                            }
+                            app_id = Some(val);
+                        }
+                        "--file" => {
+                            let val = take_val(&mut i)?;
+                            files.push(val);
+                        }
+                        "--link" => {
+                            let val = take_val(&mut i)?;
+                            if link.is_some() {
+                                return Err(ActionError::invalid_input("--link may only be specified once."));
+                            }
+                            link = Some(val);
+                        }
+                        "--for" => {
+                            let val = take_val(&mut i)?;
+                            if start_for.is_some() {
+                                return Err(ActionError::invalid_input("--for may only be specified once."));
+                            }
+                            start_for = Some(val);
+                        }
+                        other => {
+                            return Err(ActionError::invalid_input(format!(
+                                "Unknown option '{other}' for apps start."
+                            )));
+                        }
+                    }
+                } else if app_id.is_none() {
+                    app_id = Some(raw.clone());
+                } else if !literal && apps::looks_like_cli_link(raw) {
+                    if link.is_some() {
+                        return Err(ActionError::invalid_input(
+                            "Pass at most one link to open with apps start.",
+                        ));
+                    }
+                    link = Some(raw.clone());
+                } else {
+                    files.push(raw.clone());
+                }
+                i += 1;
+            }
+            let Some(id_val) = app_id else {
+                return Err(ActionError::invalid_input(
+                    "Missing app ID for apps start. Run 'crowbar apps list' to see available apps.",
+                ));
+            };
+            let mut map = Map::new();
+            map.insert("id".to_string(), Value::from(id_val));
+            if !files.is_empty() {
+                map.insert("files".to_string(), json!(files));
+            }
+            if let Some(uri) = link {
+                map.insert("link".to_string(), Value::from(uri));
+            }
+            if let Some(whose) = start_for {
+                map.insert("for".to_string(), Value::from(whose));
+            }
+            Ok(Value::Object(map))
+        }
+        ActionId::InputSet => {
+            let mut map = Map::new();
+            let mut i = 0;
+            while i < flags.len() {
+                let (flag, inline_val) = split_flag(&flags[i]);
+                let take_val = |i: &mut usize| -> Result<String, ActionError> {
+                    if let Some(v) = inline_val {
+                        Ok(v.to_string())
+                    } else {
+                        *i += 1;
+                        flags
+                            .get(*i)
+                            .cloned()
+                            .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
+                    }
+                };
+                match flag {
+                    "--layout" => {
+                        let val = take_val(&mut i)?;
+                        input::validate_layout_syntax(&val)?;
+                        map.insert("layout".to_string(), Value::from(val));
+                    }
+                    "--repeat-rate" => {
+                        let val = take_val(&mut i)?;
+                        let rate = parse_i32(flag, &val)?;
+                        input::validate_repeat_rate(rate)?;
+                        map.insert("repeat_rate".to_string(), Value::from(rate));
+                    }
+                    "--repeat-delay" => {
+                        let val = take_val(&mut i)?;
+                        let delay = parse_i32(flag, &val)?;
+                        input::validate_repeat_delay(delay)?;
+                        map.insert("repeat_delay".to_string(), Value::from(delay));
+                    }
+                    "--pointer-speed" => {
+                        let val = take_val(&mut i)?;
+                        let speed = parse_i32(flag, &val)?;
+                        input::validate_pointer_speed(speed)?;
+                        map.insert("pointer_speed".to_string(), Value::from(speed));
+                    }
+                    "--natural-scroll" => {
+                        let val = take_val(&mut i)?;
+                        map.insert("natural_scroll".to_string(), Value::from(parse_bool(flag, &val)?));
+                    }
+                    other => {
+                        return Err(ActionError::invalid_input(format!(
+                            "Unknown option '{other}' for input set."
+                        )));
+                    }
+                }
+                i += 1;
+            }
+            Ok(Value::Object(map))
+        }
+        ActionId::PowerSet => {
+            let mut map = Map::new();
+            let mut i = 0;
+            while i < flags.len() {
+                let (flag, inline_val) = split_flag(&flags[i]);
+                let take_val = |i: &mut usize| -> Result<String, ActionError> {
+                    if let Some(v) = inline_val {
+                        Ok(v.to_string())
+                    } else {
+                        *i += 1;
+                        flags
+                            .get(*i)
+                            .cloned()
+                            .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
+                    }
+                };
+                match flag {
+                    "--lock-after-secs" => {
+                        let val = take_val(&mut i)?;
+                        let secs = parse_u32(flag, &val)?;
+                        power::validate_lock_after_secs(secs)?;
+                        map.insert("lock_after_secs".to_string(), Value::from(secs));
+                    }
+                    "--suspend-after-secs" => {
+                        let val = take_val(&mut i)?;
+                        let secs = parse_u32(flag, &val)?;
+                        power::validate_suspend_after_secs(secs)?;
+                        map.insert("suspend_after_secs".to_string(), Value::from(secs));
+                    }
+                    other => {
+                        return Err(ActionError::invalid_input(format!(
+                            "Unknown option '{other}' for power set."
+                        )));
+                    }
+                }
+                i += 1;
+            }
+            Ok(Value::Object(map))
+        }
+    }
+}
+
+fn parse_vendor_apps_save_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let mut name: Option<String> = None;
+    let mut toml_text: Option<String> = None;
+    let mut check_release = false;
+    let mut i = 0;
+    while i < flags.len() {
+        let raw = &flags[i];
+        let (flag, inline_val) = split_flag(raw);
+        let take_val = |i: &mut usize| -> Result<String, ActionError> {
+            if let Some(v) = inline_val {
+                Ok(v.to_string())
+            } else {
+                *i += 1;
+                flags
+                    .get(*i)
+                    .cloned()
+                    .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
+            }
+        };
+        match flag {
+            "--file" => {
+                if toml_text.is_some() {
+                    return Err(ActionError::invalid_input("Specify only one of --file or --toml."));
+                }
+                let path = take_val(&mut i)?;
+                let file = std::fs::File::open(&path)
+                    .map_err(|e| ActionError::io(format!("Cannot read recipe file '{path}': {e}")))?;
+                let mut bytes = Vec::new();
+                file.take(MAX_INPUT_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| ActionError::io(format!("Cannot read recipe file '{path}': {e}")))?;
+                if bytes.len() as u64 > MAX_INPUT_BYTES {
+                    return Err(ActionError::invalid_input(format!(
+                        "Recipe file '{path}' exceeds the {MAX_INPUT_BYTES}-byte limit."
+                    )));
+                }
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| ActionError::invalid_input(format!("Recipe file '{path}' is not valid UTF-8.")))?;
+                toml_text = Some(text);
+            }
+            "--toml" => {
+                if toml_text.is_some() {
+                    return Err(ActionError::invalid_input("Specify only one of --file or --toml."));
+                }
+                toml_text = Some(take_val(&mut i)?);
+            }
+            "--check-release" => {
+                check_release = if let Some(v) = inline_val {
+                    parse_bool("--check-release", v)?
+                } else {
+                    true
+                };
+            }
+            other if other.starts_with('-') => {
+                return Err(ActionError::invalid_input(format!(
+                    "Unknown option '{other}' for vendor-apps save."
+                )));
+            }
+            _ => {
+                if name.is_some() {
+                    return Err(ActionError::invalid_input(
+                        "Usage: crowbar vendor-apps save <name> (--file <path> | --toml <toml>) [--check-release]",
+                    ));
+                }
+                name = Some(raw.clone());
+            }
+        }
+        i += 1;
+    }
+    let Some(name) = name else {
+        return Err(ActionError::invalid_input(
+            "Usage: crowbar vendor-apps save <name> (--file <path> | --toml <toml>) [--check-release]",
+        ));
+    };
+    let Some(toml) = toml_text else {
+        return Err(ActionError::invalid_input(
+            "Pass --file <path>, --toml <toml>, or --input <json|-> for vendor-apps save.",
+        ));
+    };
+    let mut map = Map::new();
+    map.insert("name".to_string(), Value::from(name));
+    map.insert("toml".to_string(), Value::from(toml));
+    if check_release {
+        map.insert("check_release".to_string(), Value::Bool(true));
+    }
+    Ok(Value::Object(map))
+}
+
+/// Reads `--window` and `--workspace` for an action on windows, or the same
+/// as plain words in that order. The action checks the values.
+fn parse_window_flags(
+    id: ActionId,
+    flags: &[String],
+    wants_window: bool,
+    wants_workspace: bool,
+) -> Result<Value, ActionError> {
+    let name = format!("{} {}", id.thing(), id.act());
+    let mut window: Option<String> = None;
+    let mut workspace: Option<u32> = None;
+    let mut words: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < flags.len() {
+        let raw = &flags[i];
+        let (flag, inline_val) = split_flag(raw);
+        let take_val = |i: &mut usize| -> Result<String, ActionError> {
+            if let Some(v) = inline_val {
+                Ok(v.to_string())
+            } else {
+                *i += 1;
+                flags
+                    .get(*i)
+                    .cloned()
+                    .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))
+            }
+        };
+        match flag {
+            "--window" if wants_window => {
+                if window.is_some() {
+                    return Err(ActionError::invalid_input("--window may only be given once."));
+                }
+                window = Some(take_val(&mut i)?);
+            }
+            "--workspace" if wants_workspace => {
+                if workspace.is_some() {
+                    return Err(ActionError::invalid_input("--workspace may only be given once."));
+                }
+                workspace = Some(parse_u32(flag, &take_val(&mut i)?)?);
+            }
+            _ if raw.starts_with('-') => {
+                return Err(ActionError::invalid_input(format!(
+                    "Unknown option '{raw}' for {name}."
+                )));
+            }
+            _ => words.push(raw.clone()),
+        }
+        i += 1;
+    }
+    let mut words = words.into_iter();
+    if wants_window && window.is_none() {
+        window = words.next();
+    }
+    if wants_workspace
+        && workspace.is_none()
+        && let Some(word) = words.next()
+    {
+        workspace = Some(parse_u32("the workspace", &word)?);
+    }
+    if let Some(extra) = words.next() {
+        return Err(ActionError::invalid_input(format!(
+            "Unexpected argument '{extra}' for {name}."
+        )));
+    }
+    let mut map = Map::new();
+    if wants_window {
+        let Some(window) = window else {
+            return Err(ActionError::invalid_input(format!(
+                "Missing window for {name}. Run 'crowbar windows list' to see each window's ID."
+            )));
+        };
+        map.insert("window".to_string(), Value::from(window));
+    }
+    if wants_workspace {
+        let Some(workspace) = workspace else {
+            return Err(ActionError::invalid_input(format!(
+                "Missing workspace (1 to 9) for {name}."
+            )));
+        };
+        map.insert("workspace".to_string(), Value::from(workspace));
+    }
+    Ok(Value::Object(map))
+}
+
+fn parse_software_search_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let mut query: Option<String> = None;
+    let mut limit: Option<usize> = None;
+    let mut literal = false;
+    let mut i = 0;
+    while i < flags.len() {
+        let raw = &flags[i];
+        if !literal && raw == "--" {
+            literal = true;
+            i += 1;
+            continue;
+        }
+        if !literal && raw.starts_with('-') {
+            let (flag, inline_val) = split_flag(raw);
+            if flag == "--limit" {
+                if limit.is_some() {
+                    return Err(ActionError::invalid_input("--limit may only be specified once."));
+                }
+                let raw_val = match inline_val {
+                    Some(v) => v,
+                    None => {
+                        i += 1;
+                        flags
+                            .get(i)
+                            .map(String::as_str)
+                            .ok_or_else(|| ActionError::invalid_input("Missing value for --limit."))?
+                    }
+                };
+                let val = parse_u32(flag, raw_val)? as usize;
+                limit = Some(software::validate_search_limit(val)?);
+            } else {
+                return Err(ActionError::invalid_input(format!(
+                    "Unknown option '{flag}' for software search."
+                )));
+            }
+        } else if query.is_some() {
+            return Err(ActionError::invalid_input(format!(
+                "Unexpected argument '{raw}' for software search."
+            )));
+        } else {
+            query = Some(raw.clone());
+        }
+        i += 1;
+    }
+    let Some(query) = query else {
+        return Err(ActionError::invalid_input(format!(
+            "Usage: crowbar software search <query> [--limit <1..{}>]",
+            software::MAX_SEARCH_LIMIT
+        )));
+    };
+    let mut map = Map::new();
+    map.insert("query".to_string(), Value::from(query));
+    if let Some(limit) = limit {
+        map.insert("limit".to_string(), json!(limit));
+    }
+    Ok(Value::Object(map))
+}

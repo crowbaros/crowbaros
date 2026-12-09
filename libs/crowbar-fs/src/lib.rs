@@ -3,18 +3,26 @@
 //! - Private atomic XDG config writes (`0o700` dirs, `0o600` temp files, `fsync`, atomic rename).
 //! - FIFO-safe `O_NONBLOCK` regular-file opens and bounded reads.
 //! - Byte-preserving `file://` URI decoding and percent-encoding.
+//! - A non-blocking Linux `inotify` instance, with every call into the kernel interface behind it.
+//! - A watcher of directories that may not exist yet, on that instance.
 
 pub mod config;
+#[cfg(target_os = "linux")]
+pub mod dir_watcher;
+#[cfg(target_os = "linux")]
+pub mod inotify;
 pub mod read;
 pub mod screenshot;
 pub mod uri;
 
 pub use config::{
-    WriteOptions, create_private_temp, crowbar_config_dir, crowbar_config_path, ensure_dir, refuse_symlink_ancestors,
-    sync_parent_dir, write_atomic, write_private_atomic, xdg_config_dir,
+    PERSON_CONFIG_DIR, WriteOptions, create_private_temp, crowbar_config_dir, crowbar_config_path, ensure_dir,
+    person_config_dir, refuse_symlink_ancestors, sync_parent_dir, write_atomic, write_atomic_preserving_mode,
+    write_private_atomic, xdg_config_dir,
 };
 pub use read::{
-    ReadError, open_regular_nofollow_nonblock, open_regular_nonblock, read_regular_bounded, read_regular_prefix,
+    ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow, open_regular_nonblock, read_regular_bounded,
+    read_regular_prefix,
 };
 pub use uri::{
     FileUriError, parse_file_uri, parse_file_uri_lenient, parse_open_path, percent_decode_lenient,

@@ -35,11 +35,12 @@ The substrate vision before it is archived, and its code is at the
 | Path | Contents |
 | --- | --- |
 | [`base/`](base/) | Plain Void Linux with the desktop on it, built without root, that boots under UEFI in a VM or [on a real machine](base/HARDWARE.md) |
-| [`apps/`](apps/) | The GPUI interfaces: desktop shell, Editor, Files, Monitor, Viewer, Calculator, Theme Studio, Studio Settings, Lever Settings, and the GPUI probe |
-| [`libs/`](libs/) | Shared libraries: [`crowbar-actions`](libs/crowbar-actions/README.md) (OS actions library, the `crowbar` command, `crowbar describe`, the thin `crowbar-install` face and shipped vendor-app recipes in `recipes/`, and event-driven setting watchers), [`crowbar-theme`](libs/crowbar-theme/README.md) (pure Rust palettes, WCAG contrast, store, config renderers), [`crowbar-ui`](libs/crowbar-ui/README.md) (GPUI bundled fonts, `UiPalette`, `ThemeWatcher`, `TextBuffer`/`TextInput`, `DraftGuard`, `FocusPool`, `gpui-component` theme sync, and `DESIGN.md` primitives), [`crowbar-fs`](libs/crowbar-fs/README.md) (private atomic XDG config writes, FIFO-safe bounded `O_NONBLOCK` readers, and `file://` URI decoding), [`crowbar-calc`](libs/crowbar-calc/README.md) (shared math evaluator), and [`crowbar-ipc`](libs/crowbar-ipc/README.md) (framed JSON, monotonic deadline streams, bounded line RPC, `SO_PEERCRED`, and Lever's typed wire protocol) |
+| [`apps/`](apps/) | The GPUI interfaces: desktop shell, Editor, Files, Monitor, Viewer, Calculator, Theme Studio, Studio Settings, Packages, and Lever Settings |
+| [`libs/`](libs/) | Shared libraries: [`crowbar-actions`](libs/crowbar-actions/README.md) (OS actions library, `crowbar describe`, the vendor-app recipe model and shipped recipes in `recipes/`, and event-driven setting watchers), with the `crowbar` command in [`crowbar-actions/cli`](libs/crowbar-actions/cli/README.md), [`crowbar-vendor-apps`](libs/crowbar-vendor-apps/README.md) (the vendor-app installer engine, which the `crowbar` command, Packages, and Lever Settings link), [`crowbar-theme`](libs/crowbar-theme/README.md) (pure Rust palettes, WCAG contrast, store, config renderers), [`crowbar-ui`](libs/crowbar-ui/README.md) (GPUI bundled fonts, `UiPalette`, `ThemeWatcher`, `TextBuffer`/`TextInput`, `DraftGuard`, `FocusPool`, `gpui-component` theme sync, and `DESIGN.md` primitives), [`crowbar-fs`](libs/crowbar-fs/README.md) (private atomic XDG config writes, FIFO-safe bounded `O_NONBLOCK` readers, `file://` URI decoding, and the one inotify wrapper), [`crowbar-calc`](libs/crowbar-calc/README.md) (shared math evaluator), [`crowbar-ipc`](libs/crowbar-ipc/README.md) (framed JSON, monotonic deadline streams, bounded line RPC, `SO_PEERCRED`, the thread control group contract, and the root helper's wire contract), and [`crowbar-protocol`](libs/crowbar-protocol/README.md) (the desktop's wire contracts: Lever's typed protocol, the launcher service's requests, the notification link, and the action catalog) |
 | [`compositor/`](compositor/) | Fulcrum, the Wayland compositor: its own Cargo project, with its own CI workflow |
 | [`lever/`](lever/) | [Lever](lever/README.md) (`crowbar-lever`), the Rust service that runs from boot as the person, speaks ACP v1 to a harness, and keeps every thread's record ([ADR 0036](docs/adr/0036-lever-drives-the-harnesses-a-person-has-and-crowbaros-builds-none.md)); its scripted ACP stub harness (`crowbar-stub-harness`); and [`lever/client/`](lever/client/README.md) (`crowbar-agent`) |
 | [`lab/`](lab/) | The Void lab: the compositor check and the desktop check, both on Base's image |
+| [`third_party/gpui/`](third_party/gpui/patches/README.md) | Our copy of GPUI, which every interface builds on: the [patches](third_party/gpui/patches/README.md) to `gpui-pre`, and the script that makes the patched source from the checked crates.io archives |
 | [`docs/VISION.md`](docs/VISION.md) | The vision, the plan of record |
 | [`docs/adr/`](docs/adr/) | Decision records |
 | [`docs/research/`](docs/research/) | Prior-art research and compositor records |
@@ -75,5 +76,5 @@ how to build and run the GPUI apps.
 - [`docs/archive/`](docs/archive/) is history. Where it disagrees with the
   vision, the vision is right.
 - CrowbarOS is [MIT](LICENSE). Third-party parts keep their own terms: the GPUI
-  patches and the adapted GPUI text input in `apps/shell` are
-  Apache-2.0, and the bundled fonts are OFL-1.1.
+  patches and the adapted GPUI text input in `apps/shell` and
+  `libs/crowbar-ui` are Apache-2.0, and the bundled fonts are OFL-1.1.

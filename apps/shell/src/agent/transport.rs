@@ -2,9 +2,8 @@
 //! Lever Unix-socket transport adapter: handshake, bootstrap, reconnect backoff,
 //! command writer, and runtime-directory persistence for active thread & picks.
 
-use anyhow::Result;
-use crowbar_ipc::frames::{FrameError, FramedStream};
-use crowbar_ipc::protocol::ClientRequest;
+use crowbar_ipc::frames::{FrameError, FramedStream, encode_frame};
+use crowbar_protocol::lever::{ClientRequest, LEVER_SOCKET_ENV, Reply, read_reply};
 use std::{
     io::{self, ErrorKind, Write},
     os::unix::net::UnixStream,
@@ -13,11 +12,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::types::{AgentCommand, AgentEvent, LeverMessage, ResumedThread, StatusInfo, calm_turn_error};
+use super::types::{AgentCommand, AgentEvent, DISCONNECTED, ErrorCode, ResumedThread, StatusInfo, calm_turn_error};
 use super::wire::{
-    MAX_FRAME, SURFACE_VERSION, decode_lever_message, encode_frame, frame_error_to_anyhow, read_lever_message,
+    MAX_FRAME, SURFACE_VERSION, agent_event_of_event, agent_event_of_reply, decode_server_message,
+    frame_error_to_anyhow, read_agent_event, resumed_from_wire, status_from_wire,
 };
-use crate::events::{Event, Sender};
+use crate::channel::Sender;
 
 const INITIAL_BACKOFF: Duration = Duration::from_millis(200);
 const MAX_BACKOFF: Duration = Duration::from_secs(5);
@@ -26,22 +26,22 @@ const MAX_BACKOFF: Duration = Duration::from_secs(5);
 pub(super) const INIT_DEADLINE: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
-pub struct CommandSender {
+pub(crate) struct CommandSender {
     tx: mpsc::Sender<AgentCommand>,
 }
 
 impl CommandSender {
-    pub fn dispatch(&self, command: AgentCommand) {
+    pub(crate) fn dispatch(&self, command: AgentCommand) {
         let _ = self.tx.send(command);
     }
 
     #[cfg(test)]
-    pub fn select(&self, thread: Option<String>) {
+    pub(crate) fn select(&self, thread: Option<String>) {
         self.dispatch(AgentCommand::Select { thread });
     }
 
     #[cfg(test)]
-    pub fn send_message(&self, thread: Option<String>, text: String, mode: Option<String>) {
+    pub(crate) fn send_message(&self, thread: Option<String>, text: String, mode: Option<String>) {
         self.dispatch(AgentCommand::Send {
             thread,
             instance: None,
@@ -54,7 +54,7 @@ impl CommandSender {
     }
 
     #[cfg(test)]
-    pub fn stop_turn(&self, thread: String, turn: Option<u64>) {
+    pub(crate) fn stop_turn(&self, thread: String, turn: Option<u64>) {
         self.dispatch(AgentCommand::Stop { thread, turn });
     }
 }
@@ -100,8 +100,8 @@ fn is_routine_connect_error(err: &anyhow::Error) -> bool {
 }
 
 /// Starts the background client for `CROWBAR_LEVER_SOCKET`, if configured.
-pub fn start_from_env(events: Sender) -> Option<CommandSender> {
-    let path = std::env::var_os("CROWBAR_LEVER_SOCKET").map(PathBuf::from)?;
+pub(crate) fn start_from_env(events: Sender<AgentEvent>) -> Option<CommandSender> {
+    let path = std::env::var_os(LEVER_SOCKET_ENV).map(PathBuf::from)?;
     Some(start_with_options(
         path,
         events,
@@ -112,13 +112,13 @@ pub fn start_from_env(events: Sender) -> Option<CommandSender> {
 
 /// Starts the background client for a specific surface socket path.
 #[cfg(test)]
-pub(super) fn start(path: PathBuf, events: Sender) -> CommandSender {
+pub(super) fn start(path: PathBuf, events: Sender<AgentEvent>) -> CommandSender {
     start_with_options(path, events, INIT_DEADLINE, None)
 }
 
 pub(super) fn start_with_options(
     path: PathBuf,
-    events: Sender,
+    events: Sender<AgentEvent>,
     init_deadline: Duration,
     state_path: Option<PathBuf>,
 ) -> CommandSender {
@@ -127,7 +127,7 @@ pub(super) fn start_with_options(
 
 pub(super) fn start_with_stream_clone(
     path: PathBuf,
-    events: Sender,
+    events: Sender<AgentEvent>,
     init_deadline: Duration,
     state_path: Option<PathBuf>,
     mut clone_stream: impl FnMut(&UnixStream) -> io::Result<UnixStream> + Send + 'static,
@@ -264,7 +264,7 @@ pub(super) fn start_with_stream_clone(
                     model,
                     effort,
                 } => ClientRequest::SetLastPick {
-                    last_pick: crowbar_ipc::protocol::LastPick {
+                    last_pick: crowbar_protocol::lever::LastPick {
                         instance,
                         model,
                         effort,
@@ -285,9 +285,8 @@ pub(super) fn start_with_stream_clone(
             };
             let frame = encode_frame(&request);
             let write_outcome = {
-                let mut guard = match writer_for_cmds.lock() {
-                    Ok(g) => g,
-                    Err(_) => break,
+                let Ok(mut guard) = writer_for_cmds.lock() else {
+                    break;
                 };
                 match guard.as_mut() {
                     Some(stream) => match stream.write_all(&frame) {
@@ -311,26 +310,26 @@ pub(super) fn start_with_stream_clone(
                 match op {
                     "send" | "resume" | "lifecycle" | "make-project" | "list-dirs" | "rename" | "regenerate-title"
                     | "transcript" => {
-                        let _ = events_for_cmds.send(Event::Agent(Box::new(AgentEvent::Error {
-                            code: "disconnected".into(),
+                        let _ = events_for_cmds.send(AgentEvent::Error {
+                            code: DISCONNECTED.into(),
                             message: "The Agent is not reachable right now.".into(),
                             request: None,
-                        })));
+                        });
                     }
                     "stop" => {
-                        let _ = events_for_cmds.send(Event::Agent(Box::new(AgentEvent::Error {
-                            code: "disconnected".into(),
+                        let _ = events_for_cmds.send(AgentEvent::Error {
+                            code: DISCONNECTED.into(),
                             message: "Could not send Stop — the Agent is not reachable right now.".into(),
                             request: None,
-                        })));
+                        });
                     }
                     "answer" | "answer-share" | "set-mode" | "set-default-mode" | "set-free-models" | "models"
                     | "set-model" | "set-effort" | "efforts" | "end-wait" => {
-                        let _ = events_for_cmds.send(Event::Agent(Box::new(AgentEvent::Error {
-                            code: "disconnected".into(),
+                        let _ = events_for_cmds.send(AgentEvent::Error {
+                            code: DISCONNECTED.into(),
                             message: "The Agent is not reachable right now.".into(),
                             request: share_request,
-                        })));
+                        });
                     }
                     _ => {}
                 }
@@ -393,96 +392,100 @@ pub(super) fn start_with_stream_clone(
                     }
                     log::info!("SHELL agent-socket connected=true");
                     if events
-                        .send(Event::Agent(Box::new(AgentEvent::Connected {
+                        .send(AgentEvent::Connected {
                             status,
                             resumed,
                             preserved_thread,
                             resume_error,
-                        })))
+                        })
                         .is_err()
                     {
                         break;
                     }
                     loop {
-                        match read_lever_message(&mut stream) {
-                            Ok(Some(parsed)) => {
-                                if let Some(mut event) = parsed.into_agent_event() {
-                                    if let AgentEvent::Resumed(r) = &event
-                                        && resubscribing.as_deref() == Some(r.thread.as_str())
-                                    {
-                                        resubscribing = None;
-                                        event = AgentEvent::Recovered(r.clone());
+                        match read_agent_event(&mut stream) {
+                            Ok(Some(mut event)) => {
+                                if let AgentEvent::Resumed(r) = &event
+                                    && resubscribing.as_deref() == Some(r.thread.as_str())
+                                {
+                                    resubscribing = None;
+                                    event = AgentEvent::Recovered(r.clone());
+                                }
+                                match &event {
+                                    AgentEvent::Sent { thread, .. } => {
+                                        skipped_resume = None;
+                                        if let Ok(mut guard) = active_thread.lock() {
+                                            *guard = Some(thread.clone());
+                                        }
+                                        save_active_thread(state_path.as_deref(), Some(thread.as_str()));
                                     }
-                                    match &event {
-                                        AgentEvent::Sent { thread, .. } => {
-                                            skipped_resume = None;
-                                            if let Ok(mut guard) = active_thread.lock() {
-                                                *guard = Some(thread.clone());
-                                            }
-                                            save_active_thread(state_path.as_deref(), Some(thread.as_str()));
-                                        }
-                                        AgentEvent::Lifecycle { thread, .. } => {
-                                            if let Ok(mut active) = active_thread.lock()
-                                                && active.as_deref() == Some(thread)
-                                            {
-                                                *active = None;
-                                                save_active_thread(state_path.as_deref(), None);
-                                            }
-                                        }
-                                        AgentEvent::Recovered(r) => {
-                                            let Ok(active) = active_thread.lock() else {
-                                                continue;
-                                            };
-                                            if active.as_deref() != Some(r.thread.as_str()) {
-                                                continue;
-                                            }
-                                            skipped_resume = None;
-                                        }
-                                        AgentEvent::Resumed(r) => {
-                                            skipped_resume = None;
-                                            if let Ok(mut guard) = active_thread.lock() {
-                                                *guard = Some(r.thread.clone());
-                                            }
-                                            save_active_thread(state_path.as_deref(), Some(r.thread.as_str()));
-                                        }
-                                        AgentEvent::Error { code, .. } if code == "working" => {
-                                            if let Some(thread) = retry_resume.take()
-                                                && let Ok(active) = active_thread.lock()
-                                                && active.as_deref() == Some(thread.as_str())
-                                                && let Ok(mut guard) = writer.lock()
-                                                && let Some(stream) = guard.as_mut()
-                                            {
-                                                if stream
-                                                    .write_all(&encode_frame(&ClientRequest::Resume {
-                                                        thread: thread.clone(),
-                                                    }))
-                                                    .is_ok()
-                                                {
-                                                    resubscribing = Some(thread);
-                                                } else {
-                                                    let _ = stream.shutdown(std::net::Shutdown::Both);
-                                                }
-                                            }
-                                        }
-                                        AgentEvent::Error { code, .. } if code == "no-thread" => {
-                                            if let Ok(mut guard) = active_thread.lock() {
-                                                *guard = None;
-                                            }
+                                    AgentEvent::Lifecycle { thread, .. } => {
+                                        if let Ok(mut active) = active_thread.lock()
+                                            && active.as_deref() == Some(thread)
+                                        {
+                                            *active = None;
                                             save_active_thread(state_path.as_deref(), None);
                                         }
-                                        AgentEvent::EndRefused { thread, code, .. } => {
-                                            if let Ok(mut active) = active_thread.lock()
-                                                && refusal_ends_open_thread(thread, code, active.as_deref())
+                                    }
+                                    AgentEvent::Recovered(r) => {
+                                        let Ok(active) = active_thread.lock() else {
+                                            continue;
+                                        };
+                                        if active.as_deref() != Some(r.thread.as_str()) {
+                                            continue;
+                                        }
+                                        skipped_resume = None;
+                                    }
+                                    AgentEvent::Resumed(r) => {
+                                        skipped_resume = None;
+                                        if let Ok(mut guard) = active_thread.lock() {
+                                            *guard = Some(r.thread.clone());
+                                        }
+                                        save_active_thread(state_path.as_deref(), Some(r.thread.as_str()));
+                                    }
+                                    AgentEvent::Error {
+                                        code: ErrorCode::Working,
+                                        ..
+                                    } => {
+                                        if let Some(thread) = retry_resume.take()
+                                            && let Ok(active) = active_thread.lock()
+                                            && active.as_deref() == Some(thread.as_str())
+                                            && let Ok(mut guard) = writer.lock()
+                                            && let Some(stream) = guard.as_mut()
+                                        {
+                                            if stream
+                                                .write_all(&encode_frame(&ClientRequest::Resume {
+                                                    thread: thread.clone(),
+                                                }))
+                                                .is_ok()
                                             {
-                                                *active = None;
-                                                save_active_thread(state_path.as_deref(), None);
+                                                resubscribing = Some(thread);
+                                            } else {
+                                                let _ = stream.shutdown(std::net::Shutdown::Both);
                                             }
                                         }
-                                        _ => {}
                                     }
-                                    if events.send(Event::Agent(Box::new(event))).is_err() {
-                                        return;
+                                    AgentEvent::Error {
+                                        code: ErrorCode::NoThread,
+                                        ..
+                                    } => {
+                                        if let Ok(mut guard) = active_thread.lock() {
+                                            *guard = None;
+                                        }
+                                        save_active_thread(state_path.as_deref(), None);
                                     }
+                                    AgentEvent::EndRefused { thread, code, .. } => {
+                                        if let Ok(mut active) = active_thread.lock()
+                                            && refusal_ends_open_thread(thread, code, active.as_deref())
+                                        {
+                                            *active = None;
+                                            save_active_thread(state_path.as_deref(), None);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                if events.send(event).is_err() {
+                                    return;
                                 }
                             }
                             Ok(None) => {}
@@ -495,7 +498,7 @@ pub(super) fn start_with_stream_clone(
                     if let Ok(mut guard) = writer.lock() {
                         *guard = None;
                     }
-                    if events.send(Event::Agent(Box::new(AgentEvent::Disconnected))).is_err() {
+                    if events.send(AgentEvent::Disconnected).is_err() {
                         break;
                     }
                 }
@@ -569,8 +572,8 @@ struct BootstrapResult {
     resume_error: Option<String>,
 }
 
-fn bootstrap_error_copy(code: &str, message: &str) -> String {
-    if code == "storage-error" {
+fn bootstrap_error_copy(code: &ErrorCode, message: &str) -> String {
+    if *code == ErrorCode::StorageError {
         "Could not load the previous thread right now. Try again in a moment.".into()
     } else {
         calm_turn_error(message)
@@ -581,7 +584,7 @@ fn resume_thread_before(
     stream: &mut FramedStream,
     thread_id: &str,
     deadline: Instant,
-) -> std::result::Result<ResumeOutcome, ResumeError> {
+) -> Result<ResumeOutcome, ResumeError> {
     if let Err(e) = stream.write_frame_before(
         &ClientRequest::Resume {
             thread: thread_id.to_string(),
@@ -593,31 +596,62 @@ fn resume_thread_before(
             other => ResumeError::Fatal(frame_error_to_anyhow(other)),
         });
     }
-    let bytes = match stream.read_frame_bytes_before(deadline) {
-        Ok(b) => b,
-        Err(FrameError::TooLong { len, .. }) => return Err(ResumeError::TooLong(len)),
-        Err(FrameError::TimedOut) => return Err(ResumeError::TimedOut),
-        Err(other) => return Err(ResumeError::Fatal(frame_error_to_anyhow(other))),
-    };
-    let parsed = decode_lever_message(&bytes).map_err(ResumeError::Fatal)?;
-    match parsed {
-        Some(LeverMessage::Resumed(r)) => Ok(ResumeOutcome::Resumed(r)),
-        Some(LeverMessage::Error { code, .. }) if code == "no-thread" => Ok(ResumeOutcome::NotFound),
-        Some(LeverMessage::Error { code, message, .. }) => {
+    match read_bootstrap_reply(stream, deadline) {
+        Ok(Reply::Resumed(r)) => Ok(ResumeOutcome::Resumed(resumed_from_wire(r))),
+        Ok(Reply::Error {
+            code: ErrorCode::NoThread,
+            thread: None,
+            ..
+        }) => Ok(ResumeOutcome::NotFound),
+        Ok(Reply::Error {
+            code,
+            message,
+            thread: None,
+            ..
+        }) => {
             log::warn!("Lever could not resume thread {thread_id} ({code}): {message}");
             Ok(ResumeOutcome::RecoverableError(bootstrap_error_copy(&code, &message)))
         }
-        other => Err(ResumeError::Fatal(anyhow::anyhow!(
-            "Unexpected resume reply from Lever: {other:?}"
-        ))),
+        Err(NoReply::Frame(FrameError::TooLong { len, .. })) => Err(ResumeError::TooLong(len)),
+        Err(NoReply::Frame(FrameError::TimedOut)) => Err(ResumeError::TimedOut),
+        other => Err(ResumeError::Fatal(not_the_reply("resume", other))),
     }
 }
 
-fn read_bootstrap_message(stream: &mut FramedStream, deadline: Instant) -> Result<Option<LeverMessage>> {
-    let bytes = stream
-        .read_frame_bytes_before(deadline)
-        .map_err(frame_error_to_anyhow)?;
-    decode_lever_message(&bytes)
+/// Why the reply to a request made at bootstrap was not read: the frame did
+/// not come, was not JSON, or was a message that is no reply, given as the
+/// event it would have been to the Agent's state.
+enum NoReply {
+    Frame(FrameError),
+    Invalid(anyhow::Error),
+    Other(Option<Box<AgentEvent>>),
+}
+
+/// Reads the reply to a request made at bootstrap. Nothing else may come
+/// before it: an event, or a message the shell does not know, ends the wait.
+fn read_bootstrap_reply(stream: &mut FramedStream, deadline: Instant) -> Result<Reply, NoReply> {
+    read_reply(
+        stream,
+        |stream| {
+            let bytes = stream.read_frame_bytes_before(deadline).map_err(NoReply::Frame)?;
+            decode_server_message(&bytes)
+                .map_err(NoReply::Invalid)?
+                .ok_or(NoReply::Other(None))
+        },
+        |_, event| Err(NoReply::Other(agent_event_of_event(event).map(Box::new))),
+    )
+}
+
+/// The error for a bootstrap request, named by `asked`, that got `read` and
+/// not the reply it waits for.
+fn not_the_reply(asked: &str, read: Result<Reply, NoReply>) -> anyhow::Error {
+    let other = match read {
+        Ok(reply) => agent_event_of_reply(reply).map(Box::new),
+        Err(NoReply::Frame(err)) => return frame_error_to_anyhow(err),
+        Err(NoReply::Invalid(err)) => return err,
+        Err(NoReply::Other(other)) => other,
+    };
+    anyhow::anyhow!("Unexpected {asked} reply from Lever: {other:?}")
 }
 
 fn connect_and_bootstrap(
@@ -626,7 +660,7 @@ fn connect_and_bootstrap(
     allow_list_fallback: bool,
     skip_resume: Option<(&str, SkipResumeReason)>,
     init_deadline: Duration,
-) -> std::result::Result<BootstrapResult, BootstrapError> {
+) -> Result<BootstrapResult, BootstrapError> {
     let deadline = Instant::now() + init_deadline;
     let raw = UnixStream::connect(path).map_err(|e| BootstrapError::Fatal(e.into()))?;
     let mut stream = FramedStream::from_stream(raw, MAX_FRAME);
@@ -638,14 +672,9 @@ fn connect_and_bootstrap(
     stream
         .write_frame_before(&ClientRequest::Status, deadline)
         .map_err(|e| BootstrapError::Fatal(frame_error_to_anyhow(e)))?;
-    let status_msg = read_bootstrap_message(&mut stream, deadline).map_err(BootstrapError::Fatal)?;
-    let status = match status_msg {
-        Some(LeverMessage::Status(status)) => status,
-        other => {
-            return Err(BootstrapError::Fatal(anyhow::anyhow!(
-                "Unexpected initial status reply from Lever: {other:?}"
-            )));
-        }
+    let status = match read_bootstrap_reply(&mut stream, deadline) {
+        Ok(Reply::Status(status)) => status_from_wire(status),
+        other => return Err(BootstrapError::Fatal(not_the_reply("initial status", other))),
     };
 
     let mut resumed = None;
@@ -691,9 +720,8 @@ fn connect_and_bootstrap(
                 deadline,
             )
             .map_err(|e| BootstrapError::Fatal(frame_error_to_anyhow(e)))?;
-        let list_msg = read_bootstrap_message(&mut stream, deadline).map_err(BootstrapError::Fatal)?;
-        match list_msg {
-            Some(LeverMessage::List { threads }) => {
+        match read_bootstrap_reply(&mut stream, deadline) {
+            Ok(Reply::List { threads }) => {
                 if let Some(chosen) = threads
                     .iter()
                     .find(|t| t.waiting)
@@ -727,14 +755,15 @@ fn connect_and_bootstrap(
                     }
                 }
             }
-            Some(LeverMessage::Error { code, message, .. }) => {
+            Ok(Reply::Error {
+                code,
+                message,
+                thread: None,
+                ..
+            }) => {
                 resume_error = Some(bootstrap_error_copy(&code, &message));
             }
-            other => {
-                return Err(BootstrapError::Fatal(anyhow::anyhow!(
-                    "Unexpected list reply from Lever: {other:?}"
-                )));
-            }
+            other => return Err(BootstrapError::Fatal(not_the_reply("list", other))),
         }
     }
 
@@ -755,19 +784,22 @@ fn connect_and_bootstrap(
     })
 }
 
-fn refusal_ends_open_thread(thread: &str, code: &str, open: Option<&str>) -> bool {
-    code == "no-thread" && open == Some(thread)
+fn refusal_ends_open_thread(thread: &str, code: &ErrorCode, open: Option<&str>) -> bool {
+    *code == ErrorCode::NoThread && open == Some(thread)
 }
 
 #[cfg(test)]
+mod bootstrap_tests;
+
+#[cfg(test)]
 mod refusal_tests {
-    use super::refusal_ends_open_thread;
+    use super::{ErrorCode, refusal_ends_open_thread};
 
     #[test]
     fn a_refusal_about_a_row_leaves_the_open_thread_open() {
-        assert!(refusal_ends_open_thread("t-1", "no-thread", Some("t-1")));
-        assert!(!refusal_ends_open_thread("t-2", "no-thread", Some("t-1")));
-        assert!(!refusal_ends_open_thread("t-2", "no-thread", None));
-        assert!(!refusal_ends_open_thread("t-1", "working", Some("t-1")));
+        assert!(refusal_ends_open_thread("t-1", &ErrorCode::NoThread, Some("t-1")));
+        assert!(!refusal_ends_open_thread("t-2", &ErrorCode::NoThread, Some("t-1")));
+        assert!(!refusal_ends_open_thread("t-2", &ErrorCode::NoThread, None));
+        assert!(!refusal_ends_open_thread("t-1", &ErrorCode::Working, Some("t-1")));
     }
 }

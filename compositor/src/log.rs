@@ -65,5 +65,4 @@ macro_rules! warning { ($($arg:tt)*) => { $crate::log::log!($crate::log::Level::
 macro_rules! info { ($($arg:tt)*) => { $crate::log::log!($crate::log::Level::Info, $($arg)*) }; }
 macro_rules! debug { ($($arg:tt)*) => { $crate::log::log!($crate::log::Level::Debug, $($arg)*) }; }
 
-#[allow(unused_imports)]
 pub(crate) use {debug, error, info, log, warning};

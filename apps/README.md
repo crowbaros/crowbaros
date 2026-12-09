@@ -16,14 +16,12 @@ assets, and pinned dependencies carry forward to Void.
 | [theme-studio/](theme-studio/README.md) | Image-derived palettes, installed themes, and multi-background bundles |
 | [studio-settings/](studio-settings/README.md) | Appearance preview, Save/Undo, and restored preferences on CrowbarOS's desktop |
 | [lever-settings/](lever-settings/README.md) | Harness instances, new-thread defaults, and Agent's surface drawer settings over Lever's person socket |
-| [gpui-probe/](gpui-probe/README.md) | Optional GPUI rendering/input reference |
 
 Use the [Void build/run guide](../docs/development/local-vms.md). All shipped
 apps share the root Cargo workspace (`Cargo.toml` and `Cargo.lock`) and build
-on one copy of GPUI, `gpui-pre` 0.3.15 with the shell's
-[GPUI patches](shell/patches/README.md), which
-`shell/packaging/prepare-gpui.py` makes (only `gpui-probe` stays outside the
-workspace to build published crates as they are). All need Rust 1.100. The apps that
+on one copy of GPUI, `gpui-pre` 0.3.15 with our
+[GPUI patches](../third_party/gpui/patches/README.md), which
+`third_party/gpui/packaging/prepare-gpui.py` makes. All need Rust 1.100. The apps that
 use the component library, `gpui-component` 0.12, draw its text fields with
 `crowbar_ui::component_input`, so each looks as it did on 0.5.1. The RPM recipes and systemd/Hyprland startup hooks are in the
 [workflow archive](../docs/archive/fedora-workflow/README.md).
@@ -39,9 +37,11 @@ the shell run as service accounts of their own, and every app as the person. The
 covers launch, focus, workspaces, saved appearance, restart, and reboot.
 The apps have also rendered on [Void hardware](../docs/research/compositor-nvidia-2026-11-15.md).
 
-Base's desktop does not call the shell's and Settings' retained Hyprland or
-systemd adapters, which are from before Void. The old hooks are archived and
-are not installed.
+The shell has no Hyprland or systemd path: it runs under Fulcrum alone, and
+starts apps and reaches the person's files through the launcher service
+alone. A shell started without Base's launcher service starts no app and
+keeps nothing the person changes.
+The hooks from before Void are archived and are not installed.
 
 [Calculator](calc/README.md) provides standard, scientific, and programmer math;
 the shell launcher shares its evaluator for quick expressions.

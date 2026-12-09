@@ -39,7 +39,7 @@ Fulcrum's code is split into four crates. Only one of them may hold `unsafe` cod
 | `wire/` (`fulcrum-wire`) | The codec and the generated protocol code for both sides. No `unsafe` |
 | `sys/` (`fulcrum-sys`) | Every foreign-function binding and ioctl. The only crate with `unsafe` |
 | The root (`crowbar-compositor`) | The compositor. `#![forbid(unsafe_code)]` |
-| `probe/` (`crowbar-probe`) | Test clients on `fulcrum-wire`'s client side, and apps that copy, paste, drag, and drop. Base's image carries it for its desktop check |
+| `probe/` (`crowbar-probe`) | Test clients on `fulcrum-wire`'s client side, and apps that copy, paste, drag, and drop. Base installs it only in an image built with the lab account, for the lab's checks |
 
 `protocols/` holds the vendored XML for every protocol Fulcrum speaks, with each protocol's license. The binary stays `crowbar-compositor` until CrowbarOS changes its services in a pull request of their own.
 

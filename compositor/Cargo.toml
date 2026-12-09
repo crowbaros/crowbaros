@@ -31,6 +31,7 @@ path = "src/main.rs"
 [features]
 # Development-only nested Wayland backend (ADR 0016).
 nested = []
+test-support = ["fulcrum-sys/test-support"]
 
 [dependencies]
 cosmic-text = { version = "0.14", default-features = false, features = ["std", "swash"] }
@@ -39,19 +40,45 @@ fulcrum-sys = { path = "sys" }
 rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "process", "rand", "time"] }
 
 [dev-dependencies]
+crowbar-compositor = { path = ".", features = ["test-support"] }
 crowbar-probe = { path = "probe" }
 # Reads the built binary, for the guard on what is linked (tests/suite/linked.rs).
 object = { version = "0.39", default-features = false, features = ["read_core", "elf", "std"] }
-rustix = { workspace = true, features = ["event", "fs", "net", "pipe", "process"] }
 
 [profile.release]
 opt-level = 2
 debug = 0
 
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+unreachable_pub = "deny"
+unused_lifetimes = "deny"
+unused_macro_rules = "deny"
+
 [workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
 dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+cloned_instead_of_copied = "deny"
+explicit_iter_loop = "deny"
+flat_map_option = "deny"
+implicit_clone = "deny"
+inefficient_to_string = "deny"
+manual_let_else = "deny"
+manual_string_new = "deny"
+match_bool = "deny"
+redundant_closure_for_method_calls = "deny"
+redundant_else = "deny"
+semicolon_if_nothing_returned = "deny"
+uninlined_format_args = "deny"
+unnested_or_patterns = "deny"
 
 [lints]
 workspace = true

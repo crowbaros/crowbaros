@@ -3,17 +3,21 @@
 //! apps' environment. It reports the person's saved appearance as the portal's
 //! colour scheme, dark or light, and tells apps when it changes.
 
+#![forbid(unsafe_code)]
+
 mod appearance;
 mod service;
 mod settings;
 
 use crowbar_theme::ThemeStore;
+use std::process::ExitCode;
 
-fn main() {
+fn main() -> ExitCode {
     if let Err(error) = run() {
         eprintln!("crowbar-portal: {error}");
-        std::process::exit(1);
+        return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
 }
 
 fn run() -> Result<(), String> {

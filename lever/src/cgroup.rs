@@ -78,7 +78,8 @@ impl CgroupManager {
     }
 
     /// Whether new threads will be placed into per-thread control groups.
-    pub fn is_enabled(&self) -> bool {
+    #[cfg(test)]
+    pub(crate) fn is_enabled(&self) -> bool {
         self.root_dir.is_some() && !self.placement_disabled
     }
 
@@ -350,13 +351,12 @@ fn collect_cgroup_pids(dir: &Path, out: &mut Vec<u32>) {
     }
 }
 
-/// Validates that `name` is a safe single cgroup directory component under the
-/// shared contract in [`crowbar_ipc::cgroup`].
-pub use ipc_cgroup::is_valid_thread_cgroup_name as is_safe_cgroup_name;
+#[cfg(test)]
+use ipc_cgroup::is_valid_thread_cgroup_name as is_safe_cgroup_name;
 
 /// Opens `<cgroup_dir>/cgroup.procs` for writing with `O_CLOEXEC`, ready for a
 /// forked child to write `"0\n"` before `exec`.
-pub fn open_procs_for_exec(cgroup_dir: &Path) -> io::Result<File> {
+pub(crate) fn open_procs_for_exec(cgroup_dir: &Path) -> io::Result<File> {
     OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_CLOEXEC)
@@ -590,7 +590,8 @@ mod tests {
             let cgroup_path = ipc_cgroup::cgroup_path_from_dir(&dir).unwrap();
             let proc_content = format!("0::{cgroup_path}\n");
             assert_eq!(
-                ipc_cgroup::thread_id_from_proc_cgroup(&proc_content).as_deref(),
+                ipc_cgroup::thread_id_from_proc_cgroup_under(&proc_content, ipc_cgroup::DEFAULT_LEVER_CGROUP_PATH)
+                    .as_deref(),
                 Some(tid.as_str())
             );
         }
@@ -628,6 +629,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        unsafe_code,
+        reason = "test isolates child PGID with pre_exec and kills with SIGKILL"
+    )]
     fn cgroup_backed_thread_does_not_accept_process_outside_cgroup_via_pgrp() {
         let dir = temp_dir("cgroup-auth");
         let log_path = dir.join("lever.log");

@@ -1,0 +1,39 @@
+//! Linux system calls std does not expose: peer credentials, signal pipe,
+//! polling, file mode helpers, non-blocking pipes, random bytes, and child
+//! process death-with-parent.
+
+#[expect(unsafe_code, reason = "polling, fcntl, fchmod, and getrandom use libc")]
+mod fds;
+#[expect(
+    unsafe_code,
+    reason = "subreaper prctl, waitpid, pidfd, proc netlink, and kill use libc"
+)]
+mod process;
+#[expect(unsafe_code, reason = "async-signal-safe signal handlers write to wake pipes")]
+mod signals;
+#[expect(unsafe_code, reason = "pre_exec prctl/setpgid/cgroup placement uses libc")]
+mod spawn;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use fds::{WakePipe, WakeSender, civil_from_days, days_from_civil, normalize_lexical};
+pub use fds::{chmod, current_uid, fchmod, peer_uid, poll, random_hex, remove_stale_socket, set_nonblocking};
+pub(crate) use process::pid_is_dead;
+#[cfg(test)]
+use process::{
+    CN_MSG_HEADER_LEN, NLMSG_HEADER_LEN, PROC_EVENT_DATA_OFFSET, PROC_EVENT_EXEC, PROC_EVENT_EXIT, PROC_EVENT_FORK,
+    parse_proc_events, process_state,
+};
+pub use process::{
+    PidFd, ProcEvent, ProcEventBatch, ProcEvents, ProcessExitStatus, ReapedOrphan, become_subreaper,
+    decode_wait_status, descendants, has_live_in_process_group, has_other_threads, kill_all_of_harness,
+    kill_process_group, live_of_harness, pid_in_process_group_including_zombie, process_command, process_group,
+    reap_orphans, reap_orphans_with_info, signal_label, signal_pid, start_time,
+};
+pub use signals::{SignalPipe, signal_name};
+#[cfg(test)]
+pub(crate) use spawn::spawn_harness;
+pub use spawn::{
+    BoundedOutput, SpawnHarnessError, TIMED_OUT, WorkerChild, harness_command, run_bounded, spawn_harness_in_cgroup,
+    spawn_harness_in_cgroup_cwd,
+};

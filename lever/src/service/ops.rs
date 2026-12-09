@@ -1,35 +1,53 @@
 //! Peer request routing (`status`, `list`, `resume`, `watch`, `send`) and
 //! decomposed turn-initiation flow.
 
-use super::discovery::PendingSend;
-use super::shares::{AttachedSharePayload, parse_send_shares};
-use super::titles::refused_for_thread;
+use super::decode::SendRequest;
+use super::shares::AttachedSharePayload;
 use super::turns::{TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
-    ACTIVITY, Broadcast, NO_MODEL_MESSAGE, RequestOutcome, THREAD_LIST_SUBSCRIPTION, default_cwd, error_outcome,
-    initial_title, refusal_about, store_failed, thread_record_json, thread_summary_json, unix_now,
+    ACTIVITY, Broadcast, Effects, EventFrame, NO_MODEL_MESSAGE, PeerReply, ReplyFrame, RequestOutcome,
+    THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd, error_outcome, error_reply, initial_title, queued_event,
+    resumed_reply, store_failed, thread_summary_wire, thread_updated, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::channel::{Channel, DispatchResult, PeerProcess, RequestDispatcher};
-use crate::fulcrum;
 use crate::handoff;
+use crate::harness::{ModelCatalog, SessionHistory};
 use crate::log::Log;
-use crate::store::NewThread;
+use crate::store::{NewThread, ThreadMeta};
 use crate::sys;
 use crate::version::LEVER_VERSION;
-use crowbar_ipc::protocol::SendShare;
-use serde_json::{Value, json};
-use std::path::Path;
+use crowbar_protocol::lever::{
+    ErrorCode, Event as WireEvent, QueuedState, Reply as WireReply, SendShare, SubagentState, ThreadSummary, TurnState,
+};
+use std::collections::HashSet;
 
-/// Computed ambient desktop context for one surface turn or steer.
-#[derive(Default)]
-pub(super) struct AmbientContext {
-    /// Persisted / wire JSON record (`None` when unchanged or omitted).
-    pub(super) record: Option<Value>,
-    /// Fenced `<desktop-context>` prompt block (`None` when unchanged or omitted).
-    pub(super) prompt: Option<String>,
-    /// Sequenced snapshot to cache in `last_sent_desktop_context` once dispatched/taken.
-    pub(super) snapshot: Option<(u64, fulcrum::DesktopContext)>,
+#[derive(Clone, Copy)]
+pub(super) struct SendOrigin {
+    pub(super) peer_id: u64,
+    pub(super) is_person: bool,
+    pub(super) from_queue: bool,
+}
+
+/// A message that waited on the captures it carries, once each of them
+/// came or one of them failed.
+pub(super) struct CapturedSend {
+    pub(super) origin: SendOrigin,
+    pub(super) request: SendRequest,
+    pub(super) thread_id: String,
+    pub(super) lifts_hold: bool,
+    pub(super) attached: AttachedSharePayload,
+    /// What to answer in place of sending, when a capture failed.
+    pub(super) refused: Option<RequestOutcome>,
+}
+
+pub(super) struct PendingTurnInput<'a> {
+    pub(super) request: &'a SendRequest,
+    pub(super) thread_id: &'a str,
+    pub(super) meta: &'a ThreadMeta,
+    pub(super) text: &'a str,
+    pub(super) shares: &'a [SendShare],
+    pub(super) pre_attached: Option<AttachedSharePayload>,
+    pub(super) wanted: Wanted<'a>,
 }
 
 /// Validated fields from a `send` request.
@@ -42,6 +60,21 @@ struct ParsedSend<'a> {
     requested_mode: Option<&'a str>,
     requested_effort: Option<&'a str>,
     shares: Vec<SendShare>,
+}
+
+impl<'a> ParsedSend<'a> {
+    fn of(request: &'a SendRequest) -> Self {
+        Self {
+            text: &request.text,
+            requested_thread: request.thread.as_deref(),
+            requested_cwd: request.cwd.as_deref(),
+            requested_instance: request.instance.as_deref(),
+            requested_model: request.model.as_deref(),
+            requested_mode: request.mode.as_deref(),
+            requested_effort: request.effort.as_deref(),
+            shares: request.shares.clone(),
+        }
+    }
 }
 
 /// Resolved target thread state ready to begin a new turn.
@@ -61,170 +94,267 @@ struct SendTarget {
     woken: Option<u64>,
 }
 
-impl RequestDispatcher for Service {
-    type Broadcast = Broadcast;
-
-    fn dispatch_request(
-        &mut self,
-        peer_id: u64,
-        channel: Channel,
-        peer: Option<PeerProcess>,
-        request: &Value,
-        log: &mut Log,
-    ) -> DispatchResult<Broadcast> {
-        let outcome = self.handle_request_from(peer_id, channel.is_person, channel.is_tool, peer, request, log);
-        DispatchResult {
-            reply: outcome.reply,
-            subscribe: outcome.subscribe,
-            broadcasts: outcome.broadcasts,
-        }
-    }
-}
-
 impl Service {
-    pub fn handle_request(
-        &mut self,
-        peer_id: u64,
-        is_person: bool,
-        is_tool: bool,
-        value: &Value,
-        log: &mut Log,
-    ) -> RequestOutcome {
-        self.handle_request_from(peer_id, is_person, is_tool, None, value, log)
-    }
-
-    /// Handles a request from the process `pid`, when Lever knows which
-    /// process sent it (`SO_PEERCRED`).
-    pub fn handle_request_from(
-        &mut self,
-        peer_id: u64,
-        is_person: bool,
-        is_tool: bool,
-        peer: Option<PeerProcess>,
-        value: &Value,
-        log: &mut Log,
-    ) -> RequestOutcome {
-        self.request_peer = peer;
-        let mut outcome = self.handle_op(peer_id, is_person, is_tool, value, log);
-        self.request_peer = None;
-        outcome.broadcasts.extend(self.drain_queues(log));
-        outcome.broadcasts.extend(self.send_held_prompts(log));
-        self.refresh_idle_timers();
-        outcome.broadcasts.extend(self.turns.activity_changed());
-        outcome
-    }
-
-    fn handle_op(
-        &mut self,
-        peer_id: u64,
-        is_person: bool,
-        is_tool: bool,
-        value: &Value,
-        log: &mut Log,
-    ) -> RequestOutcome {
-        let Some(op) = value.as_object().and_then(|o| o.get("op")).and_then(Value::as_str) else {
-            return error_outcome("invalid-request", "Expected a JSON object with a string op field.");
-        };
-
-        if is_tool {
-            return match op {
-                "mcp-list-tools" => self.handle_mcp_list_tools(value),
-                "mcp-call" => self.handle_mcp_call(peer_id, value, log),
-                _ => error_outcome("unsupported", "This request is not supported on the tool socket."),
+    /// Sends the next message that waits on each thread that may go on, as
+    /// its own turn: one whose turn ended done or failed, or to which the
+    /// person sent another message, once nothing of the thread holds it. One
+    /// Lever cannot begin now is tried again at the next pass.
+    pub(super) fn drain_queues(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        let wanted: Vec<String> = self.turns.threads_wanting_drain().cloned().collect();
+        for thread_id in wanted {
+            if self.turns.has_working_turn(&thread_id) {
+                self.turns.drain_done(&thread_id);
+                continue;
+            }
+            // Stop draining archived threads so we never respawn their ended harness.
+            if self.recorded().archived(&thread_id).unwrap_or(false) {
+                self.turns.drain_done(&thread_id);
+                continue;
+            }
+            if self.session_change_pending(&thread_id)
+                || self.turns.has_pending_steer(&thread_id)
+                || self.turns.has_waiting_subagent_request(&thread_id)
+            {
+                continue;
+            }
+            let next = match self.recorded().next_queued(&thread_id) {
+                Ok(next) => next,
+                Err(err) => {
+                    store_failed(log, &err);
+                    continue;
+                }
             };
-        }
-        if !is_person {
-            let is_new_surface = self.surface_peers.insert(peer_id);
-            self.maybe_reconnect_fulcrum(is_new_surface);
-        }
-
-        match op {
-            "answer" => self.handle_answer(value, log),
-            "answer-share" => self.handle_answer_share(peer_id, value),
-            "set-mode" => self.handle_set_mode(peer_id, value, log),
-            "set-default-mode" => self.handle_set_default_mode(value, log),
-            "watch" => {
-                let (working, waiting) = self.turns.current_activity();
-                RequestOutcome {
-                    reply: Some(json!({ "reply": "activity", "working": working, "waiting": waiting })),
-                    subscribe: Some(ACTIVITY.to_string()),
-                    broadcasts: Vec::new(),
+            let Some((behind, queued)) = next else {
+                self.turns.drain_done(&thread_id);
+                continue;
+            };
+            // Mark "going" before sending so a later store failure cannot replay the message.
+            match self.record().queued_goes(&thread_id, &queued.id) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(err) => {
+                    store_failed(log, &err);
+                    continue;
                 }
             }
-            "status" => self.handle_status(is_person),
-            "list" => self.handle_list(value),
-            "archive" | "delete" => {
-                let mut outcome = self.handle_lifecycle(peer_id, op, value, log);
-                if let Some(thread) = value.get("thread").and_then(Value::as_str) {
-                    outcome.reply = outcome.reply.map(|reply| refusal_about(reply, thread));
+            let is_person = !(queued.from_surface || queued.context.is_some());
+            let queued_share = self.turns.shares_mut().take_queued_share(&queued.id);
+            let effective_share = match queued_share.clone() {
+                Some(share) => Some(share),
+                None if queued.had_shares => Some(AttachedSharePayload {
+                    thread_id: thread_id.clone(),
+                    prompt: Some(
+                        "[Note: the share attached when this message was queued was cleared when Lever restarted and was not delivered. Ask the person or use a share tool if you still need it.]"
+                            .to_string(),
+                    ),
+                    images: Vec::new(),
+                    audits: Vec::new(),
+                    pending_alias: None,
+                }),
+                None => None,
+            };
+            let outcome = match SendRequest::to_thread(&thread_id, &queued.text) {
+                Ok(request) => self.send_message_with_shares(0, is_person, &request, true, effective_share, log),
+                Err(outcome) => outcome,
+            };
+            if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
+                if let Some(share) = queued_share {
+                    self.turns.shares_mut().keep_queued_share(queued.id.clone(), share);
                 }
-                outcome
+                self.record().queued_waits_again(&thread_id, &queued.id, log);
+                continue;
             }
-            "rename" => refused_for_thread(self.handle_rename(value, log), value),
-            "regenerate-title" => refused_for_thread(self.handle_regenerate_title(value, log), value),
-            "mark-unread" => refused_for_thread(self.handle_set_unread(value, true), value),
-            "seen" => refused_for_thread(self.handle_set_unread(value, false), value),
-            "transcript" => refused_for_thread(self.handle_transcript(value), value),
-            "set-title-model" if is_person => self.handle_set_title_model(value, log),
-            "make-project" => self.handle_make_project(value, log),
-            "list-dirs" => self.handle_list_dirs(value),
-            "send" => {
-                let outcome = self.send_message(peer_id, is_person, value, false, log);
-                // Only user-initiated sends lift a Stop wait hold; thread-originated sends do not (ADR 0058).
-                if self.request_from_thread() {
-                    outcome
-                } else {
-                    self.lift_holds_on_message(outcome, log)
-                }
-            }
-            "waits" => self.handle_waits(value, log),
-            "end-wait" => self.handle_end_wait(value, log),
-            "unqueue" => self.handle_unqueue(value, log),
-            "resume" => self.handle_resume(peer_id, value, log),
-            "stop" => self.handle_stop(value, log),
-            "stop-all" => self.handle_stop_all(log),
-            "models" => self.handle_models(peer_id, value, log),
-            "set-free-models" => self.handle_set_free_models(value, log),
-            "set-model" => self.handle_set_model(peer_id, value, log),
-            "commands" => self.handle_commands(value, log),
-            "efforts" => self.handle_efforts(peer_id, value, log),
-            "set-effort" => self.handle_set_effort(value, log),
-            "instances" => self.handle_instances(peer_id, is_person),
-            "check-instances" => self.handle_check_instances(peer_id, is_person, value),
-            "add-instance" if is_person => self.handle_add_instance(value, log),
-            "update-instance" if is_person => self.handle_update_instance(value, log),
-            "remove-instance" if is_person => self.handle_remove_instance(value, log),
-            "reset-instance" if is_person => self.handle_reset_instance(value, log),
-            "set-instance-secret" if is_person => self.handle_set_instance_secret(value, log),
-            "remove-instance-secret" if is_person => self.handle_remove_instance_secret(value, log),
-            "set-new-thread" if is_person => self.handle_set_new_thread(value, log),
-            "set-last-pick" => self.handle_set_last_pick(value, log),
-            "terminal-text" if is_person => self.handle_terminal_text(value),
-            // Surface socket (`!is_person`) accepts notifications only from the shell's account.
-            "notified" if !is_person => self.handle_notified(value, log),
-            _ => error_outcome("unsupported", "This request is not supported."),
+            self.record().queued_went(&thread_id, &queued.id, log);
+            let mut sent = queued.clone();
+            sent.state = QueuedState::Sent;
+            broadcasts.push(Broadcast {
+                thread_id: thread_id.clone(),
+                message: queued_event(&thread_id, behind, &sent),
+            });
+            broadcasts.extend(outcome.broadcasts);
         }
+        broadcasts
     }
 
-    /// Whether the request in hand came from inside a thread's control group:
-    /// from the Agent, not the person.
-    pub(super) fn request_from_thread(&self) -> bool {
-        self.request_peer.is_some_and(|peer| {
-            sender_is_a_thread(peer.start_time, crate::sys::start_time(peer.pid), || {
-                self.cgroups.thread_id_for_pid(peer.pid).is_some()
-            })
-        })
+    /// Looks at what every wait that outlasts its turn waits on, and starts
+    /// the turn of each that came, when its thread is free: the wait is
+    /// taken from the record, its message is sent, and the wait is told how
+    /// that went.
+    pub(super) fn run_later_waits(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let (mut broadcasts, due) = self.look_at_later_waits(log);
+        let mut started_threads = HashSet::new();
+        for id in due {
+            let Some(start) = self.take_later_turn(&id, &started_threads, &mut broadcasts, log) else {
+                continue;
+            };
+            let outcome = match SendRequest::to_thread(start.thread_id(), start.text()) {
+                Ok(request) => self.send_message(0, true, &request, true, log),
+                Err(outcome) => outcome,
+            };
+            if let Some(thread_id) = self.later_turn_sent(start, outcome, &mut broadcasts, log) {
+                started_threads.insert(thread_id);
+            }
+        }
+        broadcasts
+    }
+
+    pub(super) fn finish_history_loaded(
+        &mut self,
+        thread_id: &str,
+        history: SessionHistory,
+        catalog: Option<ModelCatalog>,
+        log: &mut Log,
+    ) -> Effects {
+        self.discovery.clear_history_load_for(thread_id);
+        let mut effects = Effects::default();
+        if let Some(cat) = catalog
+            && let Some(instance_id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
+        {
+            self.apply_model_catalog(&instance_id, cat, false, log, &mut effects);
+        }
+        let fallback_title = history
+            .turns
+            .first()
+            .map(|t| initial_title(&t.message))
+            .filter(|s| !s.is_empty());
+        let chosen_effort = self
+            .recorded()
+            .meta(thread_id)
+            .ok()
+            .flatten()
+            .and_then(|meta| meta.effort);
+        if let Err(err) = self
+            .record()
+            .history_imported(thread_id, &history, fallback_title.as_deref())
+        {
+            store_failed(log, &err);
+            if let Some(h) = self.thread_harness_mut(thread_id) {
+                h.forget_session(thread_id);
+            }
+            effects.extend(self.fail_history_waiters(thread_id, ErrorCode::StorageError, &err));
+            return effects;
+        }
+        if chosen_effort.is_none() {
+            effects.broadcasts.extend(self.mirror_effort(thread_id, log));
+        } else {
+            self.note_session_efforts(thread_id);
+        }
+
+        let resumed_outcome = self.resume_from_store(thread_id);
+        let resumed_reply = resumed_outcome
+            .reply
+            .unwrap_or_else(|| error_reply(ErrorCode::StorageError, "Could not read imported thread."));
+        let resumed = match resumed_reply.as_reply() {
+            Some(WireReply::Resumed(resumed)) => Some(resumed),
+            _ => None,
+        };
+        let is_resumed = resumed.is_some();
+
+        if let Some(resumed) = resumed {
+            effects.broadcasts.push(thread_updated(
+                thread_id,
+                ThreadChange {
+                    title: Some(resumed.title.clone()),
+                    model: resumed.model.clone(),
+                    ..ThreadChange::default()
+                },
+            ));
+        }
+
+        for peer_id in self.discovery.take_resumes_waiting_on(thread_id) {
+            effects.replies.push(PeerReply {
+                peer_id,
+                message: resumed_reply.clone(),
+                subscribe: is_resumed.then(|| thread_id.to_string()),
+            });
+        }
+
+        for item in self.discovery.take_sends_waiting_on(thread_id) {
+            if item.stopped {
+                effects.replies.push(PeerReply {
+                    peer_id: item.peer_id,
+                    message: error_reply(
+                        ErrorCode::Working,
+                        "The thread was stopped before this message was sent. Send it again.",
+                    ),
+                    subscribe: None,
+                });
+                continue;
+            }
+            let mut outcome = self.send_message(item.peer_id, item.is_person, &item.request, false, log);
+            if !item.from_thread {
+                outcome = self.lift_holds_on_message(outcome, log);
+            }
+            effects.broadcasts.extend(outcome.broadcasts);
+            if let Some(reply) = outcome.reply {
+                effects.replies.push(PeerReply {
+                    peer_id: item.peer_id,
+                    message: reply,
+                    subscribe: outcome.subscribe,
+                });
+            }
+        }
+
+        effects
+    }
+
+    /// Finishes what waited on the captures that came: tool calls, inline
+    /// Shares, and `send` requests, each of which goes with its captures.
+    pub(super) fn capture_ready(&mut self, log: &mut Log) -> Effects {
+        self.finish_captures(|service, send, effects| service.send_captured(send, effects, log))
+    }
+
+    /// Sends a message whose captures came, or answers that one of them did
+    /// not, and adds what follows to `effects`.
+    fn send_captured(&mut self, send: CapturedSend, effects: &mut Effects, log: &mut Log) {
+        let CapturedSend {
+            origin,
+            request,
+            thread_id,
+            lifts_hold,
+            attached,
+            refused,
+        } = send;
+        let outcome = if let Some(err_outcome) = refused {
+            // Drop baselines cached earlier in this batch because the message was never sent.
+            self.drop_thread_capture_sessions(&thread_id);
+            err_outcome
+        } else {
+            let mut out = self.send_message_with_shares_and_thread(
+                origin,
+                &request,
+                Some(attached),
+                Some(thread_id.clone()),
+                log,
+            );
+            if out.reply.as_ref().is_some_and(ReplyFrame::is_error) {
+                self.drop_thread_capture_sessions(&thread_id);
+            }
+            if lifts_hold {
+                out = self.lift_holds_on_message(out, log);
+            }
+            out
+        };
+        effects.broadcasts.extend(outcome.broadcasts);
+        if let Some(reply) = outcome.reply {
+            effects.replies.push(PeerReply {
+                peer_id: origin.peer_id,
+                message: reply,
+                subscribe: outcome.subscribe,
+            });
+        }
     }
 
     /// Lifts the hold on the waits of the thread a message went to, once
     /// Lever took it: as a turn, into one, or behind one. One whose reply
     /// waits on a capture it carries lifts it once it goes with the capture.
     pub(super) fn lift_holds_on_message(&mut self, mut outcome: RequestOutcome, log: &mut Log) -> RequestOutcome {
-        let went = match outcome.reply.as_ref() {
-            Some(reply) => matches!(reply["reply"].as_str(), Some("sent" | "steered" | "queued"))
-                .then(|| reply["thread"].as_str().map(str::to_string))
-                .flatten(),
-            None => None,
+        let went = match outcome.reply.as_ref().and_then(ReplyFrame::as_reply) {
+            Some(
+                WireReply::Sent { thread, .. } | WireReply::Steered { thread, .. } | WireReply::Queued { thread, .. },
+            ) => Some(thread.clone()),
+            _ => None,
         };
         if let Some(thread) = went {
             outcome.broadcasts.extend(self.lift_waits(&thread, log));
@@ -232,17 +362,26 @@ impl Service {
         outcome
     }
 
-    fn handle_status(&self, is_person: bool) -> RequestOutcome {
-        let settings_error = self.instances.settings.error().map(|err| {
+    pub(super) fn handle_watch(&self) -> RequestOutcome {
+        let (working, waiting) = self.turns.current_activity();
+        RequestOutcome {
+            reply: Some(WireReply::Activity { working, waiting }.into()),
+            subscribe: Some(ACTIVITY.to_string()),
+            broadcasts: Vec::new(),
+        }
+    }
+
+    pub(super) fn handle_status(&self, is_person: bool) -> RequestOutcome {
+        let settings_error = self.instances.settings_error().map(|err| {
             if is_person {
                 err.to_string()
             } else {
                 super::instances::SURFACE_SETTINGS_ERROR.to_string()
             }
         });
-        let status = crowbar_ipc::protocol::StatusInfo {
+        let status = crowbar_protocol::lever::StatusInfo {
             lever_version: LEVER_VERSION.to_string(),
-            harness_started: !self.harnesses.is_empty(),
+            harness_started: self.any_harness_runs(),
             harnesses: self.enabled_harness_infos(),
             free_hosted_models: self.free_hosted_models(),
             models_chosen: self.models_chosen(),
@@ -253,93 +392,74 @@ impl Service {
             settings_error,
         };
         RequestOutcome {
-            reply: Some(super::wire::to_wire(&crowbar_ipc::protocol::Reply::Status(status))),
+            reply: Some(WireReply::Status(status).into()),
             subscribe: None,
             broadcasts: Vec::new(),
         }
     }
 
-    fn handle_list(&self, value: &Value) -> RequestOutcome {
-        for field in ["watch", "archived"] {
-            if value.get(field).is_some_and(|v| !v.is_boolean()) {
-                return error_outcome("invalid-request", "Expected watch and archived to be booleans.");
-            }
+    pub(super) fn handle_list(&self, watch: bool, archived: bool) -> RequestOutcome {
+        match self.thread_summaries(watch || archived) {
+            Ok(threads) => RequestOutcome {
+                reply: Some(WireReply::List { threads }.into()),
+                subscribe: watch.then(|| THREAD_LIST_SUBSCRIPTION.into()),
+                broadcasts: Vec::new(),
+            },
+            Err(err) => error_outcome(ErrorCode::StorageError, &err),
         }
-        let watch = value.get("watch").and_then(Value::as_bool).unwrap_or(false);
-        let archived = value.get("archived").and_then(Value::as_bool).unwrap_or(false);
-        match self.store.list_threads() {
-            Ok(mut threads) => {
-                for thread in &mut threads {
-                    let has_working_turn = self.turns.working_turns.contains_key(&thread.id);
-                    let has_working_subagent = self.turns.has_working_subagent(&thread.id);
-                    let has_waiting_request = self.turns.has_waiting_request(&thread.id);
-                    self.journal.overlay_thread_summary(
-                        thread,
-                        has_working_turn,
-                        has_working_subagent,
-                        has_waiting_request,
-                    );
-                }
-                RequestOutcome {
-                    reply: Some(json!({
-                        "reply": "list",
-                        "threads": threads
-                            .iter()
-                            .filter(|t| watch || archived || !t.archived)
-                            .map(|t| {
-                                let name = self.resolve_thread_harness_name(
-                                    t.harness_instance.as_deref(),
-                                    t.harness_name.as_deref(),
-                                );
-                                let mut summary = thread_summary_json(t, name);
-                                if self.titles.is_writing(&t.id) {
-                                    summary["titling"] = json!(true);
-                                }
-                                summary
-                            })
-                            .collect::<Vec<_>>(),
-                    })),
-                    subscribe: watch.then(|| THREAD_LIST_SUBSCRIPTION.into()),
-                    broadcasts: Vec::new(),
-                }
-            }
-            Err(err) => error_outcome("storage-error", &err),
-        }
+    }
+
+    /// The thread list as a `list` reply and a `threads` event carry it,
+    /// with the archived threads or without them.
+    fn thread_summaries(&self, with_archived: bool) -> Result<Vec<ThreadSummary>, String> {
+        let threads = self.recorded().threads()?;
+        Ok(threads
+            .iter()
+            .filter(|t| with_archived || !t.archived)
+            .map(|t| {
+                let name = self.resolve_thread_harness_name(t.harness_instance.as_deref(), t.harness_name.as_deref());
+                let mut summary = thread_summary_wire(t, name);
+                summary.titling = self.titles.is_writing(&t.id);
+                summary
+            })
+            .collect())
     }
 
     /// A list watch is a metadata-only subscription; it never starts the harness.
-    pub fn thread_list_event(&self) -> Option<Value> {
-        let mut reply = self.handle_list(&json!({"watch":true})).reply?;
-        if reply["reply"] != "list" {
-            return None;
-        }
-        reply.as_object_mut()?.remove("reply");
-        reply["event"] = json!("threads");
-        Some(reply)
+    pub(super) fn thread_list_frame(&self) -> Option<EventFrame> {
+        let threads = self.thread_summaries(true).ok()?;
+        Some(
+            WireEvent::Threads {
+                threads,
+                finished: false,
+            }
+            .into(),
+        )
     }
 
-    fn handle_resume(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(thread_id) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string thread field.");
-        };
-        let meta = match self.store.thread_meta(thread_id) {
+    pub(super) fn handle_resume(&mut self, peer_id: u64, thread_id: &str, log: &mut Log) -> RequestOutcome {
+        let meta = match self.recorded().meta(thread_id) {
             Ok(Some(meta)) => meta,
-            Ok(None) => return error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
-            Err(err) => return error_outcome("storage-error", &err),
+            Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         if meta.needs_history
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
         {
             if let Err((code, msg)) = self.ensure_history_load(thread_id, session_id, &meta.cwd, log) {
                 if matches!(
-                    code.as_str(),
-                    "instance-off" | "instance-removed" | "not-installed" | "unsupported-version" | "locked"
+                    code,
+                    ErrorCode::InstanceOff
+                        | ErrorCode::InstanceRemoved
+                        | ErrorCode::NotInstalled
+                        | ErrorCode::UnsupportedVersion
+                        | ErrorCode::Locked
                 ) {
                     return self.resume_from_store(thread_id);
                 }
-                return error_outcome(&code, &msg);
+                return error_outcome(code, &msg);
             }
-            self.discovery.pending_resumes.push((peer_id, thread_id.to_string()));
+            self.discovery.hold_resume(peer_id, thread_id);
             return RequestOutcome {
                 reply: None,
                 subscribe: None,
@@ -350,18 +470,17 @@ impl Service {
     }
 
     pub(super) fn resume_from_store(&self, thread_id: &str) -> RequestOutcome {
-        match self.store.get_thread(thread_id) {
+        match self.recorded().thread(thread_id) {
             Ok(Some(mut record)) => {
-                self.journal.overlay_thread_record(thread_id, &mut record);
-                record.working = record.turns.last().is_some_and(|turn| turn.state == "working")
+                record.working = record.turns.last().is_some_and(|turn| turn.state == TurnState::Working)
                     || record
                         .turns
                         .iter()
-                        .any(|turn| turn.subagents.iter().any(|sub| sub.state == "working"));
+                        .any(|turn| turn.subagents.iter().any(|sub| sub.state == SubagentState::Working));
                 let mut waiting_shares: Vec<_> = self
                     .turns
-                    .waiting_shares
-                    .values()
+                    .shares()
+                    .waiting_shares()
                     .filter(|w| w.thread_id == thread_id)
                     .collect();
                 waiting_shares.sort_by(|a, b| a.id.cmp(&b.id));
@@ -373,112 +492,30 @@ impl Service {
                 let name = self
                     .resolve_thread_harness_name(record.harness_instance.as_deref(), record.harness_name.as_deref());
                 RequestOutcome {
-                    reply: Some(thread_record_json(&record, name)),
+                    reply: Some(resumed_reply(&record, name)),
                     subscribe: Some(thread_id.to_string()),
                     broadcasts: Vec::new(),
                 }
             }
-            Ok(None) => error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
-            Err(err) => error_outcome("storage-error", &err),
+            Ok(None) => error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
+            Err(err) => error_outcome(ErrorCode::StorageError, &err),
         }
     }
 
-    fn parse_send_request<'a>(&self, value: &'a Value) -> Result<ParsedSend<'a>, RequestOutcome> {
-        let Some(text) = value
-            .get("text")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-        else {
-            return Err(error_outcome(
-                "invalid-request",
-                "Expected a non-empty string text field.",
-            ));
-        };
-        let requested_thread = match value.get("thread") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.is_empty() => Some(s.as_str()),
-            _ => {
-                return Err(error_outcome(
-                    "invalid-request",
-                    "Expected thread to be a string or null.",
-                ));
-            }
-        };
-        let requested_cwd = match value.get("cwd") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if Path::new(s).is_absolute() => Some(s.as_str()),
-            _ => return Err(error_outcome("invalid-request", "Expected cwd to be an absolute path.")),
-        };
-        let requested_instance = match value.get("instance") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => {
-                return Err(error_outcome(
-                    "invalid-request",
-                    "Expected instance to be a non-empty string or null.",
-                ));
-            }
-        };
-        let requested_model = match value.get("model") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => {
-                return Err(error_outcome(
-                    "invalid-request",
-                    "Expected model to be a non-empty string or null.",
-                ));
-            }
-        };
-        let requested_mode = match value.get("mode") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) => {
-                if !crate::harness::is_mode(s) {
-                    return Err(error_outcome("invalid-mode", &format!("There is no mode {s}.")));
-                }
-                Some(s.as_str())
-            }
-            _ => {
-                return Err(error_outcome(
-                    "invalid-request",
-                    "Expected mode to be a string or null.",
-                ));
-            }
-        };
-        let requested_effort = match value.get("effort") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => {
-                return Err(error_outcome(
-                    "invalid-request",
-                    "Expected effort to be a non-empty string or null.",
-                ));
-            }
-        };
-        let shares = parse_send_shares(value)?;
-        Ok(ParsedSend {
-            text,
-            requested_thread,
-            requested_cwd,
-            requested_instance,
-            requested_model,
-            requested_mode,
-            requested_effort,
-            shares,
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn resolve_send_target(
         &mut self,
-        peer_id: u64,
-        is_person: bool,
-        value: &Value,
+        origin: SendOrigin,
+        request: &SendRequest,
         parsed: &ParsedSend<'_>,
-        from_queue: bool,
         queued_share: Option<AttachedSharePayload>,
         pre_thread_id: Option<String>,
         log: &mut Log,
     ) -> Result<SendTarget, RequestOutcome> {
+        let SendOrigin {
+            peer_id,
+            is_person,
+            from_queue,
+        } = origin;
         let woken = parsed
             .requested_thread
             .and_then(|tid| self.turns.harness_turn_to_take_over(tid));
@@ -487,7 +524,7 @@ impl Service {
                 Some(id) => id.to_string(),
                 None => match self.default_instance_id() {
                     Some(id) => id,
-                    None => return Err(error_outcome("no-harness", "No harness is available.")),
+                    None => return Err(error_outcome(ErrorCode::NoHarness, "No harness is available.")),
                 },
             };
             let inst = self.resolve_send_instance(&instance_id, false, None)?;
@@ -543,20 +580,25 @@ impl Service {
             });
         };
 
-        let meta = match self.store.thread_meta(tid) {
+        let meta = match self.recorded().meta(tid) {
             Ok(Some(meta)) => meta,
-            Ok(None) => return Err(error_outcome("no-thread", &format!("There is no thread {tid}."))),
-            Err(err) => return Err(error_outcome("storage-error", &err)),
+            Ok(None) => {
+                return Err(error_outcome(
+                    ErrorCode::NoThread,
+                    &format!("There is no thread {tid}."),
+                ));
+            }
+            Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
         };
 
         let Some(instance_id) = self.resolve_thread_instance(&meta) else {
-            return Err(error_outcome("no-harness", "No harness is available."));
+            return Err(error_outcome(ErrorCode::NoHarness, "No harness is available."));
         };
         if let Some(req_inst) = parsed.requested_instance
             && req_inst != instance_id
         {
             return Err(error_outcome(
-                "unsupported",
+                ErrorCode::Unsupported,
                 "Moving a thread to another harness is not supported yet.",
             ));
         }
@@ -571,16 +613,11 @@ impl Service {
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
         {
             if let Err((code, msg)) = self.ensure_history_load(tid, session_id, &meta.cwd, log) {
-                return Err(error_outcome(&code, &msg));
+                return Err(error_outcome(code, &msg));
             }
-            self.discovery.pending_sends.push(PendingSend {
-                peer_id,
-                is_person,
-                thread_id: tid.to_string(),
-                value: value.clone(),
-                stopped: false,
-                from_thread: self.request_from_thread(),
-            });
+            let from_thread = self.request_from_thread();
+            self.discovery
+                .hold_send(peer_id, is_person, tid, request.clone(), from_thread);
             return Err(RequestOutcome {
                 reply: None,
                 subscribe: None,
@@ -598,18 +635,20 @@ impl Service {
             model: parsed.requested_model,
             effort: parsed.requested_effort,
         };
-        let steer_pending = !self.turns.working_turns.contains_key(tid) && self.turns.has_pending_steer(tid);
-        if !from_queue && (self.has_queued(tid) || steer_pending) {
+        let steer_pending = !self.turns.has_working_turn(tid) && self.turns.has_pending_steer(tid);
+        if !from_queue && (self.recorded().has_queued(tid) || steer_pending) {
             return Err(self.queue_message(
                 peer_id,
                 is_person,
-                value,
-                tid,
-                &meta,
-                parsed.text,
-                &parsed.shares,
-                queued_share,
-                wanted,
+                PendingTurnInput {
+                    request,
+                    thread_id: tid,
+                    meta: &meta,
+                    text: parsed.text,
+                    shares: &parsed.shares,
+                    pre_attached: queued_share,
+                    wanted,
+                },
                 log,
             ));
         }
@@ -620,15 +659,17 @@ impl Service {
                 return Err(self.steer_into_turn(
                     peer_id,
                     is_person,
-                    value,
-                    tid,
                     turn,
                     &session_id,
-                    &meta,
-                    parsed.text,
-                    &parsed.shares,
-                    queued_share,
-                    wanted,
+                    PendingTurnInput {
+                        request,
+                        thread_id: tid,
+                        meta: &meta,
+                        text: parsed.text,
+                        shares: &parsed.shares,
+                        pre_attached: queued_share,
+                        wanted,
+                    },
                     log,
                 ));
             }
@@ -636,21 +677,26 @@ impl Service {
                 return Err(self.queue_message(
                     peer_id,
                     is_person,
-                    value,
-                    tid,
-                    &meta,
-                    parsed.text,
-                    &parsed.shares,
-                    queued_share,
-                    wanted,
+                    PendingTurnInput {
+                        request,
+                        thread_id: tid,
+                        meta: &meta,
+                        text: parsed.text,
+                        shares: &parsed.shares,
+                        pre_attached: queued_share,
+                        wanted,
+                    },
                     log,
                 ));
             }
-            return Err(error_outcome("working", "This thread is already working on a turn."));
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "This thread is already working on a turn.",
+            ));
         }
         if self.subagent_request_holds_prompt(tid) {
             return Err(error_outcome(
-                "subagent-asks",
+                ErrorCode::SubagentAsks,
                 "A subagent of this thread waits for your answer. Answer its request, or stop the thread, first.",
             ));
         }
@@ -659,12 +705,7 @@ impl Service {
         let effort_changed = parsed
             .requested_effort
             .is_some_and(|e| meta.effort.as_deref() != Some(e));
-        let model = parsed.requested_model.map(str::to_string).or(meta.model).or_else(|| {
-            self.catalog
-                .instance(&instance_id)
-                .and_then(|c| c.model_catalog.as_ref())
-                .and_then(|c| c.default_model.clone())
-        });
+        let model = self.model_for_message(&instance_id, parsed.requested_model, meta.model);
         let effort = parsed.requested_effort.map(str::to_string).or(meta.effort);
         let mode = parsed.requested_mode.map(str::to_string).unwrap_or(meta.mode);
         Ok(SendTarget {
@@ -691,84 +732,74 @@ impl Service {
         &mut self,
         peer_id: u64,
         is_person: bool,
-        value: &Value,
+        request: &SendRequest,
         from_queue: bool,
         log: &mut Log,
     ) -> RequestOutcome {
-        self.send_message_with_shares(peer_id, is_person, value, from_queue, None, log)
+        self.send_message_with_shares(peer_id, is_person, request, from_queue, None, log)
     }
 
     pub(super) fn send_message_with_shares(
         &mut self,
         peer_id: u64,
         is_person: bool,
-        value: &Value,
+        request: &SendRequest,
         from_queue: bool,
         queued_share: Option<AttachedSharePayload>,
         log: &mut Log,
     ) -> RequestOutcome {
-        self.send_message_with_shares_and_thread(peer_id, is_person, value, from_queue, queued_share, None, log)
+        self.send_message_with_shares_and_thread(
+            SendOrigin {
+                peer_id,
+                is_person,
+                from_queue,
+            },
+            request,
+            queued_share,
+            None,
+            log,
+        )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn send_message_with_shares_and_thread(
         &mut self,
-        peer_id: u64,
-        is_person: bool,
-        value: &Value,
-        from_queue: bool,
+        origin: SendOrigin,
+        request: &SendRequest,
         queued_share: Option<AttachedSharePayload>,
         pre_thread_id: Option<String>,
         log: &mut Log,
     ) -> RequestOutcome {
-        let parsed = match self.parse_send_request(value) {
-            Ok(p) => p,
-            Err(outcome) => return outcome,
-        };
+        let SendOrigin {
+            peer_id,
+            is_person,
+            from_queue,
+        } = origin;
+        let parsed = ParsedSend::of(request);
 
         // Refuse new turns while the previous turn's ending is still unsaved in SQLite.
-        self.save_endings();
+        self.record().save_endings();
         if let Some(tid) = parsed.requested_thread
-            && self.journal.has_unsaved_for_thread(tid)
+            && self.recorded().end_unsaved(tid)
         {
             return error_outcome(
-                "storage-error",
+                ErrorCode::StorageError,
                 "Lever is still saving how this thread's last turn ended.",
             );
         }
 
-        let target = match self.resolve_send_target(
-            peer_id,
-            is_person,
-            value,
-            &parsed,
-            from_queue,
-            queued_share.clone(),
-            pre_thread_id,
-            log,
-        ) {
+        let target = match self.resolve_send_target(origin, request, &parsed, queued_share.clone(), pre_thread_id, log)
+        {
             Ok(target) => target,
             Err(outcome) => return outcome,
         };
         if self.any_free_models_stale_for(&target.instance_id) {
             return error_outcome(
-                "working",
+                ErrorCode::Working,
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
-        if self
-            .catalog
-            .instance(&target.instance_id)
-            .and_then(|c| c.model_catalog.as_ref())
-            .is_some_and(|c| {
-                c.supported
-                    && c.models.is_empty()
-                    && self
-                        .instance_config(&target.instance_id)
-                        .is_none_or(|i| i.models.added.is_empty())
-            })
-        {
-            return error_outcome("no-model", NO_MODEL_MESSAGE);
+        if self.offers_no_model(&target.instance_id) {
+            return error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE);
         }
         if let Some(effort) = parsed.requested_effort
             && let Err(outcome) = self.check_effort(Some(&target.instance_id), target.desired_model.as_deref(), effort)
@@ -790,10 +821,12 @@ impl Service {
                     visual_shares,
                 }) => {
                     return self.start_send_visual_captures(
-                        peer_id,
-                        is_person,
-                        value.clone(),
-                        from_queue,
+                        SendOrigin {
+                            peer_id,
+                            is_person,
+                            from_queue,
+                        },
+                        request.clone(),
                         target.thread_id,
                         pre_attached,
                         visual_shares,
@@ -807,9 +840,7 @@ impl Service {
 
         // Read keyring before begin_turn when spawning with sensitive_env so locked keyrings leave no orphaned thread (ADR 0062, #631).
         let thread_key = HarnessKey::Thread(target.thread_id.clone());
-        let needs_spawn = !self.harnesses.contains_key(&thread_key)
-            || (self.harnesses.get(&thread_key).is_some_and(|s| s.env_stale)
-                && !self.slot_has_active_work(&thread_key));
+        let needs_spawn = self.harness_would_start(&thread_key);
         let pre_resolved_cfg = if needs_spawn
             && self
                 .instance_config(&target.instance_id)
@@ -817,12 +848,7 @@ impl Service {
         {
             match self.resolve_harness_config(&target.instance_id) {
                 Ok(cfg) => {
-                    if self
-                        .instances
-                        .probed
-                        .get(&target.instance_id)
-                        .is_some_and(|p| p.keyring_locked)
-                    {
+                    if self.instances.keyring_was_locked(&target.instance_id) {
                         self.apply_unlocked_secret_probe(&target.instance_id, &[], None);
                         self.request_keyring_probe();
                     }
@@ -830,10 +856,10 @@ impl Service {
                 }
                 Err(crate::keyring::KeyringError::Locked(msg)) => {
                     self.request_keyring_probe();
-                    return error_outcome("locked", &msg);
+                    return error_outcome(ErrorCode::Locked, &msg);
                 }
                 Err(crate::keyring::KeyringError::Failed(msg)) => {
-                    return error_outcome("keyring-error", &msg);
+                    return error_outcome(ErrorCode::KeyringError, &msg);
                 }
             }
         } else {
@@ -854,9 +880,9 @@ impl Service {
         let mut broadcasts = Vec::new();
         if let (Some(tid), Some(turn)) = (parsed.requested_thread, target.woken) {
             broadcasts.extend(self.end_harness_turn(tid, turn, log));
-            if self.journal.has_unsaved_turn_ending(tid) {
+            if self.recorded().turn_end_unsaved(tid) {
                 let mut outcome = error_outcome(
-                    "storage-error",
+                    ErrorCode::StorageError,
                     "Lever is still saving how this thread's last turn ended.",
                 );
                 outcome.broadcasts = broadcasts;
@@ -864,38 +890,39 @@ impl Service {
             }
         }
         // Pass None context to begin_turn; compute ambient context at prompt dispatch so early stops/failures record no phantom context.
-        let turn = match self.store.begin_turn(
+        let turn = match self.record().turn_begun(
             &target.thread_id,
             thread,
             parsed.text,
-            None,
             parsed.requested_mode.filter(|_| !target.new_thread),
             now,
         ) {
-            Ok(turn) => {
-                self.turns.held_stops.remove(&target.thread_id);
-                turn
-            }
+            Ok(turn) => turn,
             Err(err) => {
                 store_failed(log, &err);
                 // Keep broadcasts from ending the woken harness turn even though begin_turn failed.
-                let mut outcome = error_outcome("storage-error", &err);
+                let mut outcome = error_outcome(ErrorCode::StorageError, &err);
                 outcome.broadcasts = broadcasts;
                 return outcome;
             }
         };
 
-        let msg_event = json!({
-            "event": "message",
-            "thread": target.thread_id,
-            "turn": turn,
-            "text": parsed.text,
-        });
+        let msg_event = WireEvent::Message {
+            thread: target.thread_id.clone(),
+            turn,
+            text: parsed.text.to_string(),
+            context: None,
+            origin: None,
+        }
+        .into();
         if target.mode_changed {
-            broadcasts.push(Broadcast {
-                thread_id: target.thread_id.clone(),
-                message: json!({ "event": "thread-updated", "thread": target.thread_id, "mode": target.mode }),
-            });
+            broadcasts.push(thread_updated(
+                &target.thread_id,
+                ThreadChange {
+                    mode: Some(target.mode.clone()),
+                    ..ThreadChange::default()
+                },
+            ));
         }
         // Persist requested effort upfront; on_effort_set_failed reverts via mirror_effort if unsupported.
         if target.effort_changed {
@@ -929,9 +956,13 @@ impl Service {
         }
 
         let handoff_prompt = if target.needs_handoff && !target.new_thread {
-            self.store.get_thread(&target.thread_id).ok().flatten().and_then(|rec| {
-                handoff::render_thread_handoff(&rec, &target.cwd, Some(turn), handoff::MAX_HANDOFF_BYTES)
-            })
+            self.recorded()
+                .as_stored(&target.thread_id)
+                .ok()
+                .flatten()
+                .and_then(|rec| {
+                    handoff::render_thread_handoff(&rec, &target.cwd, Some(turn), handoff::MAX_HANDOFF_BYTES)
+                })
         } else {
             None
         };
@@ -941,18 +972,16 @@ impl Service {
 
         if let Some(alias) = attached.pending_alias
             && let Some(evicted_alias) = self.turns.insert_pending_share_alias(target.thread_id.clone(), alias)
-            && let Some(mgr) = self.fulcrum_wayland.as_mut()
         {
-            mgr.revoke_thread_shares(&evicted_alias, fulcrum::SNAPSHOT_TIMEOUT);
-            self.sync_fulcrum_wayland_generation();
+            self.revoke_alias_shares(&evicted_alias);
         }
 
         let handoff_pending = handoff_prompt.is_some();
         self.clear_idle_since(&thread_key);
         if !is_person || !attached.audits.is_empty() {
-            self.turns.fulcrum_turn_active.insert(target.thread_id.clone());
+            self.turns.shares_mut().turn_reached_fulcrum(&target.thread_id);
         }
-        self.turns.working_turns.insert(
+        self.turns.begin_working_turn(
             target.thread_id.clone(),
             WorkingTurn {
                 turn,
@@ -978,7 +1007,13 @@ impl Service {
         if let Err(err) = self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log) {
             broadcasts.extend(self.fail_turn(&target.thread_id, turn, &err, log));
             return RequestOutcome {
-                reply: Some(json!({ "reply": "sent", "thread": target.thread_id, "turn": turn })),
+                reply: Some(
+                    WireReply::Sent {
+                        thread: target.thread_id.clone(),
+                        turn,
+                    }
+                    .into(),
+                ),
                 subscribe: Some(target.thread_id),
                 broadcasts,
             };
@@ -986,92 +1021,21 @@ impl Service {
 
         if self
             .thread_harness(&target.thread_id)
-            .is_some_and(|h| h.is_initialized())
+            .is_some_and(crate::harness::Harness::is_initialized)
         {
             broadcasts.extend(self.dispatch_turn(&target.thread_id, log));
         }
 
         RequestOutcome {
-            reply: Some(json!({
-                "reply": "sent",
-                "thread": target.thread_id,
-                "turn": turn,
-            })),
+            reply: Some(
+                WireReply::Sent {
+                    thread: target.thread_id.clone(),
+                    turn,
+                }
+                .into(),
+            ),
             subscribe: Some(target.thread_id),
             broadcasts,
         }
-    }
-
-    /// Computes the ambient desktop context to push on a turn or steer from the
-    /// Agent's surface: a lean baseline on the first turn of a harness session
-    /// (or after a session reset, project handoff, harness restart, or Lever
-    /// restart), a compact delta when workspace/active/windows changed, or
-    /// empty when nothing changed, for terminal (`is_person`) clients, or when
-    /// Fulcrum is away.
-    pub(super) fn ambient_desktop_context(
-        &mut self,
-        is_person: bool,
-        thread_id: &str,
-        session_id: Option<&str>,
-    ) -> AmbientContext {
-        if is_person {
-            return AmbientContext::default();
-        }
-        let Some(snapshot) = self.fetch_fulcrum_snapshot() else {
-            return AmbientContext::default();
-        };
-        if let Some(sid) = session_id
-            && let Some(prev) = self.turns.last_desktop_context(thread_id, sid)
-        {
-            let delta = fulcrum::compute_delta(prev, &snapshot);
-            if delta.is_empty() {
-                return AmbientContext::default();
-            }
-            let prompt = fulcrum::format_desktop_context_delta(&snapshot, &delta, Some(thread_id));
-            let record = fulcrum::delta_context_record(&snapshot, delta);
-            let seq = self.turns.next_desktop_context_seq();
-            return AmbientContext {
-                record: serde_json::to_value(&record).ok(),
-                prompt: Some(prompt),
-                snapshot: Some((seq, snapshot)),
-            };
-        }
-        let prompt = fulcrum::format_desktop_context(&snapshot, Some(thread_id));
-        let record = snapshot.lean_baseline();
-        let seq = self.turns.next_desktop_context_seq();
-        AmbientContext {
-            record: serde_json::to_value(&record).ok(),
-            prompt: Some(prompt),
-            snapshot: Some((seq, snapshot)),
-        }
-    }
-}
-
-/// Whether a message's sender counts as a thread's, not the person's: it is
-/// in a thread's control group, or it is not the process that connected any
-/// more (it is gone, or its ID is another's now), and so cannot be told from
-/// a thread's. Such a sender lifts no hold (ADR 0058).
-fn sender_is_a_thread(
-    started_at_connect: Option<u64>,
-    started_now: Option<u64>,
-    in_thread: impl FnOnce() -> bool,
-) -> bool {
-    match (started_at_connect, started_now) {
-        (Some(then), Some(now)) if then == now => in_thread(),
-        _ => true,
-    }
-}
-
-#[cfg(test)]
-mod sender_tests {
-    use super::sender_is_a_thread;
-
-    #[test]
-    fn only_the_process_that_connected_and_is_in_no_thread_counts_as_the_person() {
-        assert!(!sender_is_a_thread(Some(7), Some(7), || false));
-        assert!(sender_is_a_thread(Some(7), Some(7), || true));
-        assert!(sender_is_a_thread(Some(7), None, || false));
-        assert!(sender_is_a_thread(Some(7), Some(9), || false));
-        assert!(sender_is_a_thread(None, Some(7), || false));
     }
 }

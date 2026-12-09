@@ -1,14 +1,14 @@
 //! A deliberately small, local catalogue. Names and keywords are our own.
 #[derive(Clone, Copy)]
-pub struct Symbol {
-    pub glyph: &'static str,
-    pub name: &'static str,
-    pub category: &'static str,
+pub(crate) struct Symbol {
+    pub(crate) glyph: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) category: &'static str,
     keywords: &'static str,
 }
 macro_rules! symbols {
     ($($glyph:literal, $name:literal, $category:literal, $keywords:literal;)*) => {
-        pub const SYMBOLS: &[Symbol] = &[$(Symbol { glyph: $glyph, name: $name, category: $category, keywords: $keywords }),*];
+        pub(crate) const SYMBOLS: &[Symbol] = &[$(Symbol { glyph: $glyph, name: $name, category: $category, keywords: $keywords }),*];
     };
 }
 symbols! {
@@ -90,7 +90,7 @@ symbols! {
     "🌱", "Seedling", "Emoji", "plant growth nature";
 }
 
-pub fn search(query: &str) -> Vec<&'static Symbol> {
+pub(crate) fn search(query: &str) -> Vec<&'static Symbol> {
     let query = query.trim().to_lowercase();
     let words: Vec<_> = query.split_whitespace().collect();
     let mut matches: Vec<_> = SYMBOLS

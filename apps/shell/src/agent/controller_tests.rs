@@ -9,6 +9,7 @@ use super::types::{
     AgentCommand, AgentEvent, CommandInfo, DirEntry, DirListing, EffortInfo, Mark, ModeInfo, ModelInfo, Offer, Request,
     RequestAnswer, RequestState, StatusInfo, ThreadSummary, Turn, TurnState,
 };
+use crate::compositor::{ShareKind, ShareScope};
 
 fn status(free_hosted_models: bool, models_chosen: bool) -> StatusInfo {
     StatusInfo {
@@ -105,7 +106,7 @@ fn send_and_reconcile_draft_clears_exact_and_keeps_typed_ahead_suffix() {
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("explain this".into()));
     let effects = ctrl.handle_intent(AgentIntent::Enter);
-    assert!(ctrl.state().sending);
+    assert!(ctrl.state().sending());
     assert!(has_command(&effects, |cmd| matches!(
         cmd,
         AgentCommand::Send {
@@ -151,7 +152,7 @@ fn disconnect_clears_in_flight_submitted_so_later_draft_is_not_wiped() {
     let _ = ctrl.handle_intent(AgentIntent::Enter);
 
     let _ = ctrl.handle_event(AgentEvent::Disconnected);
-    assert!(!ctrl.state().connected);
+    assert!(!ctrl.state().connected());
     let effects = ctrl.handle_event(AgentEvent::Sent {
         thread: "t-1".into(),
         turn: 1,
@@ -175,12 +176,12 @@ fn onboarding_focuses_surface_handles_sign_in_and_moves_focus_to_composer_when_r
     assert!(effects.contains(&AgentEffect::Focus(FocusTarget::Surface)));
 
     let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn));
-    assert!(ctrl.state().sign_in_launched);
+    assert!(ctrl.state().sign_in_launched());
     assert!(effects.contains(&AgentEffect::LaunchSignIn));
 
     let _ = ctrl.handle_intent(AgentIntent::SignInLaunchResult(Err("no terminal available".into())));
-    assert!(!ctrl.state().sign_in_launched);
-    assert_eq!(ctrl.state().error.as_deref(), Some("no terminal available"));
+    assert!(!ctrl.state().sign_in_launched());
+    assert_eq!(ctrl.state().error(), Some("no terminal available"));
 
     let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ChooseFreeModels(true)));
     assert!(has_command(&effects, |cmd| matches!(
@@ -196,7 +197,7 @@ fn onboarding_focuses_surface_handles_sign_in_and_moves_focus_to_composer_when_r
         models_chosen: Some(true),
     });
     assert!(!ctrl.state().needs_model_choice());
-    assert!(!ctrl.state().list_view);
+    assert!(!ctrl.state().list_view());
     assert!(effects.contains(&AgentEffect::Focus(FocusTarget::Composer)));
     assert!(effects.contains(&AgentEffect::SyncMarkOverlay));
 }
@@ -289,7 +290,7 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
         cmd,
         AgentCommand::FetchEfforts { model, .. } if model == "acme/large"
     )));
-    assert_eq!(ctrl.state().pending_model.as_deref(), Some("acme/large"));
+    assert_eq!(ctrl.state().pending_model(), Some("acme/large"));
 
     let effects = ctrl.handle_event(AgentEvent::Efforts {
         instance: None,
@@ -329,9 +330,9 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
         AgentCommand::FetchCommands { .. }
     )));
 
-    let epoch_before = ctrl.state().catalog_epoch;
+    let epoch_before = ctrl.state().catalog_epoch();
     let effects = ctrl.handle_event(AgentEvent::Status(status(false, true)));
-    assert_ne!(ctrl.state().catalog_epoch, epoch_before);
+    assert_ne!(ctrl.state().catalog_epoch(), epoch_before);
     let fetch_count = effects
         .iter()
         .filter(|e| {
@@ -455,7 +456,7 @@ fn mark_transitions_and_drawer_lifecycle_emit_overlay_keyboard_and_reset_ephemer
         from_harness: false,
         from_wait: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Working);
+    assert_eq!(ctrl.state().mark(), Mark::Working);
     assert!(effects.contains(&AgentEffect::LogMarkChange {
         prev: Mark::Idle,
         next: Mark::Working,
@@ -467,14 +468,14 @@ fn mark_transitions_and_drawer_lifecycle_emit_overlay_keyboard_and_reset_ephemer
         thread: "t-1".into(),
         turn: 1,
     });
-    assert_eq!(ctrl.state().mark, Mark::Done);
+    assert_eq!(ctrl.state().mark(), Mark::Done);
     assert!(effects.contains(&AgentEffect::LogMarkChange {
         prev: Mark::Working,
         next: Mark::Done,
     }));
 
     let effects = ctrl.handle_intent(AgentIntent::DrawerOpened);
-    assert_eq!(ctrl.state().mark, Mark::Idle);
+    assert_eq!(ctrl.state().mark(), Mark::Idle);
     assert!(effects.contains(&AgentEffect::LogMarkChange {
         prev: Mark::Done,
         next: Mark::Idle,
@@ -669,7 +670,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
         deleted: true,
         warning: None,
     });
-    assert!(ctrl.state().list_view);
+    assert!(ctrl.state().list_view());
     assert!(effects.contains(&AgentEffect::Focus(FocusTarget::Surface)));
 }
 
@@ -817,7 +818,7 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
     }));
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("in flight".into()));
     let _ = ctrl.handle_intent(AgentIntent::Enter);
-    assert!(ctrl.state().sending);
+    assert!(ctrl.state().sending());
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/archive".into()));
     let effects = ctrl.handle_intent(AgentIntent::Enter);
     assert_eq!(ctrl.current_draft(), "");
@@ -885,7 +886,7 @@ fn sign_in_completion_returns_keyboard_focus_to_open_drawer() {
         ..sample_offer()
     }));
     assert!(!ctrl.state().needs_model_choice());
-    assert!(!ctrl.state().sign_in_launched);
+    assert!(!ctrl.state().sign_in_launched());
     assert!(completed.contains(&AgentEffect::Focus(FocusTarget::Composer)));
     assert!(
         completed.contains(&AgentEffect::AgentKeyboard(true)),
@@ -895,7 +896,7 @@ fn sign_in_completion_returns_keyboard_focus_to_open_drawer() {
 
 #[test]
 fn a_pick_from_the_picker_sets_the_thread_and_leaves_the_message_box() {
-    use crate::slash::Run;
+    use crate::agent::slash::Run;
 
     let mut ctrl = connected_controller();
     let mut asked = ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -1048,13 +1049,13 @@ fn opening_the_picker_again_asks_again_for_what_could_not_be_had() {
         message: "The harness did not answer.".into(),
         request: None,
     });
-    assert!(ctrl.state().modes_error.is_some());
+    assert!(ctrl.state().modes_error().is_some());
     assert_eq!(fetches(&ctrl.handle_intent(AgentIntent::PickerOpened)), 0);
 
     let mut second = ctrl.handle_intent(AgentIntent::PickerClosed);
     second.extend(ctrl.handle_intent(AgentIntent::PickerOpened));
     assert_eq!(fetches(&second), 1);
-    assert!(ctrl.state().modes_error.is_none());
+    assert!(ctrl.state().modes_error().is_none());
 }
 
 #[test]
@@ -1121,8 +1122,8 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
                 command: AgentCommand::Send { shares, .. },
             } if grants.len() == 1 => {
                 let grant = &grants[0];
-                assert_eq!(grant.kind, "clipboard");
-                assert_eq!(grant.scope, "allowance");
+                assert_eq!(grant.kind, ShareKind::Clipboard);
+                assert_eq!(grant.scope, ShareScope::Allowance);
                 assert_eq!(shares.len(), 1);
                 assert_eq!(shares[0].share_thread.as_deref(), Some(grant.thread.as_str()));
                 Some(grant.thread.clone())
@@ -1150,7 +1151,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
         target: None,
         turn_only: false,
     }]));
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Allowance);
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("follow up".into()));
@@ -1168,11 +1169,11 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
     assert!(clear_effects.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
-            if thread == "t-real" && kind.as_deref() == Some("clipboard") && target.is_none()
+            if thread == "t-real" && *kind == Some(ShareKind::Clipboard) && target.is_none()
     )));
 
     let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
-    assert_eq!(ctrl.state().mark, Mark::Working);
+    assert_eq!(ctrl.state().mark(), Mark::Working);
     let _ = ctrl.handle_event(AgentEvent::Done {
         thread: "t-real".into(),
         turn: 2,
@@ -1182,9 +1183,9 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
     )));
     assert!(grant_effects.contains(&AgentEffect::GrantShare(ShareGrant {
         thread: "t-real".into(),
-        kind: "clipboard".into(),
+        kind: ShareKind::Clipboard,
         target: None,
-        scope: "allowance".into(),
+        scope: ShareScope::Allowance,
         token: None,
     })));
     assert_eq!(
@@ -1214,7 +1215,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
     assert!(off_before_ack.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
-            if thread == "t-real" && kind.as_deref() == Some("clipboard") && target.is_none()
+            if thread == "t-real" && *kind == Some(ShareKind::Clipboard) && target.is_none()
     )));
     assert_eq!(ctrl.current_clipboard_share(), ClipboardShareMode::Off);
 
@@ -1239,7 +1240,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
     assert!(err_effects.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
-            if thread == "t-real" && kind.as_deref() == Some("clipboard") && target.is_none()
+            if thread == "t-real" && *kind == Some(ShareKind::Clipboard) && target.is_none()
     )));
 
     let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![ShareAllowance {
@@ -1340,8 +1341,8 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             request,
             answer,
         } if g.thread == "t-clip"
-            && g.kind == "clipboard"
-            && g.scope == "allowance"
+            && g.kind == ShareKind::Clipboard
+            && g.scope == ShareScope::Allowance
             && thread == "t-clip"
             && request == "sh-1"
             && answer == "allowance"
@@ -1350,11 +1351,11 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     let _ = ctrl.handle_intent(AgentIntent::ShareGrantFailed {
         thread: Some("t-clip".into()),
         request: Some("sh-1".into()),
-        kind: Some("clipboard".into()),
+        kind: Some(ShareKind::Clipboard),
         target: None,
         message: "Desktop is locked.".into(),
     });
-    let card = &ctrl.state().turns[0].share_requests[0];
+    let card = &ctrl.state().turns()[0].share_requests[0];
     assert!(card.sending.is_none());
     assert_eq!(card.error.as_deref(), Some("Desktop is locked."));
 
@@ -1398,7 +1399,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     assert!(race_effects.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
-            if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
+            if thread == "t-clip" && *kind == Some(ShareKind::Clipboard) && target.is_none()
     )));
 
     let _ = ctrl.handle_event(AgentEvent::ShareRequest {
@@ -1468,7 +1469,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         exact_err.iter().any(|e| matches!(
             e,
             AgentEffect::RevokeShare { thread, kind, target, .. }
-                if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
+                if thread == "t-clip" && *kind == Some(ShareKind::Clipboard) && target.is_none()
         )),
         "exact request-id match must still revoke sh-second after unrelated errors"
     );
@@ -1535,13 +1536,13 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
                 target,
                 token,
             } if thread == "t-clip"
-                && kind.as_deref() == Some("clipboard")
+                && *kind == Some(ShareKind::Clipboard)
                 && target.is_none()
                 && token.as_deref() == Some("sh-a")
         )),
         "failed earlier one-shot card should clean up only its own token"
     );
-    let share_reqs = &ctrl.state().turns[0].share_requests;
+    let share_reqs = &ctrl.state().turns()[0].share_requests;
     let card_a = share_reqs.iter().find(|r| r.id == "sh-a").unwrap();
     let card_b = share_reqs.iter().find(|r| r.id == "sh-b").unwrap();
     assert!(card_a.sending.is_none(), "sh-a must clear sending on its own error");
@@ -1601,7 +1602,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         own_err.iter().any(|e| matches!(
             e,
             AgentEffect::RevokeShare { thread, kind, target, .. }
-                if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
+                if thread == "t-clip" && *kind == Some(ShareKind::Clipboard) && target.is_none()
         )),
         "a failed Share card must still revoke its own orphaned Allowance even after SharesChanged arrived"
     );
@@ -1650,7 +1651,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     let newer_failed = ctrl.handle_intent(AgentIntent::ShareGrantFailed {
         thread: Some("t-clip".into()),
         request: Some("sh-newer".into()),
-        kind: Some("clipboard".into()),
+        kind: Some(ShareKind::Clipboard),
         target: None,
         message: "Desktop is locked.".into(),
     });
@@ -1658,7 +1659,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         newer_failed.iter().any(|e| matches!(
             e,
             AgentEffect::RevokeShare { thread, kind, target, .. }
-                if thread == "t-clip" && kind.as_deref() == Some("clipboard") && target.is_none()
+                if thread == "t-clip" && *kind == Some(ShareKind::Clipboard) && target.is_none()
         )),
         "when a newer provisional Allowance grant is rejected, any deferred orphaned Allowance must be revoked"
     );
@@ -1683,7 +1684,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
     };
     let editor = make_client("0x2", "com.crowbaros.Editor", "notes.md", 1);
     let terminal = make_client("0x3", "com.crowbaros.Terminal", "~/Code/crowbaros", 1);
-    let agent_win = make_client("0x9", crate::drawer::WINDOW_APP_ID, "Agent", 1);
+    let agent_win = make_client("0x9", crate::agent::WINDOW_APP_ID, "Agent", 1);
 
     let mut ctrl = connected_controller();
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -1757,26 +1758,31 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("compare clipboard and editor".into()));
     let send_effects = ctrl.handle_intent(AgentIntent::Enter);
-    let pending_key =
-        send_effects
-            .iter()
-            .find_map(|e| match e {
-                AgentEffect::SendWithShare {
-                    grants,
-                    command: AgentCommand::Send { shares, .. },
-                } => {
-                    assert_eq!(grants.len(), 2, "must batch clipboard and window grants atomically");
-                    assert_eq!(shares.len(), 2);
-                    assert_eq!(grants[0].thread, grants[1].thread);
-                    assert!(grants.iter().any(|g| g.kind == "clipboard" && g.scope == "once"));
-                    assert!(grants.iter().any(|g| {
-                        g.kind == "window" && g.target.as_deref() == Some("0x2") && g.scope == "allowance"
-                    }));
-                    Some(grants[0].thread.clone())
-                }
-                _ => None,
-            })
-            .expect("new thread with clipboard + window must emit batched SendWithShare");
+    let pending_key = send_effects
+        .iter()
+        .find_map(|e| match e {
+            AgentEffect::SendWithShare {
+                grants,
+                command: AgentCommand::Send { shares, .. },
+            } => {
+                assert_eq!(grants.len(), 2, "must batch clipboard and window grants atomically");
+                assert_eq!(shares.len(), 2);
+                assert_eq!(grants[0].thread, grants[1].thread);
+                assert!(
+                    grants
+                        .iter()
+                        .any(|g| g.kind == ShareKind::Clipboard && g.scope == ShareScope::Once)
+                );
+                assert!(grants.iter().any(|g| {
+                    g.kind == ShareKind::Window
+                        && g.target.as_deref() == Some("0x2")
+                        && g.scope == ShareScope::Allowance
+                }));
+                Some(grants[0].thread.clone())
+            }
+            _ => None,
+        })
+        .expect("new thread with clipboard + window must emit batched SendWithShare");
 
     let sent_effects = ctrl.handle_event(AgentEvent::Sent {
         thread: "t-vis".into(),
@@ -1796,7 +1802,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
         target: Some("0x2".into()),
         turn_only: false,
     }]));
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert_eq!(
         ctrl.current_visual_share(),
         VisualShareMode::Allowance(VisualShareTarget::Window("0x2".into()))
@@ -1817,13 +1823,13 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
     assert!(switch_effects.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
-            if thread == "t-vis" && kind.as_deref() == Some("window") && target.as_deref() == Some("0x2")
+            if thread == "t-vis" && *kind == Some(ShareKind::Window) && target.as_deref() == Some("0x2")
     )));
     assert!(switch_effects.contains(&AgentEffect::GrantShare(ShareGrant {
         thread: "t-vis".into(),
-        kind: "display".into(),
+        kind: ShareKind::Display,
         target: Some("Virtual-1".into()),
-        scope: "allowance".into(),
+        scope: ShareScope::Allowance,
         token: None,
     })));
     assert_eq!(
@@ -1835,7 +1841,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
     assert!(clear_effects.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
-            if thread == "t-vis" && kind.as_deref() == Some("display") && target.as_deref() == Some("Virtual-1")
+            if thread == "t-vis" && *kind == Some(ShareKind::Display) && target.as_deref() == Some("Virtual-1")
     )));
     let _ = ctrl.handle_intent(AgentIntent::SharesChanged(Vec::new()));
     assert_eq!(ctrl.current_visual_share(), VisualShareMode::Off);
@@ -1927,11 +1933,11 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
     }));
 
     assert_eq!(
-        ctrl.state().turns[0].share_requests[0].prompt_copy(),
+        ctrl.state().turns()[0].share_requests[0].prompt_copy(),
         "The Agent wants to capture Editor — notes.md."
     );
     assert_eq!(
-        ctrl.state().turns[0].share_requests[1].prompt_copy(),
+        ctrl.state().turns()[0].share_requests[1].prompt_copy(),
         "The Agent wants to capture display Virtual-1."
     );
 
@@ -1947,9 +1953,9 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             request,
             answer,
         } if g.thread == "t-cap"
-            && g.kind == "window"
+            && g.kind == ShareKind::Window
             && g.target.as_deref() == Some("0x2")
-            && g.scope == "allowance"
+            && g.scope == ShareScope::Allowance
             && thread == "t-cap"
             && request == "sh-win"
             && answer == "allowance"
@@ -1967,9 +1973,9 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             request,
             answer,
         } if g.thread == "t-cap"
-            && g.kind == "display"
+            && g.kind == ShareKind::Display
             && g.target.as_deref() == Some("Virtual-1")
-            && g.scope == "once"
+            && g.scope == ShareScope::Once
             && g.token.as_deref() == Some("sh-disp")
             && thread == "t-cap"
             && request == "sh-disp"
@@ -2001,7 +2007,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
         },
     };
     let view = |ctrl: &AgentController, id: &str| {
-        let turn = &ctrl.state().turns[0];
+        let turn = &ctrl.state().turns()[0];
         share_request_view(&turn.state, turn.share_requests.iter().find(|r| r.id == id).unwrap())
     };
     let revokes = |effects: &[AgentEffect]| -> Vec<(Option<String>, Option<String>)> {
@@ -2077,7 +2083,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
     for effects in [&granted, &answered, &ended, &next] {
         assert!(revokes(effects).is_empty(), "the allowance is kept: {effects:?}");
     }
-    assert!(ctrl.state().has_allowance("t-calc", "window", Some("0x11d")));
+    assert!(ctrl.state().has_allowance("t-calc", ShareKind::Window, Some("0x11d")));
 
     let _ = ctrl.handle_intent(AgentIntent::AnswerShare {
         request: "sh-once".into(),
@@ -2195,7 +2201,7 @@ fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_
     assert!(early_revoke.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
-            if thread == "t-multi" && kind.as_deref() == Some("clipboard") && target.is_none()
+            if thread == "t-multi" && *kind == Some(ShareKind::Clipboard) && target.is_none()
     )));
 
     let _ = ctrl.handle_intent(AgentIntent::SharesChanged(vec![
@@ -2235,7 +2241,7 @@ fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_
     assert!(single_revoke.iter().any(|e| matches!(
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
-            if thread == "t-multi" && kind.as_deref() == Some("window") && target.as_deref() == Some("0x3")
+            if thread == "t-multi" && *kind == Some(ShareKind::Window) && target.as_deref() == Some("0x3")
     )));
 }
 
@@ -2277,12 +2283,9 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
         VisualShareTarget::Window("0x9".into()),
     )));
     assert!(
-        ctrl.state()
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("workspace W2")),
+        ctrl.state().error().is_some_and(|e| e.contains("workspace W2")),
         "expected workspace guidance on SelectVisualTarget, got {:?}",
-        ctrl.state().error
+        ctrl.state().error()
     );
     let pick_off_ws = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickVisualShare {
         target: VisualShareTarget::Window("0x9".into()),
@@ -2295,12 +2298,9 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
         "off-workspace window pick must not emit a grant"
     );
     assert!(
-        ctrl.state()
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("workspace W2")),
+        ctrl.state().error().is_some_and(|e| e.contains("workspace W2")),
         "expected workspace guidance on PickVisualShare, got {:?}",
-        ctrl.state().error
+        ctrl.state().error()
     );
 
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-busy".into())));
@@ -2352,7 +2352,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
     }]));
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("sending now".into()));
     let _ = ctrl.handle_intent(AgentIntent::Enter);
-    assert!(ctrl.state().sending, "send should be in flight");
+    assert!(ctrl.state().sending(), "send should be in flight");
 
     let busy_revoke = ctrl.handle_intent(AgentIntent::Action(ThreadAction::RevokeVisualAllowance(
         VisualShareTarget::Window("0x2".into()),
@@ -2365,7 +2365,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
                 kind,
                 target,
                 token: None
-            } if thread == "t-busy" && kind.as_deref() == Some("window") && target.as_deref() == Some("0x2")
+            } if thread == "t-busy" && *kind == Some(ShareKind::Window) && target.as_deref() == Some("0x2")
         )),
         "RevokeVisualAllowance must succeed while sending == true, got {busy_revoke:?}"
     );
@@ -2388,7 +2388,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
                 target,
                 token,
             } if thread == "t-busy"
-                && kind.as_deref() == Some("window")
+                && *kind == Some(ShareKind::Window)
                 && target.as_deref() == Some("0x2")
                 && token.as_deref() == Some("sh-once-a")
         )),
@@ -2462,7 +2462,7 @@ fn round3_display_unplug_is_authoritative_and_send_preserves_off_workspace_stage
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("look at notes".into()));
     let refused = ctrl.handle_intent(AgentIntent::Enter);
     assert!(
-        !ctrl.state().sending,
+        !ctrl.state().sending(),
         "refused off-workspace send must not enter sending state"
     );
     assert!(
@@ -2472,12 +2472,9 @@ fn round3_display_unplug_is_authoritative_and_send_preserves_off_workspace_stage
         "refused off-workspace send must not emit Send or grants"
     );
     assert!(
-        ctrl.state()
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("workspace W1")),
+        ctrl.state().error().is_some_and(|e| e.contains("workspace W1")),
         "expected workspace W1 error, got {:?}",
-        ctrl.state().error
+        ctrl.state().error()
     );
     assert_eq!(
         ctrl.current_visual_share(),
@@ -2497,7 +2494,7 @@ fn round3_display_unplug_is_authoritative_and_send_preserves_off_workspace_stage
         displays: vec!["DP-1".into()],
     });
     let sent = ctrl.handle_intent(AgentIntent::Enter);
-    assert!(ctrl.state().sending);
+    assert!(ctrl.state().sending());
     assert!(sent.iter().any(|e| matches!(
         e,
         AgentEffect::SendWithShare {
@@ -2603,9 +2600,9 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
                 grants,
                 command: AgentCommand::Send { shares, .. },
             } if grants.len() == 1
-                && grants[0].kind == "use_window"
+                && grants[0].kind == ShareKind::UseWindow
                 && grants[0].target.as_deref() == Some("0x2")
-                && grants[0].scope == "once"
+                && grants[0].scope == ShareScope::Once
                 && shares.len() == 1
                 && shares[0].kind == "use_window"
         )),
@@ -2648,7 +2645,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
             e,
             AgentEffect::RevokeShare { thread, kind, target, .. }
                 if thread == "t-use"
-                    && kind.as_deref() == Some("use_window")
+                    && *kind == Some(ShareKind::UseWindow)
                     && target.as_deref() == Some("0x2")
         )),
         "one-click tray revoke must revoke use_window in Fulcrum"
@@ -2664,9 +2661,9 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
             e,
             AgentEffect::GrantShare(g)
                 if g.thread == "t-use"
-                    && g.kind == "use_display"
+                    && g.kind == ShareKind::UseDisplay
                     && g.target.as_deref() == Some("Virtual-1")
-                    && g.scope == "allowance"
+                    && g.scope == ShareScope::Allowance
         )),
         "PickUseShare(Allowance) must grant use_display immediately"
     );
@@ -2685,7 +2682,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         e,
         AgentEffect::RevokeShare { thread, kind, target, .. }
             if thread == "t-use"
-                && kind.as_deref() == Some("use_display")
+                && *kind == Some(ShareKind::UseDisplay)
                 && target.as_deref() == Some("Virtual-1")
     )));
 
@@ -2703,7 +2700,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
             error: None,
         },
     });
-    let card = &ctrl.state().turns[0].share_requests[0];
+    let card = &ctrl.state().turns()[0].share_requests[0];
     assert!(card.is_use());
     assert_eq!(
         card.prompt_copy(),
@@ -2724,9 +2721,9 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
             request,
             answer,
         } if g.thread == "t-use"
-            && g.kind == "use_window"
+            && g.kind == ShareKind::UseWindow
             && g.target.as_deref() == Some("0x3")
-            && g.scope == "once"
+            && g.scope == ShareScope::Once
             && g.token.as_deref() == Some("sh-use-card")
             && thread == "t-use"
             && request == "sh-use-card"
@@ -2874,11 +2871,10 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
     let refused = ctrl.handle_intent(AgentIntent::Enter);
     assert!(
         ctrl.state()
-            .error
-            .as_deref()
+            .error()
             .is_some_and(|e| e.contains("Wait for the current turn")),
         "queued send with staged Once use must be refused even when steering is enabled: {:?}",
-        ctrl.state().error
+        ctrl.state().error()
     );
     assert!(
         !refused.iter().any(|e| matches!(
@@ -2906,13 +2902,13 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
 
     let _ = ctrl.handle_event(AgentEvent::Activity {
         working: vec!["t-use".into()],
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Working);
+    assert_eq!(ctrl.state().mark(), Mark::Working);
     let effects = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: vec![ShareAllowance {
             thread: "t-use".into(),
@@ -2927,7 +2923,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Using);
+    assert_eq!(ctrl.state().mark(), Mark::Using);
     assert_eq!(Mark::Using.label(), "using");
     assert_eq!(serde_json::to_value(Mark::Using).unwrap(), "using");
     assert!(effects.contains(&AgentEffect::LogMarkChange {
@@ -2965,13 +2961,13 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         working: vec!["t-use".into()],
         waiting: vec!["t-use".into()],
     });
-    assert_eq!(ctrl.state().mark, Mark::Waiting);
+    assert_eq!(ctrl.state().mark(), Mark::Waiting);
 
     let _ = ctrl.handle_event(AgentEvent::Activity {
         working: vec!["t-use".into()],
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Using);
+    assert_eq!(ctrl.state().mark(), Mark::Using);
 
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: vec![ShareAllowance {
@@ -2984,12 +2980,12 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Working);
+    assert_eq!(ctrl.state().mark(), Mark::Working);
     let _ = ctrl.handle_event(AgentEvent::Activity {
         working: Vec::new(),
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
 
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: Vec::new(),
@@ -2997,9 +2993,9 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Done);
+    assert_eq!(ctrl.state().mark(), Mark::Done);
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
-    assert_eq!(ctrl.state().mark, Mark::Idle);
+    assert_eq!(ctrl.state().mark(), Mark::Idle);
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: Vec::new(),
         active_uses: vec![ActiveWindowUse {
@@ -3009,7 +3005,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Using);
+    assert_eq!(ctrl.state().mark(), Mark::Using);
     assert!(!ctrl.state().any_allowance_active());
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: Vec::new(),
@@ -3017,7 +3013,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Idle);
+    assert_eq!(ctrl.state().mark(), Mark::Idle);
 
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: vec![ShareAllowance {
@@ -3033,9 +3029,9 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Using);
+    assert_eq!(ctrl.state().mark(), Mark::Using);
     let disc_effects = ctrl.handle_event(AgentEvent::Disconnected);
-    assert_eq!(ctrl.state().mark, Mark::Idle);
+    assert_eq!(ctrl.state().mark(), Mark::Idle);
     assert!(disc_effects.contains(&AgentEffect::SyncMarkOverlay));
     assert!(disc_effects.contains(&AgentEffect::NotifyMarkOverlay));
 }
@@ -3046,7 +3042,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
     use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, Client, ShareAllowance, Snapshot, Workspace};
 
     let mut ctrl = connected_controller();
-    assert_eq!(ctrl.state().mark, Mark::Idle);
+    assert_eq!(ctrl.state().mark(), Mark::Idle);
     assert!(!ctrl.state().any_capture_stream_active());
 
     let effects = ctrl.handle_intent(AgentIntent::SharesState {
@@ -3059,7 +3055,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         }],
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert!(ctrl.state().any_capture_stream_active());
     assert!(effects.contains(&AgentEffect::LogMarkChange {
         prev: Mark::Idle,
@@ -3085,7 +3081,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         ..Default::default()
     };
     assert_eq!(
-        fullscreen_mark_overlay_output(ctrl.state().mark, None, &snap, false).as_deref(),
+        fullscreen_mark_overlay_output(ctrl.state().mark(), None, &snap, false).as_deref(),
         Some("DP-1")
     );
 
@@ -3094,7 +3090,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         working: vec!["t-watch".into()],
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert!(ctrl.state().mark_shows_stop());
     assert!(work_start_effects.contains(&AgentEffect::NotifyMarkOverlay));
     assert!(work_start_effects.contains(&AgentEffect::RefreshWindows));
@@ -3103,7 +3099,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         working: Vec::new(),
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert!(!ctrl.state().mark_shows_stop());
     assert!(work_end_effects.contains(&AgentEffect::NotifyMarkOverlay));
     assert!(work_end_effects.contains(&AgentEffect::RefreshWindows));
@@ -3112,7 +3108,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         working: vec!["t-watch".into()],
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert!(ctrl.state().mark_shows_stop());
     assert!(work_restart_effects.contains(&AgentEffect::NotifyMarkOverlay));
     assert!(work_restart_effects.contains(&AgentEffect::RefreshWindows));
@@ -3130,7 +3126,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         }],
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Using);
+    assert_eq!(ctrl.state().mark(), Mark::Using);
 
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: Vec::new(),
@@ -3142,7 +3138,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         }],
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
 
     let end_effects = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: Vec::new(),
@@ -3150,7 +3146,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Working);
+    assert_eq!(ctrl.state().mark(), Mark::Working);
     assert!(!ctrl.state().any_capture_stream_active());
     assert!(end_effects.contains(&AgentEffect::NotifyMarkOverlay));
     assert!(end_effects.contains(&AgentEffect::RefreshWindows));
@@ -3159,9 +3155,9 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         working: Vec::new(),
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Done);
+    assert_eq!(ctrl.state().mark(), Mark::Done);
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
-    assert_eq!(ctrl.state().mark, Mark::Idle);
+    assert_eq!(ctrl.state().mark(), Mark::Idle);
 
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: vec![ShareAllowance {
@@ -3174,7 +3170,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert!(!ctrl.state().any_capture_stream_active());
 
     let stream_on = ctrl.handle_intent(AgentIntent::SharesState {
@@ -3192,7 +3188,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         }],
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert!(ctrl.state().any_capture_stream_active());
     assert!(stream_on.contains(&AgentEffect::NotifyMarkOverlay));
     assert!(stream_on.contains(&AgentEffect::RefreshWindows));
@@ -3208,7 +3204,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert_eq!(ctrl.state().mark, Mark::Looking);
+    assert_eq!(ctrl.state().mark(), Mark::Looking);
     assert!(!ctrl.state().any_capture_stream_active());
     assert!(stream_off.contains(&AgentEffect::NotifyMarkOverlay));
     assert!(stream_off.contains(&AgentEffect::RefreshWindows));
@@ -3271,8 +3267,8 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
         working: vec!["t-1".into()],
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Using);
-    assert!(!ctrl.state().hands_stopped);
+    assert_eq!(ctrl.state().mark(), Mark::Using);
+    assert!(!ctrl.state().hands_stopped());
 
     let mark_stop_effects = ctrl.handle_intent(AgentIntent::StopAllFromMark);
     assert!(
@@ -3285,7 +3281,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             .any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
         "mark stop control must preserve active shares and allowances: {mark_stop_effects:?}"
     );
-    assert!(ctrl.state().hands_stopped);
+    assert!(ctrl.state().hands_stopped());
     assert_eq!(ctrl.state().use_allowances("t-1").len(), 1);
 
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
@@ -3300,7 +3296,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
         stopped: false,
     });
     assert!(
-        ctrl.state().hands_stopped,
+        ctrl.state().hands_stopped(),
         "a stale stopped:false before Fulcrum confirms the stop must not clear it"
     );
 
@@ -3323,7 +3319,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
         working: Vec::new(),
         waiting: Vec::new(),
     });
-    assert!(ctrl.state().hands_stopped);
+    assert!(ctrl.state().hands_stopped());
     assert_eq!(ctrl.state().use_allowances("t-1").len(), 1);
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("continue in terminal".into()));
@@ -3338,7 +3334,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
         )),
         "next message after global stop must emit ResumeAndSend: {send_effects:?}"
     );
-    assert!(ctrl.state().hands_stopped);
+    assert!(ctrl.state().hands_stopped());
     let _ = ctrl.handle_intent(AgentIntent::SharesState {
         allowances: vec![ShareAllowance {
             thread: "t-1".into(),
@@ -3350,14 +3346,14 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
         active_streams: Vec::new(),
         stopped: false,
     });
-    assert!(!ctrl.state().hands_stopped);
+    assert!(!ctrl.state().hands_stopped());
 
     let key_stop_effects = ctrl.handle_intent(AgentIntent::StopAllFromCompositor);
     assert!(
         key_stop_effects.contains(&AgentEffect::StopAgentHands),
         "Super+Escape must emit StopAgentHands: {key_stop_effects:?}"
     );
-    assert!(ctrl.state().hands_stopped);
+    assert!(ctrl.state().hands_stopped());
     assert_eq!(ctrl.state().use_allowances("t-1").len(), 1);
 }
 
@@ -3405,7 +3401,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
             _ => None,
         })
         .expect("a new thread with a once use share sends through the share worker");
-    assert!(ctrl.state().sending);
+    assert!(ctrl.state().sending());
 
     let effects = ctrl.handle_intent(AgentIntent::SendNotSent {
         message: "The Agent was stopped before this message was sent. Send it again to carry on.".into(),
@@ -3418,18 +3414,18 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         "the unsent new thread's pending grants must be revoked: {effects:?}"
     );
     assert!(
-        !ctrl.state().sending,
+        !ctrl.state().sending(),
         "the composer must stop waiting for a send that never left"
     );
-    assert!(ctrl.state().error.as_deref().is_some_and(|e| e.contains("stopped")));
+    assert!(ctrl.state().error().is_some_and(|e| e.contains("stopped")));
     assert!(ctrl.state().can_send(), "the person can send the message again");
     let retry = ctrl.handle_intent(AgentIntent::Enter);
     assert!(
         retry.iter().any(|e| matches!(
             e,
             AgentEffect::ResumeAndSend { grants, .. }
-                if grants.iter().any(|g| g.kind == "use_window"
-                    && g.scope == "once"
+                if grants.iter().any(|g| g.kind == ShareKind::UseWindow
+                    && g.scope == ShareScope::Once
                     && g.target.as_deref() == Some("0x2")
                     && g.thread != pending_key)
         )),
@@ -3486,9 +3482,9 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         )),
         "the unsent one-shot grant must be revoked by its token: {effects:?}"
     );
-    assert!(!ctrl.state().sending);
+    assert!(!ctrl.state().sending());
 
-    assert!(ctrl.state().hands_stopped);
+    assert!(ctrl.state().hands_stopped());
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("type in editor again".into()));
     let retry = ctrl.handle_intent(AgentIntent::Enter);
     assert!(
@@ -3496,7 +3492,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
             e,
             AgentEffect::ResumeAndSend { grants, .. }
                 if grants.iter().any(|g| g.thread == "t-1"
-                    && g.kind == "use_window"
+                    && g.kind == ShareKind::UseWindow
                     && g.target.as_deref() == Some("0x2")
                     && g.token.as_ref().is_some_and(|t| *t != token))
         )),
@@ -3557,18 +3553,18 @@ fn end_on_a_wait_asks_lever_to_end_it_even_while_the_thread_works() {
 #[test]
 fn a_threads_waiting_ask_shows_in_the_mark_until_fulcrum_says_it_is_answered() {
     let mut ctrl = connected_controller();
-    assert_ne!(ctrl.state().mark, Mark::Waiting);
+    assert_ne!(ctrl.state().mark(), Mark::Waiting);
     let effects = ctrl.handle_intent(AgentIntent::AsksWaiting(vec!["t-root".into()]));
-    assert_eq!(ctrl.state().mark, Mark::Waiting);
+    assert_eq!(ctrl.state().mark(), Mark::Waiting);
     assert!(ctrl.state().mark_shows_stop(), "a Stop is at hand while an ask waits");
     assert!(effects.iter().any(|e| matches!(e, AgentEffect::SyncMarkOverlay)));
     let _ = ctrl.handle_event(AgentEvent::Activity {
         working: Vec::new(),
         waiting: Vec::new(),
     });
-    assert_eq!(ctrl.state().mark, Mark::Waiting);
+    assert_eq!(ctrl.state().mark(), Mark::Waiting);
     let effects = ctrl.handle_intent(AgentIntent::AsksWaiting(Vec::new()));
-    assert_ne!(ctrl.state().mark, Mark::Waiting);
+    assert_ne!(ctrl.state().mark(), Mark::Waiting);
     assert!(effects.iter().any(|e| matches!(e, AgentEffect::SyncMarkOverlay)));
     assert!(ctrl.handle_intent(AgentIntent::AsksWaiting(Vec::new())).is_empty());
 }
@@ -3582,7 +3578,7 @@ fn yolo_modes_switch_asks_fulcrum_to_turn_it_on_and_turns_it_off_at_once() {
         vec![AgentEffect::Root(RootOp::AskYoloMode)],
         "on raises Fulcrum's ask, and turns nothing on itself"
     );
-    assert!(!ctrl.state().yolo_mode);
+    assert!(!ctrl.state().yolo_mode());
     assert_eq!(
         ctrl.handle_intent(AgentIntent::SwitchYoloMode(false)),
         vec![AgentEffect::Root(RootOp::YoloModeOff)]
@@ -3606,7 +3602,7 @@ fn fulcrums_root_event_sets_yolo_mode_and_the_allowances_the_mark_shows() {
         yolo: true,
         allowances: vec!["t-1".into()],
     });
-    assert!(ctrl.state().yolo_mode);
+    assert!(ctrl.state().yolo_mode());
     assert_eq!(ctrl.state().root_sign(), Some(RootSign::Yolo));
     assert!(
         ctrl.handle_intent(AgentIntent::RootState {
@@ -3671,7 +3667,7 @@ fn an_ask_fulcrum_would_not_raise_is_said_in_the_drawer() {
     ));
     assert!(effects.contains(&AgentEffect::NotifyDrawer), "{effects:?}");
     assert_eq!(
-        ctrl.state().error.as_deref(),
+        ctrl.state().error(),
         Some("Could not ask for YOLO mode: cannot ask while the desktop is locked")
     );
 }
@@ -3723,7 +3719,7 @@ fn first_run_card_shows_when_unready_or_no_harness_is_on() {
         resume_error: None,
     });
     assert!(ctrl.state().needs_first_run_card());
-    assert!(!ctrl.state().no_harness);
+    assert!(!ctrl.state().no_harness());
 
     let _ = ctrl.handle_event(AgentEvent::Status(StatusInfo {
         lever_version: "0.2.0".into(),
@@ -3738,12 +3734,12 @@ fn first_run_card_shows_when_unready_or_no_harness_is_on() {
         settings_error: None,
     }));
     assert!(ctrl.state().needs_first_run_card());
-    assert!(ctrl.state().no_harness);
+    assert!(ctrl.state().no_harness());
 }
 
 #[test]
 fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot,
     };
@@ -3858,12 +3854,12 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
         "disabled instance must not be queried: {inst_effects:?}"
     );
 
-    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickInstanceModel {
+    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
         instance: "acp-1".into(),
         model: "local/coder".into(),
     }));
-    assert_eq!(ctrl.state().pending_instance.as_deref(), Some("acp-1"));
-    assert_eq!(ctrl.state().pending_model.as_deref(), Some("local/coder"));
+    assert_eq!(ctrl.state().pending_instance(), Some("acp-1"));
+    assert_eq!(ctrl.state().pending_model(), Some("local/coder"));
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("hello".into()));
     let send_effects = ctrl.handle_intent(AgentIntent::Enter);
@@ -3891,7 +3887,7 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
 
 #[test]
 fn pending_instance_does_not_leak_to_later_threads_after_send_or_new_thread() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot, NewThreadStart,
     };
@@ -3937,32 +3933,32 @@ fn pending_instance_does_not_leak_to_later_threads_after_send_or_new_thread() {
         titles: Default::default(),
     }));
 
-    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickInstanceModel {
+    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
         instance: "work".into(),
         model: "work/model".into(),
     }));
-    assert_eq!(ctrl.state().pending_instance.as_deref(), Some("work"));
+    assert_eq!(ctrl.state().pending_instance(), Some("work"));
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("first".into()));
     let _ = ctrl.handle_intent(AgentIntent::Enter);
     let _ = ctrl.handle_event(AgentEvent::Sent {
         thread: "t-1".into(),
         turn: 1,
     });
-    assert_eq!(ctrl.state().thread_instance.as_deref(), Some("work"));
-    assert_eq!(ctrl.state().pending_instance, None);
+    assert_eq!(ctrl.state().thread_instance(), Some("work"));
+    assert_eq!(ctrl.state().pending_instance(), None);
 
     let _ = ctrl.handle_event(AgentEvent::Done {
         thread: "t-1".into(),
         turn: 1,
     });
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
-    assert_eq!(ctrl.state().pending_instance, None);
+    assert_eq!(ctrl.state().pending_instance(), None);
     assert_eq!(ctrl.state().active_instance(), Some("opencode"));
 }
 
 #[test]
 fn instances_update_invalidates_cached_offers_when_models_config_changes() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot,
     };
@@ -4024,7 +4020,7 @@ fn instances_update_invalidates_cached_offers_when_models_config_changes() {
         supported: true,
         steering: false,
     }));
-    assert!(ctrl.state().instance_offers.contains_key("second"));
+    assert!(ctrl.state().has_instance_offer("second"));
 
     let effects = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
         instances: vec![
@@ -4037,7 +4033,7 @@ fn instances_update_invalidates_cached_offers_when_models_config_changes() {
         settings_error: None,
         titles: Default::default(),
     }));
-    assert!(!ctrl.state().instance_offers.contains_key("second"));
+    assert!(!ctrl.state().has_instance_offer("second"));
     assert!(
         effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
             instance: Some("second".into()),
@@ -4093,7 +4089,7 @@ fn picking_settings_from_slash_menu_clears_slash_draft() {
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/model ".into()));
 
-    let effects = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::Settings));
+    let effects = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::Settings));
     assert!(
         effects.contains(&AgentEffect::LaunchSettings { page: None }),
         "{effects:?}"
@@ -4106,7 +4102,7 @@ fn picking_settings_from_slash_menu_clears_slash_draft() {
 
 #[test]
 fn two_opencode_instances_keep_free_models_switch_display_and_target_aligned() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot, NewThreadStart,
     };
@@ -4166,7 +4162,7 @@ fn two_opencode_instances_keep_free_models_switch_display_and_target_aligned() {
 
 #[test]
 fn empty_offer_on_unready_instance_does_not_block_when_another_instance_is_ready() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot, NewThreadStart,
     };
@@ -4264,13 +4260,13 @@ fn empty_offer_on_unready_instance_does_not_block_when_another_instance_is_ready
         supported: true,
         steering: false,
     }));
-    assert!(ctrl.state().models_chosen);
+    assert!(ctrl.state().models_chosen());
     assert!(!ctrl.state().needs_first_run_card());
 }
 
 #[test]
 fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot,
     };
@@ -4295,7 +4291,7 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
     });
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     assert!(ctrl.state().needs_first_run_card());
-    assert!(ctrl.state().list_view);
+    assert!(ctrl.state().list_view());
 
     let effects = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
         instances: vec![HarnessInstanceStatus {
@@ -4329,9 +4325,9 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
         settings_error: None,
         titles: Default::default(),
     }));
-    assert!(ctrl.state().models_chosen);
+    assert!(ctrl.state().models_chosen());
     assert!(!ctrl.state().needs_first_run_card());
-    assert!(!ctrl.state().list_view);
+    assert!(!ctrl.state().list_view());
     assert!(
         effects.contains(&AgentEffect::Focus(FocusTarget::Composer)),
         "{effects:?}"
@@ -4369,13 +4365,13 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
         settings_error: None,
         titles: Default::default(),
     }));
-    assert!(!ctrl.state().models_chosen);
+    assert!(!ctrl.state().models_chosen());
     assert!(ctrl.state().needs_first_run_card());
 }
 
 #[test]
 fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_effort() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot, LastPick, NewThreadStart,
     };
@@ -4427,17 +4423,17 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
         settings_error: None,
         titles: Default::default(),
     }));
-    assert_eq!(ctrl.state().last_model, None);
-    assert_eq!(ctrl.state().last_effort, None);
+    assert_eq!(ctrl.state().last_model(), None);
+    assert_eq!(ctrl.state().last_effort(), None);
 
-    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickInstanceModel {
+    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
         instance: "b".into(),
         model: "shared/model".into(),
     }));
-    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickEffort("high".into())));
-    assert_eq!(ctrl.state().pending_instance.as_deref(), Some("b"));
-    assert_eq!(ctrl.state().pending_model.as_deref(), Some("shared/model"));
-    assert_eq!(ctrl.state().pending_effort.as_deref(), Some("high"));
+    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickEffort("high".into())));
+    assert_eq!(ctrl.state().pending_instance(), Some("b"));
+    assert_eq!(ctrl.state().pending_model(), Some("shared/model"));
+    assert_eq!(ctrl.state().pending_effort(), Some("high"));
 
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
         instances: vec![make_inst("a", true), make_inst("b", false)],
@@ -4450,14 +4446,14 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
         settings_error: None,
         titles: Default::default(),
     }));
-    assert_eq!(ctrl.state().pending_instance, None);
-    assert_eq!(ctrl.state().pending_model, None);
-    assert_eq!(ctrl.state().pending_effort, None);
+    assert_eq!(ctrl.state().pending_instance(), None);
+    assert_eq!(ctrl.state().pending_model(), None);
+    assert_eq!(ctrl.state().pending_effort(), None);
 }
 
 #[test]
 fn switching_instances_with_same_model_id_refetches_efforts() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot,
     };
@@ -4500,7 +4496,7 @@ fn switching_instances_with_same_model_id_refetches_efforts() {
         settings_error: None,
         titles: Default::default(),
     }));
-    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickInstanceModel {
+    let _ = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
         instance: "a".into(),
         model: "shared/model".into(),
     }));
@@ -4512,13 +4508,13 @@ fn switching_instances_with_same_model_id_refetches_efforts() {
             name: "Low".into(),
         }],
     });
-    assert!(ctrl.state().efforts.contains_key("shared/model"));
+    assert!(ctrl.state().has_efforts_for("shared/model"));
 
-    let effects = ctrl.handle_intent(AgentIntent::Pick(crate::slash::Run::PickInstanceModel {
+    let effects = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
         instance: "b".into(),
         model: "shared/model".into(),
     }));
-    assert!(!ctrl.state().efforts.contains_key("shared/model"));
+    assert!(!ctrl.state().has_efforts_for("shared/model"));
     assert!(
         effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
             instance: Some("b".into()),
@@ -4530,7 +4526,7 @@ fn switching_instances_with_same_model_id_refetches_efforts() {
 
 #[test]
 fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offers() {
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
         InstancesSnapshot, NewThreadStart,
     };
@@ -4579,7 +4575,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         settings_error: None,
         titles: Default::default(),
     }));
-    assert_eq!(ctrl.state().last_model.as_deref(), Some("a/pinned"));
+    assert_eq!(ctrl.state().last_model(), Some("a/pinned"));
 
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
         instances: vec![make_inst("a", false, vec![]), make_inst("b", true, vec![])],
@@ -4595,8 +4591,8 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         titles: Default::default(),
     }));
     assert_eq!(ctrl.state().active_instance(), Some("b"));
-    assert_eq!(ctrl.state().last_model, None);
-    assert_eq!(ctrl.state().last_effort, None);
+    assert_eq!(ctrl.state().last_model(), None);
+    assert_eq!(ctrl.state().last_effort(), None);
 
     let _ = ctrl.handle_event(AgentEvent::Offer(Offer {
         instance: Some("b".into()),
@@ -4614,7 +4610,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         supported: true,
         steering: false,
     }));
-    assert!(ctrl.state().instance_offers.contains_key("b"));
+    assert!(ctrl.state().has_instance_offer("b"));
 
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
         instances: vec![make_inst("a", false, vec![]), make_inst("b", true, vec!["--new"])],
@@ -4624,8 +4620,8 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         settings_error: None,
         titles: Default::default(),
     }));
-    assert!(!ctrl.state().instance_offers.contains_key("b"));
-    assert!(!ctrl.state().offer_known);
+    assert!(!ctrl.state().has_instance_offer("b"));
+    assert!(!ctrl.state().offer_known());
 }
 
 #[test]
@@ -5480,15 +5476,15 @@ fn a_rows_menu_names_a_thread_only_with_a_title_that_is_new_and_not_empty() {
         cmd,
         AgentCommand::Rename { thread, title } if thread == "t-2" && title == "A better name"
     )));
-    assert_eq!(ctrl.state().thread.as_deref(), Some("t-1"), "the thread in front stays");
+    assert_eq!(ctrl.state().thread(), Some("t-1"), "the thread in front stays");
 
     let effects = act(&mut ctrl, rename(" Second "));
     assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Rename { .. })));
-    assert_eq!(ctrl.state().error, None);
+    assert_eq!(ctrl.state().error(), None);
 
     let effects = act(&mut ctrl, rename("   "));
     assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Rename { .. })));
-    assert_eq!(ctrl.state().error.as_deref(), Some("A thread's title cannot be empty."));
+    assert_eq!(ctrl.state().error(), Some("A thread's title cannot be empty."));
 }
 
 #[test]
@@ -5516,10 +5512,7 @@ fn a_rows_menu_asks_lever_for_a_new_title_and_copies_the_thread_when_its_markdow
         !effects.iter().any(|e| matches!(e, AgentEffect::Copy(_))),
         "{effects:?}"
     );
-    assert_eq!(
-        ctrl.state().error.as_deref(),
-        Some("This thread has no folder to copy.")
-    );
+    assert_eq!(ctrl.state().error(), Some("This thread has no folder to copy."));
 
     let effects = act(&mut ctrl, copy("t-2", CopyWhat::Thread));
     assert!(has_command(&effects, |cmd| matches!(
@@ -5556,8 +5549,8 @@ fn a_rows_menu_archives_and_deletes_its_own_thread_and_leaves_the_one_in_front()
         cmd,
         AgentCommand::Lifecycle { thread, delete: false } if thread == "t-2"
     )));
-    assert!(!ctrl.state().loading, "the thread in front waits on nothing");
-    assert_eq!(ctrl.state().thread.as_deref(), Some("t-1"));
+    assert!(!ctrl.state().loading(), "the thread in front waits on nothing");
+    assert_eq!(ctrl.state().thread(), Some("t-1"));
 
     let effects = act(&mut ctrl, ThreadAction::AskDeleteThread("t-2".into()));
     assert!(!has_command(&effects, |cmd| matches!(
@@ -5577,18 +5570,18 @@ fn a_rows_menu_archives_and_deletes_its_own_thread_and_leaves_the_one_in_front()
         AgentCommand::Lifecycle { thread, delete: true } if thread == "t-2"
     )));
     assert!(!ctrl.confirm_delete());
-    assert_eq!(ctrl.state().thread.as_deref(), Some("t-1"));
+    assert_eq!(ctrl.state().thread(), Some("t-1"));
     let _ = ctrl.handle_event(AgentEvent::Lifecycle {
         thread: "t-2".into(),
         deleted: true,
         warning: None,
     });
     assert_eq!(
-        ctrl.state().thread.as_deref(),
+        ctrl.state().thread(),
         Some("t-1"),
         "the thread in front is still in front"
     );
-    assert!(ctrl.state().threads.iter().all(|t| t.thread != "t-2"));
+    assert!(ctrl.state().threads().iter().all(|t| t.thread != "t-2"));
 
     let _ = act(&mut ctrl, ThreadAction::AskDeleteThread("t-1".into()));
     assert_eq!(ctrl.render_snapshot().delete_target, None);
@@ -5597,7 +5590,7 @@ fn a_rows_menu_archives_and_deletes_its_own_thread_and_leaves_the_one_in_front()
         cmd,
         AgentCommand::Lifecycle { thread, delete: true } if thread == "t-1"
     )));
-    assert!(ctrl.state().loading);
+    assert!(ctrl.state().loading());
 }
 
 fn controller_with_a_draft_behind() -> AgentController {
@@ -5619,7 +5612,7 @@ fn controller_with_a_draft_behind() -> AgentController {
         turns: Vec::new(),
     }));
     assert_eq!(ctrl.draft_for("t-1"), Some("keep me"));
-    assert_eq!(ctrl.state().thread.as_deref(), Some("t-2"));
+    assert_eq!(ctrl.state().thread(), Some("t-2"));
     ctrl
 }
 
@@ -5663,8 +5656,8 @@ fn a_row_delete_or_archive_lever_refuses_keeps_the_threads_draft_and_shares() {
         });
         assert_eq!(ctrl.draft_for("t-1"), Some("keep me"), "delete={delete}");
         assert!(!revokes_all_of(&effects, "t-1"), "delete={delete}: {effects:?}");
-        assert_eq!(ctrl.state().error.as_deref(), Some(message));
-        assert_eq!(ctrl.state().thread.as_deref(), Some("t-2"));
+        assert_eq!(ctrl.state().error(), Some(message));
+        assert_eq!(ctrl.state().thread(), Some("t-2"));
     }
 }
 
@@ -5679,7 +5672,7 @@ fn a_thread_lever_ends_keeps_no_draft_and_no_share() {
     });
     assert_eq!(ctrl.draft_for("t-1"), None);
     assert!(revokes_all_of(&effects, "t-1"), "{effects:?}");
-    assert_eq!(ctrl.state().thread.as_deref(), Some("t-2"));
+    assert_eq!(ctrl.state().thread(), Some("t-2"));
 
     let mut ctrl = controller_with_a_draft_behind();
     let effects = ctrl.handle_event(AgentEvent::Lifecycle {
@@ -5703,26 +5696,26 @@ fn a_refusal_about_a_row_whose_thread_is_gone_leaves_the_thread_in_front() {
         message: "This thread no longer exists.".into(),
     });
     assert_eq!(
-        ctrl.state().thread.as_deref(),
+        ctrl.state().thread(),
         Some("t-2"),
         "the thread being read stays in front"
     );
-    assert!(!ctrl.state().list_view);
-    assert_eq!(ctrl.state().error.as_deref(), Some("This thread no longer exists."));
+    assert!(!ctrl.state().list_view());
+    assert_eq!(ctrl.state().error(), Some("This thread no longer exists."));
 }
 
 #[test]
 fn a_refused_archive_or_delete_of_the_thread_in_front_is_that_threads_error() {
     let mut ctrl = controller_with_two_threads();
     let _ = act(&mut ctrl, ThreadAction::ArchiveThread("t-1".into()));
-    assert!(ctrl.state().loading);
+    assert!(ctrl.state().loading());
     let _ = ctrl.handle_event(AgentEvent::EndRefused {
         thread: "t-1".into(),
         code: "storage-error".into(),
         message: "The record could not be written.".into(),
     });
-    assert!(!ctrl.state().loading);
-    assert_eq!(ctrl.state().thread.as_deref(), Some("t-1"));
+    assert!(!ctrl.state().loading());
+    assert_eq!(ctrl.state().thread(), Some("t-1"));
 
     let mut ctrl = controller_with_two_threads();
     let _ = act(&mut ctrl, ThreadAction::ArchiveThread("t-1".into()));
@@ -5731,8 +5724,8 @@ fn a_refused_archive_or_delete_of_the_thread_in_front_is_that_threads_error() {
         code: "no-thread".into(),
         message: "This thread no longer exists.".into(),
     });
-    assert!(!ctrl.state().loading);
-    assert_eq!(ctrl.state().thread, None);
+    assert!(!ctrl.state().loading());
+    assert_eq!(ctrl.state().thread(), None);
 }
 
 #[test]
@@ -5849,7 +5842,7 @@ fn a_refusal_from_a_row_or_a_title_not_written_is_said_and_ends_nothing_the_pers
     let _ = act(&mut ctrl, ThreadAction::RegenerateTitle("t-2".into()));
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("carry on".into()));
     let _ = ctrl.handle_intent(AgentIntent::Enter);
-    assert!(ctrl.state().sending, "the message is on its way");
+    assert!(ctrl.state().sending(), "the message is on its way");
     for message in [
         "No title was written: The Model is out of credit.",
         "This thread no longer exists.",
@@ -5858,9 +5851,9 @@ fn a_refusal_from_a_row_or_a_title_not_written_is_said_and_ends_nothing_the_pers
             thread: "t-2".into(),
             message: message.into(),
         });
-        assert_eq!(ctrl.state().error.as_deref(), Some(message));
-        assert!(ctrl.state().sending, "the send is still under way");
-        assert_eq!(ctrl.state().thread.as_deref(), Some("t-1"), "the thread in front stays");
+        assert_eq!(ctrl.state().error(), Some(message));
+        assert!(ctrl.state().sending(), "the send is still under way");
+        assert_eq!(ctrl.state().thread(), Some("t-1"), "the thread in front stays");
         assert!(
             !effects.iter().any(|e| matches!(e, AgentEffect::RevokeShare { .. })),
             "{effects:?}"
@@ -5893,7 +5886,7 @@ fn a_thread_that_could_not_be_opened_is_not_looked_at() {
         request: None,
     }));
     effects.extend(ctrl.handle_event(list.clone()));
-    assert!(!ctrl.state().loading);
+    assert!(!ctrl.state().loading());
     assert!(!seen(&effects), "{effects:?}");
     assert_eq!(
         ctrl.render_snapshot().looked_at,

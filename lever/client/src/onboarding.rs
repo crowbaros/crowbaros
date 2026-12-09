@@ -4,28 +4,15 @@
 //! harness onboarding flows can live alongside or replace this cleanly.
 
 use crate::connection::{Connection, Happening, Typing};
+use crate::ended::Ended;
 use crate::render::refused;
-use crate::talk::Ended;
-use crowbar_ipc::protocol::{ClientRequest, HarnessInstanceConfig, HarnessKind, InstancesSnapshot, Reply};
+use crowbar_protocol::lever::{
+    ClientRequest, HarnessInstanceConfig, HarnessKind, InstancesSnapshot, OPENCODE_INSTANCE_ID, Reply, expand_tilde,
+};
 use std::io::{Result, Write, stderr};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
-
-fn expand_tilde(raw: &str) -> PathBuf {
-    let trimmed = raw.trim();
-    if trimmed == "~"
-        && let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty())
-    {
-        return PathBuf::from(home);
-    }
-    if let Some(rest) = trimmed.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty())
-    {
-        return PathBuf::from(home).join(rest);
-    }
-    PathBuf::from(trimmed)
-}
 
 fn default_opencode_config_dir() -> Option<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
@@ -37,53 +24,6 @@ fn default_opencode_config_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .map(|h| PathBuf::from(h).join(".config").join("opencode"))
-}
-
-fn opencode_effective_env(instance: &HarnessInstanceConfig) -> Vec<(String, String)> {
-    let mut env: Vec<(String, String)> = instance.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    let has_key = |env: &[(String, String)], key: &str| env.iter().any(|(k, _)| k == key);
-
-    if let Some(raw_dir) = instance.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let dir = expand_tilde(raw_dir);
-        let is_default = default_opencode_config_dir().as_deref() == Some(dir.as_path());
-        if !is_default {
-            if !has_key(&env, "OPENCODE_CONFIG_DIR") {
-                env.push(("OPENCODE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned()));
-            }
-            if !has_key(&env, "XDG_DATA_HOME") {
-                env.push((
-                    "XDG_DATA_HOME".to_string(),
-                    dir.join("data").to_string_lossy().into_owned(),
-                ));
-            }
-            if !has_key(&env, "XDG_STATE_HOME") {
-                env.push((
-                    "XDG_STATE_HOME".to_string(),
-                    dir.join("state").to_string_lossy().into_owned(),
-                ));
-            }
-            if !has_key(&env, "XDG_CACHE_HOME") {
-                env.push((
-                    "XDG_CACHE_HOME".to_string(),
-                    dir.join("cache").to_string_lossy().into_owned(),
-                ));
-            }
-        }
-    }
-    env
-}
-
-fn claude_effective_env(instance: &HarnessInstanceConfig) -> Vec<(String, String)> {
-    let mut env: Vec<(String, String)> = instance.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    let has_key = |env: &[(String, String)], key: &str| env.iter().any(|(k, _)| k == key);
-
-    if let Some(raw_dir) = instance.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let dir = expand_tilde(raw_dir);
-        if !has_key(&env, "CLAUDE_CONFIG_DIR") {
-            env.push(("CLAUDE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned()));
-        }
-    }
-    env
 }
 
 fn resolve_login_instance<'a>(
@@ -105,14 +45,14 @@ fn resolve_opencode_instance<'a>(
             .instances
             .iter()
             .map(|s| &s.config)
-            .find(|c| c.id == id && c.kind == HarnessKind::OpenCode);
+            .find(|c| c.id == id && c.kind.supports_free_hosted_models());
     }
     let find_enabled_oc = |id: &str| {
         snapshot
             .instances
             .iter()
             .map(|s| &s.config)
-            .find(|c| c.id == id && c.enabled && c.kind == HarnessKind::OpenCode)
+            .find(|c| c.id == id && c.enabled && c.kind.supports_free_hosted_models())
     };
     if let Some(id) = snapshot.new_thread.instance.as_deref()
         && let Some(inst) = find_enabled_oc(id)
@@ -124,14 +64,14 @@ fn resolve_opencode_instance<'a>(
     {
         return Some(inst);
     }
-    if let Some(inst) = find_enabled_oc("opencode") {
+    if let Some(inst) = find_enabled_oc(OPENCODE_INSTANCE_ID) {
         return Some(inst);
     }
     snapshot
         .instances
         .iter()
         .map(|s| &s.config)
-        .find(|c| c.enabled && c.kind == HarnessKind::OpenCode)
+        .find(|c| c.enabled && c.kind.supports_free_hosted_models())
 }
 
 fn fetch_login_instance(lever: &mut Connection, requested: Option<&str>) -> Option<HarnessInstanceConfig> {
@@ -151,7 +91,7 @@ fn build_sign_in_command(instance: Option<&HarnessInstanceConfig>) -> std::resul
                     expand_tilde(&inst.program)
                 };
                 let mut c = Command::new(&program);
-                for (k, v) in opencode_effective_env(inst) {
+                for (k, v) in inst.effective_env(default_opencode_config_dir().as_deref()) {
                     c.env(k, v);
                 }
                 c.args(["auth", "login"]);
@@ -164,15 +104,16 @@ fn build_sign_in_command(instance: Option<&HarnessInstanceConfig>) -> std::resul
                     expand_tilde(&inst.program)
                 };
                 let mut c = Command::new(&program);
-                for (k, v) in claude_effective_env(inst) {
+                for (k, v) in inst.effective_env(default_opencode_config_dir().as_deref()) {
                     c.env(k, v);
                 }
                 c.args(["auth", "login"]);
                 Ok(c)
             }
             HarnessKind::Acp => Err(format!(
-                "Harness '{}' (Agent Client Protocol) has no sign-in flow.",
-                inst.name
+                "Harness '{}' ({}) has no sign-in flow.",
+                inst.name,
+                inst.kind.label()
             )),
         },
         None => {
@@ -224,7 +165,7 @@ fn validate_requested_target(
 /// `crowbar-agent login [--harness ID]`: runs the harness's own sign-in in this
 /// terminal against the named instance (or active OpenCode instance when none
 /// is named), then asks Lever to look again and refreshes Models on success.
-pub fn login(requested: Option<&str>) -> ExitCode {
+pub(crate) fn login(requested: Option<&str>) -> ExitCode {
     let mut lever_reached = false;
     let target = Connection::connect().ok().and_then(|mut lever| {
         lever_reached = true;
@@ -253,7 +194,11 @@ pub fn login(requested: Option<&str>) -> ExitCode {
 /// available. When OpenCode's free hosted Models are off and no provider is
 /// signed in, offers the choice on a terminal: enable free hosted Models, or
 /// sign in. Non-interactive (piped) input is never read as a choice.
-pub fn ensure_model_choice(lever: &mut Connection, instance: Option<&str>, interactive: bool) -> Result<Option<Ended>> {
+pub(crate) fn ensure_model_choice(
+    lever: &mut Connection,
+    instance: Option<&str>,
+    interactive: bool,
+) -> Result<Option<Ended>> {
     let inst_owned = instance.map(str::to_string);
     let reply = lever.request(&ClientRequest::Models {
         instance: inst_owned.clone(),
@@ -296,7 +241,7 @@ pub fn ensure_model_choice(lever: &mut Connection, instance: Option<&str>, inter
                 eprintln!();
                 return Ok(Some(Ended::Stopped));
             }
-            Happening::Server(_) => continue,
+            Happening::Server(_) => {}
         }
     };
 
@@ -361,7 +306,9 @@ pub fn ensure_model_choice(lever: &mut Connection, instance: Option<&str>, inter
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_ipc::protocol::{HarnessInstanceStatus, InstanceModelsConfig, InstanceState, LastPick, NewThreadStart};
+    use crowbar_protocol::lever::{
+        HarnessInstanceStatus, InstanceModelsConfig, InstanceState, LastPick, NewThreadStart,
+    };
     use std::collections::BTreeMap;
 
     fn sample_instance(id: &str, kind: HarnessKind, config_dir: Option<&str>) -> HarnessInstanceConfig {
@@ -474,5 +421,30 @@ mod tests {
         assert!(err.contains("missing"), "{err}");
 
         assert!(validate_requested_target(None, false, None).is_ok());
+    }
+
+    #[test]
+    fn sign_in_command_falls_back_by_kind_and_refuses_acp_with_its_label() {
+        let mut oc = sample_instance("oc", HarnessKind::OpenCode, None);
+        oc.program = "   ".into();
+        let oc_cmd = build_sign_in_command(Some(&oc)).expect("opencode fallback");
+        assert_eq!(oc_cmd.get_program(), "opencode");
+        assert_eq!(oc_cmd.get_args().collect::<Vec<_>>(), ["auth", "login"]);
+
+        let mut cc = sample_instance("cc", HarnessKind::ClaudeCode, None);
+        cc.program = String::new();
+        let cc_cmd = build_sign_in_command(Some(&cc)).expect("claude fallback");
+        assert_eq!(cc_cmd.get_program(), "claude");
+        assert_eq!(cc_cmd.get_args().collect::<Vec<_>>(), ["auth", "login"]);
+
+        let acp = sample_instance("my-acp", HarnessKind::Acp, None);
+        assert_eq!(
+            build_sign_in_command(Some(&acp)).unwrap_err(),
+            "Harness 'my-acp' (Agent Client Protocol) has no sign-in flow."
+        );
+
+        let none_cmd = build_sign_in_command(None).expect("default sign-in");
+        assert_eq!(none_cmd.get_program(), "opencode");
+        assert_eq!(none_cmd.get_args().collect::<Vec<_>>(), ["auth", "login"]);
     }
 }

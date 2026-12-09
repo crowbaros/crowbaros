@@ -8,22 +8,24 @@ publish = false
 
 [features]
 default = ["ui"]
-ui = ["dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
+ui = ["dep:async-channel", "dep:gpui", "dep:gpui_platform", "dep:gpui-component", "dep:gpui-kit-assets", "dep:crowbar-ui"]
 
 [dependencies]
-async-channel = "2"
+async-channel = { workspace = true, optional = true }
 crowbar-actions = { path = "../../libs/crowbar-actions" }
-roxmltree = "0.20"
-rustix = { version = "1", features = ["process"] }
-gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["wayland"], optional = true }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["wayland"], optional = true }
-gpui-component = { version = "=0.12.0", optional = true }
-gpui-kit-assets = { version = "=0.12.0", optional = true }
+crowbar-vendor-apps = { path = "../../libs/crowbar-vendor-apps" }
+roxmltree = "0.21"
+rustix = { workspace = true, features = ["process"] }
+gpui = { workspace = true, optional = true }
+gpui_platform = { workspace = true, optional = true }
+gpui-component = { workspace = true, optional = true }
+gpui-kit-assets = { workspace = true, optional = true }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"], optional = true }
 
 [dev-dependencies]
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
-serde_json = "1"
+serde_json = { workspace = true }
+tempfile = { workspace = true }
 [[bin]]
 name = "crowbaros-software"
 path = "src/main.rs"

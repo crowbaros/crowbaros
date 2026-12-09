@@ -8,20 +8,27 @@
 
 pub mod appearance;
 pub mod apps;
+pub mod bluez;
 pub mod describe;
 pub mod dispatch;
+pub mod displays;
 pub mod error;
 pub mod fulcrum;
 pub mod input;
+pub mod iwd;
+pub mod meminfo;
 pub mod power;
+pub mod pw_mon;
 pub mod root_helper;
 pub mod services;
+pub(crate) mod settings_model;
+pub(crate) mod settings_store;
 pub mod snapshots;
 pub mod software;
-pub mod terminal;
 pub mod vendor_apps;
 pub mod watch;
 pub mod windows;
+pub mod wpctl;
 
 pub use describe::{ActionDescriptor, ActionId, CatalogDescription, DESCRIPTION_SCHEMA_VERSION, describe};
-pub use error::{ActionError, ErrorKind};
+pub use error::{ActionError, AskRefusal, ErrorKind};

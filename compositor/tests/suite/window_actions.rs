@@ -518,7 +518,7 @@ fn a_thread_never_hides_the_window_the_keys_go_back_to_while_the_person_types_to
 
     let mut shell = compositor.shell();
     shell.listen_to_keyboard().unwrap();
-    let _drawer = shell
+    let drawer = shell
         .open_layer(
             LayerRequest {
                 layer: OVERLAY,
@@ -549,7 +549,7 @@ fn a_thread_never_hides_the_window_the_keys_go_back_to_while_the_person_types_to
     assert_eq!(workspace(&compositor), 1);
 
     shell
-        .request(_drawer.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
+        .request(drawer.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
         .unwrap();
     shell.roundtrip().unwrap();
     for answer in [

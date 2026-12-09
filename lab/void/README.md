@@ -17,8 +17,8 @@ tag.
 | `compositor_check.py` | The check of the [compositor](../../compositor/README.md) on a TTY in Base's image |
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
-| `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), and `portal.py` |
-| `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar-install claude-code` and driving Lever against `stub_model.py` |
+| `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `default_apps.py`, `launcher_entries.py`, `lever_settings.py`, `screenshot.py`, and `snapshots.py` |
+| `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar vendor-apps install claude-code` and driving Lever against `stub_model.py` |
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by the checks |
 | `stub_model.py` | Scripted OpenAI-compatible and Anthropic `/v1/messages` stub Model in Python, installed only in lab images |
 | `tree_apps.py` | A GTK 4 app and a Qt 6 app whose trees the compositor check reads from the accessibility bus, copied into the guest |
@@ -46,7 +46,9 @@ deletes its disk, 12 GB a run; a run that fails keeps it.
 Either check takes `--no-build`, for trying a change to the check itself
 sooner: it boots the image the last build left and builds nothing. That image must
 be one a check built: a person's own `base/void_base.py build` leaves one
-without the lab account, which refuses the checks' login. Such a run
+without the lab account, which refuses the checks' login, and without what
+the checks run inside the guest, `crowbar-probe` and `crowbar-tree-driver`
+among it. Such a run
 says `NOT EVIDENCE` in its log and on its `RESULT` line, and the desktop check
 writes `results-not-evidence.json` in place of `results.json`. A pull request needs a
 run without it.
@@ -109,7 +111,8 @@ Base's launcher up, it checks that the person's accessibility bus runs beside
 the session bus, in the apps' environment that tells Qt and Chromium to offer
 a tree; starts `tree_apps.py`'s GTK 4 and Qt 6 apps, the person's Chromium,
 and a probe window whose app is not on the bus, each as the launcher starts
-an app; and starts `crowbar-lever tree-driver` as Lever's connection. It
+an app; and starts `crowbar-tree-driver`, which only an image built with the
+lab account holds, as Lever's connection. It
 checks that a read is refused before the person shares a window; that GTK 4's
 and Qt 6's trees come with AccessKit's roles, states, text, and acts; that of
 one process's two windows titled alike, each read is that window's tree; that

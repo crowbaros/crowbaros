@@ -3,15 +3,17 @@
 
 use super::turns::TurnDispatch;
 use super::wire::{
-    ACTIVITY, Broadcast, Effects, NEW_SESSION_NOTE, NEW_SESSION_SOURCE, NO_MODEL_MESSAGE, PeerReply, UNSAVED_MESSAGE,
-    UNSAVED_SESSION_MESSAGE, act_event_json, commands_json, default_cwd, efforts_reply_json, error_json,
-    models_reply_json, store_failed, subagent_act_event_json, unix_now,
+    ACTIVITY, Broadcast, Effects, NEW_SESSION_NOTE, NEW_SESSION_SOURCE, NO_MODEL_MESSAGE, PeerReply, ThreadChange,
+    TurnEnd, UNSAVED_MESSAGE, UNSAVED_SESSION_MESSAGE, commands_wire, default_cwd, efforts_reply, error_reply,
+    models_reply, store_failed, thread_updated, turn_ended, turn_failed,
 };
 use super::{HarnessKey, Service};
 use crate::harness::{EffortOption, HarnessCommand, HarnessEvent, ModelCatalog, TurnOutcome};
 use crate::log::{Event, Log};
 use crate::store::{ActPatch, SubagentActPatch};
-use serde_json::json;
+use crowbar_protocol::lever::{
+    ActState, ErrorCode, Event as WireEvent, Reply as WireReply, RequestState, SubagentState, TurnState,
+};
 
 impl Service {
     pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
@@ -80,20 +82,22 @@ impl Service {
                 questions,
             } => {
                 if harness_subagent_id.is_none() && !self.turns.deleting(&thread_id) {
-                    self.mark_handoff_delivered(&thread_id, log);
+                    self.record().handoff_delivered(&thread_id, log);
                 }
                 self.record_request(
-                    &thread_id,
-                    harness_subagent_id.as_deref(),
-                    subagent_title.as_deref(),
-                    handle,
-                    &harness_call_id,
-                    kind.as_deref(),
-                    &title,
-                    detail.as_deref(),
-                    path.as_deref(),
-                    &answers,
-                    &questions,
+                    super::requests::RecordedRequest {
+                        thread_id: &thread_id,
+                        harness_subagent_id: harness_subagent_id.as_deref(),
+                        subagent_title: subagent_title.as_deref(),
+                        handle,
+                        harness_call_id: &harness_call_id,
+                        kind: kind.as_deref(),
+                        title: &title,
+                        detail: detail.as_deref(),
+                        path: path.as_deref(),
+                        answers: &answers,
+                        questions: &questions,
+                    },
                     log,
                 )
             }
@@ -108,10 +112,12 @@ impl Service {
             } => self.handle_subagent_updated(
                 &thread_id,
                 &harness_subagent_id,
-                title.as_deref(),
-                state.as_deref(),
-                error.as_deref(),
-                from_launcher,
+                super::subagents::SubagentUpdate {
+                    title: title.as_deref(),
+                    state: state.map(SubagentState::from),
+                    error: error.as_deref(),
+                    from_launcher,
+                },
                 log,
             ),
             HarnessEvent::SubagentMessage {
@@ -135,10 +141,12 @@ impl Service {
                 &harness_subagent_id,
                 subagent_title.as_deref(),
                 &harness_call_id,
-                kind.as_deref(),
-                title.as_deref(),
-                state.as_deref(),
-                detail.as_deref(),
+                super::shares::ShareActFields {
+                    kind: kind.as_deref(),
+                    title: title.as_deref(),
+                    state: state.map(ActState::from).as_ref(),
+                    detail: detail.as_deref(),
+                },
                 log,
             ),
             HarnessEvent::TextChunk { thread_id, text } => self.on_text_chunk(&thread_id, &text, log),
@@ -154,10 +162,12 @@ impl Service {
                 &thread_id,
                 &harness_call_id,
                 is_new,
-                kind.as_deref(),
-                title.as_deref(),
-                state.as_deref(),
-                detail.as_deref(),
+                super::shares::ShareActFields {
+                    kind: kind.as_deref(),
+                    title: title.as_deref(),
+                    state: state.map(ActState::from).as_ref(),
+                    detail: detail.as_deref(),
+                },
                 log,
             ),
             HarnessEvent::TitleUpdated { thread_id, title } => self.on_title_updated(&thread_id, &title, log),
@@ -166,7 +176,7 @@ impl Service {
                 raw_json,
                 plain_text,
             } => {
-                let after_turn = !self.turns.working_turns.contains_key(&thread_id);
+                let after_turn = !self.turns.has_working_turn(&thread_id);
                 Effects {
                     broadcasts: self.record_note(&thread_id, &raw_json, &plain_text, after_turn, log),
                     replies: Vec::new(),
@@ -190,11 +200,10 @@ impl Service {
 
     fn on_initialized(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
-        if let Some(slot) = self.harnesses.get(key) {
-            let inst_id = slot.instance_id.clone();
-            let steering = slot.harness.capabilities().supports_steering;
-            let who = slot.harness.signed_in_as().map(str::to_string);
-            self.catalog.instance_mut(&inst_id).steering = steering;
+        if let Some(inst_id) = self.harnesses.instance_of(key).map(str::to_string)
+            && let Some((steering, who)) = self.harnesses.steering_and_sign_in(key)
+        {
+            self.catalog.note_steering(&inst_id, steering);
             if who.is_some() {
                 effects
                     .broadcasts
@@ -205,8 +214,7 @@ impl Service {
             HarnessKey::Thread(tid) => {
                 let waiting = self
                     .turns
-                    .working_turns
-                    .get(tid)
+                    .working_turn(tid)
                     .is_some_and(|t| matches!(t.dispatch, TurnDispatch::WaitingForInit));
                 if waiting {
                     effects.broadcasts.extend(self.dispatch_turn(tid, log));
@@ -216,18 +224,7 @@ impl Service {
             }
             HarnessKey::Probe(inst_id) => {
                 let inst_id = inst_id.clone();
-                let pending_set_for_inst = self
-                    .catalog
-                    .pending_set_models
-                    .iter()
-                    .any(|p| !p.in_flight_on_session && p.instance_id == inst_id);
-                let (needs_probe, effort_models) = {
-                    let cat = self.catalog.instance_mut(&inst_id);
-                    let needs =
-                        std::mem::take(&mut cat.probe_wanted) || !cat.pending_models.is_empty() || pending_set_for_inst;
-                    let models: Vec<String> = cat.pending_efforts.iter().map(|(_, m)| m.clone()).collect();
-                    (needs, models)
-                };
+                let (needs_probe, effort_models) = self.catalog.take_probe_wants(&inst_id);
                 if needs_probe && let Some(harness) = self.probe_harness_mut(&inst_id) {
                     harness.probe_models(&default_cwd());
                 }
@@ -248,7 +245,7 @@ impl Service {
         let _ = log.write(Event::Error, "the harness could not be initialized");
         let mut effects = Effects::default();
         if let Some(tid) = key.thread_id()
-            && let Some(turn) = self.turns.working_turns.get(tid).map(|t| t.turn)
+            && let Some(turn) = self.turns.working_turn_number(tid)
         {
             effects.broadcasts.extend(self.fail_turn(tid, turn, message, log));
         }
@@ -264,101 +261,44 @@ impl Service {
         let Some(instance_id) = self.slot_instance_id(key) else {
             return effects;
         };
-        if self.harnesses.get(key).is_some_and(|s| s.env_stale) || self.any_free_models_stale_for(&instance_id) {
+        if self.harnesses.is_env_stale(key) || self.any_free_models_stale_for(&instance_id) {
             let msg = "Lever is restarting the harness after its settings changed; try again when active turns finish.";
-            if let Some(cat) = self.catalog.by_instance.get_mut(&instance_id) {
-                for (peer_id, _) in cat.pending_models.drain(..) {
-                    effects.replies.push(PeerReply {
-                        peer_id,
-                        message: error_json("working", msg),
-                        subscribe: None,
-                    });
-                }
-            }
-            let mut remaining = Vec::new();
-            for item in std::mem::take(&mut self.catalog.pending_set_models) {
-                if item.in_flight_on_session || item.instance_id != instance_id {
-                    remaining.push(item);
-                } else if let Some(peer_id) = item.peer_id {
-                    effects.replies.push(PeerReply {
-                        peer_id,
-                        message: error_json("working", msg),
-                        subscribe: None,
-                    });
-                }
-            }
-            self.catalog.pending_set_models = remaining;
+            self.catalog
+                .refuse_models_waiters(&instance_id, ErrorCode::Working, msg, &mut effects.replies);
             return effects;
         }
         match result {
             Ok(catalog) => {
                 self.record_catalog_choice(&instance_id, &catalog, log);
                 let free = self.free_hosted_models_for(&instance_id);
-                let steering = self.catalog.instance(&instance_id).is_some_and(|c| c.steering);
-                let waiters: Vec<(u64, bool)> = self
-                    .catalog
-                    .by_instance
-                    .get_mut(&instance_id)
-                    .map(|c| std::mem::take(&mut c.pending_models))
-                    .unwrap_or_default();
+                let steering = self.catalog.steering(&instance_id);
+                let waiters = self.catalog.take_models_waiters(&instance_id);
                 for (peer_id, include_hidden) in waiters {
                     let models = self.customized_models_for(&instance_id, &catalog, include_hidden);
                     effects.replies.push(PeerReply {
                         peer_id,
-                        message: models_reply_json(Some(&instance_id), &catalog, models, free, steering),
+                        message: models_reply(Some(&instance_id), &catalog, models, free, steering),
                         subscribe: None,
                     });
                 }
-                let mut remaining = Vec::new();
-                let pending = std::mem::take(&mut self.catalog.pending_set_models);
-                for item in pending {
-                    if item.in_flight_on_session || item.instance_id != instance_id {
-                        remaining.push(item);
-                    } else {
-                        let outcome = self.finish_set_model_with_catalog(
-                            &instance_id,
-                            &item.thread_id,
-                            &item.model,
-                            &catalog,
-                            log,
-                        );
-                        effects.broadcasts.extend(outcome.broadcasts);
-                        if let (Some(peer_id), Some(reply)) = (item.peer_id, outcome.reply) {
-                            effects.replies.push(PeerReply {
-                                peer_id,
-                                message: reply,
-                                subscribe: outcome.subscribe,
-                            });
-                        }
+                for item in self.catalog.take_set_models_waiting_on_models(&instance_id) {
+                    let outcome =
+                        self.finish_set_model_with_catalog(&instance_id, &item.thread_id, &item.model, &catalog, log);
+                    effects.broadcasts.extend(outcome.broadcasts);
+                    if let (Some(peer_id), Some(reply)) = (item.peer_id, outcome.reply) {
+                        effects.replies.push(PeerReply {
+                            peer_id,
+                            message: reply,
+                            subscribe: outcome.subscribe,
+                        });
                     }
                 }
-                self.catalog.pending_set_models = remaining;
-                self.catalog.instance_mut(&instance_id).commands_probed = true;
+                self.catalog.note_offer_read(&instance_id);
                 self.apply_model_catalog(&instance_id, catalog, true, log, &mut effects);
             }
             Err(msg) => {
-                if let Some(cat) = self.catalog.by_instance.get_mut(&instance_id) {
-                    for (peer_id, _) in cat.pending_models.drain(..) {
-                        effects.replies.push(PeerReply {
-                            peer_id,
-                            message: error_json("harness-error", &msg),
-                            subscribe: None,
-                        });
-                    }
-                }
-                let mut remaining = Vec::new();
-                for item in std::mem::take(&mut self.catalog.pending_set_models) {
-                    if item.in_flight_on_session || item.instance_id != instance_id {
-                        remaining.push(item);
-                    } else if let Some(peer_id) = item.peer_id {
-                        effects.replies.push(PeerReply {
-                            peer_id,
-                            message: error_json("harness-error", &msg),
-                            subscribe: None,
-                        });
-                    }
-                }
-                self.catalog.pending_set_models = remaining;
+                self.catalog
+                    .refuse_models_waiters(&instance_id, ErrorCode::HarnessError, &msg, &mut effects.replies);
             }
         }
         effects
@@ -378,18 +318,16 @@ impl Service {
         self.sync_fallback_pid(&thread_key);
         let instance_id = self.slot_instance_id(&thread_key);
         if let Some(ref inst_id) = instance_id
-            && let Some(slot) = self.harnesses.get(&thread_key)
+            && let Some((steering, who)) = self.harnesses.steering_and_sign_in(&thread_key)
         {
-            let steering = slot.harness.capabilities().supports_steering;
-            let who = slot.harness.signed_in_as().map(str::to_string);
-            self.catalog.instance_mut(inst_id).steering = steering;
+            self.catalog.note_steering(inst_id, steering);
             if who.is_some() {
                 effects
                     .broadcasts
                     .extend(self.note_harness_signed_in_as(inst_id, who.as_deref()));
             }
         }
-        let slot_stale = self.harnesses.get(&thread_key).is_some_and(|s| s.env_stale);
+        let slot_stale = self.harnesses.is_env_stale(&thread_key);
         if let Some(cat) = catalog
             && !slot_stale
             && let Some(ref inst_id) = instance_id
@@ -401,12 +339,7 @@ impl Service {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.forget_session(thread_id);
             }
-            let waiting = self
-                .turns
-                .working_turns
-                .get(thread_id)
-                .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
-                .map(|active| active.turn);
+            let waiting = self.turns.turn_waiting_for_session(thread_id);
             if let Some(turn) = waiting {
                 effects.broadcasts.extend(self.fail_turn(
                     thread_id,
@@ -418,17 +351,12 @@ impl Service {
             return effects;
         }
         // Persist the session ID before use so a restart cannot hand it back to a prior thread.
-        if let Err(err) = self.store.set_harness_session_id(thread_id, session_id) {
+        if let Err(err) = self.record().harness_session(thread_id, session_id) {
             store_failed(log, &err);
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.forget_session(thread_id);
             }
-            let waiting = self
-                .turns
-                .working_turns
-                .get(thread_id)
-                .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
-                .map(|active| active.turn);
+            let waiting = self.turns.turn_waiting_for_session(thread_id);
             if let Some(turn) = waiting {
                 effects
                     .broadcasts
@@ -437,7 +365,7 @@ impl Service {
             return effects;
         }
         if afresh {
-            let after_turn = !self.turns.working_turns.contains_key(thread_id);
+            let after_turn = !self.turns.has_working_turn(thread_id);
             effects.broadcasts.extend(self.record_note(
                 thread_id,
                 NEW_SESSION_SOURCE,
@@ -449,16 +377,10 @@ impl Service {
         // Re-read the waiting turn since the original turn may have been stopped while the session opened.
         let desired_model = self
             .turns
-            .working_turns
-            .get(thread_id)
+            .working_turn(thread_id)
             .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
             .and_then(|active| active.desired_model.clone());
-        let waiting_turn = self
-            .turns
-            .working_turns
-            .get(thread_id)
-            .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
-            .map(|active| active.turn);
+        let waiting_turn = self.turns.turn_waiting_for_session(thread_id);
         if let Some(turn) = waiting_turn
             && self.thread_harness(thread_id).is_some()
         {
@@ -468,7 +390,7 @@ impl Service {
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.set_session_model(thread_id, Some(turn), session_id, &model);
                 }
-                if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+                if let Some(active) = self.turns.working_turn_mut(thread_id) {
                     active.dispatch = TurnDispatch::WaitingForModel;
                 }
             } else {
@@ -476,10 +398,9 @@ impl Service {
                     if let Some(ref inst_id) = instance_id {
                         self.note_provider_models_seen(inst_id, true, log);
                     }
-                    let changes = self.model_changes(thread_id, model);
-                    match self.store.set_thread_model(thread_id, model, unix_now()) {
-                        Ok(()) => effects.broadcasts.extend(changes),
-                        Err(err) => store_failed(log, &err),
+                    match self.save_model(thread_id, model) {
+                        (changes, Ok(())) => effects.broadcasts.extend(changes),
+                        (_, Err(err)) => store_failed(log, &err),
                     }
                 }
                 effects.broadcasts.extend(self.mirror_effort(thread_id, log));
@@ -536,74 +457,53 @@ impl Service {
         if let Some(t) = turn {
             let still_waiting = self
                 .turns
-                .working_turns
-                .get(thread_id)
+                .working_turn(thread_id)
                 .is_some_and(|active| active.turn == t && matches!(active.dispatch, TurnDispatch::WaitingForModel));
             if !still_waiting {
-                if let Some(pos) = self
-                    .catalog
-                    .pending_set_models
-                    .iter()
-                    .position(|p| p.in_flight_on_session && p.peer_id.is_none() && p.thread_id == thread_id)
-                {
-                    self.catalog.pending_set_models.remove(pos);
-                }
+                self.catalog.forget_unwatched_set_model(thread_id);
                 return effects;
             }
         }
-        let changes = self.model_changes(thread_id, model);
-        if let Err(err) = self.store.set_thread_model(thread_id, model, unix_now()) {
+        let (changes, saved) = self.save_model(thread_id, model);
+        if let Err(err) = saved {
             store_failed(log, &err);
             if let Some(t) = turn {
                 effects
                     .broadcasts
                     .extend(self.fail_turn(thread_id, t, UNSAVED_MESSAGE, log));
-            } else if let Some(pos) = self
-                .catalog
-                .pending_set_models
-                .iter()
-                .position(|p| p.in_flight_on_session && p.thread_id == thread_id)
+            } else if let Some(item) = self.catalog.take_set_model_on_session(thread_id)
+                && let Some(peer_id) = item.peer_id
             {
-                let item = self.catalog.pending_set_models.remove(pos);
-                if let Some(peer_id) = item.peer_id {
-                    effects.replies.push(PeerReply {
-                        peer_id,
-                        message: error_json("storage-error", &err),
-                        subscribe: None,
-                    });
-                }
+                effects.replies.push(PeerReply {
+                    peer_id,
+                    message: error_reply(ErrorCode::StorageError, &err),
+                    subscribe: None,
+                });
             }
             return effects;
         }
         effects.broadcasts.extend(changes);
-        self.catalog.pending_effort_threads.remove(thread_id);
+        self.catalog.forget_pending_effort(thread_id);
         if let Some(t) = turn {
             if self
                 .turns
-                .working_turns
-                .get(thread_id)
+                .working_turn(thread_id)
                 .is_some_and(|active| active.turn == t && matches!(active.dispatch, TurnDispatch::WaitingForModel))
             {
                 effects.broadcasts.extend(self.mirror_effort(thread_id, log));
                 effects.broadcasts.extend(self.continue_turn(thread_id, log));
             }
-        } else if let Some(pos) = self
-            .catalog
-            .pending_set_models
-            .iter()
-            .position(|p| p.in_flight_on_session && p.thread_id == thread_id)
-        {
-            let item = self.catalog.pending_set_models.remove(pos);
+        } else if let Some(item) = self.catalog.take_set_model_on_session(thread_id) {
             self.update_last_pick(Some(&item.instance_id), Some(model), Some(None), log);
             effects.broadcasts.extend(self.mirror_effort(thread_id, log));
             if let Some(peer_id) = item.peer_id {
                 effects.replies.push(PeerReply {
                     peer_id,
-                    message: json!({
-                        "reply": "model-set",
-                        "thread": thread_id,
-                        "model": model,
-                    }),
+                    message: WireReply::ModelSet {
+                        thread: thread_id.to_string(),
+                        model: model.to_string(),
+                    }
+                    .into(),
                     subscribe: None,
                 });
             }
@@ -616,33 +516,21 @@ impl Service {
         if let Some(t) = turn {
             if self
                 .turns
-                .working_turns
-                .get(thread_id)
+                .working_turn(thread_id)
                 .is_some_and(|active| active.turn == t)
             {
                 effects.broadcasts.extend(self.fail_turn(thread_id, t, message, log));
-            } else if let Some(pos) = self
-                .catalog
-                .pending_set_models
-                .iter()
-                .position(|p| p.in_flight_on_session && p.peer_id.is_none() && p.thread_id == thread_id)
-            {
-                self.catalog.pending_set_models.remove(pos);
+            } else {
+                self.catalog.forget_unwatched_set_model(thread_id);
             }
-        } else if let Some(pos) = self
-            .catalog
-            .pending_set_models
-            .iter()
-            .position(|p| p.in_flight_on_session && p.thread_id == thread_id)
+        } else if let Some(item) = self.catalog.take_set_model_on_session(thread_id)
+            && let Some(peer_id) = item.peer_id
         {
-            let item = self.catalog.pending_set_models.remove(pos);
-            if let Some(peer_id) = item.peer_id {
-                effects.replies.push(PeerReply {
-                    peer_id,
-                    message: error_json("invalid-model", message),
-                    subscribe: None,
-                });
-            }
+            effects.replies.push(PeerReply {
+                peer_id,
+                message: error_reply(ErrorCode::InvalidModel, message),
+                subscribe: None,
+            });
         }
         effects
     }
@@ -661,18 +549,16 @@ impl Service {
         self.sync_fallback_pid(&thread_key);
         let instance_id = self.slot_instance_id(&thread_key);
         if let Some(ref inst_id) = instance_id
-            && let Some(slot) = self.harnesses.get(&thread_key)
+            && let Some((steering, who)) = self.harnesses.steering_and_sign_in(&thread_key)
         {
-            let steering = slot.harness.capabilities().supports_steering;
-            let who = slot.harness.signed_in_as().map(str::to_string);
-            self.catalog.instance_mut(inst_id).steering = steering;
+            self.catalog.note_steering(inst_id, steering);
             if who.is_some() {
                 effects
                     .broadcasts
                     .extend(self.note_harness_signed_in_as(inst_id, who.as_deref()));
             }
         }
-        let slot_stale = self.harnesses.get(&thread_key).is_some_and(|s| s.env_stale);
+        let slot_stale = self.harnesses.is_env_stale(&thread_key);
         if !slot_stale
             && let Some(catalog) = catalog
             && let Some(ref inst_id) = instance_id
@@ -686,32 +572,29 @@ impl Service {
             && let Some(model) = harness.session_current_model(session_id).map(str::to_string)
             && let Some(selector) = harness.session_effort(session_id).cloned()
         {
-            self.catalog
-                .instance_mut(inst_id)
-                .efforts
-                .insert(model, selector.options);
+            self.catalog.note_efforts(inst_id, model, selector.options);
         }
         // Sync model/effort only after Lever's setup settles; keep idle pending effort unless the Model switched.
         if !self.settling(thread_id) {
             let mut model_changed = false;
             if let Some(model) = current_model {
-                let changes = self.model_changes(thread_id, &model);
+                let (changes, saved) = self.save_model(thread_id, &model);
                 model_changed = changes.is_some();
-                match self.store.set_thread_model(thread_id, &model, unix_now()) {
+                match saved {
                     Ok(()) => effects.broadcasts.extend(changes),
                     Err(err) => store_failed(log, &err),
                 }
             }
             if model_changed {
-                self.catalog.pending_effort_threads.remove(thread_id);
+                self.catalog.forget_pending_effort(thread_id);
                 effects.broadcasts.extend(self.mirror_effort(thread_id, log));
-            } else if effort_changed && !self.catalog.pending_effort_threads.contains(thread_id) {
+            } else if effort_changed && !self.catalog.has_pending_effort(thread_id) {
                 effects.broadcasts.extend(self.mirror_effort(thread_id, log));
             }
         }
         // Adopt harness-initiated mode changes only after the turn's prompt has been sent.
         if let Some(mode) = current_mode {
-            let prompt_sent = self.turns.working_turns.get(thread_id).is_none_or(|a| {
+            let prompt_sent = self.turns.working_turn(thread_id).is_none_or(|a| {
                 matches!(
                     a.dispatch,
                     TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
@@ -720,16 +603,14 @@ impl Service {
             // Ignore mode reports while a Lever-requested mode change is still settling.
             let settling_mode = self.catalog.has_mode_in_flight(thread_id);
             if prompt_sent && !settling_mode {
-                if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
-                    active.mode = mode.clone();
-                }
-                if let Err(err) = self.store.set_thread_mode(thread_id, &mode, unix_now()) {
-                    self.could_not_save(thread_id, &err, log);
-                }
-                effects.broadcasts.push(Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: json!({ "event": "thread-updated", "thread": thread_id, "mode": mode }),
-                });
+                self.record().session_mode(thread_id, &mode, log);
+                effects.broadcasts.push(thread_updated(
+                    thread_id,
+                    ThreadChange {
+                        mode: Some(mode.clone()),
+                        ..ThreadChange::default()
+                    },
+                ));
             }
         }
         effects
@@ -739,8 +620,7 @@ impl Service {
         if turn.is_some()
             && self
                 .turns
-                .working_turns
-                .get(thread_id)
+                .working_turn(thread_id)
                 .is_some_and(|a| Some(a.turn) == turn && matches!(a.dispatch, TurnDispatch::WaitingForMode))
         {
             return Effects {
@@ -748,7 +628,7 @@ impl Service {
                 replies: Vec::new(),
             };
         }
-        self.catalog.modes_in_flight.retain(|(t, _)| t != thread_id);
+        self.catalog.mode_settled(thread_id);
         if turn.is_none() {
             return self.finish_set_mode(thread_id, None, log);
         }
@@ -756,7 +636,7 @@ impl Service {
     }
 
     fn on_mode_set_failed(&mut self, thread_id: &str, turn: Option<u64>, message: &str, log: &mut Log) -> Effects {
-        self.catalog.modes_in_flight.retain(|(t, _)| t != thread_id);
+        self.catalog.mode_settled(thread_id);
         match turn {
             Some(turn) => Effects {
                 broadcasts: self.fail_turn(thread_id, turn, message, log),
@@ -767,26 +647,24 @@ impl Service {
     }
 
     fn on_effort_set(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Effects {
-        self.catalog.pending_effort_threads.remove(thread_id);
+        self.catalog.forget_pending_effort(thread_id);
         if self
             .turns
-            .working_turns
-            .get(thread_id)
+            .working_turn(thread_id)
             .is_some_and(|a| a.turn == turn && matches!(a.dispatch, TurnDispatch::WaitingForEffort))
         {
             return Effects {
                 broadcasts: self.continue_turn(thread_id, log),
                 replies: Vec::new(),
             };
-        } else {
-            self.catalog.modes_in_flight.retain(|(t, _)| t != thread_id);
         }
+        self.catalog.mode_settled(thread_id);
         Effects::default()
     }
 
     fn on_effort_set_failed(&mut self, thread_id: &str, turn: u64, message: &str, log: &mut Log) -> Effects {
-        self.catalog.pending_effort_threads.remove(thread_id);
-        self.catalog.modes_in_flight.retain(|(t, _)| t != thread_id);
+        self.catalog.forget_pending_effort(thread_id);
+        self.catalog.mode_settled(thread_id);
         let mut broadcasts = self.fail_turn(thread_id, turn, message, log);
         // Mirror the harness's actual effort so the next turn does not retry the rejected one.
         broadcasts.extend(self.mirror_effort(thread_id, log));
@@ -806,27 +684,13 @@ impl Service {
         let Some(instance_id) = self.slot_instance_id(key) else {
             return effects;
         };
-        let waiting: Vec<u64> = self
-            .catalog
-            .by_instance
-            .get_mut(&instance_id)
-            .map(|cat| {
-                let w: Vec<u64> = cat
-                    .pending_efforts
-                    .iter()
-                    .filter(|(_, wanted)| *wanted == model)
-                    .map(|(peer_id, _)| *peer_id)
-                    .collect();
-                cat.pending_efforts.retain(|(_, wanted)| *wanted != model);
-                w
-            })
-            .unwrap_or_default();
-        if self.harnesses.get(key).is_some_and(|s| s.env_stale) || self.any_free_models_stale_for(&instance_id) {
+        let waiting = self.catalog.take_efforts_waiters(&instance_id, &model);
+        if self.harnesses.is_env_stale(key) || self.any_free_models_stale_for(&instance_id) {
             let msg = "Lever is restarting the harness after its settings changed; try again when active turns finish.";
             for peer_id in waiting {
                 effects.replies.push(PeerReply {
                     peer_id,
-                    message: error_json("working", msg),
+                    message: error_reply(ErrorCode::Working, msg),
                     subscribe: None,
                 });
             }
@@ -834,11 +698,11 @@ impl Service {
         }
         let message = match result {
             Ok(levels) => {
-                let reply = efforts_reply_json(Some(&instance_id), &model, &levels);
-                self.catalog.instance_mut(&instance_id).efforts.insert(model, levels);
+                let reply = efforts_reply(Some(&instance_id), &model, &levels);
+                self.catalog.note_efforts(&instance_id, model, levels);
                 reply
             }
-            Err(message) => error_json("harness-error", &message),
+            Err(message) => error_reply(ErrorCode::HarnessError, &message),
         };
         for peer_id in waiting {
             effects.replies.push(PeerReply {
@@ -855,36 +719,31 @@ impl Service {
         let instance_id = self.slot_instance_id(key);
         match thread_id {
             Some(thread_id) => {
-                if self.catalog.thread_commands.get(&thread_id) != Some(&commands) {
-                    let mut msg = json!({
-                        "event": "commands",
-                        "thread": thread_id,
-                        "commands": commands_json(&commands),
-                    });
-                    if let Some(ref inst_id) = instance_id {
-                        msg["instance"] = json!(inst_id);
-                    }
+                if let Some(commands) = self.catalog.note_thread_commands(&thread_id, commands) {
                     effects.broadcasts.push(Broadcast {
                         thread_id: thread_id.clone(),
-                        message: msg,
+                        message: WireEvent::Commands {
+                            thread: Some(thread_id.clone()),
+                            instance: instance_id.clone(),
+                            commands: commands_wire(commands),
+                        }
+                        .into(),
                     });
-                    self.catalog.thread_commands.insert(thread_id, commands);
                 }
             }
             None => {
-                if let Some(inst_id) = instance_id {
-                    let cat = self.catalog.instance_mut(&inst_id);
-                    if cat.commands.as_ref() != Some(&commands) {
-                        effects.broadcasts.push(Broadcast {
-                            thread_id: ACTIVITY.to_string(),
-                            message: json!({
-                                "event": "commands",
-                                "instance": inst_id,
-                                "commands": commands_json(&commands),
-                            }),
-                        });
-                        cat.commands = Some(commands);
-                    }
+                if let Some(inst_id) = instance_id
+                    && let Some(commands) = self.catalog.note_instance_commands(&inst_id, commands)
+                {
+                    effects.broadcasts.push(Broadcast {
+                        thread_id: ACTIVITY.to_string(),
+                        message: WireEvent::Commands {
+                            thread: None,
+                            instance: Some(inst_id.clone()),
+                            commands: commands_wire(commands),
+                        }
+                        .into(),
+                    });
                 }
             }
         }
@@ -897,13 +756,12 @@ impl Service {
         };
         let id = self
             .turns
-            .waiting
-            .iter()
+            .waiting_requests_by_id()
             .find(|(_, w)| w.thread_id == thread_id && w.handle == handle)
             .map(|(id, _)| id.clone());
         let mut effects = Effects::default();
         if let Some(id) = id {
-            effects.broadcasts = self.end_request(&id, "withdrawn", None, log);
+            effects.broadcasts = self.record().request_ended(&id, RequestState::Withdrawn, None, log);
         }
         effects
     }
@@ -923,59 +781,32 @@ impl Service {
             return Effects::default();
         };
         // Flush any prior role's buffered tail first so message ordering stays exact.
-        broadcasts.extend(self.flush_subagent_redactors(thread_id, turn, &sub.id, Some(role), log));
-        let safe_text = self
-            .turns
-            .text_redactors
-            .entry((thread_id.to_string(), format!("{}:{role}", sub.id)))
-            .or_default()
-            .push(text);
-        if safe_text.is_empty() {
-            return Effects {
-                broadcasts,
-                replies: Vec::new(),
-            };
-        }
-        match self
-            .store
-            .append_subagent_message(thread_id, &sub.id, role, &safe_text, unix_now())
-        {
-            // Prepend any post-act break inserted by the store.
-            Ok(Some(lead)) => {
-                broadcasts.push(Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: json!({
-                        "event": "subagent-text",
-                        "thread": thread_id,
-                        "turn": turn,
-                        "subagent": sub.id,
-                        "role": role,
-                        "text": format!("{lead}{safe_text}"),
-                    }),
-                });
-            }
-            Ok(None) => {}
-            Err(err) => self.could_not_save(thread_id, &err, log),
-        }
+        broadcasts.extend(
+            self.record()
+                .flush_subagent_text(thread_id, turn, &sub.id, Some(role), log),
+        );
+        broadcasts.extend(self.record().subagent_text(thread_id, turn, &sub.id, role, text, log));
         Effects {
             broadcasts,
             replies: Vec::new(),
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn on_subagent_act(
         &mut self,
         thread_id: &str,
         harness_subagent_id: &str,
         subagent_title: Option<&str>,
         harness_call_id: &str,
-        kind: Option<&str>,
-        title: Option<&str>,
-        state: Option<&str>,
-        detail: Option<&str>,
+        fields: super::shares::ShareActFields<'_>,
         log: &mut Log,
     ) -> Effects {
+        let super::shares::ShareActFields {
+            kind,
+            title,
+            state,
+            detail: _,
+        } = fields;
         let mut broadcasts = Vec::new();
         let Some((turn, sub)) =
             self.ensure_subagent(thread_id, harness_subagent_id, subagent_title, &mut broadcasts, log)
@@ -984,28 +815,27 @@ impl Service {
         };
         let call_key = (thread_id.to_string(), format!("{}:{harness_call_id}", sub.id));
         if title.is_some_and(crate::fulcrum::is_input_tool_title) {
-            self.turns.suppressed_input_act_calls.insert(call_key);
+            self.turns.shares_mut().suppress_input_act(call_key);
             return Effects {
                 broadcasts,
                 replies: Vec::new(),
             };
         }
-        if self.turns.suppressed_input_act_calls.contains(&call_key) {
+        if self.turns.shares().input_act_suppressed(&call_key) {
             return Effects {
                 broadcasts,
                 replies: Vec::new(),
             };
         }
-        let (safe_detail, is_share) = self.sanitize_share_act_detail(
-            thread_id,
-            &sub.id,
-            turn,
-            harness_call_id,
-            false,
-            kind,
-            title,
-            state,
-            detail,
+        let (safe_detail, is_share) = self.turns.shares_mut().sanitize_act_detail(
+            super::shares::ShareActTarget {
+                thread_id,
+                scope_id: &sub.id,
+                turn,
+                harness_call_id,
+                is_new: false,
+            },
+            fields,
         );
         let patch = SubagentActPatch {
             subagent_id: &sub.id,
@@ -1017,14 +847,8 @@ impl Service {
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
-        match self.store.upsert_subagent_act(&patch, unix_now()) {
-            Ok(act) => {
-                broadcasts.push(Broadcast {
-                    thread_id: thread_id.to_string(),
-                    message: subagent_act_event_json(thread_id, turn, &sub.id, &act),
-                });
-            }
-            Err(err) => self.could_not_save(thread_id, &err, log),
+        if let Some((_, event)) = self.record().subagent_harness_act(&patch, turn, log) {
+            broadcasts.push(event);
         }
         Effects {
             broadcasts,
@@ -1037,76 +861,58 @@ impl Service {
         let Some(turn) = self.turn_for_session_update(thread_id, true, &mut broadcasts, log) else {
             return Effects::default();
         };
-        self.mark_handoff_delivered(thread_id, log);
-        let safe_text = self
-            .turns
-            .text_redactors
-            .entry((thread_id.to_string(), String::new()))
-            .or_default()
-            .push(text);
-        if safe_text.is_empty() {
-            return Effects {
-                broadcasts,
-                replies: Vec::new(),
-            };
-        }
-        // Broadcast even if persistence failed (turn end flags unsaved) and prepend any post-act break.
-        let lead = match self.store.append_answer(thread_id, turn, &safe_text, unix_now()) {
-            Ok(lead) => lead,
-            Err(err) => {
-                self.could_not_save(thread_id, &err, log);
-                ""
-            }
-        };
-        broadcasts.push(Broadcast {
-            thread_id: thread_id.to_string(),
-            message: json!({
-                "event": "text",
-                "thread": thread_id,
-                "turn": turn,
-                "text": format!("{lead}{safe_text}"),
-            }),
-        });
+        self.record().handoff_delivered(thread_id, log);
+        broadcasts.extend(self.record().answer_text(thread_id, turn, text, log));
         Effects {
             broadcasts,
             replies: Vec::new(),
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn on_act(
         &mut self,
         thread_id: &str,
         harness_call_id: &str,
         is_new: bool,
-        kind: Option<&str>,
-        title: Option<&str>,
-        state: Option<&str>,
-        detail: Option<&str>,
+        fields: super::shares::ShareActFields<'_>,
         log: &mut Log,
     ) -> Effects {
+        let super::shares::ShareActFields {
+            kind,
+            title,
+            state,
+            detail: _,
+        } = fields;
         // Only a new act (`is_new`) wakes an idle post-subagent thread; updates go to the existing turn.
         let mut broadcasts = Vec::new();
         let Some(turn) = self.turn_for_session_update(thread_id, is_new, &mut broadcasts, log) else {
             return Effects::default();
         };
-        self.mark_handoff_delivered(thread_id, log);
+        self.record().handoff_delivered(thread_id, log);
         let call_key = (thread_id.to_string(), harness_call_id.to_string());
         if title.is_some_and(crate::fulcrum::is_input_tool_title) {
-            self.turns.suppressed_input_act_calls.insert(call_key);
+            self.turns.shares_mut().suppress_input_act(call_key);
             return Effects {
                 broadcasts,
                 replies: Vec::new(),
             };
         }
-        if self.turns.suppressed_input_act_calls.contains(&call_key) {
+        if self.turns.shares().input_act_suppressed(&call_key) {
             return Effects {
                 broadcasts,
                 replies: Vec::new(),
             };
         }
-        let (safe_detail, is_share) =
-            self.sanitize_share_act_detail(thread_id, "", turn, harness_call_id, is_new, kind, title, state, detail);
+        let (safe_detail, is_share) = self.turns.shares_mut().sanitize_act_detail(
+            super::shares::ShareActTarget {
+                thread_id,
+                scope_id: "",
+                turn,
+                harness_call_id,
+                is_new,
+            },
+            fields,
+        );
         let patch = ActPatch {
             thread_id,
             turn_number: turn,
@@ -1118,22 +924,9 @@ impl Service {
             detail: safe_detail.as_deref(),
             replace_detail: is_share,
         };
-        let (recorded_turn, act) = match self.store.upsert_act(&patch, unix_now()) {
-            Ok(saved) => saved,
-            Err(err) => {
-                self.could_not_save(thread_id, &err, log);
-                return Effects {
-                    broadcasts,
-                    replies: Vec::new(),
-                };
-            }
-        };
-        self.turns
-            .note_harness_act(thread_id, recorded_turn, &act.id, &act.state);
-        broadcasts.push(Broadcast {
-            thread_id: thread_id.to_string(),
-            message: act_event_json(thread_id, recorded_turn, &act),
-        });
+        if let Some((_, event)) = self.record().harness_act(&patch, log) {
+            broadcasts.push(event);
+        }
         Effects {
             broadcasts,
             replies: Vec::new(),
@@ -1142,26 +935,22 @@ impl Service {
 
     fn on_title_updated(&mut self, thread_id: &str, title: &str, log: &mut Log) -> Effects {
         // A title the person or a Model wrote stands over the harness's own.
-        match self
-            .store
-            .set_thread_title(thread_id, title, crate::store::TitleBy::Harness, unix_now())
-        {
+        match self.record().title(thread_id, title, crate::store::TitleBy::Harness) {
             Ok(true) => {}
             Ok(false) => return Effects::default(),
             Err(err) => {
-                self.could_not_save(thread_id, &err, log);
+                self.record().could_not_save(thread_id, &err, log);
                 return Effects::default();
             }
         }
         Effects {
-            broadcasts: vec![Broadcast {
-                thread_id: thread_id.to_string(),
-                message: json!({
-                    "event": "thread-updated",
-                    "thread": thread_id,
-                    "title": title,
-                }),
-            }],
+            broadcasts: vec![thread_updated(
+                thread_id,
+                ThreadChange {
+                    title: Some(title.to_string()),
+                    ..ThreadChange::default()
+                },
+            )],
             replies: Vec::new(),
         }
     }
@@ -1169,19 +958,17 @@ impl Service {
     fn on_prompt_finished(&mut self, thread_id: &str, turn: u64, outcome: TurnOutcome, log: &mut Log) -> Effects {
         if self
             .turns
-            .working_turns
-            .get(thread_id)
+            .working_turn(thread_id)
             .is_none_or(|active| active.turn != turn)
         {
             return Effects::default();
         }
         if matches!(outcome, TurnOutcome::Done) {
-            self.mark_handoff_delivered(thread_id, log);
+            self.record().handoff_delivered(thread_id, log);
         }
         let unsaved = self
             .turns
-            .working_turns
-            .remove(thread_id)
+            .take_working_turn(thread_id)
             .is_some_and(|active| active.unsaved);
         let outcome = match outcome {
             TurnOutcome::Done if unsaved => TurnOutcome::Failed(UNSAVED_MESSAGE.to_string()),
@@ -1201,22 +988,18 @@ impl Service {
             "The turn ended before the wait finished.",
             true,
         ));
-        self.captures
-            .cancel_for_turn(thread_id, Some(turn), "The turn ended before the capture finished.");
-        let cancelled_actions =
-            self.pending_actions
-                .cancel_for_turn(thread_id, Some(turn), "The turn ended before the action finished.");
-        self.pending_peer_replies.extend(cancelled_actions);
+        self.cancel_turn_work(
+            thread_id,
+            turn,
+            "The turn ended before the capture finished.",
+            "The turn ended before the action finished.",
+        );
         match outcome {
             TurnOutcome::Done => {
-                broadcasts.extend(self.end_turn(thread_id, turn, "done", None, log));
+                broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Done, None, log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: json!({
-                        "event": "done",
-                        "thread": thread_id,
-                        "turn": turn,
-                    }),
+                    message: turn_ended(TurnEnd::Done, thread_id, turn),
                 });
                 if turn == 1 {
                     broadcasts.extend(self.ask_for_first_title(
@@ -1230,35 +1013,26 @@ impl Service {
                 // Drop cached ambient/capture baselines so the next turn re-baselines if the prompt was never ingested.
                 self.turns.forget_desktop_context(thread_id);
                 self.drop_thread_capture_sessions(thread_id);
-                broadcasts.extend(self.end_turn(thread_id, turn, "stopped", None, log));
+                broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Stopped, None, log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: json!({
-                        "event": "stopped",
-                        "thread": thread_id,
-                        "turn": turn,
-                    }),
+                    message: turn_ended(TurnEnd::Stopped, thread_id, turn),
                 });
             }
             TurnOutcome::Failed(msg) => {
                 // Drop cached ambient/capture baselines so a retry re-baselines cleanly.
                 self.turns.forget_desktop_context(thread_id);
                 self.drop_thread_capture_sessions(thread_id);
-                broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(&msg), log));
+                broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(&msg), log));
                 broadcasts.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: json!({
-                        "event": "failed",
-                        "thread": thread_id,
-                        "turn": turn,
-                        "message": msg,
-                    }),
+                    message: turn_failed(thread_id, turn, &msg),
                 });
             }
         }
         Effects {
             broadcasts,
-            replies: self.take_peer_replies(),
+            replies: self.drain_peer_replies(),
         }
     }
 }

@@ -1,0 +1,55 @@
+# The settings bridge's contract
+
+Display, input, and power settings reach Fulcrum over the settings bridge.
+A client sends the shell one request on the socket `CROWBAR_DISPLAY_SOCKET`
+names, the shell passes it to Fulcrum over its control channel, and Fulcrum's
+reply goes back the same way. These files are every message of that exchange,
+written once. Fulcrum owns them: its reader and its reply writer are in
+[`src/control/requests.rs`](../../../src/control/requests.rs).
+
+Each file is one JSON document, named `<op>.<direction>.json`.
+
+| Op | Request | Reply |
+| --- | --- | --- |
+| `outputs` | [`outputs.request.json`](outputs.request.json) | [`outputs.reply.json`](outputs.reply.json) |
+| `configure_output` | [`configure_output.request.json`](configure_output.request.json) | [`configure_output.reply.json`](configure_output.reply.json) |
+| `input_config` | [`input_config.request.json`](input_config.request.json) | [`input_config.reply.json`](input_config.reply.json) |
+| `configure_input` | [`configure_input.request.json`](configure_input.request.json) | [`configure_input.reply.json`](configure_input.reply.json) |
+| `power_config` | [`power_config.request.json`](power_config.request.json) | [`power_config.reply.json`](power_config.reply.json) |
+| `configure_power` | [`configure_power.request.json`](configure_power.request.json) | [`configure_power.reply.json`](configure_power.reply.json) |
+
+A `configure_*` request names every field its op takes, and its reply is the
+one Fulcrum sends when it takes them all. Each query's reply is what Fulcrum
+sends for one known state:
+
+- `outputs`: two displays side by side. `DP-1` is the monitor
+  `CRB Studio 27 SN0042`, showing 2560x1440 at 60 Hz, the first of its two
+  modes. `HDMI-A-1` has no identity but its name and one mode, 1920x1080 at
+  60 Hz.
+- `input_config`: the settings `configure_input.request.json` sets.
+- `power_config`: the timers `configure_power.request.json` sets.
+
+`refresh` is in millihertz and `scale` in 120ths.
+
+## The tests that read them
+
+A message has four ends, two of them in the actions library, and each end
+has a test that reads these files. A
+test compares parsed JSON, so the spacing here means nothing.
+
+| End | Test | What it holds |
+| --- | --- | --- |
+| Fulcrum | `control::requests::tests`, in [`src/control/requests.rs`](../../../src/control/requests.rs) | Each request is read as its op and fields and does what it names, and each reply is what Fulcrum writes for the state above |
+| The shared definition both ends below are built on | `every_message_of_the_contract_is_read_into_its_type_and_written_back_as_it_was`, in [`libs/crowbar-protocol/src/settings_bridge.rs`](../../../../libs/crowbar-protocol/src/settings_bridge.rs) | Every request and reply here is read into its type and written back as it was, and each op is named as it is here |
+| The shell | `display_bridge_passes_fulcrums_settings_bridge_contract_both_ways_unchanged`, in [`apps/shell/src/control_server.rs`](../../../../apps/shell/src/control_server.rs) | The shell takes each request, sends Fulcrum the same op and fields, and hands back the reply as it came |
+| The actions library | `socket_bridge_speaks_fulcrums_settings_bridge_contract`, in [`libs/crowbar-actions/src/fulcrum.rs`](../../../../libs/crowbar-actions/src/fulcrum.rs) | The client sends the `input_config`, `configure_input`, `power_config`, and `configure_power` requests, and reads their replies |
+| The actions library's display client, which Studio Settings calls | `display_client_speaks_fulcrums_settings_bridge_contract`, in [`libs/crowbar-actions/src/displays.rs`](../../../../libs/crowbar-actions/src/displays.rs) | The client sends the `outputs` and `configure_output` requests, and reads the `outputs` reply |
+
+An op or a field renamed at one end fails that end's test. Renamed here to
+match, it fails the test at every other end that speaks the message.
+
+The shell, the actions library, and Studio Settings are built in the root
+Cargo workspace, which does not build Fulcrum, so Cargo does not count these
+files among what those crates depend on. CI's
+[`classify.py`](../../../../.github/workflows/classify.py) runs their tests
+when a file here changes.

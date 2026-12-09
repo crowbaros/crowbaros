@@ -1,0 +1,526 @@
+// SPDX-License-Identifier: MIT
+use super::app::{Document, Prompt, Viewer};
+use super::*;
+
+impl Render for Viewer {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for image in self.retired.drain(..) {
+            let _ = w.drop_image(image);
+        }
+        let p = self.palette;
+        let has = self.document.is_some();
+        let pdf = matches!(self.document, Some(Document::Pdf(_)));
+        let title = self
+            .path
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Viewer".into());
+        w.set_window_title(&format!("{title} — Viewer"));
+        let content: AnyElement = if let Some(Document::Pdf(doc)) = &self.document {
+            let count = doc.page_count();
+            let (width, height) = self.pdf_layout();
+            let pages = self
+                .pages
+                .iter()
+                .map(|(i, r)| (*i, (r.image.clone(), r.width, r.height)))
+                .collect::<BTreeMap<_, _>>();
+            let failures = self.page_failures.clone();
+            let list = uniform_list("pages", count, move |range, _, _| {
+                range
+                    .map(|i| {
+                        div().h(px(height)).w_full().flex().justify_center().p_4().child(
+                            if let Some((image, iw, ih)) = pages.get(&i) {
+                                img(image.clone())
+                                    .w(px(width))
+                                    .h(px((width * (*ih as f32) / (*iw as f32)).min(height - 32.)))
+                                    .object_fit(ObjectFit::Contain)
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .w(px(width))
+                                    .h(px(height - 32.))
+                                    .bg(rgb(0xffffff))
+                                    .text_color(rgb(0x364957))
+                                    .p_4()
+                                    .child(format!(
+                                        "Page {} · {}",
+                                        i + 1,
+                                        failures.get(&i).map(String::as_str).unwrap_or("Loading…")
+                                    ))
+                                    .into_any_element()
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .track_scroll(&self.scroll)
+            .h_full()
+            .w_full();
+            let mut row = div().flex().size_full().min_h_0();
+            if self.thumbnails {
+                let active = self.page;
+                let thumbs = self
+                    .thumbnail_cache
+                    .entries()
+                    .iter()
+                    .map(|(i, r)| (*i, r.image.clone()))
+                    .collect::<BTreeMap<_, _>>();
+                let entity = cx.entity();
+                let failed = (0..count)
+                    .filter(|page| self.thumbnail_cache.failed(*page))
+                    .collect::<std::collections::BTreeSet<_>>();
+                row = row.child(
+                    div()
+                        .id("thumbnail-scroll")
+                        .w(px(144.))
+                        .h_full()
+                        .flex_shrink_0()
+                        .bg(rgb(p.surface))
+                        .on_scroll(cx.listener(|_, _, _, cx| {
+                            let entity = cx.entity();
+                            cx.defer(move |cx| {
+                                entity.update(cx, |s, cx| {
+                                    let Some(Document::Pdf(doc)) = &s.document else {
+                                        return;
+                                    };
+                                    let scroll = s.thumbnail_scroll.0.borrow();
+                                    let top = view_model::page_from_scroll(
+                                        f32::from(scroll.base_handle.offset().y),
+                                        160.,
+                                        doc.page_count(),
+                                    );
+                                    drop(scroll);
+                                    if top != s.thumbnail_top {
+                                        s.thumbnail_top = top;
+                                        s.fetch_thumbnails(cx);
+                                        cx.notify();
+                                    }
+                                });
+                            });
+                        }))
+                        .child(
+                            uniform_list("thumbnails", count, move |range, _, _| {
+                                range
+                                    .map(|i| {
+                                        let entity = entity.clone();
+                                        div()
+                                            .id(("thumb", i))
+                                            .h(px(160.))
+                                            .w(px(140.))
+                                            .p_2()
+                                            .border_2()
+                                            .border_color(rgb(if i == active { p.focus } else { p.surface }))
+                                            .cursor_pointer()
+                                            .child(if let Some(r) = thumbs.get(&i) {
+                                                img(r.clone())
+                                                    .w(px(100.))
+                                                    .h(px(120.))
+                                                    .object_fit(ObjectFit::Contain)
+                                                    .into_any_element()
+                                            } else {
+                                                div()
+                                                    .w(px(100.))
+                                                    .h(px(120.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(px(11.))
+                                                    .text_color(rgb(p.muted))
+                                                    .child(if failed.contains(&i) {
+                                                        "No preview"
+                                                    } else {
+                                                        "Loading…"
+                                                    })
+                                                    .into_any_element()
+                                            })
+                                            .child(div().text_size(px(12.)).child(format!("Page {}", i + 1)))
+                                            .on_click(move |_, _, cx| entity.update(cx, |s, cx| s.select_page(i, cx)))
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .track_scroll(&self.thumbnail_scroll)
+                            .w(px(144.))
+                            .h_full()
+                            .flex_shrink_0()
+                            .bg(rgb(p.surface)),
+                        ),
+                );
+            }
+            row = row.child(
+                div()
+                    .id("page-scroll")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .on_scroll(cx.listener(|_, _, _, cx| {
+                        let entity = cx.entity();
+                        cx.defer(move |cx| {
+                            entity.update(cx, |s, cx| {
+                                let page = {
+                                    let scroll = s.scroll.0.borrow();
+                                    let count = match &s.document {
+                                        Some(Document::Pdf(doc)) => doc.page_count(),
+                                        _ => 0,
+                                    };
+                                    // Use pdf_layout().1 rather than GPUI's last_item_size, which stores the viewport height.
+                                    view_model::page_from_scroll(
+                                        f32::from(scroll.base_handle.offset().y),
+                                        s.pdf_layout().1,
+                                        count,
+                                    )
+                                };
+                                if page != s.page {
+                                    s.page = page;
+                                    s.text_page = None;
+                                    s.page_text.clear();
+                                    s.fetch_pages(cx);
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    }))
+                    .child(list),
+            );
+            if self.text {
+                row = row.child(
+                    div()
+                        .w(px(320.))
+                        .flex_shrink_0()
+                        .h_full()
+                        .p_4()
+                        .bg(rgb(p.surface))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(div().text_size(px(16.)).child("Page text"))
+                                .child(self.button(
+                                    "copy-page-text",
+                                    "Copy page",
+                                    CopyPageText,
+                                    self.text_page == Some(self.page) && !self.page_text.trim().is_empty(),
+                                    w,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(p.muted))
+                                .child("Select with Shift + arrows · Ctrl+C copies"),
+                        )
+                        .child(if self.text_page != Some(self.page) {
+                            div().pt_3().child("Loading page text…").into_any_element()
+                        } else if self.page_text.trim().is_empty() {
+                            div()
+                                .pt_3()
+                                .child("No selectable text on this page.")
+                                .into_any_element()
+                        } else {
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .child(
+                                    // Use readonly instead of disabled so focus, selection, and copy remain enabled.
+                                    Textarea::new(&self.text_field)
+                                        .readonly(true)
+                                        .appearance(false)
+                                        .h_full()
+                                        .text_color(rgb(p.text))
+                                        .bg(rgb(p.surface)),
+                                )
+                                .into_any_element()
+                        }),
+                );
+            }
+            row.into_any_element()
+        } else if let Some(r) = &self.raster {
+            div()
+                .id("image-scroll")
+                .size_full()
+                .overflow_scroll()
+                .track_scroll(&self.image_scroll)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|s, e: &MouseDownEvent, _, _| s.drag = Some((e.position, s.image_scroll.offset()))),
+                )
+                .on_mouse_up(MouseButton::Left, cx.listener(|s, _, _, _| s.drag = None))
+                .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                    if e.pressed_button == Some(MouseButton::Left)
+                        && let Some((start, offset)) = s.drag
+                    {
+                        s.image_scroll.set_offset(offset + e.position - start);
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    div()
+                        .min_w_full()
+                        .min_h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .p_4()
+                        .child(
+                            img(r.image.clone())
+                                .w(px(r.width as f32 * self.view.zoom))
+                                .h(px(r.height as f32 * self.view.zoom))
+                                .flex_shrink_0(),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_4()
+                .child(div().text_size(px(28.)).child(if self.busy {
+                    "Opening…"
+                } else {
+                    "Images and documents"
+                }))
+                .child(
+                    div()
+                        .text_color(rgb(p.muted))
+                        .child("Open a file to look closer. Ctrl+O"),
+                )
+                .child(self.button("empty-open", "Open file", Open, !self.busy, w))
+                .into_any_element()
+        };
+        let mut body = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(div().flex_1().min_w_0().h_full().child(content));
+        if self.inspector
+            && let Some(Document::Image(image, _)) = &self.document
+        {
+            body = body.child(
+                div()
+                    .id("metadata")
+                    .w(px(240.))
+                    .flex_shrink_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .bg(rgb(p.surface))
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child("Image information")
+                    .child(self.button(
+                        "restore-wallpaper",
+                        "Restore built-in wallpaper",
+                        RestoreWallpaper,
+                        !self.busy,
+                        w,
+                    ))
+                    .children(image.metadata.iter().map(|(key, value)| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(key.clone()))
+                            .child(div().font_family(FONT_MONO).text_size(px(11.)).child(value.clone()))
+                    })),
+            );
+        }
+        let mut root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(p.canvas))
+            .text_color(rgb(p.text))
+            .font_family(FONT_UI)
+            .text_size(px(13.))
+            .key_context("Viewer")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|s, _: &Open, w, cx| s.ask(Prompt::Open, w, cx)))
+            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.zoom(1.2, cx)))
+            .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.zoom(1. / 1.2, cx)))
+            .on_action(cx.listener(|s, _: &Fit, w, cx| {
+                if matches!(s.document, Some(Document::Pdf(_))) {
+                    s.view.actual_size();
+                    s.refresh_pdf_layout(cx);
+                    cx.notify();
+                } else {
+                    s.fit(w, cx);
+                }
+            }))
+            .on_action(cx.listener(|s, _: &Actual, _, cx| {
+                s.view.actual_size();
+                s.refresh_pdf_layout(cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|s, _: &Rotate, _, cx| s.rotate(cx)))
+            .on_action(cx.listener(|s, _: &Inspector, _, cx| {
+                s.inspector = !s.inspector;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|s, _: &Thumbnails, _, cx| {
+                s.thumbnails = !s.thumbnails;
+                s.refresh_pdf_layout(cx);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|s, _: &Previous, _, cx| s.step(false, cx)))
+            .on_action(cx.listener(|s, _: &Next, _, cx| s.step(true, cx)))
+            .on_action(cx.listener(|s, _: &Find, w, cx| s.ask(Prompt::Find, w, cx)))
+            .on_action(cx.listener(|s, _: &GoTo, w, cx| s.ask(Prompt::Page, w, cx)))
+            .on_action(cx.listener(|s, _: &CopyImage, _, cx| s.copy(cx)))
+            .on_action(cx.listener(|s, _: &SetWallpaper, _, cx| s.wallpaper(false, cx)))
+            .on_action(cx.listener(|s, _: &RestoreWallpaper, _, cx| s.wallpaper(true, cx)))
+            .on_action(cx.listener(|s, _: &CopyPageText, _, cx| {
+                if s.text_page == Some(s.page) && !s.page_text.trim().is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(s.page_text.clone()));
+                    s.status = "Page text copied.".into();
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|s, _: &Text, w, cx| {
+                s.text = !s.text;
+                s.refresh_pdf_layout(cx);
+                if s.text {
+                    s.text_field.update(cx, |field, cx| field.focus(w, cx));
+                    s.text_focus_pending = s.text_page != Some(s.page);
+                } else {
+                    s.focus.focus(w, cx);
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(|s, _: &NextMatch, w, cx| s.move_match(false, w, cx)))
+            .on_action(cx.listener(|s, _: &PreviousMatch, w, cx| s.move_match(true, w, cx)))
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(|s, _: &Dismiss, w, cx| {
+                s.prompt = None;
+                s.focus.focus(w, cx);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .h(px(48.))
+                    .flex_shrink_0()
+                    .px_3()
+                    .border_b_1()
+                    .border_color(rgb(p.line))
+                    .child(self.button("open", "Open", Open, !self.busy, w))
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(title))
+                    .child(self.button("prev", "Previous", Previous, has && !self.busy, w))
+                    .child(self.button("next", "Next", Next, has && !self.busy, w))
+                    .child(self.button("minus", "Zoom out", ZoomOut, has, w))
+                    .child(self.button("fit", "Fit", Fit, has, w))
+                    .child(self.button("plus", "Zoom in", ZoomIn, has, w)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .h(px(40.))
+                    .flex_shrink_0()
+                    .px_3()
+                    .bg(rgb(p.surface))
+                    .when(pdf, |d| {
+                        d.child(self.button("thumbs", "Thumbnails", Thumbnails, true, w))
+                            .child(self.button("jump", "Go to page", GoTo, true, w))
+                            .child(self.button("find", "Find", Find, !self.busy, w))
+                            .child(self.button("text", "Select text", Text, true, w))
+                    })
+                    .when(!pdf, |d| {
+                        d.child(self.button("actual", "Actual size", Actual, has, w))
+                            .child(self.button("rotate", "Rotate", Rotate, has && !self.busy, w))
+                            .child(self.button("info", "Information", Inspector, has, w))
+                            .child(self.button("copy", "Copy image", CopyImage, has && !self.busy, w))
+                            .child(self.button("wallpaper", "Set as wallpaper", SetWallpaper, has && !self.busy, w))
+                    }),
+            );
+        if let Some(hit) = self.matches.get(self.match_index) {
+            root = root.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(40.))
+                    .flex_shrink_0()
+                    .px_3()
+                    .bg(rgb(p.surface))
+                    .border_b_1()
+                    .border_color(rgb(p.line))
+                    .child(self.button("previous-match", "Previous match", PreviousMatch, true, w))
+                    .child(self.button("next-match", "Next match", NextMatch, true, w))
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(12.))
+                            .flex_shrink_0()
+                            .child(format!("{} / {}", self.match_index + 1, self.matches.len())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_color(rgb(p.muted))
+                            .child(hit.excerpt.clone()),
+                    ),
+            );
+        }
+        if let Some(prompt) = self.prompt {
+            root = root.child(
+                div()
+                    .key_context("ViewerPrompt")
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .p_3()
+                    .child(match prompt {
+                        Prompt::Open => "File path",
+                        Prompt::Find => "Find in document",
+                        Prompt::Page => "Page number",
+                    })
+                    .child(crowbar_ui::component_input(&self.field, w, cx))
+                    .child(self.button("confirm", "Go", Confirm, true, w))
+                    .child(self.button("cancel", "Cancel", Dismiss, true, w)),
+            );
+        }
+        root.child(body).child(
+            div()
+                .h(px(32.))
+                .flex_shrink_0()
+                .px_4()
+                .flex()
+                .items_center()
+                .justify_between()
+                .border_t_1()
+                .border_color(rgb(p.line))
+                .text_color(rgb(p.muted))
+                .text_size(px(12.))
+                .child(div().flex_1().min_w_0().overflow_hidden().child(self.status.clone()))
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .child(if let Some(Document::Pdf(doc)) = &self.document {
+                            format!(
+                                "Page {} / {} · {:.0}%",
+                                self.page + 1,
+                                doc.page_count(),
+                                self.view.zoom * 100.
+                            )
+                        } else {
+                            format!("{:.0}%", self.view.zoom * 100.)
+                        }),
+                ),
+        )
+    }
+}

@@ -11,16 +11,16 @@ use std::{
 };
 
 /// The most pixels one image may have for Files to decode it for a preview: 40 MP, 160 MB decoded.
-pub const PREVIEW_MAX_PIXELS: u64 = 40_000_000;
+pub(crate) const PREVIEW_MAX_PIXELS: u64 = 40_000_000;
 /// The longest side an image may have: a GPU texture is commonly no larger than this.
-pub const PREVIEW_MAX_SIDE: u32 = 16_384;
+pub(crate) const PREVIEW_MAX_SIDE: u32 = 16_384;
 /// The most pixels a pane's Grid thumbnails may hold decoded together: 64 MP, 256 MB.
-pub const THUMBNAIL_BUDGET_PIXELS: u64 = 64_000_000;
+pub(crate) const THUMBNAIL_BUDGET_PIXELS: u64 = 64_000_000;
 /// How much of an image file Files reads to learn its size. Some decoders read all they are given.
 const IMAGE_HEADER_BYTES: u64 = 256 << 10;
 
 /// Whether an image of this size may be decoded for a preview.
-pub fn fits_preview((width, height): (u32, u32)) -> bool {
+pub(crate) fn fits_preview((width, height): (u32, u32)) -> bool {
     u64::from(width) * u64::from(height) <= PREVIEW_MAX_PIXELS
         && width <= PREVIEW_MAX_SIDE
         && height <= PREVIEW_MAX_SIDE
@@ -29,7 +29,7 @@ pub fn fits_preview((width, height): (u32, u32)) -> bool {
 /// The width and height of a still image, from the start of its file alone, or `None` for anything
 /// Files should not decode: an animation (GPUI decodes every frame of a GIF or animated WebP), a
 /// size the header does not give early, or something that is not a regular file.
-pub fn still_image_size(path: &Path) -> Option<(u32, u32)> {
+pub(crate) fn still_image_size(path: &Path) -> Option<(u32, u32)> {
     use image::ImageReader;
     // Opened without blocking and checked once open, so a pipe in a picture's place never blocks.
     let (file, _) = crowbar_fs::open_regular_nonblock(path, None).ok()?;
@@ -80,9 +80,9 @@ fn riff_webp_first_chunk(head: &[u8]) -> Option<WebPStart> {
 /// Which file is at a path, and its state: device, inode, size, and modified and changed times. If
 /// any differs, the file is not the one that was read, or it may read differently now (a change of
 /// permissions moves the changed time).
-pub type ImageFingerprint = (u64, u64, u64, Option<SystemTime>, i64, i64);
+pub(crate) type ImageFingerprint = (u64, u64, u64, Option<SystemTime>, i64, i64);
 
-pub fn image_fingerprint(meta: &Metadata) -> ImageFingerprint {
+pub(crate) fn image_fingerprint(meta: &Metadata) -> ImageFingerprint {
     use std::os::unix::fs::MetadataExt;
     (
         meta.dev(),
@@ -96,7 +96,7 @@ pub fn image_fingerprint(meta: &Metadata) -> ImageFingerprint {
 
 /// Result of probing one image file off the UI thread.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ImageProbeOutcome {
+pub(crate) enum ImageProbeOutcome {
     /// Metadata fingerprint matched the cached entry, so the header was not re-read.
     Unchanged(PathBuf),
     /// Metadata was new or changed; header was probed to `dims`.
@@ -112,7 +112,7 @@ pub enum ImageProbeOutcome {
 /// Stat `path` and probe its still-image header only if its fingerprint differs from `known`.
 /// Intended to run on a background worker thread. Panics from malformed image headers are caught
 /// and treated as unpreviewable so one bad file cannot abort a batch or lock the probe cache.
-pub fn probe_image_with_fingerprint(path: &Path, known: Option<ImageFingerprint>) -> ImageProbeOutcome {
+pub(crate) fn probe_image_with_fingerprint(path: &Path, known: Option<ImageFingerprint>) -> ImageProbeOutcome {
     let Ok(meta) = fs::metadata(path) else {
         return ImageProbeOutcome::Missing(path.to_path_buf());
     };
@@ -132,7 +132,7 @@ pub fn probe_image_with_fingerprint(path: &Path, known: Option<ImageFingerprint>
 
 /// Image sizes read from file headers, by path, each with the file's size and time at the read.
 #[derive(Default)]
-pub struct ImageSizes {
+pub(crate) struct ImageSizes {
     read: HashMap<PathBuf, (ImageFingerprint, Option<(u32, u32)>)>,
     /// How many paths may be cached before the next trim: at least `LIMIT`.
     room: usize,
@@ -140,21 +140,21 @@ pub struct ImageSizes {
 
 impl ImageSizes {
     /// Past this many paths, the cache keeps only what is still listed.
-    pub const LIMIT: usize = 4_096;
+    pub(crate) const LIMIT: usize = 4_096;
 
     /// Pure in-memory lookup of the last probed dimensions for `path`, with no disk I/O.
-    pub fn cached(&self, path: &Path) -> Option<Option<(u32, u32)>> {
+    pub(crate) fn cached(&self, path: &Path) -> Option<Option<(u32, u32)>> {
         self.read.get(path).map(|(_, dims)| *dims)
     }
 
     /// Pure in-memory lookup of the last recorded fingerprint for `path`.
-    pub fn fingerprint(&self, path: &Path) -> Option<ImageFingerprint> {
+    pub(crate) fn fingerprint(&self, path: &Path) -> Option<ImageFingerprint> {
         self.read.get(path).map(|(fp, _)| *fp)
     }
 
     /// Record a probed image size and fingerprint. Returns `true` if a previously cached entry for
     /// `path` had a different fingerprint (so any decoded GPU image is stale).
-    pub fn record(
+    pub(crate) fn record(
         &mut self,
         path: PathBuf,
         fingerprint: ImageFingerprint,
@@ -177,7 +177,7 @@ impl ImageSizes {
     }
 
     /// Remove a path that no longer exists. Returns `true` if it was previously cached.
-    pub fn remove(&mut self, path: &Path) -> bool {
+    pub(crate) fn remove(&mut self, path: &Path) -> bool {
         self.read.remove(path).is_some()
     }
 
@@ -186,7 +186,7 @@ impl ImageSizes {
     /// file. When the cache is full it keeps only the paths `listed` gives, so the images on screen
     /// are never read again for want of room.
     #[cfg(test)]
-    pub fn get(
+    pub(crate) fn get(
         &mut self,
         path: &Path,
         fingerprint: ImageFingerprint,
@@ -206,7 +206,7 @@ impl ImageSizes {
 
 /// The decoded images to let go of: those shown before and not now, and those shown before whose
 /// file has changed. An image never shown was never decoded, so it has nothing to let go of.
-pub fn images_to_release(
+pub(crate) fn images_to_release(
     shown_before: &HashSet<PathBuf>,
     shown_now: &HashSet<PathBuf>,
     changed: &HashSet<PathBuf>,
@@ -220,7 +220,7 @@ pub fn images_to_release(
 
 /// Which entries get a Grid thumbnail: still images, in order, while their decoded pixels fit the
 /// budget. `size_of` gives an image's size, or `None` when it should not be decoded.
-pub fn thumbnail_choices(
+pub(crate) fn thumbnail_choices(
     entries: &[Entry],
     budget: u64,
     mut size_of: impl FnMut(&Entry) -> Option<(u32, u32)>,
@@ -243,7 +243,7 @@ pub fn thumbnail_choices(
         .collect()
 }
 
-pub fn read_text_preview(path: &Path, max_bytes: usize, max_lines: usize) -> Option<String> {
+pub(crate) fn read_text_preview(path: &Path, max_bytes: usize, max_lines: usize) -> Option<String> {
     // Use a non-blocking regular-file read so a FIFO named like text never stalls the preview.
     let buf = crowbar_fs::read_regular_prefix(path, max_bytes as u64).ok()?;
     if buf.contains(&0) {

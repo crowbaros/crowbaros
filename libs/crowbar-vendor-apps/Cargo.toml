@@ -1,0 +1,38 @@
+[package]
+name = "crowbar-vendor-apps"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "CrowbarOS vendor-app installer engine. Part of Base."
+
+[lib]
+name = "crowbar_vendor_apps"
+path = "src/lib.rs"
+
+[dependencies]
+# Reads an AppImage's squashfs in this process, so nothing in it runs at install.
+backhand = { workspace = true, features = ["zstd", "xz"] }
+crowbar-actions = { path = "../crowbar-actions" }
+crowbar-fs = { path = "../crowbar-fs" }
+crowbar-ipc = { path = "../crowbar-ipc" }
+flate2 = { workspace = true }
+libc = { workspace = true }
+# Decodes .deb data.tar.xz (reuses liblzma already built by backhand).
+liblzma = { workspace = true }
+rustix = { workspace = true, features = ["fs", "process"] }
+ruzstd = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tar = { workspace = true }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[features]
+test-support = []
+
+[lints]
+workspace = true

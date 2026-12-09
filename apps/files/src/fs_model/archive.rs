@@ -19,7 +19,7 @@ use std::{
 };
 
 #[derive(Clone, Copy)]
-pub enum Format {
+pub(crate) enum Format {
     Zip,
     TarZst,
 }
@@ -34,23 +34,23 @@ impl Format {
 }
 
 #[derive(Clone, Copy)]
-pub enum Action {
+pub(crate) enum Action {
     Compress(Format),
     Extract,
 }
 
 #[derive(Default)]
-pub struct Progress {
+pub(crate) struct Progress {
     cancelled: AtomicBool,
     bytes: AtomicU64,
 }
 
 impl Progress {
-    pub fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
 
-    pub fn bytes(&self) -> u64 {
+    pub(crate) fn bytes(&self) -> u64 {
         self.bytes.load(Ordering::Relaxed)
     }
 
@@ -72,12 +72,12 @@ fn archive_suffix(name: &OsStr) -> Option<&'static [u8]> {
         })
 }
 
-pub fn supported(path: &Path) -> bool {
+pub(crate) fn supported(path: &Path) -> bool {
     path.file_name().and_then(archive_suffix).is_some()
 }
 
 impl Action {
-    pub fn available(self, entry: &super::Entry) -> bool {
+    pub(crate) fn available(self, entry: &super::Entry) -> bool {
         if entry.is_symlink {
             return false;
         }
@@ -88,7 +88,7 @@ impl Action {
     }
 }
 
-pub fn run(action: Action, sources: &[PathBuf], progress: &Progress) -> io::Result<PathBuf> {
+pub(crate) fn run(action: Action, sources: &[PathBuf], progress: &Progress) -> io::Result<PathBuf> {
     progress.check()?;
     let src = sources
         .first()

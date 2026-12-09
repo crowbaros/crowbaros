@@ -3,7 +3,7 @@
 
 //! The `ext_image_capture_source_v1` protocol.
 
-#![allow(unused_imports, clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception)]
+#![allow(unused_imports, clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception, reason = "generated Wayland protocol bindings")]
 
 use crate::codec::{ArgInfo, ArgKind, ArgReader, ArgWriter, DecodeError, DynamicNewId, Encode, Fixed, InterfaceInfo, MessageInfo, NewId, ObjectId};
 use std::os::fd::OwnedFd;
@@ -50,7 +50,7 @@ pub mod ext_image_capture_source_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -81,7 +81,7 @@ pub mod ext_image_capture_source_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -145,7 +145,7 @@ pub mod ext_output_image_capture_source_manager_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -176,7 +176,7 @@ pub mod ext_output_image_capture_source_manager_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -240,7 +240,7 @@ pub mod ext_foreign_toplevel_image_capture_source_manager_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -271,7 +271,7 @@ pub mod ext_foreign_toplevel_image_capture_source_manager_v1 {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 

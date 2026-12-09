@@ -4,14 +4,9 @@
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
-    use std::sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-        mpsc::Sender,
-    };
+    use std::sync::{Arc, Mutex, mpsc::Sender};
 
-    use crowbar_actions::appearance::{AppearancePaths, Motion};
+    use crowbar_actions::appearance::{AppearancePaths, NoAnimations};
     use crowbar_actions::fulcrum::{FulcrumBridge, FulcrumError};
     use crowbar_actions::input::InputSettings;
     use crowbar_actions::power::PowerSettings;
@@ -22,7 +17,7 @@ mod tests {
     use crate::Settings;
     use crate::bluetooth::{BluetoothAdapter, BluetoothBackend, BluetoothDevice, BluetoothError, BluetoothState};
     use crate::default_apps::DefaultAppsPaths;
-    use crate::displays::{DisplayError, DisplayMode, OutputDraft, OutputInfo};
+    use crate::displays::DisplayError;
     use crate::fulcrum::FulcrumControl;
     use crate::network::{
         EthernetInterface, LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiSecurity,
@@ -32,36 +27,7 @@ mod tests {
     use crate::sound::{AudioBackend, AudioEndpoint, SoundError, SoundSnapshot};
     use crate::storage::{StorageReport, Volume};
     use crate::system_info::SystemSummary;
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            static SEQ: AtomicUsize = AtomicUsize::new(0);
-            let id = SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("cb-studio-tree-{}-{label}-{id}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    struct FakeMotion;
-    impl Motion for FakeMotion {
-        fn reduced(&self) -> Result<bool, String> {
-            Ok(false)
-        }
-
-        fn set_reduced(&self, _reduced: bool) -> Result<(), String> {
-            Ok(())
-        }
-    }
+    use crowbar_actions::displays::{DisplayMode, OutputDraft, OutputInfo};
 
     struct FakeFulcrumControl;
     impl FulcrumControl for FakeFulcrumControl {
@@ -307,9 +273,9 @@ mod tests {
         fn spawn_watcher(&self, _tx: Sender<SoundSnapshot>) {}
     }
 
-    fn fake_backends(root: &TempDir) -> (AppearancePaths, Backends) {
-        let config_dir = root.0.join("config");
-        let apps_dir = root.0.join("applications");
+    fn fake_backends(root: &tempfile::TempDir) -> (AppearancePaths, Backends) {
+        let config_dir = root.path().join("config");
+        let apps_dir = root.path().join("applications");
         fs::create_dir_all(&config_dir).unwrap();
         fs::create_dir_all(&apps_dir).unwrap();
         fs::write(
@@ -318,13 +284,13 @@ mod tests {
     )
     .unwrap();
 
-        let paths = AppearancePaths::in_dir(config_dir.clone(), root.0.join("themes"));
+        let paths = AppearancePaths::in_dir(config_dir.clone(), root.path().join("themes"));
         crowbar_actions::appearance::save_checked(
             &paths,
             &crowbar_actions::appearance::AppearancePreferences::default(),
             &None,
             false,
-            &FakeMotion,
+            &NoAnimations,
         )
         .expect("seed saved appearance preferences");
         let backends = Backends {
@@ -336,7 +302,6 @@ mod tests {
             network: Arc::new(FakeNetwork),
             bluetooth: Arc::new(FakeBluetooth),
             audio: Arc::new(FakeAudio),
-            motion_connect: Arc::new(|| Ok(Box::new(FakeMotion) as Box<dyn Motion>)),
             collect_storage: Arc::new(|| {
                 let vol: Volume = serde_json::from_value(serde_json::json!({
                     "target": "/",
@@ -393,7 +358,7 @@ mod tests {
 
     #[gpui::test]
     fn studio_settings_passes_shared_tree_audit_across_every_page_and_clicks_land(cx: &mut TestAppContext) {
-        let dir = TempDir::new("all-pages");
+        let dir = tempfile::Builder::new().prefix("cb-studio-tree-").tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
         cx.update(bind_text_input_keys);
 

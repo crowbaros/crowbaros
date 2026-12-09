@@ -10,13 +10,13 @@ use crate::{
         archive::{Action, Format},
     },
     state::{Overlay, QuickPreviewContent, ViewMode},
-    theme::{FONT_MONO, Palette, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL},
 };
+use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{
     AnyElement, Context, Div, FontWeight, MouseButton, ObjectFit, Stateful, div, img, prelude::*, px, rgb, rgba,
 };
 
-pub fn render_overlay(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Option<Stateful<Div>> {
+pub(crate) fn render_overlay(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Option<Stateful<Div>> {
     let overlay = app.controller.overlay.as_ref()?;
     match overlay {
         Overlay::ViewMenu => Some(render_view_menu(app, p, cx)),
@@ -29,7 +29,7 @@ pub fn render_overlay(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) ->
     }
 }
 
-fn render_view_menu(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
     let ctrl = &app.controller;
     let is_split = ctrl.panes.len() > 1;
     let modes: [(ViewMode, &'static str); 3] = [
@@ -136,7 +136,7 @@ fn render_view_menu(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> S
         }))
 }
 
-fn render_sort_menu(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
     let ctrl = &app.controller;
     let mut menu = div()
         .id("sort-popover")
@@ -227,7 +227,7 @@ fn render_sort_menu(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> S
         }))
 }
 
-fn render_context_menu(app: &FilesApp, entry: &Entry, p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
     let ctrl = &app.controller;
     let entry = entry.clone();
     let in_trash = ctrl.pane().location.is_trash();
@@ -416,7 +416,7 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: Palette, cx: &mut Conte
         }))
 }
 
-fn compression_menu(count: usize, p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+fn compression_menu(count: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
     let mut card = div()
         .w(px(320.))
         .p(px(16.))
@@ -468,7 +468,7 @@ fn compression_menu(count: usize, p: Palette, cx: &mut Context<FilesApp>) -> Sta
         .child(card)
 }
 
-fn render_confirm_delete(entry: &Entry, p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+fn render_confirm_delete(entry: &Entry, p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
     let target = entry.clone();
     div()
         .id("del-backdrop")
@@ -553,7 +553,7 @@ fn render_quick_preview(
     app: &FilesApp,
     entry: &Entry,
     content: &QuickPreviewContent,
-    p: Palette,
+    p: UiPalette,
     cx: &mut Context<FilesApp>,
 ) -> Stateful<Div> {
     let body: AnyElement = if app.controller.can_preview_image(entry) {
@@ -694,7 +694,7 @@ fn render_quick_preview(
         )
 }
 
-fn render_help(p: Palette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+fn render_help(p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
     let shortcuts = [
         ("Arrows, Enter", "Move and open"),
         ("Space", "Quick preview"),

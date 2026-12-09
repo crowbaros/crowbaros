@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: MIT
+use crowbar_protocol::lever::{share_kind_is_capture, share_kind_is_use};
+use std::collections::BTreeMap;
+
+use super::super::types::{Mark, RequestView, RootSign, request_view, share_request_view};
+use super::AgentState;
+use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, ShareKind};
+
+impl AgentState {
+    pub(crate) fn has_allowance(&self, thread: &str, kind: ShareKind, target: Option<&str>) -> bool {
+        self.active_allowances
+            .iter()
+            .any(|a| !a.turn_only && a.thread == thread && a.kind == kind.as_str() && a.target.as_deref() == target)
+    }
+
+    /// Whether `thread` holds an active clipboard Allowance in Fulcrum.
+    pub(crate) fn has_clipboard_allowance(&self, thread: &str) -> bool {
+        self.has_allowance(thread, ShareKind::Clipboard, None)
+    }
+
+    /// Active visual (`window` or `display`) Allowance held by `thread` in Fulcrum, if any.
+    /// Returns `(kind, target)`.
+    pub(crate) fn visual_allowance(&self, thread: &str) -> Option<(String, String)> {
+        self.visual_allowances(thread).into_iter().next()
+    }
+
+    /// All active visual (`window` or `display`) Allowances held by `thread` in Fulcrum.
+    /// Returns `(kind, target)` pairs in Fulcrum's stable order.
+    pub(crate) fn visual_allowances(&self, thread: &str) -> Vec<(String, String)> {
+        self.active_allowances
+            .iter()
+            .filter_map(|a| {
+                if !a.turn_only
+                    && a.thread == thread
+                    && share_kind_is_capture(&a.kind)
+                    && let Some(target) = a.target.as_deref().filter(|t| !t.is_empty())
+                {
+                    Some((a.kind.clone(), target.to_string()))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// All active use (`use_window` or `use_display`) Allowances held by `thread` in Fulcrum.
+    /// Returns `(kind, target)` pairs in Fulcrum's stable order.
+    pub(crate) fn use_allowances(&self, thread: &str) -> Vec<(String, String)> {
+        self.active_allowances
+            .iter()
+            .filter_map(|a| {
+                if !a.turn_only
+                    && a.thread == thread
+                    && share_kind_is_use(&a.kind)
+                    && let Some(target) = a.target.as_deref().filter(|t| !t.is_empty())
+                {
+                    Some((a.kind.clone(), target.to_string()))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// All live turn-scoped (`once`) use shares (`use_window` or `use_display`)
+    /// held by `thread` in Fulcrum for the active turn.
+    pub(crate) fn turn_uses(&self, thread: &str) -> Vec<(String, String)> {
+        self.active_allowances
+            .iter()
+            .filter_map(|a| {
+                if a.turn_only
+                    && a.thread == thread
+                    && share_kind_is_use(&a.kind)
+                    && let Some(target) = a.target.as_deref().filter(|t| !t.is_empty())
+                {
+                    Some((a.kind.clone(), target.to_string()))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// Atomically updates active Fulcrum allowances, active window uses, active
+    /// capture streams, and global stop state from `shares_changed` / `list_shares`.
+    pub(crate) fn set_shares_state(
+        &mut self,
+        allowances: Vec<ShareAllowance>,
+        active_uses: Vec<ActiveWindowUse>,
+        active_streams: Vec<ActiveCaptureStream>,
+        stopped: bool,
+    ) -> bool {
+        let before_mark = self.mark;
+        let changed = self.active_allowances != allowances
+            || self.active_uses != active_uses
+            || self.active_streams != active_streams
+            || self.hands_stopped != stopped;
+        self.active_allowances = allowances;
+        self.active_uses = active_uses;
+        self.active_streams = active_streams;
+        self.hands_stopped = stopped;
+        self.refresh_mark();
+        changed || self.mark != before_mark
+    }
+
+    pub(crate) fn hands_stopped(&self) -> bool {
+        self.hands_stopped
+    }
+
+    /// Marks the Agent's hands as stopped until Fulcrum reports otherwise.
+    pub(crate) fn mark_hands_stopped(&mut self) {
+        self.hands_stopped = true;
+    }
+
+    pub(crate) fn yolo_mode(&self) -> bool {
+        self.yolo_mode
+    }
+
+    pub(crate) fn mark_highlighted(&self) -> bool {
+        self.take_highlight || !self.active_streams.is_empty()
+    }
+
+    pub(crate) fn effective_mark(&self) -> Mark {
+        if self.take_highlight && self.mark == Mark::Idle {
+            Mark::Looking
+        } else {
+            self.mark
+        }
+    }
+
+    /// Sets YOLO mode and the threads' root allowances as Fulcrum holds
+    /// them. Returns whether anything changed.
+    pub(crate) fn set_root_state(&mut self, yolo: bool, allowances: Vec<String>) -> bool {
+        let changed = self.yolo_mode != yolo || self.root_allowances != allowances;
+        self.yolo_mode = yolo;
+        self.root_allowances = allowances;
+        changed
+    }
+
+    /// Whether the thread in front holds a root allowance.
+    pub(crate) fn thread_has_root_allowance(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_some_and(|thread| self.root_allowances.contains(thread))
+    }
+
+    /// What the mark shows of root, beside its state: YOLO mode, or that
+    /// some thread holds a root allowance.
+    pub(crate) fn root_sign(&self) -> Option<RootSign> {
+        if self.yolo_mode {
+            Some(RootSign::Yolo)
+        } else if !self.root_allowances.is_empty() {
+            Some(RootSign::Allowance)
+        } else {
+            None
+        }
+    }
+
+    /// Sets the threads whose asks wait over the Agent's surface. Returns
+    /// whether anything the person sees changed.
+    pub(crate) fn set_ask_threads(&mut self, threads: Vec<String>) -> bool {
+        let before_mark = self.mark;
+        let changed = self.ask_threads != threads;
+        self.ask_threads = threads;
+        self.refresh_mark();
+        changed || self.mark != before_mark
+    }
+
+    /// Sets or clears the transient live-take highlight on the bar mark.
+    pub(crate) fn set_take_highlight(&mut self, highlight: bool) -> bool {
+        if self.take_highlight == highlight {
+            return false;
+        }
+        self.take_highlight = highlight;
+        true
+    }
+
+    /// The mode the drawer shows: the thread's, or for the drawer's new
+    /// thread, the one picked for it or the starting mode.
+    pub(crate) fn begin_answer(&mut self, request: &str, answer: &str) -> Option<String> {
+        if !self.connected {
+            return None;
+        }
+        let thread = self.thread.clone()?;
+        let turn = self
+            .turns
+            .iter_mut()
+            .find(|t| t.requests.iter().any(|r| r.id == request))?;
+        let state = turn.state.clone();
+        let req = turn.requests.iter_mut().find(|r| r.id == request)?;
+        if request_view(&state, req) != RequestView::Waiting || !req.answers.iter().any(|a| a.answer == answer) {
+            return None;
+        }
+        req.sending = Some(answer.to_string());
+        Some(thread)
+    }
+
+    /// The person answered a structured question request.
+    pub(crate) fn begin_answer_question(
+        &mut self,
+        request: &str,
+        responses: &BTreeMap<String, String>,
+    ) -> Option<String> {
+        if !self.connected || responses.is_empty() {
+            return None;
+        }
+        let thread = self.thread.clone()?;
+        let turn = self
+            .turns
+            .iter_mut()
+            .find(|t| t.requests.iter().any(|r| r.id == request))?;
+        let state = turn.state.clone();
+        let req = turn.requests.iter_mut().find(|r| r.id == request)?;
+        if request_view(&state, req) != RequestView::Waiting || req.kind != "question" {
+            return None;
+        }
+        let summary = if responses.len() == 1 {
+            responses
+                .values()
+                .next()
+                .cloned()
+                .unwrap_or_else(|| "reply".to_string())
+        } else {
+            format!("{} answers", responses.len())
+        };
+        req.sending = Some(summary);
+        Some(thread)
+    }
+
+    /// The person answered an inline Share request. Returns `(thread_id, kind, target)`.
+    pub(crate) fn begin_answer_share(
+        &mut self,
+        request: &str,
+        answer: &str,
+    ) -> Option<(String, String, Option<String>)> {
+        if !self.connected || !matches!(answer, "once" | "allowance" | "no") {
+            return None;
+        }
+        let thread = self.thread.clone()?;
+        let turn = self
+            .turns
+            .iter_mut()
+            .find(|t| t.share_requests.iter().any(|r| r.id == request))?;
+        let state = turn.state.clone();
+        let req = turn.share_requests.iter_mut().find(|r| r.id == request)?;
+        if share_request_view(&state, req) != RequestView::Waiting {
+            return None;
+        }
+        req.sending = Some(answer.to_string());
+        req.error = None;
+        Some((thread, req.kind.clone(), req.target.clone()))
+    }
+
+    /// Records a Fulcrum grant failure on a pending inline Share card or the drawer banner.
+    pub(crate) fn share_grant_failed(&mut self, request: Option<&str>, message: String) -> bool {
+        if let Some(req_id) = request {
+            for turn in &mut self.turns {
+                if let Some(req) = turn.share_requests.iter_mut().find(|r| r.id == req_id) {
+                    req.sending = None;
+                    req.error = Some(message);
+                    return true;
+                }
+            }
+        }
+        self.sending = false;
+        self.error = Some(message);
+        true
+    }
+}

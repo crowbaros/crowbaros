@@ -329,7 +329,7 @@ def desktop_services_stay_up(out):
 BUS_SOCKET = f"/run/user/{image.PERSON_UID}/bus"
 BUS_ADDRESS = f"unix:path={BUS_SOCKET}"
 BUS_COMMAND = f"/usr/bin/dbus-daemon --session --nofork --nopidfile --address={BUS_ADDRESS}"
-LAUNCHER_PROGRAM = "/usr/local/bin/crowbar-helpers"
+LAUNCHER_PROGRAM = "/usr/local/bin/crowbar-launcher"
 LIST_NAMES = "--print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames"
 COUNT_BUS_NAME = "grep -c '\"org.freedesktop.DBus\"'"
 BUS_IN_GUEST = (
@@ -882,15 +882,17 @@ def opencode_stub_turn_ok(out):
             and only(lines, "idle-after") == "none")
 
 
-def crowbar_install_works(out):
-    """Whether the crowbar-install check saw, as the person: the shipped Codex
-    recipe owned by root; a stand-in tool installed from the person's own
-    recipe, with no password asked, its origin and SHA-256 shown, the check
-    passed, and no signature said to be checked; the tool linked into
-    `~/.local/bin` from its folder under `~/.local/share/crowbaros/apps`, and
-    run; `--list` showing the version the tool reports; `--remove` taking the
-    link and the folder and leaving the tool's own data; and a name with no
-    recipe answered with Void carrying it."""
+def vendor_apps_install_works(out):
+    """Whether the vendor-apps check saw, as the person: the shipped Codex
+    recipe owned by root; a stand-in tool installed with `crowbar vendor-apps
+    install` from the person's own recipe, with no password asked, its origin
+    and SHA-256 shown, the check passed, and no signature said to be checked;
+    the tool linked into `~/.local/bin` from its folder under
+    `~/.local/share/crowbaros/apps`, and run; `crowbar vendor-apps list`
+    showing it installed, from the person's recipe, with the version the tool
+    reports; `crowbar vendor-apps remove` taking the link and the folder and
+    leaving the tool's own data; and a name with no recipe answered with Void
+    carrying it."""
     lines = labelled(out)
     install = [line.strip() for line in lines.get("install-out", [])]
     home = only(lines, "home") or ""
@@ -910,7 +912,8 @@ def crowbar_install_works(out):
             and only(lines, "run") == "crowbar-check-tool 1.0.0"
             and bool(home)
             and only(lines, "link") == f"{home}/.local/share/crowbaros/apps/crowbar-check-tool/tool"
-            and only(lines, "list") == "crowbar-check-tool  crowbar-check-tool 1.0.0"
+            and re.fullmatch(r"crowbar-check-tool +installed \(crowbar-check-tool 1\.0\.0\) +person +\S.*",
+                             only(lines, "list") or "") is not None
             and only(lines, "remove-rc") == "0"
             and "left" not in lines
             and only(lines, "data") == "kept"
@@ -918,10 +921,17 @@ def crowbar_install_works(out):
             and only(lines, "done") == "")
 
 
-def crowbar_install_refuses_root(out):
-    """Whether crowbar-install, run as root, refused, and said why."""
+def vendor_apps_refuse_root(out):
+    """Whether `crowbar vendor-apps install` and `crowbar vendor-apps list`,
+    run as root, each refused as an act root may not do, and said why."""
     lines = labelled(out)
-    return only(lines, "rc") == "1" and "never as root" in " ".join(lines.get("crowbar-install:", []))
+    refusals = lines.get("crowbar:", [])
+    return (only(lines, "install-rc") == "5"
+            and only(lines, "list-rc") == "5"
+            and len(refusals) == 2
+            and all(refusal.startswith("permission-denied: ")
+                    and "never as root: nothing a vendor ships is installed as root" in refusal
+                    for refusal in refusals))
 
 
 def crowbar_describes_its_actions(out):
@@ -1291,7 +1301,7 @@ def root_helper_answers(out):
     return True
 
 
-CROWBAR_INSTALL_CHECK = (rootfs.HERE / "checks/crowbar_install_check.sh").read_text()
+VENDOR_APPS_CHECK = (rootfs.HERE / "checks/vendor_apps_check.sh").read_text()
 
 
 ROOT_HELPER_WRONG_PASSWORD = "wrong-for-the-boot-check"
@@ -1557,12 +1567,13 @@ CHECKS = [
      "echo \"rg-path $(command -v rg)\"; "
      "echo \"git-path $(command -v git)\"",
      lambda out: opencode_and_tools_installed(out)),
-    ("crowbar-install installs, lists, and removes a tool as the person, from a stand-in release",
-     CROWBAR_INSTALL_CHECK,
-     lambda out: crowbar_install_works(out), "person"),
-    ("crowbar-install refuses to run as root",
-     "/usr/local/bin/crowbar-install --list 2>&1; echo \"rc $?\"",
-     lambda out: crowbar_install_refuses_root(out)),
+    ("crowbar vendor-apps installs, lists, and removes a tool as the person, from a stand-in release",
+     VENDOR_APPS_CHECK,
+     lambda out: vendor_apps_install_works(out), "person"),
+    ("crowbar vendor-apps refuses to install or list as root",
+     "/usr/local/bin/crowbar vendor-apps install crowbar-check-tool </dev/null 2>&1; echo \"install-rc $?\"; "
+     "/usr/local/bin/crowbar vendor-apps list </dev/null 2>&1; echo \"list-rc $?\"",
+     lambda out: vendor_apps_refuse_root(out)),
     ("crowbar is on PATH and describes its actions",
      "echo \"path $(command -v crowbar)\"; crowbar describe",
      lambda out: crowbar_describes_its_actions(out), "person"),

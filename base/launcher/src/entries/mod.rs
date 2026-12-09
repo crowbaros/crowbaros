@@ -1,0 +1,531 @@
+//! The person's own launcher entries, and the icon every launcher entry names,
+//! for the shell (ADR 0040).
+//!
+//! The shell runs as its own account and never reads the person's home (ADR
+//! 0032), so the launcher service, which runs as the person, reads the entries in
+//! `~/.local/share/applications` for it. It also looks up the icon each entry
+//! names, the person's and the system's, and draws it into a small square of
+//! pixels, so no image decoder runs in the shell's account. The request takes
+//! no argument: what is read is fixed here, and bounded in number, size, and
+//! the time spent drawing, so it never holds the launcher service for long.
+
+mod icon_cache;
+mod icon_render;
+#[cfg(test)]
+mod tests;
+
+use crate::sys::Account;
+use base64::Engine;
+use crowbar_actions::apps as actions_apps;
+use crowbar_fs::open_regular_nonblock;
+use crowbar_protocol::launcher::{ICON_EDGE, LauncherEntries, MAX_ENTRIES_REPLY_BYTES, PersonEntry, Reply, WireIcon};
+use icon_cache::{DRAW_BUDGET, LATE, Lookup};
+use icon_render::draw;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicUsize;
+use std::time::Duration;
+
+/// The most of the person's entries the launcher would list that one reply
+/// carries.
+const MAX_ENTRIES: usize = 64;
+/// How many of the person's entries one request reads, at most, whether the
+/// launcher would list them or not.
+const MAX_ENTRY_READS: usize = 1024;
+/// The largest entry read, in bytes.
+const MAX_ENTRY_BYTES: u64 = actions_apps::MAX_DESKTOP_ENTRY_BYTES;
+/// The most icons one reply carries, the person's entries' first.
+const MAX_ICONS: usize = 128;
+/// How many icon names one request looks up, at most. A name already known
+/// to be in none of the icon folders costs no lookup.
+const MAX_ICON_LOOKUPS: usize = 512;
+/// How many launcher entries of a folder are listed, at most, before sorting.
+const MAX_LISTED: usize = 4096;
+/// The person's folder of launcher entries, in their home.
+const APPLICATIONS: &str = actions_apps::PERSONAL_APPLICATIONS;
+
+/// Draws a PNG, or an SVG when the flag says so, into the icon square.
+type Draw = fn(&[u8], bool) -> Option<Vec<u8>>;
+/// What a path is, following no link at its end, as `lstat` says.
+type Lstat = fn(&Path) -> io::Result<std::fs::Metadata>;
+/// Reads an icon file, as `read_owned` does.
+type ReadIcon = fn(File, Owners, Owner, u64) -> Result<Vec<u8>, String>;
+
+/// Who owns what is read: the person, and the system.
+#[derive(Clone, Copy)]
+pub(super) struct Owners {
+    /// The person's user ID.
+    person: u32,
+    /// The system's: root's.
+    system: u32,
+}
+
+/// The folders the launcher service reads, and how it draws. Tests give
+/// their own.
+pub(super) struct Places {
+    /// The person's home.
+    home: PathBuf,
+    /// The person's user ID, who must own what is read in the home.
+    uid: u32,
+    /// Who owns the system's files: root.
+    system_uid: u32,
+    /// The system's folders of launcher entries, read only for the icons they name.
+    system_applications: Vec<PathBuf>,
+    /// The system's icon folders, each holding `hicolor/`.
+    system_icons: Vec<PathBuf>,
+    /// The system's folder of unthemed icons.
+    pixmaps: PathBuf,
+    /// How long one reply waits for icons to be drawn, in all.
+    draw_budget: Duration,
+    /// How many icons are still drawing after the replies that asked for
+    /// them stopped waiting: `LATE`, counted across every reply.
+    late: &'static AtomicUsize,
+    /// What looks at one part of a `TryExec` program's path.
+    lstat: Lstat,
+    /// What reads an icon file.
+    read: ReadIcon,
+    /// What draws an icon.
+    draw: Draw,
+}
+
+impl Places {
+    /// Base's folders, as the shell's catalog reads them, for this person.
+    pub(super) fn for_person(person: &Account) -> Self {
+        Self {
+            home: person.dir.clone(),
+            uid: person.uid,
+            system_uid: 0,
+            system_applications: vec!["/usr/local/share/applications".into(), "/usr/share/applications".into()],
+            system_icons: vec!["/usr/local/share/icons".into(), "/usr/share/icons".into()],
+            pixmaps: "/usr/share/pixmaps".into(),
+            draw_budget: DRAW_BUDGET,
+            late: &LATE,
+            lstat,
+            read: read_owned,
+            draw,
+        }
+    }
+
+    fn owners(&self) -> Owners {
+        Owners {
+            person: self.uid,
+            system: self.system_uid,
+        }
+    }
+
+    /// Whether a full path an `Icon=` gives is in the person's home or one
+    /// of the system's icon folders, the only places one is read from.
+    fn may_hold_icons(&self, path: &Path) -> bool {
+        std::iter::once(&self.home)
+            .chain(&self.system_icons)
+            .chain([&self.pixmaps])
+            .any(|folder| path.starts_with(folder))
+    }
+
+    /// The icon folders, each with whether only root may change it.
+    fn icon_folders(&self) -> Vec<(PathBuf, bool)> {
+        std::iter::once((self.home.join(".local/share/icons"), false))
+            .chain(self.system_icons.iter().map(|folder| (folder.clone(), true)))
+            .collect()
+    }
+}
+
+/// The reply to `launcher_entries`: the person's entries the launcher would
+/// list, each with its text and its full path; the IDs alone of those it
+/// would not, which still take the place of a system entry of the same ID;
+/// and the icons the listed entries and the system's name, by the `Icon=`
+/// value that names each. `omitted` counts the entries left out for the
+/// reply's bounds, and `deferred` the icons left to draw for a later reply.
+pub(super) fn reply(places: &Places, path: &str) -> Value {
+    match entries(places, path) {
+        Ok(entries) => Reply::Accepted(entries).to_value(),
+        Err(error) => Reply::<LauncherEntries>::refused(error).to_value(),
+    }
+}
+
+fn entries(places: &Places, path: &str) -> Result<LauncherEntries, serde_json::Error> {
+    let mut budget = MAX_ENTRIES_REPLY_BYTES - 256;
+    let mut omitted = 0;
+    let mut entries = Vec::new();
+    let mut listed = 0;
+    let mut reads = 0;
+    let mut names = Vec::new();
+    for id in person_entry_names(places) {
+        if reads == MAX_ENTRY_READS {
+            omitted += 1;
+            continue;
+        }
+        reads += 1;
+        let Some(text) = person_entry(places, &id) else {
+            continue;
+        };
+        let keys = desktop_keys(&text);
+        let shown = keys.listed(path, places);
+        if shown && listed == MAX_ENTRIES {
+            omitted += 1;
+            continue;
+        }
+        let icon = keys.icon.map(str::to_string);
+        let entry = if shown {
+            let file = places.home.join(APPLICATIONS).join(&id);
+            PersonEntry::listed(id, file, text)
+        } else {
+            PersonEntry::unlisted(id)
+        };
+        let cost = serde_json::to_string(&entry)?.len() + 1;
+        if cost > budget {
+            omitted += 1;
+            continue;
+        }
+        budget -= cost;
+        entries.push(entry);
+        if shown {
+            listed += 1;
+            names.extend(icon);
+        }
+    }
+    names.extend(system_icon_names(places));
+    let mut lookup = Lookup::new(places, MAX_ICON_LOOKUPS);
+    let mut icons = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    for name in names {
+        if icons.len() == MAX_ICONS || !seen.insert(name.clone()) {
+            continue;
+        }
+        let Some(rgba) = lookup.icon(&name) else {
+            continue;
+        };
+        let icon = WireIcon {
+            width: ICON_EDGE as usize,
+            height: ICON_EDGE as usize,
+            rgba: base64::engine::general_purpose::STANDARD.encode(rgba),
+        };
+        let cost = serde_json::to_string(&icon)?.len() + name.len() * 6 + 4;
+        if cost > budget {
+            continue;
+        }
+        budget -= cost;
+        icons.insert(name, icon);
+    }
+    Ok(LauncherEntries {
+        entries,
+        icons,
+        omitted,
+        deferred: lookup.deferred,
+    })
+}
+
+/// What the launcher needs of an entry's `[Desktop Entry]` group.
+#[derive(Debug, Default, PartialEq)]
+struct Keys<'a> {
+    kind: Option<&'a str>,
+    name: Option<&'a str>,
+    exec: Option<&'a str>,
+    dbus_activatable: bool,
+    hidden: bool,
+    no_display: bool,
+    icon: Option<&'a str>,
+    try_exec: Option<&'a str>,
+}
+
+impl Keys<'_> {
+    /// Whether the launcher would list the entry: an application, neither
+    /// hidden nor kept from display, with a name and a way to start it, and
+    /// its `TryExec` program on the person's `PATH`.
+    fn listed(&self, path: &str, places: &Places) -> bool {
+        self.kind == Some("Application")
+            && !self.hidden
+            && !self.no_display
+            && self.name.is_some()
+            && (self.exec.is_some() || self.dbus_activatable)
+            && self.try_exec.is_none_or(|program| executable(program, path, places))
+    }
+}
+
+fn desktop_keys(text: &str) -> Keys<'_> {
+    let mut keys = Keys::default();
+    for (key, value) in actions_apps::main_group_pairs(text) {
+        let value = Some(value).filter(|v| !v.is_empty());
+        match key {
+            "Type" => keys.kind = value,
+            "Name" => keys.name = value,
+            "Exec" => keys.exec = value,
+            "DBusActivatable" => keys.dbus_activatable = value == Some("true"),
+            "Hidden" => keys.hidden = value == Some("true"),
+            "NoDisplay" => keys.no_display = value == Some("true"),
+            "Icon" => keys.icon = value,
+            "TryExec" => keys.try_exec = value,
+            _ => {}
+        }
+    }
+    keys
+}
+
+/// Whether `program` is an executable file, by its full path or on the
+/// person's `PATH`, using the shared `TryExec` rule in `crowbar-actions`.
+fn executable(program: &str, path: &str, places: &Places) -> bool {
+    actions_apps::try_exec_runs_with_lstat(program, OsStr::new(path), Some(&places.home), places.lstat)
+}
+
+/// What a path is, following no link at its end.
+fn lstat(path: &Path) -> io::Result<std::fs::Metadata> {
+    std::fs::symlink_metadata(path)
+}
+
+/// Who may own a file that is read.
+#[derive(Clone, Copy)]
+pub(super) enum Owner {
+    /// The system.
+    System,
+    /// Either the person (with the file's one link) or the system.
+    Either,
+}
+
+/// Reads at most `max` bytes of a regular file the `owner` owns.
+fn read_owned(mut file: File, owners: Owners, owner: Owner, max: u64) -> Result<Vec<u8>, String> {
+    let info = file.metadata().map_err(|e| e.to_string())?;
+    let persons = info.uid() == owners.person && info.nlink() == 1;
+    let systems = info.uid() == owners.system;
+    let owned = match owner {
+        Owner::System => systems,
+        Owner::Either => persons || systems,
+    };
+    if !info.file_type().is_file() || !owned {
+        return Err("Not a regular file of the person's own or the system's".into());
+    }
+    if info.len() > max {
+        return Err("The file is too large".into());
+    }
+    let mut data = Vec::new();
+    (&mut file)
+        .take(max + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() as u64 > max {
+        return Err("The file is too large".into());
+    }
+    Ok(data)
+}
+
+/// The file names of the person's entries, sorted, using the shared
+/// personal-directory selection rule in `crowbar-actions`. A folder that is
+/// not there, or is not the person's own, holds none, and the system's icons
+/// are still drawn.
+fn person_entry_names(places: &Places) -> Vec<String> {
+    actions_apps::read_personal_entry_names(&places.home, Path::new(APPLICATIONS), places.uid).unwrap_or_else(|error| {
+        eprintln!("crowbar-launcher: The person's launcher entries cannot be read: {error}");
+        Vec::new()
+    })
+}
+
+/// The person's entry of this file name, if it is a regular file of theirs,
+/// with one link, of at most 64 KiB of UTF-8, using the shared reader in
+/// `crowbar-actions`.
+fn person_entry(places: &Places, name: &str) -> Option<String> {
+    actions_apps::read_personal_entry_text(&places.home, &Path::new(APPLICATIONS).join(name), places.uid)
+}
+
+/// The `Icon=` values the system's entries name, sorted, from the folders and
+/// one level of folders beneath them, but for entries that are hidden or kept
+/// from display. At most `MAX_ENTRY_READS` entries are read.
+fn system_icon_names(places: &Places) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut files = Vec::new();
+    for folder in &places.system_applications {
+        let mut queue = vec![(folder.clone(), 0)];
+        while let Some((dir, depth)) = queue.pop() {
+            let Ok(listing) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in listing.take(MAX_LISTED).flatten() {
+                let path = entry.path();
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() && depth == 0 => queue.push((path, 1)),
+                    // Root's own folder: an entry may be a link to another of root's files.
+                    Ok(kind)
+                        if (kind.is_file() || kind.is_symlink() && path.is_file())
+                            && path.extension().is_some_and(|e| e == "desktop") =>
+                    {
+                        files.push(path);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    for path in files.into_iter().take(MAX_ENTRY_READS) {
+        let Ok((file, _)) = open_regular_nonblock(&path, None) else {
+            continue;
+        };
+        let Ok(data) = read_owned(file, places.owners(), Owner::System, MAX_ENTRY_BYTES) else {
+            continue;
+        };
+        let Ok(text) = std::str::from_utf8(&data) else {
+            continue;
+        };
+        let keys = desktop_keys(text);
+        if let Some(name) = keys.icon.filter(|_| !keys.hidden && !keys.no_display) {
+            names.insert(name.to_string());
+        }
+    }
+    names
+}
+
+#[cfg(test)]
+mod desktop_keys_tests {
+    use super::*;
+
+    #[test]
+    fn the_last_of_a_repeated_key_in_the_main_group_counts_and_an_empty_value_is_none() {
+        let awkward_files = [
+            (
+                "a repeated key",
+                "[Desktop Entry]\nExec=a %u\nExec=b\nName=One\nName=Two\n",
+                Keys {
+                    name: Some("Two"),
+                    exec: Some("b"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "keys before the group",
+                "Name=Before\nExec=x %u\n[Desktop Entry]\nName=A\n",
+                Keys {
+                    name: Some("A"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "a second group",
+                "[Desktop Entry]\nName=A\n[Desktop Action n]\nName=B\nExec=b %U\n",
+                Keys {
+                    name: Some("A"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "the group opened twice",
+                "[Desktop Entry]\nName=A\n[Other]\nName=B\n[Desktop Entry]\nExec=c %u\n",
+                Keys {
+                    name: Some("A"),
+                    exec: Some("c %u"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "comments",
+                "[Desktop Entry]\n#Name=No\n  # Exec=no %u\nName=A\n",
+                Keys {
+                    name: Some("A"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "blank lines",
+                "\n\n[Desktop Entry]\n\n   \nName=A\n\n",
+                Keys {
+                    name: Some("A"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "lines that end in a carriage return",
+                "[Desktop Entry]\r\nName=A\r\nExec=a %U\r\n",
+                Keys {
+                    name: Some("A"),
+                    exec: Some("a %U"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "space around the group, a key, and a value",
+                "  [Desktop Entry]  \n\tName\t=\tA B\t\n Exec = a  %u \n",
+                Keys {
+                    name: Some("A B"),
+                    exec: Some("a  %u"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "a line with no equals sign",
+                "[Desktop Entry]\nName\nExec=a\n",
+                Keys {
+                    exec: Some("a"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "a bracket that is never closed",
+                "[Desktop Entry]\nName=A\n[oops\nExec=a %u\n",
+                Keys {
+                    name: Some("A"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "an unclosed bracket that holds a key",
+                "[Desktop Entry]\n[Exec=a %u\nName=A\n",
+                Keys::default(),
+            ),
+            (
+                "text after the group's name",
+                "[Desktop Entry] again\nName=A\nExec=a %u\n",
+                Keys::default(),
+            ),
+            (
+                "empty values and an empty key",
+                "[Desktop Entry]\nName=\nExec=\n=x\n",
+                Keys::default(),
+            ),
+            (
+                "a name in another language",
+                "[Desktop Entry]\nName[fr]=Un\nName=A\nName[en_US]=B\n",
+                Keys {
+                    name: Some("A"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "an equals sign in a value",
+                "[Desktop Entry]\nExec=env A=b app %u\n",
+                Keys {
+                    exec: Some("env A=b app %u"),
+                    ..Keys::default()
+                },
+            ),
+            (
+                "a repeated key with space around it",
+                "[Desktop Entry]\nDBusActivatable=false\nDBusActivatable = true \n",
+                Keys {
+                    dbus_activatable: true,
+                    ..Keys::default()
+                },
+            ),
+            (
+                "no newline at the end",
+                "[Desktop Entry]\nName=A",
+                Keys {
+                    name: Some("A"),
+                    ..Keys::default()
+                },
+            ),
+            ("an empty file", "", Keys::default()),
+        ];
+        for (class, text, keys) in awkward_files {
+            assert_eq!(desktop_keys(text), keys, "{class}: {text:?}");
+        }
+        let long = "x".repeat(100_000);
+        let text = format!("[Desktop Entry]\nName={long}\nExec=a %u\n");
+        let keys = Keys {
+            name: Some(&long),
+            exec: Some("a %u"),
+            ..Keys::default()
+        };
+        assert_eq!(desktop_keys(&text), keys);
+    }
+}

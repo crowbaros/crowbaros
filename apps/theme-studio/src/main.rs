@@ -1,26 +1,33 @@
 // SPDX-License-Identifier: MIT
 #[cfg(feature = "ui")]
 mod ui;
-fn main() {
+fn main() -> std::process::ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "--version") {
         println!("crowbaros-theme-studio {}", env!("CARGO_PKG_VERSION"));
-        return;
+        return std::process::ExitCode::SUCCESS;
     }
     if !args.is_empty() {
         let result =
             crowbar_theme::ThemeStore::for_user().and_then(|store| crowbaros_theme_studio::command(&args, &store));
-        match result {
-            Ok(text) => println!("{text}"),
+        return match result {
+            Ok(text) => {
+                println!("{text}");
+                std::process::ExitCode::SUCCESS
+            }
             Err(error) => {
                 eprintln!("{error}");
-                std::process::exit(1);
+                std::process::ExitCode::FAILURE
             }
-        }
-        return;
+        };
     }
     #[cfg(feature = "ui")]
-    ui::run();
+    {
+        ui::run()
+    }
     #[cfg(not(feature = "ui"))]
-    eprintln!("This build supports headless commands only.");
+    {
+        eprintln!("This build supports headless commands only.");
+        std::process::ExitCode::SUCCESS
+    }
 }

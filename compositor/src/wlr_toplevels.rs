@@ -3,7 +3,7 @@
 //!
 //! A second list of the windows a thread may see, beside
 //! `ext_foreign_toplevel_list_v1`, for the tools written for it. It lists the
-//! same windows, kept in step by the same reconcile (`capture.rs`). Its
+//! same windows, kept in step by the same reconcile (`capture/reconcile.rs`). Its
 //! `activate` gives the window the thread's Agent's keyboard, through the
 //! same op as `crowbar_agent_ops_v1.give_keyboard`, and never moves the
 //! person's. A handle shows `activated` while its window has the thread's
@@ -27,58 +27,15 @@ use fulcrum_wire::{
 use crate::{
     State,
     capture::WindowVisMeta,
-    client::{ClientId, ObjectKind, ProtocolError},
-    control::window_id,
+    client::{ObjectKind, ProtocolError},
     limits::CLIENT_TOPLEVEL_LISTS,
-    surface::SurfaceId,
+    model::{
+        ids::{ClientId, SurfaceId, WlrHandleId, WlrManagerId},
+        wlr_toplevels::{Handle, Manager},
+    },
 };
 
 pub(crate) const WLR_TOPLEVEL_MANAGER_VERSION: u32 = 3;
-
-pub(crate) type WlrManagerId = u64;
-pub(crate) type WlrHandleId = u64;
-
-struct Manager {
-    client: ClientId,
-    object: u32,
-    version: u32,
-    thread_socket: u64,
-    /// The handle for each window this manager lists. `None` remembers that
-    /// the client destroyed a live handle while its window stayed in sight,
-    /// so the window is not announced again until it leaves and comes back,
-    /// as for `ext_foreign_toplevel_list_v1`.
-    handles: HashMap<SurfaceId, Option<WlrHandleId>>,
-}
-
-struct Handle {
-    manager: WlrManagerId,
-    client: ClientId,
-    object: u32,
-    thread_socket: u64,
-    surface: SurfaceId,
-    closed: bool,
-    title: String,
-    app_id: String,
-    activated: bool,
-}
-
-#[derive(Default)]
-pub(crate) struct WlrToplevels {
-    managers: HashMap<WlrManagerId, Manager>,
-    handles: HashMap<WlrHandleId, Handle>,
-    next_id: u64,
-}
-
-impl WlrToplevels {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.managers.is_empty() && self.handles.values().all(|h| h.closed)
-    }
-
-    fn next(&mut self) -> u64 {
-        self.next_id += 1;
-        self.next_id
-    }
-}
 
 impl State {
     /// Checks the client's limit before a manager is bound.
@@ -101,8 +58,7 @@ impl State {
             });
         }
         if self
-            .clients
-            .get(&client_id)
+            .client(client_id)
             .and_then(|c| c.identity.thread_socket())
             .is_none()
         {
@@ -123,7 +79,7 @@ impl State {
         version: u32,
         manager: WlrManagerId,
     ) {
-        let Some(thread_socket) = self.clients.get(&client_id).and_then(|c| c.identity.thread_socket()) else {
+        let Some(thread_socket) = self.client(client_id).and_then(|c| c.identity.thread_socket()) else {
             return;
         };
         self.wlr_toplevels.managers.insert(
@@ -149,39 +105,10 @@ impl State {
     ) {
         let zwlr_foreign_toplevel_manager_v1::Request::Stop = request;
         self.wlr_toplevels.managers.remove(&manager);
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.send(object, zwlr_foreign_toplevel_manager_v1::Event::Finished);
             // `finished` is a destructor: the object is gone.
             client.destroy(object);
-        }
-    }
-
-    pub(crate) fn wlr_toplevel_handle_request(
-        &mut self,
-        handle: WlrHandleId,
-        request: zwlr_foreign_toplevel_handle_v1::Request,
-    ) {
-        match request {
-            zwlr_foreign_toplevel_handle_v1::Request::Activate { seat: _ } => {
-                let Some((thread_socket, surface, closed)) = self
-                    .wlr_toplevels
-                    .handles
-                    .get(&handle)
-                    .map(|h| (h.thread_socket, h.surface, h.closed))
-                else {
-                    return;
-                };
-                if closed {
-                    return;
-                }
-                let Some(thread) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
-                    return;
-                };
-                self.give_keyboard_in_order(&thread, &window_id(surface), None);
-            }
-            zwlr_foreign_toplevel_handle_v1::Request::Destroy => self.forget_wlr_toplevel_handle(handle),
-            // Arranging is not this protocol's on a thread's socket.
-            _ => {}
         }
     }
 
@@ -230,7 +157,7 @@ impl State {
             if let Some(h) = self.wlr_toplevels.handles.get_mut(&handle) {
                 h.closed = true;
                 let (cid, obj) = (h.client, h.object);
-                if let Some(client) = self.clients.get_mut(&cid) {
+                if let Some(client) = self.client_mut(cid) {
                     client.send(obj, zwlr_foreign_toplevel_handle_v1::Event::Closed);
                 }
             }
@@ -249,7 +176,7 @@ impl State {
         let Some(thread) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
             return;
         };
-        let keyboard_window = self.agent_input.threads.get(&thread).and_then(|st| st.keyboard_window);
+        let keyboard_window = self.agent_thread(&thread).and_then(|st| st.keyboard_window);
         let visible: Vec<&WindowVisMeta> = meta.iter().filter(|m| self.thread_can_see_meta(&thread, m)).collect();
 
         let gone: Vec<(SurfaceId, Option<WlrHandleId>)> = self.wlr_toplevels.managers[&manager_id]
@@ -270,7 +197,7 @@ impl State {
             {
                 h.closed = true;
                 let (cid, obj) = (h.client, h.object);
-                if let Some(client) = self.clients.get_mut(&cid) {
+                if let Some(client) = self.client_mut(cid) {
                     client.send(obj, zwlr_foreign_toplevel_handle_v1::Event::Closed);
                 }
             }
@@ -298,7 +225,7 @@ impl State {
                 h.app_id = m.app_id.clone();
                 h.activated = activated;
                 let (cid, obj) = (h.client, h.object);
-                if let Some(client) = self.clients.get_mut(&cid) {
+                if let Some(client) = self.client_mut(cid) {
                     if title {
                         client.send(
                             obj,
@@ -326,7 +253,7 @@ impl State {
                 continue;
             }
             let handle = self.wlr_toplevels.next();
-            let object = match self.clients.get_mut(&client_id) {
+            let object = match self.client_mut(client_id) {
                 Some(client) => match client.create_server_object(
                     Cow::Borrowed(zwlr_foreign_toplevel_handle_v1::NAME),
                     Some(&zwlr_foreign_toplevel_handle_v1::INFO),
@@ -355,7 +282,7 @@ impl State {
             if let Some(manager) = self.wlr_toplevels.managers.get_mut(&manager_id) {
                 manager.handles.insert(m.surface, Some(handle));
             }
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.send(
                     manager_object,
                     zwlr_foreign_toplevel_manager_v1::Event::Toplevel {

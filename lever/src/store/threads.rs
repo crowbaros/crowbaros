@@ -5,6 +5,7 @@ use super::records::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
+use crowbar_protocol::lever::{ActState, SubagentState, ThreadState, TurnOrigin, TurnState};
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
 
@@ -39,24 +40,6 @@ impl Store {
             .optional()
             .map_err(|e| format!("could not read thread harness instance: {e}"))?;
         Ok(inst.unwrap_or_else(|| OPENCODE_INSTANCE_ID.to_string()))
-    }
-    pub(super) fn create_thread(&self, id: &str, thread: &NewThread<'_>, now: i64) -> Result<(), String> {
-        self.conn
-            .execute(
-                "INSERT INTO threads (id, title, cwd, harness_instance, harness_name, mode, created_at, updated_at) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
-                params![
-                    id,
-                    thread.title,
-                    thread.cwd,
-                    thread.harness_instance,
-                    thread.harness_name,
-                    thread.mode,
-                    now
-                ],
-            )
-            .map_err(|e| format!("could not create thread: {e}"))?;
-        Ok(())
     }
 
     pub fn thread_meta(&self, thread_id: &str) -> Result<Option<ThreadMeta>, String> {
@@ -370,7 +353,10 @@ impl Store {
 
     /// Records a newly discovered external session as a thread whose history
     /// will be read from the harness when opened (`needs_history = 1`).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "row insertion helper maps directly onto threads table columns"
+    )]
     pub fn create_discovered_thread(
         &self,
         id: &str,
@@ -478,7 +464,7 @@ impl Store {
                             turn_number,
                             safe_message.as_ref(),
                             safe_answer.as_ref(),
-                            turn.origin.as_deref(),
+                            turn.origin.as_ref().map(TurnOrigin::as_str),
                             created_at,
                             turn_time,
                         ],
@@ -744,10 +730,12 @@ impl Store {
             .map_err(|e| format!("could not prepare thread list query: {e}"))?;
         let rows = stmt
             .query_map([], |r| {
-                let turn_state: String = r.get::<_, Option<String>>(7)?.unwrap_or_else(|| "idle".to_string());
+                let turn_state = r
+                    .get::<_, Option<String>>(7)?
+                    .map_or(ThreadState::Idle, ThreadState::from);
                 let subagent_working: bool = r.get(12)?;
-                let working = turn_state == "working" || subagent_working;
-                let state = if working { "working".to_string() } else { turn_state };
+                let working = turn_state == ThreadState::Working || subagent_working;
+                let state = if working { ThreadState::Working } else { turn_state };
                 Ok(ThreadSummary {
                     archived: r.get(10)?,
                     id: r.get(0)?,
@@ -891,12 +879,12 @@ impl Store {
                     context,
                     shares,
                     answer: r.get(4)?,
-                    state: r.get(5)?,
+                    state: TurnState::from(r.get::<_, String>(5)?),
                     error: r.get(6)?,
                     mode: r.get(7)?,
                     started: r.get(8)?,
                     ended: r.get(9)?,
-                    origin: r.get(10)?,
+                    origin: r.get::<_, Option<String>>(10)?.map(TurnOrigin::from),
                     acts: Vec::new(),
                     requests: Vec::new(),
                     share_requests: Vec::new(),
@@ -927,7 +915,7 @@ impl Store {
                         id: r.get(1)?,
                         kind: r.get(2)?,
                         title: r.get(3)?,
-                        state: r.get(4)?,
+                        state: ActState::from(r.get::<_, String>(4)?),
                         detail: r.get(5)?,
                         at: r.get::<_, Option<i64>>(6)?.map(|at| at as u64),
                     },
@@ -986,7 +974,7 @@ impl Store {
                     SubagentRecord {
                         id: r.get(1)?,
                         title: r.get(2)?,
-                        state: r.get(3)?,
+                        state: SubagentState::from(r.get::<_, String>(3)?),
                         error: r.get(4)?,
                         started: r.get(5)?,
                         ended: r.get(6)?,
@@ -1039,8 +1027,10 @@ impl Store {
             }
         }
 
-        let working = turns.last().is_some_and(|t| t.state == "working")
-            || turns.iter().any(|t| t.subagents.iter().any(|s| s.state == "working"));
+        let working = turns.last().is_some_and(|t| t.state == TurnState::Working)
+            || turns
+                .iter()
+                .any(|t| t.subagents.iter().any(|s| s.state == SubagentState::Working));
         Ok(Some(ThreadRecord {
             id,
             title,

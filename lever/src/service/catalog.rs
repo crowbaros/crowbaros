@@ -1,36 +1,36 @@
 //! Per-instance cached harness catalog state (Models, Modes, Efforts, Commands,
 //! steering capability) and the peer requests that query or mutate them.
 
-use super::turns::TurnDispatch;
 use super::wire::{
-    ACTIVITY, Broadcast, Effects, NO_MODEL_MESSAGE, PeerReply, RequestOutcome, STARTING_MODES, commands_json,
-    default_cwd, efforts_reply_json, error_json, error_outcome, models_event_json, models_reply_json, store_failed,
+    ACTIVITY, Broadcast, Effects, NO_MODEL_MESSAGE, PeerReply, RequestOutcome, ThreadChange, commands_wire,
+    default_cwd, efforts_reply, error_outcome, error_reply, models_event, models_reply, store_failed, thread_updated,
     unix_now,
 };
 use super::{HarnessKey, Service};
+use crate::factory;
 use crate::harness::{self, EffortOption, EffortSelector, HarnessCommand, ModelCatalog};
 use crate::log::Log;
-use crowbar_ipc::protocol::{HarnessKind, InstanceState};
-use serde_json::{Value, json};
+use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, InstanceState, Reply as WireReply, STARTING_MODES};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// A mode the person set between turns, sent to the thread's live session:
 /// it is the thread's once the session takes it, so a turn the harness begins
 /// meanwhile runs, and is recorded, in the mode the session is in.
-pub(super) struct PendingSetMode {
+struct PendingSetMode {
     /// Peer waiting for the reply, or `None` if it went away.
-    pub(super) peer_id: Option<u64>,
-    pub(super) thread_id: String,
-    pub(super) mode: String,
+    peer_id: Option<u64>,
+    thread_id: String,
+    mode: String,
     /// The mode the thread had, which the session goes back to if the
     /// record cannot take the new one.
-    pub(super) previous: String,
+    previous: String,
     /// The session is going back to `mode`, the thread's still, after the
     /// record did not take another.
-    pub(super) reverting: bool,
+    reverting: bool,
 }
 
+/// A change of a thread's Model that waits on its harness.
 pub(super) struct PendingSetModel {
     /// Peer waiting for the reply, or `None` if that peer disconnected while
     /// `session/set_config_option` was already in flight on the harness.
@@ -40,57 +40,57 @@ pub(super) struct PendingSetModel {
     pub(super) model: String,
     /// True when `session/set_config_option` is already in flight on an active
     /// session; false when waiting on the harness's Model catalogue probe.
-    pub(super) in_flight_on_session: bool,
+    in_flight_on_session: bool,
 }
 
 /// Cached catalog state for one harness instance.
 #[derive(Default)]
-pub(super) struct InstanceCatalog {
-    pub(super) model_catalog: Option<ModelCatalog>,
+struct InstanceCatalog {
+    model_catalog: Option<ModelCatalog>,
     /// True when `models` with `refresh: true` arrived while this instance's
     /// probe harness was busy, so Lever restarts and re-probes Models as soon
     /// as active work finishes.
-    pub(super) models_refresh_pending: bool,
+    models_refresh_pending: bool,
     /// Peers waiting for a `models` reply on this instance: `(peer_id, include_hidden)`.
-    pub(super) pending_models: Vec<(u64, bool)>,
+    pending_models: Vec<(u64, bool)>,
     /// The harness last started for this instance says it can take a message
     /// into a turn under way.
-    pub(super) steering: bool,
+    steering: bool,
     /// The effort levels of each Model, as this instance's harness said them.
     /// A Model with none has an empty list.
-    pub(super) efforts: HashMap<String, Vec<EffortOption>>,
+    efforts: HashMap<String, Vec<EffortOption>>,
     /// Peers that wait for a Model's effort levels on this instance.
-    pub(super) pending_efforts: Vec<(u64, String)>,
+    pending_efforts: Vec<(u64, String)>,
     /// The commands this instance's probe session last reported.
-    pub(super) commands: Option<Vec<HarnessCommand>>,
+    commands: Option<Vec<HarnessCommand>>,
     /// Whether this instance's probe harness has already completed a probe for
     /// what it offers.
-    pub(super) commands_probed: bool,
+    commands_probed: bool,
     /// What this instance offers is to be read once its probe harness is initialized.
-    pub(super) probe_wanted: bool,
+    probe_wanted: bool,
 }
 
 #[derive(Default)]
 pub(super) struct CatalogState {
-    pub(super) by_instance: HashMap<String, InstanceCatalog>,
+    by_instance: HashMap<String, InstanceCatalog>,
     /// Commands each thread's own session last reported.
-    pub(super) thread_commands: HashMap<String, Vec<HarnessCommand>>,
-    pub(super) pending_set_models: Vec<PendingSetModel>,
-    pub(super) pending_set_modes: Vec<PendingSetMode>,
+    thread_commands: HashMap<String, Vec<HarnessCommand>>,
+    pending_set_models: Vec<PendingSetModel>,
+    pending_set_modes: Vec<PendingSetMode>,
     /// Threads whose effort was saved via `set-effort` while idle and has not
     /// yet been applied to the harness session on the next turn.
-    pub(super) pending_effort_threads: HashSet<String>,
+    pending_effort_threads: HashSet<String>,
     /// Threads whose session the harness is setting to a mode or effort with
     /// no turn waiting on it.
-    pub(super) modes_in_flight: Vec<(String, Instant)>,
+    modes_in_flight: Vec<(String, Instant)>,
 }
 
 impl CatalogState {
-    pub(super) fn instance(&self, instance_id: &str) -> Option<&InstanceCatalog> {
+    fn instance(&self, instance_id: &str) -> Option<&InstanceCatalog> {
         self.by_instance.get(instance_id)
     }
 
-    pub(super) fn instance_mut(&mut self, instance_id: &str) -> &mut InstanceCatalog {
+    fn instance_mut(&mut self, instance_id: &str) -> &mut InstanceCatalog {
         self.by_instance.entry(instance_id.to_string()).or_default()
     }
 
@@ -171,35 +171,251 @@ impl CatalogState {
     }
 
     pub(super) fn fail_pending_probe(&mut self, instance_id: &str, message: &str, replies: &mut Vec<PeerReply>) {
+        self.refuse_probe_waiters(instance_id, ErrorCode::HarnessError, message, replies);
+    }
+
+    /// Refuses each peer that waits on an instance's probe harness: for its
+    /// Models, for a Model's effort levels, or to set a thread's Model once
+    /// the Models are read.
+    pub(super) fn refuse_probe_waiters(
+        &mut self,
+        instance_id: &str,
+        code: ErrorCode,
+        message: &str,
+        replies: &mut Vec<PeerReply>,
+    ) {
         if let Some(cat) = self.by_instance.get_mut(instance_id) {
             for (peer_id, _) in cat.pending_models.drain(..) {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_json("harness-error", message),
+                    message: error_reply(code.clone(), message),
                     subscribe: None,
                 });
             }
             for (peer_id, _) in cat.pending_efforts.drain(..) {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_json("harness-error", message),
+                    message: error_reply(code.clone(), message),
                     subscribe: None,
                 });
             }
         }
-        let mut remaining_set_models = Vec::new();
-        for item in self.pending_set_models.drain(..) {
+        self.refuse_set_models_waiting_on_models(instance_id, &code, message, replies);
+    }
+
+    /// Refuses each peer that waits for an instance's Models, or to set a
+    /// thread's Model once they are read. A peer that waits for a Model's
+    /// effort levels waits on.
+    pub(super) fn refuse_models_waiters(
+        &mut self,
+        instance_id: &str,
+        code: ErrorCode,
+        message: &str,
+        replies: &mut Vec<PeerReply>,
+    ) {
+        if let Some(cat) = self.by_instance.get_mut(instance_id) {
+            for (peer_id, _) in cat.pending_models.drain(..) {
+                replies.push(PeerReply {
+                    peer_id,
+                    message: error_reply(code.clone(), message),
+                    subscribe: None,
+                });
+            }
+        }
+        self.refuse_set_models_waiting_on_models(instance_id, &code, message, replies);
+    }
+
+    fn refuse_set_models_waiting_on_models(
+        &mut self,
+        instance_id: &str,
+        code: &ErrorCode,
+        message: &str,
+        replies: &mut Vec<PeerReply>,
+    ) {
+        let mut remaining = Vec::new();
+        for item in std::mem::take(&mut self.pending_set_models) {
             if item.in_flight_on_session || item.instance_id != instance_id {
-                remaining_set_models.push(item);
+                remaining.push(item);
             } else if let Some(peer_id) = item.peer_id {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_json("harness-error", message),
+                    message: error_reply(code.clone(), message),
                     subscribe: None,
                 });
             }
         }
-        self.pending_set_models = remaining_set_models;
+        self.pending_set_models = remaining;
+    }
+
+    /// Takes the peers that wait for an instance's Models, each with whether
+    /// it asked for the hidden ones too.
+    pub(super) fn take_models_waiters(&mut self, instance_id: &str) -> Vec<(u64, bool)> {
+        self.by_instance
+            .get_mut(instance_id)
+            .map(|c| std::mem::take(&mut c.pending_models))
+            .unwrap_or_default()
+    }
+
+    /// Takes each change of a thread's Model that waited for an instance's
+    /// Models to be read, in the order they were asked.
+    pub(super) fn take_set_models_waiting_on_models(&mut self, instance_id: &str) -> Vec<PendingSetModel> {
+        let mut waiting = Vec::new();
+        let mut remaining = Vec::new();
+        for item in std::mem::take(&mut self.pending_set_models) {
+            if item.in_flight_on_session || item.instance_id != instance_id {
+                remaining.push(item);
+            } else {
+                waiting.push(item);
+            }
+        }
+        self.pending_set_models = remaining;
+        waiting
+    }
+
+    /// Takes the change of Model that is on its way to a thread's session.
+    pub(super) fn take_set_model_on_session(&mut self, thread_id: &str) -> Option<PendingSetModel> {
+        let pos = self
+            .pending_set_models
+            .iter()
+            .position(|p| p.in_flight_on_session && p.thread_id == thread_id)?;
+        Some(self.pending_set_models.remove(pos))
+    }
+
+    /// Lets go of a change of Model on its way to a thread's session that
+    /// no peer waits on.
+    pub(super) fn forget_unwatched_set_model(&mut self, thread_id: &str) {
+        if let Some(pos) = self
+            .pending_set_models
+            .iter()
+            .position(|p| p.in_flight_on_session && p.peer_id.is_none() && p.thread_id == thread_id)
+        {
+            self.pending_set_models.remove(pos);
+        }
+    }
+
+    /// Keeps a thread held until its session answers a change of Model that
+    /// no peer waits on.
+    pub(super) fn hold_for_set_model(&mut self, instance_id: String, thread_id: &str, model: String) {
+        self.pending_set_models.push(PendingSetModel {
+            peer_id: None,
+            instance_id,
+            thread_id: thread_id.to_string(),
+            model,
+            in_flight_on_session: true,
+        });
+    }
+
+    /// What an instance's probe harness, now initialized, is to read:
+    /// whether its Models, and each Model whose effort levels a peer waits
+    /// for.
+    pub(super) fn take_probe_wants(&mut self, instance_id: &str) -> (bool, Vec<String>) {
+        let pending_set_for_inst = self
+            .pending_set_models
+            .iter()
+            .any(|p| !p.in_flight_on_session && p.instance_id == instance_id);
+        let cat = self.instance_mut(instance_id);
+        let needs = std::mem::take(&mut cat.probe_wanted) || !cat.pending_models.is_empty() || pending_set_for_inst;
+        let models: Vec<String> = cat.pending_efforts.iter().map(|(_, m)| m.clone()).collect();
+        (needs, models)
+    }
+
+    /// Nothing waits to be read by an instance's probe harness, which is
+    /// gone.
+    pub(super) fn probe_harness_gone(&mut self, instance_id: &str) {
+        if let Some(cat) = self.by_instance.get_mut(instance_id) {
+            cat.probe_wanted = false;
+            cat.models_refresh_pending = false;
+        }
+    }
+
+    /// Notes that an instance's probe harness has read what it offers.
+    pub(super) fn note_offer_read(&mut self, instance_id: &str) {
+        self.instance_mut(instance_id).commands_probed = true;
+    }
+
+    /// Whether the harness last started for an instance can take a message
+    /// into a turn under way.
+    pub(super) fn steering(&self, instance_id: &str) -> bool {
+        self.instance(instance_id).is_some_and(|c| c.steering)
+    }
+
+    /// Keeps whether the harness last started for an instance can take a
+    /// message into a turn under way.
+    pub(super) fn note_steering(&mut self, instance_id: &str, steering: bool) {
+        self.instance_mut(instance_id).steering = steering;
+    }
+
+    /// Keeps the effort levels an instance's harness says a Model has.
+    pub(super) fn note_efforts(&mut self, instance_id: &str, model: String, levels: Vec<EffortOption>) {
+        self.instance_mut(instance_id).efforts.insert(model, levels);
+    }
+
+    /// Takes the peers that wait for a Model's effort levels on an instance.
+    pub(super) fn take_efforts_waiters(&mut self, instance_id: &str, model: &str) -> Vec<u64> {
+        self.by_instance
+            .get_mut(instance_id)
+            .map(|cat| {
+                let w: Vec<u64> = cat
+                    .pending_efforts
+                    .iter()
+                    .filter(|(_, wanted)| *wanted == model)
+                    .map(|(peer_id, _)| *peer_id)
+                    .collect();
+                cat.pending_efforts.retain(|(_, wanted)| *wanted != model);
+                w
+            })
+            .unwrap_or_default()
+    }
+
+    /// Keeps the commands a thread's session reports, and gives them back
+    /// when they are not the ones it held.
+    pub(super) fn note_thread_commands(
+        &mut self,
+        thread_id: &str,
+        commands: Vec<HarnessCommand>,
+    ) -> Option<&[HarnessCommand]> {
+        if self.thread_commands.get(thread_id) == Some(&commands) {
+            return None;
+        }
+        self.thread_commands.insert(thread_id.to_string(), commands);
+        self.thread_commands.get(thread_id).map(Vec::as_slice)
+    }
+
+    /// Keeps the commands an instance's probe session reports, and gives
+    /// them back when they are not the ones it held.
+    pub(super) fn note_instance_commands(
+        &mut self,
+        instance_id: &str,
+        commands: Vec<HarnessCommand>,
+    ) -> Option<&[HarnessCommand]> {
+        let cat = self.instance_mut(instance_id);
+        if cat.commands.as_ref() == Some(&commands) {
+            return None;
+        }
+        cat.commands = Some(commands);
+        cat.commands.as_deref()
+    }
+
+    /// Whether a thread's effort, saved while it was idle, has yet to reach
+    /// its session.
+    pub(super) fn has_pending_effort(&self, thread_id: &str) -> bool {
+        self.pending_effort_threads.contains(thread_id)
+    }
+
+    /// A thread's saved effort no longer waits to reach its session.
+    pub(super) fn forget_pending_effort(&mut self, thread_id: &str) {
+        self.pending_effort_threads.remove(thread_id);
+    }
+
+    /// Notes that a thread's session was asked for a mode or effort with no
+    /// turn waiting on it.
+    pub(super) fn mode_asked(&mut self, thread_id: &str) {
+        self.modes_in_flight.push((thread_id.to_string(), Instant::now()));
+    }
+
+    /// A thread's session is no longer being set to a mode or effort.
+    pub(super) fn mode_settled(&mut self, thread_id: &str) {
+        self.modes_in_flight.retain(|(t, _)| t != thread_id);
     }
 
     pub(super) fn fail_pending_for_thread(&mut self, thread_id: &str, message: &str, replies: &mut Vec<PeerReply>) {
@@ -209,7 +425,7 @@ impl CatalogState {
                 if let Some(peer_id) = item.peer_id {
                     replies.push(PeerReply {
                         peer_id,
-                        message: error_json("harness-error", message),
+                        message: error_reply(ErrorCode::HarnessError, message),
                         subscribe: None,
                     });
                 }
@@ -225,7 +441,7 @@ impl CatalogState {
                 if let Some(peer_id) = item.peer_id {
                     replies.push(PeerReply {
                         peer_id,
-                        message: error_json("harness-error", message),
+                        message: error_reply(ErrorCode::HarnessError, message),
                         subscribe: None,
                     });
                 }
@@ -273,11 +489,6 @@ impl Service {
             .to_string()
     }
 
-    pub(super) fn free_hosted_models_for(&self, instance_id: &str) -> bool {
-        self.instance_config(instance_id)
-            .is_some_and(|i| i.kind == HarnessKind::OpenCode && i.free_hosted_models)
-    }
-
     /// Free hosted Models flag for the default/primary OpenCode instance (for
     /// `status` and backwards compatibility).
     pub(super) fn free_hosted_models(&self) -> bool {
@@ -285,15 +496,11 @@ impl Service {
             .is_some_and(|id| self.free_hosted_models_for(&id))
     }
 
-    pub(super) fn instance_provider_models_seen(&self, instance_id: &str) -> bool {
-        self.store.instance_provider_models_seen(instance_id).unwrap_or(false)
-    }
-
     /// Whether the person has at least one enabled harness instance ready with
     /// a Model source (free hosted Models enabled, signed in, an ACP command,
     /// or a harness known to offer Models), without starting an idle harness.
     pub(super) fn models_chosen(&self) -> bool {
-        let settings = self.instances.settings.settings();
+        let settings = self.instances.settings();
         for inst in settings.enabled_instances() {
             if let Some(cat) = self.catalog.instance(&inst.id).and_then(|c| c.model_catalog.as_ref()) {
                 if !cat.supported || !cat.models.is_empty() || !inst.models.added.is_empty() {
@@ -301,7 +508,7 @@ impl Service {
                 }
                 continue;
             }
-            if inst.kind == HarnessKind::OpenCode && inst.free_hosted_models {
+            if factory::describe(inst.kind).supports_free_hosted_models && inst.free_hosted_models {
                 return true;
             }
             let st = self.instance_status(inst);
@@ -334,10 +541,7 @@ impl Service {
         if self.any_free_models_stale_for(instance_id) {
             return false;
         }
-        let supports_modes = self
-            .harnesses
-            .values()
-            .any(|s| s.instance_id == instance_id && s.harness.capabilities().supports_modes);
+        let supports_modes = self.any_harness_supports_modes_for(instance_id);
         let slot = self.catalog.instance_mut(instance_id);
         if !update_default
             && let Some(existing) = &slot.model_catalog
@@ -370,30 +574,22 @@ impl Service {
         {
             let models = self.customized_models_for(instance_id, &current, false);
             let free = self.free_hosted_models_for(instance_id);
-            let steering = self.catalog.instance(instance_id).is_some_and(|c| c.steering);
+            let steering = self.catalog.steering(instance_id);
             effects.broadcasts.push(Broadcast {
                 thread_id: ACTIVITY.to_string(),
-                message: models_event_json(Some(instance_id), &current, models, free, steering),
+                message: models_event(Some(instance_id), &current, models, free, steering),
             });
         }
     }
 
-    pub(super) fn handle_models(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
-        let refresh = match value.get("refresh") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(b)) => *b,
-            _ => return error_outcome("invalid-request", "Expected refresh to be a boolean."),
-        };
-        let include_hidden = match value.get("include_hidden") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(b)) => *b,
-            _ => return error_outcome("invalid-request", "Expected include_hidden to be a boolean."),
-        };
-        let requested_instance = match value.get("instance") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => return error_outcome("invalid-request", "Expected instance to be a non-empty string or null."),
-        };
+    pub(super) fn handle_models(
+        &mut self,
+        peer_id: u64,
+        requested_instance: Option<&str>,
+        refresh: bool,
+        include_hidden: bool,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let inst = match self.resolve_query_instance(requested_instance) {
             Ok(inst) => inst,
             Err(outcome) => return outcome,
@@ -402,7 +598,7 @@ impl Service {
 
         if self.any_free_models_stale_for(&instance_id) {
             return error_outcome(
-                "working",
+                ErrorCode::Working,
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
@@ -413,14 +609,14 @@ impl Service {
             .and_then(|c| c.model_catalog.as_ref())
             .is_some_and(|c| c.supported && c.models.is_empty());
         if (refresh || empty_cached) && !self.slot_has_active_work(&probe_key) {
-            if self.harnesses.contains_key(&probe_key) {
+            if self.probe_harness(&instance_id).is_some() {
                 self.stop_harness_slot(&probe_key, "to refresh Models", log);
             }
             if let Some(cat) = self.catalog.by_instance.get_mut(&instance_id) {
                 cat.model_catalog = None;
                 cat.efforts.clear();
             }
-        } else if refresh && self.harnesses.contains_key(&probe_key) {
+        } else if refresh && self.probe_harness(&instance_id).is_some() {
             self.catalog.instance_mut(&instance_id).models_refresh_pending = true;
         }
         if !refresh
@@ -432,15 +628,15 @@ impl Service {
         {
             let models = self.customized_models_for(&instance_id, &catalog, include_hidden);
             let free = self.free_hosted_models_for(&instance_id);
-            let steering = self.catalog.instance(&instance_id).is_some_and(|c| c.steering);
+            let steering = self.catalog.steering(&instance_id);
             return RequestOutcome {
-                reply: Some(models_reply_json(Some(&instance_id), &catalog, models, free, steering)),
+                reply: Some(models_reply(Some(&instance_id), &catalog, models, free, steering)),
                 subscribe: None,
                 broadcasts: Vec::new(),
             };
         }
         if let Err(err) = self.ensure_harness(probe_key.clone(), &instance_id, log) {
-            return error_outcome("harness-error", &err);
+            return error_outcome(ErrorCode::HarnessError, &err);
         }
         self.clear_idle_since(&probe_key);
         self.catalog
@@ -474,30 +670,25 @@ impl Service {
         }
     }
 
-    pub(super) fn handle_commands(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        let thread_id = match value.get("thread") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.is_empty() => Some(s.as_str()),
-            _ => return error_outcome("invalid-request", "Expected thread to be a string or null."),
-        };
-        let requested_instance = match value.get("instance") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => return error_outcome("invalid-request", "Expected instance to be a non-empty string or null."),
-        };
+    pub(super) fn handle_commands(
+        &mut self,
+        thread_id: Option<&str>,
+        requested_instance: Option<&str>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let instance_id = if let Some(tid) = thread_id {
-            match self.store.thread_meta(tid) {
+            match self.recorded().meta(tid) {
                 Ok(Some(meta)) => {
                     let Some(id) = self.resolve_thread_instance(&meta) else {
-                        return error_outcome("no-harness", "No harness is available.");
+                        return error_outcome(ErrorCode::NoHarness, "No harness is available.");
                     };
                     if let Err(outcome) = self.resolve_runnable_instance(&id, true, meta.harness_name.as_deref()) {
                         return outcome;
                     }
                     id
                 }
-                Ok(None) => return error_outcome("no-thread", &format!("There is no thread {tid}.")),
-                Err(err) => return error_outcome("storage-error", &err),
+                Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {tid}.")),
+                Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             }
         } else {
             match self.resolve_query_instance(requested_instance) {
@@ -509,18 +700,18 @@ impl Service {
         let known = thread_id
             .and_then(|tid| self.catalog.thread_commands.get(tid))
             .or_else(|| self.catalog.instance(&instance_id).and_then(|c| c.commands.as_ref()));
-        let mut reply = json!({
-            "reply": "commands",
-            "instance": instance_id,
-            "known": known.is_some(),
-            "commands": commands_json(known.map(Vec::as_slice).unwrap_or(&[])),
-        });
-        if let Some(tid) = thread_id {
-            reply["thread"] = json!(tid);
+        let reply = WireReply::Commands {
+            thread: thread_id.map(str::to_string),
+            instance: Some(instance_id.clone()),
+            commands: commands_wire(known.map(Vec::as_slice).unwrap_or(&[])),
+            known: known.is_some(),
         }
+        .into();
         let commands_probed = self.catalog.instance(&instance_id).is_some_and(|c| c.commands_probed);
         let probing = self.catalog.instance(&instance_id).is_some_and(|c| c.probe_wanted)
-            || self.probe_harness(&instance_id).is_some_and(|h| h.probing_models());
+            || self
+                .probe_harness(&instance_id)
+                .is_some_and(crate::harness::Harness::probing_models);
         if known.is_none() && !commands_probed && !probing && !self.any_free_models_stale_for(&instance_id) {
             self.read_what_the_harness_offers(&instance_id, log);
         }
@@ -531,19 +722,13 @@ impl Service {
         }
     }
 
-    pub(super) fn handle_efforts(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(model) = value
-            .get("model")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-        else {
-            return error_outcome("invalid-request", "Expected a non-empty string model field.");
-        };
-        let requested_instance = match value.get("instance") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => return error_outcome("invalid-request", "Expected instance to be a non-empty string or null."),
-        };
+    pub(super) fn handle_efforts(
+        &mut self,
+        peer_id: u64,
+        requested_instance: Option<&str>,
+        model: &str,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let inst = match self.resolve_query_instance(requested_instance) {
             Ok(inst) => inst,
             Err(outcome) => return outcome,
@@ -552,13 +737,13 @@ impl Service {
 
         if self.any_free_models_stale_for(&instance_id) {
             return error_outcome(
-                "working",
+                ErrorCode::Working,
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
         if let Some(levels) = self.catalog.instance(&instance_id).and_then(|c| c.efforts.get(model)) {
             return RequestOutcome {
-                reply: Some(efforts_reply_json(Some(&instance_id), model, levels)),
+                reply: Some(efforts_reply(Some(&instance_id), model, levels)),
                 subscribe: None,
                 broadcasts: Vec::new(),
             };
@@ -572,11 +757,14 @@ impl Service {
             && !catalog.models.iter().any(|m| m.id == model)
             && !inst.models.added.iter().any(|m| m.id == model)
         {
-            return error_outcome("invalid-model", &format!("The harness does not offer Model {model}."));
+            return error_outcome(
+                ErrorCode::InvalidModel,
+                &format!("The harness does not offer Model {model}."),
+            );
         }
         let probe_key = HarnessKey::Probe(instance_id.clone());
         if let Err(err) = self.ensure_harness(probe_key.clone(), &instance_id, log) {
-            return error_outcome("harness-error", &err);
+            return error_outcome(ErrorCode::HarnessError, &err);
         }
         self.clear_idle_since(&probe_key);
         self.catalog
@@ -610,32 +798,24 @@ impl Service {
             && !levels.iter().any(|level| level.id == effort)
         {
             return Err(error_outcome(
-                "invalid-effort",
+                ErrorCode::InvalidEffort,
                 &format!("This thread's Model does not offer the effort {effort}."),
             ));
         }
         Ok(())
     }
 
-    pub(super) fn handle_set_effort(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(thread_id) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string thread field.");
-        };
-        let effort = match value.get("effort") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => return error_outcome("invalid-request", "Expected effort to be a non-empty string or null."),
-        };
-        self.save_endings();
-        let meta = match self.store.thread_meta(thread_id) {
+    pub(super) fn handle_set_effort(&mut self, thread_id: &str, effort: Option<&str>, log: &mut Log) -> RequestOutcome {
+        self.record().save_endings();
+        let meta = match self.recorded().meta(thread_id) {
             Ok(Some(meta)) => {
                 if meta.working_turn.is_some() || self.thread_busy(thread_id) {
-                    return error_outcome("working", "This thread is already working on a turn.");
+                    return error_outcome(ErrorCode::Working, "This thread is already working on a turn.");
                 }
                 meta
             }
-            Ok(None) => return error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
-            Err(err) => return error_outcome("storage-error", &err),
+            Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         let instance_id = self.resolve_thread_instance(&meta);
         if let Some(effort) = effort
@@ -645,65 +825,119 @@ impl Service {
         }
         if let Err(err) = self.store.set_thread_effort(thread_id, effort, unix_now()) {
             store_failed(log, &err);
-            return error_outcome("storage-error", &err);
+            return error_outcome(ErrorCode::StorageError, &err);
         }
         self.catalog.pending_effort_threads.insert(thread_id.to_string());
         self.update_last_pick(instance_id.as_deref(), meta.model.as_deref(), Some(effort), log);
         RequestOutcome {
-            reply: Some(json!({ "reply": "effort-set", "thread": thread_id, "effort": effort })),
+            reply: Some(
+                WireReply::EffortSet {
+                    thread: thread_id.to_string(),
+                    effort: effort.map(str::to_string),
+                }
+                .into(),
+            ),
             subscribe: None,
-            broadcasts: vec![Broadcast {
-                thread_id: thread_id.to_string(),
-                message: json!({ "event": "thread-updated", "thread": thread_id, "effort": effort }),
-            }],
+            broadcasts: vec![thread_updated(
+                thread_id,
+                ThreadChange {
+                    effort: Some(effort.map(str::to_string)),
+                    ..ThreadChange::default()
+                },
+            )],
         }
     }
 
     /// The event that tells who watches a thread its Model, when the record
     /// has another. Asked before the Model is saved.
     pub(super) fn model_changes(&self, thread_id: &str, model: &str) -> Option<Broadcast> {
-        match self.store.thread_meta(thread_id) {
-            Ok(Some(meta)) if meta.model.as_deref() != Some(model) => Some(Broadcast {
-                thread_id: thread_id.to_string(),
-                message: json!({ "event": "thread-updated", "thread": thread_id, "model": model }),
-            }),
+        match self.recorded().meta(thread_id) {
+            Ok(Some(meta)) if meta.model.as_deref() != Some(model) => Some(thread_updated(
+                thread_id,
+                ThreadChange {
+                    model: Some(model.to_string()),
+                    ..ThreadChange::default()
+                },
+            )),
             _ => None,
         }
+    }
+
+    /// Saves the Model a thread's session is at. Gives the change for who
+    /// watches the thread, when the record had another, and whether the
+    /// store took it.
+    pub(super) fn save_model(&mut self, thread_id: &str, model: &str) -> (Option<Broadcast>, Result<(), String>) {
+        let changes = self.model_changes(thread_id, model);
+        (changes, self.store.set_thread_model(thread_id, model, unix_now()))
     }
 
     /// Saves a thread's effort where the record has another, and tells who
     /// watches the thread.
     pub(super) fn save_effort(&mut self, thread_id: &str, effort: Option<&str>, log: &mut Log) -> Vec<Broadcast> {
-        match self.store.thread_meta(thread_id) {
+        match self.recorded().meta(thread_id) {
             Ok(Some(meta)) if meta.effort.as_deref() != effort => {}
             _ => return Vec::new(),
         }
         if let Err(err) = self.store.set_thread_effort(thread_id, effort, unix_now()) {
-            self.could_not_save(thread_id, &err, log);
+            self.record().could_not_save(thread_id, &err, log);
             return Vec::new();
         }
-        vec![Broadcast {
-            thread_id: thread_id.to_string(),
-            message: json!({ "event": "thread-updated", "thread": thread_id, "effort": effort }),
-        }]
+        vec![thread_updated(
+            thread_id,
+            ThreadChange {
+                effort: Some(effort.map(str::to_string)),
+                ..ThreadChange::default()
+            },
+        )]
     }
 
     /// Keeps the effort levels a thread's session offers for its Model, and
     /// returns the session's effort selector.
     pub(super) fn note_session_efforts(&mut self, thread_id: &str) -> Option<Option<EffortSelector>> {
-        let key = HarnessKey::Thread(thread_id.to_string());
-        let slot = self.harnesses.get(&key)?;
-        let instance_id = slot.instance_id.clone();
-        let session_id = slot.harness.session_for_thread(thread_id)?;
-        let selector = slot.harness.session_effort(session_id).cloned();
-        let model = slot.harness.session_current_model(session_id).map(str::to_string);
+        let harness = self.thread_harness(thread_id)?;
+        let instance_id = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))?;
+        let session_id = harness.session_for_thread(thread_id)?;
+        let selector = harness.session_effort(session_id).cloned();
+        let model = harness.session_current_model(session_id).map(str::to_string);
         if let Some(model) = model {
-            self.catalog
-                .instance_mut(&instance_id)
-                .efforts
-                .insert(model, selector.as_ref().map(|s| s.options.clone()).unwrap_or_default());
+            self.catalog.note_efforts(
+                &instance_id,
+                model,
+                selector.as_ref().map(|s| s.options.clone()).unwrap_or_default(),
+            );
         }
         Some(selector)
+    }
+
+    /// The Model a message goes to: the one it asks for, or its thread's,
+    /// or the default of the instance's catalogue.
+    pub(super) fn model_for_message(
+        &self,
+        instance_id: &str,
+        asked: Option<&str>,
+        of_thread: Option<String>,
+    ) -> Option<String> {
+        asked.map(str::to_string).or(of_thread).or_else(|| {
+            self.catalog
+                .instance(instance_id)
+                .and_then(|c| c.model_catalog.as_ref())
+                .and_then(|c| c.default_model.clone())
+        })
+    }
+
+    /// Whether an instance's harness offers a choice of Model and has none
+    /// to choose, the ones the person added counted.
+    pub(super) fn offers_no_model(&self, instance_id: &str) -> bool {
+        self.catalog
+            .instance(instance_id)
+            .and_then(|c| c.model_catalog.as_ref())
+            .is_some_and(|c| {
+                c.supported
+                    && c.models.is_empty()
+                    && self
+                        .instance_config(instance_id)
+                        .is_none_or(|i| i.models.added.is_empty())
+            })
     }
 
     /// Keeps what the harness says of a thread's session: the effort levels
@@ -712,12 +946,7 @@ impl Service {
         let Some(selector) = self.note_session_efforts(thread_id) else {
             return Vec::new();
         };
-        let wanted = self
-            .turns
-            .working_turns
-            .get(thread_id)
-            .filter(|active| !matches!(active.dispatch, TurnDispatch::PromptInFlight { .. }))
-            .and_then(|active| active.desired_effort.clone());
+        let wanted = self.recorded().effort_asked(thread_id);
         let effort = match (&selector, wanted) {
             (Some(selector), Some(wanted)) if selector.offers(&wanted) => Some(wanted),
             (Some(selector), _) if !selector.current.is_empty() => Some(selector.current.clone()),
@@ -726,43 +955,40 @@ impl Service {
         self.save_effort(thread_id, effort.as_deref(), log)
     }
 
-    pub(super) fn handle_set_free_models(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        if let Some(outcome) = self.refuse_if_settings_error() {
-            return outcome;
-        }
-        let Some(enabled) = value.get("enabled").and_then(Value::as_bool) else {
-            return error_outcome("invalid-request", "Expected a boolean enabled field.");
-        };
-        let requested_instance = match value.get("instance") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.as_str()),
-            _ => return error_outcome("invalid-request", "Expected instance to be a non-empty string or null."),
-        };
+    pub(super) fn handle_set_free_models(
+        &mut self,
+        requested_instance: Option<&str>,
+        enabled: bool,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let target_id = match requested_instance {
             Some(id) => match self.instance_config(id) {
-                Some(inst) if inst.kind == HarnessKind::OpenCode => id.to_string(),
+                Some(inst) if factory::describe(inst.kind).supports_free_hosted_models => id.to_string(),
                 Some(inst) => {
                     return error_outcome(
-                        "unsupported",
+                        ErrorCode::Unsupported,
                         &format!("Harness '{}' does not have OpenCode free hosted Models.", inst.name),
                     );
                 }
-                None => return error_outcome("no-instance", &format!("There is no harness instance '{id}'.")),
+                None => return error_outcome(ErrorCode::NoInstance, &format!("There is no harness instance '{id}'.")),
             },
             None => {
                 let Some(id) = self.default_opencode_instance_id() else {
                     // Fall back to the SQLite flag when no OpenCode instance exists for legacy single-stub tests.
                     if let Err(err) = self.store.set_free_hosted_models(enabled) {
                         store_failed(log, &err);
-                        return error_outcome("storage-error", &err);
+                        return error_outcome(ErrorCode::StorageError, &err);
                     }
                     let models_chosen = self.models_chosen();
                     return RequestOutcome {
-                        reply: Some(json!({
-                            "reply": "free-models",
-                            "enabled": enabled,
-                            "models_chosen": models_chosen,
-                        })),
+                        reply: Some(
+                            WireReply::FreeModels {
+                                instance: None,
+                                enabled,
+                                models_chosen: Some(models_chosen),
+                            }
+                            .into(),
+                        ),
                         subscribe: None,
                         broadcasts: Vec::new(),
                     };
@@ -771,13 +997,13 @@ impl Service {
             }
         };
 
-        let prev = self.instances.settings.settings().clone();
+        let prev = self.instances.settings().clone();
         let was_enabled = prev.instance(&target_id).is_some_and(|i| i.free_hosted_models);
         if target_id == crate::settings::OPENCODE_INSTANCE_ID
             && let Err(err) = self.store.set_free_hosted_models(enabled)
         {
             store_failed(log, &err);
-            return error_outcome("storage-error", &err);
+            return error_outcome(ErrorCode::StorageError, &err);
         }
         let mut broadcasts = Vec::new();
         if enabled != was_enabled {
@@ -785,74 +1011,57 @@ impl Service {
             if let Some(inst) = next.instance_mut(&target_id) {
                 inst.free_hosted_models = enabled;
             }
-            if let Err(err) = self.instances.settings.save(next) {
-                return error_outcome("storage-error", &err);
+            if let Err(err) = self.instances.save_settings(next) {
+                return error_outcome(ErrorCode::StorageError, &err);
             }
             self.catalog.clear_instance_catalog(&target_id);
-            let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
-            for key in keys {
-                let matches_inst = self
-                    .harnesses
-                    .get(&key)
-                    .is_some_and(|slot| slot.instance_id == target_id);
-                if !matches_inst {
-                    continue;
-                }
-                if !self.slot_has_active_work(&key) {
-                    self.stop_harness_slot(&key, "after free hosted Models setting changed", log);
-                } else if let Some(slot) = self.harnesses.get_mut(&key) {
-                    slot.env_stale = true;
-                    slot.free_models_stale = true;
-                }
-            }
+            self.mark_instance_slots_free_models_stale(&target_id, log);
             let models_chosen = self.models_chosen();
             broadcasts.push(Broadcast {
                 thread_id: ACTIVITY.to_string(),
-                message: json!({
-                    "event": "free-models",
-                    "instance": target_id,
-                    "enabled": enabled,
-                    "models_chosen": models_chosen,
-                }),
+                message: WireEvent::FreeModels {
+                    instance: Some(target_id.clone()),
+                    enabled,
+                    models_chosen: Some(models_chosen),
+                }
+                .into(),
             });
             broadcasts.push(self.instances_broadcast());
         }
         let models_chosen = self.models_chosen();
         RequestOutcome {
-            reply: Some(json!({
-                "reply": "free-models",
-                "instance": target_id,
-                "enabled": enabled,
-                "models_chosen": models_chosen,
-            })),
+            reply: Some(
+                WireReply::FreeModels {
+                    instance: Some(target_id),
+                    enabled,
+                    models_chosen: Some(models_chosen),
+                }
+                .into(),
+            ),
             subscribe: None,
             broadcasts,
         }
     }
 
-    pub(super) fn handle_set_model(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(thread_id) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string thread field.");
-        };
-        let Some(model) = value
-            .get("model")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-        else {
-            return error_outcome("invalid-request", "Expected a non-empty string model field.");
-        };
-        let meta = match self.store.thread_meta(thread_id) {
+    pub(super) fn handle_set_model(
+        &mut self,
+        peer_id: u64,
+        thread_id: &str,
+        model: &str,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let meta = match self.recorded().meta(thread_id) {
             Ok(Some(meta)) => {
                 if meta.working_turn.is_some() || self.thread_busy(thread_id) {
-                    return error_outcome("working", "This thread is already working on a turn.");
+                    return error_outcome(ErrorCode::Working, "This thread is already working on a turn.");
                 }
                 meta
             }
-            Ok(None) => return error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
-            Err(err) => return error_outcome("storage-error", &err),
+            Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         let Some(instance_id) = self.resolve_thread_instance(&meta) else {
-            return error_outcome("no-harness", "No harness is available.");
+            return error_outcome(ErrorCode::NoHarness, "No harness is available.");
         };
         let inst = match self.resolve_runnable_instance(&instance_id, true, meta.harness_name.as_deref()) {
             Ok(inst) => inst,
@@ -860,13 +1069,15 @@ impl Service {
         };
         if self.any_free_models_stale_for(&instance_id) {
             return error_outcome(
-                "working",
+                ErrorCode::Working,
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
 
-        if !self.turns.pending_session_resets.contains_key(thread_id)
-            && self.thread_harness(thread_id).is_some_and(|h| h.is_initialized())
+        if !self.recorded().holds_old_session(thread_id)
+            && self
+                .thread_harness(thread_id)
+                .is_some_and(crate::harness::Harness::is_initialized)
             && let Some(session_id) = self
                 .thread_harness(thread_id)
                 .and_then(|h| h.session_for_thread(thread_id))
@@ -878,13 +1089,16 @@ impl Service {
                 .and_then(|c| c.model_catalog.as_ref())
             {
                 if !catalog.supported {
-                    return error_outcome("unsupported", "This harness does not offer Model selection.");
+                    return error_outcome(ErrorCode::Unsupported, "This harness does not offer Model selection.");
                 }
                 if catalog.models.is_empty() && inst.models.added.is_empty() {
-                    return error_outcome("no-model", NO_MODEL_MESSAGE);
+                    return error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE);
                 }
                 if !catalog.models.iter().any(|m| m.id == model) && !inst.models.added.iter().any(|m| m.id == model) {
-                    return error_outcome("invalid-model", &format!("The harness does not offer Model {model}."));
+                    return error_outcome(
+                        ErrorCode::InvalidModel,
+                        &format!("The harness does not offer Model {model}."),
+                    );
                 }
             }
             let key = HarnessKey::Thread(thread_id.to_string());
@@ -917,7 +1131,7 @@ impl Service {
 
         let probe_key = HarnessKey::Probe(instance_id.clone());
         if let Err(err) = self.ensure_harness(probe_key.clone(), &instance_id, log) {
-            return error_outcome("harness-error", &err);
+            return error_outcome(ErrorCode::HarnessError, &err);
         }
         self.clear_idle_since(&probe_key);
         self.catalog.pending_set_models.push(PendingSetModel {
@@ -948,34 +1162,40 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         if !catalog.supported {
-            return error_outcome("unsupported", "This harness does not offer Model selection.");
+            return error_outcome(ErrorCode::Unsupported, "This harness does not offer Model selection.");
         }
         let has_added = self
             .instance_config(instance_id)
             .is_some_and(|i| i.models.added.iter().any(|m| m.id == model));
         if catalog.models.is_empty() && !has_added {
-            return error_outcome("no-model", NO_MODEL_MESSAGE);
+            return error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE);
         }
         if !catalog.models.iter().any(|m| m.id == model) && !has_added {
-            return error_outcome("invalid-model", &format!("The harness does not offer Model {model}."));
+            return error_outcome(
+                ErrorCode::InvalidModel,
+                &format!("The harness does not offer Model {model}."),
+            );
         }
-        let mut broadcasts: Vec<Broadcast> = self.model_changes(thread_id, model).into_iter().collect();
-        if let Err(err) = self.store.set_thread_model(thread_id, model, unix_now()) {
+        let (changes, saved) = self.save_model(thread_id, model);
+        let mut broadcasts: Vec<Broadcast> = changes.into_iter().collect();
+        if let Err(err) = saved {
             store_failed(log, &err);
-            return error_outcome("storage-error", &err);
+            return error_outcome(ErrorCode::StorageError, &err);
         }
         self.flush_pending_session_reset(thread_id);
         if !broadcasts.is_empty() {
-            self.catalog.pending_effort_threads.remove(thread_id);
+            self.catalog.forget_pending_effort(thread_id);
             broadcasts.extend(self.save_effort(thread_id, None, log));
         }
         self.update_last_pick(Some(instance_id), Some(model), Some(None), log);
         RequestOutcome {
-            reply: Some(json!({
-                "reply": "model-set",
-                "thread": thread_id,
-                "model": model,
-            })),
+            reply: Some(
+                WireReply::ModelSet {
+                    thread: thread_id.to_string(),
+                    model: model.to_string(),
+                }
+                .into(),
+            ),
             subscribe: None,
             broadcasts,
         }
@@ -984,7 +1204,10 @@ impl Service {
     /// Whether `mode` is one Lever offers for `instance_id`.
     pub(super) fn check_mode(&self, instance_id: Option<&str>, mode: &str) -> Result<(), RequestOutcome> {
         if !harness::is_mode(mode) {
-            return Err(error_outcome("invalid-mode", &format!("There is no mode {mode}.")));
+            return Err(error_outcome(
+                ErrorCode::InvalidMode,
+                &format!("There is no mode {mode}."),
+            ));
         }
         if let Some(catalog) = instance_id
             .and_then(|id| self.catalog.instance(id))
@@ -993,30 +1216,72 @@ impl Service {
             && !catalog.modes.iter().any(|m| m == mode)
         {
             return Err(error_outcome(
-                "invalid-mode",
+                ErrorCode::InvalidMode,
                 &format!("The harness does not offer the mode {mode}."),
             ));
         }
         Ok(())
     }
 
-    pub(super) fn handle_set_mode(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(thread_id) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string thread field.");
-        };
-        let Some(mode) = value.get("mode").and_then(Value::as_str) else {
-            return error_outcome("invalid-request", "Expected a string mode field.");
-        };
-        self.save_endings();
-        let meta = match self.store.thread_meta(thread_id) {
+    /// Whether a change of Model the person asked for is on its way to the
+    /// thread's session.
+    pub(super) fn set_model_pending(&self, thread_id: &str) -> bool {
+        self.catalog.has_pending_set_model(thread_id)
+    }
+
+    /// Forgets the commands a thread's harness offered.
+    pub(super) fn forget_thread_commands(&mut self, thread_id: &str) {
+        self.catalog.thread_commands.remove(thread_id);
+    }
+
+    /// Whether an instance's Models are to be read again once its probe
+    /// harness is idle, after a sign-in.
+    pub(super) fn models_refresh_pending(&self, instance_id: &str) -> bool {
+        self.catalog
+            .instance(instance_id)
+            .is_some_and(|c| c.models_refresh_pending)
+    }
+
+    /// Stops an instance's idle probe harness and reads what the instance
+    /// offers again, after a sign-in.
+    pub(super) fn refresh_models_after_sign_in(&mut self, key: &HarnessKey, instance_id: &str, log: &mut Log) {
+        self.catalog.instance_mut(instance_id).models_refresh_pending = false;
+        self.stop_harness_slot(key, "to refresh Models after sign-in", log);
+        self.read_what_the_harness_offers(instance_id, log);
+    }
+
+    /// Ends the harness of each thread that did not answer a change of mode
+    /// within the time a harness has to.
+    pub(super) fn kill_harnesses_overdue_to_change_mode(&mut self, log: &mut Log) -> Effects {
+        let mut effects = Effects::default();
+        // Kill harnesses failing to answer a mode change within stop_timeout since the thread stays held and mode is unknown.
+        let overdue_mode_threads = self.catalog.overdue_mode_threads(self.stop_timeout);
+        for tid in overdue_mode_threads {
+            if self.thread_harness(&tid).is_some() {
+                let key = HarnessKey::Thread(tid);
+                effects.extend(self.kill_harness_slot(&key, "it did not answer a change of mode", log));
+            }
+        }
+        effects
+    }
+
+    pub(super) fn handle_set_mode(
+        &mut self,
+        peer_id: u64,
+        thread_id: &str,
+        mode: &str,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        self.record().save_endings();
+        let meta = match self.recorded().meta(thread_id) {
             Ok(Some(meta)) => {
                 if meta.working_turn.is_some() || self.thread_busy(thread_id) {
-                    return error_outcome("working", "This thread is already working on a turn.");
+                    return error_outcome(ErrorCode::Working, "This thread is already working on a turn.");
                 }
                 meta
             }
-            Ok(None) => return error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
-            Err(err) => return error_outcome("storage-error", &err),
+            Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         let instance_id = self.resolve_thread_instance(&meta);
         if let Err(outcome) = self.check_mode(instance_id.as_deref(), mode) {
@@ -1030,9 +1295,7 @@ impl Service {
             && harness.session_current_mode(&session_id) != Some(mode)
         {
             harness.set_session_mode(thread_id, None, &session_id, mode);
-            self.catalog
-                .modes_in_flight
-                .push((thread_id.to_string(), Instant::now()));
+            self.catalog.mode_asked(thread_id);
             self.catalog.pending_set_modes.push(PendingSetMode {
                 peer_id: Some(peer_id),
                 thread_id: thread_id.to_string(),
@@ -1070,21 +1333,19 @@ impl Service {
             };
         }
         let outcome = match failed {
-            Some(message) => error_outcome("harness-error", message),
+            Some(message) => error_outcome(ErrorCode::HarnessError, message),
             None => self.save_mode(thread_id, &item.mode, log),
         };
         let unsaved = outcome
             .reply
             .as_ref()
-            .is_some_and(|reply| reply["code"] == "storage-error");
+            .is_some_and(|reply| reply.refusal_code() == Some(&ErrorCode::StorageError));
         if unsaved
             && let Some(harness) = self.thread_harness_mut(thread_id)
             && let Some(session_id) = harness.session_for_thread(thread_id).map(str::to_string)
         {
             harness.set_session_mode(thread_id, None, &session_id, &item.previous);
-            self.catalog
-                .modes_in_flight
-                .push((thread_id.to_string(), Instant::now()));
+            self.catalog.mode_asked(thread_id);
             self.catalog.pending_set_modes.push(PendingSetMode {
                 peer_id: None,
                 thread_id: thread_id.to_string(),
@@ -1111,44 +1372,47 @@ impl Service {
     fn save_mode(&mut self, thread_id: &str, mode: &str, log: &mut Log) -> RequestOutcome {
         if let Err(err) = self.store.set_thread_mode(thread_id, mode, unix_now()) {
             store_failed(log, &err);
-            return error_outcome("storage-error", &err);
+            return error_outcome(ErrorCode::StorageError, &err);
         }
         RequestOutcome {
-            reply: Some(json!({ "reply": "mode-set", "thread": thread_id, "mode": mode })),
+            reply: Some(
+                WireReply::ModeSet {
+                    thread: thread_id.to_string(),
+                    mode: mode.to_string(),
+                }
+                .into(),
+            ),
             subscribe: None,
-            broadcasts: vec![Broadcast {
-                thread_id: thread_id.to_string(),
-                message: json!({ "event": "thread-updated", "thread": thread_id, "mode": mode }),
-            }],
+            broadcasts: vec![thread_updated(
+                thread_id,
+                ThreadChange {
+                    mode: Some(mode.to_string()),
+                    ..ThreadChange::default()
+                },
+            )],
         }
     }
 
-    pub(super) fn handle_set_default_mode(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        if let Some(outcome) = self.refuse_if_settings_error() {
-            return outcome;
-        }
-        let Some(mode) = value.get("mode").and_then(Value::as_str) else {
-            return error_outcome("invalid-request", "Expected a string mode field.");
-        };
+    pub(super) fn handle_set_default_mode(&mut self, mode: &str, log: &mut Log) -> RequestOutcome {
         if !STARTING_MODES.contains(&mode) {
-            return error_outcome("invalid-mode", "New threads start in ask-first or full-access.");
+            return error_outcome(ErrorCode::InvalidMode, "New threads start in ask-first or full-access.");
         }
         let default_inst = self.default_instance_id();
         if let Err(outcome) = self.check_mode(default_inst.as_deref(), mode) {
             return outcome;
         }
-        let mut next = self.instances.settings.settings().clone();
+        let mut next = self.instances.settings().clone();
         next.new_thread.mode = Some(mode.to_string());
-        if let Err(err) = self.instances.settings.save(next) {
+        if let Err(err) = self.instances.save_settings(next) {
             store_failed(log, &err);
-            return error_outcome("storage-error", &err);
+            return error_outcome(ErrorCode::StorageError, &err);
         }
         if let Err(err) = self.store.set_default_mode(mode) {
             store_failed(log, &err);
-            return error_outcome("storage-error", &err);
+            return error_outcome(ErrorCode::StorageError, &err);
         }
         RequestOutcome {
-            reply: Some(json!({ "reply": "default-mode", "mode": mode })),
+            reply: Some(WireReply::DefaultMode { mode: mode.to_string() }.into()),
             subscribe: None,
             broadcasts: vec![self.instances_broadcast()],
         }

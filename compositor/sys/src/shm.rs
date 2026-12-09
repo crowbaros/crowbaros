@@ -85,23 +85,27 @@ impl BufferFile {
         Ok(())
     }
 
-    /// Copies four-byte pixels into tightly packed rows, preserving the byte
-    /// order and skipping source padding. An incomplete read leaves a
-    /// partial copy in the destination and returns an I/O error.
-    pub fn read_pixels(&self, offset: usize, stride: usize, width: usize, pixels: &mut [u32]) -> io::Result<()> {
+    fn pixel_end(&self, offset: usize, stride: usize, width: usize, pixel_count: usize) -> io::Result<(usize, usize)> {
         let bad_layout = || io::Error::new(io::ErrorKind::InvalidInput, "pixel rows do not fit the buffer");
-        if width == 0 || pixels.is_empty() || !pixels.len().is_multiple_of(width) {
+        if width == 0 || pixel_count == 0 || !pixel_count.is_multiple_of(width) {
             return Err(bad_layout());
         }
-        let rows = pixels.len() / width;
+        let rows = pixel_count / width;
         let row_bytes = width.checked_mul(size_of::<u32>()).ok_or_else(bad_layout)?;
         let end = stride
             .checked_mul(rows - 1)
             .and_then(|distance| offset.checked_add(distance))
-            .and_then(|last_row| last_row.checked_add(row_bytes));
-        if stride < row_bytes || end.is_none_or(|end| end > self.len) {
-            return Err(bad_layout());
-        }
+            .and_then(|last_row| last_row.checked_add(row_bytes))
+            .filter(|&end| stride >= row_bytes && end <= self.len)
+            .ok_or_else(bad_layout)?;
+        Ok((row_bytes, end))
+    }
+
+    /// Copies four-byte pixels into tightly packed rows, preserving the byte
+    /// order and skipping source padding. An incomplete read leaves a
+    /// partial copy in the destination and returns an I/O error.
+    pub fn read_pixels(&self, offset: usize, stride: usize, width: usize, pixels: &mut [u32]) -> io::Result<()> {
+        let (row_bytes, _) = self.pixel_end(offset, stride, width, pixels.len())?;
 
         // SAFETY: pixels is an exclusive slice of initialized u32s. Every byte
         // can be written independently because all bit patterns are valid.
@@ -120,19 +124,7 @@ impl BufferFile {
     /// Writes tightly packed four-byte pixels into a shared-memory file at
     /// `offset` with row `stride`, preserving the file's seek position.
     pub fn write_pixels(&self, offset: usize, stride: usize, width: usize, pixels: &[u32]) -> io::Result<()> {
-        let bad_layout = || io::Error::new(io::ErrorKind::InvalidInput, "pixel rows do not fit the buffer");
-        if width == 0 || pixels.is_empty() || !pixels.len().is_multiple_of(width) {
-            return Err(bad_layout());
-        }
-        let rows = pixels.len() / width;
-        let row_bytes = width.checked_mul(size_of::<u32>()).ok_or_else(bad_layout)?;
-        let end = stride
-            .checked_mul(rows - 1)
-            .and_then(|distance| offset.checked_add(distance))
-            .and_then(|last_row| last_row.checked_add(row_bytes));
-        if stride < row_bytes || end.is_none_or(|end| end > self.len) {
-            return Err(bad_layout());
-        }
+        let (row_bytes, end) = self.pixel_end(offset, stride, width, pixels.len())?;
         let Storage::File(file) = &self.storage else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -146,7 +138,7 @@ impl BufferFile {
                 "the pool file is not writable",
             ));
         }
-        check_file_size(file.metadata()?.len(), end.unwrap())?;
+        check_file_size(file.metadata()?.len(), end)?;
 
         // SAFETY: pixels is a valid slice of initialized u32 values.
         let bytes = unsafe { std::slice::from_raw_parts(pixels.as_ptr().cast::<u8>(), mem::size_of_val(pixels)) };
@@ -253,5 +245,18 @@ mod tests {
         assert_eq!(rustix::fs::seek(&fd, rustix::fs::SeekFrom::Current(0)).unwrap(), 0);
         rustix::fs::ftruncate(&fd, 4).unwrap();
         assert!(buffer.write_pixels(4, 12, 1, &src).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_pixel_layouts() {
+        let fd = memfd(64);
+        let buffer = BufferFile::new(fd, 64).unwrap();
+        let mut pixels = [0u32; 3];
+        assert!(buffer.read_pixels(0, 8, 0, &mut pixels).is_err());
+        assert!(buffer.read_pixels(0, 8, 2, &mut pixels).is_err());
+        assert!(buffer.read_pixels(0, 4, 2, &mut pixels[..2]).is_err());
+        assert!(buffer.read_pixels(usize::MAX - 4, 8, 2, &mut pixels[..2]).is_err());
+        assert!(buffer.read_pixels(60, 8, 2, &mut pixels[..2]).is_err());
+        assert!(buffer.read_pixels(0, 8, 2, &mut []).is_err());
     }
 }

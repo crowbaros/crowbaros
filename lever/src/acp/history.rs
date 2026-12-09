@@ -3,16 +3,16 @@
 use super::dialect::AcpDialect;
 use super::format::{content_block_text, map_tool_kind, map_tool_status, tool_detail, user_message_chunk_text};
 use crate::harness::{ImportedAct, ImportedSubagent, ImportedTurn, SessionHistory};
-use crate::store::ANSWER_BREAK;
 use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1::{IdleStopReason, SessionUpdate, StateUpdate, ToolCallStatus};
+use crowbar_protocol::lever::{ANSWER_BREAK, TurnOrigin};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 /// Accumulates replayed ACP `session/update` notifications during `session/load`
 /// for an externally-started session into Lever's harness-agnostic
 /// [`SessionHistory`].
-pub(super) struct HistoryBuilder {
+pub(crate) struct HistoryBuilder {
     title: Option<String>,
     turns: Vec<ImportedTurn>,
     in_user_message: bool,
@@ -31,7 +31,7 @@ pub(super) struct HistoryBuilder {
 }
 
 impl HistoryBuilder {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             title: None,
             turns: Vec::new(),
@@ -54,14 +54,14 @@ impl HistoryBuilder {
                 acts: Vec::new(),
                 notes: Vec::new(),
                 subagents: Vec::new(),
-                origin: Some("harness".to_string()),
+                origin: Some(TurnOrigin::Harness),
             });
         }
         let idx = self.turns.len() - 1;
         (idx, &mut self.turns[idx])
     }
 
-    pub(super) fn push_update(&mut self, raw_update: &Value, dialect: &dyn AcpDialect) {
+    pub(crate) fn push_update(&mut self, raw_update: &Value, dialect: &dyn AcpDialect) {
         let msg_id = raw_update.get("messageId").and_then(Value::as_str).map(str::to_string);
         match serde_json::from_value::<SessionUpdate>(raw_update.clone()) {
             Ok(SessionUpdate::UserMessageChunk(chunk)) => {
@@ -378,7 +378,7 @@ impl HistoryBuilder {
         self.launcher_calls.insert(call_id.to_string(), (turn_idx, sub_idx));
     }
 
-    pub(super) fn finish(
+    pub(crate) fn finish(
         mut self,
         model: Option<String>,
         effort: Option<String>,

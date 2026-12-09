@@ -3,20 +3,20 @@
 
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     os::unix::ffi::OsStringExt,
     path::{Component, Path, PathBuf},
 };
 
-pub fn home_dir() -> PathBuf {
+pub(crate) fn home_dir() -> PathBuf {
     env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-pub fn trash_root() -> PathBuf {
+pub(crate) fn trash_root() -> PathBuf {
     let data = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -24,7 +24,13 @@ pub fn trash_root() -> PathBuf {
     data.join("Trash")
 }
 
-pub fn breadcrumbs(path: &Path, home: &Path) -> Vec<(String, PathBuf)> {
+pub(super) fn trashinfo_name(name: &OsStr) -> OsString {
+    let mut info = name.to_os_string();
+    info.push(".trashinfo");
+    info
+}
+
+pub(crate) fn breadcrumbs(path: &Path, home: &Path) -> Vec<(String, PathBuf)> {
     if let Ok(rel) = path.strip_prefix(home) {
         let mut out = vec![("~".into(), home.to_path_buf())];
         let mut acc = home.to_path_buf();
@@ -50,7 +56,7 @@ pub fn breadcrumbs(path: &Path, home: &Path) -> Vec<(String, PathBuf)> {
 
 /// Up to two ancestor directories shown to the left of `current_dir` in Miller columns, stopping
 /// at `home` (or filesystem root). Pure path arithmetic with no disk I/O.
-pub fn miller_ancestors(current_dir: &Path, home: &Path) -> Vec<PathBuf> {
+pub(crate) fn miller_ancestors(current_dir: &Path, home: &Path) -> Vec<PathBuf> {
     let mut ancestors: Vec<PathBuf> = Vec::new();
     let mut cursor = current_dir;
     if current_dir != home {
@@ -69,7 +75,7 @@ pub fn miller_ancestors(current_dir: &Path, home: &Path) -> Vec<PathBuf> {
     ancestors
 }
 
-pub fn display_path(path: &Path, home: &Path) -> String {
+pub(crate) fn display_path(path: &Path, home: &Path) -> String {
     if path == home {
         "~".into()
     } else if let Ok(rel) = path.strip_prefix(home) {
@@ -84,13 +90,13 @@ pub(super) fn decode_percent_path(input: &str) -> PathBuf {
     PathBuf::from(OsString::from_vec(crowbar_fs::percent_decode_lenient(input)))
 }
 
-pub fn encode_percent_path(path: &Path) -> String {
+pub(crate) fn encode_percent_path(path: &Path) -> String {
     crowbar_fs::percent_encode_path(path)
 }
 
-pub fn expand_path(raw: &str, home: &Path, current: &Path) -> PathBuf {
+pub(crate) fn expand_path(raw: &str, home: &Path, current: &Path) -> PathBuf {
     let trimmed = raw.trim();
-    if let Some(uri_path) = crowbar_fs::parse_file_uri_lenient(std::ffi::OsStr::new(trimmed)) {
+    if let Some(uri_path) = crowbar_fs::parse_file_uri_lenient(OsStr::new(trimmed)) {
         return normalize_path(&uri_path);
     }
     if trimmed.is_empty() || trimmed == "~" {
@@ -107,7 +113,7 @@ pub fn expand_path(raw: &str, home: &Path, current: &Path) -> PathBuf {
     }
 }
 
-pub fn normalize_path(path: &Path) -> PathBuf {
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in path.components() {
         match comp {
@@ -133,7 +139,7 @@ pub fn normalize_path(path: &Path) -> PathBuf {
     }
 }
 
-pub fn rename_stem_end(name: &str, is_dir: bool) -> usize {
+pub(crate) fn rename_stem_end(name: &str, is_dir: bool) -> usize {
     if is_dir {
         return name.len();
     }
@@ -148,7 +154,7 @@ pub fn rename_stem_end(name: &str, is_dir: bool) -> usize {
     }
 }
 
-pub fn validate_entry_name(name: &str) -> Result<String, String> {
+pub(crate) fn validate_entry_name(name: &str) -> Result<String, String> {
     // The name is kept as typed: spaces at either end are part of it.
     if name.trim().is_empty() {
         return Err("Name cannot be empty.".into());

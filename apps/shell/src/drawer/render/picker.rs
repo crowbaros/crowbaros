@@ -1,0 +1,1233 @@
+// SPDX-License-Identifier: MIT
+use super::turn::field_fill;
+use super::*;
+
+pub(crate) fn shown_list<T>(picker_open: bool, list: Option<T>) -> Option<T> {
+    list.filter(|_| !picker_open)
+}
+
+/// One thing an act's row says after its title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActSays<'a> {
+    /// What the person answered the act's request with.
+    Answered(&'a str),
+    /// How the act stands.
+    Stands(&'a str),
+}
+
+/// What an act's row says after its title: what the person answered its
+/// request with, and how the act stands unless it is done, which says
+/// nothing. An act that was allowed and then failed says both, so the
+/// answer never stands in for how the act ended.
+pub(crate) fn act_says<'a>(outcome: Option<&'a str>, stands: &'a str) -> Vec<ActSays<'a>> {
+    outcome
+        .map(ActSays::Answered)
+        .into_iter()
+        .chain((stands != "Done").then_some(ActSays::Stands(stands)))
+        .collect()
+}
+
+/// The rows of the project popup's folder list: the way up, then the
+/// folders whose name has what the person typed. Each is its name, whether
+/// it is the way up, and its path.
+pub(crate) fn folder_rows(proj: &agent::controller::ProjectFormState, query: &str) -> Vec<(String, bool, String)> {
+    // Full paths bypass list filtering so hidden folders and entries past Lever's cap remain reachable.
+    if let Some(path) = typed_path(query, proj.browse_home.as_deref()) {
+        return vec![(format!("Go to {}", query.trim()), false, path)];
+    }
+    let query = query.trim().to_lowercase();
+    let up = proj
+        .browse_parent
+        .iter()
+        .map(|parent| ("..".to_string(), true, parent.clone()));
+    let entries = proj
+        .browse_entries
+        .iter()
+        .filter(|entry| query.is_empty() || entry.name.to_lowercase().contains(&query))
+        .map(|entry| (format!("{}/", entry.name), false, entry.path.clone()));
+    up.chain(entries).collect()
+}
+
+/// The row the keys are on after a step up or down a list of `rows`, going
+/// round at either end.
+pub(crate) fn stepped_row(row: usize, rows: usize, up: bool) -> usize {
+    if rows == 0 {
+        return 0;
+    }
+    let step = if up { rows - 1 } else { 1 };
+    (row.min(rows - 1) + step) % rows
+}
+
+/// A path the person typed in full in the folder list's field: one from
+/// the root, or from home with `~`. Anything else is part of a name.
+pub(crate) fn typed_path(query: &str, home: Option<&str>) -> Option<String> {
+    let query = query.trim();
+    if query.starts_with('/') {
+        return Some(query.to_string());
+    }
+    let rest = query.strip_prefix('~')?;
+    if !(rest.is_empty() || rest.starts_with('/')) {
+        return None;
+    }
+    Some(format!("{}{rest}", home?.trim_end_matches('/')))
+}
+
+/// What the message box's line of settings shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SettingsLine {
+    /// Nothing: no Agent is set up.
+    Nothing,
+    /// Words that say why there is nothing to pick.
+    Status,
+    /// The thread's Model and mode. They open the picker only while `live`:
+    /// with Lever out of reach they stay, dimmed, so the person still sees
+    /// what the thread runs on.
+    Controls { live: bool },
+}
+
+pub(crate) fn settings_line(configured: bool, no_harness: bool, connected: bool) -> SettingsLine {
+    if !configured {
+        SettingsLine::Nothing
+    } else if no_harness {
+        SettingsLine::Status
+    } else {
+        SettingsLine::Controls { live: connected }
+    }
+}
+
+/// The most room the picker's lists take, on a surface this tall: what is
+/// left once the header, the picker's other rows, and the message box have
+/// theirs. Past it the lists scroll, so nothing of the picker is pushed off
+/// a small window. Never less than three rows.
+pub(crate) fn picker_lists_room(surface_height: f32) -> f32 {
+    const AROUND: f32 = 390.;
+    (surface_height - AROUND).clamp(3. * 30. + 16., 420.)
+}
+
+/// The height of a line of a heading over one of the picker's lists.
+const PICKER_HEADING: f32 = 16.;
+
+/// The room one of the picker's lists has under its heading, of the room
+/// they have together. Past it that list scrolls, and its heading stays.
+pub(crate) fn picker_list_room(lists_room: f32) -> f32 {
+    // The space around the lists, and the heading with the gap under it.
+    lists_room - 16. - (PICKER_HEADING + 4.)
+}
+
+/// Why a harness has no Models to pick, where its state says, as the
+/// picker's rail and its list tell the person. `offer_known` is whether
+/// Lever has said what the harness offers.
+pub(crate) fn instance_trouble(
+    inst: &crowbar_protocol::lever::HarnessInstanceStatus,
+    offer_known: bool,
+) -> Option<&'static str> {
+    use crowbar_protocol::lever::InstanceState;
+    let free_hosted = inst.config.kind.supports_free_hosted_models() && inst.config.free_hosted_models;
+    match inst.state {
+        _ if !inst.config.enabled => Some("Off"),
+        InstanceState::Off => Some("Off"),
+        InstanceState::NotInstalled => Some("Not installed"),
+        InstanceState::NotSignedIn if !free_hosted && !offer_known => Some("Not signed in"),
+        InstanceState::Locked => Some("Locked"),
+        InstanceState::UnsupportedVersion => Some("Unsupported version"),
+        _ => None,
+    }
+}
+
+/// Whether a search in the picker finds `model`: by its name, its ID, its
+/// provider's name, or the name of its harness.
+pub(crate) fn model_matches(model: &agent::types::ModelInfo, harness: Option<&str>, query: &str) -> bool {
+    let has = |text: &str| text.to_lowercase().contains(query);
+    has(model.label()) || has(&model.id) || model.provider_name.as_deref().is_some_and(has) || harness.is_some_and(has)
+}
+
+/// The switch for free hosted Models, as the picker and the Model list both
+/// show it: its knob is to the right while they are on.
+pub(super) fn free_models_switch(id: &'static str, on: bool, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .flex_none()
+        .h(px(26.))
+        .px(px(8.))
+        .rounded(px(style::RADIUS_S))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .cursor_pointer()
+        .text_size(px(style::UI))
+        .text_color(rgb(p.text))
+        .hover(move |s| s.bg(rgb(p.surface)))
+        .child("Free hosted Models")
+        .child(
+            div()
+                .flex_none()
+                .w(px(28.))
+                .h(px(16.))
+                .p(px(2.))
+                .rounded_full()
+                .bg(rgb(if on { p.accent } else { p.line }))
+                .flex()
+                .when(on, gpui::Styled::justify_end)
+                .child(
+                    div()
+                        .size(px(12.))
+                        .rounded_full()
+                        .bg(rgb(if on { p.on_accent } else { p.elevated() })),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(style::SMALL))
+                .text_color(rgb(p.muted))
+                .child(if on { "On" } else { "Off" }),
+        )
+}
+
+/// Quiet link at the foot of the Model picker that opens Lever Settings.
+pub(super) fn settings_control(id: &'static str, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label("Lever Settings")
+        .relative()
+        .flex_none()
+        .h(px(26.))
+        .px(px(8.))
+        .rounded(px(style::RADIUS_S))
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .cursor_pointer()
+        .text_size(px(style::UI))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(p.muted))
+        .hover(move |s| s.bg(rgb(p.surface)).text_color(rgb(p.text)))
+        .child(icon("gear", p.muted, 13.))
+        .child("Lever Settings")
+}
+
+/// What a folded desktop context says of itself in the turn's work header:
+/// how many windows a baseline named, or how many changes a delta carried.
+impl AgentSurface {
+    pub(super) fn list_panel(
+        &self,
+        controller: &AgentRenderSnapshot,
+        menu: &Menu,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let highlight = controller.highlight.min(menu.items.len().saturating_sub(1));
+        let first = highlight
+            .saturating_sub(LIST_ROWS - 1)
+            .min(menu.items.len().saturating_sub(LIST_ROWS));
+        let commands = menu.kind == MenuKind::Commands;
+        let mut rows = div().flex_1().min_w_0().flex().flex_col();
+        for (at, item) in menu.items.iter().enumerate().skip(first).take(LIST_ROWS) {
+            let on = at == highlight;
+            let refused = item.refusal.is_some();
+            rows = rows.child(
+                div()
+                    .id(SharedString::from(item.id.clone()))
+                    .relative()
+                    .w_full()
+                    .h(px(30.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(6.))
+                    .when(on, |r| {
+                        r.bg(rgb(p.surface)).child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(6.))
+                                .bottom(px(6.))
+                                .w(px(2.))
+                                .rounded_full()
+                                .bg(rgb(p.focus)),
+                        )
+                    })
+                    .when(refused, |r| r.opacity(0.55))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .flex_none()
+                            .when(commands, |d| {
+                                d.min_w(px(100.))
+                                    .font_family("IBM Plex Mono")
+                                    .text_size(px(style::SMALL))
+                            })
+                            .when(!commands, |d| d.text_size(px(style::UI)))
+                            .text_color(rgb(p.text))
+                            .child(item.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(style::SMALL))
+                            .text_color(rgb(p.muted))
+                            .text_ellipsis()
+                            .child(item.refusal.clone().unwrap_or_else(|| item.detail.clone())),
+                    )
+                    .when_some(item.tag.clone(), |r, tag| {
+                        r.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(style::META))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.muted))
+                                .child(tag),
+                        )
+                    })
+                    .when(item.current, |r| {
+                        r.child(div().flex_none().child(icon("check", p.focus, 14.)))
+                    })
+                    .child(tracked(&self.frame, item.id.clone(), false))
+                    .on_mouse_move(cx.listener(move |this, _, w, cx| {
+                        this.dispatch_intent(AgentIntent::HoverMenuRow(at), w, cx);
+                    }))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.dispatch_intent(AgentIntent::ClickMenuRow(at), w, cx);
+                    })),
+            );
+        }
+        let hidden = menu.items.len().saturating_sub(first + LIST_ROWS);
+        if first > 0 || hidden > 0 {
+            rows = rows.child(
+                div()
+                    .px(px(10.))
+                    .pt(px(2.))
+                    .text_size(px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child(format!("{} of {}", highlight + 1, menu.items.len())),
+            );
+        }
+        if let Some(note) = &menu.note {
+            rows = rows.child(
+                div()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .text_size(px(style::SMALL))
+                    .line_height(px(18.))
+                    .text_color(rgb(p.muted))
+                    .child(note.clone()),
+            );
+        }
+        let mut body = div().w_full().flex().gap(px(6.));
+        if !menu.rail.is_empty() {
+            let mut rail = div()
+                .flex_none()
+                .w(px(108.))
+                .pr(px(6.))
+                .border_r_1()
+                .border_color(rgb(p.line))
+                .flex()
+                .flex_col();
+            for provider in &menu.rail {
+                let on = Some(&provider.id) == menu.provider.as_ref();
+                let id = format!("provider:{}", provider.id);
+                let pick = provider.id.clone();
+                rail = rail.child(
+                    div()
+                        .id(SharedString::from(id.clone()))
+                        .relative()
+                        .w_full()
+                        .h(px(30.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_size(px(style::SMALL))
+                        .when(on, |r| {
+                            r.bg(rgb(p.surface))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.text))
+                        })
+                        .when(!on, |r| {
+                            r.text_color(rgb(p.muted)).hover(move |s| s.text_color(rgb(p.text)))
+                        })
+                        .child(div().w_full().text_ellipsis().child(provider.name.clone()))
+                        .child(tracked(&self.frame, id, false))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.dispatch_intent(AgentIntent::SelectProvider(pick.clone()), w, cx);
+                        })),
+                );
+            }
+            body = body.child(rail);
+        }
+        body = body.child(rows);
+
+        let keys = match (menu.kind, menu.rail.is_empty()) {
+            (MenuKind::Commands, _) => "↑↓ move   Enter pick   Esc close",
+            (_, false) => "↑↓ move   ←→ provider   Enter pick   Esc close",
+            _ => "↑↓ move   Enter pick   Esc close",
+        };
+        let free_on = controller.state.free_hosted_models();
+        div()
+            .w_full()
+            .p(px(6.))
+            .rounded(px(style::RADIUS_L))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .when_some(menu.title.clone(), |d, title| {
+                d.child(
+                    div()
+                        .px(px(8.))
+                        .pt(px(2.))
+                        .text_size(px(style::META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.muted))
+                        .child(title),
+                )
+            })
+            .child(body)
+            .when(menu.kind == MenuKind::Models, |d| {
+                let next_free = !free_on;
+                let show_free = controller.state.show_free_models_switch();
+                d.child(
+                    div()
+                        .w_full()
+                        .px(px(2.))
+                        .pt(px(4.))
+                        .border_t_1()
+                        .border_color(rgb(style::hairline(p)))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .when(show_free, |row| {
+                            row.child(
+                                free_models_switch("model-picker-free-models", free_on, p)
+                                    .child(tracked(&self.frame, "toggle-free-models".into(), false))
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.dispatch_intent(AgentIntent::ModelPickerFreeModels(next_free), w, cx);
+                                    })),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .child(
+                            settings_control("model-picker-settings", p)
+                                .child(tracked(&self.frame, "picker-settings".into(), false))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.dispatch_intent(AgentIntent::Pick(Run::Settings), w, cx);
+                                })),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .mx(px(2.))
+                    .px(px(6.))
+                    .pt(px(6.))
+                    .pb(px(1.))
+                    .border_t_1()
+                    .border_color(rgb(style::hairline(p)))
+                    .font_family("IBM Plex Mono")
+                    .text_size(px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child(keys),
+            )
+    }
+
+    pub(super) fn status_line(&self, state: &agent::AgentState, p: Palette) -> Div {
+        let model = state.shown_model();
+        let mut parts: Vec<String> = Vec::new();
+        if !state.configured() || !state.connected() {
+            parts.push("Not reachable".into());
+        } else if state.no_harness() {
+            parts.push("No harness".into());
+        } else {
+            match &model {
+                Some(model) => parts.push(state.model_label(model)),
+                None => parts.extend(state.harnesses().first().cloned()),
+            }
+            if let Some(effort) = state.shown_effort().filter(|effort| effort != "default") {
+                parts.push(state.effort_label(model.as_deref(), &effort));
+            }
+            if let Some(mode) = state.shown_mode() {
+                parts.push(agent::mode_name(&mode, state.modes()));
+            }
+        }
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_size(px(style::SMALL))
+            .text_color(rgb(p.muted))
+            .text_ellipsis()
+            .child(parts.join("  ·  "))
+    }
+
+    /// What the thread runs on, in the message box: its Model and effort,
+    /// and its mode, each a control that brings up the picker. Where the
+    /// Agent cannot be reached there is nothing to pick, and it says so.
+    pub(super) fn settings(&self, state: &agent::AgentState, compact: bool, p: Palette, cx: &mut Context<Self>) -> Div {
+        let live = match settings_line(state.configured(), state.no_harness(), state.connected()) {
+            SettingsLine::Nothing => return div().flex_1(),
+            SettingsLine::Status => return self.status_line(state, p),
+            SettingsLine::Controls { live } => live,
+        };
+        let model = state.shown_model();
+        let mut runs_on = match &model {
+            Some(model) => state.model_label(model),
+            None => state.harnesses().first().cloned().unwrap_or_else(|| "Model".into()),
+        };
+        if let Some(effort) = state.shown_effort().filter(|effort| effort != "default") {
+            let label = state.effort_label(model.as_deref(), &effort);
+            let compact_label = if compact && runs_on.chars().count() > 14 {
+                match label.as_str() {
+                    "Medium" => "Med",
+                    "Minimal" => "Min",
+                    other => other,
+                }
+            } else {
+                label.as_str()
+            };
+            runs_on.push_str(if compact { " · " } else { "  ·  " });
+            runs_on.push_str(compact_label);
+        }
+        let mode = state.shown_mode();
+        let full_access = mode.as_deref() == Some("full-access");
+        let harness = state
+            .active_instance()
+            .and_then(|id| state.instances().iter().find(|inst| inst.config.id == id))
+            .map(|inst| rows::instance_mark(inst, state.instances()));
+        // Lifted off the box's own fill, so each reads as a control; cool blue-tinted in light.
+        let fill = if p.is_dark() {
+            style::mix(field_fill(p), p.text, 0.08)
+        } else {
+            p.surface
+        };
+        let chip = |id: &'static str, control: &'static str| {
+            div()
+                .id(id)
+                .relative()
+                .min_w_0()
+                .h(px(24.))
+                .px(px(6.))
+                .rounded(px(style::RADIUS_S))
+                .border_1()
+                .border_color(transparent_black())
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .tab_index(0)
+                .cursor_pointer()
+                .text_size(px(style::SMALL))
+                .focus(move |s| s.border_color(rgb(p.focus)))
+                .child(tracked(&self.frame, control.into(), false))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if live {
+                        this.toggle_picker(w, cx);
+                    }
+                }))
+                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                    cx.stop_propagation();
+                    if live {
+                        this.toggle_picker(w, cx);
+                    }
+                }))
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .when(!live, |row| row.opacity(0.6))
+            .child(
+                chip("agent-picker-model", "picker")
+                    .bg(rgb(fill))
+                    .text_color(rgb(p.muted))
+                    .hover(move |s| s.text_color(rgb(p.text)))
+                    .when(self.picker_open, |c| c.text_color(rgb(p.text)))
+                    .when_some(harness, |c, mark| {
+                        c.child(thread_list::harness_icon(&mark, 14., fill, p))
+                    })
+                    .child(div().min_w_0().text_ellipsis().child(runs_on))
+                    .child(div().flex_none().child(icon("chevron-down", p.muted, 12.))),
+            )
+            .when_some(mode, |row, mode| {
+                let name = agent::mode_name(&mode, state.modes());
+                row.child(if full_access {
+                    chip("agent-picker-mode", "mode")
+                        .flex_none()
+                        .bg(rgb(style::mix(p.canvas, p.warning(), 0.16)))
+                        .text_color(rgb(p.warning()))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(icon("shield-off", p.warning(), 13.))
+                        .child(name)
+                        .child(div().flex_none().child(icon("chevron-down", p.warning(), 12.)))
+                } else {
+                    chip("agent-picker-mode", "mode")
+                        .flex_none()
+                        .bg(rgb(fill))
+                        .text_color(rgb(p.muted))
+                        .hover(move |s| s.text_color(rgb(p.text)))
+                        .child(name)
+                        .child(div().flex_none().child(icon("chevron-down", p.muted, 12.)))
+                })
+            })
+    }
+
+    /// Concise display name for a visual share target (`Editor`, `Virtual-1`),
+    /// without a redundant `Window:` / `Display:` prefix because the chip's icon
+    /// already communicates the kind.
+    pub(super) fn picker_panel(
+        &self,
+        controller: &AgentRenderSnapshot,
+        column: f32,
+        p: Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let state = &controller.state;
+        let locked = state.mode_locked();
+        let current = state.shown_model();
+        let query = self.picker_search.read(cx).text().trim().to_lowercase();
+        let searching = !query.is_empty();
+        let harnesses = state.picker_instances();
+        let offering: Vec<_> = harnesses
+            .iter()
+            .copied()
+            .filter(|inst| state.picker_offers(&inst.config.id))
+            .collect();
+        let harness = state.picker_instance(self.picker_harness.as_deref());
+        let harness_id = harness.map(|inst| inst.config.id.as_str());
+        let active = state.active_instance();
+        // The thread's Model is ticked only among the Models of its harness.
+        let on_active = harness_id.is_none() || harness_id == active;
+        // Use the selected harness's offered models once known, or the drawer's model list if none.
+        let offered: Option<&[agent::types::ModelInfo]> = match harness_id {
+            Some(id) => state.offer_models(id),
+            None => Some(state.models()),
+        };
+        let providers = agent::providers(offered.unwrap_or_default());
+        let provider = self
+            .picker_provider
+            .clone()
+            .filter(|id| providers.iter().any(|each| &each.id == id))
+            .or_else(|| {
+                let model = current.as_deref().filter(|_| on_active)?;
+                offered?
+                    .iter()
+                    .find(|m| m.id == model)
+                    .map(|m| m.provider.clone().unwrap_or_default())
+            })
+            .or_else(|| providers.first().map(|each| each.id.clone()))
+            .unwrap_or_default();
+        let names_harness = state.thread().is_none() && offering.len() > 1;
+        let pick = |instance: Option<&str>, model: &str| match instance {
+            Some(instance) if names_harness => Run::PickInstanceModel {
+                instance: instance.to_string(),
+                model: model.to_string(),
+            },
+            _ => Run::PickModel(model.to_string()),
+        };
+        let heading = |text: &'static str| {
+            div()
+                .px(px(8.))
+                .pb(px(4.))
+                .text_size(px(style::META))
+                .line_height(px(PICKER_HEADING))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.muted))
+                .child(text)
+        };
+        let note = |text: String| {
+            div()
+                .flex_none()
+                .px(px(8.))
+                .py(px(4.))
+                .text_size(px(style::SMALL))
+                .line_height(px(18.))
+                .text_color(rgb(p.muted))
+                .child(text)
+        };
+        let row = |id: String,
+                   control: String,
+                   label: String,
+                   detail: Option<String>,
+                   on: bool,
+                   run: Run,
+                   cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(id))
+                .relative()
+                .flex_none()
+                .w_full()
+                .h(px(style::CONTROL))
+                .px(px(8.))
+                .rounded(px(style::RADIUS_S))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(style::UI))
+                .text_color(rgb(p.text))
+                .when(on, |r| r.bg(rgb(p.surface)).font_weight(FontWeight::SEMIBOLD))
+                .when(!locked, |r| r.cursor_pointer().hover(move |s| s.bg(rgb(p.surface))))
+                .tab_index(0)
+                .border_1()
+                .border_color(transparent_black())
+                .focus(move |s| s.border_color(rgb(p.focus)))
+                .child(div().flex_1().min_w_0().text_ellipsis().child(label))
+                .when_some(detail, |r, detail| {
+                    r.child(
+                        div()
+                            .flex_none()
+                            .max_w(relative(0.4))
+                            .text_ellipsis()
+                            .text_size(px(style::SMALL))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(rgb(p.muted))
+                            .child(detail),
+                    )
+                })
+                .when(on, |r| r.child(div().flex_none().child(icon("check", p.focus, 14.))))
+                .child(tracked(&self.frame, control, false))
+                .on_click({
+                    let run = run.clone();
+                    cx.listener(move |this, _, w, cx| {
+                        this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
+                    })
+                })
+                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                    cx.stop_propagation();
+                    this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
+                }))
+        };
+
+        let lists_room = picker_lists_room(window.viewport_size().height.into());
+        let list_room = picker_list_room(lists_room);
+        // Harness rail comes first because multiple harnesses can expose the same provider.
+        let mut harness_rail = div()
+            .flex_none()
+            .pr(px(6.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(2.))
+            // Level with the first row of the lists beside it.
+            .child(div().h(px(PICKER_HEADING + 4.)));
+        let stays_on = state
+            .thread_harness_name()
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("another harness")
+            .to_string();
+        for inst in &harnesses {
+            let id = inst.config.id.clone();
+            let offers = state.picker_offers(&id);
+            let on = !searching && Some(id.as_str()) == harness_id;
+            let says = if !offers {
+                format!("{}  ·  This thread is on {stays_on}", inst.config.name)
+            } else if let Some(trouble) = instance_trouble(inst, state.offer_models(&id).is_some()) {
+                format!("{}  ·  {trouble}", inst.config.name)
+            } else {
+                inst.config.name.clone()
+            };
+            let tip = says.clone();
+            let pick = id.clone();
+            harness_rail = harness_rail.child(
+                div()
+                    .id(SharedString::from(format!("picker-harness-{id}")))
+                    .role(Role::Button)
+                    .aria_label(says)
+                    .relative()
+                    .flex_none()
+                    .size(px(style::CONTROL))
+                    .rounded(px(style::RADIUS_S))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border_1()
+                    .border_color(transparent_black())
+                    .when(on, |r| r.bg(rgb(p.surface)))
+                    .when(offers, |r| {
+                        r.cursor_pointer()
+                            .tab_index(0)
+                            .focus(move |s| s.border_color(rgb(p.focus)))
+                    })
+                    .when(offers && !on, |r| r.hover(move |s| s.bg(rgb(p.surface))))
+                    // A harness the thread cannot move to is there to be seen.
+                    .when(!offers, |r| r.opacity(0.38))
+                    .child(thread_list::harness_icon(
+                        &rows::instance_mark(inst, state.instances()),
+                        18.,
+                        if on { p.surface } else { p.elevated() },
+                        p,
+                    ))
+                    .child(tracked(&self.frame, format!("picker-harness:{id}"), false))
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
+                    .on_click({
+                        let pick = pick.clone();
+                        cx.listener(move |this, _, _, cx| {
+                            if offers {
+                                this.pick_harness(pick.clone(), cx);
+                            }
+                        })
+                    })
+                    .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
+                        cx.stop_propagation();
+                        if offers {
+                            this.pick_harness(pick.clone(), cx);
+                        }
+                    })),
+            );
+        }
+
+        let show_providers = !(providers.len() == 1 && providers[0].id.is_empty());
+        let rail = div()
+            .flex_none()
+            .w(px(116.))
+            .pr(px(6.))
+            .when(!harnesses.is_empty(), |rail| rail.pl(px(6.)))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(heading("Provider"));
+        let mut provider_list = div()
+            .id("agent-picker-providers")
+            .w_full()
+            .max_h(px(list_room))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.));
+        for each in &providers {
+            let on = !searching && each.id == provider;
+            let pick = each.id.clone();
+            provider_list = provider_list.child(
+                div()
+                    .id(SharedString::from(format!("picker-provider-{}", each.id)))
+                    .relative()
+                    .flex_none()
+                    .w_full()
+                    .h(px(style::CONTROL))
+                    .px(px(8.))
+                    .rounded(px(style::RADIUS_S))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(style::UI))
+                    .when(on, |r| {
+                        r.bg(rgb(p.surface))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                    })
+                    .when(!on, |r| {
+                        r.text_color(rgb(p.muted)).hover(move |s| s.text_color(rgb(p.text)))
+                    })
+                    .tab_index(0)
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .child(div().w_full().text_ellipsis().child(each.name.clone()))
+                    .child(tracked(&self.frame, format!("picker-provider:{}", each.id), false))
+                    .on_click({
+                        let pick = pick.clone();
+                        cx.listener(move |this, _, _, cx| this.pick_provider(pick.clone(), cx))
+                    })
+                    .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
+                        cx.stop_propagation();
+                        this.pick_provider(pick.clone(), cx);
+                    })),
+            );
+        }
+        let rail = rail.child(provider_list);
+
+        let search_focused = self.picker_search.focus_handle(cx).is_focused(window);
+        let mut models = div()
+            .id("agent-picker-models")
+            .w_full()
+            .max_h(px(list_room))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.));
+        let search = div().w_full().px(px(8.)).pt(px(8.)).child(
+            div()
+                .w_full()
+                .h(px(30.))
+                .pl(px(8.))
+                .pr(px(4.))
+                .rounded(px(style::RADIUS_S))
+                .bg(rgb(p.surface))
+                .border_1()
+                .border_color(if search_focused {
+                    rgb(p.focus).into()
+                } else {
+                    transparent_black()
+                })
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(div().flex_none().child(icon("search", p.muted, 14.)))
+                .child(div().flex_1().min_w_0().child(self.picker_search.clone())),
+        );
+        if searching {
+            let groups: Vec<(
+                Option<&crowbar_protocol::lever::HarnessInstanceStatus>,
+                &[agent::types::ModelInfo],
+            )> = if offering.is_empty() {
+                vec![(None, state.models())]
+            } else {
+                offering
+                    .iter()
+                    .map(|inst| (Some(*inst), state.offer_models(&inst.config.id).unwrap_or_default()))
+                    .collect()
+            };
+            let mut found = false;
+            for (inst, offer) in groups {
+                let of = inst.map(|inst| inst.config.id.as_str());
+                let hits: Vec<_> = offer
+                    .iter()
+                    .filter(|m| model_matches(m, inst.map(|inst| inst.config.name.as_str()), &query))
+                    .collect();
+                if hits.is_empty() {
+                    continue;
+                }
+                found = true;
+                if let Some(inst) = inst.filter(|_| offering.len() > 1) {
+                    models = models.child(
+                        div()
+                            .flex_none()
+                            .px(px(8.))
+                            .pt(px(6.))
+                            .pb(px(2.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(thread_list::harness_icon(
+                                &rows::instance_mark(inst, state.instances()),
+                                14.,
+                                p.elevated(),
+                                p,
+                            ))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .text_size(px(style::META))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.muted))
+                                    .child(inst.config.name.clone()),
+                            ),
+                    );
+                }
+                for model in hits {
+                    // Scope element IDs by harness when off the active rail because two harnesses can share a model ID.
+                    let (id, control) = match of.filter(|of| Some(*of) != harness_id) {
+                        Some(of) => (
+                            format!("picker-model-{of}-{}", model.id),
+                            format!("picker-model:{of}:{}", model.id),
+                        ),
+                        None => (
+                            format!("picker-model-{}", model.id),
+                            format!("picker-model:{}", model.id),
+                        ),
+                    };
+                    models = models.child(row(
+                        id,
+                        control,
+                        model.label().to_string(),
+                        model.provider_name.clone().filter(|name| !name.trim().is_empty()),
+                        (of.is_none() || of == active) && current.as_deref() == Some(model.id.as_str()),
+                        pick(of, &model.id),
+                        cx,
+                    ));
+                }
+            }
+            if !found {
+                models = models.child(note("No Model has that in its name.".to_string()));
+            }
+        } else {
+            let of_provider: Vec<_> = offered
+                .unwrap_or_default()
+                .iter()
+                .filter(|m| m.provider.as_deref().unwrap_or_default() == provider)
+                .collect();
+            for model in &of_provider {
+                models = models.child(row(
+                    format!("picker-model-{}", model.id),
+                    format!("picker-model:{}", model.id),
+                    model.label().to_string(),
+                    None,
+                    on_active && current.as_deref() == Some(model.id.as_str()),
+                    pick(harness_id, &model.id),
+                    cx,
+                ));
+            }
+            if of_provider.is_empty() {
+                let trouble = harness.and_then(|inst| instance_trouble(inst, offered.is_some()));
+                models = models.child(note(
+                    if let Some(error) = state.modes_error().map(str::to_string).filter(|_| on_active) {
+                        error
+                    } else if let Some(trouble) = trouble {
+                        trouble.to_string()
+                    } else if offered.is_none() || (on_active && (state.modes_loading() || !state.offer_known())) {
+                        "Asking the harness for its Models…".to_string()
+                    } else {
+                        "No Models here. Set up a harness in Lever Settings.".to_string()
+                    },
+                ));
+            }
+        }
+
+        let choice =
+            |id: String, control: String, label: String, on: bool, caution: bool, run: Run, cx: &mut Context<Self>| {
+                let ink = if on && caution { p.warning() } else { p.text };
+                div()
+                    .id(SharedString::from(id))
+                    .relative()
+                    .flex_none()
+                    .h(px(26.))
+                    .px(px(8.))
+                    .rounded(px(style::RADIUS_S))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(style::UI))
+                    .when(on && caution, |c| {
+                        c.bg(rgb(style::mix(p.canvas, p.warning(), 0.18)))
+                            .child(icon("shield-off", p.warning(), 13.))
+                    })
+                    .when(on && !caution, |c| c.bg(rgb(p.surface)))
+                    .when(on, |c| c.font_weight(FontWeight::SEMIBOLD).text_color(rgb(ink)))
+                    .when(!on, |c| c.text_color(rgb(p.muted)))
+                    .when(!locked, |c| {
+                        c.cursor_pointer().hover(move |s| s.text_color(rgb(p.text)))
+                    })
+                    .tab_index(0)
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .child(label)
+                    .when(on, |c| {
+                        c.child(icon("check", if caution { p.warning() } else { p.focus }, 12.))
+                    })
+                    .child(tracked(&self.frame, control, false))
+                    .on_click({
+                        let run = run.clone();
+                        cx.listener(move |this, _, w, cx| {
+                            this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
+                        })
+                    })
+                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
+                        this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
+                    }))
+            };
+
+        let effort = state.shown_effort();
+        let levels = current
+            .as_deref()
+            .and_then(|model| state.efforts_for(model))
+            .map(<[_]>::to_vec)
+            .unwrap_or_default();
+        let wide = column >= 600.;
+        let mut efforts = div().flex().gap(px(2.));
+        efforts = if wide {
+            efforts
+                .flex_none()
+                .w(px(132.))
+                .pl(px(6.))
+                .flex_col()
+                .items_start()
+                .child(heading("Effort"))
+        } else {
+            efforts
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .child(heading("Effort").pb(px(0.)))
+        };
+        for level in &levels {
+            let label = if level.name.trim().is_empty() {
+                state.effort_label(current.as_deref(), &level.id)
+            } else {
+                level.name.clone()
+            };
+            efforts = efforts.child(choice(
+                format!("picker-effort-{}", level.id),
+                format!("picker-effort:{}", level.id),
+                label,
+                effort.as_deref() == Some(level.id.as_str()),
+                false,
+                Run::PickEffort(level.id.clone()),
+                cx,
+            ));
+        }
+        if levels.is_empty() {
+            efforts = efforts.child(
+                div()
+                    .px(px(8.))
+                    .text_size(px(style::SMALL))
+                    .text_color(rgb(p.muted))
+                    .child("This Model has one."),
+            );
+        }
+
+        let mode = state.shown_mode();
+        let offered: Vec<(String, String)> = if state.modes().is_empty() {
+            agent::DEFAULT_MODES
+                .iter()
+                .map(|id| (id.to_string(), agent::mode_name(id, state.modes())))
+                .collect()
+        } else {
+            state
+                .modes()
+                .iter()
+                .map(|m| (m.id.clone(), agent::mode_name(&m.id, state.modes())))
+                .collect()
+        };
+        let mut modes = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(2.))
+            .child(heading("Mode").pb(px(0.)));
+        for (id, name) in offered {
+            modes = modes.child(choice(
+                format!("picker-mode-{id}"),
+                format!("picker-mode:{id}"),
+                name,
+                mode.as_deref() == Some(id.as_str()),
+                id == "full-access",
+                Run::PickMode(id.clone()),
+                cx,
+            ));
+        }
+
+        let free = state.opencode_free_hosted_models();
+        let show_free = state.show_free_models_switch();
+        let sources = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .when(show_free, |row| {
+                row.child(
+                    free_models_switch("picker-free-models", free, p)
+                        .child(tracked(&self.frame, "toggle-free-models".into(), false))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.dispatch_intent(AgentIntent::Pick(Run::SetFreeModels(!free)), w, cx);
+                        })),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                settings_control("picker-settings", p)
+                    .child(tracked(&self.frame, "picker-settings".into(), false))
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.close_picker(false, w, cx);
+                        this.dispatch_intent(AgentIntent::Pick(Run::Settings), w, cx);
+                    })),
+            );
+        let rule = style::hairline(p);
+        let (beside, below) = if wide {
+            (Some(efforts), None)
+        } else {
+            (None, Some(efforts))
+        };
+        div()
+            .id("agent-picker")
+            .w_full()
+            .rounded(px(style::RADIUS_L))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .on_mouse_down_out(cx.listener(|this, _, w, cx| this.close_picker(true, w, cx)))
+            .child(search)
+            .child(
+                div()
+                    .id("agent-picker-lists")
+                    .w_full()
+                    .max_h(px(lists_room))
+                    .overflow_y_scroll()
+                    .p(px(8.))
+                    .flex()
+                    .when(locked, |d| d.opacity(0.55))
+                    .when(!harnesses.is_empty(), |d| {
+                        d.child(harness_rail.border_r_1().border_color(rgb(rule)))
+                    })
+                    .when(show_providers, |d| d.child(rail.border_r_1().border_color(rgb(rule))))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px(px(6.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(heading("Model"))
+                            .child(models),
+                    )
+                    .when_some(beside, |d, efforts| {
+                        d.child(efforts.border_l_1().border_color(rgb(rule)))
+                    }),
+            )
+            .when_some(below, |d, efforts| {
+                d.child(
+                    div()
+                        .w_full()
+                        .px(px(8.))
+                        .py(px(6.))
+                        .border_t_1()
+                        .border_color(rgb(rule))
+                        .when(locked, |d| d.opacity(0.55))
+                        .child(efforts),
+                )
+            })
+            .child(
+                div()
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .border_t_1()
+                    .border_color(rgb(rule))
+                    .when(locked, |d| d.opacity(0.55))
+                    .child(modes),
+            )
+            .when(locked, |d| {
+                d.child(
+                    div()
+                        .w_full()
+                        .px(px(16.))
+                        .pb(px(6.))
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .child("The Agent is working on this thread. These can change once it stops."),
+                )
+            })
+            .child(
+                div()
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .border_t_1()
+                    .border_color(rgb(rule))
+                    .child(sources),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .px(px(16.))
+                    .py(px(6.))
+                    .border_t_1()
+                    .border_color(rgb(rule))
+                    .font_family("IBM Plex Mono")
+                    .text_size(px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child("Esc close   Type /model, /effort, /mode"),
+            )
+    }
+}

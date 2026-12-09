@@ -1,9 +1,11 @@
 //! MCP tool socket auth/session tokens and project-folder actions
 //! (`list-dirs`, `make-project`, and `mcp-call`).
 
+use super::decode::McpCall;
 use super::shares::PendingInputOp;
-use super::turns::TurnDispatch;
-use super::wire::{Broadcast, RequestOutcome, default_cwd, error_outcome, store_failed, unix_now};
+use super::wire::{
+    Broadcast, RequestOutcome, ThreadChange, default_cwd, error_outcome, mcp_result, store_failed, thread_updated,
+};
 use super::{HarnessKey, Service};
 use crate::fulcrum;
 use crate::log::Log;
@@ -11,6 +13,7 @@ use crate::mcp::{self, McpServerSpec};
 use crate::project;
 use crate::store::ThreadMeta;
 use crate::sys;
+use crowbar_protocol::lever::{DirEntry, DirListing, ErrorCode, Reply as WireReply};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -131,28 +134,21 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl Service {
-    pub(super) fn mcp_servers_for_thread(&mut self, thread_id: &str) -> Vec<McpServerSpec> {
-        let perms = self.actions.permission_specs();
-        self.mcp.servers_for_thread(thread_id, perms)
-    }
-
     /// Handles `op: "mcp-list-tools"` from `crowbar-lever mcp-bridge` over
     /// Lever's private tool Unix socket, returning all dynamic OS action tools
     /// discovered from `crowbar describe`.
-    pub(super) fn handle_mcp_list_tools(&mut self, value: &Value) -> RequestOutcome {
-        let Some(obj) = value.as_object() else {
-            return error_outcome("invalid-request", "Expected a JSON object.");
-        };
-        let auth = obj.get("auth").and_then(Value::as_str).unwrap_or("");
+    pub(super) fn handle_mcp_list_tools(&mut self, auth: &str) -> RequestOutcome {
         if self.mcp.authenticate(auth).is_none() {
-            return error_outcome("unauthorized", "MCP bridge authentication failed.");
+            return error_outcome(ErrorCode::Unauthorized, "MCP bridge authentication failed.");
         }
         self.refresh_actions();
         RequestOutcome {
-            reply: Some(json!({
-                "reply": "mcp-tools",
-                "tools": self.actions.mcp_tool_definitions(),
-            })),
+            reply: Some(
+                WireReply::McpTools {
+                    tools: self.actions.mcp_tool_definitions(),
+                }
+                .into(),
+            ),
             subscribe: None,
             broadcasts: Vec::new(),
         }
@@ -161,38 +157,42 @@ impl Service {
     /// Handles `op: "list-dirs"` for the shell's inline project folder picker
     /// (since `crowbaros-shell` runs under its own account and cannot read a
     /// `0700` home directory on Base).
-    pub(super) fn handle_list_dirs(&self, value: &Value) -> RequestOutcome {
-        let Some(obj) = value.as_object() else {
-            return error_outcome("invalid-request", "Expected a JSON object.");
-        };
-        let path = obj.get("path").and_then(Value::as_str);
-        if obj.contains_key("path") && !obj["path"].is_null() && path.is_none() {
-            return error_outcome("invalid-request", "path must be a string or null.");
-        }
+    pub(super) fn handle_list_dirs(&self, path: Option<&str>) -> RequestOutcome {
         let home_str = default_cwd();
         let home = PathBuf::from(&home_str);
         match project::list_subdirectories(path, &home) {
             Ok(listing) => {
                 let Some(path_str) = listing.path.to_str() else {
-                    return error_outcome("invalid-request", "Folder resolves to a path that is not valid UTF-8.");
+                    return error_outcome(
+                        ErrorCode::InvalidRequest,
+                        "Folder resolves to a path that is not valid UTF-8.",
+                    );
                 };
                 let parent = match listing.parent.as_deref() {
                     Some(p) => p.to_str().map(str::to_string),
                     None => None,
                 };
-                let entries: Vec<Value> = listing
+                let path = path_str.to_string();
+                let entries: Vec<DirEntry> = listing
                     .entries
                     .into_iter()
-                    .filter_map(|(name, p)| p.to_str().map(|ps| json!({ "name": name, "path": ps })))
+                    .filter_map(|(name, p)| {
+                        p.to_str().map(|ps| DirEntry {
+                            name,
+                            path: ps.to_string(),
+                        })
+                    })
                     .collect();
                 RequestOutcome {
-                    reply: Some(json!({
-                        "reply": "dirs",
-                        "path": path_str,
-                        "home": home_str,
-                        "parent": parent,
-                        "entries": entries,
-                    })),
+                    reply: Some(
+                        WireReply::Dirs(DirListing {
+                            path,
+                            home: home_str,
+                            parent,
+                            entries,
+                        })
+                        .into(),
+                    ),
                     subscribe: None,
                     broadcasts: Vec::new(),
                 }
@@ -202,27 +202,19 @@ impl Service {
     }
 
     /// Handles `op: "make-project"` from the drawer or `crowbar-agent`.
-    pub(super) fn handle_make_project(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(obj) = value.as_object() else {
-            return error_outcome("invalid-request", "Expected a JSON object.");
-        };
-        let Some(thread_id) = obj.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "make-project requires a thread ID.");
-        };
-        let name = obj.get("name").and_then(Value::as_str);
-        let place = obj.get("place").and_then(Value::as_str);
-        let path = obj.get("path").and_then(Value::as_str);
-        if obj.contains_key("name") && name.is_none() {
-            return error_outcome("invalid-request", "name must be a string.");
-        }
-        if obj.contains_key("place") && !obj["place"].is_null() && place.is_none() {
-            return error_outcome("invalid-request", "place must be a string or null.");
-        }
-        if obj.contains_key("path") && !obj["path"].is_null() && path.is_none() {
-            return error_outcome("invalid-request", "path must be a string or null.");
-        }
+    pub(super) fn handle_make_project(
+        &mut self,
+        thread_id: &str,
+        name: Option<&str>,
+        place: Option<&str>,
+        path: Option<&str>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         if path.is_some() && (place.is_some() || name.is_some()) {
-            return error_outcome("invalid-request", "Provide either path or name/place, not both.");
+            return error_outcome(
+                ErrorCode::InvalidRequest,
+                "Provide either path or name/place, not both.",
+            );
         }
         let home = PathBuf::from(default_cwd());
         let target = match (path, name) {
@@ -237,46 +229,48 @@ impl Service {
             Err(err) => return error_outcome(err.code(), err.message()),
         };
 
-        self.save_endings();
-        if self.journal.has_unsaved_for_thread(thread_id) {
+        self.record().save_endings();
+        if self.recorded().end_unsaved(thread_id) {
             return error_outcome(
-                "storage-error",
+                ErrorCode::StorageError,
                 "Lever is still saving how this thread's last turn ended.",
             );
         }
-        let meta = match self.store.thread_meta(thread_id) {
+        let meta = match self.recorded().meta(thread_id) {
             Ok(Some(meta)) => meta,
-            Ok(None) => return error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
+            Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
             Err(err) => {
                 store_failed(log, &err);
-                return error_outcome("storage-error", &err);
+                return error_outcome(ErrorCode::StorageError, &err);
             }
         };
         if meta.needs_history {
             return error_outcome(
-                "working",
+                ErrorCode::Working,
                 "Open this thread first so Lever imports its history before making it a project.",
             );
         }
         if meta.working_turn.is_some()
             || self.thread_busy(thread_id)
-            || self.turns.has_live_session_work(thread_id)
+            || self.recorded().session_at_work(thread_id)
             || self.discovery.has_pending_send(thread_id)
         {
             return error_outcome(
-                "working",
+                ErrorCode::Working,
                 "Wait for the current turn, subagents, and requests to finish before making this thread a project.",
             );
         }
 
         match self.apply_make_project(thread_id, &meta, &target, false, log) {
             Ok((cwd, created, broadcasts)) => RequestOutcome {
-                reply: Some(json!({
-                    "reply": "project-made",
-                    "thread": thread_id,
-                    "cwd": cwd,
-                    "created": created,
-                })),
+                reply: Some(
+                    WireReply::ProjectMade {
+                        thread: thread_id.to_string(),
+                        cwd,
+                        created,
+                    }
+                    .into(),
+                ),
                 subscribe: None,
                 broadcasts,
             },
@@ -286,28 +280,25 @@ impl Service {
 
     /// Handles `op: "mcp-call"` from `crowbar-lever mcp-bridge` over Lever's
     /// private tool Unix socket.
-    pub(super) fn handle_mcp_call(&mut self, peer_id: u64, value: &Value, log: &mut Log) -> RequestOutcome {
+    pub(super) fn handle_mcp_call(&mut self, peer_id: u64, call: McpCall<'_>, log: &mut Log) -> RequestOutcome {
         let mcp_error = |text: &str| RequestOutcome {
-            reply: Some(json!({ "reply": "mcp-result", "ok": false, "text": text })),
+            reply: Some(mcp_result(false, text.to_string(), None)),
             subscribe: None,
             broadcasts: Vec::new(),
         };
-        let Some(obj) = value.as_object() else {
-            return mcp_error("Invalid MCP tool request.");
-        };
-        let auth = obj.get("auth").and_then(Value::as_str).unwrap_or("");
+        let McpCall {
+            auth,
+            session,
+            meta_session,
+            tool,
+            arguments,
+        } = call;
         let Some(HarnessKey::Thread(owner_tid)) = self.mcp.authenticate(auth) else {
             return mcp_error("MCP bridge authentication failed.");
         };
-        let session = obj.get("session").and_then(Value::as_str).unwrap_or("");
-        let meta_session = obj
-            .get("meta_session")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty());
-        let Some(tool) = obj.get("tool").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        if tool.is_empty() {
             return mcp_error("Missing tool name.");
-        };
-        let arguments = obj.get("arguments").unwrap_or(&Value::Null);
+        }
 
         let (thread_id, caller_session_id, is_subagent) = if let Some(sid) = meta_session {
             let Some(harness) = self.thread_harness(&owner_tid) else {
@@ -315,11 +306,7 @@ impl Service {
             };
             let is_subagent = harness.is_subagent_session(sid);
             let tid = if is_subagent {
-                self.turns
-                    .working_subagents
-                    .values()
-                    .find(|s| s.thread_id == owner_tid && s.harness_session_id == sid)
-                    .map(|s| s.thread_id.clone())
+                self.recorded().thread_of_subagent_session(&owner_tid, sid)
             } else {
                 harness
                     .thread_for_session(sid)
@@ -343,34 +330,23 @@ impl Service {
             }
         };
 
-        if self.turns.deleting(&thread_id) {
+        if self.recorded().being_deleted(&thread_id) {
             return mcp_error("The calling thread is being deleted.");
         }
 
-        let require_active_main_turn = |stopped_msg: &str| -> Result<(), String> {
-            let Some(active) = self.turns.working_turns.get(&thread_id) else {
-                return Err("Could not identify an active turn for this tool call.".to_string());
-            };
-            if active.stop_asked.is_some() {
-                return Err(stopped_msg.to_string());
-            }
-            if !matches!(
-                active.dispatch,
-                TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
-            ) {
-                return Err("Could not identify an active turn for this tool call.".to_string());
-            }
-            Ok(())
-        };
+        let caller_session = caller_session_id.as_deref();
 
         match tool {
             mcp::TOOL_MAKE_PROJECT => {
                 if is_subagent {
                     return mcp_error("Only the main thread can be made into a project, not a subagent.");
                 }
-                if let Err(msg) =
-                    require_active_main_turn("This turn was stopped; cannot make the thread into a project.")
-                {
+                if let Err(msg) = self.recorded().tool_caller(
+                    &thread_id,
+                    false,
+                    None,
+                    "This turn was stopped; cannot make the thread into a project.",
+                ) {
                     return mcp_error(&msg);
                 }
                 let Some(args_obj) = arguments.as_object() else {
@@ -389,7 +365,7 @@ impl Service {
                     Ok(p) => p,
                     Err(err) => return mcp_error(err.message()),
                 };
-                let meta = match self.store.thread_meta(&thread_id) {
+                let meta = match self.recorded().meta(&thread_id) {
                     Ok(Some(meta)) => meta,
                     Ok(None) => return mcp_error("The calling thread no longer exists."),
                     Err(err) => {
@@ -411,11 +387,7 @@ impl Service {
                             "{status} Subsequent turns will run in {cwd} automatically with the thread's conversation history preserved. If you run any command in this current turn, use {cwd} as the working directory."
                         );
                         RequestOutcome {
-                            reply: Some(json!({
-                                "reply": "mcp-result",
-                                "ok": true,
-                                "text": text,
-                            })),
+                            reply: Some(mcp_result(true, text, None)),
                             subscribe: None,
                             broadcasts,
                         }
@@ -424,17 +396,10 @@ impl Service {
                 }
             }
             mcp::TOOL_DESKTOP_CONTEXT => {
-                if is_subagent {
-                    let live_sub = caller_session_id.as_deref().is_some_and(|sid| {
-                        self.turns
-                            .working_subagents
-                            .values()
-                            .any(|s| s.harness_session_id == sid && s.stop_asked.is_none())
-                    });
-                    if !live_sub {
-                        return mcp_error("Could not identify an active subagent for this tool call.");
-                    }
-                } else if let Err(msg) = require_active_main_turn("This turn was stopped.") {
+                if let Err(msg) =
+                    self.recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                {
                     return mcp_error(&msg);
                 }
                 match arguments {
@@ -447,23 +412,16 @@ impl Service {
                     return mcp_error("Desktop context is not available right now.");
                 };
                 let can_remember =
-                    !is_subagent && (meta_session.is_some() || !self.turns.has_working_subagent(&thread_id));
-                if can_remember && let Some(sid) = caller_session_id.as_deref() {
-                    if self.turns.has_pending_context_steer(&thread_id, sid) {
-                        // Keep session baseline invalidated while a context-bearing steer is still in flight.
-                        self.turns.mark_overlapping_steers_ambiguous(&thread_id, sid);
-                    } else {
-                        let seq = self.turns.next_desktop_context_seq();
-                        self.turns
-                            .remember_desktop_context(&thread_id, sid, seq, snapshot.clone());
-                    }
+                    !is_subagent && (meta_session.is_some() || !self.recorded().has_working_subagent(&thread_id));
+                if can_remember && let Some(sid) = caller_session {
+                    self.desktop_context_pulled(&thread_id, sid, &snapshot);
                 }
                 RequestOutcome {
-                    reply: Some(json!({
-                        "reply": "mcp-result",
-                        "ok": true,
-                        "text": fulcrum::format_desktop_context_json(&snapshot, Some(&thread_id)),
-                    })),
+                    reply: Some(mcp_result(
+                        true,
+                        fulcrum::format_desktop_context_json(&snapshot, Some(&thread_id)),
+                        None,
+                    )),
                     subscribe: None,
                     broadcasts: Vec::new(),
                 }
@@ -474,27 +432,14 @@ impl Service {
             | mcp::TOOL_CAPTURE_DISPLAY
             | mcp::TOOL_CAPTURE
             | mcp::TOOL_READ_TREE => {
-                let turn = if is_subagent {
-                    let Some(sub_turn) = caller_session_id.as_deref().and_then(|sid| {
-                        self.turns
-                            .working_subagents
-                            .values()
-                            .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
-                            .map(|s| s.turn)
-                    }) else {
-                        return mcp_error("Could not identify an active subagent for this tool call.");
+                let turn =
+                    match self
+                        .recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                    {
+                        Ok((turn, _)) => turn,
+                        Err(msg) => return mcp_error(&msg),
                     };
-                    sub_turn
-                } else {
-                    if let Err(msg) = require_active_main_turn("This turn was stopped.") {
-                        return mcp_error(&msg);
-                    }
-                    self.turns
-                        .working_turns
-                        .get(&thread_id)
-                        .map(|active| active.turn)
-                        .unwrap_or(1)
-                };
                 let (target, fresh) = match tool {
                     mcp::TOOL_READ_CLIPBOARD | mcp::TOOL_READ_SELECTION => match arguments {
                         Value::Null => (None, false),
@@ -587,29 +532,14 @@ impl Service {
             | mcp::TOOL_TYPE
             | mcp::TOOL_KEY
             | mcp::TOOL_ZOOM => {
-                let (turn, subagent_id) = if is_subagent {
-                    let Some((sub_turn, sub_id)) = caller_session_id.as_deref().and_then(|sid| {
-                        self.turns
-                            .working_subagents
-                            .values()
-                            .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
-                            .map(|s| (s.turn, s.subagent_id.clone()))
-                    }) else {
-                        return mcp_error("Could not identify an active subagent for this tool call.");
+                let (turn, subagent_id) =
+                    match self
+                        .recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                    {
+                        Ok(caller) => caller,
+                        Err(msg) => return mcp_error(&msg),
                     };
-                    (sub_turn, Some(sub_id))
-                } else {
-                    if let Err(msg) = require_active_main_turn("This turn was stopped.") {
-                        return mcp_error(&msg);
-                    }
-                    let turn = self
-                        .turns
-                        .working_turns
-                        .get(&thread_id)
-                        .map(|active| active.turn)
-                        .unwrap_or(1);
-                    (turn, None)
-                };
                 let op = match parse_input_tool_args(tool, arguments) {
                     Ok(op) => op,
                     Err(msg) => {
@@ -626,55 +556,25 @@ impl Service {
                 self.handle_mcp_input_tool(peer_id, &thread_id, turn, subagent_id, tool, op)
             }
             mcp::TOOL_WAIT => {
-                let (turn, subagent_id) = if is_subagent {
-                    let Some((sub_turn, sub_id)) = caller_session_id.as_deref().and_then(|sid| {
-                        self.turns
-                            .working_subagents
-                            .values()
-                            .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
-                            .map(|s| (s.turn, s.subagent_id.clone()))
-                    }) else {
-                        return mcp_error("Could not identify an active subagent for this tool call.");
+                let (turn, subagent_id) =
+                    match self
+                        .recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                    {
+                        Ok(caller) => caller,
+                        Err(msg) => return mcp_error(&msg),
                     };
-                    (sub_turn, Some(sub_id))
-                } else {
-                    if let Err(msg) = require_active_main_turn("This turn was stopped.") {
-                        return mcp_error(&msg);
-                    }
-                    let turn = self
-                        .turns
-                        .working_turns
-                        .get(&thread_id)
-                        .map(|active| active.turn)
-                        .unwrap_or(1);
-                    (turn, None)
-                };
                 self.handle_mcp_wait_tool(peer_id, &thread_id, turn, subagent_id, arguments)
             }
             mcp::TOOL_READ_TERMINAL => {
-                let (turn, subagent_id) = if is_subagent {
-                    let Some((sub_turn, sub_id)) = caller_session_id.as_deref().and_then(|sid| {
-                        self.turns
-                            .working_subagents
-                            .values()
-                            .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
-                            .map(|s| (s.turn, s.subagent_id.clone()))
-                    }) else {
-                        return mcp_error("Could not identify an active subagent for this tool call.");
+                let (turn, subagent_id) =
+                    match self
+                        .recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                    {
+                        Ok(caller) => caller,
+                        Err(msg) => return mcp_error(&msg),
                     };
-                    (sub_turn, Some(sub_id))
-                } else {
-                    if let Err(msg) = require_active_main_turn("This turn was stopped.") {
-                        return mcp_error(&msg);
-                    }
-                    let turn = self
-                        .turns
-                        .working_turns
-                        .get(&thread_id)
-                        .map(|active| active.turn)
-                        .unwrap_or(1);
-                    (turn, None)
-                };
                 let (id, scope) = match super::terminal::parse_read_terminal_args(arguments) {
                     Ok(parsed) => parsed,
                     Err(msg) => return mcp_error(&msg),
@@ -683,19 +583,12 @@ impl Service {
             }
             mcp::TOOL_SET_WAIT | mcp::TOOL_LIST_WAITS | mcp::TOOL_END_WAIT => {
                 // A wait belongs to the thread, whichever of its sessions sets it.
-                if is_subagent {
-                    let live_sub = caller_session_id.as_deref().is_some_and(|sid| {
-                        self.turns
-                            .working_subagents
-                            .values()
-                            .any(|s| s.harness_session_id == sid && s.stop_asked.is_none())
-                    });
-                    if !live_sub {
-                        return mcp_error("Could not identify an active subagent for this tool call.");
-                    }
-                } else if let Err(msg) =
-                    require_active_main_turn("The person stopped this thread. No wait is set until their next message.")
-                {
+                if let Err(msg) = self.recorded().tool_caller(
+                    &thread_id,
+                    is_subagent,
+                    caller_session,
+                    "The person stopped this thread. No wait is set until their next message.",
+                ) {
                     return mcp_error(&msg);
                 }
                 match tool {
@@ -705,27 +598,14 @@ impl Service {
                 }
             }
             mcp::TOOL_RUN_AS_ROOT | mcp::TOOL_RUN_AS_ROOT_IN_ORDER => {
-                let turn = if is_subagent {
-                    let Some(sub_turn) = caller_session_id.as_deref().and_then(|sid| {
-                        self.turns
-                            .working_subagents
-                            .values()
-                            .find(|s| s.harness_session_id == sid && s.stop_asked.is_none())
-                            .map(|s| s.turn)
-                    }) else {
-                        return mcp_error("Could not identify an active subagent for this tool call.");
+                let turn =
+                    match self
+                        .recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                    {
+                        Ok((turn, _)) => turn,
+                        Err(msg) => return mcp_error(&msg),
                     };
-                    sub_turn
-                } else {
-                    if let Err(msg) = require_active_main_turn("This turn was stopped.") {
-                        return mcp_error(&msg);
-                    }
-                    self.turns
-                        .working_turns
-                        .get(&thread_id)
-                        .map(|active| active.turn)
-                        .unwrap_or(1)
-                };
                 let acts = if tool == mcp::TOOL_RUN_AS_ROOT {
                     super::root_asks::parse_command(arguments).map(|act| vec![act])
                 } else {
@@ -737,21 +617,14 @@ impl Service {
                 }
             }
             other => {
-                super::refresh_actions_catalog(&mut self.actions, &mut self.harnesses);
+                self.refresh_actions();
                 let Some(action) = self.actions.get(other).cloned() else {
                     return mcp_error(&format!("Unknown tool: {other}"));
                 };
-                if is_subagent {
-                    let live_sub = caller_session_id.as_deref().is_some_and(|sid| {
-                        self.turns
-                            .working_subagents
-                            .values()
-                            .any(|s| s.harness_session_id == sid && s.stop_asked.is_none())
-                    });
-                    if !live_sub {
-                        return mcp_error("Could not identify an active subagent for this tool call.");
-                    }
-                } else if let Err(msg) = require_active_main_turn("This turn was stopped.") {
+                if let Err(msg) =
+                    self.recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                {
                     return mcp_error(&msg);
                 }
                 // Root-mutating actions gate on an interactive root ask over the Agent's surface (ADR 0054, #566).
@@ -761,17 +634,10 @@ impl Service {
                         Value::Object(_) => arguments.clone(),
                         _ => return mcp_error(&format!("{} arguments must be a JSON object.", action.tool_name)),
                     };
-                    let turn = caller_session_id
-                        .as_deref()
+                    let turn = caller_session
                         .filter(|_| is_subagent)
-                        .and_then(|sid| {
-                            self.turns
-                                .working_subagents
-                                .values()
-                                .find(|s| s.harness_session_id == sid)
-                                .map(|s| s.turn)
-                        })
-                        .or_else(|| self.turns.working_turns.get(&thread_id).map(|active| active.turn))
+                        .and_then(|sid| self.recorded().subagent_turn_in_session(sid))
+                        .or_else(|| self.recorded().working_turn_number(&thread_id))
                         .unwrap_or(1);
                     let act = crowbar_ipc::root_helper::RootAct::Action {
                         thing: action.thing.clone(),
@@ -790,17 +656,17 @@ impl Service {
                 // Run every action with the thread's own Wayland socket so Fulcrum attributes it to this thread.
                 let wayland_display = self.thread_wayland_socket(&thread_id, log);
                 self.sync_fulcrum_wayland_generation();
-                let turn = self.turns.working_turns.get(&thread_id).map(|t| t.turn);
-                self.pending_actions.spawn(
+                let turn = self.recorded().working_turn_number(&thread_id);
+                self.pending_actions.spawn(super::ActionInvocationRequest {
                     peer_id,
                     thread_id,
                     turn,
                     bin,
                     action,
-                    arguments.clone(),
+                    arguments: arguments.clone(),
                     cgroup_dir,
                     wayland_display,
-                );
+                });
                 RequestOutcome {
                     reply: None,
                     subscribe: None,
@@ -819,10 +685,10 @@ impl Service {
         target: &Path,
         from_active_turn: bool,
         log: &mut Log,
-    ) -> Result<(String, bool, Vec<Broadcast>), (&'static str, String)> {
+    ) -> Result<(String, bool, Vec<Broadcast>), (ErrorCode, String)> {
         let Some(target_str) = target.to_str().map(str::to_string) else {
             return Err((
-                "invalid-request",
+                ErrorCode::InvalidRequest,
                 "Project folder resolves to a path that is not valid UTF-8.".to_string(),
             ));
         };
@@ -838,84 +704,26 @@ impl Service {
                 .map(str::to_string)
         });
 
-        self.store
-            .move_thread_to_project(thread_id, &target_str, has_prior, old_session.as_deref(), unix_now())
+        self.record()
+            .moved_to_project(thread_id, &target_str, has_prior, old_session.as_deref())
             .map_err(|err| {
                 store_failed(log, &err);
-                ("storage-error", err)
+                (ErrorCode::StorageError, err)
             })?;
 
         // Drop old-project file watch scopes so file waits follow the new project folder.
         self.forget_thread_file_scopes(thread_id);
 
-        // Prevent the active turn on the old session from clearing SQLite's new needs_handoff flag.
-        if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
-            active.handoff_pending = false;
-        }
+        self.retire_session_for_move(thread_id, meta.latest_turn, from_active_turn);
 
-        let retired_turn = self
-            .turns
-            .working_turns
-            .get(thread_id)
-            .map(|active| active.turn)
-            .or(meta.latest_turn);
-        if from_active_turn && self.turns.has_live_session_work(thread_id) {
-            self.turns
-                .pending_session_resets
-                .insert(thread_id.to_string(), retired_turn);
-        } else {
-            self.turns.pending_session_resets.remove(thread_id);
-            if let Some(harness) = self.thread_harness_mut(thread_id) {
-                harness.detach_session(thread_id, retired_turn);
-            }
-            self.turns.forget_desktop_context(thread_id);
-            self.drop_thread_capture_sessions(thread_id);
-            self.mcp.forget_thread(thread_id);
-        }
-
-        let broadcasts = vec![Broadcast {
-            thread_id: thread_id.to_string(),
-            message: json!({
-                "event": "thread-updated",
-                "thread": thread_id,
-                "cwd": target_str,
-            }),
-        }];
+        let broadcasts = vec![thread_updated(
+            thread_id,
+            ThreadChange {
+                cwd: Some(target_str.clone()),
+                ..ThreadChange::default()
+            },
+        )];
         Ok((target_str, created, broadcasts))
-    }
-
-    /// Detaches a moved thread's pre-move harness session once no live work
-    /// remains on it. Returns `true` when no pre-move session remains attached
-    /// (either none was pending or it was just detached).
-    pub(super) fn flush_pending_session_reset(&mut self, thread_id: &str) -> bool {
-        if !self.turns.pending_session_resets.contains_key(thread_id) {
-            return true;
-        }
-        if self.turns.has_live_session_work(thread_id) {
-            return false;
-        }
-        let retired_turn = self.turns.pending_session_resets.remove(thread_id).flatten();
-        if let Some(harness) = self.thread_harness_mut(thread_id) {
-            harness.detach_session(thread_id, retired_turn);
-        }
-        self.turns.forget_desktop_context(thread_id);
-        self.drop_thread_capture_sessions(thread_id);
-        self.mcp.forget_thread(thread_id);
-        true
-    }
-
-    /// Clears `needs_handoff` in SQLite once the harness acknowledges or
-    /// answers a turn that carried `<thread-history>`.
-    pub(super) fn mark_handoff_delivered(&mut self, thread_id: &str, log: &mut Log) {
-        if let Some(active) = self.turns.working_turns.get_mut(thread_id)
-            && active.handoff_pending
-            && matches!(active.dispatch, TurnDispatch::PromptInFlight { .. })
-        {
-            active.handoff_pending = false;
-            if let Err(err) = self.store.clear_needs_handoff(thread_id) {
-                store_failed(log, &err);
-            }
-        }
     }
 }
 
@@ -933,7 +741,7 @@ fn parse_input_tool_args(tool: &str, arguments: &Value) -> Result<PendingInputOp
     if id.len() > 64 {
         return Err(format!("{tool} 'id' exceeds 64 bytes."));
     }
-    if !super::turns::is_valid_window_id(&id) {
+    if !super::coords::is_valid_window_id(&id) {
         let guidance = if tool == mcp::TOOL_ZOOM {
             "Zoom targets an open app window; call desktop_context to find a window ID and capture(id=\"0x...\") first."
         } else {

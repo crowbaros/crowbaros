@@ -20,6 +20,7 @@ use crate::identity::Identity;
 /// The standard virtual input globals and the wlr list of windows, offered on
 /// a thread's Wayland socket alone (ADR 0046, ADR 0059). An app the person
 /// starts, and the shell, get no virtual input.
+#[cfg(any(test, feature = "test-support"))]
 pub const THREAD_ONLY_INPUT: [&str; 3] = [
     "zwp_virtual_keyboard_manager_v1",
     "zwlr_virtual_pointer_manager_v1",

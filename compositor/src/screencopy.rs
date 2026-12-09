@@ -9,23 +9,13 @@ use fulcrum_wire::protocol::{
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     geometry::Rect,
     image::format,
     limits::{CLIENT_PIXEL_BYTES, CLIENT_SCREENCOPY_FRAMES},
-    output::Output,
-    scene::{Element, scale_rect},
+    model::{ids::ClientId, output::Output, scene::Element, screencopy::Frame},
+    scene::scale_rect,
 };
-
-/// The offer holds geometry only. Pixels are rendered when the client supplies its buffer.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Frame {
-    output: u64,
-    output_size: (i32, i32),
-    scale: u32,
-    pixels: Rect,
-    cursor: bool,
-}
 
 fn capture_rect(output: &Output, region: Option<Rect>) -> Option<Rect> {
     let bounds = Rect::new(0, 0, output.size.0, output.size.1);
@@ -77,7 +67,7 @@ impl State {
             } => (frame, output, overlay_cursor, Some(Rect::new(x, y, width, height))),
             manager::Request::Destroy => return Ok(()),
         };
-        let client = &self.clients[&client_id];
+        let client = self.connected_client(client_id);
         let Some(ObjectKind::Output(number)) = client.objects.get(&output.0).map(|o| &o.kind) else {
             return Err(ProtocolError {
                 object,
@@ -99,7 +89,7 @@ impl State {
             });
         }
         let offer = self
-            .outputs
+            .outputs()
             .iter()
             .find(|o| o.number == *number && !self.locked())
             .and_then(|output| {
@@ -111,7 +101,7 @@ impl State {
                     cursor: cursor != 0,
                 })
             });
-        let client = self.clients.get_mut(&client_id).expect("client dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(
             new_id,
             Cow::Borrowed(frame::NAME),
@@ -158,8 +148,10 @@ impl State {
             code: frame::error::ALREADY_USED,
             message: "screencopy frame is finished".into(),
         })?;
-        let client = self.clients.get_mut(&client_id).expect("client dispatching");
-        client.objects.get_mut(&object).expect("frame dispatching").kind = ObjectKind::ScreencopyFrame(None);
+        let client = self.dispatching_client(client_id);
+        if let Some(entry) = client.objects.get_mut(&object) {
+            entry.kind = ObjectKind::ScreencopyFrame(None);
+        }
         let buffer_id = match client.objects.get(&buffer.0).map(|o| &o.kind) {
             Some(ObjectKind::Buffer(id)) => *id,
             _ => {
@@ -181,7 +173,7 @@ impl State {
         let received = self
             .screencopy_image(offer)
             .is_some_and(|image| self.write_capture_buffer(buffer_id, &image).is_ok());
-        let client = self.clients.get_mut(&client_id).expect("client dispatching");
+        let client = self.dispatching_client(client_id);
         if received {
             let (tv_sec_hi, tv_sec_lo, tv_nsec) = crate::capture::monotonic_timestamp();
             client.send(object, frame::Event::Flags { flags: 0 });
@@ -202,7 +194,7 @@ impl State {
     fn screencopy_image(&mut self, offer: Frame) -> Option<crate::image::Image> {
         if self.locked()
             || !self
-                .outputs
+                .outputs()
                 .iter()
                 .any(|o| o.number == offer.output && o.size == offer.output_size && o.scale_120 == offer.scale)
         {

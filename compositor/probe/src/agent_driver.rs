@@ -6,22 +6,18 @@
 //! local control socket so the guest check can drive `crowbar_agent_v1` ops
 //! while QEMU injects real human input.
 
-#![forbid(unsafe_code)]
-
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, hash_map::Entry},
     fs::Permissions,
     io::{BufRead, BufReader, Write},
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
-    },
+    os::unix::{fs::PermissionsExt, net::UnixListener},
     path::Path,
     time::{Duration, Instant},
 };
 
 use fulcrum_wire::{
-    ArgReader, ArgWriter, Connection, DynamicNewId, Encode, Incoming, NewId,
+    ArgReader, Encode, Incoming, NewId,
+    client::{self, Connect, DISPLAY_ID, Session},
     protocol::{
         crowbar_agent_v1::{
             crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_op_v1, crowbar_agent_ops_v1,
@@ -30,9 +26,8 @@ use fulcrum_wire::{
         wayland::{wl_callback, wl_display, wl_registry},
     },
 };
-use rustix::event::{PollFd, PollFlags, poll};
 
-use crate::Error;
+use crate::{Error, refused, unsent};
 
 const OP_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -53,100 +48,79 @@ struct WindowRect {
 }
 
 struct WireClient {
-    conn: Connection,
-    next_id: u32,
+    session: Session,
 }
 
 type GlobalMap = HashMap<String, (u32, u32)>;
 
 impl WireClient {
     fn connect(path: &Path) -> Result<Self, Error> {
-        let stream = UnixStream::connect(path)?;
-        let conn = Connection::new(stream)?;
-        Ok(Self { conn, next_id: 2 })
+        let stream = client::connect(path, Connect::Blocking)?;
+        Ok(Self {
+            session: Session::new(stream)?,
+        })
     }
 
     fn alloc_id(&mut self) -> u32 {
-        let id = self.next_id;
-        self.next_id += 1;
-        id
+        self.session.alloc_id()
     }
 
     fn send<E: Encode>(&mut self, object: u32, request: E) -> Result<(), Error> {
-        let mut writer = ArgWriter::default();
-        let opcode = request.opcode();
-        request.encode(&mut writer);
-        let (bytes, fds) = writer.finish(object, opcode)?;
-        self.conn.queue(bytes, fds)?;
-        self.flush()?;
-        Ok(())
+        self.session.queue(object, request).map_err(unsent)?;
+        self.flush()
     }
 
     fn flush(&mut self) -> Result<(), Error> {
         let deadline = Instant::now() + OP_TIMEOUT;
-        while !self.conn.flush()? {
+        while !self.session.flush()? {
             if Instant::now() >= deadline {
                 return Err("timed out flushing Wayland socket".into());
             }
-            let mut pfd = [PollFd::new(self.conn.stream(), PollFlags::OUT)];
-            let _ = poll(
-                &mut pfd,
-                Some(&rustix::event::Timespec {
-                    tv_sec: 0,
-                    tv_nsec: 10_000_000,
-                }),
-            );
+            let _ = self.session.wait_writable(Duration::from_millis(10));
         }
         Ok(())
     }
 
     fn next_message(&mut self, deadline: Instant) -> Result<Incoming, Error> {
         loop {
-            if let Some(msg) = self.conn.next_message()? {
+            if let Some(msg) = self.session.connection().next_message()? {
                 return Ok(msg);
             }
             let now = Instant::now();
             if now >= deadline {
                 return Err("timed out waiting for Wayland event".into());
             }
-            if self.conn.fill()? > 0 {
+            if self.session.connection().fill()? > 0 {
                 continue;
             }
             let remaining = deadline.saturating_duration_since(now).min(Duration::from_millis(50));
-            let ts = rustix::event::Timespec {
-                tv_sec: remaining.as_secs() as i64,
-                tv_nsec: remaining.subsec_nanos() as i64,
-            };
-            let mut pfd = [PollFd::new(self.conn.stream(), PollFlags::IN)];
-            let _ = poll(&mut pfd, Some(&ts));
+            let _ = self.session.wait_readable(remaining);
         }
     }
 
-    fn discover_globals(&mut self) -> Result<(u32, GlobalMap), Error> {
-        let registry = self.alloc_id();
-        self.send(
-            1,
-            wl_display::Request::GetRegistry {
-                registry: NewId(registry),
-            },
-        )?;
-        let sync = self.alloc_id();
-        self.send(1, wl_display::Request::Sync { callback: NewId(sync) })?;
+    fn display_event(&mut self, msg: &Incoming) -> Result<(), Error> {
+        let event = wl_display::Event::decode(msg.header.opcode, &mut ArgReader::new(&msg.body, self.session.fds()))?;
+        match self.session.display_event(event) {
+            Some(error) => Err(refused(&error)),
+            None => Ok(()),
+        }
+    }
+
+    fn discover_globals(&mut self) -> Result<GlobalMap, Error> {
+        let registry = self.session.get_registry().map_err(unsent)?;
+        self.flush()?;
+        let sync = self.session.sync().map_err(unsent)?;
+        self.flush()?;
         let mut globals = HashMap::new();
         let deadline = Instant::now() + OP_TIMEOUT;
         loop {
             let msg = self.next_message(deadline)?;
-            let mut reader = ArgReader::new(&msg.body, self.conn.fds());
-            if msg.header.object == 1 {
-                if let wl_display::Event::Error {
-                    object_id,
-                    code,
-                    message,
-                } = wl_display::Event::decode(msg.header.opcode, &mut reader)?
-                {
-                    return Err(format!("wl_display.error({code}) on {object_id:?}: {message}").into());
-                }
-            } else if msg.header.object == registry {
+            if msg.header.object == DISPLAY_ID {
+                self.display_event(&msg)?;
+                continue;
+            }
+            let mut reader = ArgReader::new(&msg.body, self.session.fds());
+            if msg.header.object == registry {
                 if let wl_registry::Event::Global {
                     name,
                     interface,
@@ -160,22 +134,12 @@ impl WireClient {
                 break;
             }
         }
-        Ok((registry, globals))
+        Ok(globals)
     }
 
-    fn bind(&mut self, registry: u32, name: u32, interface: &str, version: u32) -> Result<u32, Error> {
-        let id = self.alloc_id();
-        self.send(
-            registry,
-            wl_registry::Request::Bind {
-                name,
-                id: DynamicNewId {
-                    interface: interface.to_string(),
-                    version,
-                    id,
-                },
-            },
-        )?;
+    fn bind(&mut self, name: u32, interface: &'static str, version: u32) -> Result<u32, Error> {
+        let id = self.session.bind(name, interface, version).map_err(unsent)?;
+        self.flush()?;
         Ok(id)
     }
 }
@@ -191,7 +155,7 @@ struct ManagerClient {
 impl ManagerClient {
     fn connect(socket_path: &Path) -> Result<Self, Error> {
         let mut wire = WireClient::connect(socket_path)?;
-        let (registry, globals) = wire.discover_globals()?;
+        let globals = wire.discover_globals()?;
 
         let (mgr_name, mgr_ver) = globals
             .get(crowbar_agent_manager_v1::NAME)
@@ -203,13 +167,11 @@ impl ManagerClient {
             .ok_or("crowbar_agent_context_v1 not offered")?;
 
         let manager_id = wire.bind(
-            registry,
             mgr_name,
             crowbar_agent_manager_v1::NAME,
             mgr_ver.min(crowbar_agent_manager_v1::VERSION),
         )?;
         let context_id = wire.bind(
-            registry,
             ctx_name,
             crowbar_agent_context_v1::NAME,
             ctx_ver.min(crowbar_agent_context_v1::VERSION),
@@ -267,17 +229,12 @@ impl ManagerClient {
         let deadline = Instant::now() + OP_TIMEOUT;
         loop {
             let msg = self.wire.next_message(deadline)?;
-            let mut reader = ArgReader::new(&msg.body, self.wire.conn.fds());
-            if msg.header.object == 1 {
-                if let wl_display::Event::Error {
-                    object_id,
-                    code,
-                    message,
-                } = wl_display::Event::decode(msg.header.opcode, &mut reader)?
-                {
-                    return Err(format!("wl_display.error({code}) on {object_id:?}: {message}").into());
-                }
-            } else if msg.header.object == self.context_id {
+            if msg.header.object == DISPLAY_ID {
+                self.wire.display_event(&msg)?;
+                continue;
+            }
+            let mut reader = ArgReader::new(&msg.body, self.wire.session.fds());
+            if msg.header.object == self.context_id {
                 let ev = crowbar_agent_context_v1::Event::decode(msg.header.opcode, &mut reader)?;
                 if self.apply_context_event(ev) {
                     return Ok(());
@@ -287,9 +244,9 @@ impl ManagerClient {
     }
 
     fn drain_pending(&mut self) -> Result<(), Error> {
-        let _ = self.wire.conn.fill()?;
-        while let Some(msg) = self.wire.conn.next_message()? {
-            let mut reader = ArgReader::new(&msg.body, self.wire.conn.fds());
+        let _ = self.wire.session.connection().fill()?;
+        while let Some(msg) = self.wire.session.connection().next_message()? {
+            let mut reader = ArgReader::new(&msg.body, self.wire.session.fds());
             if msg.header.object == self.context_id {
                 let ev = crowbar_agent_context_v1::Event::decode(msg.header.opcode, &mut reader)?;
                 let _ = self.apply_context_event(ev);
@@ -303,21 +260,17 @@ impl ManagerClient {
         self.wire
             .send(self.context_id, crowbar_agent_context_v1::Request::Refresh)?;
         let sync = self.wire.alloc_id();
-        self.wire.send(1, wl_display::Request::Sync { callback: NewId(sync) })?;
+        self.wire
+            .send(DISPLAY_ID, wl_display::Request::Sync { callback: NewId(sync) })?;
         let deadline = Instant::now() + OP_TIMEOUT;
         loop {
             let msg = self.wire.next_message(deadline)?;
-            let mut reader = ArgReader::new(&msg.body, self.wire.conn.fds());
-            if msg.header.object == 1 {
-                if let wl_display::Event::Error {
-                    object_id,
-                    code,
-                    message,
-                } = wl_display::Event::decode(msg.header.opcode, &mut reader)?
-                {
-                    return Err(format!("wl_display.error({code}) on {object_id:?}: {message}").into());
-                }
-            } else if msg.header.object == self.context_id {
+            if msg.header.object == DISPLAY_ID {
+                self.wire.display_event(&msg)?;
+                continue;
+            }
+            let mut reader = ArgReader::new(&msg.body, self.wire.session.fds());
+            if msg.header.object == self.context_id {
                 let ev = crowbar_agent_context_v1::Event::decode(msg.header.opcode, &mut reader)?;
                 let _ = self.apply_context_event(ev);
             } else if msg.header.object == sync {
@@ -366,17 +319,12 @@ impl ManagerClient {
         let deadline = Instant::now() + OP_TIMEOUT;
         loop {
             let msg = self.wire.next_message(deadline)?;
-            let mut reader = ArgReader::new(&msg.body, self.wire.conn.fds());
-            if msg.header.object == 1 {
-                if let wl_display::Event::Error {
-                    object_id,
-                    code,
-                    message,
-                } = wl_display::Event::decode(msg.header.opcode, &mut reader)?
-                {
-                    return Err(format!("wl_display.error({code}) on {object_id:?}: {message}").into());
-                }
-            } else if msg.header.object == self.context_id {
+            if msg.header.object == DISPLAY_ID {
+                self.wire.display_event(&msg)?;
+                continue;
+            }
+            let mut reader = ArgReader::new(&msg.body, self.wire.session.fds());
+            if msg.header.object == self.context_id {
                 let ev = crowbar_agent_context_v1::Event::decode(msg.header.opcode, &mut reader)?;
                 let _ = self.apply_context_event(ev);
             } else if msg.header.object == sock_obj {
@@ -402,13 +350,12 @@ struct ThreadOpsClient {
 impl ThreadOpsClient {
     fn connect(socket_path: &Path) -> Result<Self, Error> {
         let mut wire = WireClient::connect(socket_path)?;
-        let (registry, globals) = wire.discover_globals()?;
+        let globals = wire.discover_globals()?;
         let (ops_name, ops_ver) = globals
             .get(crowbar_agent_ops_v1::NAME)
             .copied()
             .ok_or("crowbar_agent_ops_v1 not offered on thread socket")?;
         let ops_id = wire.bind(
-            registry,
             ops_name,
             crowbar_agent_ops_v1::NAME,
             ops_ver.min(crowbar_agent_ops_v1::VERSION),
@@ -421,17 +368,12 @@ impl ThreadOpsClient {
         let deadline = Instant::now() + OP_TIMEOUT;
         let reply = loop {
             let msg = self.wire.next_message(deadline)?;
-            let mut reader = ArgReader::new(&msg.body, self.wire.conn.fds());
-            if msg.header.object == 1 {
-                if let wl_display::Event::Error {
-                    object_id,
-                    code,
-                    message,
-                } = wl_display::Event::decode(msg.header.opcode, &mut reader)?
-                {
-                    return Err(format!("wl_display.error({code}) on {object_id:?}: {message}").into());
-                }
-            } else if msg.header.object == op_id {
+            if msg.header.object == DISPLAY_ID {
+                self.wire.display_event(&msg)?;
+                continue;
+            }
+            let mut reader = ArgReader::new(&msg.body, self.wire.session.fds());
+            if msg.header.object == op_id {
                 match crowbar_agent_op_v1::Event::decode(msg.header.opcode, &mut reader)? {
                     crowbar_agent_op_v1::Event::Done { drawn } => {
                         break format!(
@@ -536,13 +478,15 @@ fn ensure_thread<'a>(
     thread_paths: &mut HashMap<String, String>,
     thread: &str,
 ) -> Result<&'a mut ThreadOpsClient, Error> {
-    if !threads.contains_key(thread) {
-        let path = manager.create_thread_socket(thread)?;
-        let client = ThreadOpsClient::connect(Path::new(&path))?;
-        thread_paths.insert(thread.to_string(), path);
-        threads.insert(thread.to_string(), client);
+    match threads.entry(thread.to_string()) {
+        Entry::Occupied(entry) => Ok(entry.into_mut()),
+        Entry::Vacant(entry) => {
+            let path = manager.create_thread_socket(thread)?;
+            let client = ThreadOpsClient::connect(Path::new(&path))?;
+            thread_paths.insert(thread.to_string(), path);
+            Ok(entry.insert(client))
+        }
     }
-    Ok(threads.get_mut(thread).expect("inserted thread"))
 }
 
 fn handle_command(

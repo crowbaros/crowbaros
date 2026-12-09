@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -563,6 +564,40 @@ class Desktop(BuildFixture):
         self.assertIn('mount --bind "$RUST" "$B/opt/rust"', script)
         self.assertIn('PATH=/opt/rust/bin:/usr/bin:/usr/sbin', script)
 
+    def test_the_build_step_is_handed_every_program_of_the_root_workspace_in_order(self):
+        image.compile_desktop(force=False)
+        build = next(env for command, env in zip(self.commands, self.envs)
+                     if any(str(arg).endswith('host/build.sh') for arg in command))
+        self.assertEqual(build['WORKSPACE_BINS'].split(), [
+            'crowbaros-shell', 'crowbaros-files', 'crowbaros-editor', 'crowbaros-monitor',
+            'crowbaros-viewer', 'crowbaros-calc', 'crowbaros-software', 'crowbaros-theme-studio',
+            'crowbaros-studio-settings', 'crowbaros-lever-settings', 'crowbar-helpers',
+            'crowbar-launcher', 'crowbar-lever', 'crowbar-tree-driver', 'crowbar-agent', 'crowbar-portal',
+            'crowbar-notify', 'crowbar'])
+        self.assertEqual(build['WORKSPACE_BINS'], ' '.join(image.workspace_programs()))
+
+    def test_fulcrums_programs_are_left_in_its_own_target_dir_and_the_rest_in_the_workspaces(self):
+        self.assertEqual(image.compositor_programs(), ['crowbar-compositor', 'crowbar-probe'])
+        self.assertEqual(list(image.binaries()), image.compositor_programs() + image.workspace_programs())
+        script = (rootfs.HERE / 'host/build.sh').read_text()
+        self.assertIn(
+            'CARGO_TARGET_DIR=/target/compositor \\\n'
+            '      cargo build --release --locked --offline --manifest-path /src/compositor/Cargo.toml \\\n'
+            '        ' + ' '.join(f'--bin {name}' for name in image.compositor_programs()) + '\n', script)
+        for name, path in image.binaries().items():
+            target = 'compositor/release' if name in image.compositor_programs() else 'release'
+            self.assertEqual(path, image.TARGET / target / name)
+
+    def test_each_program_is_named_by_the_manifest_in_its_directory(self):
+        for name, directory in image.PROGRAMS.items():
+            manifest = tomllib.loads((rootfs.ROOT / directory / 'Cargo.toml').read_text())
+            built = [target['name'] for target in manifest.get('bin', [])] or [manifest['package']['name']]
+            self.assertIn(name, built, directory)
+            project = rootfs.ROOT / (image.COMPOSITOR_PROJECT if name in image.compositor_programs() else '')
+            members = tomllib.loads((project / 'Cargo.toml').read_text())['workspace']['members']
+            self.assertIn((rootfs.ROOT / directory).resolve(),
+                          [(project / member).resolve() for member in ['.', *members]], name)
+
     def test_no_image_is_written_when_the_image_kernel_lacks_nvidias_module(self):
         self.root(['6.18.9_1', '6.18.10_1'], nvidia=['6.18.9_1'])
         with self.assertRaises(SystemExit) as stopped:
@@ -630,16 +665,91 @@ class Desktop(BuildFixture):
         self.assertEqual(image.BASE_DISK.read_bytes(), b'the new image')
         self.assertEqual([path.name for path in self.work.glob('base.raw*')], ['base.raw'])
 
+    def image_programs(self):
+        img_cmd, _ = self.image_step()
+        return img_cmd[[a.endswith('host/image.sh') for a in img_cmd].index(True) + 1:]
+
+    def built(self, **kw):
+        """What a build prints, with every outside step recorded."""
+        self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
+        with patch('sys.stdout', new_callable=io.StringIO) as printed, \
+                patch('sys.stderr', new_callable=io.StringIO):
+            image.build(**kw)
+        return printed.getvalue()
+
     def test_the_image_step_gets_each_program_whole(self):
         self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
         image.build()
-        img_cmd, _ = self.image_step()
-        programs = img_cmd[[a.endswith('host/image.sh') for a in img_cmd].index(True) + 1:]
-        self.assertEqual(programs, [str(path) for path in image.binaries().values()])
+        programs = self.image_programs()
+        self.assertEqual(programs, [str(path) for path in image.image_binaries(lab_account=False).values()])
         self.assertTrue(all(' ' in path for path in programs))
 
+    def test_a_persons_image_is_not_given_fulcrums_test_client(self):
+        printed = self.built()
+        names = [Path(path).name for path in self.image_programs()]
+        self.assertNotIn('crowbar-probe', names)
+        self.assertEqual(names, [name for name in image.PROGRAMS if name not in image.LAB_PROGRAMS])
+        self.assertNotIn('crowbar-probe', printed)
+        self.assertIn('crowbar-compositor: sha256 digest\n', printed)
+
+    def test_an_account_file_does_not_bring_fulcrums_test_client(self):
+        image.ACCOUNT_FILE.write_text(json.dumps(
+            {'name': 'ada', 'password_hash': '$6$saltsalt$' + 'h' * 86}))
+        printed = self.built()
+        self.assertNotIn('crowbar-probe', [Path(path).name for path in self.image_programs()])
+        self.assertNotIn('crowbar-probe', printed)
+
+    def test_an_image_built_with_the_lab_account_is_given_fulcrums_test_client(self):
+        printed = self.built(lab_account=True)
+        programs = self.image_programs()
+        self.assertEqual(programs, [str(path) for path in image.binaries().values()])
+        self.assertEqual([Path(path).name for path in programs], list(image.PROGRAMS))
+        self.assertIn(str(image.TARGET / 'compositor/release/crowbar-probe'), programs)
+        self.assertIn('crowbar-probe: sha256 digest\n', printed)
+        self.assertIn('for path in "$@"; do install -D -m 755 "$path" "$R/usr/local/bin/$(basename "$path")"; done',
+                      (rootfs.HERE / 'host/image.sh').read_text())
+
+    def test_fulcrums_test_client_is_built_whichever_image_the_build_is_for(self):
+        self.assertEqual(image.LAB_PROGRAMS, ('crowbar-probe', 'crowbar-tree-driver'))
+        self.assertEqual(list(image.binaries()), list(image.PROGRAMS))
+        self.assertEqual(image.PROGRAMS['crowbar-probe'], 'compositor/probe')
+        self.assertIn('crowbar-probe', image.compositor_programs())
+        self.assertIn('--bin crowbar-probe', (rootfs.HERE / 'host/build.sh').read_text())
+
+    def test_a_persons_image_is_not_given_levers_tree_driver(self):
+        printed = self.built()
+        names = [Path(path).name for path in self.image_programs()]
+        self.assertNotIn('crowbar-tree-driver', names)
+        self.assertIn('crowbar-lever', names)
+        self.assertNotIn('crowbar-tree-driver', printed)
+        self.assertIn('crowbar-lever: sha256 digest\n', printed)
+
+    def test_an_account_file_does_not_bring_levers_tree_driver(self):
+        image.ACCOUNT_FILE.write_text(json.dumps(
+            {'name': 'ada', 'password_hash': '$6$saltsalt$' + 'h' * 86}))
+        printed = self.built()
+        self.assertNotIn('crowbar-tree-driver', [Path(path).name for path in self.image_programs()])
+        self.assertNotIn('crowbar-tree-driver', printed)
+
+    def test_an_image_built_with_the_lab_account_is_given_levers_tree_driver(self):
+        printed = self.built(lab_account=True)
+        programs = self.image_programs()
+        self.assertIn(str(image.TARGET / 'release/crowbar-tree-driver'), programs)
+        self.assertIn('crowbar-tree-driver: sha256 digest\n', printed)
+
+    def test_levers_tree_driver_is_built_whichever_image_the_build_is_for(self):
+        self.assertEqual(image.PROGRAMS['crowbar-tree-driver'], 'lever')
+        self.assertIn('crowbar-tree-driver', image.workspace_programs())
+        self.assertEqual(image.binaries()['crowbar-tree-driver'], image.TARGET / 'release/crowbar-tree-driver')
+        image.compile_desktop(force=False)
+        build = next(env for command, env in zip(self.commands, self.envs)
+                     if any(arg.endswith('host/build.sh') for arg in command))
+        self.assertIn('crowbar-tree-driver', build['WORKSPACE_BINS'].split())
+        script = (rootfs.HERE / 'host/build.sh').read_text()
+        self.assertIn('for bin in $WORKSPACE_BINS; do\n      set -- "$@" --bin "$bin"\n    done', script)
+
     def test_calculator_and_shared_evaluator_are_built_with_the_desktop(self):
-        self.assertIn('apps/calc', dict(image.PROJECTS))
+        self.assertIn('crowbaros-calc', image.workspace_programs())
         self.assertEqual(image.PROGRAMS['crowbaros-calc'], 'apps/calc')
         entry = (rootfs.ROOT / 'apps/calc/packaging/com.crowbaros.Calc.desktop').read_text()
         self.assertIn('Exec=crowbaros-calc', entry)
@@ -647,11 +757,11 @@ class Desktop(BuildFixture):
                       (rootfs.HERE / 'host/image.sh').read_text())
 
     def test_files_is_built_with_the_desktop(self):
-        self.assertIn('apps/files', dict(image.PROJECTS))
+        self.assertIn('crowbaros-files', image.workspace_programs())
         self.assertEqual(image.PROGRAMS['crowbaros-files'], 'apps/files')
 
     def test_viewer_is_built_with_pdf_tools_and_installed_mime_handlers(self):
-        self.assertIn('apps/viewer', dict(image.PROJECTS))
+        self.assertIn('crowbaros-viewer', image.workspace_programs())
         self.assertEqual(image.PROGRAMS['crowbaros-viewer'], 'apps/viewer')
         self.assertIn('poppler', rootfs.CFG['packages'])
         self.assertIn('poppler', rootfs.CFG['build_packages'])
@@ -665,8 +775,18 @@ class Desktop(BuildFixture):
                       (rootfs.HERE / 'host/image.sh').read_text())
 
     def test_the_desktops_helpers_are_one_program_built_with_the_desktop(self):
-        self.assertIn('base/helpers', dict(image.PROJECTS))
+        self.assertEqual(image.PROGRAMS['crowbar-helpers'], 'base/helpers')
+        self.assertIn('crowbar-helpers', image.workspace_programs())
         self.assertEqual(image.binaries()['crowbar-helpers'].name, 'crowbar-helpers')
+
+    def test_the_launcher_is_a_program_of_its_own_and_no_link_to_the_helpers(self):
+        self.assertEqual(image.PROGRAMS['crowbar-launcher'], 'base/launcher')
+        self.assertIn('crowbar-launcher', image.workspace_programs())
+        self.assertEqual(image.binaries()['crowbar-launcher'].name, 'crowbar-launcher')
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        links = re.search(r'for helper in ([^;]+); do\n  ln -sfn crowbar-helpers ', image_sh)
+        self.assertEqual(links[1].split(), ['unlock', 'shell-connect', 'ctrl-alt-del', 'snapshots', 'root-helper'])
+        self.assertIn('exec /usr/local/bin/crowbar-launcher\n', (rootfs.HERE / 'desktop/launcher-run').read_text())
 
     def test_check_tools_are_only_in_an_image_built_for_the_lab_checks(self):
         self.assertNotIn('python3', rootfs.CFG['packages'])
@@ -722,6 +842,89 @@ class Desktop(BuildFixture):
         ))
 
 
+def binary_targets(directory):
+    """The programs Cargo builds from the package in this directory: each
+    `[[bin]]` its manifest names, and each file Cargo takes as a program
+    with no entry naming it (`src/main.rs`, a file in `src/bin`, and a
+    directory there that holds a `main.rs`)."""
+    manifest = tomllib.loads((directory / 'Cargo.toml').read_text())
+    package = manifest.get('package')
+    if package is None:
+        return set()
+    named = manifest.get('bin', [])
+    names = {target['name'] for target in named}
+    if package.get('autobins', True):
+        taken = {(directory / target['path']).resolve() for target in named if 'path' in target}
+        found = {directory / 'src/main.rs': package['name']}
+        for entry in (directory / 'src/bin').glob('*'):
+            if entry.suffix == '.rs':
+                found[entry] = entry.stem
+            else:
+                found[entry / 'main.rs'] = entry.name
+        names |= {name for source, name in found.items()
+                  if source.is_file() and source.resolve() not in taken}
+    return names
+
+
+class EveryProgramCargoBuilds(unittest.TestCase):
+    """A program in either Cargo workspace is one Base installs or a tool
+    named here with why no image holds it, so nothing that exists only for
+    a test is built as a program."""
+
+    TOOLS = {
+        'xtask': "checks the workspace's layering and hygiene from `cargo test -p xtask` and `cargo run -p xtask`",
+        'fulcrum-codegen': "writes fulcrum-wire's protocol code from the XML in `compositor/protocols/`, "
+                           "and its output is committed",
+    }
+
+    def built(self):
+        """Each program's name, and the package directories that build it."""
+        built = {}
+        for project in (rootfs.ROOT, rootfs.ROOT / image.COMPOSITOR_PROJECT):
+            members = tomllib.loads((project / 'Cargo.toml').read_text())['workspace']['members']
+            for directory in [project, *(found for member in members for found in sorted(project.glob(member)))]:
+                for name in binary_targets(directory):
+                    built.setdefault(name, []).append(directory.relative_to(rootfs.ROOT).as_posix())
+        return built
+
+    def test_each_is_one_base_installs_or_a_tool_named_with_its_reason(self):
+        built = self.built()
+        installed = {*image.PROGRAMS, *image.LAB_PROGRAMS}
+        for name, directories in sorted(built.items()):
+            with self.subTest(program=name):
+                self.assertIn(
+                    name, installed | set(self.TOOLS),
+                    f'{directories} builds a program Base does not install: name it in PROGRAMS of base/image.py, '
+                    'name it in TOOLS here with its reason, or make it an example or a test of its package')
+                self.assertEqual(len(directories), 1, directories)
+        self.assertEqual(installed - set(built), set())
+        self.assertEqual(set(self.TOOLS) - set(built), set())
+        self.assertEqual(set(self.TOOLS) & installed, set())
+        for name in image.PROGRAMS:
+            self.assertEqual(built[name], [image.PROGRAMS[name]])
+
+    def test_a_program_is_found_whether_its_manifest_names_it_or_cargo_takes_its_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            package = Path(temporary)
+            (package / 'src/bin/folder').mkdir(parents=True)
+            for source in ('src/main.rs', 'src/bin/renamed.rs', 'src/bin/file.rs', 'src/bin/notes.txt',
+                           'src/bin/folder/main.rs', 'src/bin/folder/part.rs'):
+                (package / source).write_text('')
+            entry = '[[bin]]\nname = "named"\npath = "src/bin/renamed.rs"\n'
+            (package / 'Cargo.toml').write_text('[package]\nname = "kept"\n' + entry)
+            self.assertEqual(binary_targets(package), {'kept', 'named', 'file', 'folder'})
+            (package / 'Cargo.toml').write_text('[package]\nname = "kept"\nautobins = false\n' + entry)
+            self.assertEqual(binary_targets(package), {'named'})
+            (package / 'Cargo.toml').write_text('[workspace]\nmembers = []\n')
+            self.assertEqual(binary_targets(package), set())
+
+    def test_levers_stub_harnesses_are_examples_and_no_program(self):
+        self.assertEqual(binary_targets(rootfs.ROOT / 'lever'), {'crowbar-lever', 'crowbar-tree-driver'})
+        examples = rootfs.ROOT / 'lever/examples'
+        self.assertTrue((examples / 'crowbar-stub-harness/main.rs').is_file())
+        self.assertTrue((examples / 'crowbar-stub-claude.rs').is_file())
+
+
 class NoHarnessOrNode(BuildFixture):
     """Base carries no Pi Durable Harness, no Node.js, and no `crowbar-agent`
     runit service (ADR 0036). `crowbar-agent` itself is Lever's Rust client."""
@@ -736,8 +939,8 @@ class NoHarnessOrNode(BuildFixture):
     def test_build_downloads_no_node_bundles_nothing_and_ships_no_harness(self):
         self.assertFalse(hasattr(image, 'node'))
         self.assertFalse(hasattr(image, 'bundle_harness'))
-        self.assertNotIn('agent/client', dict(image.PROJECTS))
-        self.assertEqual(image.PROGRAMS['crowbar-agent'], 'lever')
+        self.assertNotIn('agent/client', image.PROGRAMS.values())
+        self.assertEqual(image.PROGRAMS['crowbar-agent'], 'lever/client')
         self.assertFalse((rootfs.HERE / 'desktop/agent-run').exists())
         image_script = (rootfs.HERE / 'host/image.sh').read_text()
         for retired in ('crowbar-agent', 'harness.mjs', '$NODE', '$HARNESS'):
@@ -817,8 +1020,8 @@ class Account(BuildFixture):
         env, _ = self.build()
         uid = str(image.PERSON_UID)
         self.assertEqual(env['PERSON_UID'], uid)
-        helpers = (rootfs.HERE / 'helpers/src/main.rs').read_text()
-        self.assertIn(f'pub const PERSON_UID: u32 = {uid};\n', helpers)
+        account = (rootfs.ROOT / 'base/person/src/account.rs').read_text()
+        self.assertIn(f'pub const PERSON_UID: u32 = {uid};\n', account)
         for name in ('compositor-run', 'launcher-run', 'lever-run', 'pipewire-run', 'root-helper-run'):
             self.assertIn(f'PERSON_UID={uid}\n', (rootfs.HERE / 'desktop' / name).read_text(), name)
         self.assertIn(f'--apps-uid {uid}', (rootfs.HERE / 'desktop/compositor-run').read_text())
@@ -1103,7 +1306,7 @@ class RootHelperChecks(unittest.TestCase):
         self.assertIn('--root-helper-socket /run/crowbar-trusted/root-helper/compositor --root-helper-uid 0', compositor_run)
 
         image_sh = (rootfs.HERE / 'host/image.sh').read_text()
-        self.assertIn('for helper in unlock launcher shell-connect ctrl-alt-del snapshots root-helper; do', image_sh)
+        self.assertIn('for helper in unlock shell-connect ctrl-alt-del snapshots root-helper; do', image_sh)
 
         sudoers = (rootfs.HERE / 'desktop/sudoers').read_text()
         self.assertIn('%wheel ALL=(ALL:ALL) ALL', sudoers)
@@ -1255,9 +1458,10 @@ class LeverChecks(unittest.TestCase):
     )
 
     def test_lever_is_built_and_wired_into_base(self):
-        self.assertIn('lever', dict(image.PROJECTS))
         self.assertEqual(image.PROGRAMS['crowbar-lever'], 'lever')
-        self.assertEqual(image.PROGRAMS['crowbar-agent'], 'lever')
+        self.assertEqual(image.PROGRAMS['crowbar-agent'], 'lever/client')
+        for name in ('crowbar-lever', 'crowbar-agent'):
+            self.assertIn(name, image.workspace_programs())
         self.assertEqual(image.binaries()['crowbar-lever'].name, 'crowbar-lever')
         self.assertEqual(image.binaries()['crowbar-agent'].name, 'crowbar-agent')
         lever_run = (rootfs.HERE / 'desktop/lever-run').read_text()
@@ -1455,8 +1659,8 @@ class PersonPathChecks(unittest.TestCase):
 
     def test_the_persons_path_is_the_launchers(self):
         self.assertEqual(boot_checks.person_path(self.HOME), self.PATH)
-        launcher = (Path(__file__).parent / 'helpers/src/launcher/app.rs').read_text()
-        self.assertIn('/.local/bin:' + boot_checks.SYSTEM_PATH + '"', launcher)
+        apps = (rootfs.ROOT / 'base/person/src/app_environment.rs').read_text()
+        self.assertIn('/.local/bin:' + boot_checks.SYSTEM_PATH + '"', apps)
 
     def test_a_console_login_and_an_app_share_one_path(self):
         command, ok, as_person = self.checks[
@@ -1588,7 +1792,7 @@ class SessionBusChecks(unittest.TestCase):
         self.assertFalse(as_person)
         self.assertIn('org.a11y.Bus.GetAddress', command)
         self.assertIn(boot_checks.A11Y_LAUNCHER, command)
-        a11y_rs = (rootfs.HERE / 'helpers/src/launcher/accessibility_bus.rs').read_text()
+        a11y_rs = (rootfs.ROOT / 'base/person/src/app_environment.rs').read_text()
         for entry in boot_checks.A11Y_ENVIRONMENT:
             key, val = entry.split('=', 1)
             self.assertIn(f'("{key}", "{val}")', a11y_rs)
@@ -1877,7 +2081,7 @@ class PortalChecks(unittest.TestCase):
         packages = rootfs.CFG['packages']
         self.assertIn('xdg-desktop-portal', packages)
         self.assertIn('xdg-desktop-portal-gtk', packages)
-        self.assertIn(('base/portal', ''), image.PROJECTS)
+        self.assertEqual(image.binaries()['crowbar-portal'], image.TARGET / 'release/crowbar-portal')
         self.assertEqual(image.PROGRAMS['crowbar-portal'], 'base/portal')
         script = (rootfs.HERE / 'host/image.sh').read_text()
         for source, target in (
@@ -1916,7 +2120,7 @@ class PortalChecks(unittest.TestCase):
             'Name': name, 'Exec': '/usr/local/bin/crowbar-portal'}})
         self.assertIn('crowbar-portal', image.PROGRAMS)
         self.assertIn('XDG_CURRENT_DESKTOP", "CrowbarOS"',
-                      (rootfs.ROOT / 'base/helpers/src/launcher/app.rs').read_text())
+                      (rootfs.ROOT / 'base/person/src/app_environment.rs').read_text())
 class KeyringChecks(unittest.TestCase):
     """The person's keyring, which the unlock helper unlocks (ADR 0041)."""
 
@@ -2185,7 +2389,7 @@ class NotificationChecks(unittest.TestCase):
 
     def test_the_image_installs_the_service_and_gives_the_shell_its_socket(self):
         self.assertEqual(image.PROGRAMS['crowbar-notify'], 'base/notify')
-        self.assertIn('base/notify', dict(image.PROJECTS))
+        self.assertIn('crowbar-notify', image.workspace_programs())
         self.assertIn('libnotify', rootfs.CFG['packages'])
         service = (rootfs.HERE / 'desktop/org.freedesktop.Notifications.service').read_text()
         self.assertIn('Name=org.freedesktop.Notifications\n', service)
@@ -2621,11 +2825,12 @@ class SharedVmHelpers(unittest.TestCase):
         self.assertIn('Could not hash', str(error.exception))
 
 
-class CrowbarInstallChecks(unittest.TestCase):
-    """crowbar-install in Base (ADR 0040): the image ships the program and
-    its recipes, and the boot checks run it as the person and as root."""
-    NAME = 'crowbar-install installs, lists, and removes a tool as the person, from a stand-in release'
-    ROOT = 'crowbar-install refuses to run as root'
+class VendorAppsChecks(unittest.TestCase):
+    """Vendor apps in Base (ADR 0040, ADR 0070): the image ships the `crowbar`
+    command and the recipes, and the boot checks run `crowbar vendor-apps` as
+    the person and as root."""
+    NAME = 'crowbar vendor-apps installs, lists, and removes a tool as the person, from a stand-in release'
+    ROOT = 'crowbar vendor-apps refuses to install or list as root'
     HOME = '/home/crowbar'
     GOOD = (f'uid {image.PERSON_UID}\n'
             'shipped root 644\n'
@@ -2637,13 +2842,15 @@ class CrowbarInstallChecks(unittest.TestCase):
             f"install-out   SHA-256: {'3' * 64} (GitHub's digest of the file)\n"
             'install-out Downloading http://127.0.0.1:40123/download/tool.tar.gz\n'
             'install-out The download matches its SHA-256.\n'
-            'install-out No signature was checked: crowbar-install checks none yet.\n'
+            'install-out No signature was checked: crowbar vendor-apps checks none yet.\n'
             'install-out Installed crowbar-check-tool in ~/.local/share/crowbaros/apps/crowbar-check-tool.\n'
             'install-out Linked ~/.local/bin/crowbar-check-tool.\n'
+            'install-out Installed crowbar-check-tool (crowbar-check-tool 1.0.0).\n'
             'run crowbar-check-tool 1.0.0\n'
             f'link {HOME}/.local/share/crowbaros/apps/crowbar-check-tool/tool\n'
             f'home {HOME}\n'
-            'list crowbar-check-tool  crowbar-check-tool 1.0.0\n'
+            "list crowbar-check-tool  installed (crowbar-check-tool 1.0.0)  person         "
+            "A stand-in tool for Base's boot check\n"
             'remove-rc 0\n'
             'data kept\n'
             "void Void's repositories carry ripgrep: install it with `sudo xbps-install ripgrep`.\n"
@@ -2653,8 +2860,9 @@ class CrowbarInstallChecks(unittest.TestCase):
         self.checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
 
     def test_the_image_ships_the_program_and_the_recipes_as_root_s(self):
-        self.assertIn(('libs/crowbar-actions', ''), image.PROJECTS)
-        self.assertEqual(image.PROGRAMS['crowbar-install'], 'libs/crowbar-actions')
+        self.assertEqual(image.PROGRAMS['crowbar'], 'libs/crowbar-actions/cli')
+        self.assertNotIn('crowbar-install', image.PROGRAMS)
+        self.assertNotIn('libs/crowbar-vendor-apps', image.PROGRAMS.values())
         self.assertTrue((rootfs.ROOT / 'libs/crowbar-actions/recipes/codex.toml').is_file())
         script = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('install -d "$R/usr/share/crowbaros/recipes"', script)
@@ -2664,17 +2872,36 @@ class CrowbarInstallChecks(unittest.TestCase):
     def test_the_check_runs_as_the_person_and_the_root_check_as_root(self):
         command, _, as_person = self.checks[self.NAME]
         self.assertEqual(as_person, ['person'])
-        self.assertEqual(command, (rootfs.HERE / 'checks/crowbar_install_check.sh').read_text())
+        self.assertEqual(command, (rootfs.HERE / 'checks/vendor_apps_check.sh').read_text())
         self.assertIn('</dev/null', command)
         self.assertNotIn('sudo', command.replace('sudo xbps-install', ''))
         command, _, as_person = self.checks[self.ROOT]
         self.assertEqual(as_person, [])
-        self.assertIn('/usr/local/bin/crowbar-install', command)
+        self.assertEqual(
+            command,
+            '/usr/local/bin/crowbar vendor-apps install crowbar-check-tool </dev/null 2>&1; echo "install-rc $?"; '
+            '/usr/local/bin/crowbar vendor-apps list </dev/null 2>&1; echo "list-rc $?"')
+
+    def test_the_check_installs_lists_and_removes_through_the_crowbar_command(self):
+        command, _, _ = self.checks[self.NAME]
+        self.assertIn('PROGRAM=${CROWBAR:-/usr/local/bin/crowbar}\n', command)
+        for sent in ('out=$("$PROGRAM" vendor-apps install "$NAME" </dev/null 2>&1)\necho "install-rc $?"\n',
+                     '"$PROGRAM" vendor-apps list </dev/null 2>&1 | grep "^$NAME ")',
+                     'out=$("$PROGRAM" vendor-apps remove "$NAME" </dev/null 2>&1)\necho "remove-rc $?"\n',
+                     '"$PROGRAM" vendor-apps install ripgrep </dev/null 2>&1 | grep "Void\'s repositories")'):
+            with self.subTest(sent=sent):
+                self.assertIn(sent, command)
+        self.assertEqual(command.count('"$PROGRAM"'), 4)
+        for name, command, *_ in boot_checks.CHECKS:
+            with self.subTest(check=name):
+                self.assertNotIn('crowbar-install', name)
+                self.assertNotIn('crowbar-install', command)
 
     def test_the_check_script_is_valid_sh_and_ci_checks_it(self):
-        subprocess.run(['sh', '-n', str(rootfs.HERE / 'checks/crowbar_install_check.sh')], check=True)
+        subprocess.run(['sh', '-n', str(rootfs.HERE / 'checks/vendor_apps_check.sh')], check=True)
+        self.assertFalse((rootfs.HERE / 'checks/crowbar_install_check.sh').exists())
         ci = (rootfs.ROOT / '.github/workflows/ci.yml').read_text()
-        self.assertIn('sh -n base/checks/crowbar_install_check.sh', ci)
+        self.assertIn('sh -n base/checks/vendor_apps_check.sh', ci)
 
     def test_what_the_person_s_install_should_show_passes(self):
         _, ok, _ = self.checks[self.NAME]
@@ -2695,7 +2922,11 @@ class CrowbarInstallChecks(unittest.TestCase):
                 ("install-out A stand-in tool", "install-out Downloading early\ninstall-out A stand-in tool"),
                 ('run crowbar-check-tool 1.0.0', 'run '),
                 (f'link {self.HOME}/.local/share/crowbaros/apps/', 'link /opt/'),
-                ('list crowbar-check-tool  crowbar-check-tool 1.0.0', 'list '),
+                ('list crowbar-check-tool  installed (crowbar-check-tool 1.0.0)', 'list '),
+                ('list crowbar-check-tool  installed (crowbar-check-tool 1.0.0)', 'list crowbar-check-tool  available'),
+                ('list crowbar-check-tool  installed (crowbar-check-tool 1.0.0)',
+                 'list crowbar-check-tool  installed (no version: it does not run)'),
+                ('(crowbar-check-tool 1.0.0)  person ', '(crowbar-check-tool 1.0.0)  shipped'),
                 ('remove-rc 0', 'remove-rc 1'),
                 ('data kept', 'data '),
                 ('data kept', 'left link\ndata kept'),
@@ -2709,11 +2940,23 @@ class CrowbarInstallChecks(unittest.TestCase):
 
     def test_root_is_refused(self):
         _, ok, _ = self.checks[self.ROOT]
-        refused = ('crowbar-install: crowbar-install runs as the person, never as root: '
-                   'nothing a vendor ships is installed as root\nrc 1\n')
+        said = ('crowbar: permission-denied: crowbar vendor-apps runs as the person, never as root: '
+                'nothing a vendor ships is installed as root\n')
+        refused = f'{said}install-rc 5\n{said}list-rc 5\n'
         self.assertTrue(ok(refused))
-        self.assertFalse(ok('No vendor apps are installed.\nrc 0\n'))
-        self.assertFalse(ok(refused.replace('rc 1', 'rc 0')))
+        for before, after in (
+                ('install-rc 5', 'install-rc 0'),
+                ('install-rc 5', 'install-rc 2'),
+                ('list-rc 5', 'list-rc 0'),
+                (f'{said}install-rc 5', 'Installed crowbar-check-tool (crowbar-check-tool 1.0.0).\ninstall-rc 5'),
+                (f'{said}install-rc 5',
+                 'crowbar: invalid-input: there is no recipe for crowbar-check-tool\ninstall-rc 5'),
+                (f'{said}list-rc 5', 'No vendor apps known.\nlist-rc 5'),
+                ('permission-denied: ', 'io-error: '),
+                (': nothing a vendor ships is installed as root', '')):
+            with self.subTest(before=before, after=after):
+                self.assertIn(before, refused)
+                self.assertFalse(ok(refused.replace(before, after, 1)))
         self.assertFalse(ok(''))
 
 
@@ -2906,7 +3149,7 @@ class Launch(unittest.TestCase):
 
 
 class CrowbarActionsChecks(unittest.TestCase):
-    """The `crowbar` command in Base (ADR 0049): built from libs/crowbar-actions,
+    """The `crowbar` command in Base (ADR 0049): built from libs/crowbar-actions/cli,
     installed at /usr/local/bin/crowbar, and checked by `crowbar describe`."""
 
     NAME = 'crowbar is on PATH and describes its actions'
@@ -3200,11 +3443,12 @@ class CrowbarActionsChecks(unittest.TestCase):
         self.checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
 
     def test_the_image_builds_and_ships_crowbar(self):
-        self.assertIn(('libs/crowbar-actions', ''), image.PROJECTS)
-        self.assertEqual(image.PROGRAMS['crowbar'], 'libs/crowbar-actions')
+        self.assertEqual(image.binaries()['crowbar'], image.TARGET / 'release/crowbar')
+        self.assertEqual(image.PROGRAMS['crowbar'], 'libs/crowbar-actions/cli')
 
     def test_the_image_builds_and_ships_lever_settings(self):
-        self.assertIn(('apps/lever-settings', ''), image.PROJECTS)
+        self.assertEqual(image.binaries()['crowbaros-lever-settings'],
+                         image.TARGET / 'release/crowbaros-lever-settings')
         self.assertEqual(image.PROGRAMS['crowbaros-lever-settings'], 'apps/lever-settings')
         desktop = rootfs.HERE.parent / 'apps/lever-settings/packaging/com.crowbaros.LeverSettings.desktop'
         text = desktop.read_text()
@@ -3311,13 +3555,196 @@ class CrowbarActionsChecks(unittest.TestCase):
         self.assertFalse(ok(good.replace('unknown-rc 2', 'unknown-rc 0')))
 
     def test_root_helper_max_fulcrum_act_bytes_matches_compositor_ask(self):
-        helper_src = (rootfs.HERE / 'helpers/src/root_helper.rs').read_text()
-        ask_src = (rootfs.ROOT / 'compositor/src/ask.rs').read_text()
+        helper_src = (rootfs.HERE / 'helpers/src/root_helper/mod.rs').read_text()
+        ask_src = (rootfs.ROOT / 'compositor/src/ask/mod.rs').read_text()
         helper_match = re.search(r'const MAX_FULCRUM_ACT_BYTES:\s*usize\s*=\s*([^;]+);', helper_src)
         ask_match = re.search(r'const MAX_ACT_BYTES:\s*usize\s*=\s*([^;]+);', ask_src)
         self.assertIsNotNone(helper_match)
         self.assertIsNotNone(ask_match)
         self.assertEqual(helper_match.group(1).strip(), ask_match.group(1).strip())
+
+
+class StatedInSeveralPlaces(unittest.TestCase):
+    def test_the_persons_user_id_and_each_socket_path_are_the_same_wherever_they_are_stated(self):
+        def said(path, pattern, form='{}'):
+            values = re.findall(pattern, (rootfs.ROOT / path).read_text(), re.MULTILINE)
+            self.assertTrue(values, f'{path} no longer states this as {pattern!r}')
+            return f'{path} ({pattern})', {form.format(value) for value in values}
+
+        def const(path, name, form='{}'):
+            return said(path, rf'const {name}: &str = "([^"]+)";', form)
+
+        def python(name, value):
+            return f'base/boot_checks.py ({name})', {value}
+
+        def in_runtime_dir(path):
+            return path.removeprefix(f'/run/user/{image.PERSON_UID}/')
+
+        compositor_run = 'base/desktop/compositor-run'
+        shell_run = 'base/desktop/shell-run'
+        lever_run = 'base/desktop/lever-run'
+        root_helper_run = 'base/desktop/root-helper-run'
+        launcher_run = 'base/desktop/launcher-run'
+        unlock_rs = 'base/helpers/src/unlock.rs'
+        shell_connect_rs = 'base/helpers/src/shell_connect.rs'
+        root_helper_rs = 'libs/crowbar-ipc/src/root_helper.rs'
+        launcher_rs = 'libs/crowbar-protocol/src/launcher.rs'
+        lever_rs = 'libs/crowbar-protocol/src/lever/desktop.rs'
+        apps_rs = 'base/person/src/app_environment.rs'
+        default_uid = r'^PERSON_UID="\$\{PERSON_UID:-(\d+)\}"$'
+        lever_person_socket = r'^LEVER_PERSON_SOCKET="/run/user/\$PERSON_UID/([^"]+)"$'
+        stated = {
+            "the person's user ID": [
+                ('base/image.py (PERSON_UID)', {str(image.PERSON_UID)}),
+                said('base/person/src/account.rs', r'pub const PERSON_UID: u32 = (\d+);'),
+                *(said(f'base/desktop/{name}', r'^PERSON_UID=(\d+)$')
+                  for name in ('compositor-run', 'launcher-run', 'lever-run', 'pipewire-run', 'root-helper-run')),
+                said(compositor_run, r'--apps-uid (\d+)'),
+                said(shell_run, r'getent passwd (\d+)'),
+                said(shell_run, r'CROWBAR_DISPLAY_UID=(\d+)'),
+                said(shell_run, r'CROWBAR_NOTIFY_UID=(\d+)'),
+                *(said(f'base/checks/{name}', default_uid)
+                  for name in ('keyring_check.sh', 'lever_sensitive_env_check.sh', 'opencode_stub_check.sh')),
+            ],
+            "the shell's Wayland socket": [
+                said(compositor_run, r'--shell-socket (\S+)'),
+                said(shell_run, r'WAYLAND_DISPLAY=(\S+)'),
+                const(shell_connect_rs, 'DIRECTORY', '{}/wayland'),
+            ],
+            "the shell's control socket": [
+                said(compositor_run, r'--shell-control-socket (\S+)'),
+                const(shell_connect_rs, 'DIRECTORY', '{}/control'),
+            ],
+            "the apps' Wayland socket": [
+                said(compositor_run, r'--apps-socket (\S+)'),
+                said(launcher_run, r'^ln -sfn (\S+) '),
+            ],
+            "the apps' Wayland display": [
+                said(launcher_run, r'^ln -sfn \S+ "/run/user/\$PERSON_UID/([^"]+)"$'),
+                const(apps_rs, 'WAYLAND_DISPLAY'),
+            ],
+            "the person's actions socket": [
+                said(compositor_run, r'--person-actions-socket (\S+)'),
+                const('libs/crowbar-actions/src/windows/door.rs', 'DEFAULT_ACTIONS_SOCKET'),
+            ],
+            "the Agent's Wayland socket": [
+                said(compositor_run, r'--agent-wayland-socket (\S+)'),
+                said(lever_run, r'--fulcrum-wayland-socket (\S+)'),
+            ],
+            "the compositor's unlock socket": [
+                said(compositor_run, r'--unlock-socket (\S+)'),
+                const(unlock_rs, 'COMPOSITOR'),
+            ],
+            "the unlock helper's socket": [
+                said(shell_run, r'CROWBAR_UNLOCK_SOCKET=(\S+)'),
+                const(unlock_rs, 'SOCKET'),
+                said('base/checks/keyring_check.sh', r'^s\.connect\("([^"]+)"\)$'),
+                said('base/checks/lever_sensitive_env_check.sh', r'^s\.connect\("([^"]+)"\)$'),
+            ],
+            "the root helper's ask socket": [
+                said(compositor_run, r'--root-helper-socket (\S+)'),
+                said(root_helper_run, r'--fulcrum-socket (\S+)'),
+                const(root_helper_rs, 'DEFAULT_FULCRUM_ASK_SOCKET'),
+            ],
+            "the root helper's socket": [
+                said(root_helper_run, r'(?<!\S)--socket (\S+)'),
+                const(root_helper_rs, 'DEFAULT_SOCKET_PATH'),
+                python('ROOT_HELPER_SOCKET', boot_checks.ROOT_HELPER_SOCKET),
+            ],
+            'the Ctrl+Alt+Del socket': [
+                said(compositor_run, r'--ctrl-alt-del-socket (\S+)'),
+                const('base/helpers/src/ctrl_alt_del.rs', 'SOCKET'),
+            ],
+            "the launcher's socket for the shell": [
+                said(shell_run, r'CROWBAR_LAUNCH_SOCKET=(\S+)'),
+                const(launcher_rs, 'SHELL_SOCKET'),
+                python('LAUNCH_SOCKET', boot_checks.LAUNCH_SOCKET),
+            ],
+            "the launcher's socket for the person, in their runtime directory": [
+                const(launcher_rs, 'PERSON_SOCKET_IN_RUNTIME_DIR'),
+                python('LAUNCHER_PERSON_SOCKET', in_runtime_dir(boot_checks.LAUNCHER_PERSON_SOCKET)),
+            ],
+            'the settings bridge socket': [
+                said(shell_run, r'CROWBAR_DISPLAY_SOCKET=(\S+)'),
+                const('libs/crowbar-ipc/src/settings_bridge.rs', 'DEFAULT_SOCKET_PATH'),
+            ],
+            'the notification socket': [
+                said(shell_run, r'CROWBAR_NOTIFY_SOCKET=(\S+)'),
+                const('base/notify/src/main.rs', 'SHELL_SOCKET'),
+                python('NOTIFY_DIRECTORY', f'{boot_checks.NOTIFY_DIRECTORY}/socket'),
+            ],
+            "Lever's socket for the shell": [
+                said(lever_run, r'--surface-socket (\S+)'),
+                said(shell_run, r'CROWBAR_LEVER_SOCKET=(\S+)'),
+                python('LEVER_SURFACE_SOCKET', boot_checks.LEVER_SURFACE_SOCKET),
+            ],
+            "Lever's socket for the person, in their runtime directory": [
+                said(lever_run, r'--person-socket "/run/user/\$PERSON_UID/([^"]+)"'),
+                said(lever_rs, r'format!\("/run/user/\{euid\}/([^"]+)"\)'),
+                said(lever_rs, r'PathBuf::from\(dir\)\.join\("([^"]+)"\)'),
+                said('base/checks/lever_sensitive_env_check.sh', lever_person_socket),
+                said('base/checks/opencode_stub_check.sh', lever_person_socket),
+                python('LEVER_PERSON_SOCKET', in_runtime_dir(boot_checks.LEVER_PERSON_SOCKET)),
+            ],
+            "the session bus's socket, in the person's runtime directory": [
+                said(apps_rs, r'format!\("/run/user/\{uid\}/([^"]+)"\)'),
+                said('base/desktop/pipewire-run', r'^BUS="/run/user/\$PERSON_UID/([^"]+)"$'),
+                said('base/desktop/crowbar-session.sh', r'unix:path=/run/user/@PERSON_UID@/([^}]+)\}'),
+                said('base/host/image.sh', r'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/(\S+)'),
+                python('BUS_SOCKET', in_runtime_dir(boot_checks.BUS_SOCKET)),
+            ],
+            "the accessibility bus's socket, in the person's runtime directory": [
+                said('base/launcher/src/accessibility_bus.rs', r'format!\("/run/user/\{uid\}/([^"]+)"\)'),
+                python('A11Y_SOCKET', in_runtime_dir(boot_checks.A11Y_SOCKET)),
+            ],
+            "where the snapshot helper mounts the whole of the person's storage": [
+                said('base/system/snapshot-mounts', r'^top=(\S+)$'),
+                const(root_helper_rs, 'STORAGE_TOP'),
+            ],
+        }
+        agreed = {}
+        for what, places in stated.items():
+            values = set().union(*(found for _, found in places))
+            self.assertEqual(len(values), 1, f'{what} is not the same everywhere: {dict(places)}')
+            agreed[what] = values.pop()
+
+        read_from_the_environment = r'env::var(?:_os)?\("(CROWBAR_\w+)"\)'
+        named = {
+            "the person's user ID": [
+                said('apps/shell/src/control_server.rs', read_from_the_environment),
+                said('apps/shell/src/notifications/link.rs', read_from_the_environment),
+            ],
+            "the unlock helper's socket": [said('apps/shell/src/unlock.rs', read_from_the_environment)],
+            "the launcher's socket for the shell": [const(launcher_rs, 'SOCKET_ENV')],
+            'the settings bridge socket': [const('libs/crowbar-ipc/src/settings_bridge.rs', 'SOCKET_ENV')],
+            'the notification socket': [const('libs/crowbar-protocol/src/notifications.rs', 'SOCKET_ENV')],
+            "Lever's socket for the shell": [const(lever_rs, 'LEVER_SOCKET_ENV')],
+        }
+        held = set()
+        for what, readers in named.items():
+            _, given = said(shell_run, rf'\b(CROWBAR_\w+)={re.escape(agreed[what])}(?!\S)')
+            read = set().union(*(found for _, found in readers))
+            self.assertEqual(given, read, f'{shell_run} gives the shell {what} in a variable '
+                                          f'that is not the one read: {dict(readers)}')
+            held |= given
+        given = set(re.findall(r'\b(CROWBAR_\w+)=', (rootfs.ROOT / shell_run).read_text()))
+        self.assertEqual(given, held, f'{shell_run} sets a variable whose name is held to no Rust source')
+
+        made_by = {
+            compositor_run: ["the shell's Wayland socket", "the shell's control socket", "the apps' Wayland socket",
+                             "the person's actions socket", "the Agent's Wayland socket",
+                             "the compositor's unlock socket", "the root helper's ask socket"],
+            shell_run: ['the settings bridge socket', 'the notification socket'],
+            lever_run: ["Lever's socket for the shell"],
+            root_helper_run: ["the root helper's socket"],
+            launcher_run: ["the launcher's socket for the shell"],
+            'base/desktop/unlock-run': ["the unlock helper's socket"],
+            'base/desktop/ctrl-alt-del-run': ['the Ctrl+Alt+Del socket'],
+        }
+        for script, sockets in made_by.items():
+            made = re.findall(r'^install -d .* (/run/\S+)$', (rootfs.ROOT / script).read_text(), re.MULTILINE)
+            for what in sockets:
+                self.assertIn(str(Path(agreed[what]).parent), made, f'{script} does not make the directory of {what}')
 
 
 if __name__ == '__main__':

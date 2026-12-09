@@ -7,7 +7,7 @@
 //! takes no password.
 
 pub use crowbar_actions::services::{Service, ServiceAct, ServiceState, can_change, describe_state};
-use crowbar_actions::{ActionError, ErrorKind};
+use crowbar_actions::{ActionError, AskRefusal};
 
 /// Every enabled service, or why they cannot be read.
 pub fn read() -> Result<Vec<Service>, String> {
@@ -90,7 +90,7 @@ pub fn outcome(act: ServiceAct, name: &str, result: Result<(), ActionError>) -> 
     };
     match result {
         Ok(()) => format!("{done} {name}. The list catches up within five seconds."),
-        Err(e) if e.kind == ErrorKind::PermissionDenied && e.message.starts_with("Refused at Fulcrum's ask") => {
+        Err(e) if e.ask_refusal() == Some(AskRefusal::Refused) => {
             format!("Cancelled. {name} was left as it was.")
         }
         Err(e) => format!("Could not {} {name}: {}", act.name(), printable(&e.message)),

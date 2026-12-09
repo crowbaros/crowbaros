@@ -174,25 +174,38 @@ as on a console or over SSH. It never starts Lever or a harness.
 
 ## Build and test
 
-From `lever/`:
-
 ```sh
-cargo test --locked
+cargo test --locked -p crowbar-agent -p crowbar-lever
 ```
 
 `src/` holds unit tests of the command line and connection handling (framing
-and wire-protocol tests live in `libs/crowbar-ipc`). `tests/lever.rs` runs
-`crowbar-agent` against `crowbar-lever` and `crowbar-stub-harness` over a real
-person socket, and verifies every message documented in `lever/README.md`.
+tests live in `libs/crowbar-ipc` and wire-protocol tests in
+`libs/crowbar-protocol`). The tests of the client as a program are a test
+target of Lever's package,
+[`../tests/terminal_client.rs`](../tests/terminal_client.rs): they run it
+against `crowbar-lever` and `crowbar-stub-harness` over a real person socket,
+and verify every message documented in `lever/README.md`. They are a program
+of their own, and they wait for the clients they start. The tests that run
+Lever's service in the test process are another program
+([`../tests/in_process/`](../tests/in_process/)), because that service takes
+every child of its process that has ended. `crowbar-lever` takes this
+crate as a dev-dependency and builds the client for those tests as its example
+[`terminal-client`](../examples/terminal-client.rs), so
+`cargo test -p crowbar-lever` builds every program they start. A run that
+names the one test target (`--test terminal_client`) builds no example: build
+it first with `cargo build -p crowbar-lever --example terminal-client`.
 
 | Path | Contents |
 | --- | --- |
-| `src/main.rs` | The command line |
+| `src/lib.rs` | The command line, as the library's one function, `run` |
+| `src/main.rs` | The `crowbar-agent` program, which calls `run` |
+| `src/cli.rs` | The arguments read into a command, and the usage text |
 | `src/connection.rs` | The connection, and waiting on Lever, the terminal, and Ctrl-C at once |
 | `src/talk.rs` | Interactive session driver: turns, resuming, watching live events, and the REPL |
 | `src/render.rs` | Terminal output formatting and shared thread/subagent event rendering |
 | `src/commands.rs` | One-shot administrative subcommands (status, list, models, efforts, modes, projects, stop, lifecycle) |
 | `src/onboarding.rs` | OpenCode sign-in and first-run Model choice |
+| `src/ended.rs` | How a turn ended, as the exit status says it |
 | `src/sys.rs` | Kernel calls std does not offer, and all of the client's `unsafe` code |
 
 Archive hides a thread from `--list` while keeping its record readable with

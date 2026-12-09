@@ -5,14 +5,13 @@ use crate::common;
 
 use common::fake_fulcrum::FakeFulcrum;
 use common::{
-    RunningLever, TempDir, handshake, my_uid, read_frame, read_until, resume, text_of, turn_events, write_frame,
+    RunningLever, TempDir, handshake, my_uid, read_frame, read_until, resume, stub_claude_bin, text_of, turn_events,
+    write_frame,
 };
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
-
-const STUB_CLAUDE_BIN: &str = env!("CARGO_BIN_EXE_crowbar-stub-claude");
 
 fn write_claude_settings(dir: &Path, instances: Value) -> std::path::PathBuf {
     let settings_path = dir.join("lever-settings.json");
@@ -37,7 +36,7 @@ fn claude_instance_json(id: &str, name: &str, script: &Path, log: Option<&Path>,
         "name": name,
         "accent": "#d97757",
         "enabled": true,
-        "program": STUB_CLAUDE_BIN,
+        "program": stub_claude_bin(),
         "args": args,
         "env": {},
     });
@@ -153,14 +152,14 @@ fn claude_probe_reports_signed_in_as_five_modes_models_efforts_commands_and_stre
             Some(&cfg_dir)
         )]),
     );
-    let _lever = RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
         my_uid(),
         &["--settings".into(), settings.to_str().unwrap().into()],
         &[],
     );
-    let mut person = handshake(&_lever.person);
+    let mut person = handshake(&lever.person);
 
     let inst = wait_for_instance_state(&mut person, "claude-code", "signed-in");
     assert_eq!(inst["signed_in_as"], "person@example.org");
@@ -298,14 +297,14 @@ fn claude_requests_support_once_always_with_session_scope_and_no_settings_writes
             Some(&cfg_dir)
         )]),
     );
-    let _lever = RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
         my_uid(),
         &["--settings".into(), settings.to_str().unwrap().into()],
         &[],
     );
-    let mut person = handshake(&_lever.person);
+    let mut person = handshake(&lever.person);
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
     let (thread, turn1) = send_to(&mut person, None, Some("claude-code"), "bash_once", &workdir);
@@ -458,14 +457,14 @@ fn claude_ask_user_question_supports_single_select_multi_question_and_decline() 
             Some(&cfg_dir)
         )]),
     );
-    let _lever = RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
         my_uid(),
         &["--settings".into(), settings.to_str().unwrap().into()],
         &[],
     );
-    let mut person = handshake(&_lever.person);
+    let mut person = handshake(&lever.person);
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
     let (thread, turn1) = send_to(&mut person, None, Some("claude-code"), "single_q", &workdir);
@@ -552,14 +551,14 @@ fn claude_exit_plan_mode_exits_to_ask_first_on_approve_and_stays_in_plan_on_refu
             Some(&cfg_dir)
         )]),
     );
-    let _lever = RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
         my_uid(),
         &["--settings".into(), settings.to_str().unwrap().into()],
         &[],
     );
-    let mut person = handshake(&_lever.person);
+    let mut person = handshake(&lever.person);
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
     let (thread, turn1) = send_to(&mut person, None, Some("claude-code"), "make a plan", &workdir);
@@ -659,14 +658,14 @@ fn claude_stop_interrupts_running_turn_and_waiting_requests() {
             Some(&cfg_dir)
         )]),
     );
-    let _lever = RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
         my_uid(),
         &["--settings".into(), settings.to_str().unwrap().into()],
         &[],
     );
-    let mut person = handshake(&_lever.person);
+    let mut person = handshake(&lever.person);
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
     let (thread, turn1) = send_to(&mut person, None, Some("claude-code"), "sleep_turn", &workdir);
@@ -718,14 +717,14 @@ fn claude_mid_turn_steer_is_accepted_and_recorded() {
             Some(&cfg_dir)
         )]),
     );
-    let _lever = RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
         my_uid(),
         &["--settings".into(), settings.to_str().unwrap().into()],
         &[],
     );
-    let mut person = handshake(&_lever.person);
+    let mut person = handshake(&lever.person);
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
     let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "wait_steer", &workdir);
@@ -792,14 +791,14 @@ fn claude_stop_cancels_queued_steer_and_normal_completion_cancels_before_drain()
             Some(&cfg_dir)
         )]),
     );
-    let _lever = RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
         my_uid(),
         &["--settings".into(), settings.to_str().unwrap().into()],
         &[],
     );
-    let mut person = handshake(&_lever.person);
+    let mut person = handshake(&lever.person);
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
     let wait_log_event = |target_event: &str, min_count: usize| {
@@ -818,7 +817,7 @@ fn claude_stop_cancels_queued_steer_and_normal_completion_cancels_before_drain()
     };
 
     // Steer holds its connection until the harness replies, so send Stop from `person` on a separate client.
-    let mut steerer = handshake(&_lever.person);
+    let mut steerer = handshake(&lever.person);
     let (thread, turn1) = send_to(&mut person, None, Some("claude-code"), "stop_before_steer", &workdir);
     let _ = read_until(&mut person, |f| f["event"] == "text");
     write_frame(
@@ -913,14 +912,14 @@ fn claude_model_effort_and_all_five_modes_switch_cleanly() {
             Some(&cfg_dir)
         )]),
     );
-    let _lever = RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
         my_uid(),
         &["--settings".into(), settings.to_str().unwrap().into()],
         &[],
     );
-    let mut person = handshake(&_lever.person);
+    let mut person = handshake(&lever.person);
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
     let (thread, t1) = send_to(&mut person, None, Some("claude-code"), "state?", &workdir);
@@ -1020,14 +1019,14 @@ fn claude_resumes_same_uuid_after_lever_restart_and_falls_back_afresh_when_missi
     );
 
     let thread = {
-        let _lever = RunningLever::start_raw(
+        let lever = RunningLever::start_raw(
             &dir.0,
             my_uid(),
             my_uid(),
             &["--settings".into(), settings.to_str().unwrap().into()],
             &[],
         );
-        let mut person = handshake(&_lever.person);
+        let mut person = handshake(&lever.person);
         wait_for_instance_state(&mut person, "claude-code", "signed-in");
         let (thread, t1) = send_to(&mut person, None, Some("claude-code"), "first turn", &workdir);
         let ev1 = turn_events(&mut person, &thread, t1);
@@ -1036,14 +1035,14 @@ fn claude_resumes_same_uuid_after_lever_restart_and_falls_back_afresh_when_missi
     };
 
     {
-        let _lever = RunningLever::start_raw(
+        let lever = RunningLever::start_raw(
             &dir.0,
             my_uid(),
             my_uid(),
             &["--settings".into(), settings.to_str().unwrap().into()],
             &[],
         );
-        let mut person = handshake(&_lever.person);
+        let mut person = handshake(&lever.person);
         wait_for_instance_state(&mut person, "claude-code", "signed-in");
         let (_, t2) = send_to(&mut person, Some(&thread), None, "second turn", &workdir);
         let ev2 = turn_events(&mut person, &thread, t2);
@@ -1061,14 +1060,14 @@ fn claude_resumes_same_uuid_after_lever_restart_and_falls_back_afresh_when_missi
 
     std::fs::remove_dir_all(cfg_dir.join("stub-sessions")).unwrap();
     {
-        let _lever = RunningLever::start_raw(
+        let lever = RunningLever::start_raw(
             &dir.0,
             my_uid(),
             my_uid(),
             &["--settings".into(), settings.to_str().unwrap().into()],
             &[],
         );
-        let mut person = handshake(&_lever.person);
+        let mut person = handshake(&lever.person);
         wait_for_instance_state(&mut person, "claude-code", "signed-in");
         let (_, t3) = send_to(&mut person, Some(&thread), None, "third turn", &workdir);
         let ev3 = turn_events(&mut person, &thread, t3);
@@ -1138,14 +1137,14 @@ fn claude_subagent_lifecycle_streams_acts_requests_and_stops() {
             Some(&cfg_dir)
         )]),
     );
-    let _lever = RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
         my_uid(),
         &["--settings".into(), settings.to_str().unwrap().into()],
         &[],
     );
-    let mut person = handshake(&_lever.person);
+    let mut person = handshake(&lever.person);
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
     let (thread, t1) = send_to(&mut person, None, Some("claude-code"), "run_sub", &workdir);
@@ -1243,7 +1242,7 @@ fn claude_crowbar_mcp_keeps_auth_off_argv_and_env_and_auto_allows_root_without_d
             Some(&cfg_dir)
         )]),
     );
-    let _lever = RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
         my_uid(),
@@ -1255,7 +1254,7 @@ fn claude_crowbar_mcp_keeps_auth_off_argv_and_env_and_auto_allows_root_without_d
         ],
         &[("CLAUDECODE", "ambient-host-should-be-scrubbed")],
     );
-    let mut person = handshake(&_lever.person);
+    let mut person = handshake(&lever.person);
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
     let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "mcp_test", &workdir);
@@ -1324,14 +1323,14 @@ fn claude_mid_turn_exit_ends_turn_withdraws_request_and_cleans_0600_mcp_config()
             Some(&cfg_dir)
         )]),
     );
-    let _lever = RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
         my_uid(),
         &["--settings".into(), settings.to_str().unwrap().into()],
         &[],
     );
-    let mut person = handshake(&_lever.person);
+    let mut person = handshake(&lever.person);
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
     let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "crash_now", &workdir);
@@ -1361,14 +1360,14 @@ fn claude_rejects_versions_older_than_2_1_285() {
     inst["env"]["STUB_CLAUDE_VERSION"] = json!("2.1.284 (Claude Code)");
     let settings = write_claude_settings(&dir.0, json!([inst]));
 
-    let _lever = RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
         my_uid(),
         &["--settings".into(), settings.to_str().unwrap().into()],
         &[],
     );
-    let mut person = handshake(&_lever.person);
+    let mut person = handshake(&lever.person);
 
     let probed = wait_for_instance_state(&mut person, "claude-code", "unsupported-version");
     assert_eq!(probed["version"], "2.1.284");
@@ -1418,14 +1417,14 @@ fn claude_two_instances_keep_separate_config_dir_and_sign_in() {
             ),
         ]),
     );
-    let _lever = RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
         my_uid(),
         &["--settings".into(), settings.to_str().unwrap().into()],
         &[],
     );
-    let mut person = handshake(&_lever.person);
+    let mut person = handshake(&lever.person);
 
     let i1 = wait_for_instance_state(&mut person, "claude-code", "signed-in");
     let i2 = wait_for_instance_state(&mut person, "claude-work", "signed-in");
@@ -1484,14 +1483,14 @@ fn claude_wire_protocol_never_exposes_claude_names_modes_or_internal_ids() {
             Some(&cfg_dir)
         )]),
     );
-    let _lever = RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
         my_uid(),
         &["--settings".into(), settings.to_str().unwrap().into()],
         &[],
     );
-    let mut person = handshake(&_lever.person);
+    let mut person = handshake(&lever.person);
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
     let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "audit", &workdir);
@@ -1571,14 +1570,14 @@ fn claude_threads_first_title_is_written_by_its_small_model_in_a_run_that_saves_
             Some(&cfg)
         )]),
     );
-    let _lever = RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
         my_uid(),
         &["--settings".into(), settings.to_str().unwrap().into()],
         &[],
     );
-    let mut person = handshake(&_lever.person);
+    let mut person = handshake(&lever.person);
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
 
     let (thread, turn) = send_to(
@@ -1670,14 +1669,14 @@ fn claude_regenerate_title_is_answered_at_once_and_holds_nothing_the_peer_sends_
             Some(&cfg)
         )]),
     );
-    let _lever = RunningLever::start_raw(
+    let lever = RunningLever::start_raw(
         &dir.0,
         my_uid(),
         my_uid(),
         &["--settings".into(), settings.to_str().unwrap().into()],
         &[],
     );
-    let mut person = handshake(&_lever.person);
+    let mut person = handshake(&lever.person);
     wait_for_instance_state(&mut person, "claude-code", "signed-in");
     let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "tidy my notes", &workdir);
     assert_eq!(turn_events(&mut person, &thread, turn).last().unwrap()["event"], "done");
@@ -1723,10 +1722,10 @@ fn claude_regenerate_title_is_answered_at_once_and_holds_nothing_the_peer_sends_
 
 #[test]
 fn claude_signed_in_by_a_token_in_the_keyring_is_reported_signed_in() {
-    use crowbar_ipc::protocol::{HarnessInstanceConfig, InstanceState};
     use crowbar_lever::keyring::{Keyring, MemoryKeyring};
     use crowbar_lever::probe::{InstanceProber, SystemInstanceProber};
     use crowbar_lever::settings::builtin_claude_code;
+    use crowbar_protocol::lever::{HarnessInstanceConfig, InstanceState};
     use std::sync::Arc;
 
     let dir = TempDir::new();
@@ -1742,7 +1741,7 @@ fn claude_signed_in_by_a_token_in_the_keyring_is_reported_signed_in() {
         let instance = HarnessInstanceConfig {
             id: id.clone(),
             enabled: true,
-            program: STUB_CLAUDE_BIN.to_string(),
+            program: stub_claude_bin().to_string(),
             args: vec!["--script".into(), script.to_str().unwrap().into()],
             config_dir: Some(config_dir.to_str().unwrap().into()),
             sensitive_env: vec![var.to_string()],

@@ -6,10 +6,10 @@
 
 #![forbid(unsafe_code)]
 
-pub mod xml;
+mod xml;
 
 use std::{
-    fmt::Write as _,
+    fmt::{self, Write as _},
     path::{Path, PathBuf},
 };
 
@@ -17,42 +17,42 @@ use xml::Element;
 
 /// One protocol file, read.
 #[derive(Debug)]
-pub struct Protocol {
-    pub name: String,
+struct Protocol {
+    name: String,
     /// The module the file becomes, from its file name.
-    pub module: String,
-    pub source: String,
-    pub interfaces: Vec<Interface>,
+    module: String,
+    source: String,
+    interfaces: Vec<Interface>,
 }
 
 #[derive(Debug)]
-pub struct Interface {
-    pub name: String,
-    pub version: u32,
-    pub requests: Vec<Message>,
-    pub events: Vec<Message>,
-    pub enums: Vec<Enum>,
+struct Interface {
+    name: String,
+    version: u32,
+    requests: Vec<Message>,
+    events: Vec<Message>,
+    enums: Vec<Enum>,
 }
 
 #[derive(Debug)]
-pub struct Message {
-    pub name: String,
-    pub since: u32,
-    pub destructor: bool,
-    pub summary: Option<String>,
-    pub args: Vec<Arg>,
+struct Message {
+    name: String,
+    since: u32,
+    destructor: bool,
+    summary: Option<String>,
+    args: Vec<Arg>,
 }
 
 #[derive(Debug)]
-pub struct Arg {
-    pub name: String,
-    pub kind: Kind,
-    pub nullable: bool,
-    pub interface: Option<String>,
+struct Arg {
+    name: String,
+    kind: Kind,
+    nullable: bool,
+    interface: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
+enum Kind {
     Int,
     Uint,
     Fixed,
@@ -64,9 +64,9 @@ pub enum Kind {
 }
 
 #[derive(Debug)]
-pub struct Enum {
-    pub name: String,
-    pub entries: Vec<(String, u32)>,
+struct Enum {
+    name: String,
+    entries: Vec<(String, u32)>,
 }
 
 fn number(text: &str) -> Result<u32, String> {
@@ -133,7 +133,7 @@ fn message(element: &Element) -> Result<Message, String> {
 }
 
 /// Reads one protocol file.
-pub fn read(path: &Path) -> Result<Protocol, String> {
+fn read(path: &Path) -> Result<Protocol, String> {
     let source = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let root = xml::parse(&source).map_err(|e| format!("{}: {e}", path.display()))?;
     if root.name != "protocol" {
@@ -170,10 +170,15 @@ pub fn read(path: &Path) -> Result<Protocol, String> {
         .file_stem()
         .and_then(|stem| stem.to_str())
         .ok_or("a protocol file needs a name")?;
+    let source = path
+        .file_name()
+        .ok_or("a protocol file needs a name")?
+        .to_string_lossy()
+        .into_owned();
     Ok(Protocol {
         name: required(&root, "name")?.to_string(),
         module: stem.replace('-', "_"),
-        source: path.file_name().unwrap().to_string_lossy().into_owned(),
+        source,
         interfaces,
     })
 }
@@ -195,11 +200,10 @@ fn field(name: &str) -> String {
 
 fn camel(name: &str) -> String {
     name.split('_')
-        .filter(|part| !part.is_empty())
-        .map(|part| {
+        .filter_map(|part| {
             let mut chars = part.chars();
-            let first = chars.next().unwrap().to_ascii_uppercase();
-            std::iter::once(first).chain(chars).collect::<String>()
+            let first = chars.next()?.to_ascii_uppercase();
+            Some(std::iter::once(first).chain(chars).collect::<String>())
         })
         .collect()
 }
@@ -269,25 +273,36 @@ fn kind_name(kind: Kind) -> &'static str {
     }
 }
 
+fn push_fmt(out: &mut String, args: fmt::Arguments<'_>) {
+    let _ = out.write_fmt(args);
+}
+
+fn push_line(out: &mut String, args: fmt::Arguments<'_>) {
+    let _ = out.write_fmt(args);
+    out.push('\n');
+}
+
 fn emit_infos(out: &mut String, messages: &[Message]) {
     out.push_str("&[");
     for message in messages {
-        write!(
+        push_fmt(
             out,
-            "MessageInfo {{ name: {:?}, since: {}, destructor: {}, args: &[",
-            message.name, message.since, message.destructor
-        )
-        .unwrap();
+            format_args!(
+                "MessageInfo {{ name: {:?}, since: {}, destructor: {}, args: &[",
+                message.name, message.since, message.destructor
+            ),
+        );
         for arg in &message.args {
-            write!(
+            push_fmt(
                 out,
-                "ArgInfo {{ name: {:?}, kind: ArgKind::{}, nullable: {}, interface: {:?} }}, ",
-                arg.name,
-                kind_name(arg.kind),
-                arg.nullable,
-                arg.interface.as_deref()
-            )
-            .unwrap();
+                format_args!(
+                    "ArgInfo {{ name: {:?}, kind: ArgKind::{}, nullable: {}, interface: {:?} }}, ",
+                    arg.name,
+                    kind_name(arg.kind),
+                    arg.nullable,
+                    arg.interface.as_deref()
+                ),
+            );
         }
         out.push_str("] }, ");
     }
@@ -295,164 +310,181 @@ fn emit_infos(out: &mut String, messages: &[Message]) {
 }
 
 fn emit_decode_body(out: &mut String, messages: &[Message]) {
-    writeln!(out, "            let message = match opcode {{").unwrap();
+    push_line(out, format_args!("            let message = match opcode {{"));
     for (opcode, message) in messages.iter().enumerate() {
         if message.args.is_empty() {
-            writeln!(out, "                {opcode} => Self::{},", camel(&message.name)).unwrap();
+            push_line(
+                out,
+                format_args!("                {opcode} => Self::{},", camel(&message.name)),
+            );
         } else {
-            writeln!(out, "                {opcode} => Self::{} {{", camel(&message.name)).unwrap();
+            push_line(
+                out,
+                format_args!("                {opcode} => Self::{} {{", camel(&message.name)),
+            );
             for arg in &message.args {
-                writeln!(
+                push_line(
                     out,
-                    "                    {}: args.{}()?,",
-                    field(&arg.name),
-                    read_call(arg)
-                )
-                .unwrap();
+                    format_args!("                    {}: args.{}()?,", field(&arg.name), read_call(arg)),
+                );
             }
-            writeln!(out, "                }},").unwrap();
+            push_line(out, format_args!("                }},"));
         }
     }
-    writeln!(
+    push_line(
         out,
-        "                _ => return Err(DecodeError::UnknownOpcode(opcode)),"
-    )
-    .unwrap();
-    writeln!(out, "            }};").unwrap();
-    writeln!(out, "            args.finish()?;").unwrap();
-    writeln!(out, "            Ok(message)").unwrap();
-    writeln!(out, "        }}\n").unwrap();
+        format_args!("                _ => return Err(DecodeError::UnknownOpcode(opcode)),"),
+    );
+    push_line(out, format_args!("            }};"));
+    push_line(out, format_args!("            args.finish()?;"));
+    push_line(out, format_args!("            Ok(message)"));
+    push_line(out, format_args!("        }}\n"));
 }
 
 fn emit_messages(out: &mut String, kind: &str, messages: &[Message]) {
-    writeln!(
+    push_line(
         out,
-        "    /// Every {} of this interface, by opcode.",
-        kind.to_ascii_lowercase()
-    )
-    .unwrap();
-    writeln!(out, "    #[derive(Debug)]").unwrap();
-    writeln!(out, "    pub enum {kind} {{").unwrap();
+        format_args!(
+            "    /// Every {} of this interface, by opcode.",
+            kind.to_ascii_lowercase()
+        ),
+    );
+    push_line(out, format_args!("    #[derive(Debug)]"));
+    push_line(out, format_args!("    pub enum {kind} {{"));
     for message in messages {
         if let Some(summary) = &message.summary {
-            writeln!(out, "        /// {summary}").unwrap();
+            push_line(out, format_args!("        /// {summary}"));
         }
         if message.args.is_empty() {
-            writeln!(out, "        {},", camel(&message.name)).unwrap();
+            push_line(out, format_args!("        {},", camel(&message.name)));
         } else {
-            writeln!(out, "        {} {{", camel(&message.name)).unwrap();
+            push_line(out, format_args!("        {} {{", camel(&message.name)));
             for arg in &message.args {
-                writeln!(out, "            {}: {},", field(&arg.name), rust_type(arg)).unwrap();
+                push_line(
+                    out,
+                    format_args!("            {}: {},", field(&arg.name), rust_type(arg)),
+                );
             }
-            writeln!(out, "        }},").unwrap();
+            push_line(out, format_args!("        }},"));
         }
     }
-    writeln!(out, "    }}\n").unwrap();
+    push_line(out, format_args!("    }}\n"));
 
-    writeln!(out, "    impl {kind} {{").unwrap();
-    writeln!(out, "        pub fn opcode(&self) -> u16 {{").unwrap();
+    push_line(out, format_args!("    impl {kind} {{"));
+    push_line(out, format_args!("        pub fn opcode(&self) -> u16 {{"));
     if messages.is_empty() {
-        writeln!(out, "            match *self {{}}").unwrap();
+        push_line(out, format_args!("            match *self {{}}"));
     } else {
-        writeln!(out, "            match self {{").unwrap();
+        push_line(out, format_args!("            match self {{"));
         for (opcode, message) in messages.iter().enumerate() {
             let pattern = if message.args.is_empty() { "" } else { " { .. }" };
-            writeln!(
+            push_line(
                 out,
-                "                Self::{}{pattern} => {opcode},",
-                camel(&message.name)
-            )
-            .unwrap();
+                format_args!("                Self::{}{pattern} => {opcode},", camel(&message.name)),
+            );
         }
-        writeln!(out, "            }}").unwrap();
+        push_line(out, format_args!("            }}"));
     }
-    writeln!(out, "        }}\n").unwrap();
+    push_line(out, format_args!("        }}\n"));
 
-    writeln!(
+    push_line(
         out,
-        "        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {{"
-    )
-    .unwrap();
+        format_args!("        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {{"),
+    );
     if messages.is_empty() {
-        writeln!(out, "            let _ = args;").unwrap();
-        writeln!(out, "            Err(DecodeError::UnknownOpcode(opcode))").unwrap();
-        writeln!(out, "        }}\n").unwrap();
+        push_line(out, format_args!("            let _ = args;"));
+        push_line(out, format_args!("            Err(DecodeError::UnknownOpcode(opcode))"));
+        push_line(out, format_args!("        }}\n"));
     } else {
         emit_decode_body(out, messages);
     }
 
-    writeln!(out, "        pub fn encode(self, out: &mut ArgWriter) {{").unwrap();
+    push_line(out, format_args!("        pub fn encode(self, out: &mut ArgWriter) {{"));
     if messages.is_empty() {
-        writeln!(out, "            let _ = out;").unwrap();
-        writeln!(out, "            match self {{}}").unwrap();
+        push_line(out, format_args!("            let _ = out;"));
+        push_line(out, format_args!("            match self {{}}"));
     } else if messages.iter().all(|message| message.args.is_empty()) {
-        writeln!(out, "            let _ = (self, out);").unwrap();
+        push_line(out, format_args!("            let _ = (self, out);"));
     } else {
-        writeln!(out, "            match self {{").unwrap();
+        push_line(out, format_args!("            match self {{"));
         for message in messages {
             if message.args.is_empty() {
-                writeln!(out, "                Self::{} => {{}}", camel(&message.name)).unwrap();
+                push_line(
+                    out,
+                    format_args!("                Self::{} => {{}}", camel(&message.name)),
+                );
                 continue;
             }
             let fields: Vec<String> = message.args.iter().map(|arg| field(&arg.name)).collect();
-            writeln!(
+            push_line(
                 out,
-                "                Self::{} {{ {} }} => {{",
-                camel(&message.name),
-                fields.join(", ")
-            )
-            .unwrap();
+                format_args!(
+                    "                Self::{} {{ {} }} => {{",
+                    camel(&message.name),
+                    fields.join(", ")
+                ),
+            );
             for (arg, name) in message.args.iter().zip(&fields) {
-                writeln!(out, "                    out.{};", write_call(arg, name)).unwrap();
+                push_line(out, format_args!("                    out.{};", write_call(arg, name)));
             }
-            writeln!(out, "                }}").unwrap();
+            push_line(out, format_args!("                }}"));
         }
-        writeln!(out, "            }}").unwrap();
+        push_line(out, format_args!("            }}"));
     }
-    writeln!(out, "        }}").unwrap();
-    writeln!(out, "    }}\n").unwrap();
+    push_line(out, format_args!("        }}"));
+    push_line(out, format_args!("    }}\n"));
 
-    writeln!(out, "    impl Encode for {kind} {{").unwrap();
-    writeln!(out, "        fn opcode(&self) -> u16 {{").unwrap();
-    writeln!(out, "            {kind}::opcode(self)").unwrap();
-    writeln!(out, "        }}\n").unwrap();
-    writeln!(out, "        fn encode(self, out: &mut ArgWriter) {{").unwrap();
-    writeln!(out, "            {kind}::encode(self, out)").unwrap();
-    writeln!(out, "        }}").unwrap();
-    writeln!(out, "    }}\n").unwrap();
+    push_line(out, format_args!("    impl Encode for {kind} {{"));
+    push_line(out, format_args!("        fn opcode(&self) -> u16 {{"));
+    push_line(out, format_args!("            {kind}::opcode(self)"));
+    push_line(out, format_args!("        }}\n"));
+    push_line(out, format_args!("        fn encode(self, out: &mut ArgWriter) {{"));
+    push_line(out, format_args!("            {kind}::encode(self, out);"));
+    push_line(out, format_args!("        }}"));
+    push_line(out, format_args!("    }}\n"));
 }
 
 /// The Rust module for one protocol file.
-pub fn emit(protocol: &Protocol) -> String {
+fn emit(protocol: &Protocol) -> String {
     let mut out = String::new();
-    writeln!(
-        out,
-        "// Generated by fulcrum-codegen from protocols/{}. Do not edit: change the XML\n// and run `cargo run -p fulcrum-codegen`.\n",
-        protocol.source
-    )
-    .unwrap();
-    writeln!(out, "//! The `{}` protocol.\n", protocol.name).unwrap();
-    writeln!(
-        out,
-        "#![allow(unused_imports, clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception)]\n"
-    )
-    .unwrap();
-    writeln!(
-        out,
-        "use crate::codec::{{ArgInfo, ArgKind, ArgReader, ArgWriter, DecodeError, DynamicNewId, Encode, Fixed, InterfaceInfo, MessageInfo, NewId, ObjectId}};"
-    )
-    .unwrap();
-    writeln!(out, "use std::os::fd::OwnedFd;\n").unwrap();
+    push_line(
+        &mut out,
+        format_args!(
+            "// Generated by fulcrum-codegen from protocols/{}. Do not edit: change the XML\n// and run `cargo run -p fulcrum-codegen`.\n",
+            protocol.source
+        ),
+    );
+    push_line(&mut out, format_args!("//! The `{}` protocol.\n", protocol.name));
+    push_line(
+        &mut out,
+        format_args!(
+            "#![allow(unused_imports, clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception, reason = \"generated Wayland protocol bindings\")]\n"
+        ),
+    );
+    push_line(
+        &mut out,
+        format_args!(
+            "use crate::codec::{{ArgInfo, ArgKind, ArgReader, ArgWriter, DecodeError, DynamicNewId, Encode, Fixed, InterfaceInfo, MessageInfo, NewId, ObjectId}};"
+        ),
+    );
+    push_line(&mut out, format_args!("use std::os::fd::OwnedFd;\n"));
     for interface in &protocol.interfaces {
-        writeln!(out, "pub mod {} {{", interface.name).unwrap();
-        writeln!(out, "    use super::*;\n").unwrap();
-        writeln!(out, "    pub const NAME: &str = {:?};", interface.name).unwrap();
-        writeln!(out, "    pub const VERSION: u32 = {};\n", interface.version).unwrap();
-        write!(
-            out,
-            "    pub static INFO: InterfaceInfo = InterfaceInfo {{ name: NAME, version: VERSION, requests: "
-        )
-        .unwrap();
+        push_line(&mut out, format_args!("pub mod {} {{", interface.name));
+        push_line(&mut out, format_args!("    use super::*;\n"));
+        push_line(
+            &mut out,
+            format_args!("    pub const NAME: &str = {:?};", interface.name),
+        );
+        push_line(
+            &mut out,
+            format_args!("    pub const VERSION: u32 = {};\n", interface.version),
+        );
+        push_fmt(
+            &mut out,
+            format_args!(
+                "    pub static INFO: InterfaceInfo = InterfaceInfo {{ name: NAME, version: VERSION, requests: "
+            ),
+        );
         emit_infos(&mut out, &interface.requests);
         out.push_str(", events: ");
         emit_infos(&mut out, &interface.events);
@@ -460,13 +492,16 @@ pub fn emit(protocol: &Protocol) -> String {
         emit_messages(&mut out, "Request", &interface.requests);
         emit_messages(&mut out, "Event", &interface.events);
         for item in &interface.enums {
-            writeln!(out, "    pub mod {} {{", item.name).unwrap();
+            push_line(&mut out, format_args!("    pub mod {} {{", item.name));
             for (name, value) in &item.entries {
-                writeln!(out, "        pub const {}: u32 = {value};", constant(name)).unwrap();
+                push_line(
+                    &mut out,
+                    format_args!("        pub const {}: u32 = {value};", constant(name)),
+                );
             }
-            writeln!(out, "    }}\n").unwrap();
+            push_line(&mut out, format_args!("    }}\n"));
         }
-        writeln!(out, "}}\n").unwrap();
+        push_line(&mut out, format_args!("}}\n"));
     }
     out.truncate(out.trim_end().len());
     out.push('\n');
@@ -474,17 +509,20 @@ pub fn emit(protocol: &Protocol) -> String {
 }
 
 /// The module that lists every protocol and every interface.
-pub fn emit_index(protocols: &[Protocol]) -> String {
+fn emit_index(protocols: &[Protocol]) -> String {
     let mut out = String::from(
         "// Generated by fulcrum-codegen. Do not edit: run `cargo run -p fulcrum-codegen`.\n\n//! Every protocol Fulcrum speaks, generated from `protocols/`.\n\n",
     );
     for protocol in protocols {
-        writeln!(out, "pub mod {};", protocol.module).unwrap();
+        push_line(&mut out, format_args!("pub mod {};", protocol.module));
     }
     out.push_str("\nuse crate::codec::InterfaceInfo;\n\n/// Every interface of every protocol.\npub static INTERFACES: &[&InterfaceInfo] = &[\n");
     for protocol in protocols {
         for interface in &protocol.interfaces {
-            writeln!(out, "    &{}::{}::INFO,", protocol.module, interface.name).unwrap();
+            push_line(
+                &mut out,
+                format_args!("    &{}::{}::INFO,", protocol.module, interface.name),
+            );
         }
     }
     out.push_str("];\n\n/// The interface with this name.\npub fn interface(name: &str) -> Option<&'static InterfaceInfo> {\n    INTERFACES.iter().copied().find(|info| info.name == name)\n}\n");
@@ -494,12 +532,13 @@ pub fn emit_index(protocols: &[Protocol]) -> String {
     for protocol in protocols {
         for interface in &protocol.interfaces {
             for (request, kind) in [(true, "Request"), (false, "Event")] {
-                writeln!(
-                    out,
-                    "        ({:?}, {request}) => {}::{}::{kind}::decode(opcode, args).map(|message| message.encode(&mut out)),",
-                    interface.name, protocol.module, interface.name
-                )
-                .unwrap();
+                push_line(
+                    &mut out,
+                    format_args!(
+                        "        ({:?}, {request}) => {}::{}::{kind}::decode(opcode, args).map(|message| message.encode(&mut out)),",
+                        interface.name, protocol.module, interface.name
+                    ),
+                );
             }
         }
     }
@@ -526,8 +565,11 @@ pub fn generate(protocols: &Path) -> Result<Vec<(PathBuf, String)>, String> {
 }
 
 /// The repository root, from this crate's manifest directory.
-pub fn repository() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+pub fn repository() -> Result<PathBuf, String> {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "codegen crate has no parent directory".to_string())
 }
 
 #[cfg(test)]
@@ -536,7 +578,7 @@ mod tests {
 
     #[test]
     fn the_committed_protocol_code_is_what_the_xml_generates() {
-        let root = repository();
+        let root = repository().unwrap();
         let generated = generate(&root.join("protocols")).unwrap();
         let mut stale = Vec::new();
         for (name, contents) in &generated {
@@ -549,8 +591,26 @@ mod tests {
     }
 
     #[test]
+    fn no_committed_protocol_file_is_left_from_xml_that_is_gone() {
+        let root = repository().unwrap();
+        let generated: std::collections::BTreeSet<String> = generate(&root.join("protocols"))
+            .unwrap()
+            .iter()
+            .map(|(name, _)| name.display().to_string())
+            .collect();
+        let committed: std::collections::BTreeSet<String> = std::fs::read_dir(root.join("wire/src/protocol"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            committed, generated,
+            "a file under wire/src/protocol has no XML it is generated from"
+        );
+    }
+
+    #[test]
     fn every_protocol_file_is_read() {
-        let generated = generate(&repository().join("protocols")).unwrap();
+        let generated = generate(&repository().unwrap().join("protocols")).unwrap();
         let names: Vec<String> = generated.iter().map(|(name, _)| name.display().to_string()).collect();
         assert!(names.contains(&"wayland.rs".to_string()));
         assert!(names.contains(&"xdg_shell.rs".to_string()));

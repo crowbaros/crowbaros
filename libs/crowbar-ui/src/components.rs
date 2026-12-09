@@ -7,7 +7,7 @@ use crate::{
 };
 use gpui::{
     App, Div, ElementId, FocusHandle, FontWeight, IntoElement, KeyDownEvent, MouseButton, Role, SharedString, Stateful,
-    Window, div, prelude::*, px, rgb, rgba, transparent_black,
+    Window, div, prelude::*, px, rgb, transparent_black,
 };
 use std::rc::Rc;
 
@@ -80,7 +80,7 @@ pub fn button<'a>(
         .role(Role::Button)
         .aria_label(label.clone())
         .aria_disabled(!enabled)
-        .when_some(focus_handle, |d, handle| d.track_focus(handle))
+        .when_some(focus_handle, gpui::InteractiveElement::track_focus)
         .flex()
         .items_center()
         .justify_center()
@@ -88,7 +88,7 @@ pub fn button<'a>(
         .px_4()
         .rounded(px(RADIUS_CONTROL))
         .border_2()
-        .when(focused, |d| d.border_dashed())
+        .when(focused, gpui::Styled::border_dashed)
         .text_size(px(TEXT_LABEL))
         .font_weight(FontWeight::SEMIBOLD);
 
@@ -127,8 +127,10 @@ pub fn button<'a>(
 }
 
 /// Keyboard-activatable (`Enter`/`Space`) and clickable CrowbarOS [`button`].
-// Each argument is one fact about the button; a struct for them would only rename them.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument mirrors a button property directly"
+)]
 pub fn action_button<'a, F>(
     id: impl Into<ElementId>,
     focus_handle: impl Into<Option<&'a FocusHandle>>,
@@ -268,25 +270,6 @@ pub fn badge(label: impl Into<SharedString>, palette: UiPalette, accent: bool) -
         .child(label.into())
 }
 
-/// Horizontal row of crisp circular color swatches for theme cards and color pickers.
-pub fn swatch_strip(colors: &[u32], size_px: f32) -> Div {
-    let size_px = size_px.max(4.0);
-    let gap = (size_px * 0.3).clamp(3.0, 8.0);
-    div()
-        .flex()
-        .items_center()
-        .gap(px(gap))
-        .children(colors.iter().copied().map(|color| {
-            div()
-                .size(px(size_px))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(rgb(color & 0x00ff_ffff))
-                .border_1()
-                .border_color(rgba(0x80808055))
-        }))
-}
-
 /// Full-width 1px hairline divider using the palette's line role.
 pub fn divider(palette: UiPalette) -> Div {
     div().w_full().h(px(1.)).flex_shrink_0().bg(rgb(palette.line))
@@ -352,6 +335,25 @@ pub fn prompt_bar(label: impl Into<SharedString>, palette: UiPalette) -> Div {
                 .flex_shrink_0()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(label.into()),
+        )
+}
+
+/// Pill switch visual matching Studio Settings' toggle rows.
+pub fn toggle_pill(value: bool, palette: UiPalette) -> Div {
+    div()
+        .w(px(44.))
+        .h(px(26.))
+        .px(px(3.))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(rgb(if value { palette.accent } else { palette.line }))
+        .when(value, gpui::Styled::justify_end)
+        .child(
+            div()
+                .size(px(20.))
+                .rounded_full()
+                .bg(rgb(if value { palette.on_accent } else { palette.text })),
         )
 }
 

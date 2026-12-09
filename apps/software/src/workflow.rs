@@ -45,7 +45,7 @@ pub(super) struct Workflow {
 }
 
 impl Workflow {
-    pub fn new(w: &mut Window, cx: &mut Context<Packages>) -> Self {
+    pub(super) fn new(w: &mut Window, cx: &mut Context<Packages>) -> Self {
         let input = cx.new(|cx| InputState::new(w, cx).placeholder("Search package names and descriptions"));
         let submit = cx.subscribe(&input, |app, _, event, cx| {
             if matches!(app.workflow.page, Page::Repository) && matches!(event, InputEvent::PressEnter { .. }) {
@@ -136,7 +136,7 @@ impl Packages {
         .detach();
     }
 
-    pub fn repository(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn repository(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.workflow.start(Page::Repository);
         self.workflow.pending = false;
         self.workflow.input.read(cx).focus_handle(cx).focus(w, cx);
@@ -177,7 +177,7 @@ impl Packages {
         );
     }
 
-    pub fn preview(&mut self, op: Operation, cx: &mut Context<Self>) {
+    pub(super) fn preview(&mut self, op: Operation, cx: &mut Context<Self>) {
         self.request(
             Page::Preview(op.clone()),
             cx,
@@ -223,7 +223,7 @@ impl Packages {
         .detach();
     }
 
-    pub fn vendor_apps(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn vendor_apps(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.workflow.vendor_input.read(cx).focus_handle(cx).focus(w, cx);
         self.load_vendor_apps(cx);
     }
@@ -326,7 +326,7 @@ impl Packages {
         .detach();
     }
 
-    pub fn focus_search(&self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_search(&self, w: &mut Window, cx: &mut Context<Self>) {
         match self.workflow.page {
             Page::Installed => self.input.read(cx).focus_handle(cx).focus(w, cx),
             Page::Repository => self.workflow.input.read(cx).focus_handle(cx).focus(w, cx),
@@ -342,7 +342,7 @@ impl Packages {
         cx.notify();
     }
 
-    pub fn workflow_button(
+    pub(super) fn workflow_button(
         &mut self,
         id: String,
         label: &'static str,
@@ -367,7 +367,7 @@ impl Packages {
         )
     }
 
-    pub fn workflow_body(&mut self, w: &Window, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn workflow_body(&mut self, w: &Window, cx: &mut Context<Self>) -> gpui::Div {
         let page = self.workflow.page.clone();
         let p = self.palette;
         let title = match &page {
@@ -389,11 +389,14 @@ impl Packages {
             .gap_2()
             .child(div().text_xl().child(title));
         if !matches!(page, Page::Executing | Page::VendorExecuting(_)) {
-            header = header.child(
-                self.workflow_button("installed".into(), "Installed", true, w, cx, |app, w, cx| {
-                    app.return_installed(w, cx)
-                }),
-            );
+            header = header.child(self.workflow_button(
+                "installed".into(),
+                "Installed",
+                true,
+                w,
+                cx,
+                Self::return_installed,
+            ));
         }
         let mut body = div().flex().flex_col().flex_1().min_h_0().gap_2().p_4().child(header);
         if let Some(error) = &self.workflow.error {
@@ -525,7 +528,7 @@ impl Packages {
                     true,
                     w,
                     cx,
-                    |app, w, cx| app.repository(w, cx),
+                    Self::repository,
                 ));
                 if self.workflow.error.is_some() {
                     actions = actions.child(self.workflow_button(
@@ -815,7 +818,7 @@ impl Packages {
                     true,
                     w,
                     cx,
-                    |app, w, cx| app.vendor_apps(w, cx),
+                    Self::vendor_apps,
                 ));
                 if self.workflow.pending {
                     body = body.child("Reading vendor app details…");
@@ -929,7 +932,7 @@ impl Packages {
                         true,
                         w,
                         cx,
-                        |app, w, cx| app.vendor_apps(w, cx),
+                        Self::vendor_apps,
                     )));
                 }
                 let log = self.workflow.output.iter().collect::<String>();

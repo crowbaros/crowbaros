@@ -41,7 +41,7 @@ With Base's GPUI build dependencies and `poppler` installed, from this
 directory:
 
 ```sh
-python3 ../shell/packaging/prepare-gpui.py
+python3 ../../third_party/gpui/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --locked
 ../../target/release/crowbaros-viewer --version

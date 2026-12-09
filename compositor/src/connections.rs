@@ -30,11 +30,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_thread_socket_v1;
+
 use crate::{
     State,
+    client::ObjectKind,
     event_loop::{TimerKey, Token},
     identity::Identity,
     log,
+    model::{connections::PathListener, ids::ClientId},
 };
 
 /// How long a socket is left alone after it could not accept. The
@@ -60,12 +64,6 @@ pub struct TrustedParts {
     pub apps: TrustedPart,
 }
 
-pub(crate) struct PathListener {
-    listener: UnixListener,
-    uid: u32,
-    identity: Identity,
-}
-
 impl State {
     /// Starts listening for the shell and for the person's apps.
     pub fn listen(&mut self, parts: &TrustedParts) -> io::Result<()> {
@@ -83,7 +81,7 @@ impl State {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."))
             .join("threads");
-        self.configure_thread_sockets_dir(threads_dir, uid)?;
+        self.thread_sockets.configure_dir(threads_dir, uid)?;
         self.listen_for(
             &TrustedPart {
                 socket: socket.to_path_buf(),
@@ -117,7 +115,7 @@ impl State {
         fs::set_permissions(&part.socket, fs::Permissions::from_mode(0o660))?;
         listener.set_nonblocking(true)?;
         let index = self.listeners.len();
-        self.event_loop.add(listener.as_fd(), Token::Listener(index), false)?;
+        self.watch_as(listener.as_fd(), Token::Listener(index), false)?;
         self.listeners.push(PathListener {
             listener,
             uid: part.uid,
@@ -142,7 +140,7 @@ impl State {
                             }
                             if identity == Identity::Lever {
                                 // Lever holds a single manager connection; a reconnect replaces the previous one and closes its thread sockets.
-                                let previous: Vec<crate::client::ClientId> = self
+                                let previous: Vec<crate::model::ids::ClientId> = self
                                     .clients
                                     .iter()
                                     .filter(|(_, client)| client.identity == Identity::Lever)
@@ -162,7 +160,7 @@ impl State {
                         Err(error) => {
                             log::warning!(
                                 "refused a peer whose user ID the kernel did not report ({identity:?}): {error}"
-                            )
+                            );
                         }
                     }
                 }
@@ -170,9 +168,8 @@ impl State {
                 Err(error) => {
                     log::warning!("could not accept a connection ({:?}): {error}", part.identity);
                     self.failed_accepts += 1;
-                    self.event_loop.remove(part.listener.as_fd());
-                    self.event_loop
-                        .set_timer(Instant::now() + ACCEPT_RETRY, TimerKey::RetryListener(index));
+                    self.unwatch(part.listener.as_fd());
+                    self.set_timer(Instant::now() + ACCEPT_RETRY, TimerKey::RetryListener(index));
                     return;
                 }
             }
@@ -181,9 +178,7 @@ impl State {
 
     pub(crate) fn retry_listener(&mut self, index: usize) {
         if let Some(part) = self.listeners.get(index)
-            && let Err(error) = self
-                .event_loop
-                .add(part.listener.as_fd(), Token::Listener(index), false)
+            && let Err(error) = self.watch_as(part.listener.as_fd(), Token::Listener(index), false)
         {
             log::warning!("could not listen again: {error}");
         }
@@ -200,15 +195,125 @@ impl State {
             }
         };
         client.pid = pid;
-        if let Err(error) = self
-            .event_loop
-            .add(client.conn.stream().as_fd(), Token::Client(id), false)
-        {
+        if let Err(error) = self.watch_as(client.conn.stream().as_fd(), Token::Client(id), false) {
             log::warning!("could not watch a client: {error}");
             return;
         }
         log::debug!("client {id} connected as {:?}", client.identity);
         self.clients.insert(id, client);
+    }
+
+    pub(crate) fn disconnect(&mut self, id: ClientId) {
+        self.agent_input_client_disconnected(id);
+        self.forget_client_agent_ops(id);
+        self.forget_client_captures(id);
+        self.forget_client_trees(id);
+        if let Some(client) = self.clients.remove(&id) {
+            let identity = client.identity;
+            self.unwatch(client.conn.stream().as_fd());
+            for object in client.objects.values() {
+                self.forget(&object.kind);
+            }
+            if identity == crate::identity::Identity::Lever {
+                self.close_thread_sockets_for_owner(id);
+                if self.shares_lever_wayland_disconnected() {
+                    // A root allowance ends when Lever restarts (ADR 0054).
+                    self.root_allowances_lever_gone();
+                    self.agent_input_all_disconnected();
+                    self.reconcile_capture_state();
+                }
+            }
+            log::debug!("client {id} disconnected");
+        }
+    }
+
+    /// Lets go of what an object held in the compositor, when its client is
+    /// gone.
+    pub(crate) fn forget(&mut self, kind: &ObjectKind) {
+        match kind {
+            ObjectKind::Surface(surface) => self.destroy_surface(*surface, false),
+            ObjectKind::Region(region) => {
+                self.regions.remove(region);
+            }
+            ObjectKind::Pool(pool) => self.forget_pool(*pool),
+            ObjectKind::Buffer(buffer) => self.forget_buffer(*buffer),
+            ObjectKind::Positioner(positioner) => {
+                self.positioners.remove(positioner);
+            }
+            ObjectKind::XdgSurface(surface) => self.forget_xdg(*surface),
+            ObjectKind::Layer(surface) => self.forget_layer(*surface),
+            ObjectKind::DataSource(source) => self.forget_source(*source),
+            ObjectKind::DataOffer(offer) => self.forget_offer(*offer),
+            ObjectKind::PrimarySource(source) => self.forget_primary_source(*source),
+            ObjectKind::PrimaryOffer(offer) => self.forget_primary_offer(*offer),
+            ObjectKind::BufferParams(params) => {
+                self.dmabufs.params.remove(params);
+            }
+            ObjectKind::SyncobjTimeline(timeline) => self.forget_timeline(*timeline),
+            ObjectKind::IdleInhibitor(inhibitor) => self.forget_inhibitor(*inhibitor),
+            ObjectKind::Exported(export) => self.forget_export(*export),
+            ObjectKind::Imported(import) => self.forget_import(*import),
+            ObjectKind::ThreadSocket(Some(sock_id)) => self.close_thread_socket(*sock_id, false),
+            ObjectKind::ForeignToplevelList(list_id) => {
+                self.captures.forget_toplevel_list(*list_id);
+            }
+            ObjectKind::ForeignToplevelHandle(handle_id) => self.forget_toplevel_handle(*handle_id),
+            ObjectKind::VirtualKeyboard(device) => self.forget_virtual_keyboard(*device),
+            ObjectKind::VirtualPointer(device) => self.forget_virtual_pointer(*device),
+            ObjectKind::WlrToplevelManager(manager) => self.forget_wlr_toplevel_manager(*manager),
+            ObjectKind::WlrToplevelHandle(handle) => self.forget_wlr_toplevel_handle(*handle),
+            ObjectKind::CaptureSource(source_id) => {
+                self.captures.forget_source(*source_id);
+            }
+            ObjectKind::CaptureSession(session_id) => self.forget_capture_session_object(*session_id),
+            ObjectKind::CaptureFrame(frame_id) => self.forget_capture_frame(*frame_id),
+            ObjectKind::CaptureCursorSession(cursor_id) => {
+                self.captures.forget_cursor_session(*cursor_id);
+            }
+            _ => {}
+        }
+    }
+
+    /// Closes a per-thread socket, unlinks its path, and disconnects every
+    /// client connected through it.
+    pub(crate) fn close_thread_socket(&mut self, sock_id: u64, notify_owner: bool) {
+        if !self.thread_sockets.contains(sock_id) {
+            return;
+        }
+        self.virtual_input_socket_closing(sock_id);
+        let Some(sock) = self.thread_sockets.take(sock_id) else {
+            return;
+        };
+        self.unwatch(sock.listener.as_fd());
+        drop(sock.listener);
+        let _ = fs::remove_file(&sock.path);
+        log::info!("thread socket closed id={} thread={}", sock.id, sock.thread_id);
+        if notify_owner
+            && let Some(owner) = self.client_mut(sock.owner_client)
+            && owner.objects.contains_key(&sock.owner_object)
+        {
+            owner.send(sock.owner_object, crowbar_thread_socket_v1::Event::Closed);
+            if let Some(obj) = owner.objects.get_mut(&sock.owner_object) {
+                obj.kind = ObjectKind::ThreadSocket(None);
+            }
+        }
+        let attached: Vec<ClientId> = self
+            .clients
+            .iter()
+            .filter(|(_, client)| client.identity == Identity::Thread(sock_id))
+            .map(|(id, _)| *id)
+            .collect();
+        for client_id in attached {
+            self.disconnect(client_id);
+        }
+    }
+
+    /// Closes every per-thread socket created by `owner_client` (called when
+    /// Lever's manager connection disconnects or is replaced).
+    pub(crate) fn close_thread_sockets_for_owner(&mut self, owner_client: ClientId) {
+        for sock_id in self.thread_sockets.owned_by(owner_client) {
+            self.close_thread_socket(sock_id, false);
+        }
     }
 }
 

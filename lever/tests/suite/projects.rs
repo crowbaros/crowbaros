@@ -2,22 +2,10 @@
 
 use crate::common;
 
-#[allow(unused_imports)]
 use common::*;
-#[allow(unused_imports)]
 use serde_json::{Value, json};
-#[allow(unused_imports)]
-use std::io::{self, Read, Write};
-#[allow(unused_imports)]
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-#[allow(unused_imports)]
-use std::os::unix::net::UnixStream;
-#[allow(unused_imports)]
-use std::path::{Path, PathBuf};
-#[allow(unused_imports)]
-use std::process::{Child, Command, Stdio};
-#[allow(unused_imports)]
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 #[test]
 fn making_a_project_uses_an_existing_folder_as_is_and_refuses_an_uncreatable_place() {
@@ -1784,7 +1772,7 @@ fn mcp_make_project_works_with_relative_and_long_state_directories() {
                     "name": "Stub",
                     "accent": "#8a7a6a",
                     "enabled": true,
-                    "program": STUB_BIN,
+                    "program": stub_bin(),
                     "args": ["--script", script.to_str().unwrap()],
                 }]
             }))

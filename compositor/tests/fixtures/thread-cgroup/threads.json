@@ -1,0 +1,13 @@
+{
+  "thread.cgroup": "t-0123456789ab",
+  "thread-subgroup.cgroup": "t-0123456789ab",
+  "hybrid.cgroup": "t-0123456789ab",
+  "lever.cgroup": null,
+  "lever-subtree.cgroup": null,
+  "threads-directory.cgroup": null,
+  "sibling-name.cgroup": null,
+  "elsewhere.cgroup": null,
+  "person.cgroup": null,
+  "root.cgroup": null,
+  "legacy.cgroup": null
+}

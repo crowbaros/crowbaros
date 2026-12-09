@@ -5,58 +5,44 @@
 //! gesture handler, and control-socket bounds tracker.
 
 mod code;
-#[cfg(feature = "gallery")]
-pub mod gallery;
-mod place;
+mod effects;
+mod mark;
 mod render;
-mod rows;
+pub(crate) mod rows;
 mod style;
 mod thread_list;
+mod window;
 
-pub use place::{DrawerPlace, Keeper as PlaceKeeper, WINDOW_APP_ID};
-
-pub(crate) fn mix_color(a: u32, b: u32, t: f32) -> u32 {
-    style::mix(a, b, t)
-}
-
-use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
+#[cfg(feature = "gallery")]
+pub(crate) use effects::MarkOverlay;
+pub(crate) use effects::{
+    agent_window, apply_effects_from_app, stop_all_from_mark, sync_mark_overlay, yolo_off_from_mark,
+};
+pub(crate) use mark::{bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign};
+pub(crate) use window::{
+    handle_agent_event, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place, summoned,
 };
 
-/// Monotonic generation bumped synchronously on the UI thread whenever the
-/// person triggers a global stop (mark Stop or `Super+Escape`), so any
-/// earlier queued `SendWithShare` / `ResumeAndSend` still waiting on the share
-/// worker cannot undo the stop by calling `resume_agent` or dispatching `send`.
-static STOP_EPOCH: AtomicU64 = AtomicU64::new(0);
-
-/// The `STOP_EPOCH` the share worker last gave the Agent its hands back under.
-/// A resume checks the epoch and calls `resume_agent` holding this lock; the
-/// immediate stop calls `stop_agent` holding it too, unless a resume for a
-/// message sent after its Stop has already begun. So a resume from before a
-/// Stop never lands after it, and a Stop never lands after the person's next
-/// message gave the hands back.
-static RESUMED_EPOCH: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+use effects::{RoutedEffect, ViewEffect, classify_effect, execute_shell_effect};
+use gpui::{prelude::*, *};
+use std::{cell::RefCell, rc::Rc, time::Duration};
+use window::show_agent_surface;
 
 use crate::{
-    agent::{self, AgentEffect, AgentIntent, FocusTarget, ThreadAction, fullscreen_mark_overlay_output},
-    chrome,
+    agent::{self, AgentEffect, AgentIntent, FocusTarget, ThreadAction},
     composer::Composer,
-    compositor,
-    ui::{Model, close_active_popover, layer, layer_with_margin},
+    compositor, drawer_place,
+    model::{Model, agent_surface_moved},
 };
 
-pub const AGENT_HEADER_HEIGHT: f32 = 52.;
+pub(crate) const AGENT_HEADER_HEIGHT: f32 = 52.;
 /// How wide the floating mark over a fullscreen window may grow: YOLO mode's
 /// state, the mark, and its Stop.
-const MARK_OVERLAY_WIDTH: f32 = 248.;
+pub(super) const MARK_OVERLAY_WIDTH: f32 = 248.;
 
 /// What the summon gesture, Super+Space, does (ADR 0035).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Gesture {
+pub(crate) enum Gesture {
     /// Bring the surface up, with the keyboard.
     Show,
     /// The surface is up and the keyboard elsewhere: bring it back.
@@ -66,7 +52,7 @@ pub enum Gesture {
     PutAway,
 }
 
-pub fn gesture_does(up: bool, keyboard_in_surface: bool) -> Gesture {
+pub(crate) fn gesture_does(up: bool, keyboard_in_surface: bool) -> Gesture {
     match (up, keyboard_in_surface) {
         (false, _) => Gesture::Show,
         (true, false) => Gesture::TakeKeyboard,
@@ -139,7 +125,7 @@ pub(crate) fn tracked(frame: &Rc<RefCell<ControlFrame>>, id: String, in_thread: 
     let frame = frame.clone();
     canvas(
         move |bounds, _, _| frame.borrow_mut().controls.push((id, bounds, in_thread)),
-        |_, _, _, _| {},
+        |_, (), _, _| {},
     )
     .absolute()
     .top_0()
@@ -180,7 +166,7 @@ pub(crate) fn controls_on_display(frame: &ControlFrame, left: f32) -> Vec<agent:
 
 /// Keeps the `crowbar-shell`-only control-socket snapshot of the drawer and
 /// mark up to date.
-pub fn sync_agent_view(model: &Entity<Model>, cx: &App) {
+pub(crate) fn sync_agent_view(model: &Entity<Model>, cx: &App) {
     let m = model.read(cx);
     if let Ok(mut view) = m.agent_view.lock() {
         view.drawer_up = m.agent_window.is_some();
@@ -191,7 +177,7 @@ pub fn sync_agent_view(model: &Entity<Model>, cx: &App) {
         if !view.state.mark_shows_stop() {
             view.mark_stop = None;
         }
-        if !view.state.yolo_mode {
+        if !view.state.yolo_mode() {
             view.mark_yolo = None;
         }
         if !view.drawer_up {
@@ -204,617 +190,13 @@ pub fn sync_agent_view(model: &Entity<Model>, cx: &App) {
     }
 }
 
-/// Stops the Agent's hands across every window and interrupts every active turn
-/// when the person clicks the Stop control beside the mark.
-pub fn stop_all_from_mark(model: &Entity<Model>, cx: &mut App) {
-    log::info!("SHELL agent-mark stop=true");
-    let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::StopAllFromMark));
-    if apply_effects_from_app(model, effects, cx) {
-        cx.refresh_windows();
-    }
-}
-
-/// Turns YOLO mode off when the person clicks the YOLO state on the mark,
-/// in the bar or over a fullscreen window.
-pub fn yolo_off_from_mark(model: &Entity<Model>, cx: &mut App) {
-    log::info!("SHELL agent-mark yolo-off=true");
-    let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::SwitchYoloMode(false)));
-    if apply_effects_from_app(model, effects, cx) {
-        cx.refresh_windows();
-    }
-}
-
-/// Opens, moves, or removes the floating fullscreen mark overlay to match
-/// whether a fullscreen window is covering the bar while the mark is active.
-pub fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
-    let (want_output, existing_output, mark) = {
-        let m = model.read(cx);
-        // A popped-out window does not cover a fullscreen window like the drawer, so keep showing the mark.
-        let drawer_shows = m.agent_window.is_some() && !m.drawer_place.popped;
-        let effective_mark = if m.agent.state().take_highlight && m.agent.state().mark == agent::Mark::Idle {
-            agent::Mark::Looking
-        } else {
-            m.agent.state().mark
-        };
-        let want =
-            fullscreen_mark_overlay_output(effective_mark, m.agent.state().root_sign(), &m.snapshot, drawer_shows);
-        let existing = m.mark_overlay.as_ref().map(|(_, out)| out.clone());
-        (want, existing, effective_mark)
-    };
-    let mut overlay_changed = false;
-    if want_output != existing_output {
-        if let Some((w, _)) = model.update(cx, |m, _| m.mark_overlay.take()) {
-            log::info!("SHELL agent-mark overlay=false state={}", mark.label());
-            let _ = w.update(cx, |_, w, _| w.remove_window());
-            overlay_changed = true;
-        }
-        if let Some(target_output) = want_output {
-            let overlay_model = model.clone();
-            match cx.open_window(
-                layer_with_margin(
-                    "mark",
-                    Layer::Overlay,
-                    Anchor::TOP | Anchor::RIGHT,
-                    MARK_OVERLAY_WIDTH,
-                    28.,
-                    Some(-1.),
-                    Some((px(8.), px(12.), px(0.), px(0.))),
-                    KeyboardInteractivity::None,
-                ),
-                move |_, cx| cx.new(|_| chrome::MarkOverlay { model: overlay_model }),
-            ) {
-                Ok(w) => {
-                    log::info!(
-                        "SHELL agent-mark overlay=true output={} state={}",
-                        target_output,
-                        mark.label()
-                    );
-                    model.update(cx, |m, _| m.mark_overlay = Some((w, target_output)));
-                    overlay_changed = true;
-                }
-                Err(e) => log::error!("Opening the Agent mark overlay: {e}"),
-            }
-        }
-    }
-    sync_agent_view(model, cx);
-    overlay_changed
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum ShellEffect {
-    SendLeverCommand(agent::types::AgentCommand),
-    GrantShare(agent::ShareGrant),
-    RevokeShare {
-        thread: String,
-        kind: Option<String>,
-        target: Option<String>,
-        token: Option<String>,
-    },
-    BindShare {
-        from: String,
-        thread: String,
-    },
-    SendWithShare {
-        grants: Vec<agent::ShareGrant>,
-        command: agent::types::AgentCommand,
-    },
-    ResumeAndSend {
-        grants: Vec<agent::ShareGrant>,
-        command: agent::types::AgentCommand,
-    },
-    StopAgentHands,
-    Root(agent::RootOp),
-    AnswerShareWithGrant {
-        grant: Option<agent::ShareGrant>,
-        thread: String,
-        request: String,
-        answer: String,
-    },
-    LaunchSignIn,
-    LaunchSettings {
-        page: Option<String>,
-    },
-    Copy(String),
-    AgentKeyboard(bool),
-    SyncMarkOverlay,
-    SyncAgentView,
-    LogMarkChange {
-        prev: agent::Mark,
-        next: agent::Mark,
-    },
-    LogRequestAnswer(String),
-    NotifyMarkOverlay,
-    RefreshWindows,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum ViewEffect {
-    SetComposerText(String),
-    SetComposerPlaceholder(String),
-    SetProjectNameText(String),
-    SetProjectFolderText(String),
-    SyncComposerMenu { list_open: bool, rail_open: bool },
-    Focus(FocusTarget),
-    ProjectFormOpened,
-    ScrollToBottom,
-    ScrollToBottomIfNearBottom,
-    ResetScroll,
-    NotifyDrawer,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum RoutedEffect {
-    Shell(Box<ShellEffect>),
-    View(ViewEffect),
-}
-
-/// Exhaustively routes every `AgentEffect` to either the shell runtime or the
-/// `AgentSurface` view so adding a new effect is a compile error if unhandled.
-fn classify_effect(effect: AgentEffect) -> RoutedEffect {
-    match effect {
-        AgentEffect::SendLeverCommand(cmd) => RoutedEffect::Shell(Box::new(ShellEffect::SendLeverCommand(cmd))),
-        AgentEffect::GrantShare(grant) => RoutedEffect::Shell(Box::new(ShellEffect::GrantShare(grant))),
-        AgentEffect::RevokeShare {
-            thread,
-            kind,
-            target,
-            token,
-        } => RoutedEffect::Shell(Box::new(ShellEffect::RevokeShare {
-            thread,
-            kind,
-            target,
-            token,
-        })),
-        AgentEffect::BindShare { from, thread } => {
-            RoutedEffect::Shell(Box::new(ShellEffect::BindShare { from, thread }))
-        }
-        AgentEffect::SendWithShare { grants, command } => {
-            RoutedEffect::Shell(Box::new(ShellEffect::SendWithShare { grants, command }))
-        }
-        AgentEffect::ResumeAndSend { grants, command } => {
-            RoutedEffect::Shell(Box::new(ShellEffect::ResumeAndSend { grants, command }))
-        }
-        AgentEffect::StopAgentHands => RoutedEffect::Shell(Box::new(ShellEffect::StopAgentHands)),
-        AgentEffect::Root(op) => RoutedEffect::Shell(Box::new(ShellEffect::Root(op))),
-        AgentEffect::AnswerShareWithGrant {
-            grant,
-            thread,
-            request,
-            answer,
-        } => RoutedEffect::Shell(Box::new(ShellEffect::AnswerShareWithGrant {
-            grant,
-            thread,
-            request,
-            answer,
-        })),
-        AgentEffect::LaunchSignIn => RoutedEffect::Shell(Box::new(ShellEffect::LaunchSignIn)),
-        AgentEffect::LaunchSettings { page } => RoutedEffect::Shell(Box::new(ShellEffect::LaunchSettings { page })),
-        AgentEffect::Copy(text) => RoutedEffect::Shell(Box::new(ShellEffect::Copy(text))),
-        AgentEffect::AgentKeyboard(to_surface) => RoutedEffect::Shell(Box::new(ShellEffect::AgentKeyboard(to_surface))),
-        AgentEffect::SyncMarkOverlay => RoutedEffect::Shell(Box::new(ShellEffect::SyncMarkOverlay)),
-        AgentEffect::SyncAgentView => RoutedEffect::Shell(Box::new(ShellEffect::SyncAgentView)),
-        AgentEffect::LogMarkChange { prev, next } => {
-            RoutedEffect::Shell(Box::new(ShellEffect::LogMarkChange { prev, next }))
-        }
-        AgentEffect::LogRequestAnswer(answer) => RoutedEffect::Shell(Box::new(ShellEffect::LogRequestAnswer(answer))),
-        AgentEffect::NotifyMarkOverlay => RoutedEffect::Shell(Box::new(ShellEffect::NotifyMarkOverlay)),
-        AgentEffect::RefreshWindows => RoutedEffect::Shell(Box::new(ShellEffect::RefreshWindows)),
-        AgentEffect::SetComposerText(text) => RoutedEffect::View(ViewEffect::SetComposerText(text)),
-        AgentEffect::SetComposerPlaceholder(text) => RoutedEffect::View(ViewEffect::SetComposerPlaceholder(text)),
-        AgentEffect::SetProjectNameText(text) => RoutedEffect::View(ViewEffect::SetProjectNameText(text)),
-        AgentEffect::SetProjectFolderText(text) => RoutedEffect::View(ViewEffect::SetProjectFolderText(text)),
-        AgentEffect::SyncComposerMenu { list_open, rail_open } => {
-            RoutedEffect::View(ViewEffect::SyncComposerMenu { list_open, rail_open })
-        }
-        AgentEffect::Focus(target) => RoutedEffect::View(ViewEffect::Focus(target)),
-        AgentEffect::ProjectFormOpened => RoutedEffect::View(ViewEffect::ProjectFormOpened),
-        AgentEffect::ScrollToBottom => RoutedEffect::View(ViewEffect::ScrollToBottom),
-        AgentEffect::ScrollToBottomIfNearBottom => RoutedEffect::View(ViewEffect::ScrollToBottomIfNearBottom),
-        AgentEffect::ResetScroll => RoutedEffect::View(ViewEffect::ResetScroll),
-        AgentEffect::NotifyDrawer => RoutedEffect::View(ViewEffect::NotifyDrawer),
-    }
-}
-
-/// Runs every Fulcrum Share mutation (`grant_share`, `revoke_share`,
-/// `bind_share`) and Share-coupled Lever dispatch in strict FIFO order on one
-/// dedicated worker thread so rapid toggle/send/cancel actions never overtake
-/// one another.
-fn enqueue_share_work(work: impl FnOnce() + Send + 'static) {
-    use std::sync::{OnceLock, mpsc};
-    type Task = Box<dyn FnOnce() + Send + 'static>;
-    static SHARE_TX: OnceLock<mpsc::Sender<Task>> = OnceLock::new();
-    let tx = SHARE_TX.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<Task>();
-        let _ = std::thread::Builder::new()
-            .name("crowbar-share-worker".into())
-            .spawn(move || {
-                while let Ok(task) = rx.recv() {
-                    task();
-                }
-            });
-        tx
-    });
-    let _ = tx.send(Box::new(work));
-}
-
-fn share_kind_noun(kind: &str) -> &'static str {
-    match kind {
-        "window" | "use_window" => "window",
-        "display" | "use_display" => "display",
-        _ => "clipboard",
-    }
-}
-
-fn apply_grants(
-    compositor: &compositor::CompositorClient,
-    tx: &crate::events::Sender,
-    grants: &[agent::ShareGrant],
-) -> bool {
-    if grants.len() == 1 {
-        let grant = &grants[0];
-        if let Err(err) = compositor.grant_share(
-            &grant.thread,
-            &grant.kind,
-            grant.target.as_deref(),
-            &grant.scope,
-            grant.token.as_deref(),
-        ) {
-            let noun = share_kind_noun(&grant.kind);
-            log::warn!("Grant share before send failed ({noun}): {err}");
-            let _ = tx.send(crate::events::Event::ShareGrantFailed {
-                thread: Some(grant.thread.clone()),
-                request: None,
-                kind: Some(grant.kind.clone()),
-                target: grant.target.clone(),
-                message: format!("Could not share {noun}: {err}"),
-            });
-            return false;
-        }
-    } else if grants.len() > 1 {
-        let thread = grants[0].thread.clone();
-        let clipboard = grants.iter().find(|g| g.kind == "clipboard");
-        let visual = grants.iter().find(|g| matches!(g.kind.as_str(), "window" | "display"));
-        let use_grant = grants
-            .iter()
-            .find(|g| matches!(g.kind.as_str(), "use_window" | "use_display"));
-        if let Err(err) = compositor.grant_shares(
-            &thread,
-            clipboard.map(|c| c.scope.as_str()),
-            clipboard.and_then(|c| c.token.as_deref()),
-            visual.map(|v| v.kind.as_str()),
-            visual.and_then(|v| v.target.as_deref()),
-            visual.map(|v| v.scope.as_str()),
-            visual.and_then(|v| v.token.as_deref()),
-            use_grant.map(|u| u.kind.as_str()),
-            use_grant.and_then(|u| u.target.as_deref()),
-            use_grant.map(|u| u.scope.as_str()),
-            use_grant.and_then(|u| u.token.as_deref()),
-        ) {
-            log::warn!("Batch grant shares before send failed: {err}");
-            let _ = tx.send(crate::events::Event::ShareGrantFailed {
-                thread: Some(thread),
-                request: None,
-                kind: None,
-                target: None,
-                message: format!("Could not share with this thread: {err}"),
-            });
-            return false;
-        }
-    }
-    true
-}
-
-const STOPPED_BEFORE_SEND: &str = "The Agent was stopped before this message was sent. Send it again to carry on.";
-
-/// Tells the controller a queued send never reached Lever, so the composer
-/// stops waiting and the person can send it again.
-fn not_sent(tx: &crate::events::Sender, message: &str) {
-    let _ = tx.send(crate::events::Event::SendNotSent(message.to_string()));
-}
-
-/// Executes one shell-level (non-drawer-view) effect. Returns `true` when
-/// windows should be refreshed.
-fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App) -> bool {
-    match effect {
-        ShellEffect::SendLeverCommand(cmd) => {
-            if let Some(tx) = model.read(cx).agent_tx.clone() {
-                tx.dispatch(cmd);
-            }
-            false
-        }
-        ShellEffect::GrantShare(grant) => {
-            let (compositor, tx) = {
-                let m = model.read(cx);
-                (m.compositor.clone(), m.tx.clone())
-            };
-            enqueue_share_work(move || {
-                if let Err(err) = compositor.grant_share(
-                    &grant.thread,
-                    &grant.kind,
-                    grant.target.as_deref(),
-                    &grant.scope,
-                    grant.token.as_deref(),
-                ) {
-                    let noun = share_kind_noun(&grant.kind);
-                    log::warn!("Grant share failed ({noun}): {err}");
-                    let _ = tx.send(crate::events::Event::ShareGrantFailed {
-                        thread: Some(grant.thread),
-                        request: None,
-                        kind: Some(grant.kind),
-                        target: grant.target,
-                        message: format!("Could not share {noun}: {err}"),
-                    });
-                }
-            });
-            false
-        }
-        ShellEffect::RevokeShare {
-            thread,
-            kind,
-            target,
-            token,
-        } => {
-            let compositor = model.read(cx).compositor.clone();
-            enqueue_share_work(move || {
-                if let Err(err) = compositor.revoke_share(&thread, kind.as_deref(), target.as_deref(), token.as_deref())
-                {
-                    log::warn!("Revoke share failed: {err}");
-                }
-            });
-            false
-        }
-        ShellEffect::Root(op) => {
-            let (compositor, tx) = {
-                let m = model.read(cx);
-                (m.compositor.clone(), m.tx.clone())
-            };
-            // Serialize on the share worker so root asks stay ordered behind prior share grants.
-            enqueue_share_work(move || {
-                let (result, what) = match &op {
-                    agent::RootOp::AskYoloMode => (compositor.ask_yolo_mode(), "ask for YOLO mode"),
-                    agent::RootOp::YoloModeOff => (compositor.yolo_mode_off(), "turn YOLO mode off"),
-                    agent::RootOp::AskRootAllowance(thread) => (
-                        compositor.ask_root_allowance(thread),
-                        "ask to let this thread act as root",
-                    ),
-                    agent::RootOp::EndRootAllowance(thread) => (
-                        compositor.end_root_allowance(thread),
-                        "end this thread's root allowance",
-                    ),
-                };
-                log::info!("SHELL root op={op:?} ok={}", result.is_ok());
-                if let Err(err) = result {
-                    log::warn!("Could not {what}: {err}");
-                    let _ = tx.send(crate::events::Event::RootAskFailed(format!("Could not {what}: {err}")));
-                }
-            });
-            false
-        }
-        ShellEffect::BindShare { from, thread } => {
-            let (compositor, tx) = {
-                let m = model.read(cx);
-                (m.compositor.clone(), m.tx.clone())
-            };
-            enqueue_share_work(move || {
-                if let Err(err) = compositor.bind_share(&from, &thread) {
-                    log::warn!("Bind share failed: {err}; revoking pending share key");
-                    let _ = compositor.revoke_share(&from, None, None, None);
-                    let _ = tx.send(crate::events::Event::ShareGrantFailed {
-                        thread: Some(thread),
-                        request: None,
-                        kind: None,
-                        target: None,
-                        message: format!("Could not keep share allowance: {err}"),
-                    });
-                }
-            });
-            false
-        }
-        ShellEffect::SendWithShare { grants, command } => {
-            let epoch = STOP_EPOCH.load(Ordering::Acquire);
-            let (compositor, agent_tx, tx) = {
-                let m = model.read(cx);
-                (m.compositor.clone(), m.agent_tx.clone(), m.tx.clone())
-            };
-            enqueue_share_work(move || {
-                if STOP_EPOCH.load(Ordering::Acquire) != epoch {
-                    return not_sent(&tx, STOPPED_BEFORE_SEND);
-                }
-                if !apply_grants(&compositor, &tx, &grants) {
-                    return;
-                }
-                if STOP_EPOCH.load(Ordering::Acquire) != epoch {
-                    return not_sent(&tx, STOPPED_BEFORE_SEND);
-                }
-                if let Some(agent_tx) = agent_tx {
-                    agent_tx.dispatch(command);
-                }
-            });
-            false
-        }
-        ShellEffect::ResumeAndSend { grants, command } => {
-            let epoch = STOP_EPOCH.load(Ordering::Acquire);
-            let (compositor, agent_tx, tx) = {
-                let m = model.read(cx);
-                (m.compositor.clone(), m.agent_tx.clone(), m.tx.clone())
-            };
-            enqueue_share_work(move || {
-                if STOP_EPOCH.load(Ordering::Acquire) != epoch {
-                    return not_sent(&tx, STOPPED_BEFORE_SEND);
-                }
-                // Apply share grants before resuming hands so a grant failure leaves hands stopped.
-                if !apply_grants(&compositor, &tx, &grants) {
-                    return;
-                }
-                // Abort send if Fulcrum still holds the Agent's hands, or its inputs will be refused.
-                let resumed = {
-                    let mut resumed_epoch = RESUMED_EPOCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if STOP_EPOCH.load(Ordering::Acquire) != epoch {
-                        return not_sent(&tx, STOPPED_BEFORE_SEND);
-                    }
-                    *resumed_epoch = epoch;
-                    compositor.resume_agent()
-                };
-                if let Err(err) = resumed {
-                    log::warn!("Resume agent hands before send failed: {err}");
-                    return not_sent(&tx, &format!("Could not give the Agent its hands back: {err}"));
-                }
-                if STOP_EPOCH.load(Ordering::Acquire) != epoch {
-                    return not_sent(&tx, STOPPED_BEFORE_SEND);
-                }
-                if let Some(agent_tx) = agent_tx {
-                    agent_tx.dispatch(command);
-                }
-            });
-            false
-        }
-        ShellEffect::StopAgentHands => {
-            let stop_epoch = STOP_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
-            let (compositor, agent_tx) = {
-                let m = model.read(cx);
-                (m.compositor.clone(), m.agent_tx.clone())
-            };
-            // Stop immediately (not behind slow share work) and again on the worker so queued resumes/sends cannot override it.
-            let now = compositor.clone();
-            std::thread::spawn(move || {
-                let resumed_epoch = RESUMED_EPOCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if *resumed_epoch < stop_epoch
-                    && let Err(err) = now.stop_agent()
-                {
-                    log::warn!("Stop agent hands failed: {err}");
-                }
-                drop(resumed_epoch);
-            });
-            if let Some(agent_tx) = &agent_tx {
-                agent_tx.dispatch(agent::types::AgentCommand::StopAll);
-            }
-            enqueue_share_work(move || {
-                if let Err(err) = compositor.stop_agent() {
-                    log::warn!("Stop agent hands failed: {err}");
-                }
-                if let Some(agent_tx) = agent_tx {
-                    agent_tx.dispatch(agent::types::AgentCommand::StopAll);
-                }
-            });
-            false
-        }
-        ShellEffect::AnswerShareWithGrant {
-            grant,
-            thread,
-            request,
-            answer,
-        } => {
-            let (compositor, agent_tx, tx) = {
-                let m = model.read(cx);
-                (m.compositor.clone(), m.agent_tx.clone(), m.tx.clone())
-            };
-            enqueue_share_work(move || {
-                if let Some(grant) = grant
-                    && let Err(err) = compositor.grant_share(
-                        &grant.thread,
-                        &grant.kind,
-                        grant.target.as_deref(),
-                        &grant.scope,
-                        grant.token.as_deref(),
-                    )
-                {
-                    let noun = share_kind_noun(&grant.kind);
-                    log::warn!("Grant share before answering card failed ({noun}): {err}");
-                    let _ = tx.send(crate::events::Event::ShareGrantFailed {
-                        thread: Some(grant.thread),
-                        request: Some(request),
-                        kind: Some(grant.kind),
-                        target: grant.target,
-                        message: format!("Could not share {noun}: {err}"),
-                    });
-                    return;
-                }
-                if let Some(agent_tx) = agent_tx {
-                    agent_tx.dispatch(agent::types::AgentCommand::AnswerShare {
-                        thread,
-                        request,
-                        answer,
-                    });
-                }
-            });
-            false
-        }
-        ShellEffect::LaunchSignIn => {
-            let (launcher, compositor, tx) = {
-                let m = model.read(cx);
-                (m.launcher_client.clone(), m.compositor.clone(), m.tx.clone())
-            };
-            launcher.launch_agent_sign_in(compositor, tx);
-            false
-        }
-        ShellEffect::LaunchSettings { page } => {
-            let (launcher, compositor, tx) = {
-                let m = model.read(cx);
-                (m.launcher_client.clone(), m.compositor.clone(), m.tx.clone())
-            };
-            launcher.launch_lever_settings(page.as_deref(), compositor, tx);
-            false
-        }
-        ShellEffect::Copy(text) => {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-            log::info!("SHELL agent-thread copied=true");
-            false
-        }
-        ShellEffect::AgentKeyboard(to_surface) => {
-            model.read(cx).compositor.agent_keyboard(to_surface);
-            false
-        }
-        ShellEffect::SyncMarkOverlay => sync_mark_overlay(model, cx),
-        ShellEffect::SyncAgentView => {
-            sync_agent_view(model, cx);
-            false
-        }
-        ShellEffect::LogMarkChange { prev, next } => {
-            log::info!("SHELL agent-mark state={} prev={}", next.label(), prev.label());
-            false
-        }
-        ShellEffect::LogRequestAnswer(answer) => {
-            log::info!("SHELL agent-request answer={answer}");
-            false
-        }
-        ShellEffect::NotifyMarkOverlay => {
-            if let Some((w, _)) = model.read(cx).mark_overlay {
-                let _ = w.update(cx, |_, _, cx| cx.notify());
-            }
-            false
-        }
-        ShellEffect::RefreshWindows => true,
-    }
-}
-
-/// Applies effects emitted outside `AgentSurface` (e.g. from Lever events or
-/// summon gestures). Returns `true` when GPUI windows should be refreshed.
-pub fn apply_effects_from_app(model: &Entity<Model>, effects: Vec<AgentEffect>, cx: &mut App) -> bool {
-    let mut refresh = false;
-    for effect in effects {
-        match classify_effect(effect) {
-            RoutedEffect::View(view_effect) => {
-                if let Some(w) = model.read(cx).agent_window {
-                    let _ = w.update(cx, |view, w, cx| view.apply_view_effect(view_effect, Some(w), cx));
-                }
-            }
-            RoutedEffect::Shell(shell_effect) => {
-                if execute_shell_effect(model, *shell_effect, cx) {
-                    refresh = true;
-                }
-            }
-        }
-    }
-    refresh
-}
-
 /// GPUI view for the Agent's drawer surface.
 /// Holds only GPUI handles, inputs, scroll/layout tracking, and subscriptions;
 /// all domain and UI state lives in `Model::agent` (`AgentController`).
 /// `Render::render` performs zero Lever IPC and zero `Model`/entity mutations
 /// (it only clears the view-local scroll flag and publishes prepaint control
 /// bounds to `agent_view`).
-pub struct AgentSurface {
+pub(crate) struct AgentSurface {
     pub(crate) model: Entity<Model>,
     pub(crate) focus: FocusHandle,
     pub(crate) input: Entity<Composer>,
@@ -902,7 +284,7 @@ pub struct AgentSurface {
 }
 
 impl AgentSurface {
-    pub fn new(
+    pub(crate) fn new(
         model: Entity<Model>,
         output: String,
         left: f32,
@@ -1096,7 +478,7 @@ impl AgentSurface {
 
     /// Synchronizes child input palettes whenever the active theme changes, so
     /// `Render::render` performs zero entity updates.
-    pub fn sync_palette(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_palette(&mut self, cx: &mut Context<Self>) {
         let p = self.model.read(cx).palette();
         let ui_p = p.to_ui_palette();
         self.input.update(cx, |input, _| input.palette = p);
@@ -1211,16 +593,16 @@ impl AgentSurface {
                         FocusTarget::Composer => window.focus(&self.input.focus_handle(cx), cx),
                         // Only focus project_name_input on ProjectStep::Name; earlier steps focus the popup search.
                         FocusTarget::ProjectName if self.project_step == ProjectStep::Name => {
-                            window.focus(&self.project_name_input.focus_handle(cx), cx)
+                            window.focus(&self.project_name_input.focus_handle(cx), cx);
                         }
                         // ProjectStep::Sources has no text field, so focus the popup itself.
                         FocusTarget::ProjectName | FocusTarget::ProjectFolder
                             if self.project_step == ProjectStep::Sources =>
                         {
-                            window.focus(&self.focus, cx)
+                            window.focus(&self.focus, cx);
                         }
                         FocusTarget::ProjectName | FocusTarget::ProjectFolder => {
-                            window.focus(&self.project_search.focus_handle(cx), cx)
+                            window.focus(&self.project_search.focus_handle(cx), cx);
                         }
                     }
                 } else {
@@ -1398,18 +780,18 @@ impl AgentSurface {
             return;
         }
         // Refresh display width from the window in case the output mode changed since summon.
-        self.display_width = place::display_width_now(
+        self.display_width = drawer_place::display_width_now(
             self.display_width,
             window.display(cx).map(|display| display.bounds().size.width.into()),
         );
-        let width = place::clamp_width(self.display_width, width);
+        let width = drawer_place::clamp_width(self.display_width, width);
         let viewport = window.viewport_size();
         if (width - f32::from(viewport.width)).abs() < 0.5 {
             return;
         }
         window.resize(size(px(width), viewport.height));
         self.left = (self.display_width - width).max(0.);
-        let fraction = place::fraction_for(self.display_width, width);
+        let fraction = drawer_place::fraction_for(self.display_width, width);
         self.model.update(cx, |m, _| m.drawer_place.fraction = fraction);
         cx.notify();
     }
@@ -1431,7 +813,7 @@ impl AgentSurface {
             return;
         }
         // During a pointer grab, coordinates are relative to the press-time origin, so offset from initial width.
-        self.set_width(place::dragged_width(width, (x - grab).into()), window, cx);
+        self.set_width(drawer_place::dragged_width(width, (x - grab).into()), window, cx);
     }
 
     /// The person let go of the drawer's edge.
@@ -1453,7 +835,7 @@ impl AgentSurface {
         );
         m.drawer_place_keeper.keep(m.drawer_place);
         let model = self.model.clone();
-        cx.defer(move |cx| crate::notifications::follow_agent(&model, cx));
+        cx.defer(move |cx| agent_surface_moved(&model, cx));
     }
 
     /// Moves the surface between the drawer and a window of its own. What it
@@ -1500,7 +882,7 @@ impl AgentSurface {
 
     /// Puts the surface away. The keyboard goes back to the window that had
     /// it, if the surface holds it. A working turn keeps going behind it.
-    pub fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         log::info!("SHELL agent-surface up=false");
         let effects = self.model.update(cx, |m, _| {
             m.agent_window = None;
@@ -1511,285 +893,9 @@ impl AgentSurface {
     }
 }
 
-/// Reconciles an optional drawer window slot against a liveness probe and
-/// delivers `AgentIntent::DrawerClosed` when the tracked window vanished
-/// externally. Returns `None` when no external close occurred.
-fn reconcile_drawer_window_slot<W: Copy>(
-    slot: &mut Option<W>,
-    controller: &mut agent::AgentController,
-    is_live: impl FnOnce(W) -> bool,
-) -> Option<Vec<AgentEffect>> {
-    let w = (*slot)?;
-    if is_live(w) {
-        return None;
-    }
-    *slot = None;
-    Some(controller.handle_intent(AgentIntent::DrawerClosed))
-}
-
-/// Processes one Lever `AgentEvent` against the tracked drawer window slot and
-/// `AgentController`: if the tracked drawer window vanished externally, closes
-/// it first so the Lever event never runs `reconcile_ui` against a gone drawer.
-fn process_agent_event_slot<W: Copy>(
-    slot: &mut Option<W>,
-    controller: &mut agent::AgentController,
-    is_live: impl FnOnce(W) -> bool,
-    event: agent::AgentEvent,
-) -> (bool, Vec<AgentEffect>) {
-    let external_close = reconcile_drawer_window_slot(slot, controller, is_live);
-    let closed_externally = external_close.is_some();
-    let mut effects = external_close.unwrap_or_default();
-    effects.extend(controller.handle_event(event));
-    (closed_externally, effects)
-}
-
-/// Checks whether the tracked drawer window is still live in GPUI. If the
-/// compositor closed it externally (for example, when removing its display),
-/// clears the stale handle and runs `AgentIntent::DrawerClosed` so subsequent
-/// Lever events never treat a vanished drawer as open. Returns `true` when
-/// windows should be refreshed.
-pub fn reconcile_drawer_window(model: &Entity<Model>, cx: &mut App) -> bool {
-    let Some(w) = model.read(cx).agent_window else {
-        return false;
-    };
-    let live = w.update(cx, |_, _, _| ()).is_ok();
-    let Some(effects) = model.update(cx, |m, _| {
-        reconcile_drawer_window_slot(&mut m.agent_window, &mut m.agent, |_| live)
-    }) else {
-        return false;
-    };
-    log::info!("SHELL agent-surface up=false reason=external-close");
-    apply_effects_from_app(model, effects, cx)
-}
-
-/// Reconciles external drawer closure (if any) and processes one Lever
-/// `AgentEvent`, applying its emitted effects. Returns `true` when windows
-/// should be refreshed.
-pub fn handle_agent_event(model: &Entity<Model>, agent_event: agent::AgentEvent, cx: &mut App) -> bool {
-    let live = model
-        .read(cx)
-        .agent_window
-        .is_some_and(|w| w.update(cx, |_, _, _| ()).is_ok());
-    let (closed_externally, effects) = model.update(cx, |m, _| {
-        process_agent_event_slot(&mut m.agent_window, &mut m.agent, |_| live, agent_event)
-    });
-    if closed_externally {
-        log::info!("SHELL agent-surface up=false reason=external-close");
-    }
-    apply_effects_from_app(model, effects, cx)
-}
-
-/// The Agent's surface as a window of its own: an ordinary window the
-/// compositor lays out with the person's others.
-fn agent_window_options() -> WindowOptions {
-    let (width, height) = place::WINDOW_SIZE;
-    let (min_width, min_height) = place::WINDOW_MIN;
-    WindowOptions {
-        titlebar: Some(TitlebarOptions {
-            title: Some("Agent".into()),
-            ..Default::default()
-        }),
-        app_id: Some(place::WINDOW_APP_ID.into()),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-            point(px(0.), px(0.)),
-            size(px(width), px(height)),
-        ))),
-        window_min_size: Some(size(px(min_width), px(min_height))),
-        // Override GPUI's 30fps default for unfocused/low-power windows.
-        inactive_frame_interval: None,
-        low_power_frame_interval: None,
-        thermal_frame_interval: None,
-        ..Default::default()
-    }
-}
-
-/// Brings the Agent's surface up, and asks the compositor to give it the
-/// keyboard: the drawer on the display the gesture named, at the width the
-/// person last gave it or a third of the display, or the window if the
-/// person popped the surface out.
-fn show_agent_surface(model: &Entity<Model>, summon: &compositor::Summon, cx: &mut App) {
-    let place = {
-        let keeper = model.read(cx).drawer_place_keeper.clone();
-        if !keeper.is_saving()
-            && let Some(latest) = keeper.try_read()
-        {
-            model.update(cx, |m, _| m.drawer_place = latest);
-        }
-        model.read(cx).drawer_place
-    };
-    let surface = model.clone();
-    let output = summon.output.clone();
-    let display_width = summon.width;
-    let result = if place.popped {
-        log::info!("SHELL agent-surface up=true window=true");
-        cx.open_window(agent_window_options(), move |_, cx| {
-            cx.new(|cx| AgentSurface::new(surface, output, 0., display_width, true, cx))
-        })
-    } else {
-        let width = place::drawer_width(display_width, place.fraction);
-        log::info!("SHELL agent-surface up=true output={} width={width}", summon.output);
-        let left = (display_width - width).max(0.);
-        cx.open_window(
-            layer(
-                "agent",
-                Layer::Overlay,
-                Anchor::TOP | Anchor::BOTTOM | Anchor::RIGHT,
-                width,
-                0.,
-                Some(-1.),
-                KeyboardInteractivity::OnDemand,
-            ),
-            move |_, cx| cx.new(|cx| AgentSurface::new(surface, output, left, display_width, false, cx)),
-        )
-    };
-    match result {
-        Ok(w) => {
-            let effects = model.update(cx, |m, _| {
-                m.agent_window = Some(w);
-                m.agent.handle_intent(AgentIntent::DrawerOpened)
-            });
-            if apply_effects_from_app(model, effects, cx) {
-                cx.refresh_windows();
-            }
-        }
-        Err(e) => log::error!("Summoning the Agent's surface: {e}"),
-    }
-}
-
-/// Polls `~/.config/crowbaros/drawer.json` (via the launcher service) on a
-/// background thread so changes saved from Lever Settings apply to the Agent's
-/// surface without blocking the shell's UI thread or restarting the shell.
-/// Skips polling while a local save or an earlier poll is already in flight.
-pub fn spawn_sync_external_drawer_place(model: &Entity<Model>, cx: &mut App) {
-    use std::sync::atomic::Ordering;
-
-    let (keeper, polling) = {
-        let m = model.read(cx);
-        (m.drawer_place_keeper.clone(), m.drawer_place_polling.clone())
-    };
-    if matches!(keeper, place::Keeper::Nowhere) || keeper.is_saving() {
-        return;
-    }
-    if polling
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return;
-    }
-    let start_gen = keeper.save_generation();
-    let model = model.clone();
-    cx.spawn(async move |cx| {
-        let latest = cx.background_executor().spawn(async move { keeper.try_read() }).await;
-        polling.store(false, Ordering::Release);
-        let Some(latest) = latest else {
-            return;
-        };
-        cx.update(|cx| {
-            let (is_saving, current_gen, current, window, project_form_open) = {
-                let m = model.read(cx);
-                (
-                    m.drawer_place_keeper.is_saving(),
-                    m.drawer_place_keeper.save_generation(),
-                    m.drawer_place,
-                    m.agent_window,
-                    m.agent.project_form_open(),
-                )
-            };
-            if is_saving || current_gen != start_gen || latest == current {
-                return;
-            }
-            if let Some(handle) = window {
-                let dragging = handle
-                    .read_with(cx, |surface, _| surface.resize_grab.is_some())
-                    .unwrap_or(false);
-                if dragging {
-                    return;
-                }
-                if latest.popped != current.popped {
-                    // Leave drawer_place unchanged while project form is open so a later poll applies the pop/dock transition.
-                    if project_form_open {
-                        return;
-                    }
-                    model.update(cx, |m, _| m.drawer_place = latest);
-                    let _ = handle.update(cx, |surface, w, cx| {
-                        surface.move_to_with_persist(latest.popped, false, w, cx);
-                    });
-                } else {
-                    model.update(cx, |m, _| m.drawer_place = latest);
-                    if !latest.popped {
-                        let _ = handle.update(cx, |surface, w, cx| {
-                            let width = place::drawer_width(surface.display_width, latest.fraction);
-                            let viewport = w.viewport_size();
-                            if (width - f32::from(viewport.width)).abs() >= 0.5 {
-                                w.resize(size(px(width), viewport.height));
-                            }
-                            surface.left = (surface.display_width - width).max(0.);
-                            cx.notify();
-                        });
-                        crate::notifications::follow_agent(&model, cx);
-                        cx.refresh_windows();
-                    }
-                }
-            } else {
-                model.update(cx, |m, _| m.drawer_place = latest);
-            }
-        });
-    })
-    .detach();
-}
-
-/// The summon gesture: closes any active exclusive shell popover (so it cannot
-/// retain keyboard focus over the Agent's surface), reconciles any external
-/// compositor close of the drawer window, then brings the surface up, takes the
-/// keyboard back, or puts it away.
-/// Puts the drawer away, as Fulcrum asks when a window opens too wide for
-/// the room beside it. A surface popped out into a window covers nothing,
-/// and stays.
-pub fn put_drawer_away(model: &Entity<Model>, cx: &mut App) {
-    if reconcile_drawer_window(model, cx) {
-        cx.refresh_windows();
-    }
-    let m = model.read(cx);
-    let Some(w) = m.agent_window.filter(|_| !m.drawer_place.popped) else {
-        return;
-    };
-    log::info!("SHELL agent-surface put-away source=compositor");
-    let _ = w.update(cx, |view, w, cx| view.put_away(w, cx));
-}
-
-pub fn summoned(model: &Entity<Model>, summon: compositor::Summon, cx: &mut App) {
-    close_active_popover(model, cx);
-    if reconcile_drawer_window(model, cx) {
-        cx.refresh_windows();
-    }
-    let agent = model.read(cx).agent_window;
-    let up = agent.is_some();
-    match gesture_does(up, summon.keyboard) {
-        Gesture::Show => show_agent_surface(model, &summon, cx),
-        Gesture::TakeKeyboard => {
-            log::info!("SHELL agent-surface keyboard=true");
-            if let Some(w) = agent {
-                let _ = w.update(cx, |view, _, _| {
-                    if view.output == summon.output {
-                        view.display_width = summon.width;
-                    }
-                });
-            }
-            let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::TakeKeyboard));
-            if apply_effects_from_app(model, effects, cx) {
-                cx.refresh_windows();
-            }
-        }
-        Gesture::PutAway => {
-            if let Some(w) = agent {
-                let _ = w.update(cx, |view, w, cx| view.put_away(w, cx));
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::window::process_agent_event_slot;
     use super::{Gesture, gesture_does, project_sources, should_answer_with_alt_digit, should_take_composer_enter};
 
     #[test]
@@ -1801,6 +907,7 @@ mod tests {
         assert_eq!(keys("folder"), ["new", "folder"]);
         assert!(keys("git").is_empty());
     }
+    use crate::agent::slash::{self, MenuKind};
     use crate::agent::{
         AgentState,
         controller::{
@@ -1809,13 +916,11 @@ mod tests {
         },
         types::{ModeInfo, ModelInfo},
     };
-    use crate::slash::{self, MenuKind};
     use gpui::Modifiers;
     use std::collections::HashMap;
 
     #[test]
     fn external_window_close_reconciles_drawer_before_lever_status_event() {
-        use super::process_agent_event_slot;
         use crate::agent::{
             AgentController, AgentEffect, AgentEvent, AgentIntent, ThreadAction,
             types::{AgentCommand, CommandInfo, StatusInfo},
@@ -1913,7 +1018,7 @@ mod tests {
 
     #[test]
     fn classify_effect_routes_shell_and_view_effects_exhaustively() {
-        use super::{RoutedEffect, ShellEffect, ViewEffect, classify_effect};
+        use super::effects::{RoutedEffect, ShellEffect, ViewEffect, classify_effect};
         use crate::agent::{AgentEffect, FocusTarget, Mark, types::AgentCommand};
 
         assert!(matches!(
@@ -1989,20 +1094,22 @@ mod tests {
     #[test]
     fn list_for_key_changes_when_async_choices_arrive() {
         let mut state = AgentState::new(true);
-        state.connected = true;
-        state.list_view = false;
-        state.thread = Some("t-1".into());
-        state.mode = Some("plan".into());
+        state.set_connected_for_test(true);
+        state.set_list_view_for_test(false);
+        state.set_thread_for_test(Some("t-1".into()));
+        state.set_mode_for_test(Some("plan".into()));
         let loading = slash::menu("/mode ", &state, None).unwrap();
         assert!(loading.items.is_empty());
 
-        state.offer_known = true;
-        state.modes = ["ask-first", "full-access", "plan"]
-            .map(|id| ModeInfo {
-                id: id.into(),
-                name: String::new(),
-            })
-            .to_vec();
+        state.set_offer_known_for_test(true);
+        state.set_modes_for_test(
+            ["ask-first", "full-access", "plan"]
+                .map(|id| ModeInfo {
+                    id: id.into(),
+                    name: String::new(),
+                })
+                .to_vec(),
+        );
         let loaded = slash::menu("/mode ", &state, None).unwrap();
         assert_eq!(loaded.start(), 2);
         assert_ne!(list_for_key(&loading, "/mode "), list_for_key(&loaded, "/mode "));
@@ -2010,13 +1117,13 @@ mod tests {
 
     #[test]
     fn reconcile_draft_on_sent_preserves_post_send_edits_whether_open_or_closed() {
-        let mut drafts = HashMap::from([("".to_string(), "hello".to_string())]);
+        let mut drafts = HashMap::from([(String::new(), "hello".to_string())]);
         let next = reconcile_draft_on_sent(&mut drafts, "", "t-1", "hello", Some("hello"));
         assert_eq!(next.as_deref(), Some(""));
         assert!(!drafts.contains_key(""));
         assert!(!drafts.contains_key("t-1"));
 
-        let mut drafts = HashMap::from([("".to_string(), "hello next".to_string())]);
+        let mut drafts = HashMap::from([(String::new(), "hello next".to_string())]);
         let next = reconcile_draft_on_sent(&mut drafts, "", "t-1", "hello", Some("hello next"));
         assert_eq!(next.as_deref(), Some("next"));
         assert_eq!(drafts.get("t-1").map(String::as_str), Some("next"));
@@ -2026,11 +1133,11 @@ mod tests {
         assert_eq!(next, None);
         assert_eq!(drafts.get("t-1").map(String::as_str), Some("replacement"));
 
-        let mut drafts = HashMap::from([("".to_string(), "hello".to_string())]);
+        let mut drafts = HashMap::from([(String::new(), "hello".to_string())]);
         reconcile_draft_on_sent(&mut drafts, "", "t-2", "hello", None);
         assert!(drafts.is_empty());
 
-        let mut drafts = HashMap::from([("".to_string(), "rewritten before ack".to_string())]);
+        let mut drafts = HashMap::from([(String::new(), "rewritten before ack".to_string())]);
         reconcile_draft_on_sent(&mut drafts, "", "t-2", "hello", None);
         assert!(!drafts.contains_key(""));
         assert_eq!(drafts.get("t-2").map(String::as_str), Some("rewritten before ack"));
@@ -2039,13 +1146,13 @@ mod tests {
     #[test]
     fn closing_effort_menu_resets_offer_guard_after_failed_model_lookup() {
         let mut state = AgentState::new(true);
-        state.modes_error = Some("Models and modes are not available right now.".into());
+        state.set_modes_error_for_test(Some("Models and modes are not available right now.".into()));
         assert!(should_reset_offer_on_menu_close(Some(MenuKind::Efforts), &state));
         assert!(should_reset_offer_on_menu_close(Some(MenuKind::Models), &state));
         assert!(!should_reset_offer_on_menu_close(Some(MenuKind::Commands), &state));
 
-        state.modes_error = None;
-        state.models.push(ModelInfo {
+        state.set_modes_error_for_test(None);
+        state.push_model_for_test(ModelInfo {
             id: "acme/small".into(),
             name: "Small".into(),
             provider: Some("acme".into()),
@@ -2053,7 +1160,7 @@ mod tests {
             starred: false,
             added: false,
         });
-        state.modes.push(ModeInfo {
+        state.push_mode_for_test(ModeInfo {
             id: "ask-first".into(),
             name: "Ask first".into(),
         });
@@ -2122,7 +1229,7 @@ mod tests {
 
     #[test]
     fn primary_drawer_button_keeps_accent_fill_when_focused_or_hovered() {
-        let p = crate::appearance::Palette::default();
+        let p = crate::theme::Palette::default();
         let primary = super::render::button_colors(p, true);
         assert_eq!(primary.bg, Some(p.accent));
         assert_eq!(primary.text, p.on_accent);
@@ -2138,10 +1245,7 @@ mod tests {
 
     #[test]
     fn resumed_epoch_is_only_locked_on_background_threads() {
-        let non_test = include_str!("mod.rs")
-            .split("\n#[cfg(test)]")
-            .next()
-            .expect("drawer/mod.rs test section");
+        let non_test = include_str!("effects.rs");
         let bytes = non_test.as_bytes();
         let mut i = 0usize;
         let mut depth = 0usize;

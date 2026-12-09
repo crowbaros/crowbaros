@@ -1,0 +1,157 @@
+use super::{
+    context::{Gles, Inner},
+    ffi::{
+        GL_BLEND, GL_COLOR_BUFFER_BIT, GL_FLOAT, GL_FRAMEBUFFER, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_PACK_ALIGNMENT,
+        GL_RGBA, GL_SCISSOR_TEST, GL_TEXTURE_2D, GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE0, GL_TRIANGLE_STRIP,
+        GL_UNSIGNED_BYTE,
+    },
+    resources::{Target, Texture},
+};
+
+impl Gles {
+    /// Starts drawing into a target.
+    pub fn frame<'a>(&'a self, target: &'a Target) -> Frame<'a> {
+        let inner = &self.0;
+        inner.current();
+        // Safety: the context is current and the framebuffer is live.
+        unsafe {
+            (inner.gl.glBindFramebuffer)(GL_FRAMEBUFFER, target.framebuffer);
+            (inner.gl.glViewport)(0, 0, target.width, target.height);
+            (inner.gl.glEnable)(GL_SCISSOR_TEST);
+        }
+        Frame { inner, target }
+    }
+}
+
+/// Drawing into one target.
+pub struct Frame<'a> {
+    inner: &'a Inner,
+    target: &'a Target,
+}
+
+/// A rectangle in pixels: x, y, width, height.
+pub type Rect = (i32, i32, i32, i32);
+
+impl Frame<'_> {
+    fn scissor(&self, clip: Rect) -> bool {
+        let (x, y, width, height) = clip;
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = (x + width).min(self.target.width);
+        let y1 = (y + height).min(self.target.height);
+        if x1 <= x0 || y1 <= y0 {
+            return false;
+        }
+        // Safety: the context is current.
+        unsafe { (self.inner.gl.glScissor)(x0, y0, x1 - x0, y1 - y0) };
+        true
+    }
+
+    /// Fills a rectangle with one premultiplied ARGB colour.
+    pub fn clear(&mut self, rect: Rect, argb: u32) {
+        if !self.scissor(rect) {
+            return;
+        }
+        let channel = |shift: u32| ((argb >> shift) & 0xff) as f32 / 255.0;
+        // Safety: the context is current.
+        unsafe {
+            (self.inner.gl.glClearColor)(channel(16), channel(8), channel(0), channel(24));
+            (self.inner.gl.glClear)(GL_COLOR_BUFFER_BIT);
+        }
+    }
+
+    /// Draws `source`, a rectangle of the texture in its pixels, onto
+    /// `destination`, only where it falls inside `clip`. `opaque` ignores
+    /// the texture's alpha, as for a buffer with no alpha channel.
+    pub fn draw(
+        &mut self,
+        texture: &Texture,
+        source: (f32, f32, f32, f32),
+        destination: Rect,
+        clip: Rect,
+        opaque: bool,
+        alpha: f32,
+    ) {
+        let program = match (texture.external, &self.inner.external) {
+            (false, _) => &self.inner.textures,
+            (true, Some(external)) => external,
+            (true, None) => return,
+        };
+        if !self.scissor(clip) || texture.width <= 0 || texture.height <= 0 {
+            return;
+        }
+        let gl = self.inner.gl;
+        let target_kind = if texture.external {
+            GL_TEXTURE_EXTERNAL_OES
+        } else {
+            GL_TEXTURE_2D
+        };
+        let quad: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let (width, height) = (texture.width as f32, texture.height as f32);
+        // Safety: the context is current, the texture and program are live,
+        // and `quad` outlives the draw that reads it.
+        unsafe {
+            (gl.glUseProgram)(program.id);
+            (gl.glActiveTexture)(GL_TEXTURE0);
+            (gl.glBindTexture)(target_kind, texture.id);
+            (gl.glUniform2f)(program.viewport, self.target.width as f32, self.target.height as f32);
+            (gl.glUniform4f)(
+                program.destination,
+                destination.0 as f32,
+                destination.1 as f32,
+                destination.2 as f32,
+                destination.3 as f32,
+            );
+            (gl.glUniform4f)(
+                program.source,
+                source.0 / width,
+                source.1 / height,
+                source.2 / width,
+                source.3 / height,
+            );
+            (gl.glUniform1f)(program.alpha, alpha);
+            (gl.glUniform1f)(program.swap, if texture.swap { 1.0 } else { 0.0 });
+            (gl.glUniform1f)(program.opaque, if opaque { 1.0 } else { 0.0 });
+            if opaque && alpha >= 1.0 {
+                (gl.glDisable)(GL_BLEND);
+            } else {
+                (gl.glEnable)(GL_BLEND);
+                (gl.glBlendFunc)(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+            }
+            (gl.glVertexAttribPointer)(0, 2, GL_FLOAT, 0, 0, quad.as_ptr().cast());
+            (gl.glEnableVertexAttribArray)(0);
+            (gl.glDrawArrays)(GL_TRIANGLE_STRIP, 0, 4);
+        }
+    }
+
+    /// Reads a rectangle back as premultiplied ARGB, rows from the top.
+    pub fn read(&self, rect: Rect) -> Vec<u32> {
+        let (x, y, width, height) = rect;
+        let mut bytes = vec![0u8; (width.max(0) as usize) * (height.max(0) as usize) * 4];
+        // Safety: the context is current, and `bytes` holds the rectangle.
+        unsafe {
+            (self.inner.gl.glPixelStorei)(GL_PACK_ALIGNMENT, 4);
+            (self.inner.gl.glReadPixels)(
+                x,
+                y,
+                width,
+                height,
+                GL_RGBA,
+                GL_UNSIGNED_BYTE,
+                bytes.as_mut_ptr().cast(),
+            );
+        }
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|[red, green, blue, alpha]| u32::from_be_bytes([*alpha, *red, *green, *blue]))
+            .collect()
+    }
+
+    /// Waits until the GPU has drawn everything, so the display may show it.
+    pub fn finish(self) {
+        // Safety: the context is current.
+        unsafe { (self.inner.gl.glFinish)() };
+    }
+}

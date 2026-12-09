@@ -12,17 +12,17 @@ use gpui::{
 };
 
 /// Maps a boolean toggle state to AccessKit's [`Toggled`].
-pub fn toggled(on: bool) -> Toggled {
+pub(crate) fn toggled(on: bool) -> Toggled {
     if on { Toggled::True } else { Toggled::False }
 }
 
 /// Creates a page-local keyboard tab stop.
-pub fn tab_focus(cx: &mut Context<Settings>) -> FocusHandle {
+pub(crate) fn tab_focus(cx: &mut Context<Settings>) -> FocusHandle {
     cx.focus_handle().tab_stop(true)
 }
 
 /// Renders a themed button bound to a page-local [`FocusHandle`].
-pub fn page_button(
+pub(crate) fn page_button(
     id: impl Into<ElementId>,
     focus: &FocusHandle,
     label: impl Into<SharedString>,
@@ -46,75 +46,83 @@ pub fn page_button(
     )
 }
 
+pub(crate) struct PageAction<'a> {
+    pub(crate) id: ElementId,
+    pub(crate) focus: &'a FocusHandle,
+    pub(crate) label: SharedString,
+    pub(crate) p: Palette,
+    pub(crate) primary: bool,
+    pub(crate) enabled: bool,
+}
+
 /// Renders a keyboard-activatable (`Enter`/`Space`) and clickable button bound to a page-local
 /// [`FocusHandle`].
-#[allow(clippy::too_many_arguments)]
-pub fn page_action_button(
-    id: impl Into<ElementId>,
-    focus: &FocusHandle,
-    label: impl Into<SharedString>,
-    p: Palette,
+pub(crate) fn page_action_button(
+    action: PageAction<'_>,
     window: &Window,
-    primary: bool,
-    enabled: bool,
-    on_activate: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
     cx: &Context<Settings>,
+    on_activate: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
 ) -> Stateful<Div> {
     let entity = cx.entity().downgrade();
     action_button(
-        id,
-        focus,
-        label,
-        p,
+        action.id,
+        action.focus,
+        action.label,
+        action.p,
         window,
-        if primary {
+        if action.primary {
             ButtonVariant::Primary
         } else {
             ButtonVariant::Secondary
         },
-        enabled,
+        action.enabled,
         move |w, cx| {
             let _ = entity.update(cx, |this, cx| on_activate(this, w, cx));
         },
     )
 }
 
+pub(crate) struct PageHeader<'a> {
+    pub(crate) title: &'static str,
+    pub(crate) subtitle: &'static str,
+    pub(crate) refresh_id: &'static str,
+    pub(crate) refresh_focus: &'a FocusHandle,
+    pub(crate) loading: bool,
+    pub(crate) disabled: bool,
+    pub(crate) status_badge: Option<(&'static str, bool)>,
+    pub(crate) p: Palette,
+}
+
 /// Standard page header with title, subtitle, optional status badge, and Refresh button.
-#[allow(clippy::too_many_arguments)]
-pub fn page_header(
-    title: &'static str,
-    subtitle: &'static str,
-    refresh_id: &'static str,
-    refresh_focus: &FocusHandle,
-    loading: bool,
-    disabled: bool,
-    status_badge: Option<(&'static str, bool)>,
-    p: Palette,
+pub(crate) fn page_header(
+    header: PageHeader<'_>,
     window: &Window,
-    on_refresh: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
     cx: &Context<Settings>,
+    on_refresh: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
 ) -> Div {
-    let focus_click = refresh_focus.clone();
+    let focus_click = header.refresh_focus.clone();
     let refresh_btn = page_action_button(
-        refresh_id,
-        refresh_focus,
-        if loading { "Refreshing…" } else { "Refresh" },
-        p,
+        PageAction {
+            id: header.refresh_id.into(),
+            focus: header.refresh_focus,
+            label: if header.loading { "Refreshing…" } else { "Refresh" }.into(),
+            p: header.p,
+            primary: false,
+            enabled: !header.loading && !header.disabled,
+        },
         window,
-        false,
-        !loading && !disabled,
+        cx,
         move |this, w, cx| {
             w.focus(&focus_click, cx);
             on_refresh(this, w, cx);
         },
-        cx,
     )
     .h(px(34.))
     .px_3();
 
     let mut right = div().flex().items_center().gap_2();
-    if let Some((label, accent)) = status_badge {
-        right = right.child(badge(label, p, accent));
+    if let Some((label, accent)) = header.status_badge {
+        right = right.child(badge(label, header.p, accent));
     }
     right = right.child(refresh_btn);
 
@@ -132,15 +140,20 @@ pub fn page_header(
                     div()
                         .text_size(px(TEXT_TITLE))
                         .font_weight(FontWeight::BOLD)
-                        .child(title),
+                        .child(header.title),
                 )
-                .child(div().text_size(px(TEXT_BODY)).text_color(rgb(p.muted)).child(subtitle)),
+                .child(
+                    div()
+                        .text_size(px(TEXT_BODY))
+                        .text_color(rgb(header.p.muted))
+                        .child(header.subtitle),
+                ),
         )
         .child(right)
 }
 
 /// Calm single-message loading/empty card.
-pub fn message_card(p: Palette, message: impl Into<SharedString>) -> Div {
+pub(crate) fn message_card(p: Palette, message: impl Into<SharedString>) -> Div {
     card(p)
         .p_5()
         .text_size(px(TEXT_BODY))
@@ -149,7 +162,7 @@ pub fn message_card(p: Palette, message: impl Into<SharedString>) -> Div {
 }
 
 /// Calm unavailable-service card with heading, reason, and guidance.
-pub fn unavailable_card(heading: &'static str, reason: &str, guidance: &'static str, p: Palette) -> Div {
+pub(crate) fn unavailable_card(heading: &'static str, reason: &str, guidance: &'static str, p: Palette) -> Div {
     card(p)
         .p_5()
         .gap_2()
@@ -159,24 +172,5 @@ pub fn unavailable_card(heading: &'static str, reason: &str, guidance: &'static 
                 .text_size(px(TEXT_SUPPORTING))
                 .text_color(rgb(p.muted))
                 .child(guidance),
-        )
-}
-
-/// Pill switch visual matching Studio Settings' toggle rows.
-pub fn toggle_pill(value: bool, p: Palette) -> Div {
-    div()
-        .w(px(44.))
-        .h(px(26.))
-        .px(px(3.))
-        .flex()
-        .items_center()
-        .rounded_full()
-        .bg(rgb(if value { p.accent } else { p.line }))
-        .when(value, |d| d.justify_end())
-        .child(
-            div()
-                .size(px(20.))
-                .rounded_full()
-                .bg(rgb(if value { p.on_accent } else { p.text })),
         )
 }

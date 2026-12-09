@@ -1,0 +1,1977 @@
+// SPDX-License-Identifier: MIT
+//! The wire contract of Base's launcher service, `crowbar-launcher`: where
+//! its two sockets are, the request each one reads, the reply it writes to
+//! each, and the limits both ends hold to.
+//!
+//! A client writes one request as a line of JSON and reads one line back
+//! ([`crowbar_ipc::line`]). The shell's socket reads a
+//! [`Request`] from the shell's user ID alone. The person's socket reads a
+//! [`PersonRequest`] from the person's user ID alone. The launcher service
+//! deserializes these types and its clients serialize them, so an op or a
+//! field has one definition.
+//!
+//! A reply is a [`Reply`]: a JSON object with `"ok": true` and what the
+//! request asked for, or `"ok": false` and an `error`. The launcher service
+//! serializes the reply types here and the shell deserializes them, so a
+//! reply's field has one definition too. Each [`Request`] names the type of
+//! its reply.
+//!
+//! A reply type reads as leniently as the shell always has. A field the
+//! shell took as absent when it was missing or of another type is read so
+//! here, and no reply type refuses a field it does not name. Where a field's
+//! presence on the wire carries meaning, its type keeps left out, null, and
+//! a value apart.
+
+use crowbar_ipc::root_helper::PowerAct;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The shell's socket, in a directory root owns.
+pub const SHELL_SOCKET: &str = "/run/crowbar-launch/socket";
+
+/// The environment variable that names the launcher socket a client uses.
+///
+/// The shell is started with it set to [`SHELL_SOCKET`], and without it has
+/// no launcher service. For the person's programs it overrides the person's
+/// socket ([`socket_for_caller`]).
+pub const SOCKET_ENV: &str = "CROWBAR_LAUNCH_SOCKET";
+
+const PERSON_SOCKET_IN_RUNTIME_DIR: &str = "crowbar-launcher/socket";
+
+/// The person's socket, in the private runtime directory of the account
+/// with this user ID.
+pub fn person_socket(uid: u32) -> PathBuf {
+    PathBuf::from(format!("/run/user/{uid}")).join(PERSON_SOCKET_IN_RUNTIME_DIR)
+}
+
+/// The launcher socket one of the person's programs uses: `explicit`, the
+/// value of [`SOCKET_ENV`], when it is set and not empty; otherwise the
+/// person's socket in `runtime_dir`, the value of `XDG_RUNTIME_DIR`, when
+/// that is set and not empty; otherwise [`person_socket`] for `euid`.
+pub fn socket_for_caller(explicit: Option<OsString>, runtime_dir: Option<OsString>, euid: u32) -> PathBuf {
+    if let Some(explicit) = explicit.filter(|value| !value.is_empty()) {
+        return PathBuf::from(explicit);
+    }
+    match runtime_dir.filter(|value| !value.is_empty()) {
+        Some(runtime_dir) => PathBuf::from(runtime_dir).join(PERSON_SOCKET_IN_RUNTIME_DIR),
+        None => person_socket(euid),
+    }
+}
+
+/// The longest request line the shell's socket reads, newline included.
+pub const MAX_SHELL_REQUEST_BYTES: usize = crowbar_ipc::line::MAX_REQUEST;
+
+/// The longest request line the person's socket reads, newline included.
+pub const MAX_PERSON_REQUEST_BYTES: usize = crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;
+
+/// The longest reply a client reads, newline included, to a request whose
+/// reply has no bound of its own.
+pub const MAX_REPLY_BYTES: usize = 65_537;
+
+/// The longest reply to [`Request::Themes`] the shell reads, newline included.
+pub const MAX_THEMES_REPLY_BYTES: usize = 512 * 1024;
+
+/// The longest reply to [`Request::LauncherEntries`], newline included. The
+/// launcher service writes no more and the shell reads no more.
+pub const MAX_ENTRIES_REPLY_BYTES: usize = 4 << 20;
+
+/// Each icon in the reply to [`Request::LauncherEntries`] is a square this
+/// many pixels on a side, as straight RGBA.
+pub const ICON_EDGE: u32 = 48;
+
+/// Base's desktop entry that opens a harness's sign-in in a terminal. The
+/// shell and Lever Settings hand it to the launcher service to start, as any
+/// app's.
+pub const AGENT_SIGN_IN_DESKTOP: &str = "/usr/share/applications/com.crowbaros.AgentSignIn.desktop";
+
+/// The most file or link arguments one launch request passes.
+pub const MAX_LAUNCH_ARGS: usize = 64;
+
+/// The longest file or link argument of a launch request, in bytes.
+pub const MAX_LAUNCH_ARG_BYTES: usize = 4096;
+
+/// How long the launcher service lets an app take to start before it
+/// refuses the launch. A client waits longer than this for the reply.
+pub const LAUNCH_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// The most apps [`Request::SaveDockPins`] saves.
+pub const MAX_DOCK_PINS: usize = 32;
+
+/// The longest launcher entry ID a dock pin may name, in bytes: a file name's.
+pub const MAX_DOCK_PIN_ID_BYTES: usize = 255;
+
+/// Whether `id` is a launcher entry's ID as [`Request::SaveDockPins`] takes
+/// one: a `.desktop` file name that does not start with a `.`, of at most
+/// [`MAX_DOCK_PIN_ID_BYTES`], with no `/` and no control character.
+pub fn is_dock_pin_id(id: &str) -> bool {
+    id.len() <= MAX_DOCK_PIN_ID_BYTES
+        && id.len() > ".desktop".len()
+        && id.ends_with(".desktop")
+        && !id.starts_with('.')
+        && !id.chars().any(|c| c == '/' || c.is_control())
+}
+
+fn deserialize_non_null_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    String::deserialize(deserializer).map(Some)
+}
+
+/// The word that names one of the machine's power acts in
+/// [`Request::Power`]: `suspend` for sleep, `reboot` for a restart, and
+/// `poweroff` for off.
+pub const fn power_word(act: PowerAct) -> &'static str {
+    match PowerWord::of(act) {
+        PowerWord::Suspend => "suspend",
+        PowerWord::Reboot => "reboot",
+        PowerWord::Poweroff => "poweroff",
+    }
+}
+
+/// A power act as [`Request::Power`] writes and reads it.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PowerWord {
+    Suspend,
+    Reboot,
+    Poweroff,
+}
+
+impl PowerWord {
+    const fn of(act: PowerAct) -> Self {
+        match act {
+            PowerAct::Sleep => Self::Suspend,
+            PowerAct::Restart => Self::Reboot,
+            PowerAct::Off => Self::Poweroff,
+        }
+    }
+
+    const fn act(self) -> PowerAct {
+        match self {
+            Self::Suspend => PowerAct::Sleep,
+            Self::Reboot => PowerAct::Restart,
+            Self::Poweroff => PowerAct::Off,
+        }
+    }
+}
+
+fn serialize_power_act<S: Serializer>(act: &PowerAct, serializer: S) -> Result<S::Ok, S::Error> {
+    PowerWord::of(*act).serialize(serializer)
+}
+
+fn deserialize_power_act<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PowerAct, D::Error> {
+    PowerWord::deserialize(deserializer).map(PowerWord::act)
+}
+
+/// One request on the shell's socket. `op` names it, and a field it does not
+/// name is refused. The reply is a [`Reply`] of the type each request names.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    /// The installed themes and the one in use. Replies with [`Themes`].
+    Themes {},
+    /// Use an installed theme. Replies with [`Done`].
+    ApplyTheme {
+        /// The theme's ID.
+        id: String,
+        /// The file name of one of the theme's backgrounds. Left out, never
+        /// null, when the theme's own choice stands.
+        #[serde(
+            default,
+            deserialize_with = "deserialize_non_null_string",
+            skip_serializing_if = "Option::is_none"
+        )]
+        background: Option<String>,
+    },
+    /// Use the next background of the theme in use. Replies with [`Done`].
+    CycleBackground {},
+    /// The person's saved appearance preferences. Replies with
+    /// [`SavedPreferences`].
+    Appearance {},
+    /// The size and revision of the person's own wallpaper, or null. Replies
+    /// with [`WallpaperInfo`].
+    WallpaperInfo {},
+    /// The pixels of the person's own wallpaper, if it is still at this
+    /// revision. Replies with [`WallpaperData`].
+    WallpaperData {
+        /// The revision [`Request::WallpaperInfo`] gave.
+        revision: String,
+    },
+    /// The person's saved Input preferences. Replies with
+    /// [`SavedPreferences`].
+    InputPreferences {},
+    /// The person's saved Power preferences. Replies with
+    /// [`SavedPreferences`].
+    PowerPreferences {},
+    /// Where the person left the Agent's surface. Replies with
+    /// [`SavedDrawerPlace`].
+    DrawerPlace {},
+    /// Save where the person left the Agent's surface. Replies with
+    /// [`Done`].
+    SaveDrawerPlace {
+        /// The drawer's width as a part of its display's, or null for the
+        /// width it starts with.
+        fraction: Option<f64>,
+        /// Whether the surface is a window of its own.
+        popped: bool,
+    },
+    /// The apps the person keeps in the dock. Replies with
+    /// [`SavedDockPins`].
+    DockPins {},
+    /// Save the apps the person keeps in the dock. Replies with [`Done`].
+    SaveDockPins {
+        /// Their launcher entry IDs, in order, at most [`MAX_DOCK_PINS`].
+        pins: Vec<String>,
+    },
+    /// The person's own launcher entries, and the icons launcher entries
+    /// name, drawn. Replies with [`LauncherEntries`].
+    LauncherEntries {},
+    /// Start the app of a desktop entry, as the person. Replies with
+    /// [`Done`].
+    Launch {
+        /// The desktop entry's full path.
+        desktop: String,
+        /// The files or links to open with it, at most [`MAX_LAUNCH_ARGS`].
+        /// Left out when there are none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+    },
+    /// Save a screenshot in the person's home. The PNG follows the request
+    /// line on the same connection. Replies with [`ScreenshotSaved`].
+    SaveScreenshot {
+        /// The time it was taken, which names the file.
+        stamp: String,
+        /// How many bytes of PNG follow the line.
+        bytes: u64,
+    },
+    /// Open a saved screenshot. Replies with [`Done`].
+    OpenScreenshot {
+        /// Its file name, as the reply to [`Request::SaveScreenshot`] gave it.
+        name: String,
+    },
+    /// The state of audio, Wi-Fi, Bluetooth, and the display's backlight.
+    /// Replies with [`QuickStatus`].
+    QuickStatus {},
+    /// Set the output volume. Replies with [`AudioReply`].
+    SetVolume {
+        /// The volume, in percent.
+        percent: u64,
+    },
+    /// Raise or lower the output volume. Replies with [`AudioReply`].
+    StepVolume {
+        /// The change, in percent.
+        delta: i64,
+    },
+    /// Mute the output, or end its mute. Replies with [`AudioReply`].
+    ToggleMute {},
+    /// Mute the microphone, or end its mute. Replies with [`AudioReply`].
+    ToggleMicMute {},
+    /// Set the display's brightness. Replies with [`BrightnessReply`].
+    SetBrightness {
+        /// The brightness, in percent.
+        percent: u64,
+    },
+    /// Raise or lower the display's brightness. Replies with
+    /// [`BrightnessReply`].
+    StepBrightness {
+        /// The change, in percent.
+        delta: i64,
+    },
+    /// Turn Wi-Fi on or off. Replies with [`WifiReply`].
+    SetWifiPower {
+        /// Whether it is on.
+        powered: bool,
+    },
+    /// Turn Bluetooth on or off. Replies with [`BluetoothReply`].
+    SetBluetoothPower {
+        /// Whether it is on.
+        powered: bool,
+    },
+    /// Put the machine to sleep, restart it, or turn it off. Replies with
+    /// [`Done`] once the act is asked for, before the person answers the
+    /// ask.
+    Power {
+        /// Which of the three, written as its [`power_word`].
+        #[serde(serialize_with = "serialize_power_act", deserialize_with = "deserialize_power_act")]
+        action: PowerAct,
+    },
+}
+
+/// One request on the person's socket. `op` names it, and a field it does
+/// not name is refused.
+///
+/// Each one is written as the [`Request`] of the same name is, so a client
+/// that only launches sends the same line to either socket.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PersonRequest {
+    /// Start the app of a desktop entry, as the person. Replies with
+    /// [`Done`].
+    Launch {
+        /// The desktop entry's full path.
+        desktop: String,
+        /// The files or links to open with it, at most [`MAX_LAUNCH_ARGS`].
+        /// Left out when there are none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+    },
+    /// Save where the person left the Agent's surface, as
+    /// [`Request::SaveDrawerPlace`] does. Replies with [`Done`].
+    SaveDrawerPlace {
+        /// The drawer's width as a part of its display's, or null for the
+        /// width it starts with.
+        fraction: Option<f64>,
+        /// Whether the surface is a window of its own.
+        popped: bool,
+    },
+}
+
+/// One reply line of either socket.
+///
+/// Written, it is a JSON object: `"ok": true` with the fields of `T` beside
+/// it, or `"ok": false` with an `error`. Read, anything whose `ok` is not
+/// `true` is a refusal, whatever else it holds, and a reply that is accepted
+/// but lacks what `T` needs is an error of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reply<T> {
+    /// The request was carried out, and this is what it asked for.
+    Accepted(T),
+    /// The request was refused or failed. The launcher service writes its
+    /// reason as a string. A client keeps whatever `error` held, and null
+    /// when the reply named none.
+    Refused(Value),
+}
+
+impl<T> Reply<T> {
+    /// The reply to a request refused or failed for the reason `error`
+    /// gives.
+    pub fn refused(error: impl fmt::Display) -> Self {
+        Reply::Refused(Value::String(error.to_string()))
+    }
+}
+
+impl<T: Serialize> Reply<T> {
+    /// The JSON of this reply's line. A reply that cannot be written as
+    /// JSON, as one that holds a path that is not UTF-8, becomes a refusal
+    /// that says so.
+    pub fn to_value(&self) -> Value {
+        serde_json::to_value(self).unwrap_or_else(|error| {
+            let mut refusal = serde_json::Map::new();
+            refusal.insert("ok".into(), Value::Bool(false));
+            refusal.insert("error".into(), Value::String(error.to_string()));
+            Value::Object(refusal)
+        })
+    }
+}
+
+impl<T: Serialize> Serialize for Reply<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Accepted<'a, T> {
+            ok: bool,
+            #[serde(flatten)]
+            body: &'a T,
+        }
+        #[derive(Serialize)]
+        struct Refused<'a> {
+            ok: bool,
+            error: &'a Value,
+        }
+        match self {
+            Reply::Accepted(body) => Accepted { ok: true, body }.serialize(serializer),
+            Reply::Refused(error) => Refused { ok: false, error }.serialize(serializer),
+        }
+    }
+}
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Reply<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut reply = Value::deserialize(deserializer)?;
+        if reply.get("ok") != Some(&Value::Bool(true)) {
+            return Ok(Reply::Refused(
+                reply.get_mut("error").map(Value::take).unwrap_or_default(),
+            ));
+        }
+        T::deserialize(reply)
+            .map(Reply::Accepted)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+fn lenient<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    Ok(T::deserialize(Value::deserialize(deserializer)?).unwrap_or_default())
+}
+
+fn lenient_part<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    let part = Value::deserialize(deserializer)?;
+    Ok(if part.is_object() {
+        T::deserialize(part).unwrap_or_default()
+    } else {
+        T::default()
+    })
+}
+
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+fn is_false(flag: &bool) -> bool {
+    !flag
+}
+
+fn is_no_path(path: &Path) -> bool {
+    path.as_os_str().is_empty()
+}
+
+/// What a request that only acts is answered with: nothing beside
+/// `"ok": true`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Done {}
+
+/// The reply to [`Request::Themes`].
+///
+/// `Active` and `Theme` are the theme library's active theme and theme,
+/// which this crate does not name: the launcher service writes them and the
+/// shell reads them. Neither names a path in the person's home.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Themes<Active, Theme> {
+    /// The theme in use, with no path to its background.
+    pub active: Active,
+    /// The installed themes, built-in ones first.
+    pub themes: Vec<Theme>,
+}
+
+/// The reply to [`Request::Appearance`], [`Request::InputPreferences`], and
+/// [`Request::PowerPreferences`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedPreferences {
+    /// The saved file's JSON as it is, which the settings that own the file
+    /// define. Written as null when none is saved. A reader finds none where
+    /// the field is null or left out.
+    #[serde(default)]
+    pub preferences: Option<Value>,
+}
+
+/// The reply to [`Request::WallpaperInfo`].
+///
+/// `Info` is the theme library's wallpaper header, which this crate does
+/// not name: a revision, a width, and a height.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(bound(deserialize = "Info: Deserialize<'de>"))]
+pub struct WallpaperInfo<Info> {
+    /// The person's own wallpaper, or none when they have none. Always
+    /// written, as null for none: `Some(None)`. A reader finds `None` where
+    /// a reply left the field out, which the shell refuses.
+    #[serde(default, deserialize_with = "present")]
+    pub wallpaper: Option<Option<Info>>,
+}
+
+impl<Info> WallpaperInfo<Info> {
+    /// The reply for the person's own wallpaper, or for none.
+    pub fn of(wallpaper: Option<Info>) -> Self {
+        Self {
+            wallpaper: Some(wallpaper),
+        }
+    }
+}
+
+/// The reply to [`Request::WallpaperData`].
+///
+/// `Info` is the theme library's wallpaper header, as in [`WallpaperInfo`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(bound(deserialize = "Info: DeserializeOwned"))]
+pub struct WallpaperData<Info> {
+    /// The header of the wallpaper the pixels are of. Always written. A
+    /// reader takes one it cannot read as none.
+    #[serde(default, deserialize_with = "lenient")]
+    pub wallpaper: Option<Info>,
+    /// The wallpaper file, header and pixels, in base64. Always written. A
+    /// reader finds none where the field is left out or is not a string.
+    #[serde(default, deserialize_with = "lenient")]
+    pub data: Option<String>,
+}
+
+impl<Info> WallpaperData<Info> {
+    /// The reply that carries the wallpaper with this header as `data`.
+    pub fn of(wallpaper: Info, data: String) -> Self {
+        Self {
+            wallpaper: Some(wallpaper),
+            data: Some(data),
+        }
+    }
+}
+
+/// The reply to [`Request::DrawerPlace`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedDrawerPlace {
+    /// The saved file's JSON as it is: a `fraction`, which is null for the
+    /// width the drawer starts with, and `popped`. Written as null when no
+    /// place is saved. A reader finds none where the field is null or left
+    /// out.
+    #[serde(default)]
+    pub place: Option<Value>,
+}
+
+/// The reply to [`Request::DockPins`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedDockPins {
+    /// The saved file's JSON as it is: an object whose `pins` lists launcher
+    /// entry IDs. Written as null when none are saved. A reader finds none
+    /// where the field is null or left out.
+    #[serde(default)]
+    pub pins: Option<Value>,
+}
+
+/// One of the person's launcher entries in a [`LauncherEntries`] reply.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonEntry {
+    /// Its file name, which is its ID.
+    pub id: String,
+    /// Its full path, by which the launcher service starts it. Left out for
+    /// an entry the launcher does not list, and read as empty.
+    #[serde(default, skip_serializing_if = "is_no_path")]
+    pub path: PathBuf,
+    /// Its text. Left out for an entry the launcher does not list, and read
+    /// as empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// Whether the launcher does not list it: it is hidden, kept from
+    /// display, or its `TryExec` program is not on the person's `PATH`. It
+    /// still takes the place of a system entry of its ID. Left out for an
+    /// entry the launcher lists.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+}
+
+impl PersonEntry {
+    /// An entry the launcher lists.
+    pub fn listed(id: String, path: PathBuf, text: String) -> Self {
+        Self {
+            id,
+            path,
+            text,
+            hidden: false,
+        }
+    }
+
+    /// An entry the launcher does not list, by its ID alone.
+    pub fn unlisted(id: String) -> Self {
+        Self {
+            id,
+            hidden: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// One icon in a [`LauncherEntries`] reply, drawn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireIcon {
+    /// Its width in pixels: [`ICON_EDGE`].
+    pub width: usize,
+    /// Its height in pixels: [`ICON_EDGE`].
+    pub height: usize,
+    /// Its pixels as straight RGBA, row by row, in base64.
+    pub rgba: String,
+}
+
+/// The reply to [`Request::LauncherEntries`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LauncherEntries {
+    /// The person's entries, sorted by ID: those the launcher lists, and the
+    /// IDs alone of those it does not.
+    pub entries: Vec<PersonEntry>,
+    /// The icons the listed entries and the system's entries name, by the
+    /// `Icon=` value that names each.
+    pub icons: BTreeMap<String, WireIcon>,
+    /// How many entries were left out for the reply's bounds.
+    #[serde(default, deserialize_with = "lenient")]
+    pub omitted: usize,
+    /// How many icons were left to draw for a later reply.
+    #[serde(default, deserialize_with = "lenient")]
+    pub deferred: usize,
+}
+
+/// The reply to [`Request::SaveScreenshot`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenshotSaved {
+    /// The file name the screenshot was saved under, in the person's
+    /// `Pictures/Screenshots`. A reader finds it empty where the field is
+    /// left out or is not a string.
+    #[serde(default, deserialize_with = "lenient")]
+    pub name: String,
+}
+
+/// The output and the microphone, in a [`QuickStatus`] or an
+/// [`AudioReply`].
+///
+/// With no output it is written as `"available": false` alone. A reader
+/// takes each field that is left out, or of another type, as none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioStatus {
+    /// Whether there is an output to control.
+    #[serde(default, deserialize_with = "lenient")]
+    pub available: bool,
+    /// The output's volume, in percent.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub volume: Option<u64>,
+    /// Whether the output is muted.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub muted: Option<bool>,
+    /// The output's name.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub sink_name: Option<String>,
+    /// Whether there is a microphone.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub mic_available: Option<bool>,
+    /// Whether the microphone is muted.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub mic_muted: Option<bool>,
+}
+
+impl AudioStatus {
+    /// No output to control.
+    pub fn unavailable() -> Self {
+        Self::default()
+    }
+
+    /// An output at `volume` percent named `sink_name`, and the microphone.
+    pub fn available(volume: u32, muted: bool, sink_name: String, mic_available: bool, mic_muted: bool) -> Self {
+        Self {
+            available: true,
+            volume: Some(u64::from(volume)),
+            muted: Some(muted),
+            sink_name: Some(sink_name),
+            mic_available: Some(mic_available),
+            mic_muted: Some(mic_muted),
+        }
+    }
+}
+
+/// The Wi-Fi adapter, in a [`QuickStatus`] or a [`WifiReply`].
+///
+/// With no adapter it is written as `"available": false` alone. A reader
+/// takes each field that is left out, or of another type, as none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WifiStatus {
+    /// Whether there is an adapter.
+    #[serde(default, deserialize_with = "lenient")]
+    pub available: bool,
+    /// Whether the adapter is on.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub powered: Option<bool>,
+    /// The name of the network the adapter is on. An adapter on no network
+    /// is written with `"ssid": null`, which is `Some(None)`, and no adapter
+    /// with the field left out, which is `None`. A reader finds `None` for
+    /// both.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub ssid: Option<Option<String>>,
+    /// The adapter's D-Bus object path.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub device_path: Option<String>,
+}
+
+impl WifiStatus {
+    /// No adapter.
+    pub fn unavailable() -> Self {
+        Self::default()
+    }
+
+    /// The adapter at `device_path`, and the network it is on, if any.
+    pub fn available(powered: bool, ssid: Option<String>, device_path: String) -> Self {
+        Self {
+            available: true,
+            powered: Some(powered),
+            ssid: Some(ssid),
+            device_path: Some(device_path),
+        }
+    }
+}
+
+/// The Bluetooth adapter, in a [`QuickStatus`] or a [`BluetoothReply`].
+///
+/// With no adapter it is written as `"available": false` alone. A reader
+/// takes each field that is left out, or of another type, as none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BluetoothStatus {
+    /// Whether there is an adapter.
+    #[serde(default, deserialize_with = "lenient")]
+    pub available: bool,
+    /// Whether the adapter is on.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub powered: Option<bool>,
+    /// The adapter's D-Bus object path.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub adapter_path: Option<String>,
+}
+
+impl BluetoothStatus {
+    /// No adapter.
+    pub fn unavailable() -> Self {
+        Self::default()
+    }
+
+    /// The adapter at `adapter_path`.
+    pub fn available(powered: bool, adapter_path: String) -> Self {
+        Self {
+            available: true,
+            powered: Some(powered),
+            adapter_path: Some(adapter_path),
+        }
+    }
+}
+
+/// The display's backlight, in a [`QuickStatus`] or a [`BrightnessReply`].
+///
+/// With no backlight it is written as `"available": false` alone. A reader
+/// takes each field that is left out, or of another type, as none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrightnessStatus {
+    /// Whether there is a backlight to set.
+    #[serde(default, deserialize_with = "lenient")]
+    pub available: bool,
+    /// The brightness, in percent of the backlight's most.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u64>,
+    /// The backlight's name under `/sys/class/backlight`.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+}
+
+impl BrightnessStatus {
+    /// No backlight to set.
+    pub fn unavailable() -> Self {
+        Self::default()
+    }
+
+    /// The backlight named `device`, at `percent`.
+    pub fn available(percent: u32, device: String) -> Self {
+        Self {
+            available: true,
+            percent: Some(u64::from(percent)),
+            device: Some(device),
+        }
+    }
+}
+
+/// The reply to [`Request::QuickStatus`]. A reader takes a part that is
+/// left out, or is not a JSON object, as unavailable.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuickStatus {
+    /// The output and the microphone.
+    #[serde(default, deserialize_with = "lenient_part")]
+    pub audio: AudioStatus,
+    /// The Wi-Fi adapter.
+    #[serde(default, deserialize_with = "lenient_part")]
+    pub wifi: WifiStatus,
+    /// The Bluetooth adapter.
+    #[serde(default, deserialize_with = "lenient_part")]
+    pub bluetooth: BluetoothStatus,
+    /// The display's backlight.
+    #[serde(default, deserialize_with = "lenient_part")]
+    pub brightness: BrightnessStatus,
+}
+
+/// The reply to [`Request::SetVolume`], [`Request::StepVolume`],
+/// [`Request::ToggleMute`], and [`Request::ToggleMicMute`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioReply {
+    /// The output and the microphone as the request left them. A reader
+    /// takes it as unavailable where it is left out or is not a JSON object.
+    #[serde(default, deserialize_with = "lenient_part")]
+    pub audio: AudioStatus,
+}
+
+/// The reply to [`Request::SetBrightness`] and [`Request::StepBrightness`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrightnessReply {
+    /// The backlight as the request left it. A reader takes it as
+    /// unavailable where it is left out or is not a JSON object.
+    #[serde(default, deserialize_with = "lenient_part")]
+    pub brightness: BrightnessStatus,
+}
+
+/// The reply to [`Request::SetWifiPower`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WifiReply {
+    /// The adapter as the request left it. A reader takes it as unavailable
+    /// where it is left out or is not a JSON object.
+    #[serde(default, deserialize_with = "lenient_part")]
+    pub wifi: WifiStatus,
+}
+
+/// The reply to [`Request::SetBluetoothPower`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BluetoothReply {
+    /// The adapter as the request left it. A reader takes it as unavailable
+    /// where it is left out or is not a JSON object.
+    #[serde(default, deserialize_with = "lenient_part")]
+    pub bluetooth: BluetoothStatus,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::collections::BTreeSet;
+
+    const REQUEST_VARIANTS: usize = 26;
+
+    fn variant(request: &Request) -> usize {
+        match request {
+            Request::Themes {} => 0,
+            Request::ApplyTheme { .. } => 1,
+            Request::CycleBackground {} => 2,
+            Request::Appearance {} => 3,
+            Request::WallpaperInfo {} => 4,
+            Request::WallpaperData { .. } => 5,
+            Request::InputPreferences {} => 6,
+            Request::PowerPreferences {} => 7,
+            Request::DrawerPlace {} => 8,
+            Request::SaveDrawerPlace { .. } => 9,
+            Request::DockPins {} => 10,
+            Request::SaveDockPins { .. } => 11,
+            Request::LauncherEntries {} => 12,
+            Request::Launch { .. } => 13,
+            Request::SaveScreenshot { .. } => 14,
+            Request::OpenScreenshot { .. } => 15,
+            Request::QuickStatus {} => 16,
+            Request::SetVolume { .. } => 17,
+            Request::StepVolume { .. } => 18,
+            Request::ToggleMute {} => 19,
+            Request::ToggleMicMute {} => 20,
+            Request::SetBrightness { .. } => 21,
+            Request::StepBrightness { .. } => 22,
+            Request::SetWifiPower { .. } => 23,
+            Request::SetBluetoothPower { .. } => 24,
+            Request::Power { .. } => 25,
+        }
+    }
+
+    const FOOT: &str = "/usr/share/applications/foot.desktop";
+    const REVISION: &str = "abababababababababababababababab";
+
+    fn requests_and_their_lines() -> Vec<(Request, Value)> {
+        vec![
+            (Request::Themes {}, json!({"op": "themes"})),
+            (
+                Request::ApplyTheme {
+                    id: "dark".into(),
+                    background: None,
+                },
+                json!({"op": "apply_theme", "id": "dark"}),
+            ),
+            (
+                Request::ApplyTheme {
+                    id: "dark".into(),
+                    background: Some("nightwatch.png".into()),
+                },
+                json!({"op": "apply_theme", "id": "dark", "background": "nightwatch.png"}),
+            ),
+            (Request::CycleBackground {}, json!({"op": "cycle_background"})),
+            (Request::Appearance {}, json!({"op": "appearance"})),
+            (Request::WallpaperInfo {}, json!({"op": "wallpaper_info"})),
+            (
+                Request::WallpaperData {
+                    revision: REVISION.into(),
+                },
+                json!({"op": "wallpaper_data", "revision": REVISION}),
+            ),
+            (Request::InputPreferences {}, json!({"op": "input_preferences"})),
+            (Request::PowerPreferences {}, json!({"op": "power_preferences"})),
+            (Request::DrawerPlace {}, json!({"op": "drawer_place"})),
+            (
+                Request::SaveDrawerPlace {
+                    fraction: Some(0.5),
+                    popped: true,
+                },
+                json!({"op": "save_drawer_place", "fraction": 0.5, "popped": true}),
+            ),
+            (
+                Request::SaveDrawerPlace {
+                    fraction: None,
+                    popped: false,
+                },
+                json!({"op": "save_drawer_place", "fraction": null, "popped": false}),
+            ),
+            (Request::DockPins {}, json!({"op": "dock_pins"})),
+            (
+                Request::SaveDockPins {
+                    pins: vec!["foot.desktop".into(), "My App.desktop".into()],
+                },
+                json!({"op": "save_dock_pins", "pins": ["foot.desktop", "My App.desktop"]}),
+            ),
+            (
+                Request::SaveDockPins { pins: Vec::new() },
+                json!({"op": "save_dock_pins", "pins": []}),
+            ),
+            (Request::LauncherEntries {}, json!({"op": "launcher_entries"})),
+            (
+                Request::Launch {
+                    desktop: FOOT.into(),
+                    args: Vec::new(),
+                },
+                json!({"op": "launch", "desktop": FOOT}),
+            ),
+            (
+                Request::Launch {
+                    desktop: FOOT.into(),
+                    args: vec!["/home/alex/notes.md".into(), "https://example.org".into()],
+                },
+                json!({"op": "launch", "desktop": FOOT, "args": ["/home/alex/notes.md", "https://example.org"]}),
+            ),
+            (
+                Request::SaveScreenshot {
+                    stamp: "20261204-132244".into(),
+                    bytes: 68,
+                },
+                json!({"op": "save_screenshot", "stamp": "20261204-132244", "bytes": 68}),
+            ),
+            (
+                Request::OpenScreenshot {
+                    name: "screenshot-20261204-132244.png".into(),
+                },
+                json!({"op": "open_screenshot", "name": "screenshot-20261204-132244.png"}),
+            ),
+            (Request::QuickStatus {}, json!({"op": "quick_status"})),
+            (
+                Request::SetVolume { percent: 100 },
+                json!({"op": "set_volume", "percent": 100}),
+            ),
+            (
+                Request::StepVolume { delta: -5 },
+                json!({"op": "step_volume", "delta": -5}),
+            ),
+            (Request::ToggleMute {}, json!({"op": "toggle_mute"})),
+            (Request::ToggleMicMute {}, json!({"op": "toggle_mic_mute"})),
+            (
+                Request::SetBrightness { percent: 80 },
+                json!({"op": "set_brightness", "percent": 80}),
+            ),
+            (
+                Request::StepBrightness { delta: -15 },
+                json!({"op": "step_brightness", "delta": -15}),
+            ),
+            (
+                Request::SetWifiPower { powered: false },
+                json!({"op": "set_wifi_power", "powered": false}),
+            ),
+            (
+                Request::SetBluetoothPower { powered: true },
+                json!({"op": "set_bluetooth_power", "powered": true}),
+            ),
+            (
+                Request::Power {
+                    action: PowerAct::Sleep,
+                },
+                json!({"op": "power", "action": "suspend"}),
+            ),
+            (
+                Request::Power {
+                    action: PowerAct::Restart,
+                },
+                json!({"op": "power", "action": "reboot"}),
+            ),
+            (
+                Request::Power { action: PowerAct::Off },
+                json!({"op": "power", "action": "poweroff"}),
+            ),
+        ]
+    }
+
+    fn person_requests_and_their_lines() -> Vec<(PersonRequest, Value)> {
+        vec![
+            (
+                PersonRequest::Launch {
+                    desktop: FOOT.into(),
+                    args: Vec::new(),
+                },
+                json!({"op": "launch", "desktop": FOOT}),
+            ),
+            (
+                PersonRequest::Launch {
+                    desktop: FOOT.into(),
+                    args: vec!["/home/alex/notes.md".into()],
+                },
+                json!({"op": "launch", "desktop": FOOT, "args": ["/home/alex/notes.md"]}),
+            ),
+            (
+                PersonRequest::SaveDrawerPlace {
+                    fraction: Some(0.5),
+                    popped: true,
+                },
+                json!({"op": "save_drawer_place", "fraction": 0.5, "popped": true}),
+            ),
+            (
+                PersonRequest::SaveDrawerPlace {
+                    fraction: None,
+                    popped: false,
+                },
+                json!({"op": "save_drawer_place", "fraction": null, "popped": false}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_request_is_written_as_the_line_its_client_wrote_by_hand_and_read_back() {
+        let pairs = requests_and_their_lines();
+        let covered: BTreeSet<usize> = pairs.iter().map(|(request, _)| variant(request)).collect();
+        assert_eq!(covered, (0..REQUEST_VARIANTS).collect::<BTreeSet<_>>());
+        for (request, line) in pairs {
+            assert_eq!(serde_json::to_value(&request).unwrap(), line, "{request:?}");
+            let written = serde_json::to_string(&request).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&written).unwrap(), line, "{written}");
+            assert_eq!(serde_json::from_str::<Request>(&written).unwrap(), request, "{written}");
+            assert_eq!(
+                serde_json::from_value::<Request>(line.clone()).unwrap(),
+                request,
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_person_request_is_written_as_the_request_of_the_same_name() {
+        for (request, line) in person_requests_and_their_lines() {
+            assert_eq!(serde_json::to_value(&request).unwrap(), line, "{request:?}");
+            assert_eq!(serde_json::from_value::<PersonRequest>(line.clone()).unwrap(), request);
+            let of_the_same_name = match request {
+                PersonRequest::Launch { desktop, args } => Request::Launch { desktop, args },
+                PersonRequest::SaveDrawerPlace { fraction, popped } => Request::SaveDrawerPlace { fraction, popped },
+            };
+            assert_eq!(serde_json::to_value(of_the_same_name).unwrap(), line);
+        }
+    }
+
+    #[test]
+    fn a_theme_applied_with_no_background_names_none_and_a_null_one_is_refused() {
+        let written = serde_json::to_string(&Request::ApplyTheme {
+            id: "nord".into(),
+            background: None,
+        })
+        .unwrap();
+        assert!(!written.contains("background"), "{written}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&written)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(
+            serde_json::from_value::<Request>(json!({"op": "apply_theme", "id": "nord", "background": null})).is_err()
+        );
+        assert!(
+            serde_json::from_value::<Request>(json!({"op": "apply_theme", "id": "nord", "background": 7})).is_err()
+        );
+        assert!(serde_json::from_value::<Request>(json!({"op": "apply_theme"})).is_err());
+    }
+
+    #[test]
+    fn a_launch_with_no_arguments_names_none_and_one_read_without_them_has_none() {
+        let launch = Request::Launch {
+            desktop: FOOT.into(),
+            args: Vec::new(),
+        };
+        let written = serde_json::to_string(&launch).unwrap();
+        assert!(!written.contains("args"), "{written}");
+        assert_eq!(
+            serde_json::from_value::<Request>(json!({"op": "launch", "desktop": FOOT, "args": []})).unwrap(),
+            launch
+        );
+        assert_eq!(
+            serde_json::from_value::<PersonRequest>(json!({"op": "launch", "desktop": FOOT})).unwrap(),
+            PersonRequest::Launch {
+                desktop: FOOT.into(),
+                args: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_saved_drawer_place_always_names_its_fraction_and_reads_a_missing_one_as_none() {
+        let written = serde_json::to_string(&Request::SaveDrawerPlace {
+            fraction: None,
+            popped: true,
+        })
+        .unwrap();
+        assert!(written.contains("\"fraction\":null"), "{written}");
+        assert_eq!(
+            serde_json::from_value::<Request>(json!({"op": "save_drawer_place", "popped": true})).unwrap(),
+            Request::SaveDrawerPlace {
+                fraction: None,
+                popped: true,
+            }
+        );
+        assert!(serde_json::from_value::<Request>(json!({"op": "save_drawer_place", "fraction": 0.4})).is_err());
+
+        let written = serde_json::to_string(&PersonRequest::SaveDrawerPlace {
+            fraction: None,
+            popped: true,
+        })
+        .unwrap();
+        assert_eq!(written, r#"{"op":"save_drawer_place","fraction":null,"popped":true}"#);
+        assert_eq!(
+            serde_json::from_value::<PersonRequest>(json!({"op": "save_drawer_place", "popped": true})).unwrap(),
+            PersonRequest::SaveDrawerPlace {
+                fraction: None,
+                popped: true,
+            }
+        );
+        assert!(serde_json::from_value::<PersonRequest>(json!({"op": "save_drawer_place", "fraction": 0.4})).is_err());
+    }
+
+    #[test]
+    fn a_saved_drawer_place_reads_the_same_with_its_fraction_null_or_left_out() {
+        use crate::lever::DrawerPlace;
+        for popped in [false, true] {
+            let null = format!(r#"{{"fraction":null,"popped":{popped}}}"#);
+            let left_out = format!(r#"{{"popped":{popped}}}"#);
+            let place = DrawerPlace { fraction: None, popped };
+            for file in [&null, &left_out] {
+                assert_eq!(DrawerPlace::from_slice_lenient(file.as_bytes()), Some(place), "{file}");
+                assert_eq!(
+                    DrawerPlace::from_value(&serde_json::from_str(file).unwrap()),
+                    place,
+                    "{file}"
+                );
+                assert_eq!(serde_json::from_str::<DrawerPlace>(file).unwrap(), place, "{file}");
+                let reply: Reply<SavedDrawerPlace> =
+                    serde_json::from_str(&format!(r#"{{"ok":true,"place":{file}}}"#)).unwrap();
+                let Reply::Accepted(SavedDrawerPlace { place: Some(saved) }) = reply else {
+                    panic!("{file}");
+                };
+                assert_eq!(DrawerPlace::from_value(&saved), place, "{file}");
+            }
+        }
+        let wide = DrawerPlace {
+            fraction: Some(0.38),
+            popped: true,
+        };
+        let file = r#"{"fraction":0.38,"popped":true}"#;
+        assert_eq!(DrawerPlace::from_slice_lenient(file.as_bytes()), Some(wide));
+        assert_eq!(serde_json::from_str::<DrawerPlace>(file).unwrap(), wide);
+    }
+
+    #[test]
+    fn a_request_with_an_unknown_field_an_unknown_op_or_a_wrong_type_is_refused() {
+        let with_extra = |line: &Value| {
+            let mut line = line.clone();
+            line["extra"] = json!(true);
+            line
+        };
+        for (_, line) in requests_and_their_lines() {
+            let line = with_extra(&line);
+            assert!(serde_json::from_value::<Request>(line.clone()).is_err(), "{line}");
+        }
+        for (_, line) in person_requests_and_their_lines() {
+            let line = with_extra(&line);
+            assert!(serde_json::from_value::<PersonRequest>(line.clone()).is_err(), "{line}");
+        }
+        for line in [
+            json!({"op": "run", "command": "sh"}),
+            json!({"desktop": FOOT}),
+            json!({"op": "launch", "desktop": FOOT, "uid": 0}),
+            json!({"op": "launch", "desktop": 1}),
+            json!({"op": "appearance", "path": "/etc/shadow"}),
+            json!({"op": "set_volume", "percent": -5}),
+            json!({"op": "set_brightness", "percent": "50"}),
+            json!({"op": "set_wifi_power", "powered": "yes"}),
+            json!({"op": "power", "action": "rm -rf /"}),
+            json!({"op": "power", "action": "Suspend"}),
+            json!("appearance"),
+        ] {
+            assert!(serde_json::from_value::<Request>(line.clone()).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_persons_socket_reads_a_launch_and_a_drawer_place_to_save_and_nothing_else_the_shells_socket_reads() {
+        for (request, line) in requests_and_their_lines() {
+            let read = serde_json::from_value::<PersonRequest>(line.clone());
+            assert_eq!(
+                read.is_ok(),
+                matches!(request, Request::Launch { .. } | Request::SaveDrawerPlace { .. }),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_power_act_is_written_as_its_word() {
+        for (action, word, line) in [
+            (PowerAct::Sleep, "suspend", r#"{"op":"power","action":"suspend"}"#),
+            (PowerAct::Restart, "reboot", r#"{"op":"power","action":"reboot"}"#),
+            (PowerAct::Off, "poweroff", r#"{"op":"power","action":"poweroff"}"#),
+        ] {
+            assert_eq!(power_word(action), word);
+            let request = Request::Power { action };
+            assert_eq!(serde_json::to_string(&request).unwrap(), line);
+            assert_eq!(
+                serde_json::to_value(&request).unwrap(),
+                json!({"op": "power", "action": word})
+            );
+            assert_eq!(serde_json::from_str::<Request>(line).unwrap(), request);
+            assert_eq!(
+                serde_json::from_value::<Request>(json!({"op": "power", "action": word})).unwrap(),
+                request
+            );
+            assert_eq!(
+                serde_json::from_value::<Request>(json!({"op": "power", "action": {word: null}})).unwrap(),
+                request
+            );
+            let name = action.name();
+            assert_ne!(name, word);
+            assert_eq!(
+                serde_json::from_value::<Request>(json!({"op": "power", "action": name}))
+                    .unwrap_err()
+                    .to_string(),
+                format!("unknown variant `{name}`, expected one of `suspend`, `reboot`, `poweroff`")
+            );
+        }
+        for (action, refusal) in [
+            (json!(0), "invalid type: integer `0`, expected string or map"),
+            (json!(null), "invalid type: null, expected string or map"),
+            (json!({"suspend": 1}), "invalid type: integer `1`, expected unit"),
+            (json!({}), "invalid value: map, expected map with a single key"),
+            (
+                json!("Suspend"),
+                "unknown variant `Suspend`, expected one of `suspend`, `reboot`, `poweroff`",
+            ),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<Request>(json!({"op": "power", "action": action}))
+                    .unwrap_err()
+                    .to_string(),
+                refusal
+            );
+        }
+    }
+
+    #[test]
+    fn each_socket_is_where_the_launcher_service_binds_it() {
+        assert_eq!(SHELL_SOCKET, "/run/crowbar-launch/socket");
+        assert_eq!(SOCKET_ENV, "CROWBAR_LAUNCH_SOCKET");
+        assert_eq!(
+            person_socket(1003),
+            PathBuf::from("/run/user/1003/crowbar-launcher/socket")
+        );
+    }
+
+    #[test]
+    fn a_callers_socket_is_the_one_named_then_the_runtime_directorys_then_the_accounts() {
+        let named = Some(OsString::from("/tmp/elsewhere/socket"));
+        let runtime = Some(OsString::from("/run/user/1003"));
+        assert_eq!(
+            socket_for_caller(named.clone(), runtime.clone(), 1000),
+            PathBuf::from("/tmp/elsewhere/socket")
+        );
+        assert_eq!(
+            socket_for_caller(named, None, 1000),
+            PathBuf::from("/tmp/elsewhere/socket")
+        );
+        for unset in [None, Some(OsString::new())] {
+            assert_eq!(
+                socket_for_caller(unset.clone(), runtime.clone(), 1000),
+                person_socket(1003)
+            );
+            assert_eq!(
+                socket_for_caller(unset.clone(), Some(OsString::from("/tmp/runtime")), 1000),
+                PathBuf::from("/tmp/runtime/crowbar-launcher/socket")
+            );
+            assert_eq!(socket_for_caller(unset.clone(), None, 1000), person_socket(1000));
+            assert_eq!(
+                socket_for_caller(unset, Some(OsString::new()), 1000),
+                person_socket(1000)
+            );
+        }
+    }
+
+    #[test]
+    fn the_limits_are_the_ones_both_ends_held_before_they_shared_them() {
+        assert_eq!(MAX_SHELL_REQUEST_BYTES, 4096);
+        assert_eq!(MAX_PERSON_REQUEST_BYTES, 64 * 1024);
+        assert_eq!(MAX_REPLY_BYTES, 65_537);
+        assert_eq!(MAX_THEMES_REPLY_BYTES, 524_288);
+        assert_eq!(MAX_ENTRIES_REPLY_BYTES, 4_194_304);
+        assert_eq!(ICON_EDGE, 48);
+        assert_eq!(MAX_LAUNCH_ARGS, 64);
+        assert_eq!(MAX_LAUNCH_ARG_BYTES, 4096);
+        assert_eq!(LAUNCH_TIMEOUT, Duration::from_secs(8));
+        assert_eq!(MAX_DOCK_PINS, 32);
+    }
+
+    #[test]
+    fn the_sign_in_desktop_entry_is_the_one_base_installs() {
+        assert_eq!(
+            AGENT_SIGN_IN_DESKTOP,
+            "/usr/share/applications/com.crowbaros.AgentSignIn.desktop"
+        );
+    }
+
+    #[test]
+    fn zero_arg_requests_use_struct_variants_and_reject_extra_fields() {
+        for op in [
+            "themes",
+            "cycle_background",
+            "appearance",
+            "wallpaper_info",
+            "input_preferences",
+            "power_preferences",
+            "drawer_place",
+            "dock_pins",
+            "launcher_entries",
+            "quick_status",
+            "toggle_mute",
+            "toggle_mic_mute",
+        ] {
+            let err = serde_json::from_value::<Request>(json!({ "op": op, "extra": true }));
+            assert!(err.is_err(), "{op} must reject unknown fields");
+        }
+
+        let src = include_str!("launcher.rs");
+        for enum_head in ["enum Request {", "enum PersonRequest {"] {
+            let body = src.split_once(enum_head).unwrap().1;
+            let mut depth = 1usize;
+            let mut prev_non_ws = '{';
+            let mut chars = body.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c == '/' && chars.peek() == Some(&'/') {
+                    for nc in chars.by_ref() {
+                        if nc == '\n' {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                if c == '"' {
+                    while let Some(sc) = chars.next() {
+                        if sc == '\\' {
+                            let _ = chars.next();
+                        } else if sc == '"' {
+                            break;
+                        }
+                    }
+                    prev_non_ws = '"';
+                    continue;
+                }
+                if c == '#' && chars.peek() == Some(&'[') {
+                    chars.next();
+                    let mut bracket = 1usize;
+                    while let Some(ac) = chars.next() {
+                        if ac == '"' {
+                            while let Some(sc) = chars.next() {
+                                if sc == '\\' {
+                                    let _ = chars.next();
+                                } else if sc == '"' {
+                                    break;
+                                }
+                            }
+                        } else if ac == '[' {
+                            bracket += 1;
+                        } else if ac == ']' {
+                            bracket -= 1;
+                            if bracket == 0 {
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                match c {
+                    '{' => {
+                        depth += 1;
+                        prev_non_ws = '{';
+                    }
+                    '}' => {
+                        assert!(
+                            !(depth == 1 && prev_non_ws != '{' && prev_non_ws != ',' && prev_non_ws != '}'),
+                            "{enum_head} contains a non-struct variant"
+                        );
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                        prev_non_ws = '}';
+                    }
+                    ',' if depth == 1 => {
+                        assert_eq!(
+                            prev_non_ws, '}',
+                            "{enum_head} variants must use struct syntax `{{}}` so serde deny_unknown_fields applies"
+                        );
+                        prev_non_ws = ',';
+                    }
+                    c if !c.is_whitespace() => prev_non_ws = c,
+                    _ => {}
+                }
+            }
+            assert_eq!(depth, 0);
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    struct Header {
+        revision: String,
+        width: u32,
+        height: u32,
+    }
+
+    fn header() -> Header {
+        Header {
+            revision: REVISION.into(),
+            width: 2,
+            height: 1,
+        }
+    }
+
+    fn accepted<T: Serialize>(body: T) -> Value {
+        Reply::Accepted(body).to_value()
+    }
+
+    fn read<T: DeserializeOwned>(reply: Value) -> Result<Reply<T>, String> {
+        serde_json::from_value(reply).map_err(|error| error.to_string())
+    }
+
+    fn audio() -> AudioStatus {
+        AudioStatus::available(70, false, "Studio Monitors".into(), true, true)
+    }
+
+    fn wifi() -> WifiStatus {
+        WifiStatus::available(true, Some("StudioWifi".into()), "/net/connman/iwd/0/3".into())
+    }
+
+    fn bluetooth() -> BluetoothStatus {
+        BluetoothStatus::available(false, "/org/bluez/hci0".into())
+    }
+
+    fn brightness() -> BrightnessStatus {
+        BrightnessStatus::available(50, "amdgpu_bl0".into())
+    }
+
+    fn entries() -> LauncherEntries {
+        LauncherEntries {
+            entries: vec![
+                PersonEntry::unlisted("gone.desktop".into()),
+                PersonEntry::listed(
+                    "mine.desktop".into(),
+                    "/home/alex/.local/share/applications/mine.desktop".into(),
+                    "[Desktop Entry]\n".into(),
+                ),
+            ],
+            icons: BTreeMap::from([(
+                "mine".to_string(),
+                WireIcon {
+                    width: 48,
+                    height: 48,
+                    rgba: "AAAA".into(),
+                },
+            )]),
+            omitted: 2,
+            deferred: 1,
+        }
+    }
+
+    #[test]
+    fn every_reply_is_written_as_the_launcher_service_wrote_it_by_hand() {
+        let saved = json!({"schema_version": 1, "layout": "gb"});
+        for (written, line) in [
+            (accepted(Done {}), json!({"ok": true})),
+            (
+                Reply::<Done>::refused("Theme not found.").to_value(),
+                json!({"ok": false, "error": "Theme not found."}),
+            ),
+            (
+                accepted(Themes {
+                    active: json!({"theme_id": "nord", "background_path": null}),
+                    themes: vec![json!({"id": "nord"}), json!({"id": "fixture"})],
+                }),
+                json!({
+                    "ok": true,
+                    "active": {"theme_id": "nord", "background_path": null},
+                    "themes": [{"id": "nord"}, {"id": "fixture"}],
+                }),
+            ),
+            (
+                accepted(SavedPreferences {
+                    preferences: Some(saved.clone()),
+                }),
+                json!({"ok": true, "preferences": saved}),
+            ),
+            (
+                accepted(SavedPreferences { preferences: None }),
+                json!({"ok": true, "preferences": null}),
+            ),
+            (
+                accepted(WallpaperInfo::of(Some(header()))),
+                json!({"ok": true, "wallpaper": {"revision": REVISION, "width": 2, "height": 1}}),
+            ),
+            (
+                accepted(WallpaperInfo::<Header>::of(None)),
+                json!({"ok": true, "wallpaper": null}),
+            ),
+            (
+                accepted(WallpaperData::of(header(), "Q0JXUA==".into())),
+                json!({
+                    "ok": true,
+                    "wallpaper": {"revision": REVISION, "width": 2, "height": 1},
+                    "data": "Q0JXUA==",
+                }),
+            ),
+            (
+                accepted(SavedDrawerPlace {
+                    place: Some(json!({"fraction": null, "popped": true})),
+                }),
+                json!({"ok": true, "place": {"fraction": null, "popped": true}}),
+            ),
+            (
+                accepted(SavedDrawerPlace { place: None }),
+                json!({"ok": true, "place": null}),
+            ),
+            (
+                accepted(SavedDockPins {
+                    pins: Some(json!({"pins": ["foot.desktop"]})),
+                }),
+                json!({"ok": true, "pins": {"pins": ["foot.desktop"]}}),
+            ),
+            (
+                accepted(SavedDockPins { pins: None }),
+                json!({"ok": true, "pins": null}),
+            ),
+            (
+                accepted(entries()),
+                json!({
+                    "ok": true,
+                    "entries": [
+                        {"id": "gone.desktop", "hidden": true},
+                        {
+                            "id": "mine.desktop",
+                            "path": "/home/alex/.local/share/applications/mine.desktop",
+                            "text": "[Desktop Entry]\n",
+                        },
+                    ],
+                    "icons": {"mine": {"width": 48, "height": 48, "rgba": "AAAA"}},
+                    "omitted": 2,
+                    "deferred": 1,
+                }),
+            ),
+            (
+                accepted(LauncherEntries::default()),
+                json!({"ok": true, "entries": [], "icons": {}, "omitted": 0, "deferred": 0}),
+            ),
+            (
+                accepted(ScreenshotSaved {
+                    name: "screenshot-20261204-132244.png".into(),
+                }),
+                json!({"ok": true, "name": "screenshot-20261204-132244.png"}),
+            ),
+            (
+                accepted(QuickStatus {
+                    audio: audio(),
+                    wifi: wifi(),
+                    bluetooth: bluetooth(),
+                    brightness: brightness(),
+                }),
+                json!({
+                    "ok": true,
+                    "audio": {
+                        "available": true,
+                        "volume": 70,
+                        "muted": false,
+                        "sink_name": "Studio Monitors",
+                        "mic_available": true,
+                        "mic_muted": true,
+                    },
+                    "wifi": {
+                        "available": true,
+                        "powered": true,
+                        "ssid": "StudioWifi",
+                        "device_path": "/net/connman/iwd/0/3",
+                    },
+                    "bluetooth": {"available": true, "powered": false, "adapter_path": "/org/bluez/hci0"},
+                    "brightness": {"available": true, "percent": 50, "device": "amdgpu_bl0"},
+                }),
+            ),
+            (
+                accepted(QuickStatus {
+                    audio: AudioStatus::unavailable(),
+                    wifi: WifiStatus::unavailable(),
+                    bluetooth: BluetoothStatus::unavailable(),
+                    brightness: BrightnessStatus::unavailable(),
+                }),
+                json!({
+                    "ok": true,
+                    "audio": {"available": false},
+                    "wifi": {"available": false},
+                    "bluetooth": {"available": false},
+                    "brightness": {"available": false},
+                }),
+            ),
+            (
+                accepted(AudioReply { audio: audio() }),
+                json!({"ok": true, "audio": {
+                    "available": true,
+                    "volume": 70,
+                    "muted": false,
+                    "sink_name": "Studio Monitors",
+                    "mic_available": true,
+                    "mic_muted": true,
+                }}),
+            ),
+            (
+                accepted(BrightnessReply {
+                    brightness: brightness(),
+                }),
+                json!({"ok": true, "brightness": {"available": true, "percent": 50, "device": "amdgpu_bl0"}}),
+            ),
+            (
+                accepted(WifiReply {
+                    wifi: WifiStatus::available(false, None, "/net/connman/iwd/0/3".into()),
+                }),
+                json!({"ok": true, "wifi": {
+                    "available": true,
+                    "powered": false,
+                    "ssid": null,
+                    "device_path": "/net/connman/iwd/0/3",
+                }}),
+            ),
+            (
+                accepted(BluetoothReply { bluetooth: bluetooth() }),
+                json!({"ok": true, "bluetooth": {"available": true, "powered": false, "adapter_path": "/org/bluez/hci0"}}),
+            ),
+        ] {
+            assert_eq!(written, line);
+        }
+    }
+
+    #[test]
+    fn a_reply_the_launcher_service_writes_is_read_back_as_it_was() {
+        fn back<T: Serialize + DeserializeOwned + PartialEq + fmt::Debug>(body: T) {
+            let line = serde_json::to_string(&Reply::Accepted(&body)).unwrap();
+            assert_eq!(serde_json::from_str::<Reply<T>>(&line).unwrap(), Reply::Accepted(body));
+        }
+        back(Done {});
+        back(Themes {
+            active: json!({"theme_id": "nord"}),
+            themes: vec![json!({"id": "nord"})],
+        });
+        back(SavedPreferences {
+            preferences: Some(json!({"layout": "gb"})),
+        });
+        back(SavedPreferences { preferences: None });
+        back(WallpaperInfo::of(Some(header())));
+        back(WallpaperInfo::<Header>::of(None));
+        back(WallpaperData::of(header(), "Q0JXUA==".into()));
+        back(SavedDrawerPlace {
+            place: Some(json!({"fraction": 0.5, "popped": false})),
+        });
+        back(SavedDockPins { pins: None });
+        back(entries());
+        back(ScreenshotSaved {
+            name: "screenshot-20261204-132244.png".into(),
+        });
+        back(QuickStatus {
+            audio: audio(),
+            wifi: wifi(),
+            bluetooth: bluetooth(),
+            brightness: brightness(),
+        });
+        back(QuickStatus::default());
+        back(AudioReply { audio: audio() });
+        back(BrightnessReply {
+            brightness: brightness(),
+        });
+        back(WifiReply { wifi: wifi() });
+        back(BluetoothReply { bluetooth: bluetooth() });
+        assert_eq!(
+            read::<Done>(Reply::<Done>::refused("Theme not found.").to_value()),
+            Ok(Reply::refused("Theme not found."))
+        );
+    }
+
+    #[test]
+    fn a_reply_is_accepted_only_when_its_ok_is_true_and_a_refusal_keeps_whatever_error_it_held() {
+        for (reply, error) in [
+            (json!({"ok": false, "error": "no"}), json!("no")),
+            (json!({"ok": false, "error": {"code": 5}}), json!({"code": 5})),
+            (json!({"ok": false}), Value::Null),
+            (json!({"error": "no"}), json!("no")),
+            (json!({"ok": "true", "audio": {"available": true}}), Value::Null),
+            (json!({"ok": 1, "error": 5}), json!(5)),
+            (json!({"ok": null}), Value::Null),
+            (json!([true]), Value::Null),
+            (json!(["ok", true]), Value::Null),
+            (json!("ok"), Value::Null),
+            (json!(true), Value::Null),
+            (Value::Null, Value::Null),
+        ] {
+            assert_eq!(read::<AudioReply>(reply.clone()), Ok(Reply::Refused(error)), "{reply}");
+        }
+        assert_eq!(
+            read::<Done>(json!({"ok": true, "error": "kept out"})),
+            Ok(Reply::Accepted(Done {}))
+        );
+        assert_eq!(
+            read::<Done>(json!({"ok": true, "name": 7, "more": []})),
+            Ok(Reply::Accepted(Done {}))
+        );
+    }
+
+    #[test]
+    fn a_status_part_reads_what_is_of_its_type_and_takes_the_rest_as_none() {
+        let status_of = |reply: Value| match read::<QuickStatus>(reply) {
+            Ok(Reply::Accepted(status)) => status,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(status_of(json!({"ok": true})), QuickStatus::default());
+        assert_eq!(
+            status_of(json!({"ok": true, "audio": null, "wifi": [], "bluetooth": "on", "brightness": 80})),
+            QuickStatus::default()
+        );
+        assert_eq!(
+            status_of(json!({
+                "ok": true,
+                "audio": [true, 70, false, "Speakers", true, true],
+                "wifi": [true, true, "StudioWifi", "/net/connman/iwd/0/3"],
+                "bluetooth": [true, true, "/org/bluez/hci0"],
+                "brightness": [true, 80, "amdgpu_bl0"],
+            })),
+            QuickStatus::default()
+        );
+        assert_eq!(
+            status_of(json!({
+                "ok": true,
+                "audio": {
+                    "available": true, "volume": "loud", "muted": 1, "sink_name": 7,
+                    "mic_available": null, "mic_muted": "no", "balance": 0.5,
+                },
+                "wifi": {"available": "yes", "powered": true, "ssid": 7, "device_path": 3},
+                "bluetooth": {"available": true, "powered": 1, "adapter_path": null},
+                "brightness": {"available": true, "percent": 70.5, "device": 9},
+                "battery": {"available": false},
+            })),
+            QuickStatus {
+                audio: AudioStatus {
+                    available: true,
+                    ..Default::default()
+                },
+                wifi: WifiStatus {
+                    powered: Some(true),
+                    ..Default::default()
+                },
+                bluetooth: BluetoothStatus {
+                    available: true,
+                    ..Default::default()
+                },
+                brightness: BrightnessStatus {
+                    available: true,
+                    ..Default::default()
+                },
+            }
+        );
+        let status = status_of(json!({
+            "ok": true,
+            "audio": {"available": true, "volume": 4_294_967_297_u64, "mic_muted": true},
+            "wifi": {"available": true, "ssid": null},
+            "brightness": {"available": true, "percent": -3},
+        }));
+        assert_eq!(status.audio.volume, Some(4_294_967_297));
+        assert_eq!(status.audio.mic_muted, Some(true));
+        assert_eq!(status.audio.muted, None);
+        assert_eq!(status.wifi.ssid, None);
+        assert_eq!(status.brightness.percent, None);
+        assert_eq!(
+            read::<AudioReply>(json!({"ok": true})),
+            Ok(Reply::Accepted(AudioReply::default()))
+        );
+        assert_eq!(
+            read::<WifiReply>(json!({"ok": true, "wifi": 7})),
+            Ok(Reply::Accepted(WifiReply::default()))
+        );
+    }
+
+    #[test]
+    fn a_field_left_out_a_null_and_a_value_are_told_apart_where_the_shell_tells_them_apart() {
+        let on_no_network = serde_json::to_value(WifiStatus::available(true, None, "/net/connman/iwd/0/3".into()))
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .clone();
+        assert_eq!(on_no_network.get("ssid"), Some(&Value::Null));
+        let no_adapter = serde_json::to_value(WifiStatus::unavailable()).unwrap();
+        assert_eq!(no_adapter, json!({"available": false}));
+
+        assert_eq!(
+            read::<WallpaperInfo<Header>>(json!({"ok": true})),
+            Ok(Reply::Accepted(WallpaperInfo { wallpaper: None }))
+        );
+        assert_eq!(
+            read::<WallpaperInfo<Header>>(json!({"ok": true, "wallpaper": null})),
+            Ok(Reply::Accepted(WallpaperInfo::of(None)))
+        );
+        assert_eq!(
+            read::<WallpaperInfo<Header>>(json!({"ok": true, "wallpaper": {"revision": REVISION, "width": 2}})),
+            Err("missing field `height`".to_string())
+        );
+        assert_eq!(
+            read::<WallpaperInfo<Header>>(json!({"ok": true, "wallpaper": 5})),
+            Err("invalid type: integer `5`, expected struct Header".to_string())
+        );
+
+        assert_eq!(
+            read::<WallpaperData<Header>>(json!({"ok": true, "data": ""})),
+            Ok(Reply::Accepted(WallpaperData {
+                wallpaper: None,
+                data: Some(String::new()),
+            }))
+        );
+        assert_eq!(
+            read::<WallpaperData<Header>>(json!({"ok": true, "wallpaper": 5, "data": 5})),
+            Ok(Reply::Accepted(WallpaperData {
+                wallpaper: None,
+                data: None,
+            }))
+        );
+
+        for (reply, place) in [
+            (json!({"ok": true}), None),
+            (json!({"ok": true, "place": null}), None),
+            (
+                json!({"ok": true, "place": {"fraction": null, "popped": true}}),
+                Some(json!({"fraction": null, "popped": true})),
+            ),
+            (json!({"ok": true, "place": 7}), Some(json!(7))),
+        ] {
+            assert_eq!(
+                read::<SavedDrawerPlace>(reply.clone()),
+                Ok(Reply::Accepted(SavedDrawerPlace { place })),
+                "{reply}"
+            );
+        }
+        assert_eq!(
+            read::<SavedPreferences>(json!({"ok": true})),
+            Ok(Reply::Accepted(SavedPreferences { preferences: None }))
+        );
+        assert_eq!(
+            read::<SavedDockPins>(json!({"ok": true, "pins": "foot.desktop"})),
+            Ok(Reply::Accepted(SavedDockPins {
+                pins: Some(json!("foot.desktop")),
+            }))
+        );
+        assert_eq!(
+            read::<ScreenshotSaved>(json!({"ok": true, "name": 7})),
+            Ok(Reply::Accepted(ScreenshotSaved::default()))
+        );
+    }
+
+    #[test]
+    fn launcher_entries_and_themes_are_refused_where_a_reply_lacks_what_they_need() {
+        type Catalog = Themes<Value, Value>;
+        for (reply, error) in [
+            (json!({"ok": true, "icons": {}}), "missing field `entries`"),
+            (json!({"ok": true, "entries": []}), "missing field `icons`"),
+            (
+                json!({"ok": true, "entries": [{"hidden": true}], "icons": {}}),
+                "missing field `id`",
+            ),
+            (
+                json!({"ok": true, "entries": [7], "icons": {}}),
+                "invalid type: integer `7`, expected struct PersonEntry",
+            ),
+            (
+                json!({"ok": true, "entries": [], "icons": {"a": {"width": 48, "height": 48}}}),
+                "missing field `rgba`",
+            ),
+            (
+                json!({"ok": true, "entries": [], "icons": {"a": {"width": -1, "height": 48, "rgba": ""}}}),
+                "invalid value: integer `-1`, expected usize",
+            ),
+            (
+                json!({"ok": true, "entries": [], "icons": {"a": 7}}),
+                "invalid type: integer `7`, expected struct WireIcon",
+            ),
+        ] {
+            assert_eq!(
+                read::<LauncherEntries>(reply.clone()),
+                Err(error.to_string()),
+                "{reply}"
+            );
+        }
+        assert_eq!(
+            read::<LauncherEntries>(json!({
+                "ok": true,
+                "entries": [["a.desktop", "/a", "text", true], {"id": "b.desktop", "more": 1}],
+                "icons": {"a": [48, 48, ""]},
+                "omitted": "none",
+            })),
+            Ok(Reply::Accepted(LauncherEntries {
+                entries: vec![
+                    PersonEntry {
+                        id: "a.desktop".into(),
+                        path: "/a".into(),
+                        text: "text".into(),
+                        hidden: true,
+                    },
+                    PersonEntry {
+                        id: "b.desktop".into(),
+                        ..Default::default()
+                    },
+                ],
+                icons: BTreeMap::from([(
+                    "a".to_string(),
+                    WireIcon {
+                        width: 48,
+                        height: 48,
+                        rgba: String::new(),
+                    }
+                )]),
+                omitted: 0,
+                deferred: 0,
+            }))
+        );
+        assert_eq!(
+            read::<Catalog>(json!({"ok": true, "themes": []})),
+            Err("missing field `active`".to_string())
+        );
+        assert_eq!(
+            read::<Catalog>(json!({"ok": true, "active": {}})),
+            Err("missing field `themes`".to_string())
+        );
+    }
+
+    #[test]
+    fn a_reply_that_cannot_be_written_as_json_becomes_a_refusal() {
+        use std::os::unix::ffi::OsStringExt;
+        let entry = PersonEntry::listed(
+            "mine.desktop".into(),
+            PathBuf::from(OsString::from_vec(vec![b'/', 0xff])),
+            "text".into(),
+        );
+        let reply = accepted(LauncherEntries {
+            entries: vec![entry],
+            ..Default::default()
+        });
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["error"], "path contains invalid UTF-8 characters");
+        assert_eq!(reply.as_object().unwrap().len(), 2);
+    }
+}

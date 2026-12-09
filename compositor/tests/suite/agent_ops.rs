@@ -180,9 +180,7 @@ fn serve_next_send(client: &mut crowbar_probe::Client, source: u32, payload: &[u
             return;
         }
         client.roundtrip().unwrap();
-        if Instant::now() >= deadline {
-            panic!("timed out waiting for source {source} send");
-        }
+        assert!(Instant::now() < deadline, "timed out waiting for source {source} send");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -296,7 +294,7 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
         .unwrap();
     assert_eq!(missing.reason_str(), Some("not_found"));
 
-    let _shell = setup_drawer(&compositor, &mut shell_control);
+    let shell = setup_drawer(&compositor, &mut shell_control);
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -307,7 +305,7 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
         ),
         r#"{"reply":"ok"}"#
     );
-    drop(_shell);
+    drop(shell);
 
     // Move off workspace 1 to skip visible glide pacing.
     assert_eq!(
@@ -351,7 +349,7 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
         "Agent key must never fire Fulcrum workspace binding"
     );
 
-    let _shell = setup_drawer(&compositor, &mut shell_control);
+    let shell = setup_drawer(&compositor, &mut shell_control);
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -362,7 +360,7 @@ fn non_lever_client_on_thread_socket_drives_shared_window_gets_refusals_and_draw
         ),
         r#"{"reply":"ok"}"#
     );
-    drop(_shell);
+    drop(shell);
     let other_sock = harness.lever.create_thread_socket("t-other").unwrap();
     let mut other = ThreadOpsClient::connect(&other_sock.path).unwrap();
     let in_use = other.key(&win_id, "a", 0).unwrap();
@@ -636,7 +634,7 @@ fn destroying_in_flight_agent_op_cancels_it_cleanly() {
     let mut client = ThreadOpsClient::connect(&thread_sock.path).unwrap();
     let win_id = client.context.window_by_title("CancelWin").unwrap().id.clone();
 
-    let _drawer = setup_drawer(&compositor, &mut shell_control);
+    let drawer = setup_drawer(&compositor, &mut shell_control);
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -647,7 +645,7 @@ fn destroying_in_flight_agent_op_cancels_it_cleanly() {
         ),
         r#"{"reply":"ok"}"#
     );
-    drop(_drawer);
+    drop(drawer);
 
     let op1 = client.start_text(&win_id, &"a".repeat(80), 0).unwrap();
     let busy = client.key(&win_id, "x", 0).unwrap();
@@ -677,7 +675,7 @@ fn context_watcher_survives_unread_burst_and_refresh_recovers() {
         .open_toplevel("InitialTitle", "foot", (300, 200), 0xff22_4466)
         .unwrap();
 
-    let _drawer = setup_drawer(&compositor, &mut shell_control);
+    let drawer = setup_drawer(&compositor, &mut shell_control);
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -686,7 +684,7 @@ fn context_watcher_survives_unread_burst_and_refresh_recovers() {
         ),
         r#"{"reply":"ok"}"#
     );
-    drop(_drawer);
+    drop(drawer);
 
     const {
         assert!(1500 * 880 > fulcrum_wire::socket::MAX_BYTES_OUT);
@@ -745,7 +743,7 @@ fn clipboard_reads_are_capped_per_client_and_respect_shell_reserve() {
     let _prim_src = set_primary_source(&mut app, "text/plain;charset=utf-8");
     app.roundtrip().unwrap();
 
-    let _drawer = setup_drawer(&compositor, &mut shell_control);
+    let drawer = setup_drawer(&compositor, &mut shell_control);
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -754,7 +752,7 @@ fn clipboard_reads_are_capped_per_client_and_respect_shell_reserve() {
         ),
         r#"{"reply":"ok"}"#
     );
-    drop(_drawer);
+    drop(drawer);
 
     let thread_sock = harness.lever.create_thread_socket("t-cap").unwrap();
     let mut client = ThreadOpsClient::connect(&thread_sock.path).unwrap();
@@ -880,7 +878,7 @@ fn human_hold_past_quiet_period_does_not_busy_spin_and_mid_hold_bind_clears_on_e
     let mut client = ThreadOpsClient::connect(&thread_sock.path).unwrap();
     let win_id = client.context.window_by_title("HoldTimerWin").unwrap().id.clone();
 
-    let _drawer = setup_drawer(&compositor, &mut shell_control);
+    let drawer = setup_drawer(&compositor, &mut shell_control);
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -891,7 +889,7 @@ fn human_hold_past_quiet_period_does_not_busy_spin_and_mid_hold_bind_clears_on_e
         ),
         r#"{"reply":"ok"}"#
     );
-    drop(_drawer);
+    drop(drawer);
     assert_eq!(
         ask_reply(
             &mut shell_control,
@@ -978,7 +976,7 @@ fn held_pointer_button_is_released_on_stop_end_turn_revoke_and_lock() {
     let mut client = ThreadOpsClient::connect(&thread_sock.path).unwrap();
     let win_id = client.context.window_by_title("BtnReleaseWin").unwrap().id.clone();
 
-    let _drawer = setup_drawer(&compositor, &mut shell_control);
+    let drawer = setup_drawer(&compositor, &mut shell_control);
     human_press_on_agent(&compositor);
     assert_eq!(
         ask_reply(
@@ -989,7 +987,7 @@ fn held_pointer_button_is_released_on_stop_end_turn_revoke_and_lock() {
         ),
         r#"{"reply":"ok"}"#
     );
-    drop(_drawer);
+    drop(drawer);
 
     let take_button_events = |app: &mut crowbar_probe::Client| -> Vec<(u32, u32)> {
         app.roundtrip().unwrap();

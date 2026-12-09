@@ -547,7 +547,7 @@ fn ask_renders_from_root_owned_fonts_above_overlays_and_cannot_be_themed() {
     rh.send(r#"{"op":"ask","id":"render-1","caller":"person","act":"action: software install\npackages: ripgrep"}"#);
     let shown = wait_for_ask(&compositor);
 
-    let paths = compositor.with(|s| s.ask_loaded_font_paths());
+    let paths = compositor.with(crowbar_compositor::State::ask_loaded_font_paths);
     assert!(!paths.is_empty(), "expected loaded root-owned system fonts");
     for path in &paths {
         assert!(
@@ -728,7 +728,7 @@ fn a_button_held_past_the_end_of_an_ask_leaves_the_pointer_free() {
 #[test]
 fn no_trusted_font_refuses_every_ask() {
     let (compositor, socket) = start_with_root_helper(own_uid());
-    compositor.with(|state| state.ask_forget_fonts_for_tests());
+    compositor.with(crowbar_compositor::State::ask_forget_fonts_for_tests);
     let mut rh = RootHelperClient::connect(&socket);
     let act = "action: software install\npackages: jq";
     rh.send(&format!(
@@ -791,7 +791,7 @@ fn the_wait_starts_when_a_display_shows_the_ask_not_when_it_is_drawn() {
         compositor.with(|state| {
             let number = state.outputs()[0].number;
             state.frame_shown(number);
-        })
+        });
     };
     // Flush SlowDisplay's initial pending frame before raising the ask.
     show_frame();
@@ -1156,7 +1156,7 @@ pub(super) fn open_drawer(compositor: &Compositor) -> crowbar_probe::Client {
 }
 
 /// The drawer, pinned beside the person's work, without the keyboard.
-fn open_drawer_beside_work(compositor: &Compositor) -> crowbar_probe::Client {
+pub(super) fn open_drawer_beside_work(compositor: &Compositor) -> crowbar_probe::Client {
     use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
         anchor::{BOTTOM, RIGHT, TOP},
         keyboard_interactivity::ON_DEMAND,

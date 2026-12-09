@@ -13,22 +13,22 @@ use std::{
 use super::Compositor;
 
 /// The frame that states the version these tests speak.
-pub const VERSION: &str = r#"{"version":1}"#;
+pub(crate) const VERSION: &str = r#"{"version":1}"#;
 
 const SNAPSHOT_EVENT: &str = r#"{"event":"snapshot","#;
 
-pub struct Control {
+pub(crate) struct Control {
     pub stream: UnixStream,
 }
 
 impl Control {
     /// The shell's control channel, past the exchange of versions.
-    pub fn connect(compositor: &Compositor) -> Control {
+    pub(crate) fn connect(compositor: &Compositor) -> Control {
         Control::at(&compositor.dir.join("control"))
     }
 
     /// The channel at `path`, past the exchange of versions.
-    pub fn at(path: &Path) -> Control {
+    pub(crate) fn at(path: &Path) -> Control {
         let mut control = Control::silent(path);
         control.send(VERSION);
         assert_eq!(
@@ -40,7 +40,7 @@ impl Control {
     }
 
     /// The channel at `path`, with nothing said yet.
-    pub fn silent(path: &Path) -> Control {
+    pub(crate) fn silent(path: &Path) -> Control {
         let stream = UnixStream::connect(path).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         Control { stream }
@@ -48,13 +48,13 @@ impl Control {
 
     /// Sends one message as one frame: its length in four bytes, the most
     /// significant first, and then the message.
-    pub fn send(&mut self, message: &str) {
+    pub(crate) fn send(&mut self, message: &str) {
         self.try_send(message).unwrap();
     }
 
     /// Sends one message as one frame, to a compositor that may have closed
     /// the connection already.
-    pub fn try_send(&mut self, message: &str) -> std::io::Result<()> {
+    pub(crate) fn try_send(&mut self, message: &str) -> std::io::Result<()> {
         let mut frame = (message.len() as u32).to_be_bytes().to_vec();
         frame.extend_from_slice(message.as_bytes());
         self.stream.write_all(&frame)
@@ -80,7 +80,7 @@ impl Control {
     /// The next frame's message. None once the compositor has closed the
     /// connection, or when no frame comes before the read gives up: where
     /// the two must be told apart, see [`Control::closed_without_a_word`].
-    pub fn frame(&mut self) -> Option<String> {
+    pub(crate) fn frame(&mut self) -> Option<String> {
         match self.next() {
             Next::Frame(message) => Some(message),
             Next::Closed | Next::Nothing => None,
@@ -88,7 +88,7 @@ impl Control {
     }
 
     /// The next frame, or none within `wait`.
-    pub fn frame_within(&mut self, wait: Duration) -> Option<String> {
+    pub(crate) fn frame_within(&mut self, wait: Duration) -> Option<String> {
         self.stream.set_read_timeout(Some(wait)).unwrap();
         let frame = self.frame();
         self.stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -97,7 +97,7 @@ impl Control {
 
     /// The next message that is not a snapshot event: the shell is sent
     /// those unasked, and passes them over as it does any event.
-    pub fn message(&mut self) -> String {
+    pub(crate) fn message(&mut self) -> String {
         loop {
             let message = self.frame().expect("the compositor sent no frame");
             if !message.starts_with(SNAPSHOT_EVENT) {
@@ -107,7 +107,7 @@ impl Control {
     }
 
     /// The next snapshot event, passing over anything else.
-    pub fn snapshot_event(&mut self) -> String {
+    pub(crate) fn snapshot_event(&mut self) -> String {
         loop {
             let message = self.frame().expect("the compositor sent no frame");
             if message.starts_with(SNAPSHOT_EVENT) {
@@ -117,7 +117,7 @@ impl Control {
     }
 
     /// Sends one request and reads its reply.
-    pub fn ask(&mut self, request: &str) -> String {
+    pub(crate) fn ask(&mut self, request: &str) -> String {
         self.send(request);
         self.message()
     }
@@ -125,7 +125,7 @@ impl Control {
     /// Whether the compositor closes the connection, having sent nothing
     /// but snapshot events first. A connection it leaves open and silent is
     /// not closed.
-    pub fn closed_with_no_reply(&mut self) -> bool {
+    pub(crate) fn closed_with_no_reply(&mut self) -> bool {
         loop {
             match self.next() {
                 Next::Frame(message) if message.starts_with(SNAPSHOT_EVENT) => {}
@@ -137,7 +137,7 @@ impl Control {
 
     /// Whether the compositor closes the connection having sent nothing at
     /// all. A connection it leaves open and silent is not closed.
-    pub fn closed_without_a_word(&mut self) -> bool {
+    pub(crate) fn closed_without_a_word(&mut self) -> bool {
         matches!(self.next(), Next::Closed)
     }
 }

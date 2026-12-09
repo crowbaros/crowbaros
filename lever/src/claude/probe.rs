@@ -4,22 +4,86 @@
 use super::format::{parse_account_auth, sanitize_account_label};
 use super::protocol::initialize_request;
 use super::transport::{prepare_spawn_env, probe_args};
+use crate::harness::AccountProbe;
 use crate::sys::{self, WorkerChild};
+use crowbar_protocol::lever::CLAUDE_CONFIG_DIR_ENV;
 use serde_json::Value;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const MAX_PROBE_BYTES: usize = 512 * 1024;
 const PROBE_REQ_ID: &str = "probe_init";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ClaudeAccountProbe {
-    pub(crate) authenticated: bool,
-    pub(crate) signed_in_as: Option<String>,
-    pub(crate) version: Option<String>,
+/// Environment variables that sign Claude Code in on their own: an API key,
+/// a bearer token for a gateway, or a long-lived token from `claude
+/// setup-token`. Lever's account probe runs without the instance's sensitive
+/// values, so one of these set in the keyring counts as a sign-in.
+pub(crate) const CLAUDE_CODE_SIGNIN_VARS: &[&str] =
+    &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"];
+
+/// Lightweight filesystem check for Claude Code sign-in used for quick startup
+/// probes or when `<program>` cannot run the `initialize` probe directly.
+pub(crate) fn detect_claude_code_signin(
+    env: &[(String, String)],
+    sensitive_env_set: &[String],
+) -> Option<Option<String>> {
+    let explicit_config_dir = env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == CLAUDE_CONFIG_DIR_ENV)
+        .map(|(_, v)| PathBuf::from(v))
+        .filter(|p| !p.as_os_str().is_empty());
+    let home_dir = env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "HOME")
+        .map(|(_, v)| PathBuf::from(v))
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+
+    let email = {
+        let state_json = explicit_config_dir
+            .as_ref()
+            .map(|d| d.join(".claude.json"))
+            .or_else(|| home_dir.as_ref().map(|h| h.join(".claude.json")));
+        state_json
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|v| {
+                v.get("oauthAccount")
+                    .and_then(|a| a.get("emailAddress").or_else(|| a.get("email")))
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(sanitize_account_label)
+            })
+    };
+
+    let has_signin_var = sensitive_env_set
+        .iter()
+        .any(|k| CLAUDE_CODE_SIGNIN_VARS.contains(&k.as_str()))
+        || CLAUDE_CODE_SIGNIN_VARS.iter().any(|key| {
+            env.iter()
+                .rev()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| !v.trim().is_empty())
+                .unwrap_or_else(|| std::env::var(key).is_ok_and(|v| !v.trim().is_empty()))
+        });
+    if has_signin_var {
+        return Some(email);
+    }
+
+    let creds_dir = explicit_config_dir.or_else(|| home_dir.map(|h| h.join(".claude")));
+    if let Some(dir) = creds_dir {
+        let creds = dir.join(".credentials.json");
+        if let Ok(raw) = std::fs::read_to_string(&creds)
+            && let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&raw)
+            && !map.is_empty()
+        {
+            return Some(email);
+        }
+    }
+    None
 }
 
 /// Probes `program` with a short-lived `--no-session-persistence` `initialize`
@@ -30,7 +94,7 @@ pub(crate) fn probe_claude_account(
     extra_args: &[String],
     env: &[(String, String)],
     timeout: Duration,
-) -> Option<ClaudeAccountProbe> {
+) -> Option<AccountProbe> {
     let mut args = probe_args();
     args.extend(extra_args.iter().cloned());
     let (env_set, env_remove) = prepare_spawn_env(env, None, None, true);
@@ -82,7 +146,7 @@ pub(crate) fn probe_claude_account(
     let mut result = None;
     let mut eof = false;
 
-    let parse_line = |line: &[u8]| -> Option<Option<ClaudeAccountProbe>> {
+    let parse_line = |line: &[u8]| -> Option<Option<AccountProbe>> {
         let text = std::str::from_utf8(line).ok()?;
         let val = serde_json::from_str::<Value>(text.trim()).ok()?;
         if val.get("type").and_then(Value::as_str) != Some("control_response") {
@@ -99,7 +163,7 @@ pub(crate) fn probe_claude_account(
                 .get("claude_code_version")
                 .and_then(Value::as_str)
                 .and_then(sanitize_account_label);
-            Some(Some(ClaudeAccountProbe {
+            Some(Some(AccountProbe {
                 authenticated,
                 signed_in_as,
                 version,
@@ -135,22 +199,17 @@ pub(crate) fn probe_claude_account(
         let Some(left) = deadline.checked_duration_since(Instant::now()) else {
             break;
         };
-        let timeout_ms = left.as_millis().min(libc::c_int::MAX as u128) as libc::c_int;
-        let mut pfd = libc::pollfd {
+        let timeout_ms = left.as_millis().clamp(1, libc::c_int::MAX as u128) as libc::c_int;
+        let mut pfd = [libc::pollfd {
             fd: stdout.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
+        }];
+        let Ok(ready) = crate::sys::poll(&mut pfd, timeout_ms) else {
+            break;
         };
-        // SAFETY: polling one valid non-blocking descriptor.
-        let rc = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) };
-        if rc < 0 {
-            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            break;
-        }
-        if rc == 0 {
-            break;
+        if ready == 0 {
+            continue;
         }
         loop {
             match stdout.read(&mut chunk) {
@@ -165,7 +224,7 @@ pub(crate) fn probe_claude_account(
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => {
                     eof = true;
                     break;

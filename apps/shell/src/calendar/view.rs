@@ -4,22 +4,23 @@
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use super::{CalendarMonth, TIMER_PRESETS_SECS, WEEKDAY_HEADERS, month_grid};
-use crate::ui::{
-    ActivePopover, BAR_HEIGHT, Close, Model, NextMonth, PrevMonth, clear_active_popover_if, close_active_popover, layer,
+use crate::{
+    model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
+    ui::{BAR_HEIGHT, Close, NextMonth, PrevMonth, layer},
 };
 
-pub struct CalendarPopover {
+pub(crate) struct CalendarPopover {
     model: Entity<Model>,
     focus: FocusHandle,
     month: CalendarMonth,
 }
 
-impl CalendarPopover {
-    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.read(cx).is_calendar_open() {
+impl Popover for CalendarPopover {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).popover::<Self>().is_some() {
             log::info!("SHELL calendar open=false");
         }
-        clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::Calendar(_)), cx);
+        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         window.remove_window();
         cx.refresh_windows();
     }
@@ -279,8 +280,8 @@ impl Render for CalendarPopover {
     }
 }
 
-pub fn toggle(model: Entity<Model>, cx: &mut App) {
-    if model.read(cx).is_calendar_open() {
+pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
+    if model.read(cx).popover::<CalendarPopover>().is_some() {
         close_active_popover(&model, cx);
         return;
     }
@@ -310,7 +311,7 @@ pub fn toggle(model: Entity<Model>, cx: &mut App) {
     match result {
         Ok(w) => {
             model.update(cx, |m, _| {
-                m.active_popover = Some(ActivePopover::Calendar(w));
+                m.active_popover = Some(ActivePopover::new(w));
             });
             cx.refresh_windows();
         }

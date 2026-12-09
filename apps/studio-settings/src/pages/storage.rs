@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::common::{message_card, page_action_button, page_header, tab_focus};
+use super::common::{PageAction, PageHeader, message_card, page_action_button, page_header, tab_focus};
 use super::{SettingsPage, StorageCollector};
 use crate::Settings;
 use crate::async_state::AsyncState;
@@ -11,7 +11,7 @@ use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TextInput, card, divider, sec
 use gpui::{Context, Div, Entity, FocusHandle, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
-pub struct StoragePage {
+pub(crate) struct StoragePage {
     state: AsyncState<StorageReport>,
     collect: StorageCollector,
     refresh_focus: FocusHandle,
@@ -21,7 +21,7 @@ pub struct StoragePage {
 }
 
 impl StoragePage {
-    pub fn new(collect: StorageCollector, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(collect: StorageCollector, cx: &mut Context<Settings>) -> Self {
         Self {
             state: AsyncState::new(),
             collect,
@@ -79,7 +79,7 @@ impl StoragePage {
                 if let Err(e) = outcome {
                     page.state.error = Some(e);
                 } else if matches!(action, Action::Create) {
-                    page.name.update(cx, |input, cx| input.clear(cx));
+                    page.name.update(cx, crowbar_ui::TextInput::clear);
                 }
                 cx.notify();
             });
@@ -160,19 +160,21 @@ impl SettingsPage for StoragePage {
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let page = div().flex().flex_col().gap_4().child(page_header(
-            "Storage & Snapshots",
-            "Disk space and the layout of your system volume.",
-            "storage-refresh",
-            &self.refresh_focus,
-            self.state.is_loading(),
-            self.state.busy,
-            None,
-            p,
+            PageHeader {
+                title: "Storage & Snapshots",
+                subtitle: "Disk space and the layout of your system volume.",
+                refresh_id: "storage-refresh",
+                refresh_focus: &self.refresh_focus,
+                loading: self.state.is_loading(),
+                disabled: self.state.busy,
+                status_badge: None,
+                p,
+            },
             window,
+            cx,
             |this, _, cx| {
                 this.pages.storage.refresh(cx);
             },
-            cx,
         ));
         let Some(report) = self.state.value() else {
             return if self.state.is_loading() {
@@ -211,18 +213,20 @@ impl SettingsPage for StoragePage {
                         .gap_2()
                         .child(div().flex_1().child(self.name.clone()))
                         .child(page_action_button(
-                            "snapshot-create",
-                            &self.create_focus,
-                            "Create snapshot…",
-                            p,
+                            PageAction {
+                                id: "snapshot-create".into(),
+                                focus: &self.create_focus,
+                                label: "Create snapshot…".into(),
+                                p,
+                                primary: true,
+                                enabled,
+                            },
                             window,
-                            true,
-                            enabled,
+                            cx,
                             |this, _, cx| {
                                 let name = this.pages.storage.name.read(cx).text().to_owned();
                                 this.pages.storage.start(Action::Create, name, cx);
                             },
-                            cx,
                         )),
                 );
                 if inventory.snapshots.is_empty() {
@@ -249,15 +253,17 @@ impl SettingsPage for StoragePage {
                             )
                             .child(
                                 page_action_button(
-                                    ("snapshot-restore", index),
-                                    &self.restore_focus[index],
-                                    "Restore…",
-                                    p,
+                                    PageAction {
+                                        id: ("snapshot-restore", index).into(),
+                                        focus: &self.restore_focus[index],
+                                        label: "Restore…".into(),
+                                        p,
+                                        primary: false,
+                                        enabled,
+                                    },
                                     window,
-                                    false,
-                                    enabled,
-                                    move |this, _, cx| this.pages.storage.start(Action::Rollback, name.clone(), cx),
                                     cx,
+                                    move |this, _, cx| this.pages.storage.start(Action::Rollback, name.clone(), cx),
                                 )
                                 .aria_label(format!("Restore snapshot {}", snapshot.label)),
                             ),

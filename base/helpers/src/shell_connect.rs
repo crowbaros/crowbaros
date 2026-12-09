@@ -7,6 +7,7 @@
 //! and CROWBAR_SHELL_CONTROL_FD.
 
 use crate::sys;
+use crowbar_ipc::shell_control;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
@@ -21,7 +22,7 @@ const SHELL_PROGRAM: &str = "/usr/local/bin/crowbaros-shell";
 /// A connection to the socket at `path`, served by `compositor_uid`. While
 /// the compositor is not yet listening, it tries again, `attempts` times in
 /// all, `delay` apart.
-pub fn connect(path: &Path, compositor_uid: u32, attempts: u32, delay: Duration) -> io::Result<UnixStream> {
+fn connect(path: &Path, compositor_uid: u32, attempts: u32, delay: Duration) -> io::Result<UnixStream> {
     for _ in 0..attempts {
         match UnixStream::connect(path) {
             Ok(channel) => {
@@ -46,7 +47,7 @@ pub fn connect(path: &Path, compositor_uid: u32, attempts: u32, delay: Duration)
 }
 
 /// `crowbar-shell-connect`, as the shell's runit service starts it.
-pub fn main(args: &[String]) -> Result<(), String> {
+pub(crate) fn main(args: &[String]) -> Result<(), String> {
     if !args.is_empty() {
         return Err("usage: crowbar-shell-connect".into());
     }
@@ -66,7 +67,7 @@ pub fn main(args: &[String]) -> Result<(), String> {
     let error = std::process::Command::new(SHELL_PROGRAM)
         .arg0("crowbaros-shell")
         .env("WAYLAND_SOCKET", channels[0].as_raw_fd().to_string())
-        .env("CROWBAR_SHELL_CONTROL_FD", channels[1].as_raw_fd().to_string())
+        .env(shell_control::FD_ENV, channels[1].as_raw_fd().to_string())
         .exec();
     Err(format!("{SHELL_PROGRAM}: {error}"))
 }
@@ -74,23 +75,23 @@ pub fn main(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sys::tests::TempDir;
     use std::os::unix::net::UnixListener;
+    use tempfile::TempDir;
 
     const QUICK: Duration = Duration::from_millis(10);
 
     #[test]
     fn the_shell_connects_to_the_compositors_account() {
-        let dir = TempDir::new();
-        let path = dir.0.join("wayland");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("wayland");
         let _listener = UnixListener::bind(&path).unwrap();
         assert!(connect(&path, crate::sys::uid(), 3, QUICK).is_ok());
     }
 
     #[test]
     fn a_socket_served_by_another_account_is_refused() {
-        let dir = TempDir::new();
-        let path = dir.0.join("wayland");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("wayland");
         let _listener = UnixListener::bind(&path).unwrap();
         let error = connect(&path, crate::sys::uid() + 1, 3, QUICK).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
@@ -98,8 +99,8 @@ mod tests {
 
     #[test]
     fn the_shell_waits_for_the_compositor_and_then_gives_up() {
-        let dir = TempDir::new();
-        let path = dir.0.join("wayland");
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("wayland");
         let started = std::time::Instant::now();
         assert!(connect(&path, crate::sys::uid(), 3, QUICK).is_err());
         assert!(started.elapsed() >= QUICK * 3);

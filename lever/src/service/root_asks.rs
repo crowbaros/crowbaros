@@ -17,30 +17,30 @@
 //! thread's act never falls back to a password.
 
 use super::Service;
-use super::wire::{Effects, PeerReply, RequestOutcome, unix_now};
+use super::wire::{Effects, PeerReply, RequestOutcome, mcp_result, unix_now};
+use crate::actions::IN_TURN_ROOT_WAIT;
 use crate::log::{Event, Log};
 use crate::store::RootAskRecord;
 use crate::sys;
 use crowbar_ipc::frames::{FrameError, FramedStream};
-use crowbar_ipc::root_helper::{MAX_REPLY_FRAME, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest};
+use crowbar_ipc::root_helper::{
+    AskRefusal, BeginError, Exchange, MAX_REPLY_FRAME, RootAct, RootReply, RootRequest, ask_refusal,
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// How long a thread's tool waits within its turn for the person's answer
-/// and the act, before the act is parked. Inside the MCP bridge's 210 s.
-pub const IN_TURN_ROOT_WAIT: Duration = Duration::from_secs(170);
 /// Most acts as root one thread may have waiting at once.
-pub const MAX_ROOT_ASKS_PER_THREAD: usize = 4;
+pub(crate) const MAX_ROOT_ASKS_PER_THREAD: usize = 4;
 /// Most acts as root waiting across every thread: the root helper serves
 /// others too.
-pub const MAX_ROOT_ASKS: usize = 8;
+pub(crate) const MAX_ROOT_ASKS: usize = 8;
 /// How much of an act's output a thread is told: the end of it.
 const MAX_OUTPUT_TAIL: usize = 4096;
 /// How often Lever tries again to send the acts its record keeps, while the
@@ -143,11 +143,17 @@ impl Default for RootAskCoordinator {
 }
 
 impl RootAskCoordinator {
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn set_socket(&mut self, socket: PathBuf) {
         self.socket = socket;
     }
 
     /// The descriptor Lever's poll loop watches for an act's answer.
+    /// The threads of the acts as root that are on their way to the person.
+    pub(super) fn thread_ids(&self) -> impl Iterator<Item = String> + '_ {
+        self.asks.values().map(|ask| ask.record.thread_id.clone())
+    }
+
     pub(super) fn wake_fd(&self) -> Option<RawFd> {
         self.wake_rx.as_ref().map(AsRawFd::as_raw_fd)
     }
@@ -222,7 +228,7 @@ impl RootAskCoordinator {
 
     /// Withdraws every act as root of `thread_id`, returning their records,
     /// the tool calls that wait on them, and whether each had begun.
-    fn withdraw_thread(&mut self, thread_id: &str) -> Vec<(RootAskRecord, Option<u64>, bool)> {
+    pub(super) fn withdraw_thread(&mut self, thread_id: &str) -> Vec<(RootAskRecord, Option<u64>, bool)> {
         let ids: Vec<String> = self
             .asks
             .iter()
@@ -250,19 +256,17 @@ impl RootAskCoordinator {
 /// limit, for its last word. Output is kept to its last [`MAX_OUTPUT_TAIL`]
 /// bytes.
 fn run_root_request(stream: UnixStream, request: &RootRequest, on_running: &mut dyn FnMut()) -> RootOutcome {
-    let mut framed = FramedStream::from_stream(stream, MAX_REPLY_FRAME);
+    let framed = FramedStream::from_stream(stream, MAX_REPLY_FRAME);
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     let lost = |e: FrameError, output: String| RootOutcome::Failed {
         message: format!("Lost the root helper before it answered: {e}"),
         output,
     };
-    if let Err(e) = framed.handshake_before(PROTOCOL_VERSION, deadline) {
-        return lost(e, String::new());
-    }
-    if let Err(e) = framed.write_frame_before(request, deadline) {
-        return lost(e, String::new());
-    }
-    if let Err(e) = framed.set_read_timeout(None) {
+    let mut exchange = match Exchange::begin(framed, request, deadline) {
+        Ok(exchange) => exchange,
+        Err(BeginError::Handshake(e) | BeginError::Request(e)) => return lost(e, String::new()),
+    };
+    if let Err(e) = exchange.wait_without_limit() {
         return RootOutcome::Failed {
             message: format!("Could not wait on the root helper: {e}"),
             output: String::new(),
@@ -270,7 +274,7 @@ fn run_root_request(stream: UnixStream, request: &RootRequest, on_running: &mut 
     }
     let mut output = String::new();
     loop {
-        match framed.read_frame::<RootReply>() {
+        match exchange.next_reply() {
             Ok(RootReply::Running) => on_running(),
             Ok(RootReply::Output { text, .. }) => {
                 output.push_str(&text);
@@ -285,15 +289,13 @@ fn run_root_request(stream: UnixStream, request: &RootRequest, on_running: &mut 
                 };
             }
             Ok(RootReply::Error { code, message }) => {
-                if code == RootErrorCode::PermissionDenied && message.starts_with("Refused at Fulcrum's ask") {
-                    return RootOutcome::Refused;
-                }
-                if code == RootErrorCode::PermissionDenied && message.starts_with("Stopped at Fulcrum's ask") {
-                    return RootOutcome::Stopped;
-                }
-                return RootOutcome::Failed {
-                    message,
-                    output: tail(&output, MAX_OUTPUT_TAIL).to_string(),
+                return match ask_refusal(code, &message) {
+                    Some(AskRefusal::Refused) => RootOutcome::Refused,
+                    Some(AskRefusal::Stopped) => RootOutcome::Stopped,
+                    None => RootOutcome::Failed {
+                        message,
+                        output: tail(&output, MAX_OUTPUT_TAIL).to_string(),
+                    },
                 };
             }
             Ok(RootReply::Status { .. }) => {
@@ -454,23 +456,16 @@ pub(super) fn parse_list(arguments: &Value) -> Result<Vec<RootAct>, String> {
 
 impl Service {
     /// Points Lever at the root helper's socket (tests; Base uses the default).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_root_helper_socket(&mut self, socket: PathBuf) {
         self.root_asks.set_socket(socket);
     }
 
     /// Shortens how long a tool waits within its turn before its act is
     /// parked (tests).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_root_ask_in_turn_wait_for_test(&mut self, wait: Duration) {
         self.root_asks.in_turn_wait = wait;
-    }
-
-    /// The root helper socket Lever reaches.
-    pub fn root_helper_socket(&self) -> &Path {
-        &self.root_asks.socket
-    }
-
-    pub(super) fn root_ask_wake_fd(&self) -> Option<RawFd> {
-        self.root_asks.wake_fd()
     }
 
     /// A thread's tool asks to act as root: one act, or an ordered list of
@@ -484,7 +479,7 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let mcp_error = |text: &str| RequestOutcome {
-            reply: Some(json!({ "reply": "mcp-result", "ok": false, "text": text })),
+            reply: Some(mcp_result(false, text.to_string(), None)),
             subscribe: None,
             broadcasts: Vec::new(),
         };
@@ -505,13 +500,14 @@ impl Service {
             ),
         };
         let thread_tag = Some(thread_id.to_string());
-        let request = match acts.len() {
-            1 => RootRequest::Act {
-                act: acts.into_iter().next().expect("one act"),
+        let mut iter = acts.into_iter();
+        let request = match (iter.next(), iter.next()) {
+            (Some(act), None) => RootRequest::Act {
+                act,
                 thread_id: thread_tag,
             },
-            _ => RootRequest::Batch {
-                acts,
+            (first, second) => RootRequest::Batch {
+                acts: first.into_iter().chain(second).chain(iter).collect(),
                 thread_id: thread_tag,
             },
         };
@@ -587,7 +583,7 @@ impl Service {
                     let (ok, text) = outcome_text(&ask.record.title, &outcome);
                     effects.replies.push(PeerReply {
                         peer_id: in_turn.peer_id,
-                        message: json!({ "reply": "mcp-result", "ok": ok, "text": text }),
+                        message: mcp_result(ok, text, None),
                         subscribe: None,
                     });
                 }
@@ -606,7 +602,7 @@ impl Service {
                 let text = if ask.running { PARKED_RUNNING_TEXT } else { PARKED_TEXT };
                 effects.replies.push(PeerReply {
                     peer_id: in_turn.peer_id,
-                    message: json!({ "reply": "mcp-result", "ok": true, "text": text }),
+                    message: mcp_result(true, text.to_string(), None),
                     subscribe: None,
                 });
             }
@@ -654,71 +650,24 @@ impl Service {
     /// The answer to a parked act goes to its thread as the thread's next
     /// message, which begins a turn once nothing else holds the thread.
     fn queue_root_answer(&mut self, thread_id: &str, text: &str, log: &mut Log) -> Effects {
-        if self.store.thread_meta(thread_id).ok().flatten().is_none() {
+        if self.recorded().meta(thread_id).ok().flatten().is_none() {
             return Effects::default();
         }
-        let turn = match self.store.latest_turn(thread_id) {
+        let turn = match self.recorded().latest_turn(thread_id) {
             Ok(Some((turn, _, _))) => turn,
             _ => 0,
         };
-        self.queue(None, thread_id, turn, text, false, None, log)
-    }
-
-    /// Withdraws every act as root of `thread_id`: the root helper cancels
-    /// each ask with Fulcrum, nothing runs, and a tool that waits is told.
-    pub(super) fn withdraw_root_asks(&mut self, thread_id: &str, why: &str, log: &mut Log) {
-        for (record, peer, running) in self.root_asks.withdraw_thread(thread_id) {
-            if let Err(err) = self.store.forget_root_ask(&record.id) {
-                let _ = log.write(
-                    Event::Error,
-                    &format!("could not forget a withdrawn act as root: {err}"),
-                );
-            }
-            if let Some(peer_id) = peer {
-                self.pending_peer_replies.push(PeerReply {
-                    peer_id,
-                    message: json!({
-                        "reply": "mcp-result",
-                        "ok": false,
-                        "text": if running {
-                            format!("{why} The act as root had begun with the person's yes: a command is ended, and a software, power, or snapshot change finishes. Its result will not come: {}.", record.title)
-                        } else {
-                            format!("{why} The act as root was withdrawn, and nothing ran: {}.", record.title)
-                        },
-                    }),
-                    subscribe: None,
-                });
-            }
-        }
-        // Also purge unstarted DB rows queued for an unavailable root helper so they do not run after Stop.
-        if let Err(err) = self.store.forget_root_asks_of(thread_id) {
-            let _ = log.write(
-                Event::Error,
-                &format!("could not forget a thread's acts as root: {err}"),
-            );
-        }
-    }
-
-    /// The threads that have an act as root waiting on the person, on its
-    /// way or kept for a root helper that is not there yet.
-    pub(super) fn root_ask_thread_ids(&self) -> Vec<String> {
-        self.root_asks
-            .asks
-            .values()
-            .map(|ask| ask.record.thread_id.clone())
-            .chain(
-                self.store
-                    .root_asks()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|r| r.thread_id),
-            )
-            .collect()
-    }
-
-    /// Whether a thread has an act as root waiting on the person.
-    pub(super) fn has_root_ask(&self, thread_id: &str) -> bool {
-        self.root_asks.has_work_for_thread(thread_id)
+        self.queue(
+            super::queue::QueuedMessage {
+                peer_id: None,
+                thread_id,
+                turn,
+                text,
+                from_surface: false,
+                attached_shares: None,
+            },
+            log,
+        )
     }
 }
 

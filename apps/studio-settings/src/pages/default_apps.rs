@@ -5,7 +5,7 @@ use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::default_apps::{self, AppCategory, CategoryState, DefaultAppsPaths};
 use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_header, tab_focus, toggled};
+use crate::pages::common::{PageHeader, message_card, page_header, tab_focus, toggled};
 use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, action_chip, badge, card, divider, section_header,
@@ -13,35 +13,35 @@ use crowbar_ui::{
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
 /// Pure, GPUI-independent state machine for the Default Apps page.
-pub struct DefaultAppsState {
-    pub async_state: AsyncState<Vec<CategoryState>>,
+pub(crate) struct DefaultAppsState {
+    pub(crate) async_state: AsyncState<Vec<CategoryState>>,
 }
 
 impl DefaultAppsState {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             async_state: AsyncState::new(),
         }
     }
 
-    pub fn categories(&self) -> &[CategoryState] {
+    pub(crate) fn categories(&self) -> &[CategoryState] {
         self.async_state.value().map(Vec::as_slice).unwrap_or(&[])
     }
 
-    pub fn begin_refresh(&mut self) -> bool {
+    pub(crate) fn begin_refresh(&mut self) -> bool {
         self.async_state.begin_refresh()
     }
 
-    pub fn finish_refresh(&mut self, categories: Vec<CategoryState>) {
+    pub(crate) fn finish_refresh(&mut self, categories: Vec<CategoryState>) {
         self.async_state.finish_ready(categories);
     }
 
-    pub fn begin_update(&mut self, category: AppCategory, app_name: &str) -> bool {
+    pub(crate) fn begin_update(&mut self, category: AppCategory, app_name: &str) -> bool {
         self.async_state
             .begin_mutation(format!("Setting {} to {app_name}…", category.label()))
     }
 
-    pub fn finish_update(
+    pub(crate) fn finish_update(
         &mut self,
         category: AppCategory,
         app_name: &str,
@@ -61,7 +61,7 @@ impl DefaultAppsState {
         }
     }
 
-    pub fn footer_status(&self) -> String {
+    pub(crate) fn footer_status(&self) -> String {
         if !self.async_state.status.is_empty() {
             self.async_state.status.clone()
         } else if self.async_state.is_loading() {
@@ -72,14 +72,14 @@ impl DefaultAppsState {
     }
 }
 
-pub struct DefaultAppsPage {
-    pub state: DefaultAppsState,
+pub(crate) struct DefaultAppsPage {
+    pub(crate) state: DefaultAppsState,
     paths: DefaultAppsPaths,
     refresh_focus: FocusHandle,
 }
 
 impl DefaultAppsPage {
-    pub fn new(paths: DefaultAppsPaths, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(paths: DefaultAppsPaths, cx: &mut Context<Settings>) -> Self {
         Self {
             state: DefaultAppsState::new(),
             paths,
@@ -113,7 +113,7 @@ impl DefaultAppsPage {
                 match this.pages.default_apps.state.finish_update(category, &app_name, result) {
                     Ok(()) => log::info!("STUDIO event=default-app-saved category={category:?} desktop={desktop_id}"),
                     Err(err) => {
-                        log::warn!("STUDIO event=default-app-failed category={category:?} {err}")
+                        log::warn!("STUDIO event=default-app-failed category={category:?} {err}");
                     }
                 }
                 cx.notify();
@@ -169,19 +169,21 @@ impl SettingsPage for DefaultAppsPage {
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let page = div().flex().flex_col().gap_4().child(page_header(
-            "Default Apps",
-            "Choose which applications open links, files, and media.",
-            "defaults-refresh",
-            &self.refresh_focus,
-            self.state.async_state.is_loading(),
-            self.state.async_state.busy,
-            None,
-            p,
+            PageHeader {
+                title: "Default Apps",
+                subtitle: "Choose which applications open links, files, and media.",
+                refresh_id: "defaults-refresh",
+                refresh_focus: &self.refresh_focus,
+                loading: self.state.async_state.is_loading(),
+                disabled: self.state.async_state.busy,
+                status_badge: None,
+                p,
+            },
             window,
+            cx,
             |this, _, cx| {
                 this.pages.default_apps.refresh(cx);
             },
-            cx,
         ));
 
         if self.state.async_state.is_initial_loading() {
@@ -285,41 +287,21 @@ impl SettingsPage for DefaultAppsPage {
 mod tests {
     use super::*;
     use std::fs;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            static SEQ: AtomicUsize = AtomicUsize::new(0);
-            let id = SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("cb-defaults-page-{}-{label}-{id}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
     fn default_apps_state_discovers_and_updates_against_temp_directory() {
-        let dir = TempDir::new("discover");
-        let apps_dir = dir.0.join("applications");
+        let dir = tempfile::Builder::new().prefix("cb-defaults-page-").tempdir().unwrap();
+        let apps_dir = dir.path().join("applications");
         fs::create_dir_all(&apps_dir).unwrap();
         fs::write(
             apps_dir.join("firefox.desktop"),
             "[Desktop Entry]\nName=Firefox\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\nCategories=WebBrowser;\n",
         )
         .unwrap();
-        let user_mime = dir.0.join("config/mimeapps.list");
+        let user_mime = dir.path().join("config/mimeapps.list");
         let paths = DefaultAppsPaths {
             user_mimeapps: Some(user_mime.clone()),
-            system_mimeapps: dir.0.join("etc/mimeapps.list"),
+            system_mimeapps: dir.path().join("etc/mimeapps.list"),
             desktop_dirs: vec![apps_dir],
         };
 

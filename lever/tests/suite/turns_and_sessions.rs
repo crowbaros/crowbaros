@@ -2,22 +2,12 @@
 
 use crate::common;
 
-#[allow(unused_imports)]
 use common::*;
-#[allow(unused_imports)]
 use serde_json::{Value, json};
-#[allow(unused_imports)]
 use std::io::{self, Read, Write};
-#[allow(unused_imports)]
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-#[allow(unused_imports)]
-use std::os::unix::net::UnixStream;
-#[allow(unused_imports)]
-use std::path::{Path, PathBuf};
-#[allow(unused_imports)]
-use std::process::{Child, Command, Stdio};
-#[allow(unused_imports)]
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::path::Path;
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 #[test]
 fn thread_streams_answer_and_acts_and_persists_across_restart() {
@@ -919,7 +909,7 @@ fn lever_speaks_every_message_documented_in_readme() {
 
     let extra: Vec<String> = vec![
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "Stub".into(),
         "--harness-arg".into(),
@@ -2290,10 +2280,9 @@ fn harness_env_disables_autoupdate_and_free_models_until_chosen_and_selects_mode
         }),
     );
     let env_out = dir.0.join("env.json");
-    let stub_bin = env!("CARGO_BIN_EXE_crowbar-stub-harness");
     let extra = vec![
         "--harness".into(),
-        stub_bin.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "OpenCode".into(),
         "--harness-arg".into(),

@@ -1,0 +1,9 @@
+PipeWire 'pipewire-0' [1.6.10, user@host, cookie:1]
+Audio
+ ├─ Sinks:
+ │      57. Built-in Audio Analog Stereo        [vol: 2.00]
+ │  *   61. USB Headset Analog Stereo           [vol: loud]
+ │      64. Line Out                            [vol: -0.10]
+ │      65. Front Panel                         [vol: inf]
+ │  
+ └─ Sources:

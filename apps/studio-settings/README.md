@@ -11,10 +11,10 @@ the Fedora RPM and Hyprland startup hook are
 Use the dependencies and compositor command in the
 [Void development guide](../../docs/development/local-vms.md). Settings builds
 with the shell's copy of GPUI, `gpui-pre` 0.3.15 with our patches
-([patches](../shell/patches/README.md)), and needs Rust 1.100. From this directory:
+([patches](../../third_party/gpui/patches/README.md)), and needs Rust 1.100. From this directory:
 
 ```sh
-python3 ../shell/packaging/prepare-gpui.py
+python3 ../../third_party/gpui/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --release --locked
 ../../target/release/crowbaros-studio-settings --version
@@ -23,10 +23,8 @@ cargo test --release --locked
 On Base, the person opens Settings from the shell's launcher, and Base's
 launcher service starts it as the person's account. The
 [desktop check](../../lab/void/README.md#the-desktop-check) does the same on a
-copy of Base's image. The launcher gives every app `CROWBAR_SESSION=crowbaros`,
-which tells Settings it is on CrowbarOS's desktop and saves without Hyprland.
-For a same-user rendering experiment, run it in a development Wayland session
-with that environment value. It has also rendered on
+copy of Base's image. For a same-user rendering experiment, run it in a
+development Wayland session. It has also rendered on
 [Void/NVIDIA](../../docs/research/compositor-nvidia-2026-11-15.md). The earlier
 [Settings validation](../../docs/development/studio-settings-validation-2026-11-14.md)
 is retained as dated evidence.
@@ -35,8 +33,7 @@ Save keeps appearance in the person's home, the shell follows the theme they
 saved, and a reboot keeps it. CrowbarOS's compositor has no animations:
 Settings keeps the reduced-motion preference for other desktops and says it
 has no effect here. The desktop check covers Save, Undo, and the theme kept
-across a reboot. The retained Hyprland adapter and `--apply-session` helper
-are from before Void, and Base does not use them.
+across a reboot.
 
 ## Storage & Snapshots
 
@@ -77,10 +74,11 @@ through [`crowbar-actions`](../../libs/crowbar-actions/README.md)
 (`appearance get`/`set` + `AppearanceWatcher`, `input get`/`set` +
 `InputWatcher`, and `power get`/`set` + `PowerWatcher`), so changes made from
 `crowbar` or the Agent appear in an open Studio Settings window without
-polling or restart. `src/session.rs` owns motion integration, `src/fulcrum.rs`
-provides the bounded `CROWBAR_DISPLAY_SOCKET` client and `FulcrumControl` port
-for `src/displays.rs` (until displays move to `crowbar-actions`),
-`src/dbus_props.rs` shares D-Bus `ObjectManager` property
+polling or restart. `src/fulcrum.rs`
+provides the `FulcrumControl` port for the Displays page and finds the
+`CROWBAR_DISPLAY_SOCKET` settings bridge, whose display requests and replies
+are `crowbar_actions::displays`, `src/displays.rs` holds the page's layout
+arithmetic, `src/dbus_props.rs` shares D-Bus `ObjectManager` property
 helpers between `src/network.rs` (Ethernet via `ip -j` and Wi-Fi via `iwd` D-Bus,
 passing passphrases only in memory through an `iwd` Agent callback and never
 logging them) and `src/bluetooth.rs` (BlueZ D-Bus `org.bluez`), `src/sound.rs`
@@ -101,10 +99,9 @@ compositor's defaults in place and are reported in the shell log.
 Preferences are schema 1 JSON at `$XDG_CONFIG_HOME/crowbaros/appearance.json`
 (falling back to `~/.config/crowbaros/appearance.json`). New files are mode 0600.
 Unknown/malformed data is rejected. Save locks, checks for external changes,
-stages/syncs the file, applies the session adapter, then renames it. On
-CrowbarOS's desktop the adapter reports that animations are absent; the legacy Hyprland adapter changes
-motion and attempts to restore it after a failed rename. It is not a crash-safe transaction
-across the file and compositor. `--print-settings` reads preferences headlessly.
+stages/syncs the file, then renames it. Fulcrum has no animations, so Save
+keeps the motion preference in the file and asks nothing of the compositor.
+`--print-settings` reads preferences headlessly.
 
 Studio Mode is neutral styling, not display calibration. Every control across
 all ten pages is exposed in GPUI's AccessKit tree with a role, accessible name,
@@ -116,5 +113,7 @@ Viewer can set a custom wallpaper. Choosing a built-in wallpaper here and
 saving removes that override, including when choosing the same built-in
 wallpaper again. A save that changes only theme or motion preserves it.
 
-Owned source is MIT; GPUI/probe notices and Manrope/IBM Plex Mono OFL licenses
-remain with the app. See [font provenance](fonts/README.md).
+Owned source is MIT ([`LICENSE`](LICENSE)). The app draws with the Manrope
+and IBM Plex Mono faces `crowbar-ui` embeds, which keep their OFL notices in
+[`libs/crowbar-ui/fonts/`](../../libs/crowbar-ui/fonts/). See
+[font provenance](../../libs/crowbar-ui/fonts/README.md).

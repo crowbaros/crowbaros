@@ -47,7 +47,7 @@ It connects to `/run/crowbar-notify/socket` (`CROWBAR_NOTIFY_SOCKET` for
 another), which only the person's account and the shell's may reach. Each end
 states version 1, then it sends a frame of JSON for each notification, and
 the shell answers when a card goes away
-([`crowbar-ipc`](../../libs/crowbar-ipc/src/notifications.rs)). At most 16
+([`crowbar-protocol`](../../libs/crowbar-protocol/src/notifications.rs)). At most 16
 wait to be written. While the shell is not there, it tries again from 200 ms
 up to every 5 s, and what apps send meanwhile is dropped: there is no
 history.

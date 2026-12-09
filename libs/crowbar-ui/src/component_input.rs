@@ -17,6 +17,6 @@ pub fn component_input(state: &Entity<InputState>, window: &Window, cx: &App) ->
         .focus_bordered(false)
         .px_3()
         .bg(theme.background)
-        .when(theme.shadow, |input| input.shadow_xs())
+        .when(theme.shadow, Styled::shadow_xs)
         .when(focused, |input| input.border_color(theme.ring))
 }

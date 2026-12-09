@@ -10,16 +10,20 @@
 //! text) in SQLite.
 
 use super::Service;
-use super::shares::{PendingInputOp, WaitingShare, format_input_refusal, mcp_result_json, normalize_window_id};
+use super::shares::{PendingInputOp, WaitingShare, format_input_refusal, normalize_window_id};
 use super::wire::{
-    Broadcast, PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, share_request_event_json, unix_now,
+    Broadcast, PeerReply, RequestOutcome, error_outcome_for_request, mcp_result, ok_reply, share_request_event,
+    unix_now,
 };
 use crate::fulcrum::{self, DesktopWindow, FulcrumError};
 use crate::mcp;
 use crate::sys;
 use crate::terminal_pipe::{SCOPE_SCROLLBACK, SCOPE_VISIBLE};
-use crowbar_ipc::protocol::{ShareAudit, ShareRequestWire};
-use serde_json::{Value, json};
+use crowbar_protocol::lever::{
+    ErrorCode, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, ShareAudit, ShareRequestState, ShareRequestWire,
+    TerminalTextTaken,
+};
+use serde_json::Value;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -66,9 +70,9 @@ pub(super) struct ActiveTerminalRead {
 
 /// Tracks the serialized in-flight `foot` pipe read and bounded wait queue.
 pub(super) struct TerminalReadTracker {
-    pub(super) active: Option<ActiveTerminalRead>,
-    pub(super) queued: VecDeque<TerminalReadRequest>,
-    pub(super) timeout: Duration,
+    active: Option<ActiveTerminalRead>,
+    queued: VecDeque<TerminalReadRequest>,
+    timeout: Duration,
 }
 
 impl Default for TerminalReadTracker {
@@ -102,6 +106,22 @@ impl TerminalReadTracker {
             .map(|a| a.deadline.saturating_sub(a.started_at.elapsed()))
     }
 
+    /// Whether `foot`'s pipe chord was pressed for a read whose text, or
+    /// whose time to come, Lever still waits for.
+    pub(super) fn chord_in_flight(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// The thread of the read in flight, unless its caller went, and of
+    /// each read that waits its turn.
+    pub(super) fn thread_ids(&self) -> impl Iterator<Item = String> + '_ {
+        self.active
+            .iter()
+            .filter(|a| !a.abandoned)
+            .map(|a| a.req.thread_id.clone())
+            .chain(self.queued.iter().map(|q| q.thread_id.clone()))
+    }
+
     pub(super) fn active_is_overdue(&self) -> bool {
         self.active
             .as_ref()
@@ -112,35 +132,6 @@ impl TerminalReadTracker {
 /// Returns `true` when `app_id` belongs to `foot`.
 pub(super) fn is_foot_app_id(app_id: &str) -> bool {
     matches!(app_id.trim().to_ascii_lowercase().as_str(), "foot" | "footclient")
-}
-
-/// Returns `true` when a `key` tool specification matches one of the two
-/// `foot` pipe chords (`Control+Print` or `Control+Shift+Print`, under any of
-/// Fulcrum's modifier/key synonyms). Refused while a `read_terminal` is in
-/// flight so another thread's `key` tool cannot inject a helper frame into the
-/// active read.
-pub(super) fn is_foot_pipe_chord(spec: &str) -> bool {
-    let trimmed = spec.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let parts: Vec<&str> = trimmed.split('+').map(str::trim).filter(|p| !p.is_empty()).collect();
-    if parts.len() < 2 {
-        return false;
-    }
-    let main_key = parts.last().unwrap().to_ascii_lowercase();
-    if !matches!(main_key.as_str(), "print" | "sys_req") {
-        return false;
-    }
-    let mut has_ctrl = false;
-    for part in &parts[..parts.len() - 1] {
-        match part.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" | "control_l" | "lctrl" => has_ctrl = true,
-            "shift" | "shift_l" | "lshift" => {}
-            _ => return false,
-        }
-    }
-    has_ctrl
 }
 
 fn chord_for_scope(scope: &str) -> &'static str {
@@ -194,7 +185,7 @@ pub(super) fn parse_read_terminal_args(arguments: &Value) -> Result<(String, Str
     if id.len() > 64 {
         return Err("read_terminal 'id' exceeds 64 bytes.".to_string());
     }
-    if !super::turns::is_valid_window_id(&id) {
+    if !super::coords::is_valid_window_id(&id) {
         return Err(format!(
             "{id:?} is not a window ID (window IDs look like \"0x5\" from desktop_context). Call desktop_context to find a foot window ID first."
         ));
@@ -213,12 +204,13 @@ pub(super) fn parse_read_terminal_args(arguments: &Value) -> Result<(String, Str
 
 impl Service {
     /// Overrides the timeout for waiting on `crowbar-foot-pipe` (for tests).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_terminal_read_timeout_for_test(&mut self, timeout: Duration) {
         self.terminal_reads.timeout = timeout;
     }
 
     fn resolve_foot_window(&mut self, window_id: &str) -> Result<DesktopWindow, String> {
-        if self.fulcrum_wayland.is_none() {
+        if !self.fulcrum.is_configured() {
             return Err("Terminal reading is not available right now: Fulcrum is not connected.".to_string());
         }
         let Some(snapshot) = self.fetch_fulcrum_snapshot() else {
@@ -243,7 +235,7 @@ impl Service {
     }
 
     fn press_foot_pipe_chord(&mut self, thread_id: &str, window_id: &str, scope: &str) -> Result<(), FulcrumError> {
-        let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
+        let alias = self.share_cards().alias(thread_id);
         let key = chord_for_scope(scope);
         let timeout = Duration::from_secs(4);
         let op = crate::agent_ops::ThreadInputOp::Key {
@@ -255,8 +247,8 @@ impl Service {
             crate::agent_ops::send_input_op_on_socket(path, &op, timeout)
         }) {
             Ok(_) => Ok(()),
-            Err(FulcrumError::NotShared) if alias.is_some() => self
-                .with_thread_wayland_socket(thread_id, alias.as_deref().unwrap(), |path| {
+            Err(FulcrumError::NotShared) if let Some(alias_key) = alias.as_deref() => self
+                .with_thread_wayland_socket(thread_id, alias_key, |path| {
                     crate::agent_ops::send_input_op_on_socket(path, &op, timeout)
                 })
                 .map(|_| ()),
@@ -269,15 +261,15 @@ impl Service {
     /// `wait` op so no keystroke is sent; if the person has stepped in on
     /// that window, Fulcrum returns `stepped-in` and the read fails cleanly.
     fn verify_foot_use_share(&mut self, thread_id: &str, window_id: &str) -> Result<(), FulcrumError> {
-        let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
+        let alias = self.share_cards().alias(thread_id);
         let timeout = Duration::from_secs(4);
         let op = crate::agent_ops::ThreadInputOp::Wait { window_id, wait_ms: 0 };
         match self.with_thread_wayland_socket(thread_id, thread_id, |path| {
             crate::agent_ops::send_input_op_on_socket(path, &op, timeout)
         }) {
             Ok(_) => Ok(()),
-            Err(FulcrumError::NotShared) if alias.is_some() => self
-                .with_thread_wayland_socket(thread_id, alias.as_deref().unwrap(), |path| {
+            Err(FulcrumError::NotShared) if let Some(alias_key) = alias.as_deref() => self
+                .with_thread_wayland_socket(thread_id, alias_key, |path| {
                     crate::agent_ops::send_input_op_on_socket(path, &op, timeout)
                 })
                 .map(|_| ()),
@@ -287,14 +279,14 @@ impl Service {
 
     fn pause_read_terminal_for_share(&mut self, req: TerminalReadRequest) -> Broadcast {
         let target = Some(req.window_id.clone());
-        let label = self.resolve_share_request_label(&req.thread_id, "use_window", target.as_deref());
+        let label = self.resolve_share_request_label(&req.thread_id, SHARE_KIND_USE_WINDOW, target.as_deref());
         let share_id = format!("sh-{}", sys::random_hex(6));
         let record = ShareRequestWire {
             id: share_id.clone(),
-            kind: "use_window".to_string(),
+            kind: SHARE_KIND_USE_WINDOW.to_string(),
             target: target.clone(),
             label,
-            state: "waiting".to_string(),
+            state: ShareRequestState::Waiting,
             answer: None,
         };
         let thread_id = req.thread_id.clone();
@@ -303,26 +295,23 @@ impl Service {
             id: req.window_id,
             scope: req.scope,
         };
-        self.turns.waiting_shares.insert(
-            share_id.clone(),
-            WaitingShare {
-                id: share_id,
-                peer_id: req.peer_id,
-                thread_id: thread_id.clone(),
-                turn,
-                subagent_id: req.subagent_id,
-                kind: "use_window".to_string(),
-                target,
-                tool: mcp::TOOL_READ_TERMINAL.to_string(),
-                input_op: Some(op),
-                record: record.clone(),
-                created_at: Instant::now(),
-                resolving: false,
-            },
-        );
+        self.share_cards().hold(WaitingShare {
+            id: share_id,
+            peer_id: req.peer_id,
+            thread_id: thread_id.clone(),
+            turn,
+            subagent_id: req.subagent_id,
+            kind: SHARE_KIND_USE_WINDOW.to_string(),
+            target,
+            tool: mcp::TOOL_READ_TERMINAL.to_string(),
+            input_op: Some(op),
+            record: record.clone(),
+            created_at: Instant::now(),
+            resolving: false,
+        });
         Broadcast {
             thread_id: thread_id.clone(),
-            message: share_request_event_json(&thread_id, turn, &record),
+            message: share_request_event(&thread_id, turn, &record),
         }
     }
 
@@ -336,12 +325,12 @@ impl Service {
         window_id: String,
         scope: String,
     ) -> RequestOutcome {
-        self.turns.fulcrum_turn_active.insert(thread_id.to_string());
+        self.share_cards().turn_reached_fulcrum(thread_id);
         let win = match self.resolve_foot_window(&window_id) {
             Ok(win) => win,
             Err(msg) => {
                 return RequestOutcome {
-                    reply: Some(mcp_result_json(false, msg, None)),
+                    reply: Some(mcp_result(false, msg, None)),
                     subscribe: None,
                     broadcasts: Vec::new(),
                 };
@@ -360,7 +349,7 @@ impl Service {
         if self.terminal_reads.active.is_some() {
             if self.terminal_reads.queued.len() >= MAX_QUEUED_TERMINAL_READS {
                 return RequestOutcome {
-                    reply: Some(mcp_result_json(
+                    reply: Some(mcp_result(
                         false,
                         "Too many terminal reads are already queued; wait a moment and try again.".to_string(),
                         None,
@@ -395,10 +384,10 @@ impl Service {
                 }
             }
             Err(FulcrumError::NotShared) => {
-                if self.surface_peers.is_empty() {
-                    let msg = format_input_refusal(&FulcrumError::NotShared, "use_window", false);
+                if !self.peers.has_surface() {
+                    let msg = format_input_refusal(&FulcrumError::NotShared, SHARE_KIND_USE_WINDOW, false);
                     return RequestOutcome {
-                        reply: Some(mcp_result_json(false, msg, None)),
+                        reply: Some(mcp_result(false, msg, None)),
                         subscribe: None,
                         broadcasts: Vec::new(),
                     };
@@ -411,9 +400,9 @@ impl Service {
                 }
             }
             Err(err) => {
-                let msg = format_input_refusal(&err, "use_window", true);
+                let msg = format_input_refusal(&err, SHARE_KIND_USE_WINDOW, true);
                 RequestOutcome {
-                    reply: Some(mcp_result_json(false, msg, None)),
+                    reply: Some(mcp_result(false, msg, None)),
                     subscribe: None,
                     broadcasts: Vec::new(),
                 }
@@ -434,24 +423,22 @@ impl Service {
         let win = match self.resolve_foot_window(window_id) {
             Ok(win) => win,
             Err(msg) => {
-                let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
-                let turn = waiting.turn;
-                self.pending_peer_replies.push(PeerReply {
+                let Some(waiting) = self.share_cards().take(request_id) else {
+                    return error_outcome_for_request(
+                        ErrorCode::NoRequest,
+                        "That share request no longer waits.",
+                        request_id,
+                    );
+                };
+                self.reply_later(PeerReply {
                     peer_id: waiting.peer_id,
-                    message: mcp_result_json(false, msg, None),
+                    message: mcp_result(false, msg, None),
                     subscribe: None,
                 });
-                let mut record = waiting.record;
-                record.state = "answered".to_string();
-                record.answer = Some(answer.to_string());
-                self.turns.heard_from(thread_id);
                 return RequestOutcome {
-                    reply: Some(json!({ "reply": "ok" })),
+                    reply: Some(ok_reply()),
                     subscribe: None,
-                    broadcasts: vec![Broadcast {
-                        thread_id: thread_id.to_string(),
-                        message: share_request_event_json(thread_id, turn, &record),
-                    }],
+                    broadcasts: vec![self.share_cards().answered(waiting, answer)],
                 };
             }
         };
@@ -460,12 +447,18 @@ impl Service {
             // Verify Fulcrum's grant before answering the share card so unverified answer-share cannot bypass Fulcrum.
             match self.verify_foot_use_share(thread_id, window_id) {
                 Ok(()) => {
-                    let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
+                    let Some(waiting) = self.share_cards().take(request_id) else {
+                        return error_outcome_for_request(
+                            ErrorCode::NoRequest,
+                            "That share request no longer waits.",
+                            request_id,
+                        );
+                    };
                     let turn = waiting.turn;
                     if self.terminal_reads.queued.len() >= MAX_QUEUED_TERMINAL_READS {
-                        self.pending_peer_replies.push(PeerReply {
+                        self.reply_later(PeerReply {
                             peer_id: waiting.peer_id,
-                            message: mcp_result_json(
+                            message: mcp_result(
                                 false,
                                 "Too many terminal reads are already queued; wait a moment and try again.".to_string(),
                                 None,
@@ -477,51 +470,42 @@ impl Service {
                             peer_id: waiting.peer_id,
                             thread_id: thread_id.to_string(),
                             turn,
-                            subagent_id: waiting.subagent_id,
+                            subagent_id: waiting.subagent_id.clone(),
                             window_id: window_id.to_string(),
                             scope: scope.to_string(),
                         });
                     }
-                    let mut record = waiting.record;
-                    record.state = "answered".to_string();
-                    record.answer = Some(answer.to_string());
-                    self.turns.heard_from(thread_id);
                     return RequestOutcome {
-                        reply: Some(json!({ "reply": "ok" })),
+                        reply: Some(ok_reply()),
                         subscribe: None,
-                        broadcasts: vec![Broadcast {
-                            thread_id: thread_id.to_string(),
-                            message: share_request_event_json(thread_id, turn, &record),
-                        }],
+                        broadcasts: vec![self.share_cards().answered(waiting, answer)],
                     };
                 }
                 Err(FulcrumError::NotShared) => {
                     return error_outcome_for_request(
-                        "not-shared",
+                        ErrorCode::NotShared,
                         "Fulcrum has no active use share for this thread; answer the share card in the Agent's surface first.",
                         request_id,
                     );
                 }
                 Err(err) => {
-                    let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
-                    let turn = waiting.turn;
-                    let msg = format_input_refusal(&err, "use_window", true);
-                    self.pending_peer_replies.push(PeerReply {
+                    let Some(waiting) = self.share_cards().take(request_id) else {
+                        return error_outcome_for_request(
+                            ErrorCode::NoRequest,
+                            "That share request no longer waits.",
+                            request_id,
+                        );
+                    };
+                    let msg = format_input_refusal(&err, SHARE_KIND_USE_WINDOW, true);
+                    self.reply_later(PeerReply {
                         peer_id: waiting.peer_id,
-                        message: mcp_result_json(false, msg, None),
+                        message: mcp_result(false, msg, None),
                         subscribe: None,
                     });
-                    let mut record = waiting.record;
-                    record.state = "answered".to_string();
-                    record.answer = Some(answer.to_string());
-                    self.turns.heard_from(thread_id);
                     return RequestOutcome {
-                        reply: Some(json!({ "reply": "ok" })),
+                        reply: Some(ok_reply()),
                         subscribe: None,
-                        broadcasts: vec![Broadcast {
-                            thread_id: thread_id.to_string(),
-                            message: share_request_event_json(thread_id, turn, &record),
-                        }],
+                        broadcasts: vec![self.share_cards().answered(waiting, answer)],
                     };
                 }
             }
@@ -529,7 +513,13 @@ impl Service {
 
         match self.press_foot_pipe_chord(thread_id, window_id, scope) {
             Ok(()) => {
-                let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
+                let Some(waiting) = self.share_cards().take(request_id) else {
+                    return error_outcome_for_request(
+                        ErrorCode::NoRequest,
+                        "That share request no longer waits.",
+                        request_id,
+                    );
+                };
                 let turn = waiting.turn;
                 let deadline = self.terminal_reads.timeout;
                 self.terminal_reads.active = Some(ActiveTerminalRead {
@@ -537,7 +527,7 @@ impl Service {
                         peer_id: waiting.peer_id,
                         thread_id: thread_id.to_string(),
                         turn,
-                        subagent_id: waiting.subagent_id,
+                        subagent_id: waiting.subagent_id.clone(),
                         window_id: window_id.to_string(),
                         scope: scope.to_string(),
                     },
@@ -547,44 +537,35 @@ impl Service {
                     deadline,
                     abandoned: false,
                 });
-                let mut record = waiting.record;
-                record.state = "answered".to_string();
-                record.answer = Some(answer.to_string());
-                self.turns.heard_from(thread_id);
                 RequestOutcome {
-                    reply: Some(json!({ "reply": "ok" })),
+                    reply: Some(ok_reply()),
                     subscribe: None,
-                    broadcasts: vec![Broadcast {
-                        thread_id: thread_id.to_string(),
-                        message: share_request_event_json(thread_id, turn, &record),
-                    }],
+                    broadcasts: vec![self.share_cards().answered(waiting, answer)],
                 }
             }
             Err(FulcrumError::NotShared) => error_outcome_for_request(
-                "not-shared",
+                ErrorCode::NotShared,
                 "Fulcrum has no active use share for this thread; answer the share card in the Agent's surface first.",
                 request_id,
             ),
             Err(err) => {
-                let waiting = self.turns.waiting_shares.remove(request_id).unwrap();
-                let turn = waiting.turn;
-                let msg = format_input_refusal(&err, "use_window", true);
-                self.pending_peer_replies.push(PeerReply {
+                let Some(waiting) = self.share_cards().take(request_id) else {
+                    return error_outcome_for_request(
+                        ErrorCode::NoRequest,
+                        "That share request no longer waits.",
+                        request_id,
+                    );
+                };
+                let msg = format_input_refusal(&err, SHARE_KIND_USE_WINDOW, true);
+                self.reply_later(PeerReply {
                     peer_id: waiting.peer_id,
-                    message: mcp_result_json(false, msg, None),
+                    message: mcp_result(false, msg, None),
                     subscribe: None,
                 });
-                let mut record = waiting.record;
-                record.state = "answered".to_string();
-                record.answer = Some(answer.to_string());
-                self.turns.heard_from(thread_id);
                 RequestOutcome {
-                    reply: Some(json!({ "reply": "ok" })),
+                    reply: Some(ok_reply()),
                     subscribe: None,
-                    broadcasts: vec![Broadcast {
-                        thread_id: thread_id.to_string(),
-                        message: share_request_event_json(thread_id, turn, &record),
-                    }],
+                    broadcasts: vec![self.share_cards().answered(waiting, answer)],
                 }
             }
         }
@@ -592,35 +573,15 @@ impl Service {
 
     /// Handles `op: "terminal-text"` sent by `crowbar-foot-pipe` on Lever's
     /// person socket, pairing it with the single in-flight `foot` read.
-    pub(super) fn handle_terminal_text(&mut self, value: &Value) -> RequestOutcome {
-        let Some(obj) = value.as_object() else {
-            return error_outcome("invalid-request", "Expected a JSON object.");
-        };
-        let Some(scope) = obj
-            .get("scope")
-            .and_then(Value::as_str)
-            .filter(|s| matches!(*s, SCOPE_VISIBLE | SCOPE_SCROLLBACK))
-        else {
-            return error_outcome(
-                "invalid-request",
-                "terminal-text requires scope 'visible' or 'scrollback'.",
-            );
-        };
-        let Some(text) = obj.get("text").and_then(Value::as_str) else {
-            return error_outcome("invalid-request", "terminal-text requires a string text field.");
-        };
-        let truncated = match obj.get("truncated") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(b)) => *b,
-            _ => return error_outcome("invalid-request", "terminal-text truncated must be a boolean."),
-        };
-        let total_bytes = match obj.get("total_bytes") {
-            None | Some(Value::Null) => text.len() as u64,
-            Some(v) => match v.as_u64() {
-                Some(n) => n,
-                None => return error_outcome("invalid-request", "terminal-text total_bytes must be an integer."),
-            },
-        };
+    pub(super) fn handle_terminal_text(
+        &mut self,
+        scope: &str,
+        text: &str,
+        truncated: Option<bool>,
+        total_bytes: Option<u64>,
+    ) -> RequestOutcome {
+        let truncated = truncated.unwrap_or(false);
+        let total_bytes = total_bytes.unwrap_or(text.len() as u64);
 
         let matches_active = self
             .terminal_reads
@@ -630,17 +591,23 @@ impl Service {
         if !matches_active {
             // Ignore unsolicited or mismatched-scope pipe output (e.g., manual chord press) without storing.
             return RequestOutcome {
-                reply: Some(json!({ "reply": "ok", "accepted": false })),
+                reply: Some(TerminalTextTaken { accepted: false }.into()),
                 subscribe: None,
                 broadcasts: Vec::new(),
             };
         }
 
-        let active = self.terminal_reads.active.take().unwrap();
+        let Some(active) = self.terminal_reads.active.take() else {
+            return RequestOutcome {
+                reply: Some(TerminalTextTaken { accepted: false }.into()),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            };
+        };
         if active.abandoned {
             let broadcasts = self.advance_terminal_read_queue();
             return RequestOutcome {
-                reply: Some(json!({ "reply": "ok", "accepted": false })),
+                reply: Some(TerminalTextTaken { accepted: false }.into()),
                 subscribe: None,
                 broadcasts,
             };
@@ -654,7 +621,7 @@ impl Service {
             format!("text/plain;scope={scope}")
         };
         let audit = ShareAudit {
-            kind: "window".to_string(),
+            kind: SHARE_KIND_WINDOW.to_string(),
             target: Some(active.req.window_id.clone()),
             title: (!active.title.is_empty()).then_some(active.title),
             app_id: (!active.app_id.is_empty()).then_some(active.app_id),
@@ -666,17 +633,16 @@ impl Service {
             truncated: was_truncated,
             timestamp: unix_now(),
         };
-        self.turns
-            .record_share_audit(&active.req.thread_id, "terminal", audit, Some(&fenced), None);
-        self.turns.heard_from(&active.req.thread_id);
-        self.pending_peer_replies.push(PeerReply {
-            peer_id: active.req.peer_id,
-            message: mcp_result_json(true, fenced, None),
-            subscribe: None,
-        });
+        let mut cards = self.share_cards();
+        cards.shown(&active.req.thread_id, "terminal", audit, Some(&fenced), None);
+        cards.tool_answered(
+            &active.req.thread_id,
+            active.req.peer_id,
+            mcp_result(true, fenced, None),
+        );
         let broadcasts = self.advance_terminal_read_queue();
         RequestOutcome {
-            reply: Some(json!({ "reply": "ok", "accepted": true })),
+            reply: Some(TerminalTextTaken { accepted: true }.into()),
             subscribe: None,
             broadcasts,
         }
@@ -691,15 +657,13 @@ impl Service {
         if !self.terminal_reads.active_is_overdue() {
             return Vec::new();
         }
-        let mut active = self.terminal_reads.active.take().unwrap();
+        let Some(mut active) = self.terminal_reads.active.take() else {
+            return Vec::new();
+        };
         if !active.abandoned {
             let msg = timeout_error(&active.req.window_id, &active.req.scope);
-            self.turns.heard_from(&active.req.thread_id);
-            self.pending_peer_replies.push(PeerReply {
-                peer_id: active.req.peer_id,
-                message: mcp_result_json(false, msg, None),
-                subscribe: None,
-            });
+            self.share_cards()
+                .tool_answered(&active.req.thread_id, active.req.peer_id, mcp_result(false, msg, None));
             active.abandoned = true;
             let drain = ABANDONED_DRAIN_TIMEOUT.min(self.terminal_reads.timeout);
             active.deadline = active.started_at.elapsed().saturating_add(drain);
@@ -723,12 +687,11 @@ impl Service {
         while let Some(req) = self.terminal_reads.queued.pop_front() {
             if which(&req) {
                 if notify_peers {
-                    self.turns.heard_from(&req.thread_id);
-                    self.pending_peer_replies.push(PeerReply {
-                        peer_id: req.peer_id,
-                        message: mcp_result_json(false, reason.to_string(), None),
-                        subscribe: None,
-                    });
+                    self.share_cards().tool_answered(
+                        &req.thread_id,
+                        req.peer_id,
+                        mcp_result(false, reason.to_string(), None),
+                    );
                 }
             } else {
                 remaining.push_back(req);
@@ -745,12 +708,9 @@ impl Service {
             let elapsed = active.started_at.elapsed();
             active.deadline = active.deadline.min(elapsed.saturating_add(drain));
             if notify_peers {
-                self.turns.heard_from(&active.req.thread_id);
-                self.pending_peer_replies.push(PeerReply {
-                    peer_id: active.req.peer_id,
-                    message: mcp_result_json(false, reason.to_string(), None),
-                    subscribe: None,
-                });
+                let (thread_id, peer_id) = (active.req.thread_id.clone(), active.req.peer_id);
+                self.share_cards()
+                    .tool_answered(&thread_id, peer_id, mcp_result(false, reason.to_string(), None));
             }
         }
     }
@@ -764,12 +724,8 @@ impl Service {
             let win = match self.resolve_foot_window(&req.window_id) {
                 Ok(win) => win,
                 Err(msg) => {
-                    self.turns.heard_from(&req.thread_id);
-                    self.pending_peer_replies.push(PeerReply {
-                        peer_id: req.peer_id,
-                        message: mcp_result_json(false, msg, None),
-                        subscribe: None,
-                    });
+                    self.share_cards()
+                        .tool_answered(&req.thread_id, req.peer_id, mcp_result(false, msg, None));
                     continue;
                 }
             };
@@ -786,26 +742,18 @@ impl Service {
                     });
                 }
                 Err(FulcrumError::NotShared) => {
-                    if self.surface_peers.is_empty() {
-                        let msg = format_input_refusal(&FulcrumError::NotShared, "use_window", false);
-                        self.turns.heard_from(&req.thread_id);
-                        self.pending_peer_replies.push(PeerReply {
-                            peer_id: req.peer_id,
-                            message: mcp_result_json(false, msg, None),
-                            subscribe: None,
-                        });
+                    if !self.peers.has_surface() {
+                        let msg = format_input_refusal(&FulcrumError::NotShared, SHARE_KIND_USE_WINDOW, false);
+                        self.share_cards()
+                            .tool_answered(&req.thread_id, req.peer_id, mcp_result(false, msg, None));
                     } else {
                         broadcasts.push(self.pause_read_terminal_for_share(req));
                     }
                 }
                 Err(err) => {
-                    let msg = format_input_refusal(&err, "use_window", true);
-                    self.turns.heard_from(&req.thread_id);
-                    self.pending_peer_replies.push(PeerReply {
-                        peer_id: req.peer_id,
-                        message: mcp_result_json(false, msg, None),
-                        subscribe: None,
-                    });
+                    let msg = format_input_refusal(&err, SHARE_KIND_USE_WINDOW, true);
+                    self.share_cards()
+                        .tool_answered(&req.thread_id, req.peer_id, mcp_result(false, msg, None));
                 }
             }
         }
@@ -842,22 +790,5 @@ mod tests {
         assert!(!is_foot_app_id("com.crowbaros.StudioSettings"));
         assert!(!is_foot_app_id("chromium"));
         assert!(!is_foot_app_id("foot-wrapper"));
-    }
-
-    #[test]
-    fn is_foot_pipe_chord_matches_both_pipe_chords_across_aliases() {
-        assert!(is_foot_pipe_chord("Control+Print"));
-        assert!(is_foot_pipe_chord("Ctrl+Print"));
-        assert!(is_foot_pipe_chord("Control+Shift+Print"));
-        assert!(is_foot_pipe_chord("Shift+Ctrl+Print"));
-        assert!(is_foot_pipe_chord("control_l + lshift + print"));
-        assert!(is_foot_pipe_chord("Ctrl+Sys_Req"));
-        assert!(!is_foot_pipe_chord("Print"));
-        assert!(!is_foot_pipe_chord("Shift+Print"));
-        assert!(!is_foot_pipe_chord("Alt+Print"));
-        assert!(!is_foot_pipe_chord("Control+Alt+Print"));
-        assert!(!is_foot_pipe_chord("Super+Control+Print"));
-        assert!(!is_foot_pipe_chord("Ctrl+c"));
-        assert!(!is_foot_pipe_chord(""));
     }
 }

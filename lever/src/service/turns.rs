@@ -1,19 +1,32 @@
 //! Active turn state, dispatch, Stop handling, update routing, and activity tracking.
 
-use super::catalog::PendingSetModel;
-use super::shares::{AttachedShareImage, AttachedSharePayload, WaitingShare};
+use super::share_ledger::ShareLedger;
+use super::shares::{AttachedShareImage, WaitingShare};
 use super::wire::{
-    ACTIVITY, Broadcast, Effects, NOT_SENT_MESSAGE, PeerReply, RequestOutcome, UNSAVED_MESSAGE, error_json,
-    error_outcome, refusal_about, store_failed, turn_shares_event_json, unix_now,
+    ACTIVITY, Broadcast, NOT_SENT_MESSAGE, PeerReply, TurnEnd, UNSAVED_MESSAGE, error_reply, refusal_about,
+    share_request_event, store_failed, subagent_event, to_wire, turn_ended, turn_failed, turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
-use crate::fulcrum::DesktopContext;
+use crate::fulcrum::{self, DesktopContext};
 use crate::log::Log;
-use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, ThreadMeta};
-use crowbar_ipc::protocol::ShareAudit;
-use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet, VecDeque};
+use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, SubagentRecord, ThreadMeta};
+use crowbar_protocol::lever::{
+    ActState, ErrorCode, Event as WireEvent, RequestState, ShareAudit, ShareRequestState, SubagentState, TurnOrigin,
+    TurnState,
+};
+use std::collections::{HashMap, HashSet, VecDeque, hash_map, hash_set};
 use std::time::{Duration, Instant};
+
+/// Computed ambient desktop context for one surface turn or steer.
+#[derive(Default)]
+pub(super) struct AmbientContext {
+    /// The record kept and sent on the wire (`None` when unchanged or omitted).
+    pub(super) record: Option<fulcrum::DesktopContext>,
+    /// Fenced `<desktop-context>` prompt block (`None` when unchanged or omitted).
+    pub(super) prompt: Option<String>,
+    /// Sequenced snapshot to cache in `last_sent_desktop_context` once dispatched/taken.
+    pub(super) snapshot: Option<(u64, fulcrum::DesktopContext)>,
+}
 
 pub(super) enum TurnDispatch {
     WaitingForInit,
@@ -119,7 +132,7 @@ pub(super) struct PendingSteer {
     pub(super) turn: u64,
     pub(super) text: String,
     /// The desktop context delta it carries, as the record keeps it.
-    pub(super) context: Option<Value>,
+    pub(super) context: Option<DesktopContext>,
     /// Lightweight audit metadata for explicit Shares attached to this steer.
     pub(super) shares: Vec<ShareAudit>,
     /// Pre-strip audit metadata preserved for `queue_untaken` fallback in case
@@ -176,263 +189,427 @@ pub(super) struct PendingDelete {
     pub(super) warning: Option<String>,
 }
 
-/// Classification state for a harness tool call identified as a Share read.
-#[derive(Debug, Clone)]
-pub(super) struct ShareActState {
-    pub(super) kind: &'static str,
-    /// Turn number of this act instance so a reused `harness_call_id` on a
-    /// later turn resets cleanly while duplicate same-turn `ToolCall`s keep
-    /// their classification and `audit_consumed` state.
-    pub(super) turn: u64,
-    /// Exact `ShareAudit` bound to this call when matched by payload
-    /// fingerprint before completion, so concurrent out-of-order Share reads
-    /// each record their own metadata.
-    pub(super) pending_audit: Option<ShareAudit>,
-    /// True when this act's payload matched multiple distinct pending captures
-    /// ambiguously so completion must not guess via FIFO fallback.
-    pub(super) ambiguous_audit: bool,
-    pub(super) audit_consumed: bool,
-}
-
-/// Result of matching a harness act's `raw_detail` against queued Share audits.
-pub(super) enum ShareAuditMatch {
-    Matched(&'static str, ShareAudit),
-    Ambiguous,
-    None,
-}
-
-/// Queued MCP Share read audit waiting for its ACP act row, paired with a
-/// bounded in-memory payload fingerprint (never persisted to SQLite) so raw
-/// share output arriving under an arbitrary or pre-announced title is still
-/// recognized and sanitized before reaching SQLite.
-pub(super) struct PendingShareAudit {
-    pub(super) audit: ShareAudit,
-    pub(super) fingerprint: Option<String>,
-    /// Full-payload SHA-256 digest of the normalized base64 image capture so
-    /// distinct PNGs sharing a prefix never collide during audit attribution.
-    pub(super) image_digest: Option<[u8; 32]>,
-    /// Normalized base64 prefix (up to 4096 bytes) used only when an echo is
-    /// truncated (`>= 64` base64 chars) and uniquely identifies one audit.
-    pub(super) image_prefix: Option<String>,
-}
-
-fn static_share_kind(kind: &str) -> &'static str {
-    match kind {
-        "selection" => "selection",
-        "window" => "window",
-        "display" => "display",
-        "terminal" => "terminal",
-        _ => "clipboard",
-    }
-}
-
-/// Dimensions of the last capture given to a thread for a window, used to map
-/// capture pixel coordinates into Fulcrum's window-local logical coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct CaptureCoords {
-    pub(super) capture_width: u32,
-    pub(super) capture_height: u32,
-    pub(super) logical_width: u32,
-    pub(super) logical_height: u32,
-}
-
-impl CaptureCoords {
-    pub(super) fn from_capture(cap: &crate::fulcrum::CapturePayload) -> Self {
-        Self {
-            capture_width: cap.width.max(1),
-            capture_height: cap.height.max(1),
-            logical_width: cap.logical_width.unwrap_or(cap.width).max(1),
-            logical_height: cap.logical_height.unwrap_or(cap.height).max(1),
-        }
-    }
-}
-
-/// Returns whether `window_id` is a valid hexadecimal Fulcrum window ID (`0x...`).
-pub(super) fn is_valid_window_id(window_id: &str) -> bool {
-    window_id
-        .strip_prefix("0x")
-        .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
-/// Maps a point `(px, py)` in capture pixel coordinates into window-local
-/// logical coordinates using the window's last capture dimensions.
-/// Refuses uncached windows or out-of-bounds coordinates instead of silently
-/// clamping clicks onto a window's corner.
-pub(super) fn map_capture_point(
-    window_id: &str,
-    px: i32,
-    py: i32,
-    coords: Option<CaptureCoords>,
-) -> Result<(i32, i32), String> {
-    if !is_valid_window_id(window_id) {
-        return Err(format!(
-            "{window_id:?} is not a window ID (window IDs look like \"0x5\" from desktop_context). Input tools only target open app windows, not displays or bare desktop space; call desktop_context to find a window ID and capture(id=\"0x...\") first."
-        ));
-    }
-    let Some(c) = coords else {
-        return Err(format!(
-            "No capture is cached for window {window_id}; call capture(id={window_id:?}) first so coordinates match its scale."
-        ));
-    };
-    if px < 0 || py < 0 || i64::from(px) >= i64::from(c.capture_width) || i64::from(py) >= i64::from(c.capture_height) {
-        return Err(format!(
-            "Coordinates ({px}, {py}) are outside the last capture bounds {}x{} for window {window_id}.",
-            c.capture_width, c.capture_height
-        ));
-    }
-    let lx = (((i64::from(px) * 2 + 1) * i64::from(c.logical_width)) / (2 * i64::from(c.capture_width)))
-        .clamp(0, i64::from(c.logical_width) - 1) as i32;
-    let ly = (((i64::from(py) * 2 + 1) * i64::from(c.logical_height)) / (2 * i64::from(c.capture_height)))
-        .clamp(0, i64::from(c.logical_height) - 1) as i32;
-    Ok((lx, ly))
-}
-
-/// Maps a rectangle `(px, py, pw, ph)` in capture pixel coordinates into
-/// window-local logical `(x, y, w, h)` for `zoom`.
-pub(super) fn map_capture_rect(
-    window_id: &str,
-    px: i32,
-    py: i32,
-    pw: i32,
-    ph: i32,
-    coords: Option<CaptureCoords>,
-) -> Result<(i32, i32, i32, i32), String> {
-    if !is_valid_window_id(window_id) {
-        return Err(format!(
-            "{window_id:?} is not a window ID (window IDs look like \"0x5\" from desktop_context). Zoom targets an open app window; call desktop_context to find a window ID and capture(id=\"0x...\") first."
-        ));
-    }
-    let Some(c) = coords else {
-        return Err(format!(
-            "No capture is cached for window {window_id}; call capture(id={window_id:?}) first so zoom coordinates match its scale."
-        ));
-    };
-    let cw = i64::from(c.capture_width);
-    let ch = i64::from(c.capture_height);
-    if px < 0
-        || py < 0
-        || pw <= 0
-        || ph <= 0
-        || i64::from(px) + i64::from(pw) > cw
-        || i64::from(py) + i64::from(ph) > ch
-    {
-        return Err(format!(
-            "Zoom rectangle ({px}, {py}, {pw}x{ph}) is outside the last capture bounds {}x{} for window {window_id}.",
-            c.capture_width, c.capture_height
-        ));
-    }
-    let lw = i64::from(c.logical_width);
-    let lh = i64::from(c.logical_height);
-    let x0 = ((i64::from(px) * lw) / cw).clamp(0, lw - 1);
-    let y0 = ((i64::from(py) * lh) / ch).clamp(0, lh - 1);
-    let x1 = ((i64::from(px) + i64::from(pw)) * lw + cw - 1) / cw;
-    let y1 = ((i64::from(py) + i64::from(ph)) * lh + ch - 1) / ch;
-    let x1 = x1.clamp(x0 + 1, lw);
-    let y1 = y1.clamp(y0 + 1, lh);
-    Ok((x0 as i32, y0 as i32, (x1 - x0) as i32, (y1 - y0) as i32))
-}
-
 #[derive(Default)]
 pub(super) struct TurnTracker {
-    pub(super) working_turns: HashMap<String, WorkingTurn>,
+    working_turns: HashMap<String, WorkingTurn>,
     /// Subagents currently working, keyed by Lever's `sub-...` ID.
-    pub(super) working_subagents: HashMap<String, WorkingSubagent>,
+    working_subagents: HashMap<String, WorkingSubagent>,
     /// Requests that wait, by Lever's request ID.
-    pub(super) waiting: HashMap<String, Waiting>,
-    /// Inline Share requests pausing MCP `read_clipboard`/`read_selection` calls.
-    pub(super) waiting_shares: HashMap<String, WaitingShare>,
-    /// In-memory explicit Share payloads attached at send time to queued
-    /// messages (keyed by queued ID). Never persisted to SQLite; cleared on
-    /// drain, unqueue, drop, stop, archive, delete, or Lever restart.
-    pub(super) queued_shares: HashMap<String, AttachedSharePayload>,
-    /// Maps a newly created `thread_id` to its `"pending:..."` Fulcrum share
-    /// key until the shell finishes `bind_share` (or the thread ends).
-    pub(super) pending_share_aliases: HashMap<String, String>,
-    /// Lightweight audit records of recent MCP share reads keyed by
-    /// `(thread_id, kind)` so completed act rows show audit metadata without
-    /// ever storing raw clipboard text in SQLite.
-    pub(super) share_audits: HashMap<(String, String), VecDeque<PendingShareAudit>>,
-    /// Maps `(thread_id, scope_id, harness_call_id)` to Share classification
-    /// (`scope_id` is `""` for root acts and the subagent ID for child acts),
-    /// so late `ToolCallUpdate`s never leak raw output, wipe saved audits, or
-    /// collide between root and subagent call IDs.
-    pub(super) share_act_calls: HashMap<(String, String, String), ShareActState>,
-    /// Acts already seen with a concrete non-share title while no share audit
-    /// was pending (keyed by `(thread_id, scope_id, harness_call_id)` -> `turn`),
-    /// so follow-up `title: None` updates on unrelated acts keep their detail
-    /// even if a share read runs concurrently.
-    pub(super) known_non_share_acts: HashMap<(String, String, String), u64>,
-    /// Bounded in-memory fingerprints of all MCP Share payloads returned during
-    /// the current turn on each thread (cleared on `end_turn` and archive/delete),
-    /// so even after queued audits are consumed, raw clipboard/selection text
-    /// from the same turn cannot leak into SQLite under an arbitrary title.
-    pub(super) turn_share_fingerprints: HashMap<String, Vec<(&'static str, String)>>,
+    waiting: HashMap<String, Waiting>,
+    /// What the shares part keeps: the cards that wait, and what each
+    /// thread was shown.
+    shares: ShareLedger,
     /// Per-stream chunk-boundary-safe PNG redactors for live harness text
     /// (`(thread_id, "")` for main answers; `(thread_id, "{sub_id}:{role}")`
     /// for subagent messages) so a base64 PNG split across streamed chunks
     /// never reaches SQLite or its WAL.
-    pub(super) text_redactors: HashMap<(String, String), StreamingPngRedactor>,
-    pub(super) pending_deletes: Vec<PendingDelete>,
+    text_redactors: HashMap<(String, String), StreamingPngRedactor>,
+    pending_deletes: Vec<PendingDelete>,
     /// Threads that moved to a new project folder while a turn was in flight,
     /// mapped to the last turn number that ran on the pre-move session. The
     /// old harness session stays mapped while idle so late outliving subagents
     /// or harness continuations still route to the thread, and is detached
     /// before the next turn or session-level control runs.
-    pub(super) pending_session_resets: HashMap<String, Option<u64>>,
+    pending_session_resets: HashMap<String, Option<u64>>,
     /// Messages steered into turns under way, which the harness has yet to
     /// answer, and the number the next one gets.
-    pub(super) pending_steers: Vec<PendingSteer>,
-    pub(super) next_steer: u64,
+    pending_steers: Vec<PendingSteer>,
+    next_steer: u64,
     /// Threads whose next queued message may go as its own turn once the
     /// thread is free: its turn ended done or failed, or the person sent
     /// another message.
-    pub(super) drain_wanted: HashSet<String>,
+    drain_wanted: HashSet<String>,
     /// Last confirmed desktop context snapshot (with its monotonic sequence
     /// number) sent to or pulled via MCP by each active harness session
     /// `(thread_id, harness_session_id)`. Cleared in memory on harness
     /// stop/restart, session detach/reset, failed/stopped turn, or deletion.
-    pub(super) last_sent_desktop_context: HashMap<(String, String), (u64, DesktopContext)>,
+    last_sent_desktop_context: HashMap<(String, String), (u64, DesktopContext)>,
     /// Monotonic sequence counter ordering desktop context snapshots across
     /// turns, steers, MCP pulls, and invalidations.
-    pub(super) desktop_context_seq: u64,
+    desktop_context_seq: u64,
     /// Minimum sequence accepted for a thread after an invalidation so an
     /// older in-flight steer cannot reinstate a forgotten baseline.
-    pub(super) desktop_context_floor: HashMap<String, u64>,
+    desktop_context_floor: HashMap<String, u64>,
     /// Threads whose next queued message Lever could not begin, logged once.
-    pub(super) drain_stuck: HashSet<String>,
+    drain_stuck: HashSet<String>,
     /// Threads that had a subagent in the harness now running: what their
     /// session says after their turn ended is a turn the harness began.
-    pub(super) subagent_threads: HashSet<String>,
+    subagent_threads: HashSet<String>,
     /// Threads whose Stop left nothing of them working, until the person's
     /// next message: a turn the harness begins on one is stopped as it
     /// begins, as what reports to it was.
-    pub(super) held_stops: HashSet<String>,
+    held_stops: HashSet<String>,
     /// The harness session IDs of the subagents heard of per thread since that
     /// thread's harness last started.
-    pub(super) harness_children: HashMap<String, HashSet<String>>,
+    harness_children: HashMap<String, HashSet<String>>,
     /// What `activity` last said: threads working, and threads waiting.
-    pub(super) activity: (Vec<String>, Vec<String>),
-    /// Last capture dimensions per `(thread_id, canonical_window_id)` for
-    /// mapping capture pixel coordinates to window-local logical coordinates.
-    pub(super) last_window_captures: HashMap<(String, String), CaptureCoords>,
-    /// Threads whose active turn came from the Agent's surface or interacted
-    /// with Fulcrum shares/input and therefore must send `end_turn` to Fulcrum
-    /// when the turn finishes (keeping pure terminal turns pull-only).
-    pub(super) fulcrum_turn_active: HashSet<String>,
-    /// Harness `(thread_id, harness_call_id)` pairs for Crowbar input MCP tool
-    /// calls whose duplicate ACP `ToolCall`/`ToolCallUpdate` rows are suppressed
-    /// because `handle_mcp_input_tool` already records the canonical `input` act.
-    pub(super) suppressed_input_act_calls: HashSet<(String, String)>,
+    activity: (Vec<String>, Vec<String>),
 }
 
 impl TurnTracker {
+    /// What the shares part keeps, to be read.
+    pub(super) fn shares(&self) -> &ShareLedger {
+        &self.shares
+    }
+
+    /// What the shares part keeps, to be changed.
+    pub(super) fn shares_mut(&mut self) -> &mut ShareLedger {
+        &mut self.shares
+    }
+
+    /// Keeps the pending Fulcrum share key a new thread's shares were
+    /// granted under, and gives the key it put out to make room, a thread's
+    /// that works on no turn before any other's.
+    pub(super) fn insert_pending_share_alias(&mut self, thread_id: String, alias: String) -> Option<String> {
+        let working = &self.working_turns;
+        self.shares
+            .insert_pending_alias(thread_id, alias, |thread| working.contains_key(thread))
+    }
+
+    /// Forgets the redactors of a thread's streams of text.
+    pub(super) fn drop_text_redactors_of(&mut self, thread_id: &str) {
+        self.text_redactors.retain(|(tid, _), _| tid != thread_id);
+    }
+
+    /// The turn a thread works on, if it works on one.
+    pub(super) fn working_turn(&self, thread_id: &str) -> Option<&WorkingTurn> {
+        self.working_turns.get(thread_id)
+    }
+
+    pub(super) fn working_turn_mut(&mut self, thread_id: &str) -> Option<&mut WorkingTurn> {
+        self.working_turns.get_mut(thread_id)
+    }
+
+    pub(super) fn has_working_turn(&self, thread_id: &str) -> bool {
+        self.working_turns.contains_key(thread_id)
+    }
+
+    /// The number of the turn a thread works on.
+    pub(super) fn working_turn_number(&self, thread_id: &str) -> Option<u64> {
+        self.working_turns.get(thread_id).map(|active| active.turn)
+    }
+
+    /// The number of a thread's turn that waits for its harness session.
+    pub(super) fn turn_waiting_for_session(&self, thread_id: &str) -> Option<u64> {
+        self.working_turns
+            .get(thread_id)
+            .filter(|active| matches!(active.dispatch, TurnDispatch::WaitingForSession))
+            .map(|active| active.turn)
+    }
+
+    /// Ends the tracking of a thread's turn, and gives the turn back.
+    pub(super) fn take_working_turn(&mut self, thread_id: &str) -> Option<WorkingTurn> {
+        self.working_turns.remove(thread_id)
+    }
+
+    /// Tracks the turn a thread begins.
+    pub(super) fn begin_working_turn(&mut self, thread_id: String, turn: WorkingTurn) -> Option<WorkingTurn> {
+        self.working_turns.insert(thread_id, turn)
+    }
+
+    /// Every thread that works on a turn, with the turn.
+    pub(super) fn working_turns(&self) -> hash_map::Iter<'_, String, WorkingTurn> {
+        self.working_turns.iter()
+    }
+
+    /// Every thread that works on a turn.
+    pub(super) fn working_thread_ids(&self) -> hash_map::Keys<'_, String, WorkingTurn> {
+        self.working_turns.keys()
+    }
+
+    pub(super) fn any_turn_works(&self) -> bool {
+        !self.working_turns.is_empty()
+    }
+
+    /// Every subagent that works.
+    pub(super) fn working_subagents(&self) -> hash_map::Values<'_, String, WorkingSubagent> {
+        self.working_subagents.values()
+    }
+
+    /// Every subagent that works, with Lever's ID for it.
+    pub(super) fn working_subagents_by_id(&self) -> hash_map::Iter<'_, String, WorkingSubagent> {
+        self.working_subagents.iter()
+    }
+
+    pub(super) fn working_subagent(&self, subagent_id: &str) -> Option<&WorkingSubagent> {
+        self.working_subagents.get(subagent_id)
+    }
+
+    /// The working subagent that runs in a harness session, unless the
+    /// person asked to stop it.
+    pub(super) fn unstopped_subagent_of_session(&self, harness_session_id: &str) -> Option<&WorkingSubagent> {
+        self.working_subagents
+            .values()
+            .find(|s| s.harness_session_id == harness_session_id && s.stop_asked.is_none())
+    }
+
+    /// A thread's working subagent that runs in a harness session.
+    pub(super) fn working_subagent_of_session(
+        &self,
+        thread_id: &str,
+        harness_session_id: &str,
+    ) -> Option<&WorkingSubagent> {
+        self.working_subagents
+            .values()
+            .find(|s| s.thread_id == thread_id && s.harness_session_id == harness_session_id)
+    }
+
+    pub(super) fn is_working_subagent(&self, subagent_id: &str) -> bool {
+        self.working_subagents.contains_key(subagent_id)
+    }
+
+    /// Tracks a subagent that works.
+    pub(super) fn hold_working_subagent(
+        &mut self,
+        subagent_id: String,
+        subagent: WorkingSubagent,
+    ) -> Option<WorkingSubagent> {
+        self.working_subagents.insert(subagent_id, subagent)
+    }
+
+    /// Ends the tracking of a subagent, and gives it back.
+    pub(super) fn take_working_subagent(&mut self, subagent_id: &str) -> Option<WorkingSubagent> {
+        self.working_subagents.remove(subagent_id)
+    }
+
+    /// Notes when a thread's working subagents were asked to stop: those of
+    /// `requested_turn`, or all of them when it names none. Gives the
+    /// harness's session of each, asked before or now.
+    pub(super) fn ask_subagents_to_stop(
+        &mut self,
+        thread_id: &str,
+        requested_turn: Option<u64>,
+        now: Instant,
+    ) -> Vec<String> {
+        let mut child_sessions_to_cancel = Vec::new();
+        for sub in self.working_subagents.values_mut() {
+            if sub.thread_id == thread_id && requested_turn.is_none_or(|t| sub.turn == t) {
+                if sub.stop_asked.is_none() {
+                    sub.stop_asked = Some(now);
+                }
+                child_sessions_to_cancel.push(sub.harness_session_id.clone());
+            }
+        }
+        child_sessions_to_cancel
+    }
+
+    /// Whether neither a turn nor a subagent of a thread works.
+    pub(super) fn nothing_works_for(&self, thread_id: &str) -> bool {
+        !self.working_turns.contains_key(thread_id)
+            && !self.working_subagents.values().any(|s| s.thread_id == thread_id)
+    }
+
+    pub(super) fn waiting_request(&self, request_id: &str) -> Option<&Waiting> {
+        self.waiting.get(request_id)
+    }
+
+    /// Every request that waits.
+    pub(super) fn waiting_requests(&self) -> hash_map::Values<'_, String, Waiting> {
+        self.waiting.values()
+    }
+
+    /// Every request that waits, with Lever's ID for it.
+    pub(super) fn waiting_requests_by_id(&self) -> hash_map::Iter<'_, String, Waiting> {
+        self.waiting.iter()
+    }
+
+    /// Holds a request that waits for the person.
+    pub(super) fn hold_request(&mut self, request_id: String, waiting: Waiting) -> Option<Waiting> {
+        self.waiting.insert(request_id, waiting)
+    }
+
+    /// Lets go of a request that waited, and gives it back.
+    pub(super) fn take_waiting_request(&mut self, request_id: &str) -> Option<Waiting> {
+        self.waiting.remove(request_id)
+    }
+
+    /// The event for a card the person answered while it waited, whatever
+    /// became of the act it let through: it shows what they chose.
+    pub(super) fn answered_card_event(&mut self, waiting: WaitingShare, answer: &str) -> Broadcast {
+        let mut record = waiting.record;
+        record.state = ShareRequestState::Answered;
+        record.answer = Some(answer.to_string());
+        self.heard_from(&waiting.thread_id);
+        Broadcast {
+            thread_id: waiting.thread_id.clone(),
+            message: share_request_event(&waiting.thread_id, waiting.turn, &record),
+        }
+    }
+
+    /// The redactor of one stream of a thread's text, begun when it has none.
+    pub(super) fn text_redactor(&mut self, stream: (String, String)) -> &mut StreamingPngRedactor {
+        self.text_redactors.entry(stream).or_default()
+    }
+
+    pub(super) fn take_text_redactor(&mut self, stream: &(String, String)) -> Option<StreamingPngRedactor> {
+        self.text_redactors.remove(stream)
+    }
+
+    /// Every stream of text that has a redactor: its thread, and which of
+    /// the thread's streams it is.
+    pub(super) fn text_redactor_streams(&self) -> hash_map::Keys<'_, (String, String), StreamingPngRedactor> {
+        self.text_redactors.keys()
+    }
+
+    pub(super) fn push_pending_delete(&mut self, pending: PendingDelete) {
+        self.pending_deletes.push(pending);
+    }
+
+    /// Where the delete of a thread is among those under way.
+    pub(super) fn pending_delete_position(&self, thread_id: &str) -> Option<usize> {
+        self.pending_deletes.iter().position(|p| p.thread == thread_id)
+    }
+
+    /// The delete at a place [`Self::pending_delete_position`] gave.
+    pub(super) fn pending_delete_at(&self, at: usize) -> &PendingDelete {
+        &self.pending_deletes[at]
+    }
+
+    pub(super) fn pending_delete_at_mut(&mut self, at: usize) -> &mut PendingDelete {
+        &mut self.pending_deletes[at]
+    }
+
+    pub(super) fn pending_delete_mut(&mut self, at: usize) -> Option<&mut PendingDelete> {
+        self.pending_deletes.get_mut(at)
+    }
+
+    pub(super) fn pending_deletes_mut(&mut self) -> std::slice::IterMut<'_, PendingDelete> {
+        self.pending_deletes.iter_mut()
+    }
+
+    pub(super) fn remove_pending_delete(&mut self, at: usize) -> PendingDelete {
+        self.pending_deletes.remove(at)
+    }
+
+    pub(super) fn session_reset_pending(&self, thread_id: &str) -> bool {
+        self.pending_session_resets.contains_key(thread_id)
+    }
+
+    /// Has a thread's old session let go once it is idle. `retired_turn` is
+    /// the last turn that ran on it.
+    pub(super) fn mark_session_reset(&mut self, thread_id: String, retired_turn: Option<u64>) -> Option<Option<u64>> {
+        self.pending_session_resets.insert(thread_id, retired_turn)
+    }
+
+    pub(super) fn session_reset_mut(&mut self, thread_id: &str) -> Option<&mut Option<u64>> {
+        self.pending_session_resets.get_mut(thread_id)
+    }
+
+    pub(super) fn take_session_reset(&mut self, thread_id: &str) -> Option<Option<u64>> {
+        self.pending_session_resets.remove(thread_id)
+    }
+
+    /// Every message steered into a turn that the harness has yet to answer.
+    pub(super) fn pending_steers(&self) -> std::slice::Iter<'_, PendingSteer> {
+        self.pending_steers.iter()
+    }
+
+    pub(super) fn push_pending_steer(&mut self, pending: PendingSteer) {
+        self.pending_steers.push(pending);
+    }
+
+    /// The number the next steered message gets.
+    pub(super) fn next_steer_number(&mut self) -> u64 {
+        let steer = self.next_steer;
+        self.next_steer += 1;
+        steer
+    }
+
+    /// Takes the steered message the harness answered out of those that
+    /// wait, by Lever's number for it.
+    pub(super) fn take_pending_steer(&mut self, steer: u64) -> Option<PendingSteer> {
+        let at = self.pending_steers.iter().position(|p| p.steer == steer)?;
+        Some(self.pending_steers.remove(at))
+    }
+
+    /// Takes every steered message that waits, to give some back with
+    /// [`Self::keep_pending_steers`].
+    pub(super) fn take_pending_steers(&mut self) -> Vec<PendingSteer> {
+        std::mem::take(&mut self.pending_steers)
+    }
+
+    pub(super) fn keep_pending_steers(&mut self, remaining: Vec<PendingSteer>) {
+        self.pending_steers = remaining;
+    }
+
+    /// Marks a thread's steered messages as stopped: one the harness did
+    /// not take is dropped, not queued.
+    pub(super) fn stop_pending_steers(&mut self, thread_id: &str) {
+        for pending in &mut self.pending_steers {
+            if pending.thread_id == thread_id {
+                pending.stopped = true;
+            }
+        }
+    }
+
+    /// Forgets the Shares a thread's steered messages were sent with.
+    pub(super) fn clear_pending_steer_shares(&mut self, thread_id: &str) {
+        for steer in &mut self.pending_steers {
+            if steer.thread_id == thread_id {
+                steer.share_prompt = None;
+                steer.share_images.clear();
+                steer.pre_strip_shares.clear();
+            }
+        }
+    }
+
+    /// Has a thread's next queued message go once the thread is free.
+    pub(super) fn want_drain(&mut self, thread_id: String) -> bool {
+        self.drain_wanted.insert(thread_id)
+    }
+
+    pub(super) fn drain_done(&mut self, thread_id: &str) -> bool {
+        self.drain_wanted.remove(thread_id)
+    }
+
+    pub(super) fn threads_wanting_drain(&self) -> hash_set::Iter<'_, String> {
+        self.drain_wanted.iter()
+    }
+
+    /// Notes that a thread's queued message could not begin, and says
+    /// whether that is new.
+    pub(super) fn mark_drain_stuck(&mut self, thread_id: String) -> bool {
+        self.drain_stuck.insert(thread_id)
+    }
+
+    pub(super) fn clear_drain_stuck(&mut self, thread_id: &str) -> bool {
+        self.drain_stuck.remove(thread_id)
+    }
+
+    /// Notes that a thread has had a subagent in the harness now running.
+    pub(super) fn note_subagent_thread(&mut self, thread_id: String) -> bool {
+        self.subagent_threads.insert(thread_id)
+    }
+
+    pub(super) fn had_subagent(&self, thread_id: &str) -> bool {
+        self.subagent_threads.contains(thread_id)
+    }
+
+    pub(super) fn forget_subagent_thread(&mut self, thread_id: &str) -> bool {
+        self.subagent_threads.remove(thread_id)
+    }
+
+    /// Whether a Stop of the thread still holds, so that a turn the harness
+    /// begins on it is stopped as it begins.
+    pub(super) fn stop_held(&self, thread_id: &str) -> bool {
+        self.held_stops.contains(thread_id)
+    }
+
+    pub(super) fn hold_stop(&mut self, thread_id: String) -> bool {
+        self.held_stops.insert(thread_id)
+    }
+
+    pub(super) fn lift_held_stop(&mut self, thread_id: &str) -> bool {
+        self.held_stops.remove(thread_id)
+    }
+
     /// Whether a thread has active work on its current harness session that
     /// prevents detaching or switching sessions right now.
     pub(super) fn has_live_session_work(&self, thread_id: &str) -> bool {
         self.working_turns.contains_key(thread_id)
             || self.working_subagents.values().any(|s| s.thread_id == thread_id)
             || self.waiting.values().any(|w| w.thread_id == thread_id)
-            || self.waiting_shares.values().any(|w| w.thread_id == thread_id)
+            || self.shares.waiting_shares().any(|w| w.thread_id == thread_id)
             || self.pending_steers.iter().any(|p| p.thread_id == thread_id)
     }
 
@@ -448,281 +625,7 @@ impl TurnTracker {
 
     pub(super) fn has_waiting_request(&self, thread_id: &str) -> bool {
         self.waiting.values().any(|w| w.thread_id == thread_id)
-            || self.waiting_shares.values().any(|w| w.thread_id == thread_id)
-    }
-
-    pub(super) fn insert_pending_share_alias(&mut self, thread_id: String, alias: String) -> Option<String> {
-        let mut evicted = None;
-        if self.pending_share_aliases.len() >= 32
-            && !self.pending_share_aliases.contains_key(&thread_id)
-            && let Some(evict_key) = self
-                .pending_share_aliases
-                .keys()
-                .find(|k| !self.working_turns.contains_key(*k))
-                .cloned()
-                .or_else(|| self.pending_share_aliases.keys().next().cloned())
-        {
-            evicted = self.pending_share_aliases.remove(&evict_key);
-        }
-        self.pending_share_aliases.insert(thread_id, alias);
-        evicted
-    }
-
-    pub(super) fn remember_window_capture(
-        &mut self,
-        thread_id: &str,
-        window_id: &str,
-        cap: &crate::fulcrum::CapturePayload,
-    ) {
-        let norm = super::shares::normalize_window_id(window_id);
-        self.last_window_captures
-            .insert((thread_id.to_string(), norm), CaptureCoords::from_capture(cap));
-    }
-
-    /// Remembers what a capture of the window would be, for the pointer
-    /// tools, when the Agent found a place in its tree before it captured.
-    pub(super) fn remember_window_coords(&mut self, thread_id: &str, window_id: &str, coords: CaptureCoords) {
-        let norm = super::shares::normalize_window_id(window_id);
-        self.last_window_captures.insert((thread_id.to_string(), norm), coords);
-    }
-
-    pub(super) fn last_window_capture(&self, thread_id: &str, window_id: &str) -> Option<CaptureCoords> {
-        let norm = super::shares::normalize_window_id(window_id);
-        self.last_window_captures.get(&(thread_id.to_string(), norm)).copied()
-    }
-
-    pub(super) fn clear_window_captures_for_thread(&mut self, thread_id: &str) {
-        self.last_window_captures.retain(|(tid, _), _| tid != thread_id);
-    }
-
-    pub(super) fn record_share_audit(
-        &mut self,
-        thread_id: &str,
-        kind: &str,
-        audit: ShareAudit,
-        payload_text: Option<&str>,
-        extra_payload: Option<&str>,
-    ) {
-        let fingerprint = payload_text
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(bounded_share_fingerprint);
-        let normalized_image = extra_payload.map(normalize_base64_str).filter(|s| !s.is_empty());
-        let image_digest = normalized_image.as_deref().map(|s| sha256_bytes(s.as_bytes()));
-        let image_prefix = normalized_image.as_deref().map(bounded_share_fingerprint);
-        if let Some(fp) = fingerprint.as_ref() {
-            let static_kind = static_share_kind(kind);
-            let fps = self.turn_share_fingerprints.entry(thread_id.to_string()).or_default();
-            if fps.len() >= 16 {
-                fps.remove(0);
-            }
-            fps.push((static_kind, fp.clone()));
-        }
-        if let Some(fp) = image_prefix.as_ref() {
-            let static_kind = static_share_kind(kind);
-            let fps = self.turn_share_fingerprints.entry(thread_id.to_string()).or_default();
-            if fps.len() >= 16 {
-                fps.remove(0);
-            }
-            fps.push((static_kind, fp.clone()));
-        }
-        let queue = self
-            .share_audits
-            .entry((thread_id.to_string(), kind.to_string()))
-            .or_default();
-        if queue.len() >= 16 {
-            queue.pop_front();
-        }
-        queue.push_back(PendingShareAudit {
-            audit,
-            fingerprint,
-            image_digest,
-            image_prefix,
-        });
-    }
-
-    pub(super) fn has_pending_share_audit(&self, thread_id: &str) -> bool {
-        self.share_audits
-            .iter()
-            .any(|((tid, _), queue)| tid == thread_id && !queue.is_empty())
-    }
-
-    /// Matches `raw_detail` against pending in-memory Share payloads for
-    /// `thread_id` in priority order (exact text or full image SHA-256 digest
-    /// -> strong `>= 12`-byte text / `>= 64`-byte image prefix match -> bounded
-    /// short-wrapped match) and removes that exact `ShareAudit` from the queue.
-    /// Ambiguous ties across distinct pending audits return
-    /// [`ShareAuditMatch::Ambiguous`] so one capture is never misattributed to
-    /// another; ties across identical repeated captures of the same target take
-    /// the oldest queued audit.
-    pub(super) fn take_matching_share_audit(
-        &mut self,
-        thread_id: &str,
-        preferred_kind: Option<&str>,
-        act_kind: Option<&str>,
-        allow_short_wrapped: bool,
-        raw_detail: &str,
-    ) -> ShareAuditMatch {
-        let haystack = raw_detail.trim();
-        if haystack.is_empty() {
-            return ShareAuditMatch::None;
-        }
-        let allow_short = allow_short_wrapped && !matches!(act_kind, Some("command" | "edit" | "delete" | "move"));
-        let extracted_pngs: Vec<(String, [u8; 32])> = extract_base64_png_runs(haystack)
-            .into_iter()
-            .map(|run| {
-                let digest = sha256_bytes(run.as_bytes());
-                (run, digest)
-            })
-            .collect();
-        let mut best: Option<(u8, String, usize)> = None;
-        let mut ambiguous = false;
-        for ((tid, kind), queue) in &self.share_audits {
-            if tid != thread_id {
-                continue;
-            }
-            if preferred_kind.is_some_and(|pk| pk != kind) {
-                continue;
-            }
-            for (idx, item) in queue.iter().enumerate() {
-                let mut item_rank: Option<u8> = None;
-                if let Some(fp) = item.fingerprint.as_deref()
-                    && let Some(rank) = fingerprint_match_rank(haystack, fp, allow_short)
-                {
-                    item_rank = Some(item_rank.map_or(rank, |cur| cur.min(rank)));
-                }
-                if !extracted_pngs.is_empty() {
-                    for (run, digest) in &extracted_pngs {
-                        let rank = if item.image_digest == Some(*digest) {
-                            Some(0)
-                        } else if run.len() >= 64
-                            && item
-                                .image_prefix
-                                .as_deref()
-                                .is_some_and(|prefix| prefix.starts_with(run.as_str()) || run.starts_with(prefix))
-                        {
-                            Some(1)
-                        } else {
-                            None
-                        };
-                        if let Some(r) = rank {
-                            item_rank = Some(item_rank.map_or(r, |cur| cur.min(r)));
-                        }
-                    }
-                }
-                if let Some(rank) = item_rank {
-                    match &best {
-                        None => {
-                            best = Some((rank, kind.clone(), idx));
-                            ambiguous = false;
-                        }
-                        Some((best_rank, _, _)) if rank < *best_rank => {
-                            best = Some((rank, kind.clone(), idx));
-                            ambiguous = false;
-                        }
-                        Some((best_rank, best_kind, best_idx)) if rank == *best_rank => {
-                            let same_identical_capture = rank == 0
-                                && best_kind == kind
-                                && item.image_digest.is_some()
-                                && self
-                                    .share_audits
-                                    .get(&(thread_id.to_string(), best_kind.clone()))
-                                    .and_then(|q| q.get(*best_idx))
-                                    .is_some_and(|prev| {
-                                        prev.image_digest == item.image_digest
-                                            && prev.audit.target == item.audit.target
-                                            && prev.audit.title == item.audit.title
-                                    });
-                            if !same_identical_capture {
-                                ambiguous = true;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        if ambiguous {
-            return ShareAuditMatch::Ambiguous;
-        }
-        let Some((_, kind_key, idx)) = best else {
-            return ShareAuditMatch::None;
-        };
-        let key = (thread_id.to_string(), kind_key.clone());
-        let Some(pending) = self.share_audits.get_mut(&key).and_then(|q| q.remove(idx)) else {
-            return ShareAuditMatch::None;
-        };
-        if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
-            self.share_audits.remove(&key);
-        }
-        let static_kind = static_share_kind(&kind_key);
-        ShareAuditMatch::Matched(static_kind, pending.audit)
-    }
-
-    /// Fallback check against all Share fingerprints returned in the current
-    /// turn on `thread_id` (rank 0 exact and rank 1 `>= 12`-byte matches only,
-    /// so common short words never over-redact unrelated reads for the rest of
-    /// the turn). Used strictly to redact raw detail without consuming another
-    /// read's queued audit.
-    pub(super) fn matches_turn_share_fingerprint(&self, thread_id: &str, raw_detail: &str) -> Option<&'static str> {
-        let haystack = raw_detail.trim();
-        if haystack.is_empty() {
-            return None;
-        }
-        let fps = self.turn_share_fingerprints.get(thread_id)?;
-        let mut best: Option<(u8, &'static str)> = None;
-        for (kind, fp) in fps {
-            if let Some(rank) = fingerprint_match_rank(haystack, fp, false)
-                && best.as_ref().is_none_or(|(best_rank, _)| rank < *best_rank)
-            {
-                best = Some((rank, *kind));
-                if rank == 0 {
-                    break;
-                }
-            }
-        }
-        best.map(|(_, kind)| kind)
-    }
-
-    pub(super) fn record_turn_share_fingerprint(&mut self, thread_id: &str, kind: &str, text: &str) {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let fp = bounded_share_fingerprint(trimmed);
-        let static_kind = static_share_kind(kind);
-        let fps = self.turn_share_fingerprints.entry(thread_id.to_string()).or_default();
-        if fps.len() >= 16 {
-            fps.remove(0);
-        }
-        fps.push((static_kind, fp));
-    }
-
-    /// Pops the sole pending image Share audit on `thread_id`. Returns `None`
-    /// if zero or multiple image audits are pending so an unattributed image
-    /// echo never consumes another capture's audit.
-    pub(super) fn take_pending_image_share_audit(&mut self, thread_id: &str) -> Option<(&'static str, ShareAudit)> {
-        let mut sole: Option<(String, usize)> = None;
-        for ((tid, kind), queue) in &self.share_audits {
-            if tid != thread_id {
-                continue;
-            }
-            for (idx, item) in queue.iter().enumerate() {
-                if item.audit.mime.starts_with("image/") {
-                    if sole.is_some() {
-                        return None;
-                    }
-                    sole = Some((kind.clone(), idx));
-                }
-            }
-        }
-        let (kind_key, idx) = sole?;
-        let key = (thread_id.to_string(), kind_key.clone());
-        let pending = self.share_audits.get_mut(&key)?.remove(idx)?;
-        if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
-            self.share_audits.remove(&key);
-        }
-        Some((static_share_kind(&kind_key), pending.audit))
+            || self.shares.waiting_shares().any(|w| w.thread_id == thread_id)
     }
 
     pub(super) fn latest_desktop_context_for_thread(&self, thread_id: &str) -> Option<&DesktopContext> {
@@ -731,29 +634,6 @@ impl TurnTracker {
             .filter(|((tid, _), _)| tid == thread_id)
             .max_by_key(|(_, (seq, _))| *seq)
             .map(|(_, (_, snap))| snap)
-    }
-
-    pub(super) fn take_share_audit(&mut self, thread_id: &str, kind: &str) -> Option<ShareAudit> {
-        let key = (thread_id.to_string(), kind.to_string());
-        let pending = self.share_audits.get_mut(&key)?.pop_front()?;
-        if self.share_audits.get(&key).is_some_and(VecDeque::is_empty) {
-            self.share_audits.remove(&key);
-        }
-        Some(pending.audit)
-    }
-
-    pub(super) fn clear_pending_share_audits_for_thread(&mut self, thread_id: &str) {
-        self.share_audits.retain(|(tid, _), _| tid != thread_id);
-        self.known_non_share_acts.retain(|(tid, _, _), _| tid != thread_id);
-        self.turn_share_fingerprints.remove(thread_id);
-    }
-
-    pub(super) fn clear_share_audits_for_thread(&mut self, thread_id: &str) {
-        self.share_audits.retain(|(tid, _), _| tid != thread_id);
-        self.share_act_calls.retain(|(tid, _, _), _| tid != thread_id);
-        self.known_non_share_acts.retain(|(tid, _, _), _| tid != thread_id);
-        self.turn_share_fingerprints.remove(thread_id);
-        self.text_redactors.retain(|(tid, _), _| tid != thread_id);
     }
 
     pub(super) fn has_pending_steer(&self, thread_id: &str) -> bool {
@@ -837,7 +717,7 @@ impl TurnTracker {
                 self.working_turns.contains_key(tid)
                     || self.has_working_subagent(tid)
                     || self.has_waiting_request(tid)
-                    || self.waiting_shares.values().any(|w| w.thread_id == *tid)
+                    || self.shares.waiting_shares().any(|w| w.thread_id == *tid)
                     || self.has_pending_steer(tid)
                     || has_delete
             }
@@ -913,7 +793,7 @@ impl TurnTracker {
             if pending.harness_key == *key {
                 replies.push(PeerReply {
                     peer_id: pending.peer_id,
-                    message: refusal_about(error_json("harness-error", message), &pending.thread),
+                    message: refusal_about(error_reply(ErrorCode::HarnessError, message), &pending.thread),
                     subscribe: None,
                 });
             } else {
@@ -938,7 +818,7 @@ impl TurnTracker {
             .waiting
             .values()
             .map(|w| w.thread_id.clone())
-            .chain(self.waiting_shares.values().map(|w| w.thread_id.clone()))
+            .chain(self.shares.waiting_shares().map(|w| w.thread_id.clone()))
             .collect();
         waiting.sort();
         waiting.dedup();
@@ -955,11 +835,11 @@ impl TurnTracker {
         self.activity = now;
         Some(Broadcast {
             thread_id: ACTIVITY.to_string(),
-            message: json!({
-                "event": "activity",
-                "working": self.activity.0,
-                "waiting": self.activity.1,
-            }),
+            message: WireEvent::Activity {
+                working: self.activity.0.clone(),
+                waiting: self.activity.1.clone(),
+            }
+            .into(),
         })
     }
 
@@ -1000,12 +880,12 @@ impl TurnTracker {
     }
 
     /// A turn the harness began is not quiet while an act of it works.
-    pub(super) fn note_harness_act(&mut self, thread_id: &str, turn: u64, act_id: &str, state: &str) {
+    pub(super) fn note_harness_act(&mut self, thread_id: &str, turn: u64, act_id: &str, state: &ActState) {
         if let Some(active) = self.working_turns.get_mut(thread_id)
             && active.turn == turn
             && let TurnDispatch::HarnessStarted { open_acts, .. } = &mut active.dispatch
         {
-            if matches!(state, "pending" | "working") {
+            if matches!(state, ActState::Pending | ActState::Working) {
                 open_acts.insert(act_id.to_string());
             } else {
                 open_acts.remove(act_id);
@@ -1045,7 +925,7 @@ impl Service {
     /// asks: until it has, what the harness says the session is at is not
     /// the thread's.
     pub(super) fn settling(&self, thread_id: &str) -> bool {
-        self.turns.working_turns.get(thread_id).is_some_and(|active| {
+        self.turns.working_turn(thread_id).is_some_and(|active| {
             !matches!(
                 active.dispatch,
                 TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
@@ -1061,7 +941,7 @@ impl Service {
     /// its subagents came from. A turn the harness began itself is taken over
     /// by the next message.
     pub(super) fn thread_busy(&self, thread_id: &str) -> bool {
-        self.turns.working_turns.contains_key(thread_id) || self.session_change_pending(thread_id)
+        self.turns.has_working_turn(thread_id) || self.session_change_pending(thread_id)
     }
 
     /// Whether the harness has yet to answer a change Lever asked of a
@@ -1072,8 +952,8 @@ impl Service {
             || self.catalog.has_pending_set_model(thread_id)
             || self.catalog.has_mode_in_flight(thread_id)
             || self.discovery.is_loading_history(thread_id)
-            || (!self.turns.working_turns.contains_key(thread_id)
-                && self.turns.pending_session_resets.contains_key(thread_id)
+            || (!self.turns.has_working_turn(thread_id)
+                && self.turns.session_reset_pending(thread_id)
                 && self.turns.has_live_session_work(thread_id))
     }
 
@@ -1089,133 +969,152 @@ impl Service {
             "The turn ended before the terminal read finished.",
             true,
         );
-        self.captures
-            .cancel_for_turn(thread_id, Some(turn), "The turn ended before the capture finished.");
-        let cancelled_actions =
-            self.pending_actions
-                .cancel_for_turn(thread_id, Some(turn), "The turn ended before the action finished.");
-        self.pending_peer_replies.extend(cancelled_actions);
+        self.cancel_turn_work(
+            thread_id,
+            turn,
+            "The turn ended before the capture finished.",
+            "The turn ended before the action finished.",
+        );
         let unsaved = self
             .turns
-            .working_turns
-            .remove(thread_id)
+            .take_working_turn(thread_id)
             .is_some_and(|active| active.unsaved);
         if unsaved {
-            broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(UNSAVED_MESSAGE), log));
+            broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(UNSAVED_MESSAGE), log));
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
-                message: json!({ "event": "failed", "thread": thread_id, "turn": turn, "message": UNSAVED_MESSAGE }),
+                message: turn_failed(thread_id, turn, UNSAVED_MESSAGE),
             });
             return broadcasts;
         }
-        broadcasts.extend(self.end_turn(thread_id, turn, "done", None, log));
+        broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Done, None, log));
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
-            message: json!({ "event": "done", "thread": thread_id, "turn": turn }),
+            message: turn_ended(TurnEnd::Done, thread_id, turn),
         });
         broadcasts
     }
 
-    /// A thread's harness did not end a turn it was asked to stop. The turn
-    /// ends as stopped, and that thread's harness ends with every process in
-    /// its group, leaving other threads running.
-    pub(super) fn force_stop(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Effects {
-        self.turns.working_turns.remove(thread_id);
-        let mut effects = Effects::default();
-        effects
-            .broadcasts
-            .extend(self.end_turn(thread_id, turn, "stopped", None, log));
-        effects.broadcasts.push(Broadcast {
+    /// Ends a thread's working turn as stopped, and tells who watches the
+    /// thread.
+    pub(super) fn end_turn_as_stopped(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        self.turns.take_working_turn(thread_id);
+        let mut broadcasts = self.end_turn(thread_id, turn, TurnState::Stopped, None, log);
+        broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
-            message: json!({ "event": "stopped", "thread": thread_id, "turn": turn }),
+            message: turn_ended(TurnEnd::Stopped, thread_id, turn),
         });
-        effects.extend(self.kill_harness_slot(
-            &HarnessKey::Thread(thread_id.to_string()),
-            "it did not stop a turn when asked",
-            log,
-        ));
-        effects
+        broadcasts
     }
 
-    pub(super) fn handle_stop_all(&mut self, log: &mut Log) -> RequestOutcome {
+    /// Ends the subagents and the turn that worked for a thread whose
+    /// harness is gone: as stopped where the person had asked for a Stop,
+    /// and as interrupted otherwise.
+    pub(super) fn interrupt_thread(&mut self, tid: &str, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        let now = unix_now();
+        let sub_ids: Vec<String> = self
+            .turns
+            .working_subagents_by_id()
+            .filter(|(_, s)| s.thread_id == tid)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut ended_subs: Vec<WorkingSubagent> = sub_ids
+            .into_iter()
+            .filter_map(|id| self.turns.take_working_subagent(&id))
+            .collect();
+        ended_subs.sort_by(|a, b| a.thread_id.cmp(&b.thread_id).then(a.subagent_id.cmp(&b.subagent_id)));
+        for sub in ended_subs {
+            let state = if sub.stop_asked.is_some() {
+                SubagentState::Stopped
+            } else {
+                SubagentState::Interrupted
+            };
+            broadcasts.extend(self.record().subagent_ended(
+                &sub.thread_id,
+                sub.turn,
+                &sub.subagent_id,
+                state.clone(),
+                None,
+                log,
+            ));
+            let record = SubagentRecord {
+                id: sub.subagent_id,
+                title: sub.title,
+                state,
+                error: None,
+                started: sub.started,
+                ended: Some(now),
+                messages: Vec::new(),
+                acts: Vec::new(),
+            };
+            broadcasts.push(Broadcast {
+                thread_id: sub.thread_id.clone(),
+                message: subagent_event(&sub.thread_id, sub.turn, &record),
+            });
+        }
+
+        if let Some(active) = self.turns.take_working_turn(tid) {
+            let (state, end) = if active.stop_asked.is_some() {
+                (TurnState::Stopped, TurnEnd::Stopped)
+            } else {
+                (TurnState::Interrupted, TurnEnd::Interrupted)
+            };
+            broadcasts.extend(self.end_turn(tid, active.turn, state, None, log));
+            broadcasts.push(Broadcast {
+                thread_id: tid.to_string(),
+                message: turn_ended(end, tid, active.turn),
+            });
+        }
+        broadcasts
+    }
+
+    /// Every thread a Stop of all of them stops: each with something that
+    /// works, waits, or is on its way.
+    pub(super) fn threads_to_stop(&self) -> Vec<String> {
         let mut threads: Vec<String> = self
             .turns
-            .working_turns
-            .keys()
+            .working_thread_ids()
             .cloned()
-            .chain(self.turns.working_subagents.values().map(|s| s.thread_id.clone()))
-            .chain(self.turns.waiting.values().map(|w| w.thread_id.clone()))
-            .chain(self.turns.waiting_shares.values().map(|w| w.thread_id.clone()))
-            .chain(
-                self.terminal_reads
-                    .active
-                    .iter()
-                    .filter(|a| !a.abandoned)
-                    .map(|a| a.req.thread_id.clone()),
-            )
-            .chain(self.terminal_reads.queued.iter().map(|q| q.thread_id.clone()))
+            .chain(self.turns.working_subagents().map(|s| s.thread_id.clone()))
+            .chain(self.turns.waiting_requests().map(|w| w.thread_id.clone()))
+            .chain(self.turns.shares().waiting_shares().map(|w| w.thread_id.clone()))
+            .chain(self.terminal_reads.thread_ids())
             .chain(self.captures.pending_thread_ids())
             .chain(self.waits.active_thread_ids())
-            .chain(self.turns.drain_wanted.iter().cloned())
-            .chain(self.turns.queued_shares.values().map(|s| s.thread_id.clone()))
-            .chain(self.turns.pending_steers.iter().map(|s| s.thread_id.clone()))
-            .chain(self.discovery.pending_sends.iter().map(|s| s.thread_id.clone()))
+            .chain(self.turns.threads_wanting_drain().cloned())
+            .chain(self.turns.shares().queued_shares().map(|s| s.thread_id.clone()))
+            .chain(self.turns.pending_steers().map(|s| s.thread_id.clone()))
+            .chain(self.discovery.pending_send_thread_ids())
             .chain(self.root_ask_thread_ids())
             .chain(self.pending_actions.active_thread_ids())
             .collect();
         threads.sort();
         threads.dedup();
-        let mut broadcasts = Vec::new();
-        for tid in &threads {
-            broadcasts.extend(self.stop_thread(tid, None, log));
-        }
-        // The global Stop holds every thread's waits, working or not (ADR 0058).
-        broadcasts.extend(self.hold_waits_for_stop(None, log));
-        RequestOutcome {
-            reply: Some(json!({ "reply": "ok", "stopped": threads })),
-            subscribe: None,
-            broadcasts,
-        }
+        threads
     }
 
-    pub(super) fn handle_stop(&mut self, value: &Value, log: &mut Log) -> RequestOutcome {
-        let Some(thread_id) = value.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            return error_outcome("invalid-request", "Expected a non-empty string thread field.");
-        };
-        let requested_turn = match value.get("turn") {
-            None | Some(Value::Null) => None,
-            Some(v) => match v.as_u64() {
-                Some(t) => Some(t),
-                None => return error_outcome("invalid-request", "Expected turn to be a number or null."),
-            },
-        };
-
-        // Skip SQLite lookup when the thread has live work so Stop succeeds even on DB error.
-        let live = self.turns.working_turns.contains_key(thread_id)
+    /// Whether something of a thread works, waits, or is on its way, so
+    /// that a Stop of it has something to stop.
+    pub(super) fn has_work_to_stop(&self, thread_id: &str) -> bool {
+        self.turns.has_working_turn(thread_id)
             || self.turns.has_working_subagent(thread_id)
             || self.turns.has_waiting_request(thread_id)
             || self.terminal_reads.has_work_for_thread(thread_id)
             || self.captures.has_work_for_thread(thread_id)
             || self.waits.has_work_for_thread(thread_id)
             || self.has_root_ask(thread_id)
-            || self.pending_actions.has_work_for_thread(thread_id);
-        if !live {
-            match self.store.thread_meta(thread_id) {
-                Ok(None) => return error_outcome("no-thread", &format!("There is no thread {thread_id}.")),
-                Err(err) => return error_outcome("storage-error", &err),
-                Ok(Some(_)) => {}
-            }
-        }
-
-        let broadcasts = self.stop_thread(thread_id, requested_turn, log);
-        RequestOutcome {
-            reply: Some(json!({ "reply": "ok" })),
-            subscribe: None,
-            broadcasts,
-        }
+            || self.pending_actions.has_work_for_thread(thread_id)
     }
 
-    fn stop_thread(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+    /// The first part of a Stop of a thread, or of one of its turns: what
+    /// the thread waits on and has on its way is withdrawn.
+    pub(super) fn withdraw_stopped_work(
+        &mut self,
+        thread_id: &str,
+        requested_turn: Option<u64>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
         // Withdraw matching requests unconditionally since harnesses can emit requests after turn end.
         let mut broadcasts = self.withdraw_requests(
             |w| w.thread_id == thread_id && requested_turn.is_none_or(|t| w.turn == t),
@@ -1242,40 +1141,33 @@ impl Service {
         let cancelled_actions =
             self.pending_actions
                 .cancel_for_turn(thread_id, requested_turn, "This turn was stopped.");
-        self.pending_peer_replies.extend(cancelled_actions);
+        self.reply_later_all(cancelled_actions);
 
-        broadcasts.extend(self.drop_queued(thread_id, None, log));
-        broadcasts.extend(self.hold_waits_for_stop(Some(thread_id), log));
-        for pending in &mut self.turns.pending_steers {
-            if pending.thread_id == thread_id {
-                pending.stopped = true;
-            }
-        }
+        broadcasts
+    }
+
+    /// The last part of a Stop of a thread, or of one of its turns, once
+    /// its waits are held: its subagents and its turn are asked to stop, and
+    /// a turn whose prompt is not out ends.
+    pub(super) fn stop_turn(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        self.turns.stop_pending_steers(thread_id);
         self.discovery.mark_pending_sends_stopped(thread_id);
 
         let now = Instant::now();
-        let mut child_sessions_to_cancel = Vec::new();
-        for sub in self.turns.working_subagents.values_mut() {
-            if sub.thread_id == thread_id && requested_turn.is_none_or(|t| sub.turn == t) {
-                if sub.stop_asked.is_none() {
-                    sub.stop_asked = Some(now);
-                }
-                child_sessions_to_cancel.push(sub.harness_session_id.clone());
-            }
-        }
+        let child_sessions_to_cancel = self.turns.ask_subagents_to_stop(thread_id, requested_turn, now);
         // Hold against post-Stop harness turns (e.g. OpenCode replying to stopped subagents) until user sends next message.
         let leaves_nothing =
             self.turns
-                .working_subagents
-                .values()
+                .working_subagents()
                 .all(|s| s.thread_id != thread_id || s.stop_asked.is_some())
-                && self.turns.working_turns.get(thread_id).is_none_or(|active| {
+                && self.turns.working_turn(thread_id).is_none_or(|active| {
                     active.stop_asked.is_some() || requested_turn.is_none_or(|t| active.turn == t)
                 });
         if leaves_nothing {
-            self.turns.held_stops.insert(thread_id.to_string());
+            self.turns.hold_stop(thread_id.to_string());
         }
-        let has_working_turn = self.turns.working_turns.contains_key(thread_id);
+        let has_working_turn = self.turns.has_working_turn(thread_id);
         if !child_sessions_to_cancel.is_empty()
             && let Some(harness) = self.thread_harness_mut(thread_id)
         {
@@ -1287,7 +1179,7 @@ impl Service {
             }
         }
 
-        let Some(active) = self.turns.working_turns.get_mut(thread_id) else {
+        let Some(active) = self.turns.working_turn_mut(thread_id) else {
             return broadcasts;
         };
         if let Some(t) = requested_turn
@@ -1311,15 +1203,13 @@ impl Service {
             TurnDispatch::WaitingForMode | TurnDispatch::WaitingForEffort => {
                 // End unprompted turn now, but track modes_in_flight so the thread stays busy until the mode/effort RPC settles.
                 let turn = active.turn;
-                self.turns.working_turns.remove(thread_id);
-                self.catalog
-                    .modes_in_flight
-                    .push((thread_id.to_string(), Instant::now()));
-                let mut ended = self.end_turn(thread_id, turn, "stopped", None, log);
+                self.turns.take_working_turn(thread_id);
+                self.catalog.mode_asked(thread_id);
+                let mut ended = self.end_turn(thread_id, turn, TurnState::Stopped, None, log);
                 self.refresh_idle_timers();
                 ended.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: json!({ "event": "stopped", "thread": thread_id, "turn": turn }),
+                    message: turn_ended(TurnEnd::Stopped, thread_id, turn),
                 });
                 ended
             }
@@ -1330,29 +1220,19 @@ impl Service {
                 let waiting_for_model = matches!(active.dispatch, TurnDispatch::WaitingForModel);
                 let desired_model = active.desired_model.clone().unwrap_or_default();
                 let turn = active.turn;
-                self.turns.working_turns.remove(thread_id);
+                self.turns.take_working_turn(thread_id);
                 if waiting_for_model {
                     // Keep the thread locked via pending_set_models until the in-flight set_config_option RPC settles.
                     let instance_id = self
                         .slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
                         .unwrap_or_default();
-                    self.catalog.pending_set_models.push(PendingSetModel {
-                        peer_id: None,
-                        instance_id,
-                        thread_id: thread_id.to_string(),
-                        model: desired_model,
-                        in_flight_on_session: true,
-                    });
+                    self.catalog.hold_for_set_model(instance_id, thread_id, desired_model);
                 }
-                let mut ended = self.end_turn(thread_id, turn, "stopped", None, log);
+                let mut ended = self.end_turn(thread_id, turn, TurnState::Stopped, None, log);
                 self.refresh_idle_timers();
                 ended.push(Broadcast {
                     thread_id: thread_id.to_string(),
-                    message: json!({
-                        "event": "stopped",
-                        "thread": thread_id,
-                        "turn": turn,
-                    }),
+                    message: turn_ended(TurnEnd::Stopped, thread_id, turn),
                 });
                 ended
             }
@@ -1362,7 +1242,7 @@ impl Service {
     }
 
     pub(super) fn dispatch_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
-        if self.turns.pending_session_resets.contains_key(thread_id) {
+        if self.turns.session_reset_pending(thread_id) {
             let blocked = self.turns.has_working_subagent(thread_id)
                 || self.turns.has_waiting_request(thread_id)
                 || self.turns.has_pending_steer(thread_id);
@@ -1371,7 +1251,7 @@ impl Service {
                 "dispatch_turn reached with live work still holding pre-move session on {thread_id}"
             );
             if !blocked {
-                let retired_turn = self.turns.pending_session_resets.remove(thread_id).flatten();
+                let retired_turn = self.turns.take_session_reset(thread_id).flatten();
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.detach_session(thread_id, retired_turn);
                 }
@@ -1396,7 +1276,7 @@ impl Service {
                 .thread_harness(thread_id)
                 .and_then(|h| h.session_current_model(&session_id))
                 .map(str::to_string);
-            let change = self.turns.working_turns.get(thread_id).and_then(|active| {
+            let change = self.turns.working_turn(thread_id).and_then(|active| {
                 let model = active.desired_model.as_ref()?;
                 (current_model.as_deref() != Some(model.as_str())).then(|| (active.turn, model.clone()))
             });
@@ -1404,7 +1284,7 @@ impl Service {
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.set_session_model(thread_id, Some(turn), &session_id, &model);
                 }
-                if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+                if let Some(active) = self.turns.working_turn_mut(thread_id) {
                     active.dispatch = TurnDispatch::WaitingForModel;
                 }
                 Vec::new()
@@ -1414,7 +1294,7 @@ impl Service {
         } else {
             let mcp_servers = self.mcp_servers_for_thread(thread_id);
             let (turn, cwd, existing_session_id) = {
-                let Some(active) = self.turns.working_turns.get(thread_id) else {
+                let Some(active) = self.turns.working_turn(thread_id) else {
                     return Vec::new();
                 };
                 (active.turn, active.cwd.clone(), active.existing_session_id.clone())
@@ -1430,8 +1310,7 @@ impl Service {
                 }
                 other => other,
             };
-            let tool_ids = self.store.harness_call_ids(thread_id).ok();
-            let sub_ids = self.store.subagent_harness_session_ids(thread_id).ok();
+            let (tool_ids, sub_ids) = self.recorded().harness_ids(thread_id);
             let Some(harness) = self.thread_harness_mut(thread_id) else {
                 return Vec::new();
             };
@@ -1442,7 +1321,7 @@ impl Service {
             if let Some(ids) = sub_ids {
                 harness.remember_subagent_ids(thread_id, ids);
             }
-            if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+            if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.dispatch = TurnDispatch::WaitingForSession;
             }
             if let Some(harness) = self.thread_harness_mut(thread_id) {
@@ -1478,7 +1357,7 @@ impl Service {
             desired_effort,
             mode,
         ) = {
-            let Some(active) = self.turns.working_turns.get(thread_id) else {
+            let Some(active) = self.turns.working_turn(thread_id) else {
                 return Vec::new();
             };
             (
@@ -1502,7 +1381,7 @@ impl Service {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.set_session_effort(thread_id, turn, &session_id, effort);
             }
-            if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+            if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.dispatch = TurnDispatch::WaitingForEffort;
             }
             return Vec::new();
@@ -1514,20 +1393,20 @@ impl Service {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.set_session_mode(thread_id, Some(turn), &session_id, &mode);
             }
-            if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+            if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.dispatch = TurnDispatch::WaitingForMode;
             }
             return Vec::new();
         }
         if holds_prompt && (in_batch || has_subagent_wait) {
             // Defer prompt during a harness batch (or active subagent wait) until send_held_prompts after the batch.
-            if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+            if let Some(active) = self.turns.working_turn_mut(thread_id) {
                 active.dispatch = TurnDispatch::WaitingForSubagentAnswer;
             }
             return Vec::new();
         }
 
-        self.catalog.pending_effort_threads.remove(thread_id);
+        self.catalog.forget_pending_effort(thread_id);
         // Bounded by fulcrum::SNAPSHOT_TIMEOUT (1 s) so a stalled Fulcrum cannot block harness dispatch.
         let ambient = self.ambient_desktop_context(!from_surface, thread_id, Some(&session_id));
         let mut share_audits = share_audits;
@@ -1559,7 +1438,7 @@ impl Service {
                 &message,
             );
         }
-        if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+        if let Some(active) = self.turns.working_turn_mut(thread_id) {
             active.dispatch = TurnDispatch::PromptInFlight {
                 session_id: session_id.clone(),
             };
@@ -1572,28 +1451,25 @@ impl Service {
         }
         let mut broadcasts = Vec::new();
         if let Some(record) = ambient.record {
-            if let Err(err) = self.store.set_turn_context(thread_id, turn, &record.to_string()) {
-                self.could_not_save(thread_id, &err, log);
-            }
+            self.record()
+                .turn_context(thread_id, turn, &to_wire(&record).to_string(), log);
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
-                message: json!({
-                    "event": "turn-context",
-                    "thread": thread_id,
-                    "turn": turn,
-                    "context": record,
-                }),
+                message: WireEvent::TurnContext {
+                    thread: thread_id.to_string(),
+                    turn,
+                    context: record,
+                }
+                .into(),
             });
         }
         if !share_audits.is_empty() {
-            if let Ok(encoded) = serde_json::to_string(&share_audits)
-                && let Err(err) = self.store.set_turn_shares(thread_id, turn, &encoded)
-            {
-                self.could_not_save(thread_id, &err, log);
+            if let Ok(encoded) = serde_json::to_string(&share_audits) {
+                self.record().turn_shares(thread_id, turn, &encoded, log);
             }
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
-                message: turn_shares_event_json(thread_id, turn, &share_audits),
+                message: turn_shares_event(thread_id, turn, &share_audits),
             });
         }
         broadcasts
@@ -1605,8 +1481,7 @@ impl Service {
     pub(super) fn fail_turn(&mut self, thread_id: &str, turn: u64, message: &str, log: &mut Log) -> Vec<Broadcast> {
         if self
             .turns
-            .working_turns
-            .get(thread_id)
+            .working_turn(thread_id)
             .is_none_or(|active| active.turn != turn)
         {
             return Vec::new();
@@ -1620,25 +1495,20 @@ impl Service {
             "The turn failed before the terminal read finished.",
             true,
         );
-        self.captures
-            .cancel_for_turn(thread_id, Some(turn), "The turn failed before the capture finished.");
-        let cancelled_actions =
-            self.pending_actions
-                .cancel_for_turn(thread_id, Some(turn), "The turn failed before the action finished.");
-        self.pending_peer_replies.extend(cancelled_actions);
-        self.turns.working_turns.remove(thread_id);
+        self.cancel_turn_work(
+            thread_id,
+            turn,
+            "The turn failed before the capture finished.",
+            "The turn failed before the action finished.",
+        );
+        self.turns.take_working_turn(thread_id);
         self.turns.forget_desktop_context(thread_id);
         self.drop_thread_capture_sessions(thread_id);
-        broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(message), log));
+        broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(message), log));
         self.refresh_idle_timers();
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
-            message: json!({
-                "event": "failed",
-                "thread": thread_id,
-                "turn": turn,
-                "message": message,
-            }),
+            message: turn_failed(thread_id, turn, message),
         });
         broadcasts
     }
@@ -1651,59 +1521,15 @@ impl Service {
         &mut self,
         thread_id: &str,
         turn: u64,
-        state: &'static str,
+        state: TurnState,
         error: Option<&str>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
-        let mut broadcasts = Vec::new();
-        if let Some(mut redactor) = self
-            .turns
-            .text_redactors
-            .remove(&(thread_id.to_string(), String::new()))
-        {
-            let tail = redactor.flush();
-            if !tail.is_empty() {
-                match self.store.append_answer(thread_id, turn, &tail, unix_now()) {
-                    Err(err) => store_failed(log, &err),
-                    Ok(lead) => broadcasts.push(Broadcast {
-                        thread_id: thread_id.to_string(),
-                        message: json!({
-                            "event": "text",
-                            "thread": thread_id,
-                            "turn": turn,
-                            "text": format!("{lead}{tail}"),
-                        }),
-                    }),
-                }
-            }
-        }
-        // Flush redactors for non-working subagents so finished entries do not linger in memory.
-        let orphan_subs: Vec<String> = self
-            .turns
-            .text_redactors
-            .keys()
-            .filter_map(|(tid, stream)| {
-                if tid != thread_id || stream.is_empty() {
-                    return None;
-                }
-                let (sub_id, _) = stream.split_once(':')?;
-                (!self.turns.working_subagents.contains_key(sub_id)).then(|| sub_id.to_string())
-            })
-            .collect();
-        for sub_id in orphan_subs {
-            broadcasts.extend(self.flush_subagent_redactors(thread_id, turn, &sub_id, None, log));
-        }
+        let broadcasts = self.record().flush_turn_text(thread_id, turn, log);
         // Clear unconsumed share audits at turn end (keeping share_act_calls for late updates) so future turns do not leak withholding.
-        self.turns.clear_pending_share_audits_for_thread(thread_id);
+        self.turns.shares_mut().clear_pending_share_audits_for_thread(thread_id);
         self.end_turn_in_fulcrum(thread_id);
-        // Drain queued messages only after done/failed turns; stopped/interrupted turns wait for the user.
-        if matches!(state, "done" | "failed") && self.has_queued(thread_id) {
-            self.turns.drain_wanted.insert(thread_id.to_string());
-        }
-        if let Err(err) = self.store.finish_turn(thread_id, turn, state, error, unix_now()) {
-            store_failed(log, &err);
-            self.journal.push_turn_ending(thread_id, turn, state, error);
-        }
+        self.record().turn_ended(thread_id, turn, state, error, log);
         broadcasts
     }
 
@@ -1712,8 +1538,7 @@ impl Service {
     pub(super) fn send_held_prompts(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let ready: Vec<String> = self
             .turns
-            .working_turns
-            .iter()
+            .working_turns()
             .filter(|(tid, active)| {
                 matches!(active.dispatch, TurnDispatch::WaitingForSubagentAnswer)
                     && (!self.holds_prompt_during_subagent_request(tid)
@@ -1728,19 +1553,6 @@ impl Service {
         broadcasts
     }
 
-    pub(super) fn save_endings(&mut self) {
-        self.journal.flush(&self.store);
-    }
-
-    /// The database did not take something of a thread. The log says so, and
-    /// the turn the thread is working on ends as failed, not as done.
-    pub(super) fn could_not_save(&mut self, thread_id: &str, err: &str, log: &mut Log) {
-        store_failed(log, err);
-        if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
-            active.unsaved = true;
-        }
-    }
-
     /// Keeps a note on a thread's newest turn and tells who is watching.
     pub(super) fn record_note(
         &mut self,
@@ -1753,26 +1565,8 @@ impl Service {
         let Some(turn) = self.turn_for_update(thread_id) else {
             return Vec::new();
         };
-        let note = match self
-            .store
-            .insert_note(thread_id, turn, raw_json, plain_text, after_turn, unix_now())
-        {
-            Ok(note) => note,
-            Err(err) => {
-                self.could_not_save(thread_id, &err, log);
-                return Vec::new();
-            }
-        };
-        vec![Broadcast {
-            thread_id: thread_id.to_string(),
-            message: json!({
-                "event": "note",
-                "thread": thread_id,
-                "turn": turn,
-                "note": note.id,
-                "text": note.text,
-            }),
-        }]
+        self.record()
+            .note(thread_id, turn, raw_json, plain_text, after_turn, log)
     }
 
     /// The turn that what a thread's own session says goes to. A thread whose
@@ -1790,9 +1584,9 @@ impl Service {
     ) -> Option<u64> {
         // If harness starts speaking before a subagent-held prompt dispatches (without prior speech), fail unsent turn so it becomes its own turn.
         if opens
-            && self.turns.subagent_threads.contains(thread_id)
+            && self.turns.had_subagent(thread_id)
             && self.subagent_request_holds_prompt(thread_id)
-            && let Some(active) = self.turns.working_turns.get(thread_id)
+            && let Some(active) = self.turns.working_turn(thread_id)
             && !active.heard_before_prompt
             && !matches!(
                 active.dispatch,
@@ -1800,35 +1594,31 @@ impl Service {
             )
         {
             let turn = active.turn;
-            let active = self.turns.working_turns.remove(thread_id)?;
+            let active = self.turns.take_working_turn(thread_id)?;
             // Hold the thread via modes_in_flight/pending_set_models until in-flight session config RPCs settle.
             match active.dispatch {
                 TurnDispatch::WaitingForMode | TurnDispatch::WaitingForEffort => {
-                    self.catalog
-                        .modes_in_flight
-                        .push((thread_id.to_string(), Instant::now()));
+                    self.catalog.mode_asked(thread_id);
                 }
                 TurnDispatch::WaitingForModel => {
                     let instance_id = self
                         .slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
                         .unwrap_or_default();
-                    self.catalog.pending_set_models.push(PendingSetModel {
-                        peer_id: None,
+                    self.catalog.hold_for_set_model(
                         instance_id,
-                        thread_id: thread_id.to_string(),
-                        model: active.desired_model.clone().unwrap_or_default(),
-                        in_flight_on_session: true,
-                    });
+                        thread_id,
+                        active.desired_model.clone().unwrap_or_default(),
+                    );
                 }
                 _ => {}
             }
-            broadcasts.extend(self.end_turn(thread_id, turn, "failed", Some(NOT_SENT_MESSAGE), log));
+            broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(NOT_SENT_MESSAGE), log));
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
-                message: json!({ "event": "failed", "thread": thread_id, "turn": turn, "message": NOT_SENT_MESSAGE }),
+                message: turn_failed(thread_id, turn, NOT_SENT_MESSAGE),
             });
         }
-        if let Some(active) = self.turns.working_turns.get_mut(thread_id) {
+        if let Some(active) = self.turns.working_turn_mut(thread_id) {
             // Mark pre-prompt harness output so a later subagent wait cannot drop this taken-over turn as unsent.
             if opens
                 && !matches!(
@@ -1851,27 +1641,24 @@ impl Service {
             .thread_harness(thread_id)
             .and_then(|h| h.session_for_thread(thread_id))
             .map(str::to_string);
-        let settled = !self.turns.deleting(thread_id) && !self.journal.has_unsaved_turn_ending(thread_id);
+        let settled = !self.turns.deleting(thread_id) && !self.recorded().turn_end_unsaved(thread_id);
         // Kill the harness under a held Stop when an unsaved ending prevents opening a turn to stop it with.
-        if opens && self.turns.held_stops.contains(thread_id) && self.journal.has_unsaved_turn_ending(thread_id) {
+        if opens && self.turns.stop_held(thread_id) && self.recorded().turn_end_unsaved(thread_id) {
             self.request_kill_for_thread(
                 thread_id,
                 "it went on under a Stop while Lever could not record a turn for it",
             );
             return None;
         }
-        let (true, Some(session_id)) = (
-            opens && settled && self.turns.subagent_threads.contains(thread_id),
-            session_id,
-        ) else {
+        let (true, Some(session_id)) = (opens && settled && self.turns.had_subagent(thread_id), session_id) else {
             return self.turn_for_update(thread_id);
         };
-        let meta = match self.store.thread_meta(thread_id) {
+        let meta = match self.recorded().meta(thread_id) {
             Ok(Some(meta)) => meta,
             Ok(None) => return None,
             Err(err) => {
                 store_failed(log, &err);
-                if self.turns.held_stops.contains(thread_id) {
+                if self.turns.stop_held(thread_id) {
                     self.request_kill_for_thread(
                         thread_id,
                         "it went on under a Stop, and Lever could not read its thread",
@@ -1883,46 +1670,26 @@ impl Service {
         };
         let now = unix_now();
         // Do not reopen a prior done turn when a held Stop catches new harness work; start a separate turn.
-        let held = self.turns.held_stops.contains(thread_id);
-        let reopened = match self.store.latest_turn(thread_id) {
-            Ok(Some((turn, state, true))) if state == "done" && !held => {
-                match self.store.reopen_harness_turn(thread_id, turn, now) {
-                    Ok(true) => Some(turn),
-                    Ok(false) => None,
-                    Err(err) => {
-                        store_failed(log, &err);
-                        None
-                    }
-                }
+        let held = self.turns.stop_held(thread_id);
+        let Ok(turn) = self.record().harness_turn_opened(thread_id, held, now, log) else {
+            // Under a held Stop, kill the harness if no turn could begin since there is no turn to stop.
+            if held {
+                self.request_kill_for_thread(
+                    thread_id,
+                    "it went on under a Stop, and Lever could not record a turn for it",
+                );
+                return None;
             }
-            _ => None,
-        };
-        let turn = match reopened {
-            Some(turn) => turn,
-            None => match self.store.begin_harness_turn(thread_id, now) {
-                Ok(turn) => turn,
-                Err(err) => {
-                    store_failed(log, &err);
-                    // Under a held Stop, kill the harness if begin_harness_turn fails since there is no turn to stop.
-                    if held {
-                        self.request_kill_for_thread(
-                            thread_id,
-                            "it went on under a Stop, and Lever could not record a turn for it",
-                        );
-                        return None;
-                    }
-                    return self.turn_for_update(thread_id);
-                }
-            },
+            return self.turn_for_update(thread_id);
         };
         self.clear_idle_since(&HarnessKey::Thread(thread_id.to_string()));
-        if let Some(slot) = self.turns.pending_session_resets.get_mut(thread_id) {
+        if let Some(slot) = self.turns.session_reset_mut(thread_id) {
             *slot = Some(turn);
         }
         if held && let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.cancel_session(&session_id);
         }
-        self.turns.working_turns.insert(
+        self.turns.begin_working_turn(
             thread_id.to_string(),
             WorkingTurn {
                 turn,
@@ -1951,297 +1718,148 @@ impl Service {
         );
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
-            message: json!({
-                "event": "message",
-                "thread": thread_id,
-                "turn": turn,
-                "text": "",
-                "origin": "harness",
-            }),
+            message: WireEvent::Message {
+                thread: thread_id.to_string(),
+                turn,
+                text: String::new(),
+                context: None,
+                origin: Some(TurnOrigin::Harness),
+            }
+            .into(),
         });
         Some(turn)
     }
 
+    /// Withdraws the requests that wait and match, answering each
+    /// `cancelled` to a harness that still runs.
+    pub(super) fn withdraw_requests(&mut self, which: impl Fn(&Waiting) -> bool, log: &mut Log) -> Vec<Broadcast> {
+        let mut ids: Vec<String> = self
+            .turns
+            .waiting_requests_by_id()
+            .filter(|(_, w)| which(w))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.sort();
+        let mut broadcasts = Vec::new();
+        for id in ids {
+            if let Some((tid, handle)) = self.turns.waiting_request(&id).map(|w| (w.thread_id.clone(), w.handle))
+                && let Some(harness) = self.thread_harness_mut(&tid)
+            {
+                harness.answer_permission(handle, None);
+            }
+            broadcasts.extend(self.record().request_ended(&id, RequestState::Withdrawn, None, log));
+        }
+        broadcasts
+    }
+
+    /// Detaches a moved thread's pre-move harness session once no live work
+    /// remains on it. Returns `true` when no pre-move session remains attached
+    /// (either none was pending or it was just detached).
+    pub(super) fn flush_pending_session_reset(&mut self, thread_id: &str) -> bool {
+        if !self.turns.session_reset_pending(thread_id) {
+            return true;
+        }
+        if self.turns.has_live_session_work(thread_id) {
+            return false;
+        }
+        let retired_turn = self.turns.take_session_reset(thread_id).flatten();
+        if let Some(harness) = self.thread_harness_mut(thread_id) {
+            harness.detach_session(thread_id, retired_turn);
+        }
+        self.turns.forget_desktop_context(thread_id);
+        self.drop_thread_capture_sessions(thread_id);
+        self.mcp.forget_thread(thread_id);
+        true
+    }
+
+    /// Lets go of the session a thread had before it moved to another
+    /// folder: now, or, when the move came from a turn of its own that
+    /// still works on it, once that work is done.
+    pub(super) fn retire_session_for_move(
+        &mut self,
+        thread_id: &str,
+        latest_turn: Option<u64>,
+        from_active_turn: bool,
+    ) {
+        let retired_turn = self.turns.working_turn_number(thread_id).or(latest_turn);
+        if from_active_turn && self.turns.has_live_session_work(thread_id) {
+            self.turns.mark_session_reset(thread_id.to_string(), retired_turn);
+        } else {
+            self.turns.take_session_reset(thread_id);
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
+                harness.detach_session(thread_id, retired_turn);
+            }
+            self.turns.forget_desktop_context(thread_id);
+            self.drop_thread_capture_sessions(thread_id);
+            self.mcp.forget_thread(thread_id);
+        }
+    }
+
+    /// The Agent read the desktop context with its tool in a session: that
+    /// is what the session last had of it, unless a steered message that
+    /// carries one is still on its way, when the next turn starts afresh.
+    pub(super) fn desktop_context_pulled(&mut self, thread_id: &str, session_id: &str, snapshot: &DesktopContext) {
+        if self.turns.has_pending_context_steer(thread_id, session_id) {
+            self.turns.mark_overlapping_steers_ambiguous(thread_id, session_id);
+        } else {
+            let seq = self.turns.next_desktop_context_seq();
+            self.turns
+                .remember_desktop_context(thread_id, session_id, seq, snapshot.clone());
+        }
+    }
+
+    /// Computes the ambient desktop context to push on a turn or steer from the
+    /// Agent's surface: a lean baseline on the first turn of a harness session
+    /// (or after a session reset, project handoff, harness restart, or Lever
+    /// restart), a compact delta when workspace/active/windows changed, or
+    /// empty when nothing changed, for terminal (`is_person`) clients, or when
+    /// Fulcrum is away.
+    pub(super) fn ambient_desktop_context(
+        &mut self,
+        is_person: bool,
+        thread_id: &str,
+        session_id: Option<&str>,
+    ) -> AmbientContext {
+        if is_person {
+            return AmbientContext::default();
+        }
+        let Some(snapshot) = self.fetch_fulcrum_snapshot() else {
+            return AmbientContext::default();
+        };
+        if let Some(sid) = session_id
+            && let Some(prev) = self.turns.last_desktop_context(thread_id, sid)
+        {
+            let delta = fulcrum::compute_delta(prev, &snapshot);
+            if delta.is_empty() {
+                return AmbientContext::default();
+            }
+            let prompt = fulcrum::format_desktop_context_delta(&snapshot, &delta, Some(thread_id));
+            let record = fulcrum::delta_context_record(&snapshot, delta);
+            let seq = self.turns.next_desktop_context_seq();
+            return AmbientContext {
+                record: Some(record),
+                prompt: Some(prompt),
+                snapshot: Some((seq, snapshot)),
+            };
+        }
+        let prompt = fulcrum::format_desktop_context(&snapshot, Some(thread_id));
+        let record = snapshot.lean_baseline();
+        let seq = self.turns.next_desktop_context_seq();
+        AmbientContext {
+            record: Some(record),
+            prompt: Some(prompt),
+            snapshot: Some((seq, snapshot)),
+        }
+    }
+
     pub(super) fn turn_for_update(&self, thread_id: &str) -> Option<u64> {
-        if let Some(active) = self.turns.working_turns.get(thread_id) {
+        if let Some(active) = self.turns.working_turn(thread_id) {
             return Some(active.turn);
         }
-        self.store
-            .thread_meta(thread_id)
+        self.recorded()
+            .meta(thread_id)
             .ok()
             .flatten()
             .and_then(|m| m.latest_turn)
-    }
-}
-
-fn bounded_share_fingerprint(trimmed: &str) -> String {
-    const MAX_FINGERPRINT_BYTES: usize = 4096;
-    if trimmed.len() <= MAX_FINGERPRINT_BYTES {
-        return trimmed.to_string();
-    }
-    let mut end = MAX_FINGERPRINT_BYTES;
-    while end > 0 && !trimmed.is_char_boundary(end) {
-        end -= 1;
-    }
-    trimmed[..end].to_string()
-}
-
-/// Ranks how strongly `haystack` echoes a Share payload fingerprint (lower is
-/// stronger so exact matches always win over fuzzy substring matches):
-/// - `0`: exact text or exact JSON-escaped text match
-/// - `1`: strong `>= 12` byte substring, prefix (with optional trailing `...`/`…`),
-///   first-line, or JSON-escaped substring match
-/// - `2`: bounded short-wrapped match (`< 12` bytes, at least 3 bytes or
-///   JSON-quoted) on eligible acts
-fn fingerprint_match_rank(haystack: &str, fp: &str, allow_short_wrapped: bool) -> Option<u8> {
-    if haystack == fp {
-        return Some(0);
-    }
-    let json_quoted = serde_json::to_string(fp).ok();
-    let json_escaped = json_quoted
-        .as_deref()
-        .and_then(|q| q.strip_prefix('"').and_then(|s| s.strip_suffix('"')));
-    if json_escaped.is_some_and(|e| haystack == e) {
-        return Some(0);
-    }
-    if fp.len() >= 12 && haystack.contains(fp) {
-        return Some(1);
-    }
-    // Match truncated payload prefix after stripping any trailing ASCII/Unicode ellipsis.
-    let prefix_candidate = haystack
-        .strip_suffix("...")
-        .or_else(|| haystack.strip_suffix('…'))
-        .unwrap_or(haystack)
-        .trim_end();
-    if prefix_candidate.len() >= 12 && fp.starts_with(prefix_candidate) {
-        return Some(1);
-    }
-    if let Some(first_line) = fp.lines().next().map(str::trim)
-        && first_line.len() >= 12
-        && haystack.contains(first_line)
-    {
-        return Some(1);
-    }
-    if let Some(escaped) = json_escaped
-        && escaped.len() >= 12
-        && haystack.contains(escaped)
-    {
-        return Some(1);
-    }
-    if allow_short_wrapped && fp.len() < 12 && haystack.len() <= fp.len() + 96 {
-        let quoted_match = json_quoted.as_deref().is_some_and(|q| haystack.contains(q));
-        if quoted_match || (fp.len() >= 3 && haystack.contains(fp)) {
-            return Some(2);
-        }
-    }
-    None
-}
-
-fn is_base64_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_')
-}
-
-fn normalize_base64_str(raw: &str) -> String {
-    raw.bytes().filter(|&b| is_base64_byte(b)).map(char::from).collect()
-}
-
-fn collect_png_runs_from_plain(text: &str, out: &mut Vec<String>) {
-    const MAGICS: &[&str] = &["iVBORw0KGgo", "/9j/", r"\/9j\/"];
-    let bytes = text.as_bytes();
-    let mut offset = 0usize;
-    while let Some((rel, magic)) = MAGICS
-        .iter()
-        .filter_map(|&m| text[offset..].find(m).map(|pos| (pos, m)))
-        .min_by_key(|(pos, _)| *pos)
-    {
-        let start = offset + rel;
-        let mut end = start;
-        let mut run = String::new();
-        while end < bytes.len() {
-            let b = bytes[end];
-            if is_base64_byte(b) {
-                run.push(char::from(b));
-                end += 1;
-            } else if b == b'\\' && end + 1 < bytes.len() && bytes[end + 1] == b'/' {
-                run.push('/');
-                end += 2;
-            } else if matches!(b, b'\r' | b'\n') {
-                end += 1;
-            } else {
-                break;
-            }
-        }
-        if run.len() >= 48 {
-            out.push(run);
-            offset = end;
-        } else {
-            offset = start + magic.len();
-        }
-    }
-}
-
-fn collect_png_runs_from_json(value: &Value, out: &mut Vec<String>) {
-    match value {
-        Value::String(s) => collect_png_runs_from_plain(s, out),
-        Value::Array(items) => {
-            for item in items {
-                collect_png_runs_from_json(item, out);
-            }
-        }
-        Value::Object(map) => {
-            for v in map.values() {
-                collect_png_runs_from_json(v, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Extracts normalized base64 PNG/JPEG payloads (`>= 48` base64 chars starting
-/// with `iVBORw0KGgo` or `/9j/`) from plain text or decoded JSON string fields
-/// so full-payload digest matching works even when JSON escapes line breaks
-/// (`\n`) or forward slashes (`\/`).
-fn extract_base64_png_runs(text: &str) -> Vec<String> {
-    if !text.contains("iVBORw0KGgo") && !text.contains("/9j/") && !text.contains(r"\/9j\/") {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    if let Ok(value) = serde_json::from_str::<Value>(text) {
-        collect_png_runs_from_json(&value, &mut out);
-    }
-    if out.is_empty() {
-        collect_png_runs_from_plain(text, &mut out);
-    }
-    out
-}
-
-/// Minimal FIPS 180-4 SHA-256 digest used for in-memory full-payload Share
-/// audit matching without adding a new crate dependency.
-fn sha256_bytes(data: &[u8]) -> [u8; 32] {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
-        0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
-        0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
-        0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
-        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
-        0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
-        0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-    ];
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity((data.len() + 9).next_multiple_of(64));
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while (padded.len() % 64) != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
-    let mut w = [0u32; 64];
-    for chunk in padded.as_chunks::<64>().0 {
-        for (i, &word) in chunk.as_chunks::<4>().0.iter().enumerate() {
-            w[i] = u32::from_be_bytes(word);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
-    }
-
-    let mut out = [0u8; 32];
-    for (i, word) in h.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
-    }
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{CaptureCoords, map_capture_point, map_capture_rect, sha256_bytes};
-
-    #[test]
-    fn sha256_matches_fips_180_4_vectors() {
-        let hex = |bytes: [u8; 32]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-        assert_eq!(
-            hex(sha256_bytes(b"")),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-        assert_eq!(
-            hex(sha256_bytes(b"abc")),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
-
-    #[test]
-    fn maps_capture_pixel_coordinates_and_zoom_rects_across_scales() {
-        let disp_pt_err = map_capture_point("HDMI-A-2", 900, 400, None).unwrap_err();
-        assert!(disp_pt_err.contains("not a window ID"), "{disp_pt_err}");
-        let disp_rect_err = map_capture_rect("HDMI-A-2", 0, 0, 100, 100, None).unwrap_err();
-        assert!(disp_rect_err.contains("not a window ID"), "{disp_rect_err}");
-        assert!(map_capture_point("0x1", 120, 80, None).is_err());
-        assert!(map_capture_rect("0x1", 10, 20, 100, 50, None).is_err());
-
-        let hidpi = Some(CaptureCoords {
-            capture_width: 1200,
-            capture_height: 900,
-            logical_width: 800,
-            logical_height: 600,
-        });
-        assert_eq!(map_capture_point("0x1", 600, 450, hidpi).unwrap(), (400, 300));
-        assert!(map_capture_point("0x1", -1, 10, hidpi).is_err());
-        assert!(map_capture_point("0x1", 1200, 10, hidpi).is_err());
-        assert!(map_capture_point("0x1", 10, 900, hidpi).is_err());
-        assert_eq!(
-            map_capture_rect("0x1", 300, 150, 300, 300, hidpi).unwrap(),
-            (200, 100, 200, 200)
-        );
-        assert!(map_capture_rect("0x1", 1100, 100, 200, 100, hidpi).is_err());
-        assert!(map_capture_rect("0x1", -5, 10, 100, 100, hidpi).is_err());
-
-        let downscaled = Some(CaptureCoords {
-            capture_width: 1920,
-            capture_height: 1080,
-            logical_width: 3840,
-            logical_height: 2160,
-        });
-        assert_eq!(map_capture_point("0x1", 960, 540, downscaled).unwrap(), (1921, 1081));
-        assert_eq!(
-            map_capture_rect("0x1", 100, 50, 200, 100, downscaled).unwrap(),
-            (200, 100, 400, 200)
-        );
     }
 }

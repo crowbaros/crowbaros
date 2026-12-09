@@ -1,0 +1,117 @@
+# crowbar-protocol
+
+The desktop's wire contracts for CrowbarOS Rust components (`base/launcher`,
+`base/notify`, `lever`, `lever/client`, `libs/crowbar-actions`, `apps/shell`,
+and `apps/lever-settings`): what each service and its clients say to one
+another, defined once so both ends share one definition.
+
+It depends on [`crowbar-ipc`](../crowbar-ipc/README.md) for the transport
+these contracts travel over and the items they take from it: the request
+limits in `line`, `root_helper::PowerAct`, `peer::current_euid`, and
+`secret::wipe`.
+`crowbar-ipc` never depends on this crate, and neither do `crowbar-helpers`,
+which holds the root helper, or `crowbar-person`: the root helper's own
+contract is `crowbar_ipc::root_helper`, so the process that acts as root
+links none of what is here (`xtask` checks it,
+[the layers](../../docs/architecture.md)). This crate has no `unsafe` code.
+
+- **`describe`**: The action catalog `crowbar describe` prints
+  ([ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)):
+  `CatalogDescription`, `ActionDescriptor`, and `DESCRIPTION_SCHEMA_VERSION`.
+  `crowbar-actions` builds and prints these types and Lever reads the same
+  ones back, so a field has one definition. A reader takes an action that
+  leaves out `summary`, `description`, or `output_schema`.
+  `ActionDescriptor::secret_inputs` names the input fields whose schema says
+  `"writeOnly": true`.
+- **`launcher`**: The wire contract of Base's launcher service
+  (`base/launcher`), which the service reads and the shell,
+  `crowbar-actions`, and Lever Settings write: `Request` for the shell's
+  socket and `PersonRequest` for the person's, each one line of JSON named by
+  `op`; a power request carries the root helper's `PowerAct` under the
+  launcher's own words. The person's socket reads two requests, each
+  written as the shell's of the same name: `launch`, and `save_drawer_place`,
+  by which Lever Settings has the service save where the Agent's surface
+  shows, so `drawer.json` has one writer. It also gives where the sockets are
+  (`SHELL_SOCKET`, `person_socket`, `SOCKET_ENV`, `socket_for_caller`), and
+  the limits both ends hold to: the
+  longest request each socket reads (`MAX_SHELL_REQUEST_BYTES`,
+  `MAX_PERSON_REQUEST_BYTES`), the longest replies (`MAX_REPLY_BYTES`,
+  `MAX_THEMES_REPLY_BYTES`, `MAX_ENTRIES_REPLY_BYTES`), the icon square
+  (`ICON_EDGE`), a launch's arguments and time (`MAX_LAUNCH_ARGS`,
+  `MAX_LAUNCH_ARG_BYTES`, `LAUNCH_TIMEOUT`), and the dock's pins
+  (`MAX_DOCK_PINS`). `AGENT_SIGN_IN_DESKTOP` is Base's desktop entry for a
+  harness's sign-in, which the shell and Lever Settings hand the service to
+  start. Its tests hold each request to the line its client
+  wrote before the types were shared.
+
+  The service writes its replies from the types here and the shell reads
+  them, as Lever Settings reads the `Done` of its save: `Reply<T>`, which is `"ok": true` with the fields of `T` beside it or
+  `"ok": false` with an `error`, and one `T` for each kind of reply: `Done`,
+  `Themes`, `SavedPreferences`, `WallpaperInfo`, `WallpaperData`,
+  `SavedDrawerPlace`, `SavedDockPins`, `LauncherEntries` with `PersonEntry`
+  and `WireIcon`, `ScreenshotSaved`, `QuickStatus` with `AudioStatus`,
+  `WifiStatus`, `BluetoothStatus`, and `BrightnessStatus`, and `AudioReply`,
+  `BrightnessReply`, `WifiReply`, and `BluetoothReply`. Each `Request` names
+  the type of its reply. `Themes`, `WallpaperInfo`, and `WallpaperData` take
+  the theme library's types as parameters, since this crate names no other
+  workspace crate but `crowbar-ipc`. Where the service passes a saved file's
+  JSON through (`SavedPreferences`, `SavedDrawerPlace`, `SavedDockPins`), the
+  reply holds it as a `serde_json::Value`. A reply type reads as leniently as
+  the shell always has: a field the shell took as absent when it was missing
+  or of another type is read so, and none refuses a field it does not name.
+  Its tests hold each reply to the JSON the service wrote by hand.
+- **`lever`**: Strongly typed `serde` contract for Lever's surface, person,
+  and tool sockets (`ClientRequest`, `Reply`, `Event`, `ServerMessage`,
+  `DesktopContext`, `TurnWire`, `ActWire`, `RequestWire`, `SubagentWire`,
+  `Offer`, `StatusInfo`, and shared formatting/mode helpers).
+  `LEVER_SOCKET_ENV` names the environment variable (`CROWBAR_LEVER_SOCKET`)
+  that tells a process which Lever socket to connect to: the surface socket
+  for the shell, and the person socket, in place of its default path, for
+  every other client. `DEFAULT_OPENCODE_PROGRAM`,
+  `DEFAULT_CLAUDE_CODE_PROGRAM`, and `HarnessKind::default_program` name the
+  program each harness kind starts unless the person names another.
+  The tools Lever serves the Agent over MCP are named here once, for Lever,
+  which serves them, and the shell, which knows them by name to draw them and
+  to keep a secret out of what it shows: the server's name
+  (`MCP_SERVER_NAME`), each built-in tool's (`TOOL_READ_CLIPBOARD` and the
+  rest), the prefixes a harness puts before one (`TOOL_PREFIX`,
+  `MCP_TOOL_PREFIX`), `action_tool_name` for the tool made from an OS
+  action, `prefixed_tool_name` for the title Lever writes, and the two
+  readers of a harness's spelling: `bare_tool_name`, which takes either
+  prefix off, and `names_tool`, which says whether a spelling is one tool
+  with the server's name before it.
+  `normalize_window_id` gives a window's ID the one spelling Lever and the
+  shell compare, so a Share's `target` matches the window it names however
+  either end wrote the number.
+- **`notifications`**: The versioned link from the person's notification
+  service (`base/notify`) to the shell: `ToShell`, `ToService`, `CloseReason`,
+  `Urgency`, how long a card stays (`timeout_for`, `clamp_timeout`), and
+  `clean_text`, which both ends use to bound and clean what an app sent.
+  `SOCKET_ENV` names the environment variable (`CROWBAR_NOTIFY_SOCKET`) that
+  says where the link's socket is.
+- **`service_report`**: Base's service report, which root's
+  `crowbar-monitor-status` (`base/desktop/monitor-status-run`) publishes and
+  `crowbar-actions` and Lever read: where it is (`PATH`), the most the
+  publisher writes (`MAX_BYTES`), and the start of a line, which
+  `split_state_word` takes off and `StateWord` names (`run`, `down`,
+  `finish`). Its tests hold `PATH` and `MAX_BYTES` to the publisher's script.
+  Past the state word each reader reads a line by its own rules.
+
+- **`settings_bridge`**: The six requests that carry display, input, and
+  power settings to Fulcrum through the shell (`outputs`,
+  `configure_output`, `input_config`, `configure_input`, `power_config`,
+  `configure_power`) and their replies: each op's name and its fields
+  (`Op`, `Field`), the typed `Request` and `Reply`, and the display types
+  the `outputs` reply carries. The actions library builds its requests from
+  it and the shell takes from it which fields each op may carry. Its tests
+  hold it to Fulcrum's contract files in
+  `compositor/tests/fixtures/settings-bridge/`.
+
+## Test
+
+```sh
+cd libs/crowbar-protocol
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```

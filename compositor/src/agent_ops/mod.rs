@@ -1,0 +1,39 @@
+//! Wayland ops, descriptor clipboard reads, and thread events for the Agent
+//! (`crowbar_agent_v1`, ADR 0047). The desktop context is in
+//! `agent_context.rs`, an op's answer and the `stop` event in
+//! `agent_answers.rs`, and the `hold` events in `human_holds.rs`.
+//!
+//! `crowbar_agent_ops_v1` is offered on a thread's Wayland socket alone:
+//! every input op (`pointer_move`, `pointer_button`, `click`, `drag`,
+//! `scroll`, `key`, `text`, `wait`) and clipboard/selection read is
+//! implicitly scoped to that thread, holds every rule around the Agent's
+//! pointer and shares, passes raw clipboard/selection bytes via OS pipe
+//! descriptors with zero image decoding in Fulcrum, and pushes thread-scoped
+//! `share_take`, `hold`, and `stop` events.
+
+use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_ops_v1;
+
+pub(crate) const AGENT_OPS_VERSION: u32 = 2;
+
+const MAX_SHARE_TOKEN_BYTES: usize = 128;
+pub(crate) const MAX_PENDING_WAYLAND_OPS_PER_CLIENT: usize = 16;
+
+const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
+const BTN_MIDDLE: u32 = 0x112;
+
+const TEXT_MIMES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
+const PNG_MIME: &str = "image/png";
+
+pub(crate) fn protocol_button_to_evdev(button: u32) -> Result<u32, &'static str> {
+    match button {
+        crowbar_agent_ops_v1::button::LEFT => Ok(BTN_LEFT),
+        crowbar_agent_ops_v1::button::RIGHT => Ok(BTN_RIGHT),
+        crowbar_agent_ops_v1::button::MIDDLE => Ok(BTN_MIDDLE),
+        _ => Err("button must be left (0), right (1), or middle (2)"),
+    }
+}
+
+mod clipboard;
+mod events;
+mod ops;

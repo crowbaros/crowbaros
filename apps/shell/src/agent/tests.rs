@@ -4,10 +4,10 @@ use super::transport::{
     INIT_DEADLINE, load_saved_thread, save_active_thread, start, start_with_options, start_with_stream_clone,
 };
 use super::types::*;
-use super::wire::{MAX_FRAME, encode_frame, parse_lever_message, parse_turn, read_frame};
+use super::wire::{MAX_FRAME, parse_agent_event, parse_turn, read_frame};
 use crate::compositor;
 use crate::events;
-use futures::StreamExt;
+use crowbar_ipc::frames::encode_frame;
 use std::{
     io::{self, Write},
     os::unix::net::UnixListener,
@@ -101,7 +101,7 @@ fn sample_status(harnesses: Vec<&str>) -> StatusInfo {
 #[test]
 fn parses_every_lever_surface_message() {
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "reply": "status",
             "version": "0.1.0",
             "harness_started": true,
@@ -110,7 +110,7 @@ fn parses_every_lever_surface_message() {
             "models_chosen": true,
             "default_mode": "full-access"
         })),
-        Some(LeverMessage::Status(StatusInfo {
+        Some(AgentEvent::Status(StatusInfo {
             lever_version: "0.1.0".into(),
             harness_started: true,
             harnesses: vec!["OpenCode".into()],
@@ -125,7 +125,7 @@ fn parses_every_lever_surface_message() {
     );
 
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "reply": "list",
             "threads": [{
                 "thread": "t-123",
@@ -141,7 +141,7 @@ fn parses_every_lever_surface_message() {
                 "mode": "plan"
             }]
         })),
-        Some(LeverMessage::List {
+        Some(AgentEvent::Threads {
             threads: vec![ThreadSummary {
                 archived: false,
                 thread: "t-123".into(),
@@ -161,11 +161,12 @@ fn parses_every_lever_surface_message() {
                 mode: Some("plan".into()),
                 unread: false,
                 titling: false,
-            }]
+            }],
+            finished: false,
         })
     );
 
-    let resumed = parse_lever_message(&serde_json::json!({
+    let resumed = parse_agent_event(&serde_json::json!({
         "reply": "resumed",
         "thread": "t-123",
         "title": "Check disk",
@@ -196,7 +197,7 @@ fn parses_every_lever_surface_message() {
         ]
     }));
     match resumed {
-        Some(LeverMessage::Resumed(r)) => {
+        Some(AgentEvent::Resumed(r)) => {
             assert_eq!(r.thread, "t-123");
             assert_eq!(r.model.as_deref(), Some("stub/stub-1"));
             assert_eq!(r.turns.len(), 4);
@@ -212,21 +213,18 @@ fn parses_every_lever_surface_message() {
     }
 
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "sent", "thread": "t-1", "turn": 1 })),
-        Some(LeverMessage::Sent {
+        parse_agent_event(&serde_json::json!({ "reply": "sent", "thread": "t-1", "turn": 1 })),
+        Some(AgentEvent::Sent {
             thread: "t-1".into(),
             turn: 1
         })
     );
+    assert_eq!(parse_agent_event(&serde_json::json!({ "reply": "ok" })), None);
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "ok" })),
-        Some(LeverMessage::Ok)
-    );
-    assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "reply": "error", "code": "no-model", "message": "No Model is available."
         })),
-        Some(LeverMessage::Error {
+        Some(AgentEvent::Error {
             code: "no-model".into(),
             message: "No Model is available.".into(),
             request: None,
@@ -234,10 +232,10 @@ fn parses_every_lever_surface_message() {
     );
 
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "message", "thread": "t-1", "turn": 1, "text": "hello"
         })),
-        Some(LeverMessage::Message {
+        Some(AgentEvent::Message {
             thread: "t-1".into(),
             turn: 1,
             text: "hello".into(),
@@ -247,7 +245,7 @@ fn parses_every_lever_surface_message() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "message",
             "thread": "t-1",
             "turn": 2,
@@ -263,7 +261,7 @@ fn parses_every_lever_surface_message() {
                 "displays": [{ "name": "Virtual-1", "width": 1280, "height": 960, "x": 0, "y": 0, "scale": 120 }]
             }
         })),
-        Some(LeverMessage::Message {
+        Some(AgentEvent::Message {
             thread: "t-1".into(),
             turn: 2,
             text: "what is focused?".into(),
@@ -273,21 +271,21 @@ fn parses_every_lever_surface_message() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "text", "thread": "t-1", "turn": 1, "text": "hi"
         })),
-        Some(LeverMessage::Text {
+        Some(AgentEvent::Text {
             thread: "t-1".into(),
             turn: 1,
             text: "hi".into()
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "act", "thread": "t-1", "turn": 1,
             "act": "act-a", "kind": "edit", "title": "Edit main.rs", "state": "working", "detail": "src/main.rs"
         })),
-        Some(LeverMessage::Act {
+        Some(AgentEvent::Act {
             thread: "t-1".into(),
             turn: 1,
             act: Act {
@@ -301,10 +299,10 @@ fn parses_every_lever_surface_message() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "note", "thread": "t-1", "turn": 1, "note": "note-a", "text": "New session"
         })),
-        Some(LeverMessage::Note {
+        Some(AgentEvent::Note {
             thread: "t-1".into(),
             turn: 1,
             note: Note {
@@ -314,10 +312,10 @@ fn parses_every_lever_surface_message() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "thread-updated", "thread": "t-1", "title": "Inspect workspace"
         })),
-        Some(LeverMessage::ThreadUpdated {
+        Some(AgentEvent::ThreadUpdated {
             model: None,
             effort: None,
             cwd: None,
@@ -327,32 +325,32 @@ fn parses_every_lever_surface_message() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "done", "thread": "t-1", "turn": 1 })),
-        Some(LeverMessage::Done {
+        parse_agent_event(&serde_json::json!({ "event": "done", "thread": "t-1", "turn": 1 })),
+        Some(AgentEvent::Done {
             thread: "t-1".into(),
             turn: 1
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "stopped", "thread": "t-1", "turn": 1 })),
-        Some(LeverMessage::Stopped {
+        parse_agent_event(&serde_json::json!({ "event": "stopped", "thread": "t-1", "turn": 1 })),
+        Some(AgentEvent::Stopped {
             thread: "t-1".into(),
             turn: 1
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "failed", "thread": "t-1", "turn": 1, "message": "provider failed"
         })),
-        Some(LeverMessage::Failed {
+        Some(AgentEvent::Failed {
             thread: "t-1".into(),
             turn: 1,
             message: "provider failed".into()
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "interrupted", "thread": "t-1", "turn": 1 })),
-        Some(LeverMessage::Interrupted {
+        parse_agent_event(&serde_json::json!({ "event": "interrupted", "thread": "t-1", "turn": 1 })),
+        Some(AgentEvent::Interrupted {
             thread: "t-1".into(),
             turn: 1
         })
@@ -362,7 +360,7 @@ fn parses_every_lever_surface_message() {
 #[test]
 fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
     let mut state = AgentState::new(true);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 
     state.apply(
         AgentEvent::Connected {
@@ -373,8 +371,8 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
         },
         true,
     );
-    assert!(state.connected);
-    assert!(!state.no_harness);
+    assert!(state.connected());
+    assert!(!state.no_harness());
     assert!(state.can_send());
 
     state.apply(
@@ -384,7 +382,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
         },
         true,
     );
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
     state.apply(
         AgentEvent::Message {
             thread: "t-abc".into(),
@@ -458,7 +456,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
     );
 
     assert!(!state.on_drawer_closed());
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
 
     state.apply(
         AgentEvent::Text {
@@ -475,17 +473,17 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
         },
         false,
     );
-    assert_eq!(state.mark, Mark::Done);
-    assert_eq!(state.title.as_deref(), Some("Focus check"));
-    assert_eq!(state.turns.len(), 1);
-    assert_eq!(state.turns[0].acts.len(), 1);
-    assert_eq!(state.turns[0].acts[0].title, "id -un");
-    assert_eq!(state.turns[0].acts[0].state, ActState::Done);
-    assert_eq!(state.turns[0].acts[0].detail.as_deref(), Some("crowbar"));
-    assert_eq!(state.turns[0].notes.len(), 1);
-    assert_eq!(state.turns[0].answer, "The active window is foot.");
+    assert_eq!(state.mark(), Mark::Done);
+    assert_eq!(state.title(), Some("Focus check"));
+    assert_eq!(state.turns().len(), 1);
+    assert_eq!(state.turns()[0].acts.len(), 1);
+    assert_eq!(state.turns()[0].acts[0].title, "id -un");
+    assert_eq!(state.turns()[0].acts[0].state, ActState::Done);
+    assert_eq!(state.turns()[0].acts[0].detail.as_deref(), Some("crowbar"));
+    assert_eq!(state.turns()[0].notes.len(), 1);
+    assert_eq!(state.turns()[0].answer, "The active window is foot.");
     assert_eq!(
-        state.turns[0]
+        state.turns()[0]
             .context
             .as_ref()
             .and_then(|c| c.active.as_ref())
@@ -494,7 +492,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
     );
 
     assert!(state.on_drawer_opened());
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 }
 
 #[test]
@@ -555,7 +553,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         true,
     );
     assert!(state.can_send());
-    state.sending = true;
+    state.set_sending_for_test(true);
     assert!(!state.can_send());
     state.apply(
         AgentEvent::Sent {
@@ -564,7 +562,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         },
         true,
     );
-    assert!(!state.sending);
+    assert!(!state.sending());
     assert!(
         state.can_send(),
         "while the turn works, Lever takes a message into it or has it wait"
@@ -589,8 +587,8 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         },
         false,
     );
-    assert_eq!(state.mark, Mark::Done);
-    match &state.turns[0].state {
+    assert_eq!(state.mark(), Mark::Done);
+    match &state.turns()[0].state {
         TurnState::Failed(msg) => assert!(msg.contains("Could not reach the Model"), "{msg}"),
         other => panic!("expected Failed, got {other:?}"),
     }
@@ -621,11 +619,11 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         },
         true,
     );
-    assert_eq!(state.turns[1].state, TurnState::Stopped);
+    assert_eq!(state.turns()[1].state, TurnState::Stopped);
     assert_eq!(state.current_turn(), None);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 
-    state.model = Some("stub/stub-1".into());
+    state.set_model_for_test(Some("stub/stub-1".into()));
     state.apply(
         AgentEvent::Resumed(ResumedThread {
             effort: None,
@@ -641,9 +639,9 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         }),
         true,
     );
-    assert_eq!(state.model, None);
-    state.thread = Some("t-1".into());
-    state.turns.push(Turn {
+    assert_eq!(state.model(), None);
+    state.set_thread_for_test(Some("t-1".into()));
+    state.push_turn_for_test(Turn {
         started: None,
         ended: None,
         from_harness: false,
@@ -663,7 +661,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         answer: "ok".into(),
         state: TurnState::Done,
     });
-    state.turns.push(Turn {
+    state.push_turn_for_test(Turn {
         started: None,
         ended: None,
         from_harness: false,
@@ -709,10 +707,10 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         },
         false,
     );
-    assert_eq!(state.turns[2].state, TurnState::Interrupted);
-    assert_eq!(state.mark, Mark::Done);
+    assert_eq!(state.turns()[2].state, TurnState::Interrupted);
+    assert_eq!(state.mark(), Mark::Done);
 
-    state.thread_mark = Mark::Working;
+    state.set_thread_mark_for_test(Mark::Working);
     state.apply(
         AgentEvent::Error {
             code: "no-thread".into(),
@@ -721,9 +719,9 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         },
         true,
     );
-    assert_eq!(state.thread, None);
-    assert!(state.turns.is_empty());
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.thread(), None);
+    assert!(state.turns().is_empty());
+    assert_eq!(state.mark(), Mark::Idle);
     assert!(state.can_send());
 
     let token_err = "prompt is too long: 204031 tokens > 200000 maximum (140123 input)";
@@ -770,11 +768,11 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         },
         false,
     );
-    assert_eq!(state.mark, Mark::Done);
-    state.missing_model = Some("old".into());
+    assert_eq!(state.mark(), Mark::Done);
+    state.set_missing_model_for_test(Some("old".into()));
     state.apply(AgentEvent::Disconnected, false);
-    assert_eq!(state.mark, Mark::Idle);
-    assert_eq!(state.missing_model, None);
+    assert_eq!(state.mark(), Mark::Idle);
+    assert_eq!(state.missing_model(), None);
 }
 
 #[test]
@@ -841,10 +839,10 @@ fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout
         .unwrap();
     });
 
-    let (tx, mut rx) = events::channel();
+    let (tx, rx) = events::channel();
     let late = tx.clone();
     let test_deadline = Duration::from_secs(10);
-    let _sender = start_with_options(sock.clone(), tx, Duration::from_millis(180), None);
+    let _sender = start_with_options(sock.clone(), tx.carrying(), Duration::from_millis(180), None);
     std::thread::spawn(move || {
         std::thread::sleep(test_deadline);
         let _ = late.send(events::Event::Agent(Box::new(AgentEvent::Error {
@@ -856,21 +854,19 @@ fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout
 
     let mut events_seen = Vec::new();
     let mut state = AgentState::new(true);
-    futures::executor::block_on(async {
-        while let Some(ev) = rx.next().await {
-            if let events::Event::Agent(agent_ev) = ev {
-                let agent_ev = *agent_ev;
-                if matches!(&agent_ev, AgentEvent::Error { code, .. } if code == "test-deadline") {
-                    panic!("timed out waiting for Connected after retry");
-                }
-                events_seen.push(agent_ev.clone());
-                state.apply(agent_ev, true);
-                if state.connected {
-                    break;
-                }
+    while let Ok(ev) = rx.recv_blocking() {
+        if let events::Event::Agent(agent_ev) = ev {
+            let agent_ev = *agent_ev;
+            if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
+                panic!("timed out waiting for Connected after retry");
+            }
+            events_seen.push(agent_ev.clone());
+            state.apply(agent_ev, true);
+            if state.connected() {
+                break;
             }
         }
-    });
+    }
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -879,10 +875,10 @@ fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout
         1,
         "expected only Connected after retry: {events_seen:?}"
     );
-    assert!(state.connected);
-    assert_eq!(state.lever_version.as_deref(), Some("0.1.0"));
-    assert_eq!(state.harnesses, vec!["OpenCode".to_string()]);
-    assert!(!state.no_harness);
+    assert!(state.connected());
+    assert_eq!(state.lever_version(), Some("0.1.0"));
+    assert_eq!(state.harnesses(), vec!["OpenCode".to_string()]);
+    assert!(!state.no_harness());
 }
 
 #[test]
@@ -1013,10 +1009,10 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
         .unwrap();
     });
 
-    let (tx, mut rx) = events::channel();
+    let (tx, rx) = events::channel();
     let late = tx.clone();
     let test_deadline = Duration::from_secs(10);
-    let sender = start(sock.clone(), tx);
+    let sender = start(sock.clone(), tx.carrying());
     std::thread::spawn(move || {
         std::thread::sleep(test_deadline);
         let _ = late.send(events::Event::Agent(Box::new(AgentEvent::Error {
@@ -1029,37 +1025,35 @@ fn surface_client_resumes_newest_thread_after_restart_and_streams_acts_and_stop(
     let mut state = AgentState::new(true);
     let mut sent_turn2 = false;
     let mut stopped_turn2 = false;
-    futures::executor::block_on(async {
-        while let Some(ev) = rx.next().await {
-            if let events::Event::Agent(agent_ev) = ev {
-                let agent_ev = *agent_ev;
-                if matches!(&agent_ev, AgentEvent::Error { code, .. } if code == "test-deadline") {
-                    panic!("timed out waiting for resume/send/stop sequence");
-                }
-                state.apply(agent_ev, true);
-                if state.connected && !sent_turn2 {
-                    assert_eq!(state.thread.as_deref(), Some("t-existing"));
-                    assert_eq!(state.turns.len(), 1);
-                    assert_eq!(state.turns[0].acts[0].detail.as_deref(), Some("crowbar"));
-                    sent_turn2 = true;
-                    sender.send_message(state.thread.clone(), "long command".into(), None);
-                }
-                if state.turns.len() == 2 && !state.turns[1].acts.is_empty() && !stopped_turn2 {
-                    stopped_turn2 = true;
-                    sender.stop_turn("t-existing".into(), Some(2));
-                }
-                if state.turns.len() == 2 && state.turns[1].state == TurnState::Stopped {
-                    break;
-                }
+    while let Ok(ev) = rx.recv_blocking() {
+        if let events::Event::Agent(agent_ev) = ev {
+            let agent_ev = *agent_ev;
+            if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
+                panic!("timed out waiting for resume/send/stop sequence");
+            }
+            state.apply(agent_ev, true);
+            if state.connected() && !sent_turn2 {
+                assert_eq!(state.thread(), Some("t-existing"));
+                assert_eq!(state.turns().len(), 1);
+                assert_eq!(state.turns()[0].acts[0].detail.as_deref(), Some("crowbar"));
+                sent_turn2 = true;
+                sender.send_message(state.thread().map(str::to_string), "long command".into(), None);
+            }
+            if state.turns().len() == 2 && !state.turns()[1].acts.is_empty() && !stopped_turn2 {
+                stopped_turn2 = true;
+                sender.stop_turn("t-existing".into(), Some(2));
+            }
+            if state.turns().len() == 2 && state.turns()[1].state == TurnState::Stopped {
+                break;
             }
         }
-    });
+    }
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(state.turns.len(), 2);
-    assert_eq!(state.turns[1].state, TurnState::Stopped);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.turns().len(), 2);
+    assert_eq!(state.turns()[1].state, TurnState::Stopped);
+    assert_eq!(state.mark(), Mark::Idle);
 }
 
 #[test]
@@ -1098,9 +1092,9 @@ fn surface_client_connects_to_lever_and_reports_no_harness() {
         .unwrap();
     });
 
-    let (tx, mut rx) = events::channel();
+    let (tx, rx) = events::channel();
     let late = tx.clone();
-    let _sender = start(sock.clone(), tx);
+    let _sender = start(sock.clone(), tx.carrying());
     std::thread::spawn(move || {
         std::thread::sleep(deadline);
         let _ = late.send(events::Event::Agent(Box::new(AgentEvent::Error {
@@ -1111,37 +1105,31 @@ fn surface_client_connects_to_lever_and_reports_no_harness() {
     });
 
     let mut state = AgentState::new(true);
-    futures::executor::block_on(async {
-        while let Some(ev) = rx.next().await {
-            if let events::Event::Agent(agent_ev) = ev {
-                let agent_ev = *agent_ev;
-                if matches!(&agent_ev, AgentEvent::Error { code, .. } if code == "test-deadline") {
-                    panic!("the shell did not report Lever's status in {deadline:?}");
-                }
-                state.apply(agent_ev, true);
-                if state.connected && state.lever_version.is_some() {
-                    break;
-                }
+    while let Ok(ev) = rx.recv_blocking() {
+        if let events::Event::Agent(agent_ev) = ev {
+            let agent_ev = *agent_ev;
+            if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
+                panic!("the shell did not report Lever's status in {deadline:?}");
+            }
+            state.apply(agent_ev, true);
+            if state.connected() && state.lever_version().is_some() {
+                break;
             }
         }
-    });
+    }
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(state.connected);
-    assert_eq!(state.lever_version.as_deref(), Some("0.1.0"));
-    assert!(!state.harness_started);
-    assert!(state.no_harness);
+    assert!(state.connected());
+    assert_eq!(state.lever_version(), Some("0.1.0"));
+    assert!(!state.harness_started());
+    assert!(state.no_harness());
     assert!(!state.can_send());
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 }
 
-fn run_with_deadline<F>(
-    rx: &mut futures::channel::mpsc::UnboundedReceiver<events::Event>,
-    tx: &events::Sender,
-    deadline: Duration,
-    mut on_event: F,
-) where
+fn run_with_deadline<F>(rx: &mut events::Receiver, tx: &events::Sender, deadline: Duration, mut on_event: F)
+where
     F: FnMut(AgentEvent) -> bool,
 {
     let late = tx.clone();
@@ -1153,19 +1141,17 @@ fn run_with_deadline<F>(
             request: None,
         })));
     });
-    futures::executor::block_on(async {
-        while let Some(ev) = rx.next().await {
-            if let events::Event::Agent(agent_ev) = ev {
-                let agent_ev = *agent_ev;
-                if matches!(&agent_ev, AgentEvent::Error { code, .. } if code == "test-deadline") {
-                    panic!("test timed out after {deadline:?}");
-                }
-                if on_event(agent_ev) {
-                    break;
-                }
+    while let Ok(ev) = rx.recv_blocking() {
+        if let events::Event::Agent(agent_ev) = ev {
+            let agent_ev = *agent_ev;
+            if matches!(&agent_ev, AgentEvent::Error { code, .. } if code.as_str() == "test-deadline") {
+                panic!("test timed out after {deadline:?}");
+            }
+            if on_event(agent_ev) {
+                break;
             }
         }
-    });
+    }
 }
 
 #[test]
@@ -1214,27 +1200,84 @@ fn surface_client_stays_connected_when_resume_returns_storage_error() {
     });
 
     let (tx, mut rx) = events::channel();
-    let _sender = start(sock.clone(), tx.clone());
+    let _sender = start(sock.clone(), tx.carrying());
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
         state.apply(ev, true);
-        state.connected
+        state.connected()
     });
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(state.connected);
+    assert!(state.connected());
     assert!(state.can_send());
-    assert_eq!(state.thread, None);
+    assert_eq!(state.thread(), None);
     assert!(
         state
-            .error
-            .as_deref()
+            .error()
             .unwrap_or("")
             .contains("Could not load the previous thread"),
         "expected calm storage-error copy, got {:?}",
-        state.error
+        state.error()
     );
+}
+
+#[test]
+fn an_error_that_becomes_no_event_is_still_the_answer_to_a_resume_at_connect() {
+    let dir = short_temp_dir("cs-lever-resume-quiet-err");
+    let sock = dir.join("surface");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let quiet = serde_json::json!({ "reply": "error", "code": "no-wait", "message": "There is no wait w-1." });
+    assert_eq!(parse_agent_event(&quiet), None);
+
+    let server = std::thread::spawn(move || {
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap(), serde_json::json!({ "version": 1 }));
+        peer.write_all(&encode_frame(&serde_json::json!({ "version": 1 })))
+            .unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "status");
+        peer.write_all(&encode_frame(&serde_json::json!({
+            "reply": "status",
+            "version": "0.1.0",
+            "harness_started": false,
+            "harnesses": [{ "id": "h1", "name": "OpenCode" }],
+            "free_hosted_models": false
+        })))
+        .unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
+        peer.write_all(&encode_frame(&serde_json::json!({
+            "reply": "list",
+            "threads": [{
+                "thread": "t-1",
+                "title": "One",
+                "cwd": "/tmp",
+                "started": 1,
+                "updated": 2,
+                "turns": 1,
+                "state": "done",
+                "working": false
+            }]
+        })))
+        .unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "resume");
+        peer.write_all(&encode_frame(&quiet)).unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "watch");
+    });
+
+    let (tx, mut rx) = events::channel();
+    let _sender = start(sock.clone(), tx.carrying());
+    let mut state = AgentState::new(true);
+    run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
+        state.apply(ev, true);
+        state.connected()
+    });
+
+    server.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(state.connected());
+    assert_eq!(state.thread(), None);
+    assert_eq!(state.error(), Some("There is no wait w-1."));
 }
 
 #[test]
@@ -1282,22 +1325,22 @@ fn surface_client_recovers_when_resume_frame_exceeds_max_frame() {
     });
 
     let (tx, mut rx) = events::channel();
-    let _sender = start(sock.clone(), tx.clone());
+    let _sender = start(sock.clone(), tx.carrying());
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
         state.apply(ev, true);
-        state.connected
+        state.connected()
     });
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(state.connected);
+    assert!(state.connected());
     assert!(state.can_send());
-    assert_eq!(state.thread, None);
+    assert_eq!(state.thread(), None);
     assert!(
-        state.error.as_deref().unwrap_or("").contains("too large"),
+        state.error().unwrap_or("").contains("too large"),
         "expected oversized history warning, got {:?}",
-        state.error
+        state.error()
     );
 }
 
@@ -1347,18 +1390,18 @@ fn surface_client_restores_persisted_thread_over_newer_working_thread() {
     });
 
     let (tx, mut rx) = events::channel();
-    let _sender = start_with_options(sock.clone(), tx.clone(), INIT_DEADLINE, Some(state_path));
+    let _sender = start_with_options(sock.clone(), tx.carrying(), INIT_DEADLINE, Some(state_path));
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
         state.apply(ev, true);
-        state.connected
+        state.connected()
     });
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(state.thread.as_deref(), Some("t-drawer"));
-    assert_eq!(state.turns.len(), 1);
-    assert_eq!(state.turns[0].answer, "drawer answer");
+    assert_eq!(state.thread(), Some("t-drawer"));
+    assert_eq!(state.turns().len(), 1);
+    assert_eq!(state.turns()[0].answer, "drawer answer");
 }
 
 #[test]
@@ -1366,7 +1409,7 @@ fn surface_client_reports_error_when_stop_sent_while_disconnected() {
     let dir = short_temp_dir("cs-lever-stop-offline");
     let missing = dir.join("missing");
     let (tx, mut rx) = events::channel();
-    let sender = start(missing, tx.clone());
+    let sender = start(missing, tx.carrying());
     sender.stop_turn("t-1".into(), Some(1));
 
     let mut got = None;
@@ -1379,7 +1422,7 @@ fn surface_client_reports_error_when_stop_sent_while_disconnected() {
     });
     let _ = std::fs::remove_dir_all(&dir);
     let (code, msg) = got.expect("expected disconnected error for Stop");
-    assert_eq!(code, "disconnected");
+    assert_eq!(code.as_str(), "disconnected");
     assert!(msg.contains("Stop"), "{msg}");
 }
 
@@ -1461,7 +1504,7 @@ fn surface_client_preserves_saved_thread_across_storage_error_and_retries_it() {
     });
 
     let (tx, mut rx) = events::channel();
-    let _sender = start_with_options(sock.clone(), tx.clone(), INIT_DEADLINE, Some(state_path.clone()));
+    let _sender = start_with_options(sock.clone(), tx.carrying(), INIT_DEADLINE, Some(state_path.clone()));
     let mut state = AgentState::new(true);
     let mut first_connect_checked = false;
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
@@ -1469,19 +1512,19 @@ fn surface_client_preserves_saved_thread_across_storage_error_and_retries_it() {
         state.apply(ev, true);
         if is_conn && !first_connect_checked {
             first_connect_checked = true;
-            assert_eq!(state.thread.as_deref(), Some("t-drawer"));
-            assert!(state.error.is_some());
+            assert_eq!(state.thread(), Some("t-drawer"));
+            assert!(state.error().is_some());
             assert_eq!(load_saved_thread(Some(&state_path)).as_deref(), Some("t-drawer"));
             return false;
         }
-        is_conn && first_connect_checked && state.turns.len() == 1
+        is_conn && first_connect_checked && state.turns().len() == 1
     });
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(state.thread.as_deref(), Some("t-drawer"));
-    assert_eq!(state.turns[0].answer, "preserved");
-    assert_eq!(state.error, None);
+    assert_eq!(state.thread(), Some("t-drawer"));
+    assert_eq!(state.turns()[0].answer, "preserved");
+    assert_eq!(state.error(), None);
 }
 
 #[test]
@@ -1533,26 +1576,26 @@ fn surface_client_recovers_when_resume_times_out_preserving_saved_thread() {
     let (tx, mut rx) = events::channel();
     let _sender = start_with_options(
         sock.clone(),
-        tx.clone(),
+        tx.carrying(),
         Duration::from_millis(140),
         Some(state_path.clone()),
     );
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
         state.apply(ev, true);
-        state.connected
+        state.connected()
     });
 
     server.join().unwrap();
     let saved = load_saved_thread(Some(&state_path));
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(state.connected);
-    assert_eq!(state.thread.as_deref(), Some("t-drawer"));
+    assert!(state.connected());
+    assert_eq!(state.thread(), Some("t-drawer"));
     assert_eq!(saved.as_deref(), Some("t-drawer"));
     assert!(
-        state.error.as_deref().unwrap_or("").contains("Timed out"),
+        state.error().unwrap_or("").contains("Timed out"),
         "expected timeout warning, got {:?}",
-        state.error
+        state.error()
     );
 }
 
@@ -1586,10 +1629,10 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
         },
         false,
     );
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
 
     state.apply(AgentEvent::Disconnected, false);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 
     state.apply(
         AgentEvent::Connected {
@@ -1630,7 +1673,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
         },
         false,
     );
-    assert_eq!(state.mark, Mark::Done);
+    assert_eq!(state.mark(), Mark::Done);
 }
 
 #[test]
@@ -1754,7 +1797,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
     );
 
     state.apply(AgentEvent::Disconnected, false);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 
     state.apply(
         AgentEvent::Connected {
@@ -1765,10 +1808,10 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
         },
         false,
     );
-    assert_eq!(state.thread.as_deref(), Some("t-1"));
+    assert_eq!(state.thread(), Some("t-1"));
     assert!(!state.working());
     assert!(state.can_send());
-    assert_eq!(state.turns[0].state, TurnState::Interrupted);
+    assert_eq!(state.turns()[0].state, TurnState::Interrupted);
 
     state.apply(
         AgentEvent::Connected {
@@ -1809,8 +1852,8 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
         },
         false,
     );
-    assert_eq!(state.mark, Mark::Done);
-    assert_eq!(state.turns[0].state, TurnState::Done);
+    assert_eq!(state.mark(), Mark::Done);
+    assert_eq!(state.turns()[0].state, TurnState::Done);
 }
 
 #[test]
@@ -1868,7 +1911,7 @@ fn missing_saved_thread_starts_fresh_without_adopting_other_thread() {
     });
 
     let (tx, mut rx) = events::channel();
-    let _sender = start_with_options(sock.clone(), tx.clone(), INIT_DEADLINE, Some(state_path.clone()));
+    let _sender = start_with_options(sock.clone(), tx.carrying(), INIT_DEADLINE, Some(state_path.clone()));
     let mut state = AgentState::new(true);
     let mut connect_count = 0usize;
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
@@ -1876,7 +1919,7 @@ fn missing_saved_thread_starts_fresh_without_adopting_other_thread() {
         state.apply(ev, true);
         if is_conn {
             connect_count += 1;
-            assert_eq!(state.thread, None);
+            assert_eq!(state.thread(), None);
         }
         connect_count >= 2
     });
@@ -1884,9 +1927,9 @@ fn missing_saved_thread_starts_fresh_without_adopting_other_thread() {
     server.join().unwrap();
     let saved = load_saved_thread(Some(&state_path));
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(state.connected);
+    assert!(state.connected());
     assert!(state.can_send());
-    assert_eq!(state.thread, None);
+    assert_eq!(state.thread(), None);
     assert_eq!(saved, None);
 }
 
@@ -1936,21 +1979,21 @@ fn connected_state(drawer_up: bool) -> AgentState {
 
 fn activity(working: &[&str], waiting: &[&str]) -> AgentEvent {
     AgentEvent::Activity {
-        working: working.iter().map(|s| s.to_string()).collect(),
-        waiting: waiting.iter().map(|s| s.to_string()).collect(),
+        working: working.iter().map(ToString::to_string).collect(),
+        waiting: waiting.iter().map(ToString::to_string).collect(),
     }
 }
 
 #[test]
 fn parses_requests_modes_and_activity() {
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "request", "thread": "t-1", "turn": 2, "request": "r-1", "act": "act-1",
             "kind": "edit", "title": "Edit notes.txt", "detail": "-old\n+new", "path": "/home/crowbar/notes.txt",
             "answers": [{ "answer": "once", "name": "Allow once" }, { "answer": "no", "name": "Reject" }],
             "state": "waiting"
         })),
-        Some(LeverMessage::Request {
+        Some(AgentEvent::Request {
             thread: "t-1".into(),
             turn: 2,
             request: Request {
@@ -1978,27 +2021,27 @@ fn parses_requests_modes_and_activity() {
             },
         })
     );
-    match parse_lever_message(&serde_json::json!({
+    match parse_agent_event(&serde_json::json!({
         "event": "request", "thread": "t-1", "turn": 2, "request": "r-1", "kind": "command",
         "title": "ls", "detail": "ls", "answers": [], "state": "answered", "answer": "always"
     })) {
-        Some(LeverMessage::Request { request, .. }) => {
+        Some(AgentEvent::Request { request, .. }) => {
             assert_eq!(request.state, RequestState::Answered);
             assert_eq!(request.answer.as_deref(), Some("always"));
         }
         other => panic!("expected Request, got {other:?}"),
     }
-    match parse_lever_message(&serde_json::json!({
+    match parse_agent_event(&serde_json::json!({
         "event": "request", "thread": "t-1", "turn": 2, "request": "r-1", "kind": "command",
         "title": "ls", "detail": "ls", "answers": [], "state": "withdrawn"
     })) {
-        Some(LeverMessage::Request { request, .. }) => {
-            assert_eq!(request.state, RequestState::Withdrawn)
+        Some(AgentEvent::Request { request, .. }) => {
+            assert_eq!(request.state, RequestState::Withdrawn);
         }
         other => panic!("expected Request, got {other:?}"),
     }
 
-    match parse_lever_message(&serde_json::json!({
+    match parse_agent_event(&serde_json::json!({
         "reply": "resumed", "thread": "t-1", "title": "", "cwd": "/tmp", "mode": "full-access",
         "working": true,
         "turns": [{
@@ -2008,7 +2051,7 @@ fn parses_requests_modes_and_activity() {
                            "answers": [{ "answer": "once", "name": "Allow once" }], "state": "waiting" }]
         }, { "turn": 2, "message": "old", "answer": "", "state": "done", "acts": [], "notes": [] }]
     })) {
-        Some(LeverMessage::Resumed(r)) => {
+        Some(AgentEvent::Resumed(r)) => {
             assert_eq!(r.mode.as_deref(), Some("full-access"));
             assert_eq!(r.turns[0].mode.as_deref(), Some("ask-first"));
             assert_eq!(r.turns[0].requests.len(), 1);
@@ -2020,10 +2063,10 @@ fn parses_requests_modes_and_activity() {
     }
 
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "event": "thread-updated", "thread": "t-1", "mode": "plan"
         })),
-        Some(LeverMessage::ThreadUpdated {
+        Some(AgentEvent::ThreadUpdated {
             model: None,
             effort: None,
             cwd: None,
@@ -2033,13 +2076,13 @@ fn parses_requests_modes_and_activity() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "reply": "models", "supported": true, "models": [{ "id": "stub/stub-1", "name": "Stub One" }],
             "default": "stub/stub-1", "free_hosted_models": false,
             "modes": [{ "id": "ask-first", "name": "Ask first" }, { "id": "full-access", "name": "Full access" },
                       { "id": "plan", "name": "Plan" }]
         })),
-        Some(LeverMessage::Models(Offer {
+        Some(AgentEvent::Offer(Offer {
             instance: None,
             supported: true,
             models: vec![ModelInfo {
@@ -2070,32 +2113,30 @@ fn parses_requests_modes_and_activity() {
         }))
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "models", "supported": false, "models": [] })),
-        Some(LeverMessage::Models(Offer::default()))
+        parse_agent_event(&serde_json::json!({ "reply": "models", "supported": false, "models": [] })),
+        Some(AgentEvent::Offer(Offer::default()))
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "mode-set", "thread": "t-1", "mode": "full-access" })),
-        Some(LeverMessage::ModeSet {
+        parse_agent_event(&serde_json::json!({ "reply": "mode-set", "thread": "t-1", "mode": "full-access" })),
+        Some(AgentEvent::ModeSet {
             thread: "t-1".into(),
             mode: "full-access".into()
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "default-mode", "mode": "full-access" })),
-        Some(LeverMessage::DefaultMode {
-            mode: "full-access".into()
-        })
+        parse_agent_event(&serde_json::json!({ "reply": "default-mode", "mode": "full-access" })),
+        Some(AgentEvent::DefaultMode("full-access".into()))
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "activity", "working": ["t-1"], "waiting": [] })),
-        Some(LeverMessage::Activity {
+        parse_agent_event(&serde_json::json!({ "reply": "activity", "working": ["t-1"], "waiting": [] })),
+        Some(AgentEvent::Activity {
             working: vec!["t-1".into()],
             waiting: Vec::new()
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "activity", "working": [], "waiting": ["t-2"] })),
-        Some(LeverMessage::Activity {
+        parse_agent_event(&serde_json::json!({ "event": "activity", "working": [], "waiting": ["t-2"] })),
+        Some(AgentEvent::Activity {
             working: Vec::new(),
             waiting: vec!["t-2".into()]
         })
@@ -2141,7 +2182,7 @@ fn a_request_after_its_turn_is_answered_and_stop_withdraws_it() {
         true,
     );
     assert_eq!(
-        request_view(&state.turns[0].state, &state.turns[0].requests[0]),
+        request_view(&state.turns()[0].state, &state.turns()[0].requests[0]),
         RequestView::Waiting
     );
     assert!(state.waiting());
@@ -2188,16 +2229,16 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
         true,
     ));
     assert!(state.waiting());
-    assert_eq!(state.mark, Mark::Waiting);
+    assert_eq!(state.mark(), Mark::Waiting);
     assert_eq!(
-        request_view(&state.turns[0].state, &state.turns[0].requests[0]),
+        request_view(&state.turns()[0].state, &state.turns()[0].requests[0]),
         RequestView::Waiting
     );
 
     assert_eq!(state.begin_answer("r-1", "never"), None);
     assert_eq!(state.begin_answer("r-1", "once").as_deref(), Some("t-1"));
     assert_eq!(
-        request_view(&state.turns[0].state, &state.turns[0].requests[0]),
+        request_view(&state.turns()[0].state, &state.turns()[0].requests[0]),
         RequestView::Sending("Allow once".into())
     );
     assert_eq!(state.begin_answer("r-1", "no"), None);
@@ -2209,11 +2250,8 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
         },
         true,
     );
-    assert_eq!(state.turns[0].requests[0].sending, None);
-    assert_eq!(
-        state.error.as_deref(),
-        Some("That request no longer waits for an answer.")
-    );
+    assert_eq!(state.turns()[0].requests[0].sending, None);
+    assert_eq!(state.error(), Some("That request no longer waits for an answer."));
     assert_eq!(state.begin_answer("r-1", "once").as_deref(), Some("t-1"));
 
     let mut answered = sample_request("r-1", RequestState::Answered);
@@ -2226,13 +2264,13 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
         },
         true,
     );
-    assert_eq!(state.turns[0].requests.len(), 1);
+    assert_eq!(state.turns()[0].requests.len(), 1);
     assert_eq!(
-        request_view(&state.turns[0].state, &state.turns[0].requests[0]),
+        request_view(&state.turns()[0].state, &state.turns()[0].requests[0]),
         RequestView::Answered("Allow once".into())
     );
     assert!(!state.waiting());
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
     assert_eq!(state.begin_answer("r-1", "once"), None);
 
     state.apply(
@@ -2243,7 +2281,7 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
         },
         true,
     );
-    assert_eq!(state.mark, Mark::Waiting);
+    assert_eq!(state.mark(), Mark::Waiting);
     state.apply(
         AgentEvent::Request {
             thread: "t-1".into(),
@@ -2253,10 +2291,10 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
         true,
     );
     assert_eq!(
-        request_view(&state.turns[0].state, &state.turns[0].requests[1]),
+        request_view(&state.turns()[0].state, &state.turns()[0].requests[1]),
         RequestView::Withdrawn
     );
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
 
     let waiting = sample_request("r-3", RequestState::Waiting);
     assert_eq!(request_view(&TurnState::Interrupted, &waiting), RequestView::Withdrawn);
@@ -2317,49 +2355,49 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
         false,
     );
     assert!(state.waiting());
-    assert_eq!(state.mark, Mark::Waiting);
-    assert_eq!(state.mode.as_deref(), Some("ask-first"));
+    assert_eq!(state.mark(), Mark::Waiting);
+    assert_eq!(state.mode(), Some("ask-first"));
     assert!(!state.on_drawer_opened());
-    assert_eq!(state.mark, Mark::Waiting);
+    assert_eq!(state.mark(), Mark::Waiting);
     assert!(state.mode_locked());
 }
 
 #[test]
 fn the_mark_follows_activity_waiting_over_working_over_done() {
     let mut state = connected_state(false);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 
     state.apply(activity(&[], &[]), false);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 
     assert!(state.apply(activity(&["t-term"], &[]), false));
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
     assert!(state.can_send());
 
     state.apply(activity(&["t-term"], &["t-term"]), false);
-    assert_eq!(state.mark, Mark::Waiting);
+    assert_eq!(state.mark(), Mark::Waiting);
     assert!(!state.on_drawer_opened());
-    assert_eq!(state.mark, Mark::Waiting);
+    assert_eq!(state.mark(), Mark::Waiting);
     assert!(!state.on_drawer_closed());
-    assert_eq!(state.mark, Mark::Waiting);
+    assert_eq!(state.mark(), Mark::Waiting);
 
     state.apply(activity(&["t-term"], &[]), false);
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
     state.apply(activity(&[], &[]), false);
-    assert_eq!(state.mark, Mark::Done);
+    assert_eq!(state.mark(), Mark::Done);
     assert!(state.on_drawer_opened());
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 
     state.apply(activity(&["t-term"], &[]), true);
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
     state.apply(activity(&[], &[]), true);
-    assert_eq!(state.mark, Mark::Idle);
+    assert_eq!(state.mark(), Mark::Idle);
 
     state.apply(activity(&["t-a"], &[]), false);
     state.apply(activity(&[], &[]), false);
-    assert_eq!(state.mark, Mark::Done);
+    assert_eq!(state.mark(), Mark::Done);
     state.apply(activity(&["t-b"], &[]), false);
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
 
     state.apply(
         AgentEvent::Sent {
@@ -2388,13 +2426,13 @@ fn the_mark_follows_activity_waiting_over_working_over_done() {
         },
         false,
     );
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
     state.apply(activity(&["t-b", "t-1"], &["t-1"]), false);
-    assert_eq!(state.mark, Mark::Waiting);
+    assert_eq!(state.mark(), Mark::Waiting);
 
     state.apply(AgentEvent::Disconnected, false);
-    assert_eq!(state.mark, Mark::Idle);
-    assert!(state.working_threads.is_empty() && state.waiting_threads.is_empty());
+    assert_eq!(state.mark(), Mark::Idle);
+    assert!(state.working_threads().is_empty() && state.waiting_threads().is_empty());
 }
 
 #[test]
@@ -2427,12 +2465,12 @@ fn the_mark_overlay_shows_waiting_over_a_fullscreen_window() {
 #[test]
 fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
     let mut state = connected_state(true);
-    assert_eq!(state.default_mode.as_deref(), Some("ask-first"));
-    assert_eq!(state.thread, None);
+    assert_eq!(state.default_mode(), Some("ask-first"));
+    assert_eq!(state.thread(), None);
     assert_eq!(state.shown_mode().as_deref(), Some("ask-first"));
 
     assert!(state.ask_offer());
-    assert!(state.modes_loading);
+    assert!(state.modes_loading());
     state.apply(
         AgentEvent::Offer(Offer {
             instance: None,
@@ -2454,8 +2492,8 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         }),
         true,
     );
-    assert!(!state.modes_loading);
-    assert_eq!(state.modes.len(), 3);
+    assert!(!state.modes_loading());
+    assert_eq!(state.modes().len(), 3);
 
     assert_eq!(state.pick_mode("plan"), ModePick::Pending);
     assert_eq!(state.shown_mode().as_deref(), Some("plan"));
@@ -2466,8 +2504,8 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    assert_eq!(state.mode.as_deref(), Some("plan"));
-    assert_eq!(state.pending_mode, None);
+    assert_eq!(state.mode(), Some("plan"));
+    assert_eq!(state.pending_mode(), None);
     state.apply(
         AgentEvent::Message {
             thread: "t-1".into(),
@@ -2502,7 +2540,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    assert_eq!(state.mode.as_deref(), Some("full-access"));
+    assert_eq!(state.mode(), Some("full-access"));
     state.apply(
         AgentEvent::ThreadUpdated {
             model: None,
@@ -2514,8 +2552,8 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    assert_eq!(state.mode.as_deref(), Some("full-access"));
-    assert_eq!(state.title.as_deref(), Some("Plan"));
+    assert_eq!(state.mode(), Some("full-access"));
+    assert_eq!(state.title(), Some("Plan"));
     state.apply(
         AgentEvent::ThreadUpdated {
             model: None,
@@ -2527,8 +2565,8 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    assert_eq!(state.mode.as_deref(), Some("plan"));
-    assert_eq!(state.title.as_deref(), Some("Plan"));
+    assert_eq!(state.mode(), Some("plan"));
+    assert_eq!(state.title(), Some("Plan"));
     state.apply(
         AgentEvent::ModeSet {
             thread: "t-2".into(),
@@ -2536,14 +2574,14 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    assert_eq!(state.mode.as_deref(), Some("plan"));
+    assert_eq!(state.mode(), Some("plan"));
 
     state.apply(AgentEvent::DefaultMode("full-access".into()), true);
-    assert_eq!(state.default_mode.as_deref(), Some("full-access"));
+    assert_eq!(state.default_mode(), Some("full-access"));
     let mut status = sample_status(vec!["OpenCode"]);
     status.default_mode = None;
     state.apply(AgentEvent::Status(status), true);
-    assert_eq!(state.default_mode.as_deref(), Some("full-access"));
+    assert_eq!(state.default_mode(), Some("full-access"));
 
     state.apply(
         AgentEvent::Resumed(ResumedThread {
@@ -2560,7 +2598,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         }),
         true,
     );
-    assert_eq!(state.mode.as_deref(), Some("ask-first"));
+    assert_eq!(state.mode(), Some("ask-first"));
 
     state.apply(
         AgentEvent::Error {
@@ -2570,7 +2608,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    assert_eq!(state.mode, None);
+    assert_eq!(state.mode(), None);
     assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
     state.apply(
         AgentEvent::Sent {
@@ -2579,7 +2617,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    assert_eq!(state.mode.as_deref(), Some("full-access"));
+    assert_eq!(state.mode(), Some("full-access"));
 
     assert!(state.ask_offer());
     state.apply(
@@ -2590,15 +2628,15 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    assert!(!state.modes_loading);
+    assert!(!state.modes_loading());
     assert_eq!(
-        state.modes_error.as_deref(),
+        state.modes_error(),
         Some("Models and modes are not available right now.")
     );
-    assert_eq!(state.error, None);
+    assert_eq!(state.error(), None);
 
     assert_eq!(mode_name("full-access", &[]), "Full access");
-    assert_eq!(mode_name("plan", &state.modes), "Plan");
+    assert_eq!(mode_name("plan", state.modes()), "Plan");
 }
 
 #[test]
@@ -2733,25 +2771,25 @@ fn surface_client_watches_answers_and_sets_modes() {
     });
 
     let (tx, mut rx) = events::channel();
-    let sender = start(sock.clone(), tx.clone());
+    let sender = start(sock.clone(), tx.carrying());
     let mut state = AgentState::new(true);
     let mut step = 0;
     let mut saw_waiting = false;
     run_with_deadline(&mut rx, &tx, Duration::from_secs(10), |ev| {
         state.apply(ev, false);
-        if step == 0 && state.connected && state.watching {
+        if step == 0 && state.connected() && state.watching() {
             step = 1;
             assert!(state.ask_offer());
             sender.dispatch(AgentCommand::FetchModes {
                 instance: None,
                 refresh: false,
             });
-        } else if step == 1 && !state.modes.is_empty() {
+        } else if step == 1 && !state.modes().is_empty() {
             step = 2;
             assert_eq!(state.pick_mode("full-access"), ModePick::Pending);
-            state.sending = true;
-            sender.send_message(None, "run it".into(), state.pending_mode.clone());
-        } else if step == 2 && state.mark == Mark::Waiting {
+            state.set_sending_for_test(true);
+            sender.send_message(None, "run it".into(), state.pending_mode().map(str::to_string));
+        } else if step == 2 && state.mark() == Mark::Waiting {
             step = 3;
             saw_waiting = true;
             let thread = state.begin_answer("r-1", "once").expect("request waits");
@@ -2760,7 +2798,7 @@ fn surface_client_watches_answers_and_sets_modes() {
                 request: "r-1".into(),
                 answer: "once".into(),
             });
-        } else if step == 3 && state.mark == Mark::Done {
+        } else if step == 3 && state.mark() == Mark::Done {
             step = 4;
             match state.pick_mode("ask-first") {
                 ModePick::SetThread { thread, mode } => {
@@ -2768,22 +2806,22 @@ fn surface_client_watches_answers_and_sets_modes() {
                 }
                 other => panic!("expected SetThread, got {other:?}"),
             }
-        } else if step == 4 && state.mode.as_deref() == Some("ask-first") {
+        } else if step == 4 && state.mode() == Some("ask-first") {
             step = 5;
             sender.dispatch(AgentCommand::SetDefaultMode {
                 mode: "full-access".into(),
             });
         }
-        step == 5 && state.default_mode.as_deref() == Some("full-access")
+        step == 5 && state.default_mode() == Some("full-access")
     });
 
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(saw_waiting);
-    assert_eq!(state.thread.as_deref(), Some("t-1"));
-    assert_eq!(state.turns[0].requests[0].state, RequestState::Answered);
-    assert_eq!(state.turns[0].requests[0].answer.as_deref(), Some("once"));
-    assert_eq!(state.mark, Mark::Done);
+    assert_eq!(state.thread(), Some("t-1"));
+    assert_eq!(state.turns()[0].requests[0].state, RequestState::Answered);
+    assert_eq!(state.turns()[0].requests[0].answer.as_deref(), Some("once"));
+    assert_eq!(state.mark(), Mark::Done);
 }
 
 #[test]
@@ -2826,16 +2864,16 @@ fn a_fresh_shell_restores_the_thread_that_waits_for_the_person() {
         assert_eq!(read_frame(&mut peer).unwrap(), serde_json::json!({ "op": "watch" }));
     });
     let (tx, mut rx) = events::channel();
-    let _sender = start(sock.clone(), tx.clone());
+    let _sender = start(sock.clone(), tx.carrying());
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |ev| {
         state.apply(ev, false);
-        state.connected
+        state.connected()
     });
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(state.thread.as_deref(), Some("t-waiting"));
-    assert_eq!(state.mode.as_deref(), Some("ask-first"));
+    assert_eq!(state.thread(), Some("t-waiting"));
+    assert_eq!(state.mode(), Some("ask-first"));
 }
 fn summary(id: &str, cwd: &str, working: bool) -> ThreadSummary {
     ThreadSummary {
@@ -2863,7 +2901,7 @@ fn summary(id: &str, cwd: &str, working: bool) -> ThreadSummary {
 #[test]
 fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer() {
     let mut s = AgentState::new(true);
-    s.connected = true;
+    s.set_connected_for_test(true);
     s.apply(
         AgentEvent::Threads {
             threads: vec![summary("terminal", "/tmp", true)],
@@ -2871,7 +2909,7 @@ fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer()
         },
         false,
     );
-    assert_eq!(s.mark, Mark::Working);
+    assert_eq!(s.mark(), Mark::Working);
     assert!(s.can_send(), "terminal work must not prevent a second thread");
     assert!(s.select_thread(None));
     s.apply(
@@ -2885,8 +2923,8 @@ fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer()
         },
         true,
     );
-    assert!(s.thread.is_none());
-    assert!(s.turns.is_empty());
+    assert!(s.thread().is_none());
+    assert!(s.turns().is_empty());
     s.apply(
         AgentEvent::Threads {
             threads: vec![summary("terminal", "/tmp", false)],
@@ -2894,9 +2932,9 @@ fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer()
         },
         false,
     );
-    assert_eq!(s.mark, Mark::Done);
+    assert_eq!(s.mark(), Mark::Done);
     s.on_drawer_opened();
-    assert_eq!(s.mark, Mark::Idle);
+    assert_eq!(s.mark(), Mark::Idle);
     s.apply(
         AgentEvent::Threads {
             threads: vec![summary("a", "/tmp", false), summary("b", "/tmp", true)],
@@ -2905,7 +2943,7 @@ fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer()
         false,
     );
     assert_eq!(
-        s.mark,
+        s.mark(),
         Mark::Working,
         "one completion must not hide another working thread"
     );
@@ -2914,7 +2952,7 @@ fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer()
 #[test]
 fn list_is_one_list_newest_first_and_hides_archived_work_without_losing_the_mark() {
     let mut s = AgentState::new(true);
-    s.connected = true;
+    s.set_connected_for_test(true);
     let mut archived = summary("hidden", "/archive", true);
     archived.archived = true;
     s.apply(
@@ -2933,9 +2971,9 @@ fn list_is_one_list_newest_first_and_hides_archived_work_without_losing_the_mark
         s.listed().map(|t| t.thread.as_str()).collect::<Vec<_>>(),
         vec!["new", "middle", "old"]
     );
-    assert_eq!(s.mark, Mark::Working);
+    assert_eq!(s.mark(), Mark::Working);
     s.on_drawer_closed();
-    assert!(s.list_view);
+    assert!(s.list_view());
     s.select_thread(Some("new".into()));
     assert!(
         !s.select_thread(Some("old".into())),
@@ -2943,13 +2981,13 @@ fn list_is_one_list_newest_first_and_hides_archived_work_without_losing_the_mark
     );
     s.on_drawer_closed();
     s.on_drawer_opened();
-    assert!(!s.list_view);
+    assert!(!s.list_view());
 }
 
 #[test]
 fn a_background_archive_does_not_unlock_a_pending_history_read() {
     let mut s = AgentState::new(true);
-    s.connected = true;
+    s.set_connected_for_test(true);
     s.select_thread(Some("selected".into()));
     s.apply(
         AgentEvent::Lifecycle {
@@ -2959,20 +2997,20 @@ fn a_background_archive_does_not_unlock_a_pending_history_read() {
         },
         true,
     );
-    assert!(s.loading);
+    assert!(s.loading());
     assert!(!s.select_thread(Some("another".into())));
-    assert_eq!(s.thread.as_deref(), Some("selected"));
+    assert_eq!(s.thread(), Some("selected"));
 }
 
 #[test]
 fn selecting_new_thread_clears_the_previous_threads_work_and_mode() {
     let mut state = connected_state(false);
-    state.thread = Some("working".into());
-    state.thread_mark = Mark::Working;
-    state.active_turn = Some(1);
-    state.mode = Some("full-access".into());
-    state.pending_mode = Some("plan".into());
-    state.default_mode = Some("ask-first".into());
+    state.set_thread_for_test(Some("working".into()));
+    state.set_thread_mark_for_test(Mark::Working);
+    state.set_active_turn_for_test(Some(1));
+    state.set_mode_for_test(Some("full-access".into()));
+    state.set_pending_mode_for_test(Some("plan".into()));
+    state.set_default_mode_for_test(Some("ask-first".into()));
     state.apply(activity(&["working"], &["waiting"]), false);
     assert!(state.select_thread(None));
     assert!(state.can_send());
@@ -2986,13 +3024,13 @@ fn selecting_new_thread_clears_the_previous_threads_work_and_mode() {
         false,
     );
     assert_eq!(
-        state.mark,
+        state.mark(),
         Mark::Waiting,
         "list snapshots must not hide a permission request"
     );
 }
 
-fn harness_instance(id: &str, kind: &str, name: &str) -> crowbar_ipc::protocol::HarnessInstanceStatus {
+fn harness_instance(id: &str, kind: &str, name: &str) -> crowbar_protocol::lever::HarnessInstanceStatus {
     serde_json::from_value(serde_json::json!({
         "id": id, "kind": kind, "name": name, "program": "harness", "state": "signed-in",
     }))
@@ -3015,7 +3053,7 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
         ..offer()
     };
     let mut state = AgentState::new(true);
-    state.connected = true;
+    state.set_connected_for_test(true);
     state.apply(
         AgentEvent::Instances(InstancesSnapshot {
             instances: vec![
@@ -3045,7 +3083,7 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
         )),
         true,
     );
-    let ids = |list: Vec<&crowbar_ipc::protocol::HarnessInstanceStatus>| {
+    let ids = |list: Vec<&crowbar_protocol::lever::HarnessInstanceStatus>| {
         list.iter().map(|inst| inst.config.id.clone()).collect::<Vec<_>>()
     };
     let names = |models: Option<&[ModelInfo]>| models.map(|list| list.iter().map(|m| m.id.clone()).collect::<Vec<_>>());
@@ -3080,8 +3118,8 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
         starts_on
     );
 
-    state.thread = Some("t-1".into());
-    state.thread_instance = Some("claude-code".into());
+    state.set_thread_for_test(Some("t-1".into()));
+    state.set_thread_instance_for_test(Some("claude-code".into()));
     assert_eq!(
         ids(state.picker_instances()),
         ["opencode", "claude-code", "claude-work"]
@@ -3094,16 +3132,16 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
             .map(|inst| inst.config.id.as_str()),
         Some("claude-code")
     );
-    state.instances[1].config.enabled = false;
+    state.set_instance_enabled_for_test(1, false);
     assert_eq!(
         ids(state.picker_instances()),
         ["opencode", "claude-code", "claude-work"]
     );
-    state.thread = None;
+    state.set_thread_for_test(None);
     assert_eq!(ids(state.picker_instances()), ["opencode", "claude-work"]);
     assert!(state.picker_offers("opencode"), "a new thread starts on any of them");
-    state.thread = Some("t-1".into());
-    state.thread_instance = Some("removed".into());
+    state.set_thread_for_test(Some("t-1".into()));
+    state.set_thread_instance_for_test(Some("removed".into()));
     assert!(state.picker_instance(None).is_none());
 }
 
@@ -3143,7 +3181,7 @@ fn levels(ids: &[&str]) -> Vec<EffortInfo> {
 #[test]
 fn parses_models_with_their_providers_efforts_and_commands() {
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "reply": "models", "supported": true, "default": "acme/small", "modes": [],
             "models": [
                 { "id": "acme/small", "name": "Small", "provider": "acme", "provider_name": "Acme" },
@@ -3151,7 +3189,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
                 { "name": "a Model with no ID" }
             ]
         })),
-        Some(LeverMessage::Models(Offer {
+        Some(AgentEvent::Offer(Offer {
             instance: None,
             supported: true,
             models: vec![
@@ -3179,11 +3217,11 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         }))
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "reply": "efforts", "model": "acme/small",
             "efforts": [{ "id": "low", "name": "Low" }, { "id": "default" }]
         })),
-        Some(LeverMessage::Efforts {
+        Some(AgentEvent::Efforts {
             instance: None,
             model: "acme/small".into(),
             efforts: vec![
@@ -3207,8 +3245,8 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         { "name": "review", "description": "review changes", "hint": "commit, branch, or pr" }
     ]);
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "commands", "known": false, "commands": [] })),
-        Some(LeverMessage::Commands {
+        parse_agent_event(&serde_json::json!({ "reply": "commands", "known": false, "commands": [] })),
+        Some(AgentEvent::Commands {
             thread: None,
             instance: None,
             commands: Vec::new(),
@@ -3216,10 +3254,10 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         })
     );
     assert_eq!(
-        parse_lever_message(
+        parse_agent_event(
             &serde_json::json!({ "reply": "commands", "known": true, "thread": "t-1", "commands": listed })
         ),
-        Some(LeverMessage::Commands {
+        Some(AgentEvent::Commands {
             thread: Some("t-1".into()),
             instance: None,
             commands: vec![review.clone()],
@@ -3227,8 +3265,8 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "commands", "thread": "t-1", "commands": listed })),
-        Some(LeverMessage::Commands {
+        parse_agent_event(&serde_json::json!({ "event": "commands", "thread": "t-1", "commands": listed })),
+        Some(AgentEvent::Commands {
             thread: Some("t-1".into()),
             instance: None,
             commands: vec![review.clone()],
@@ -3236,8 +3274,8 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "commands", "commands": listed })),
-        Some(LeverMessage::Commands {
+        parse_agent_event(&serde_json::json!({ "event": "commands", "commands": listed })),
+        Some(AgentEvent::Commands {
             thread: None,
             instance: None,
             commands: vec![review],
@@ -3245,22 +3283,22 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "model-set", "thread": "t-1", "model": "acme/large" })),
-        Some(LeverMessage::ModelSet {
+        parse_agent_event(&serde_json::json!({ "reply": "model-set", "thread": "t-1", "model": "acme/large" })),
+        Some(AgentEvent::ModelSet {
             thread: "t-1".into(),
             model: "acme/large".into()
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "effort-set", "thread": "t-1", "effort": null })),
-        Some(LeverMessage::EffortSet {
+        parse_agent_event(&serde_json::json!({ "reply": "effort-set", "thread": "t-1", "effort": null })),
+        Some(AgentEvent::EffortSet {
             thread: "t-1".into(),
             effort: None
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "model": "acme/large" })),
-        Some(LeverMessage::ThreadUpdated {
+        parse_agent_event(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "model": "acme/large" })),
+        Some(AgentEvent::ThreadUpdated {
             thread: "t-1".into(),
             title: None,
             cwd: None,
@@ -3270,10 +3308,10 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         })
     );
     assert_eq!(
-        parse_lever_message(
+        parse_agent_event(
             &serde_json::json!({ "event": "thread-updated", "thread": "t-1", "cwd": "/home/crowbar/Projects/demo" })
         ),
-        Some(LeverMessage::ThreadUpdated {
+        Some(AgentEvent::ThreadUpdated {
             thread: "t-1".into(),
             title: None,
             cwd: Some("/home/crowbar/Projects/demo".into()),
@@ -3283,24 +3321,24 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         })
     );
     assert_eq!(
-        parse_lever_message(
+        parse_agent_event(
             &serde_json::json!({ "reply": "project-made", "thread": "t-1", "cwd": "/home/crowbar/Projects/demo", "created": true })
         ),
-        Some(LeverMessage::ProjectMade {
+        Some(AgentEvent::ProjectMade {
             thread: "t-1".into(),
             cwd: "/home/crowbar/Projects/demo".into(),
             created: true,
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({
+        parse_agent_event(&serde_json::json!({
             "reply": "dirs",
             "path": "/home/crowbar/Code",
             "home": "/home/crowbar",
             "parent": "/home/crowbar",
             "entries": [{ "name": "demo", "path": "/home/crowbar/Code/demo" }]
         })),
-        Some(LeverMessage::Dirs(DirListing {
+        Some(AgentEvent::Dirs(DirListing {
             path: "/home/crowbar/Code".into(),
             home: "/home/crowbar".into(),
             parent: Some("/home/crowbar".into()),
@@ -3311,8 +3349,8 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         }))
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "effort": null })),
-        Some(LeverMessage::ThreadUpdated {
+        parse_agent_event(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "effort": null })),
+        Some(AgentEvent::ThreadUpdated {
             thread: "t-1".into(),
             title: None,
             cwd: None,
@@ -3322,8 +3360,8 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "effort": "high" })),
-        Some(LeverMessage::ThreadUpdated {
+        parse_agent_event(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "effort": "high" })),
+        Some(AgentEvent::ThreadUpdated {
             thread: "t-1".into(),
             title: None,
             cwd: None,
@@ -3332,7 +3370,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
             effort: Some(Some("high".into())),
         })
     );
-    let Some(LeverMessage::Resumed(record)) = parse_lever_message(&serde_json::json!({
+    let Some(AgentEvent::Resumed(record)) = parse_agent_event(&serde_json::json!({
         "reply": "resumed", "thread": "t-1", "title": "", "cwd": "/", "working": false,
         "model": "acme/small", "effort": "high",
         "turns": [{ "turn": 1, "message": "hi", "answer": "", "state": "done", "started": 100, "ended": 112 }]
@@ -3406,10 +3444,10 @@ fn the_rail_has_each_provider_once_in_the_harness_s_order() {
 #[test]
 fn a_thread_s_model_keeps_its_name_while_its_harness_s_offer_is_fetched_again() {
     let mut state = connected_state(true);
-    state.list_view = false;
-    state.thread = Some("t-1".into());
-    state.thread_instance = Some("claude".into());
-    state.model = Some("opus".into());
+    state.set_list_view_for_test(false);
+    state.set_thread_for_test(Some("t-1".into()));
+    state.set_thread_instance_for_test(Some("claude".into()));
+    state.set_model_for_test(Some("opus".into()));
     let mut claude = offer();
     claude.instance = Some("claude".into());
     claude.models = vec![ModelInfo {
@@ -3430,9 +3468,9 @@ fn a_thread_s_model_keeps_its_name_while_its_harness_s_offer_is_fetched_again() 
         },
         true,
     );
-    assert!(state.models.is_empty());
+    assert!(state.models().is_empty());
     assert_eq!(state.model_label("opus"), "Opus 5.5");
-    state.instance_offers.clear();
+    state.clear_instance_offers_for_test();
     assert_eq!(state.model_label("opus"), "Opus 5.5");
     assert_eq!(state.model_label("gone/model-x"), "model-x");
 }
@@ -3440,10 +3478,10 @@ fn a_thread_s_model_keeps_its_name_while_its_harness_s_offer_is_fetched_again() 
 #[test]
 fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
     let mut state = connected_state(true);
-    state.list_view = false;
+    state.set_list_view_for_test(false);
     assert_eq!(state.shown_model(), None);
     state.apply(AgentEvent::Offer(offer()), true);
-    assert!(state.offer_known);
+    assert!(state.offer_known());
     assert_eq!(state.shown_model().as_deref(), Some("acme/small"));
     assert_eq!((state.new_thread_model(), state.shown_effort()), (None, None));
     assert_eq!(state.model_label("acme/large"), "Large");
@@ -3464,7 +3502,7 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
     assert_eq!(state.effort_label(Some("other/tiny"), "high"), "HIGH");
     assert_eq!(state.effort_label(Some("acme/small"), "xhigh"), "Xhigh");
     assert_eq!(
-        (state.last_model.as_deref(), state.last_effort.as_deref()),
+        (state.last_model(), state.last_effort()),
         (Some("other/tiny"), Some("high"))
     );
 
@@ -3482,12 +3520,12 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
         },
         true,
     );
+    assert_eq!((state.model(), state.effort()), (Some("other/tiny"), Some("high")));
     assert_eq!(
-        (state.model.as_deref(), state.effort.as_deref()),
-        (Some("other/tiny"), Some("high"))
-    );
-    assert_eq!(
-        (state.pending_model.clone(), state.pending_effort.clone()),
+        (
+            state.pending_model().map(str::to_string),
+            state.pending_effort().map(str::to_string)
+        ),
         (None, None)
     );
 
@@ -3515,10 +3553,13 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
         (Some("other/tiny"), Some("high"))
     );
     assert_eq!(state.pick_model("acme/large"), SettingPick::Pending);
-    assert_eq!((state.shown_effort(), state.last_effort.clone()), (None, None));
+    assert_eq!(
+        (state.shown_effort(), state.last_effort().map(str::to_string)),
+        (None, None)
+    );
 
     state.select_thread(None);
-    state.last_model = Some("gone/model".into());
+    state.set_last_model_for_test(Some("gone/model".into()));
     assert_eq!(state.new_thread_model(), None);
     assert_eq!(state.shown_model().as_deref(), Some("acme/small"));
 }
@@ -3573,7 +3614,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
     };
     assert!(!state.apply(other, true));
 
-    state.threads.push(summary("t-1", "/home/crowbar", false));
+    state.push_thread_for_test(summary("t-1", "/home/crowbar", false));
     assert!(state.apply(
         AgentEvent::ProjectMade {
             thread: "t-1".into(),
@@ -3582,8 +3623,8 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
         },
         true,
     ));
-    assert_eq!(state.cwd.as_deref(), Some("/home/crowbar/Projects/demo"));
-    assert_eq!(state.threads[0].cwd, "/home/crowbar/Projects/demo");
+    assert_eq!(state.cwd(), Some("/home/crowbar/Projects/demo"));
+    assert_eq!(state.threads()[0].cwd, "/home/crowbar/Projects/demo");
     assert!(state.apply(
         AgentEvent::ThreadUpdated {
             thread: "t-1".into(),
@@ -3595,8 +3636,8 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
         },
         true,
     ));
-    assert_eq!(state.cwd.as_deref(), Some("/home/crowbar/Code/demo"));
-    assert_eq!(state.threads[0].cwd, "/home/crowbar/Code/demo");
+    assert_eq!(state.cwd(), Some("/home/crowbar/Code/demo"));
+    assert_eq!(state.threads()[0].cwd, "/home/crowbar/Code/demo");
 
     assert_eq!(state.pick_model("other/tiny"), SettingPick::Refused);
     assert_eq!(state.pick_effort("low"), SettingPick::Refused);
@@ -3607,7 +3648,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
         },
         true,
     );
-    assert!(state.turns[0].ended.is_some() && state.turns[0].started.is_some());
+    assert!(state.turns()[0].ended.is_some() && state.turns()[0].started.is_some());
     assert_eq!(
         state.pick_model("other/tiny"),
         SettingPick::SetThread {
@@ -3651,10 +3692,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
         },
         true,
     );
-    assert_eq!(
-        state.error.as_deref(),
-        Some("This thread's Model does not offer that effort.")
-    );
+    assert_eq!(state.error(), Some("This thread's Model does not offer that effort."));
     state.apply(
         AgentEvent::Error {
             code: "invalid-model".into(),
@@ -3663,7 +3701,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
         },
         true,
     );
-    assert_eq!(state.error.as_deref(), Some("The Agent does not offer that Model."));
+    assert_eq!(state.error(), Some("The Agent does not offer that Model."));
 }
 
 #[test]
@@ -3786,7 +3824,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         }
     });
     let (tx, mut rx) = events::channel();
-    let sender = start_with_options(socket, tx.clone(), Duration::from_secs(5), None);
+    let sender = start_with_options(socket, tx.carrying(), Duration::from_secs(5), None);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(10), |event| {
         matches!(event, AgentEvent::Connected { .. })
     });
@@ -3856,8 +3894,8 @@ fn lever_status_supplies_new_thread_defaults_last_pick_and_active_harness_name()
         },
         true,
     );
-    assert_eq!(state.last_model.as_deref(), Some("acme/large"));
-    assert_eq!(state.last_effort.as_deref(), Some("high"));
+    assert_eq!(state.last_model(), Some("acme/large"));
+    assert_eq!(state.last_effort(), Some("high"));
     assert_eq!(state.active_harness_name(), "Work OpenCode");
 
     let mut st2 = sample_status(vec!["Work OpenCode"]);
@@ -3865,8 +3903,8 @@ fn lever_status_supplies_new_thread_defaults_last_pick_and_active_harness_name()
     st2.new_thread.effort = Some("low".into());
     st2.last_pick.model = Some("acme/large".into());
     state.apply(AgentEvent::Status(st2), true);
-    assert_eq!(state.last_model.as_deref(), Some("acme/small"));
-    assert_eq!(state.last_effort.as_deref(), Some("low"));
+    assert_eq!(state.last_model(), Some("acme/small"));
+    assert_eq!(state.last_effort(), Some("low"));
 
     state.apply(
         AgentEvent::Resumed(ResumedThread {
@@ -3902,13 +3940,13 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
         },
         true,
     );
-    assert_eq!(state.default_mode.as_deref(), Some("full-access"));
-    assert_eq!(state.last_model.as_deref(), Some("acme/large"));
+    assert_eq!(state.default_mode(), Some("full-access"));
+    assert_eq!(state.last_model(), Some("acme/large"));
 
     assert_eq!(state.pick_model("acme/small"), SettingPick::Pending);
-    let unchanged = crowbar_ipc::protocol::InstancesSnapshot {
+    let unchanged = crowbar_protocol::lever::InstancesSnapshot {
         instances: Vec::new(),
-        new_thread: crowbar_ipc::protocol::NewThreadStart {
+        new_thread: crowbar_protocol::lever::NewThreadStart {
             instance: None,
             model: Some("acme/large".into()),
             effort: Some("high".into()),
@@ -3920,9 +3958,9 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
         titles: Default::default(),
     };
     state.apply(AgentEvent::Instances(unchanged), true);
-    assert_eq!(state.last_model.as_deref(), Some("acme/small"));
+    assert_eq!(state.last_model(), Some("acme/small"));
 
-    let cleared = crowbar_ipc::protocol::InstancesSnapshot {
+    let cleared = crowbar_protocol::lever::InstancesSnapshot {
         instances: Vec::new(),
         new_thread: Default::default(),
         last_pick: Default::default(),
@@ -3931,9 +3969,9 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
         titles: Default::default(),
     };
     assert!(state.apply(AgentEvent::Instances(cleared), true));
-    assert_eq!(state.default_mode.as_deref(), Some("ask-first"));
-    assert_eq!(state.last_model, None);
-    assert_eq!(state.last_effort, None);
+    assert_eq!(state.default_mode(), Some("ask-first"));
+    assert_eq!(state.last_model(), None);
+    assert_eq!(state.last_effort(), None);
 }
 
 #[test]
@@ -3982,8 +4020,8 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
         true,
     ));
     assert!(!state.no_models_available());
-    assert_eq!(state.models.len(), 1);
-    assert!(state.steering);
+    assert_eq!(state.models().len(), 1);
+    assert!(state.steering());
 
     assert!(!state.apply(
         AgentEvent::Offer(Offer {
@@ -3998,9 +4036,9 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
         true,
     ));
     assert!(!state.no_models_available());
-    assert_eq!(state.models.len(), 1);
-    assert_eq!(state.models[0].id, "a/model-1");
-    assert!(state.steering);
+    assert_eq!(state.models().len(), 1);
+    assert_eq!(state.models()[0].id, "a/model-1");
+    assert!(state.steering());
 
     assert!(!state.apply(
         AgentEvent::Efforts {
@@ -4013,9 +4051,9 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
         },
         true,
     ));
-    assert!(!state.efforts.contains_key("b/model-1"));
+    assert!(!state.has_efforts_for("b/model-1"));
 
-    let epoch_before = state.catalog_epoch;
+    let epoch_before = state.catalog_epoch();
     state.apply(
         AgentEvent::Resumed(ResumedThread {
             thread: "t-b".into(),
@@ -4031,16 +4069,16 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
         }),
         true,
     );
-    assert!(!state.offer_known);
-    assert!(state.models.is_empty());
-    assert_ne!(state.catalog_epoch, epoch_before);
+    assert!(!state.offer_known());
+    assert!(state.models().is_empty());
+    assert_ne!(state.catalog_epoch(), epoch_before);
 }
 
 #[test]
 fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epoch() {
     let mut state = AgentState::new(true);
-    state.connected = true;
-    state.last_model = Some("acme/large".into());
+    state.set_connected_for_test(true);
+    state.set_last_model_for_test(Some("acme/large".into()));
     state.apply(
         AgentEvent::Sent {
             thread: "t-new".into(),
@@ -4048,7 +4086,7 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
         },
         true,
     );
-    assert_eq!(state.model.as_deref(), Some("acme/large"));
+    assert_eq!(state.model(), Some("acme/large"));
 
     state.apply(
         AgentEvent::Threads {
@@ -4076,11 +4114,11 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
         },
         true,
     );
-    assert_eq!(state.model.as_deref(), Some("acme/large"));
+    assert_eq!(state.model(), Some("acme/large"));
 
-    state.offer_known = true;
-    state.efforts.insert("acme/large".into(), vec![]);
-    let before = state.catalog_epoch;
+    state.set_offer_known_for_test(true);
+    state.set_efforts_for_test("acme/large".into(), vec![]);
+    let before = state.catalog_epoch();
     state.apply(
         AgentEvent::Status(StatusInfo {
             lever_version: "0.1.0".into(),
@@ -4096,11 +4134,11 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
         }),
         true,
     );
-    assert!(!state.offer_known);
-    assert!(state.efforts.is_empty());
-    assert_ne!(state.catalog_epoch, before);
+    assert!(!state.offer_known());
+    assert!(state.efforts_is_empty());
+    assert_ne!(state.catalog_epoch(), before);
 
-    let before_err = state.catalog_epoch;
+    let before_err = state.catalog_epoch();
     assert!(state.ask_offer());
     state.apply(
         AgentEvent::Error {
@@ -4110,9 +4148,9 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
         },
         true,
     );
-    assert_eq!(state.catalog_epoch, before_err);
+    assert_eq!(state.catalog_epoch(), before_err);
     assert_eq!(
-        state.modes_error.as_deref(),
+        state.modes_error(),
         Some("Models and modes are not available right now.")
     );
 }
@@ -4193,14 +4231,14 @@ fn transient_resume_recovery(leave_thread: bool) {
         }
     });
     let (tx, mut rx) = events::channel();
-    let sender = start_with_options(sock, tx.clone(), INIT_DEADLINE, Some(state_path));
+    let sender = start_with_options(sock, tx.carrying(), INIT_DEADLINE, Some(state_path));
     let mut state = AgentState::new(true);
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |event| {
         let connected = matches!(event, AgentEvent::Connected { .. });
-        let busy = matches!(&event, AgentEvent::Error { code, .. } if code == "working");
+        let busy = matches!(&event, AgentEvent::Error { code, .. } if code.as_str() == "working");
         state.apply(event, true);
         if connected {
-            sender.send_message(state.thread.clone(), "continue".into(), None);
+            sender.send_message(state.thread().map(str::to_string), "continue".into(), None);
         }
         if busy && leave_thread {
             assert!(state.select_thread(None));
@@ -4208,24 +4246,28 @@ fn transient_resume_recovery(leave_thread: bool) {
             sender.dispatch(AgentCommand::RefreshStatus);
         }
         if leave_thread {
-            state.lever_version.as_deref() == Some("recovery-finished")
+            state.lever_version() == Some("recovery-finished")
         } else {
             state
-                .turns
+                .turns()
                 .last()
                 .is_some_and(|t| t.answer == "still here" && t.state == TurnState::Done)
         }
     });
     server.join().unwrap();
     if leave_thread {
-        assert_eq!(state.thread, None);
-        assert!(state.turns.is_empty());
+        assert_eq!(state.thread(), None);
+        assert!(state.turns().is_empty());
     } else {
-        assert_eq!(state.turns.len(), 1, "a refused message is never resent automatically");
-        assert_eq!(state.model.as_deref(), Some("stub/kept"));
-        assert_eq!(state.effort.as_deref(), Some("high"));
-        assert_eq!(state.mode.as_deref(), Some("ask-first"));
-        assert_eq!(state.error, None);
+        assert_eq!(
+            state.turns().len(),
+            1,
+            "a refused message is never resent automatically"
+        );
+        assert_eq!(state.model(), Some("stub/kept"));
+        assert_eq!(state.effort(), Some("high"));
+        assert_eq!(state.mode(), Some("ask-first"));
+        assert_eq!(state.error(), None);
     }
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -4267,7 +4309,7 @@ fn a_failed_writer_clone_keeps_first_connection_thread_discovery() {
     });
     let (tx, mut rx) = events::channel();
     let mut fail_once = true;
-    let _sender = start_with_stream_clone(sock, tx.clone(), INIT_DEADLINE, None, move |stream| {
+    let _sender = start_with_stream_clone(sock, tx.carrying(), INIT_DEADLINE, None, move |stream| {
         if std::mem::take(&mut fail_once) {
             Err(io::Error::from_raw_os_error(24))
         } else {
@@ -4287,7 +4329,7 @@ fn a_failed_writer_clone_keeps_first_connection_thread_discovery() {
 #[test]
 fn queued_recovery_keeps_the_new_composer_selected() {
     let mut state = connected_state(false);
-    state.thread = Some("old".into());
+    state.set_thread_for_test(Some("old".into()));
     assert!(state.select_thread(None));
     assert!(!state.apply(
         AgentEvent::Recovered(ResumedThread {
@@ -4304,7 +4346,7 @@ fn queued_recovery_keeps_the_new_composer_selected() {
         }),
         true
     ));
-    assert_eq!(state.thread, None);
+    assert_eq!(state.thread(), None);
     assert!(state.can_send());
 }
 
@@ -4342,8 +4384,8 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
         true,
     );
     assert!(!state.needs_model_choice());
-    assert!(state.free_hosted_models);
-    assert!(!state.list_view);
+    assert!(state.free_hosted_models());
+    assert!(!state.list_view());
     assert!(state.can_send());
 
     state.apply(
@@ -4356,7 +4398,7 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
     assert!(state.needs_model_choice());
     assert!(!state.can_send());
 
-    let offer_msg = parse_lever_message(&serde_json::json!({
+    let offer_msg = parse_agent_event(&serde_json::json!({
         "event": "models",
         "supported": true,
         "models": [{ "id": "acme/small", "name": "Small", "provider": "acme", "provider_name": "Acme" }],
@@ -4365,14 +4407,14 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
         "modes": [{ "id": "ask-first", "name": "Ask first" }]
     }))
     .unwrap();
-    state.apply(offer_msg.into_agent_event().unwrap(), true);
+    state.apply(offer_msg, true);
     assert!(!state.needs_model_choice());
-    assert!(!state.list_view);
+    assert!(!state.list_view());
     assert!(state.can_send());
-    assert_eq!(state.models.len(), 1);
-    assert_eq!(state.models[0].id, "acme/small");
+    assert_eq!(state.models().len(), 1);
+    assert_eq!(state.models()[0].id, "acme/small");
 
-    let second_offer = parse_lever_message(&serde_json::json!({
+    let second_offer = parse_agent_event(&serde_json::json!({
         "event": "models",
         "supported": true,
         "models": [
@@ -4384,16 +4426,16 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
         "modes": [{ "id": "ask-first", "name": "Ask first" }]
     }))
     .unwrap();
-    state.apply(second_offer.into_agent_event().unwrap(), true);
-    assert_eq!(state.models.len(), 2);
-    assert_eq!(state.models[1].id, "other/tiny");
+    state.apply(second_offer, true);
+    assert_eq!(state.models().len(), 2);
+    assert_eq!(state.models()[1].id, "other/tiny");
 
     assert_eq!(
         calm_turn_error("Unable to connect. Is the computer able to access the url?"),
         "Could not reach the Model right now. Check your connection and try again."
     );
 
-    let unsupported = parse_lever_message(&serde_json::json!({
+    let unsupported = parse_agent_event(&serde_json::json!({
         "event": "models",
         "supported": false,
         "models": [],
@@ -4402,9 +4444,9 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
         "modes": []
     }))
     .unwrap();
-    state.apply(unsupported.into_agent_event().unwrap(), true);
-    assert!(state.offer_known);
-    assert!(state.offer_unsupported);
+    state.apply(unsupported, true);
+    assert!(state.offer_known());
+    assert!(state.offer_unsupported());
     assert!(!state.no_models_available());
 }
 
@@ -4429,7 +4471,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
         },
         false,
     );
-    let sub_start = parse_lever_message(&serde_json::json!({
+    let sub_start = parse_agent_event(&serde_json::json!({
         "event": "subagent",
         "thread": "t-1",
         "turn": 1,
@@ -4439,7 +4481,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
         "started": 100
     }))
     .unwrap();
-    state.apply(sub_start.into_agent_event().unwrap(), false);
+    state.apply(sub_start, false);
     state.apply(
         AgentEvent::Done {
             thread: "t-1".into(),
@@ -4452,9 +4494,9 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
     assert!(state.can_stop());
     assert!(state.can_send(), "a message is sent while a subagent works");
     assert!(!state.mode_locked(), "and the mode may change");
-    assert_eq!(state.mark, Mark::Working);
+    assert_eq!(state.mark(), Mark::Working);
 
-    let sub_prompt = parse_lever_message(&serde_json::json!({
+    let sub_prompt = parse_agent_event(&serde_json::json!({
         "event": "subagent-text",
         "thread": "t-1",
         "turn": 1,
@@ -4463,8 +4505,8 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
         "text": "Read .env"
     }))
     .unwrap();
-    state.apply(sub_prompt.into_agent_event().unwrap(), false);
-    let sub_act = parse_lever_message(&serde_json::json!({
+    state.apply(sub_prompt, false);
+    let sub_act = parse_agent_event(&serde_json::json!({
         "event": "subagent-act",
         "thread": "t-1",
         "turn": 1,
@@ -4475,8 +4517,8 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
         "state": "working"
     }))
     .unwrap();
-    state.apply(sub_act.into_agent_event().unwrap(), false);
-    let sub_req = parse_lever_message(&serde_json::json!({
+    state.apply(sub_act, false);
+    let sub_req = parse_agent_event(&serde_json::json!({
         "event": "request",
         "thread": "t-1",
         "turn": 1,
@@ -4493,13 +4535,13 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
         "state": "waiting"
     }))
     .unwrap();
-    state.apply(sub_req.into_agent_event().unwrap(), false);
+    state.apply(sub_req, false);
     assert!(state.waiting());
-    assert_eq!(state.mark, Mark::Waiting);
-    assert_eq!(state.turns[0].requests[0].subagent.as_deref(), Some("sub-1"));
+    assert_eq!(state.mark(), Mark::Waiting);
+    assert_eq!(state.turns()[0].requests[0].subagent.as_deref(), Some("sub-1"));
     assert_eq!(state.begin_answer("r-sub-1", "once").as_deref(), Some("t-1"));
 
-    let req_done = parse_lever_message(&serde_json::json!({
+    let req_done = parse_agent_event(&serde_json::json!({
         "event": "request",
         "thread": "t-1",
         "turn": 1,
@@ -4517,11 +4559,11 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
         "answer": "once"
     }))
     .unwrap();
-    state.apply(req_done.into_agent_event().unwrap(), false);
-    assert_eq!(state.mark, Mark::Working);
+    state.apply(req_done, false);
+    assert_eq!(state.mark(), Mark::Working);
 
     for chunk in ["All ", "clear."] {
-        let txt = parse_lever_message(&serde_json::json!({
+        let txt = parse_agent_event(&serde_json::json!({
             "event": "subagent-text",
             "thread": "t-1",
             "turn": 1,
@@ -4530,9 +4572,9 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
             "text": chunk
         }))
         .unwrap();
-        state.apply(txt.into_agent_event().unwrap(), false);
+        state.apply(txt, false);
     }
-    let sub_done = parse_lever_message(&serde_json::json!({
+    let sub_done = parse_agent_event(&serde_json::json!({
         "event": "subagent",
         "thread": "t-1",
         "turn": 1,
@@ -4543,11 +4585,11 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
         "ended": 105
     }))
     .unwrap();
-    state.apply(sub_done.into_agent_event().unwrap(), false);
+    state.apply(sub_done, false);
     assert!(!state.working());
     assert!(!state.subagent_working());
-    assert_eq!(state.mark, Mark::Done);
-    let sub = &state.turns[0].subagents[0];
+    assert_eq!(state.mark(), Mark::Done);
+    let sub = &state.turns()[0].subagents[0];
     assert_eq!(sub.title, "Inspect secrets");
     assert_eq!(sub.state, SubagentState::Done);
     assert_eq!(sub.messages.len(), 2);
@@ -4557,7 +4599,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
 }
 
 fn lever_event(value: serde_json::Value) -> AgentEvent {
-    parse_lever_message(&value).unwrap().into_agent_event().unwrap()
+    parse_agent_event(&value).unwrap()
 }
 
 #[test]
@@ -4588,8 +4630,8 @@ fn a_turn_the_harness_begins_shows_as_its_own_reopens_and_takes_a_message() {
         ),
         true,
     );
-    assert!(state.turns[1].from_harness);
-    assert_eq!(state.turns[1].state, TurnState::Working);
+    assert!(state.turns()[1].from_harness);
+    assert_eq!(state.turns()[1].state, TurnState::Working);
     assert!(state.working(), "the thread shows working");
     assert!(state.can_send(), "the person's message takes the turn over");
     assert!(
@@ -4610,8 +4652,8 @@ fn a_turn_the_harness_begins_shows_as_its_own_reopens_and_takes_a_message() {
         ),
         true,
     );
-    assert_eq!(state.turns.len(), 2);
-    assert_eq!(state.turns[1].state, TurnState::Working);
+    assert_eq!(state.turns().len(), 2);
+    assert_eq!(state.turns()[1].state, TurnState::Working);
 
     let rec = parse_turn(&serde_json::json!({
         "turn": 2, "message": "", "answer": "Reported.", "state": "done", "origin": "harness"
@@ -4670,9 +4712,9 @@ fn a_reconnect_that_cannot_resume_leaves_no_cached_subagent_working_or_its_reque
     );
     assert!(!state.subagent_working());
     assert!(!state.working());
-    assert_eq!(state.turns[0].subagents[0].state, SubagentState::Interrupted);
+    assert_eq!(state.turns()[0].subagents[0].state, SubagentState::Interrupted);
     assert_eq!(
-        request_view(&state.turns[0].state, &state.turns[0].requests[0]),
+        request_view(&state.turns()[0].state, &state.turns()[0].requests[0]),
         RequestView::Withdrawn,
         "no answer controls for a request nobody here follows"
     );
@@ -4708,21 +4750,21 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         "a message sent while the turn works goes to Lever, whatever the harness"
     );
 
-    state.sending = true;
+    state.set_sending_for_test(true);
     state.apply(
         lever_event(serde_json::json!({ "reply": "queued", "thread": "t-1", "turn": 1, "queued": "q-1" })),
         true,
     );
-    assert!(!state.sending, "the reply ends the sending");
+    assert!(!state.sending(), "the reply ends the sending");
     state.apply(
         lever_event(serde_json::json!({
             "event": "queued", "thread": "t-1", "turn": 1, "queued": "q-1", "text": "Then this", "state": "queued"
         })),
         true,
     );
-    assert_eq!(state.turns.len(), 1, "a message that waits is no turn yet");
+    assert_eq!(state.turns().len(), 1, "a message that waits is no turn yet");
     assert_eq!(
-        state.turns[0].queued,
+        state.turns()[0].queued,
         vec![Queued {
             id: "q-1".into(),
             text: "Then this".into(),
@@ -4735,7 +4777,7 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         })),
         true,
     );
-    assert!(state.turns[0].queued.is_empty(), "one taken back is gone");
+    assert!(state.turns()[0].queued.is_empty(), "one taken back is gone");
 
     state.apply(
         lever_event(serde_json::json!({
@@ -4744,13 +4786,13 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         })),
         true,
     );
-    assert!(state.steering);
-    state.sending = true;
+    assert!(state.steering());
+    state.set_sending_for_test(true);
     state.apply(
         lever_event(serde_json::json!({ "reply": "steered", "thread": "t-1", "turn": 1 })),
         true,
     );
-    assert!(!state.sending, "the reply ends the sending");
+    assert!(!state.sending(), "the reply ends the sending");
     state.apply(
         lever_event(serde_json::json!({ "event": "steered", "thread": "t-1", "turn": 1, "text": "Also the docs" })),
         true,
@@ -4759,10 +4801,14 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         lever_event(serde_json::json!({ "event": "text", "thread": "t-1", "turn": 1, "text": "Took it." })),
         true,
     );
-    assert_eq!(state.turns.len(), 1, "the message is the turn's, not a turn of its own");
-    assert_eq!(state.turns[0].answer, "Looking. Took it.");
     assert_eq!(
-        state.turns[0].steered,
+        state.turns().len(),
+        1,
+        "the message is the turn's, not a turn of its own"
+    );
+    assert_eq!(state.turns()[0].answer, "Looking. Took it.");
+    assert_eq!(
+        state.turns()[0].steered,
         vec![Steer {
             text: "Also the docs".into(),
             at: 9,
@@ -4851,16 +4897,16 @@ fn format_context_summary_renders_deltas_clearly() {
         pointer_display: None,
         windows: Vec::new(),
         displays: Vec::new(),
-        delta: Some(Box::new(crowbar_ipc::protocol::DesktopContextDelta {
+        delta: Some(Box::new(crowbar_protocol::lever::DesktopContextDelta {
             workspace_changed: Some((1, 2)),
             active_changed: true,
             opened: vec![win.clone()],
             closed: Vec::new(),
-            moved: vec![crowbar_ipc::protocol::MovedWindow {
+            moved: vec![crowbar_protocol::lever::MovedWindow {
                 from_workspace: 1,
                 window: win.clone(),
             }],
-            retitled: vec![crowbar_ipc::protocol::RetitledWindow {
+            retitled: vec![crowbar_protocol::lever::RetitledWindow {
                 previous_title: "draft.md".into(),
                 previous_app_id: None,
                 window: win,
@@ -4878,7 +4924,7 @@ fn format_context_summary_renders_deltas_clearly() {
     );
 
     let mut state = AgentState::new(true);
-    state.thread = Some("t-ctx".into());
+    state.set_thread_for_test(Some("t-ctx".into()));
     assert!(state.apply(
         AgentEvent::Message {
             thread: "t-ctx".into(),
@@ -4890,7 +4936,7 @@ fn format_context_summary_renders_deltas_clearly() {
         },
         true,
     ));
-    assert!(state.turns[0].context.is_none());
+    assert!(state.turns()[0].context.is_none());
     assert!(state.apply(
         AgentEvent::TurnContext {
             thread: "t-ctx".into(),
@@ -4899,7 +4945,7 @@ fn format_context_summary_renders_deltas_clearly() {
         },
         true,
     ));
-    assert_eq!(state.turns[0].context.as_ref(), Some(&ctx));
+    assert_eq!(state.turns()[0].context.as_ref(), Some(&ctx));
 }
 
 fn answer_waits(peer: &mut std::os::unix::net::UnixStream) {
@@ -4933,30 +4979,30 @@ fn lever_s_waits_and_each_change_to_them_are_read_and_a_wait_s_turn_is_not_the_p
         "next": 1_796_457_600, "set": 1_796_450_000, "turns": 2
     });
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "reply": "waits", "waits": [wait.clone()] })),
-        Some(LeverMessage::Waits(vec![a_wait("w-1", "t-1", None)]))
+        parse_agent_event(&serde_json::json!({ "reply": "waits", "waits": [wait.clone()] })),
+        Some(AgentEvent::Waits(vec![a_wait("w-1", "t-1", None)]))
     );
     let mut held = wait.clone();
     held["held"] = serde_json::json!("stop");
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "wait", "state": "held", "wait": held })),
-        Some(LeverMessage::Wait {
+        parse_agent_event(&serde_json::json!({ "event": "wait", "state": "held", "wait": held })),
+        Some(AgentEvent::WaitChanged {
             ended: false,
             wait: a_wait("w-1", "t-1", Some("stop")),
         })
     );
     assert_eq!(
-        parse_lever_message(&serde_json::json!({ "event": "wait", "state": "ended", "why": "came", "wait": wait })),
-        Some(LeverMessage::Wait {
+        parse_agent_event(&serde_json::json!({ "event": "wait", "state": "ended", "why": "came", "wait": wait })),
+        Some(AgentEvent::WaitChanged {
             ended: true,
             wait: a_wait("w-1", "t-1", None),
         })
     );
-    match parse_lever_message(&serde_json::json!({
+    match parse_agent_event(&serde_json::json!({
         "event": "message", "thread": "t-1", "turn": 3, "text": "[A wait you set came: Every day.]",
         "origin": "wait", "wait": "w-1"
     })) {
-        Some(LeverMessage::Message {
+        Some(AgentEvent::Message {
             from_wait,
             from_harness,
             ..
@@ -5031,14 +5077,14 @@ fn the_surface_keeps_every_wait_and_follows_each_change_until_lever_is_out_of_re
     ));
 
     state.apply(AgentEvent::Disconnected, true);
-    assert!(state.waits.is_empty());
+    assert!(state.waits().is_empty());
 }
 
 #[test]
 fn a_wait_s_turn_leaves_the_person_s_send_where_it_was() {
     let mut state = AgentState::new(true);
-    state.thread = Some("t-1".into());
-    state.sending = true;
+    state.set_thread_for_test(Some("t-1".into()));
+    state.set_sending_for_test(true);
     state.apply(
         AgentEvent::Message {
             thread: "t-1".into(),
@@ -5050,22 +5096,20 @@ fn a_wait_s_turn_leaves_the_person_s_send_where_it_was() {
         },
         true,
     );
-    assert!(state.sending, "the person's own message is still on its way");
-    assert!(state.turns.last().unwrap().from_wait);
+    assert!(state.sending(), "the person's own message is still on its way");
+    assert!(state.turns().last().unwrap().from_wait);
 }
 
 #[test]
 fn ending_a_wait_that_already_ended_disturbs_nothing() {
-    let msg = parse_lever_message(&serde_json::json!({
+    let msg = parse_agent_event(&serde_json::json!({
         "reply": "error", "code": "no-wait", "message": "There is no wait w-1."
-    }))
-    .unwrap();
-    assert_eq!(msg.into_agent_event(), None);
-    let other = parse_lever_message(&serde_json::json!({
+    }));
+    assert_eq!(msg, None);
+    let other = parse_agent_event(&serde_json::json!({
         "reply": "error", "code": "working", "message": "This thread is already working on a turn."
-    }))
-    .unwrap();
-    assert!(matches!(other.into_agent_event(), Some(AgentEvent::Error { .. })));
+    }));
+    assert!(matches!(other, Some(AgentEvent::Error { .. })));
 }
 
 #[test]
@@ -5238,7 +5282,7 @@ fn an_act_falls_where_the_answer_had_come_to_and_an_update_leaves_it_there() {
         })),
         true,
     );
-    let turn = &state.turns[0];
+    let turn = &state.turns()[0];
     assert_eq!(
         turn.acts.iter().map(|act| act.at).collect::<Vec<_>>(),
         vec![Some(8), Some(8)]
@@ -5372,7 +5416,7 @@ fn a_subagents_act_falls_where_its_answer_had_come_to_and_an_update_leaves_it_th
     apply(act("act-b", "working", None));
     apply(text("answer", "\n\nFound two files."));
     apply(act("act-b", "done", None));
-    let sub = &state.turns[0].subagents[0];
+    let sub = &state.turns()[0].subagents[0];
     assert_eq!(
         sub.acts.iter().map(|act| act.at).collect::<Vec<_>>(),
         vec![Some(11), Some(11)]
@@ -5392,13 +5436,13 @@ fn a_subagents_act_falls_where_its_answer_had_come_to_and_an_update_leaves_it_th
 #[test]
 fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     use super::types::{DetailLine, RequestQuestion, RequestQuestionOption, request_detail_lines};
-    use crowbar_ipc::protocol::{
+    use crowbar_protocol::lever::{
         HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstancesSnapshot,
         NewThreadStart,
     };
     use std::collections::BTreeMap;
 
-    let msg = parse_lever_message(&serde_json::json!({
+    let msg = parse_agent_event(&serde_json::json!({
         "event": "request",
         "thread": "t-q",
         "turn": 1,
@@ -5421,7 +5465,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     }))
     .unwrap();
     let req = match msg {
-        LeverMessage::Request { request, .. } => request,
+        AgentEvent::Request { request, .. } => request,
         other => panic!("unexpected {other:?}"),
     };
     assert_eq!(
@@ -5461,7 +5505,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
     assert_eq!(edit_lines[1].0, DetailLine::Added);
 
     let mut state = AgentState::new(true);
-    state.connected = true;
+    state.set_connected_for_test(true);
     state.apply(
         AgentEvent::Instances(InstancesSnapshot {
             instances: vec![
@@ -5483,7 +5527,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
                     },
                     builtin: true,
                     installed: true,
-                    state: crowbar_ipc::protocol::InstanceState::SignedIn,
+                    state: crowbar_protocol::lever::InstanceState::SignedIn,
                     version: None,
                     signed_in_as: None,
                     state_detail: None,
@@ -5508,7 +5552,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
                     },
                     builtin: true,
                     installed: true,
-                    state: crowbar_ipc::protocol::InstanceState::Ready,
+                    state: crowbar_protocol::lever::InstanceState::Ready,
                     version: None,
                     signed_in_as: None,
                     state_detail: None,
@@ -5593,13 +5637,13 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
         true,
     );
     state.pick_mode("accept-edits");
-    assert_eq!(state.pending_mode.as_deref(), Some("accept-edits"));
+    assert_eq!(state.pending_mode(), Some("accept-edits"));
 
     state.pick_instance_model("opencode", "gpt-5");
-    assert_eq!(state.pending_mode, None);
+    assert_eq!(state.pending_mode(), None);
 
-    state.instance_offers.clear();
-    state.pending_mode = Some("auto".into());
+    state.clear_instance_offers_for_test();
+    state.set_pending_mode_for_test(Some("auto".into()));
     state.apply(
         AgentEvent::Offer(Offer {
             instance: Some("opencode".into()),
@@ -5615,9 +5659,9 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
         }),
         true,
     );
-    assert_eq!(state.pending_mode, None);
+    assert_eq!(state.pending_mode(), None);
 
-    state.thread = Some("t-q".into());
+    state.set_thread_for_test(Some("t-q".into()));
     state.apply(
         AgentEvent::Message {
             thread: "t-q".into(),

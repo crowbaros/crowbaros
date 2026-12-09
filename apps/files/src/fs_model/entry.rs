@@ -9,7 +9,7 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FileCategory {
+pub(crate) enum FileCategory {
     Folder,
     Image,
     Text,
@@ -22,7 +22,7 @@ pub enum FileCategory {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SortField {
+pub(crate) enum SortField {
     #[default]
     Name,
     Modified,
@@ -31,9 +31,9 @@ pub enum SortField {
 }
 
 impl SortField {
-    pub const ALL: [Self; 4] = [Self::Name, Self::Modified, Self::Size, Self::Kind];
+    pub(crate) const ALL: [Self; 4] = [Self::Name, Self::Modified, Self::Size, Self::Kind];
 
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Name => "Name",
             Self::Modified => "Modified",
@@ -44,14 +44,14 @@ impl SortField {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SortOrder {
+pub(crate) enum SortOrder {
     #[default]
     Asc,
     Desc,
 }
 
 impl SortOrder {
-    pub fn toggle(self) -> Self {
+    pub(crate) fn toggle(self) -> Self {
         match self {
             Self::Asc => Self::Desc,
             Self::Desc => Self::Asc,
@@ -60,26 +60,26 @@ impl SortOrder {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Entry {
-    pub name: String,
-    pub path: PathBuf,
-    pub is_dir: bool,
-    pub is_symlink: bool,
-    pub symlink_target: Option<PathBuf>,
-    pub size: u64,
-    pub child_count: Option<usize>,
-    pub modified: Option<SystemTime>,
-    pub mode: u32,
+pub(crate) struct Entry {
+    pub(crate) name: String,
+    pub(crate) path: PathBuf,
+    pub(crate) is_dir: bool,
+    pub(crate) is_symlink: bool,
+    pub(crate) symlink_target: Option<PathBuf>,
+    pub(crate) size: u64,
+    pub(crate) child_count: Option<usize>,
+    pub(crate) modified: Option<SystemTime>,
+    pub(crate) mode: u32,
     /// Device and inode of the entry itself (without following a symlink), captured at listing time.
-    pub identity: Option<(u64, u64)>,
-    pub hidden: bool,
-    pub category: FileCategory,
-    pub kind_label: String,
-    pub trash_original: Option<PathBuf>,
+    pub(crate) identity: Option<(u64, u64)>,
+    pub(crate) hidden: bool,
+    pub(crate) category: FileCategory,
+    pub(crate) kind_label: String,
+    pub(crate) trash_original: Option<PathBuf>,
 }
 
 impl Entry {
-    pub fn icon_name(&self) -> &'static str {
+    pub(crate) fn icon_name(&self) -> &'static str {
         if self.is_dir {
             return special_folder_icon(&self.name).unwrap_or("folder");
         }
@@ -95,7 +95,7 @@ impl Entry {
         }
     }
 
-    pub fn is_previewable_image(&self) -> bool {
+    pub(crate) fn is_previewable_image(&self) -> bool {
         if self.is_dir || self.category != FileCategory::Image {
             return false;
         }
@@ -105,11 +105,11 @@ impl Entry {
         )
     }
 
-    pub fn is_previewable_text(&self) -> bool {
+    pub(crate) fn is_previewable_text(&self) -> bool {
         !self.is_dir && matches!(self.category, FileCategory::Text | FileCategory::Code)
     }
 
-    pub fn subtitle(&self) -> String {
+    pub(crate) fn subtitle(&self) -> String {
         if self.is_dir {
             format!("Folder · {}", format_item_count(self.child_count))
         } else {
@@ -119,13 +119,13 @@ impl Entry {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SidebarEntry {
-    pub label: String,
-    pub icon: &'static str,
-    pub path: PathBuf,
+pub(crate) struct SidebarEntry {
+    pub(crate) label: String,
+    pub(crate) icon: &'static str,
+    pub(crate) path: PathBuf,
 }
 
-pub fn special_folder_icon(name: &str) -> Option<&'static str> {
+pub(crate) fn special_folder_icon(name: &str) -> Option<&'static str> {
     match name {
         "Documents" => Some("documents"),
         "Downloads" => Some("downloads"),
@@ -137,12 +137,10 @@ pub fn special_folder_icon(name: &str) -> Option<&'static str> {
 }
 
 pub(super) fn extension_lower(path: &Path) -> Option<String> {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
+    path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase)
 }
 
-pub fn classify(path: &Path, is_dir: bool) -> (FileCategory, String) {
+pub(crate) fn classify(path: &Path, is_dir: bool) -> (FileCategory, String) {
     if is_dir {
         return (FileCategory::Folder, "Folder".into());
     }
@@ -206,7 +204,7 @@ pub fn classify(path: &Path, is_dir: bool) -> (FileCategory, String) {
     }
 }
 
-pub fn format_size(bytes: u64) -> String {
+pub(crate) fn format_size(bytes: u64) -> String {
     const KB: f64 = 1_000.0;
     const MB: f64 = 1_000_000.0;
     const GB: f64 = 1_000_000_000.0;
@@ -226,7 +224,7 @@ pub fn format_size(bytes: u64) -> String {
     }
 }
 
-pub fn format_item_count(count: Option<usize>) -> String {
+pub(crate) fn format_item_count(count: Option<usize>) -> String {
     match count {
         None => "—".into(),
         Some(0) => "No items".into(),
@@ -235,7 +233,7 @@ pub fn format_item_count(count: Option<usize>) -> String {
     }
 }
 
-pub fn format_short_date(time: Option<SystemTime>) -> String {
+pub(crate) fn format_short_date(time: Option<SystemTime>) -> String {
     let Some(time) = time else {
         return "—".into();
     };
@@ -243,7 +241,7 @@ pub fn format_short_date(time: Option<SystemTime>) -> String {
     format!("{}/{}/{:02}", dt.month(), dt.day(), dt.year().rem_euclid(100))
 }
 
-pub fn format_inspector_date(time: Option<SystemTime>) -> String {
+pub(crate) fn format_inspector_date(time: Option<SystemTime>) -> String {
     let Some(time) = time else {
         return "—".into();
     };
@@ -261,7 +259,7 @@ pub fn format_inspector_date(time: Option<SystemTime>) -> String {
     )
 }
 
-pub fn format_permissions(mode: u32) -> String {
+pub(crate) fn format_permissions(mode: u32) -> String {
     let bits = [
         (0o400, 'r'),
         (0o200, 'w'),
@@ -278,7 +276,7 @@ pub fn format_permissions(mode: u32) -> String {
         .collect()
 }
 
-pub fn sort_entries(entries: &mut [Entry], field: SortField, order: SortOrder) {
+pub(crate) fn sort_entries(entries: &mut [Entry], field: SortField, order: SortOrder) {
     entries.sort_by(|a, b| {
         match (a.is_dir, b.is_dir) {
             (true, false) => return Ordering::Less,

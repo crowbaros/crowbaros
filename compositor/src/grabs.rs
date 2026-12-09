@@ -12,58 +12,37 @@
 
 use fulcrum_wire::protocol::xdg_shell::xdg_toplevel::resize_edge;
 
-use crate::{State, geometry::Rect, modes::Mode, surface::SurfaceId};
-
-/// What the pointer is doing to a window.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Grab {
-    Move {
-        window: SurfaceId,
-        button: u32,
-        /// Where the pointer and the window were when it started.
-        from: (f64, f64),
-        location: (i32, i32),
-    },
-    Resize {
-        window: SurfaceId,
-        button: u32,
-        /// Which edges move: `xdg_toplevel.resize_edge`.
-        edges: u32,
-        from: (f64, f64),
-        /// The window's geometry on the desktop when it started.
-        rect: Rect,
-    },
-}
-
-impl Grab {
-    pub(crate) fn window(&self) -> SurfaceId {
-        match self {
-            Grab::Move { window, .. } | Grab::Resize { window, .. } => *window,
-        }
-    }
-
-    fn button(&self) -> u32 {
-        match self {
-            Grab::Move { button, .. } | Grab::Resize { button, .. } => *button,
-        }
-    }
-}
+use crate::{
+    State,
+    model::{grabs::Grab, ids::SurfaceId, modes::Mode},
+};
 
 impl State {
+    fn take_pointer_for_grab(&mut self) {
+        self.end_pointer_focus();
+        // Clear held human window-press gates on grab start since moving/resizing is not working inside the window.
+        self.forget_human_button_presses();
+    }
+
     /// Starts moving a window, held by `button`. A window in a mode floats
     /// again, under the pointer.
     pub(crate) fn start_move(&mut self, window: SurfaceId, button: u32) {
         if self.mode_of(window) != Mode::Floating {
             self.set_mode(window, Mode::Floating);
         }
-        let Some(location) = self.windows.iter().find(|w| w.surface == window).map(|w| w.location) else {
+        let Some(location) = self
+            .window_stack()
+            .iter()
+            .find(|w| w.surface == window)
+            .map(|w| w.location)
+        else {
             return;
         };
-        self.end_pointer_focus();
+        self.take_pointer_for_grab();
         self.grab = Some(Grab::Move {
             window,
             button,
-            from: self.pointer,
+            from: self.pointer_at(),
             location,
         });
     }
@@ -77,19 +56,19 @@ impl State {
             self.set_mode(window, Mode::Floating);
         }
         let Some(rect) = self
-            .windows
+            .window_stack()
             .iter()
             .find(|w| w.surface == window)
             .map(|w| self.window_rect(w))
         else {
             return;
         };
-        self.end_pointer_focus();
+        self.take_pointer_for_grab();
         self.grab = Some(Grab::Resize {
             window,
             button,
             edges,
-            from: self.pointer,
+            from: self.pointer_at(),
             rect,
         });
         self.configure(window);
@@ -99,14 +78,14 @@ impl State {
     /// the pointer is in.
     pub(crate) fn nearest_edges(&self, window: SurfaceId) -> u32 {
         let Some(rect) = self
-            .windows
+            .window_stack()
             .iter()
             .find(|w| w.surface == window)
             .map(|w| self.window_rect(w))
         else {
             return resize_edge::BOTTOM_RIGHT;
         };
-        let (x, y) = self.pointer;
+        let (x, y) = self.pointer_at();
         let horizontal = if x < f64::from(rect.x) + f64::from(rect.width) / 2.0 {
             resize_edge::LEFT
         } else {
@@ -125,7 +104,7 @@ impl State {
         let Some(grab) = self.grab else {
             return;
         };
-        let (x, y) = self.pointer;
+        let (x, y) = self.pointer_at();
         match grab {
             Grab::Move {
                 window, from, location, ..
@@ -146,7 +125,7 @@ impl State {
                     to.0 = to.0.clamp(area.x - width + KEEP, area.x + area.width - KEEP);
                     to.1 = to.1.clamp(area.y, area.y + area.height - KEEP);
                 }
-                if let Some(entry) = self.windows.iter_mut().find(|w| w.surface == window) {
+                if let Some(entry) = self.window_mut(window) {
                     entry.location = to;
                 }
                 self.update_outputs_of(window);
@@ -176,7 +155,7 @@ impl State {
                     height += dy;
                 }
                 let size = self.within_limits(window, (width, height));
-                let Some(entry) = self.windows.iter_mut().find(|w| w.surface == window) else {
+                let Some(entry) = self.window_mut(window) else {
                     return;
                 };
                 if entry.requested != Some(size) {
@@ -190,7 +169,7 @@ impl State {
     /// A size kept within what the client said it can take, and at least
     /// one pixel.
     fn within_limits(&self, window: SurfaceId, (width, height): (i32, i32)) -> (i32, i32) {
-        let requests = self.xdg.get(&window).map(|xdg| xdg.toplevel.clone());
+        let requests = self.xdg_surface(window).map(|xdg| xdg.toplevel.clone());
         let (min, max) = requests.map_or(((0, 0), (0, 0)), |requests| (requests.min_size, requests.max_size));
         let clamp = |value: i32, min: i32, max: i32| {
             let value = value.max(min).max(1);
@@ -222,7 +201,7 @@ impl State {
         } else {
             rect.y
         };
-        if let Some(entry) = self.windows.iter_mut().find(|w| w.surface == surface) {
+        if let Some(entry) = self.window_mut(surface) {
             entry.location = (x, y);
         }
     }
@@ -239,17 +218,12 @@ impl State {
         self.grab = None;
         let window = grab.window();
         if let Grab::Resize { .. } = grab
-            && let Some(entry) = self.windows.iter_mut().find(|w| w.surface == window)
+            && let Some(entry) = self.window_mut(window)
         {
             entry.restore = entry.requested.take();
             self.configure(window);
         }
         self.refresh_pointer_focus();
         true
-    }
-
-    /// Whether a window is being resized, for its configure's states.
-    pub(crate) fn resizing(&self, window: SurfaceId) -> bool {
-        matches!(self.grab, Some(Grab::Resize { window: grabbed, .. }) if grabbed == window)
     }
 }

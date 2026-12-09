@@ -1,0 +1,708 @@
+//! Later-wait specs, schedule grid math, RFC 3339 timestamps, and event state.
+
+use super::super::waits::EventMatcher;
+use super::super::wire::{Broadcast, store_failed, unix_now};
+use crate::log::Log;
+use crate::store::{Store, WaitRecord};
+use crate::sys::{self, PidFd};
+use crowbar_protocol::lever::{Event as WireEvent, WaitWire};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::os::fd::RawFd;
+use std::time::{Duration, Instant};
+
+/// Most waits that outlast their turn one thread may have.
+pub(super) const MAX_WAITS_PER_THREAD: usize = 8;
+/// Most waits that outlast their turn on the machine.
+pub(super) const MAX_WAITS: usize = 64;
+/// Least time between two turns one wait starts.
+pub(super) const MIN_TURN_GAP_SECS: i64 = 60;
+/// Most turns one wait starts in an hour.
+pub(super) const MAX_TURNS_PER_HOUR: usize = 12;
+/// Least time between two times of a schedule.
+pub(super) const MIN_EVERY_SECS: i64 = 5 * 60;
+/// Furthest ahead a wait on the clock may be set.
+const MAX_AHEAD_SECS: i64 = 366 * 24 * 60 * 60;
+/// Most bytes of a filter (`app_id`, `title`).
+const MAX_FILTER_BYTES: usize = 256;
+/// How often Lever tries again to watch a thread's windows when it could not.
+pub(super) const WATCHER_RETRY: Duration = Duration::from_secs(2);
+/// Longest Lever sleeps before it looks at the clock's waits again, so a
+/// clock set forward does not make a schedule late.
+pub(super) const CLOCK_LOOK: Duration = Duration::from_secs(60);
+/// How long Lever waits before trying again a turn it could not start.
+pub(super) const START_RETRY: Duration = Duration::from_secs(5);
+/// How often Lever tries again to watch a wait's files when it could not.
+/// A wait whose folder went is tried again at once, then this often.
+pub(super) const FILES_RETRY: Duration = Duration::from_secs(5);
+
+/// The subscription a `waits` op with `watch` puts a peer under. No thread has it.
+pub(super) const WAITS_SUBSCRIPTION: &str = "*waits";
+
+/// What a held wait is held for.
+pub(super) const HELD_FOR_STOP: &str = "stop";
+pub(super) const HELD_FOR_TOO_OFTEN: &str = "too-often";
+/// A wait for once whose time passed, or whose process ended, while a Stop
+/// held it. No hold lifts it: it is kept, and comes never, until it is ended.
+pub(super) const HELD_PASSED: &str = "passed";
+
+/// What one wait waits on, as parsed from its record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum On {
+    /// A window, a service, a notification, or a file.
+    Event(EventMatcher),
+    Process {
+        pid: u32,
+        start_time: Option<u64>,
+        command: Option<String>,
+    },
+    Time {
+        every: Option<i64>,
+    },
+}
+
+/// What Lever holds in memory for one wait.
+pub(super) struct Live {
+    pub(super) thread_id: String,
+    pub(super) on: On,
+    /// Window events up to this sequence number have been looked at.
+    pub(super) seen_seq: u64,
+    /// For a wait on a process, the process.
+    pub(super) pidfd: Option<PidFd>,
+    /// For a wait on a process, its end has been looked at: a process ends once.
+    pub(super) came: bool,
+    /// An event the record did not take yet: it is offered again, so a
+    /// write that failed loses nothing.
+    pub(super) unsaved: Option<Value>,
+    /// The turn this wait last started. For a wait on a file, what changes
+    /// while that turn works adds nothing to it: the turn is already
+    /// looking, and its own edits would start the next.
+    pub(super) started_turn: Option<u64>,
+}
+
+/// Lever's waits that outlast their turn, as it watches them.
+#[derive(Default)]
+pub(in super::super) struct LaterWaits {
+    pub(super) loaded: bool,
+    pub(super) live: HashMap<String, Live>,
+    /// When Lever last tried to watch a thread's windows for its waits.
+    pub(super) watcher_tried: HashMap<String, Instant>,
+    /// When Lever may next try to start a wait's turn it could not start.
+    pub(super) start_retry: HashMap<String, Instant>,
+    /// Waits with an event whose turn is to start once their thread is free.
+    pub(super) pending: HashSet<String>,
+    /// Threads the person stopped, until their next message: no wait is set
+    /// on one, even by a subagent the Stop left working.
+    pub(super) stopped: HashSet<String>,
+    /// When Lever last tried, and failed, to watch a wait's files.
+    pub(super) files_tried: HashMap<String, Instant>,
+}
+
+impl LaterWaits {
+    pub(in super::super) fn poll_fds(&self) -> Vec<RawFd> {
+        // A process that ended stays readable: it is not looked at again.
+        self.live
+            .values()
+            .filter(|live| !live.came)
+            .filter_map(|live| live.pidfd.as_ref().map(PidFd::raw_fd))
+            .collect()
+    }
+
+    /// A Stop holds the waits of the thread it stops, or of every thread
+    /// (ADR 0058).
+    pub(in super::super) fn hold_for_stop(
+        &mut self,
+        store: &Store,
+        thread_id: Option<&str>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        match thread_id {
+            Some(tid) => {
+                self.stopped.insert(tid.to_string());
+            }
+            None => {
+                let threads: Vec<String> = self.live.values().map(|l| l.thread_id.clone()).collect();
+                self.stopped.extend(threads);
+            }
+        }
+        if let Err(err) = store.set_waits_stopped(thread_id, true) {
+            store_failed(log, &err);
+        }
+        match store.hold_waits(thread_id, HELD_FOR_STOP, unix_now()) {
+            Ok(held) => held
+                .iter()
+                .map(|record| {
+                    self.pending.remove(&record.id);
+                    wait_event(record, "held", None)
+                })
+                .collect(),
+            Err(err) => {
+                store_failed(log, &err);
+                Vec::new()
+            }
+        }
+    }
+
+    /// The threads with a wait on a file that outlasts its turn.
+    pub(in super::super) fn file_threads(&self) -> HashSet<String> {
+        self.live
+            .values()
+            .filter(|live| matches!(live.on, On::Event(EventMatcher::FileChanged { .. })))
+            .map(|live| live.thread_id.clone())
+            .collect()
+    }
+
+    /// Whether a wait on a service is set.
+    pub(in super::super) fn has_service_wait(&self) -> bool {
+        self.live
+            .values()
+            .any(|live| matches!(&live.on, On::Event(m) if m.is_service()))
+    }
+
+    /// The scopes of the project files the waits that outlast their turn hold.
+    pub(in super::super) fn file_owners(&self) -> HashSet<String> {
+        self.live
+            .iter()
+            .filter(|(_, live)| matches!(live.on, On::Event(EventMatcher::FileChanged { .. })))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+}
+
+pub(super) fn parse_on(record: &WaitRecord) -> Option<On> {
+    let spec: Value = serde_json::from_str(&record.spec).ok()?;
+    let text = |key: &str| spec.get(key).and_then(Value::as_str).map(str::to_string);
+    match record.kind.as_str() {
+        "window_opened" => Some(On::Event(EventMatcher::WindowOpened {
+            id: text("id"),
+            app_id: text("app_id"),
+            title: text("title"),
+        })),
+        "window_closed" => Some(On::Event(EventMatcher::WindowClosed {
+            id: text("id"),
+            app_id: text("app_id"),
+            title: text("title"),
+        })),
+        "service_started" => Some(On::Event(EventMatcher::ServiceStarted {
+            service: text("service"),
+        })),
+        "service_failed" => Some(On::Event(EventMatcher::ServiceFailed {
+            service: text("service"),
+        })),
+        "notification_arrived" => Some(On::Event(EventMatcher::NotificationArrived { app: text("app") })),
+        "file_changed" => Some(On::Event(EventMatcher::FileChanged { path: text("path") })),
+        "process_exited" => Some(On::Process {
+            pid: u32::try_from(spec.get("pid")?.as_u64()?).ok()?,
+            start_time: spec.get("start_time").and_then(Value::as_u64),
+            command: text("command"),
+        }),
+        "time" => Some(On::Time {
+            every: spec.get("every").and_then(Value::as_i64),
+        }),
+        _ => None,
+    }
+}
+
+/// A wait as the wire carries it.
+pub(super) fn wait_wire(record: &WaitRecord) -> WaitWire {
+    WaitWire {
+        wait: record.id.clone(),
+        thread: record.thread_id.clone(),
+        on: record.kind.clone(),
+        what: record.what.clone(),
+        repeat: record.repeat,
+        held: record.held.clone(),
+        next: record.next_at,
+        set: record.created_at,
+        turns: record.turns,
+        came: record.pending.is_some(),
+    }
+}
+
+pub(super) fn wait_event(record: &WaitRecord, state: &str, why: Option<&str>) -> Broadcast {
+    Broadcast {
+        thread_id: WAITS_SUBSCRIPTION.to_string(),
+        message: WireEvent::Wait {
+            state: state.to_string(),
+            wait: wait_wire(record),
+            why: why.map(str::to_string),
+        }
+        .into(),
+    }
+}
+
+pub(super) fn state_of(record: &WaitRecord) -> &'static str {
+    if record.held.is_some() { "held" } else { "waiting" }
+}
+
+/// Reads an RFC 3339 time with its offset, as `2026-12-05T09:00:00+01:00`
+/// or `2026-12-05T08:00Z`, in seconds since 1970.
+pub(super) fn parse_rfc3339(text: &str) -> Option<i64> {
+    let t = text.trim();
+    let num = |s: &str| -> Option<i64> {
+        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse().ok())
+            .flatten()
+    };
+    let (date, rest) = t.split_at_checked(10)?;
+    let mut date_parts = date.split('-');
+    let (y, mo, d) = (
+        num(date_parts.next()?)?,
+        u32::try_from(num(date_parts.next()?)?).ok()?,
+        u32::try_from(num(date_parts.next()?)?).ok()?,
+    );
+    if date_parts.next().is_some() {
+        return None;
+    }
+    let days = sys::days_from_civil(y, mo, d)?;
+    let rest = rest.strip_prefix(['T', 't', ' '])?;
+    let (clock, offset) = if let Some(clock) = rest.strip_suffix(['Z', 'z']) {
+        (clock, 0)
+    } else {
+        let at = rest.rfind(['+', '-'])?;
+        let (clock, off) = rest.split_at(at);
+        let sign = if off.starts_with('-') { -1 } else { 1 };
+        let (oh, om) = off[1..].split_once(':')?;
+        let (oh, om) = (num(oh)?, num(om)?);
+        if oh > 23 || om > 59 {
+            return None;
+        }
+        (clock, sign * (oh * 3600 + om * 60))
+    };
+    let clock = clock.split('.').next()?;
+    let mut parts = clock.split(':');
+    let h = num(parts.next()?)?;
+    let mi = num(parts.next()?)?;
+    let s = parts.next().map(num).unwrap_or(Some(0))?;
+    if parts.next().is_some() || h > 23 || mi > 59 || s > 60 {
+        return None;
+    }
+    Some(days * 86_400 + h * 3600 + mi * 60 + s - offset)
+}
+
+/// A time in seconds since 1970, in UTC, as the person reads it.
+pub(super) fn format_utc(secs: i64) -> String {
+    let (y, m, d) = sys::civil_from_days(secs.div_euclid(86_400));
+    let rem = secs.rem_euclid(86_400);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rem / 3600, (rem % 3600) / 60)
+}
+
+pub(super) fn format_every(secs: i64) -> String {
+    if secs % 86_400 == 0 {
+        let n = secs / 86_400;
+        if n == 1 {
+            "Every day".into()
+        } else {
+            format!("Every {n} days")
+        }
+    } else if secs % 3600 == 0 {
+        let n = secs / 3600;
+        if n == 1 {
+            "Every hour".into()
+        } else {
+            format!("Every {n} hours")
+        }
+    } else {
+        format!("Every {} minutes", secs / 60)
+    }
+}
+
+fn window_what(prefix: &str, id: &Option<String>, app_id: &Option<String>, title: &Option<String>) -> String {
+    let mut parts = Vec::new();
+    if let Some(app) = app_id {
+        parts.push(format!("app {app}"));
+    }
+    if let Some(title) = title {
+        parts.push(format!("title with \"{title}\""));
+    }
+    if let Some(id) = id {
+        parts.push(format!("window {id}"));
+    }
+    if parts.is_empty() {
+        prefix.to_string()
+    } else {
+        format!("{prefix} ({})", parts.join(", "))
+    }
+}
+
+/// What `set_wait` waits on, in words.
+const SET_WAIT_KINDS: &str = "window_opened, window_closed, process_exited, service_started, service_failed, notification_arrived, file_changed, or time";
+
+/// What a wait on a file waits on, in words.
+pub(super) fn file_what(rel: Option<&str>) -> String {
+    match rel {
+        Some(path) => format!("{path} changes"),
+        None => "A file in the project changes".to_string(),
+    }
+}
+
+/// A `set_wait` call, checked.
+#[derive(Debug)]
+pub(super) struct NewWait {
+    pub(super) kind: &'static str,
+    pub(super) spec: Value,
+    pub(super) what: String,
+    pub(super) repeat: bool,
+    pub(super) next_at: Option<i64>,
+    pub(super) on: On,
+}
+
+pub(super) fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> {
+    let map = args
+        .as_object()
+        .ok_or_else(|| "set_wait arguments must be a JSON object.".to_string())?;
+    const ALLOWED: &[&str] = &[
+        "on",
+        "id",
+        "app_id",
+        "title",
+        "pid",
+        "at",
+        "in_minutes",
+        "every_minutes",
+        "repeat",
+        "service",
+        "app",
+        "path",
+    ];
+    if let Some(extra) = map.keys().find(|k| !ALLOWED.contains(&k.as_str())) {
+        return Err(format!("set_wait does not accept the '{extra}' argument."));
+    }
+    let text = |key: &str| -> Result<Option<String>, String> {
+        match map.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) if s.is_empty() => Err(format!("'{key}' must not be empty.")),
+            Some(Value::String(s)) if s.len() > MAX_FILTER_BYTES => {
+                Err(format!("'{key}' must be at most {MAX_FILTER_BYTES} bytes."))
+            }
+            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(format!("'{key}' must be a string.")),
+        }
+    };
+    let repeat = match map.get("repeat") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err("'repeat' must be true or false.".to_string()),
+    };
+    let on = map
+        .get("on")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("set_wait needs 'on': {SET_WAIT_KINDS}."))?;
+    let only = |keys: &[&str]| -> Result<(), String> {
+        match map
+            .keys()
+            .find(|k| *k != "on" && !keys.contains(&k.as_str()) && !map[k.as_str()].is_null())
+        {
+            Some(k) => Err(format!("'{k}' does not go with on: \"{on}\".")),
+            None => Ok(()),
+        }
+    };
+    match on {
+        "window_opened" | "window_closed" => {
+            only(&["id", "app_id", "title", "repeat"])?;
+            let (id, app_id, title) = (text("id")?, text("app_id")?, text("title")?);
+            if id.is_none() && app_id.is_none() && title.is_none() {
+                return Err(
+                    "A wait on a window needs 'id', 'app_id', or 'title', so it does not come for every window."
+                        .to_string(),
+                );
+            }
+            let opened = on == "window_opened";
+            let what = window_what(
+                if opened { "A window opens" } else { "A window closes" },
+                &id,
+                &app_id,
+                &title,
+            );
+            let spec = json!({ "id": id, "app_id": app_id, "title": title });
+            let matcher = if opened {
+                EventMatcher::WindowOpened { id, app_id, title }
+            } else {
+                EventMatcher::WindowClosed { id, app_id, title }
+            };
+            Ok(NewWait {
+                kind: if opened { "window_opened" } else { "window_closed" },
+                spec,
+                what,
+                repeat: repeat.unwrap_or(false),
+                next_at: None,
+                on: On::Event(matcher),
+            })
+        }
+        "process_exited" => {
+            only(&["pid"])?;
+            let pid = map
+                .get("pid")
+                .and_then(Value::as_u64)
+                .filter(|p| *p > 0)
+                .and_then(|p| u32::try_from(p).ok())
+                .ok_or_else(|| {
+                    "A wait on a process that outlasts the turn needs its 'pid', a process of this thread's."
+                        .to_string()
+                })?;
+            Ok(NewWait {
+                kind: "process_exited",
+                spec: json!({ "pid": pid }),
+                what: format!("Process {pid} ends"),
+                repeat: false,
+                next_at: None,
+                on: On::Process {
+                    pid,
+                    start_time: None,
+                    command: None,
+                },
+            })
+        }
+        "time" => {
+            only(&["at", "in_minutes", "every_minutes"])?;
+            let every = match map.get("every_minutes") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let mins = v
+                        .as_i64()
+                        .ok_or_else(|| "'every_minutes' must be a whole number.".to_string())?;
+                    if mins < MIN_EVERY_SECS / 60 {
+                        return Err(format!(
+                            "A schedule comes no more often than every {} minutes.",
+                            MIN_EVERY_SECS / 60
+                        ));
+                    }
+                    if mins > MAX_AHEAD_SECS / 60 {
+                        return Err("'every_minutes' is too long.".to_string());
+                    }
+                    Some(mins * 60)
+                }
+            };
+            let at = match (
+                map.get("at").filter(|v| !v.is_null()),
+                map.get("in_minutes").filter(|v| !v.is_null()),
+            ) {
+                (Some(_), Some(_)) => return Err("Give 'at' or 'in_minutes', not both.".to_string()),
+                (Some(Value::String(s)), None) => Some(parse_rfc3339(s).ok_or_else(|| {
+                    format!("'at' must be a time with its offset, as 2026-12-05T09:00:00+01:00, not \"{s}\".")
+                })?),
+                (Some(Value::Number(n)), None) => Some(
+                    n.as_i64()
+                        .ok_or_else(|| "'at' must be whole seconds since 1970.".to_string())?,
+                ),
+                (Some(_), None) => return Err("'at' must be an RFC 3339 time or seconds since 1970.".to_string()),
+                (None, Some(v)) => {
+                    let mins = v
+                        .as_f64()
+                        .filter(|m| m.is_finite() && *m > 0.0)
+                        .ok_or_else(|| "'in_minutes' must be a number above 0.".to_string())?;
+                    if mins * 60.0 > MAX_AHEAD_SECS as f64 {
+                        return Err("A wait on the clock may be set at most a year ahead.".to_string());
+                    }
+                    Some(now + (mins * 60.0).ceil() as i64)
+                }
+                (None, None) => None,
+            };
+            let next_at = match (at, every) {
+                (Some(at), _) => at,
+                (None, Some(every)) => now + every,
+                (None, None) => {
+                    return Err("A wait on the clock needs 'at', 'in_minutes', or 'every_minutes'.".to_string());
+                }
+            };
+            if next_at <= now {
+                return Err(format!("{} has passed.", format_utc(next_at)));
+            }
+            if next_at.saturating_sub(now) > MAX_AHEAD_SECS {
+                return Err("A wait on the clock may be set at most a year ahead.".to_string());
+            }
+            let what = match every {
+                // The next trigger time is carried separately in the wait's `next` field.
+                Some(every) => format_every(every),
+                None => format!("At {}", format_utc(next_at)),
+            };
+            Ok(NewWait {
+                kind: "time",
+                spec: json!({ "every": every }),
+                what,
+                repeat: every.is_some(),
+                next_at: Some(next_at),
+                on: On::Time { every },
+            })
+        }
+        "service_started" | "service_failed" => {
+            only(&["service", "repeat"])?;
+            let service = text("service")?;
+            if let Some(name) = &service
+                && !crate::service_report::valid_name(name)
+            {
+                return Err(format!("{name:?} is not the name of a service."));
+            }
+            let started = on == "service_started";
+            let what = match (&service, started) {
+                (Some(name), true) => format!("Service {name} starts"),
+                (Some(name), false) => format!("Service {name} fails"),
+                (None, true) => "A service starts".to_string(),
+                (None, false) => "A service fails".to_string(),
+            };
+            let spec = json!({ "service": service });
+            let matcher = if started {
+                EventMatcher::ServiceStarted { service }
+            } else {
+                EventMatcher::ServiceFailed { service }
+            };
+            Ok(NewWait {
+                kind: if started { "service_started" } else { "service_failed" },
+                spec,
+                what,
+                repeat: repeat.unwrap_or(false),
+                next_at: None,
+                on: On::Event(matcher),
+            })
+        }
+        "notification_arrived" => {
+            only(&["app", "repeat"])?;
+            let app = text("app")?;
+            let what = match &app {
+                Some(app) => format!("A notification comes from {app}"),
+                None => "A notification comes".to_string(),
+            };
+            Ok(NewWait {
+                kind: "notification_arrived",
+                spec: json!({ "app": app }),
+                what,
+                repeat: repeat.unwrap_or(false),
+                next_at: None,
+                on: On::Event(EventMatcher::NotificationArrived { app }),
+            })
+        }
+        "file_changed" => {
+            only(&["path", "repeat"])?;
+            // Resolved against the thread's project folder by the caller.
+            let path = text("path")?;
+            Ok(NewWait {
+                kind: "file_changed",
+                spec: json!({ "path": path }),
+                what: String::new(),
+                repeat: repeat.unwrap_or(false),
+                next_at: None,
+                on: On::Event(EventMatcher::FileChanged { path }),
+            })
+        }
+        other => Err(format!(
+            "set_wait cannot wait on \"{other}\". It waits on {SET_WAIT_KINDS}."
+        )),
+    }
+}
+
+/// Whether a wait whose turns started at `fired` (within the last hour)
+/// would start one too many now. A wait on the clock is bounded where it is
+/// set, at every five minutes, and its times stay on their grid: one turn
+/// that started late does not make the next too soon.
+pub(super) fn comes_too_often(kind: &str, fired: &[i64], now: i64) -> bool {
+    const {
+        assert!(MIN_EVERY_SECS >= MIN_TURN_GAP_SECS && (3600 / MIN_EVERY_SECS) as usize <= MAX_TURNS_PER_HOUR);
+    }
+    kind != "time"
+        && (fired.last().is_some_and(|last| now - last < MIN_TURN_GAP_SECS) || fired.len() >= MAX_TURNS_PER_HOUR)
+}
+
+/// The next time of a schedule after `now`, from the one that came at `at`.
+pub(super) fn next_after(at: i64, every: i64, now: i64) -> i64 {
+    if at > now {
+        return at;
+    }
+    at + ((now - at) / every + 1) * every
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc3339_times_are_read_with_their_offset() {
+        assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(parse_rfc3339("2026-12-05T09:00:00+01:00"), Some(1_796_457_600));
+        assert_eq!(parse_rfc3339("2026-12-05T08:00Z"), Some(1_796_457_600));
+        assert_eq!(parse_rfc3339("2026-12-05 03:00:00.250-05:00"), Some(1_796_457_600));
+        assert_eq!(parse_rfc3339("2026-12-05T09:00:00"), None, "a time needs its offset");
+        assert_eq!(parse_rfc3339("2026-13-05T09:00:00Z"), None);
+        assert_eq!(parse_rfc3339("tomorrow"), None);
+        assert_eq!(format_utc(1_796_457_600), "2026-12-05 08:00 UTC");
+    }
+
+    #[test]
+    fn a_schedule_is_bounded_where_it_is_set_and_other_waits_by_how_often_they_start_turns() {
+        let now = 10_000;
+        assert!(!comes_too_often("time", &[now - 30], now));
+        assert!(!comes_too_often(
+            "time",
+            &(0..12).map(|n| now - 3000 + n * 240).collect::<Vec<_>>(),
+            now
+        ));
+        assert!(comes_too_often("window_opened", &[now - 30], now));
+        assert!(!comes_too_often("window_opened", &[now - 61], now));
+        assert!(comes_too_often(
+            "window_opened",
+            &(0..12).map(|n| now - 3500 + n * 120).collect::<Vec<_>>(),
+            now
+        ));
+        assert!(!comes_too_often(
+            "window_opened",
+            &(0..11).map(|n| now - 3500 + n * 120).collect::<Vec<_>>(),
+            now
+        ));
+    }
+
+    #[test]
+    fn huge_numbers_from_the_agent_are_refused_not_overflowed() {
+        let now = 1_796_457_600;
+        assert!(parse_set_wait(&json!({ "on": "time", "every_minutes": i64::MAX }), now).is_err());
+        assert!(parse_set_wait(&json!({ "on": "time", "in_minutes": 1e300 }), now).is_err());
+        assert!(parse_set_wait(&json!({ "on": "time", "at": i64::MAX }), now).is_err());
+        assert!(parse_set_wait(&json!({ "on": "time", "at": i64::MIN }), now).is_err());
+    }
+
+    #[test]
+    fn a_schedule_moves_past_the_times_it_missed() {
+        assert_eq!(next_after(1000, 300, 900), 1000);
+        assert_eq!(next_after(1000, 300, 1000), 1300);
+        assert_eq!(next_after(1000, 300, 1950), 2200);
+    }
+
+    #[test]
+    fn set_wait_checks_its_arguments_and_the_bounds() {
+        let now = 1_796_457_600;
+        let w = parse_set_wait(&json!({ "on": "window_opened", "app_id": "foot", "repeat": true }), now).unwrap();
+        assert_eq!(w.kind, "window_opened");
+        assert!(w.repeat);
+        assert_eq!(w.what, "A window opens (app foot)");
+        assert!(
+            parse_set_wait(&json!({ "on": "window_closed" }), now).is_err(),
+            "a filter is needed"
+        );
+        assert!(
+            parse_set_wait(&json!({ "on": "process_exited" }), now).is_err(),
+            "a pid is needed"
+        );
+        assert!(parse_set_wait(&json!({ "on": "process_exited", "pid": 7, "repeat": true }), now).is_err());
+
+        let t = parse_set_wait(&json!({ "on": "time", "in_minutes": 10 }), now).unwrap();
+        assert_eq!(t.next_at, Some(now + 600));
+        assert!(!t.repeat);
+        assert_eq!(t.what, "At 2026-12-05 08:10 UTC");
+
+        let s = parse_set_wait(&json!({ "on": "time", "every_minutes": 15 }), now).unwrap();
+        assert!(s.repeat);
+        assert_eq!(s.next_at, Some(now + 900));
+        assert_eq!(s.what, "Every 15 minutes");
+        let err = parse_set_wait(&json!({ "on": "time", "every_minutes": 4 }), now).unwrap_err();
+        assert!(err.contains("every 5 minutes"), "{err}");
+        assert!(
+            parse_set_wait(&json!({ "on": "time", "at": "2026-12-05T07:00:00Z" }), now).is_err(),
+            "passed"
+        );
+        assert!(
+            parse_set_wait(&json!({ "on": "time", "in_minutes": 60 * 24 * 400 }), now).is_err(),
+            "too far"
+        );
+        assert!(parse_set_wait(&json!({ "on": "time", "at": now + 60, "in_minutes": 1 }), now).is_err());
+        assert!(parse_set_wait(&json!({ "on": "time", "app_id": "foot", "in_minutes": 1 }), now).is_err());
+        assert!(parse_set_wait(&json!({ "on": "window_drawn", "id": "0x1" }), now).is_err());
+    }
+}

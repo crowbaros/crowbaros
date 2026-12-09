@@ -1,0 +1,1050 @@
+//! Reads a request frame as the wire contract's [`ClientRequest`].
+//!
+//! A frame that is not the request its op names is refused here, in the
+//! words Lever has for what is wrong with it, and the fields are checked in
+//! the order a client is told about them.
+
+use super::wire::{RequestOutcome, error_outcome, error_outcome_for_request, to_wire};
+use crate::settings;
+use crowbar_protocol::lever::{
+    ClientRequest, ErrorCode, HarnessInstanceConfig, LastPick, NewThreadStart, SHARE_KIND_CLIPBOARD,
+    SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SecretValue, SendShare,
+    TitleModel,
+};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+type Decoded<T> = Result<T, Box<RequestOutcome>>;
+
+fn refused<T>(message: &str) -> Decoded<T> {
+    Err(Box::new(error_outcome(ErrorCode::InvalidRequest, message)))
+}
+
+/// How a thread is put away. An `archive` carries the frame's `archived`
+/// field as it came: what it must be is said once the thread is known.
+#[derive(Clone, Copy)]
+pub(super) enum ThreadEnd<'a> {
+    Archive { archived: Option<&'a Value> },
+    Delete,
+}
+
+/// A tool call as the bridge sent it. A field the bridge left out, or sent
+/// as something other than text, is empty here.
+pub(super) struct McpCall<'a> {
+    pub(super) auth: &'a str,
+    pub(super) session: &'a str,
+    pub(super) meta_session: Option<&'a str>,
+    pub(super) tool: &'a str,
+    pub(super) arguments: &'a Value,
+}
+
+/// A message for a thread, or one that begins a thread, that passed the
+/// checks Lever makes of a `send` request.
+#[derive(Clone)]
+pub(super) struct SendRequest {
+    pub(super) thread: Option<String>,
+    pub(super) text: String,
+    pub(super) cwd: Option<String>,
+    pub(super) instance: Option<String>,
+    pub(super) mode: Option<String>,
+    pub(super) model: Option<String>,
+    pub(super) effort: Option<String>,
+    pub(super) shares: Vec<SendShare>,
+}
+
+impl SendRequest {
+    /// A message Lever sends a thread itself: one that waited behind a turn,
+    /// or one a wait starts a turn with. It is checked as a client's is.
+    pub(super) fn to_thread(thread: &str, text: &str) -> Result<Self, RequestOutcome> {
+        let frame = to_wire(&ClientRequest::Send {
+            thread: Some(thread.to_string()),
+            text: text.to_string(),
+            cwd: None,
+            instance: None,
+            mode: None,
+            model: None,
+            effort: None,
+            shares: Vec::new(),
+        });
+        send(&frame).map_err(|outcome| *outcome)
+    }
+}
+
+impl From<SendRequest> for ClientRequest {
+    fn from(request: SendRequest) -> Self {
+        Self::Send {
+            thread: request.thread,
+            text: request.text,
+            cwd: request.cwd,
+            instance: request.instance,
+            mode: request.mode,
+            model: request.model,
+            effort: request.effort,
+            shares: request.shares,
+        }
+    }
+}
+
+/// Whether Lever refuses `request` while its settings file cannot be read:
+/// each such request would write that file.
+pub(super) fn writes_settings(request: &ClientRequest) -> bool {
+    match request {
+        ClientRequest::SetFreeModels { .. }
+        | ClientRequest::SetDefaultMode { .. }
+        | ClientRequest::SetTitleModel { .. }
+        | ClientRequest::AddInstance { .. }
+        | ClientRequest::UpdateInstance { .. }
+        | ClientRequest::RemoveInstance { .. }
+        | ClientRequest::ResetInstance { .. }
+        | ClientRequest::SetInstanceSecret { .. }
+        | ClientRequest::RemoveInstanceSecret { .. }
+        | ClientRequest::SetNewThread { .. } => true,
+        ClientRequest::Status
+        | ClientRequest::Watch
+        | ClientRequest::List { .. }
+        | ClientRequest::Resume { .. }
+        | ClientRequest::Send { .. }
+        | ClientRequest::Stop { .. }
+        | ClientRequest::StopAll
+        | ClientRequest::Answer { .. }
+        | ClientRequest::AnswerShare { .. }
+        | ClientRequest::Unqueue { .. }
+        | ClientRequest::Archive { .. }
+        | ClientRequest::Delete { .. }
+        | ClientRequest::Rename { .. }
+        | ClientRequest::RegenerateTitle { .. }
+        | ClientRequest::MarkUnread { .. }
+        | ClientRequest::Seen { .. }
+        | ClientRequest::Transcript { .. }
+        | ClientRequest::MakeProject { .. }
+        | ClientRequest::ListDirs { .. }
+        | ClientRequest::Models { .. }
+        | ClientRequest::SetModel { .. }
+        | ClientRequest::Efforts { .. }
+        | ClientRequest::SetEffort { .. }
+        | ClientRequest::Commands { .. }
+        | ClientRequest::SetMode { .. }
+        | ClientRequest::Instances
+        | ClientRequest::CheckInstances { .. }
+        | ClientRequest::SetLastPick { .. }
+        | ClientRequest::Waits { .. }
+        | ClientRequest::EndWait { .. }
+        | ClientRequest::Notified { .. }
+        | ClientRequest::TerminalText { .. }
+        | ClientRequest::McpListTools { .. }
+        | ClientRequest::McpCall { .. } => false,
+    }
+}
+
+/// [`writes_settings`] for a frame that is not the request its `op` names,
+/// which Lever refuses for its settings file before it says what is wrong
+/// with the frame.
+pub(super) fn unread_frame_writes_settings(op: &str) -> bool {
+    matches!(
+        op,
+        "set-free-models"
+            | "set-default-mode"
+            | "set-title-model"
+            | "add-instance"
+            | "update-instance"
+            | "remove-instance"
+            | "reset-instance"
+            | "set-instance-secret"
+            | "remove-instance-secret"
+            | "set-new-thread"
+    )
+}
+
+fn non_empty<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
+    value.get(field).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+fn filled<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
+    value
+        .get(field)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn optional_filled(value: &Value, field: &str, message: &str) -> Decoded<Option<String>> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.clone())),
+        _ => refused(message),
+    }
+}
+
+fn optional_bool(value: &Value, field: &str, message: &str) -> Decoded<bool> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        _ => refused(message),
+    }
+}
+
+fn thread(value: &Value) -> Decoded<String> {
+    match non_empty(value, "thread") {
+        Some(thread) => Ok(thread.to_string()),
+        None => refused("Expected a non-empty string thread field."),
+    }
+}
+
+fn listed_thread(value: &Value) -> Decoded<String> {
+    match non_empty(value, "thread") {
+        Some(thread) => Ok(thread.to_string()),
+        None => refused("Expected a non-empty thread ID."),
+    }
+}
+
+const INSTANCE_OR_NULL: &str = "Expected instance to be a non-empty string or null.";
+
+/// The request `value` is, when it is the one `op` names. `op` is the frame's
+/// own `op` field, and one Lever takes.
+pub(super) fn request(op: &str, value: &Value) -> Result<ClientRequest, RequestOutcome> {
+    decode(op, value).map_err(|outcome| *outcome)
+}
+
+fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
+    Ok(match op {
+        "status" => ClientRequest::Status,
+        "watch" => ClientRequest::Watch,
+        "stop-all" => ClientRequest::StopAll,
+        "instances" => ClientRequest::Instances,
+        "list" => {
+            for field in ["watch", "archived"] {
+                if value.get(field).is_some_and(|v| !v.is_boolean()) {
+                    return refused("Expected watch and archived to be booleans.");
+                }
+            }
+            ClientRequest::List {
+                watch: value.get("watch").and_then(Value::as_bool).unwrap_or(false),
+                archived: value.get("archived").and_then(Value::as_bool).unwrap_or(false),
+            }
+        }
+        "resume" => ClientRequest::Resume { thread: thread(value)? },
+        "send" => send(value)?.into(),
+        "stop" => ClientRequest::Stop {
+            thread: thread(value)?,
+            turn: match value.get("turn") {
+                None | Some(Value::Null) => None,
+                Some(turn) => match turn.as_u64() {
+                    Some(turn) => Some(turn),
+                    None => return refused("Expected turn to be a number or null."),
+                },
+            },
+        },
+        "answer" => answer(value)?,
+        "answer-share" => {
+            let thread = thread(value)?;
+            let Some(request) = non_empty(value, "request") else {
+                return refused("Expected a non-empty string request field.");
+            };
+            let Some(answer) = value.get("answer").and_then(Value::as_str) else {
+                return Err(Box::new(error_outcome_for_request(
+                    ErrorCode::InvalidRequest,
+                    "Expected a string answer field.",
+                    request,
+                )));
+            };
+            ClientRequest::AnswerShare {
+                thread,
+                request: request.to_string(),
+                answer: answer.to_string(),
+            }
+        }
+        "unqueue" => {
+            let (Some(thread), Some(queued)) = (non_empty(value, "thread"), non_empty(value, "queued")) else {
+                return refused("Expected non-empty string thread and queued fields.");
+            };
+            ClientRequest::Unqueue {
+                thread: thread.to_string(),
+                queued: queued.to_string(),
+            }
+        }
+        "archive" => ClientRequest::Archive {
+            thread: listed_thread(value)?,
+            archived: value.get("archived").and_then(Value::as_bool),
+        },
+        "delete" => ClientRequest::Delete {
+            thread: listed_thread(value)?,
+        },
+        "rename" => {
+            let thread = listed_thread(value)?;
+            let Some(title) = value.get("title").and_then(Value::as_str) else {
+                return refused("Expected a string title field.");
+            };
+            ClientRequest::Rename {
+                thread,
+                title: title.to_string(),
+            }
+        }
+        "regenerate-title" => ClientRequest::RegenerateTitle {
+            thread: listed_thread(value)?,
+        },
+        "mark-unread" => ClientRequest::MarkUnread {
+            thread: listed_thread(value)?,
+        },
+        "seen" => ClientRequest::Seen {
+            thread: listed_thread(value)?,
+        },
+        "transcript" => ClientRequest::Transcript {
+            thread: listed_thread(value)?,
+        },
+        "make-project" => {
+            let Some(thread) = non_empty(value, "thread") else {
+                return refused("make-project requires a thread ID.");
+            };
+            let text = |field: &str| value.get(field).and_then(Value::as_str);
+            if value.get("name").is_some() && text("name").is_none() {
+                return refused("name must be a string.");
+            }
+            for (field, message) in [
+                ("place", "place must be a string or null."),
+                ("path", "path must be a string or null."),
+            ] {
+                if value.get(field).is_some_and(|v| !v.is_null()) && text(field).is_none() {
+                    return refused(message);
+                }
+            }
+            ClientRequest::MakeProject {
+                thread: thread.to_string(),
+                name: text("name").map(str::to_string),
+                place: text("place").map(str::to_string),
+                path: text("path").map(str::to_string),
+            }
+        }
+        "list-dirs" => {
+            let path = value.get("path").and_then(Value::as_str);
+            if value.get("path").is_some_and(|v| !v.is_null()) && path.is_none() {
+                return refused("path must be a string or null.");
+            }
+            ClientRequest::ListDirs {
+                path: path.map(str::to_string),
+            }
+        }
+        "models" => {
+            let refresh = optional_bool(value, "refresh", "Expected refresh to be a boolean.")?;
+            let include_hidden = optional_bool(value, "include_hidden", "Expected include_hidden to be a boolean.")?;
+            ClientRequest::Models {
+                instance: optional_filled(value, "instance", INSTANCE_OR_NULL)?,
+                refresh,
+                include_hidden,
+            }
+        }
+        "set-free-models" => {
+            let Some(enabled) = value.get("enabled").and_then(Value::as_bool) else {
+                return refused("Expected a boolean enabled field.");
+            };
+            ClientRequest::SetFreeModels {
+                instance: optional_filled(value, "instance", INSTANCE_OR_NULL)?,
+                enabled,
+            }
+        }
+        "set-model" => {
+            let thread = thread(value)?;
+            let Some(model) = filled(value, "model") else {
+                return refused("Expected a non-empty string model field.");
+            };
+            ClientRequest::SetModel {
+                thread,
+                model: model.to_string(),
+            }
+        }
+        "efforts" => {
+            let Some(model) = filled(value, "model") else {
+                return refused("Expected a non-empty string model field.");
+            };
+            ClientRequest::Efforts {
+                instance: optional_filled(value, "instance", INSTANCE_OR_NULL)?,
+                model: model.to_string(),
+            }
+        }
+        "set-effort" => ClientRequest::SetEffort {
+            thread: thread(value)?,
+            effort: optional_filled(value, "effort", "Expected effort to be a non-empty string or null.")?,
+        },
+        "commands" => {
+            let thread = match value.get("thread") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                _ => return refused("Expected thread to be a string or null."),
+            };
+            ClientRequest::Commands {
+                thread,
+                instance: optional_filled(value, "instance", INSTANCE_OR_NULL)?,
+            }
+        }
+        "set-mode" => {
+            let thread = thread(value)?;
+            let Some(mode) = value.get("mode").and_then(Value::as_str) else {
+                return refused("Expected a string mode field.");
+            };
+            ClientRequest::SetMode {
+                thread,
+                mode: mode.to_string(),
+            }
+        }
+        "set-default-mode" => {
+            let Some(mode) = value.get("mode").and_then(Value::as_str) else {
+                return refused("Expected a string mode field.");
+            };
+            ClientRequest::SetDefaultMode { mode: mode.to_string() }
+        }
+        "add-instance" => {
+            let instance = instance(value)?;
+            let secrets: BTreeMap<String, SecretValue> = match value.get("secrets") {
+                None | Some(Value::Null) => BTreeMap::new(),
+                Some(raw) => match serde_json::from_value(raw.clone()) {
+                    Ok(secrets) => secrets,
+                    Err(_) => return refused("Expected secrets to be an object of strings."),
+                },
+            };
+            ClientRequest::AddInstance { instance, secrets }
+        }
+        "update-instance" => ClientRequest::UpdateInstance {
+            instance: instance(value)?,
+        },
+        "remove-instance" => ClientRequest::RemoveInstance {
+            id: instance_id(value)?,
+        },
+        "reset-instance" => ClientRequest::ResetInstance {
+            id: instance_id(value)?,
+        },
+        "set-instance-secret" => {
+            let Some(instance) = non_empty(value, "instance") else {
+                return refused("Expected a non-empty string instance field.");
+            };
+            let Some(name) = value.get("name").and_then(Value::as_str) else {
+                return refused("Expected a string name field.");
+            };
+            if !settings::is_valid_env_name(name) {
+                return refused(&format!("Invalid sensitive environment variable name {name:?}."));
+            }
+            let Some(secret) = value.get("value").and_then(Value::as_str) else {
+                return refused("Expected a string value field.");
+            };
+            ClientRequest::SetInstanceSecret {
+                instance: instance.to_string(),
+                name: name.to_string(),
+                value: SecretValue::new(secret),
+            }
+        }
+        "remove-instance-secret" => {
+            let Some(instance) = non_empty(value, "instance") else {
+                return refused("Expected a non-empty string instance field.");
+            };
+            let Some(name) = non_empty(value, "name") else {
+                return refused("Expected a non-empty string name field.");
+            };
+            ClientRequest::RemoveInstanceSecret {
+                instance: instance.to_string(),
+                name: name.to_string(),
+            }
+        }
+        "check-instances" => ClientRequest::CheckInstances {
+            id: optional_filled(value, "id", "Expected id to be a non-empty string or null.")?,
+        },
+        "set-new-thread" => {
+            let Some(raw) = value.get("new_thread") else {
+                return refused("Expected a new_thread object.");
+            };
+            match serde_json::from_value::<NewThreadStart>(raw.clone()) {
+                Ok(new_thread) => ClientRequest::SetNewThread { new_thread },
+                Err(e) => return refused(&format!("Invalid new_thread settings: {e}")),
+            }
+        }
+        "set-last-pick" => {
+            let Some(raw) = value.get("last_pick") else {
+                return refused("Expected a last_pick object.");
+            };
+            match serde_json::from_value::<LastPick>(raw.clone()) {
+                Ok(last_pick) => ClientRequest::SetLastPick { last_pick },
+                Err(e) => return refused(&format!("Invalid last_pick: {e}")),
+            }
+        }
+        "set-title-model" => {
+            let Some(raw) = value.get("titles") else {
+                return refused("Expected a titles object.");
+            };
+            match serde_json::from_value::<TitleModel>(raw.clone()) {
+                Ok(titles) => ClientRequest::SetTitleModel { titles },
+                Err(e) => return refused(&format!("Invalid titles settings: {e}")),
+            }
+        }
+        "waits" => {
+            let thread = match value.get("thread") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                Some(_) => return refused("Expected thread to be a thread ID."),
+            };
+            ClientRequest::Waits {
+                thread,
+                watch: optional_bool(value, "watch", "Expected watch to be a boolean.")?,
+            }
+        }
+        "end-wait" => match non_empty(value, "wait") {
+            Some(wait) => ClientRequest::EndWait { wait: wait.to_string() },
+            None => return refused("Expected a non-empty string wait field."),
+        },
+        "notified" => match value.get("app").and_then(Value::as_str) {
+            Some(app) => ClientRequest::Notified { app: app.to_string() },
+            None => return refused("Expected a string app field."),
+        },
+        "terminal-text" => {
+            let Some(scope) = value.get("scope").and_then(Value::as_str).filter(|s| {
+                matches!(
+                    *s,
+                    crate::terminal_pipe::SCOPE_VISIBLE | crate::terminal_pipe::SCOPE_SCROLLBACK
+                )
+            }) else {
+                return refused("terminal-text requires scope 'visible' or 'scrollback'.");
+            };
+            let Some(text) = value.get("text").and_then(Value::as_str) else {
+                return refused("terminal-text requires a string text field.");
+            };
+            let truncated = match value.get("truncated") {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(b)) => Some(*b),
+                _ => return refused("terminal-text truncated must be a boolean."),
+            };
+            let total_bytes = match value.get("total_bytes") {
+                None | Some(Value::Null) => None,
+                Some(total) => match total.as_u64() {
+                    Some(total) => Some(total),
+                    None => return refused("terminal-text total_bytes must be an integer."),
+                },
+            };
+            ClientRequest::TerminalText {
+                scope: scope.to_string(),
+                text: text.to_string(),
+                truncated,
+                total_bytes,
+            }
+        }
+        "mcp-list-tools" => ClientRequest::McpListTools {
+            auth: value.get("auth").and_then(Value::as_str).unwrap_or("").to_string(),
+        },
+        "mcp-call" => ClientRequest::McpCall {
+            auth: value.get("auth").and_then(Value::as_str).unwrap_or("").to_string(),
+            session: value.get("session").and_then(Value::as_str).unwrap_or("").to_string(),
+            meta_session: non_empty(value, "meta_session").map(str::to_string),
+            tool: value.get("tool").and_then(Value::as_str).unwrap_or("").to_string(),
+            arguments: value.get("arguments").cloned().unwrap_or(Value::Null),
+        },
+        _ => {
+            return Err(Box::new(error_outcome(
+                ErrorCode::Unsupported,
+                "This request is not supported.",
+            )));
+        }
+    })
+}
+
+fn instance(value: &Value) -> Decoded<HarnessInstanceConfig> {
+    let Some(raw) = value.get("instance") else {
+        return refused("Expected an instance object.");
+    };
+    match serde_json::from_value(raw.clone()) {
+        Ok(instance) => Ok(instance),
+        Err(e) => refused(&format!("Invalid harness instance: {e}")),
+    }
+}
+
+fn instance_id(value: &Value) -> Decoded<String> {
+    match non_empty(value, "id") {
+        Some(id) => Ok(id.to_string()),
+        None => refused("Expected a non-empty string id field."),
+    }
+}
+
+fn answer(value: &Value) -> Decoded<ClientRequest> {
+    let thread = thread(value)?;
+    let Some(request) = non_empty(value, "request") else {
+        return refused("Expected a non-empty string request field.");
+    };
+    let Some(answer) = value.get("answer").and_then(Value::as_str) else {
+        return refused("Expected a string answer field.");
+    };
+    let responses = match value.get("responses") {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(map)) => {
+            let mut parsed = BTreeMap::new();
+            for (id, response) in map {
+                let Some(response) = response.as_str() else {
+                    return refused("Expected question responses to be strings.");
+                };
+                if id.is_empty() || response.contains('\0') {
+                    return refused("Invalid question response.");
+                }
+                parsed.insert(id.clone(), response.to_string());
+            }
+            Some(parsed)
+        }
+        Some(_) => return refused("Expected responses to be an object mapping question IDs to answers."),
+    };
+    Ok(ClientRequest::Answer {
+        thread,
+        request: request.to_string(),
+        answer: answer.to_string(),
+        responses,
+    })
+}
+
+fn send(value: &Value) -> Decoded<SendRequest> {
+    let Some(text) = filled(value, "text") else {
+        return refused("Expected a non-empty string text field.");
+    };
+    let thread = match value.get("thread") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        _ => return refused("Expected thread to be a string or null."),
+    };
+    let cwd = match value.get("cwd") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if Path::new(s).is_absolute() => Some(s.clone()),
+        _ => return refused("Expected cwd to be an absolute path."),
+    };
+    let instance = optional_filled(value, "instance", INSTANCE_OR_NULL)?;
+    let model = optional_filled(value, "model", "Expected model to be a non-empty string or null.")?;
+    let mode = match value.get("mode") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            if !crate::harness::is_mode(s) {
+                return Err(Box::new(error_outcome(
+                    ErrorCode::InvalidMode,
+                    &format!("There is no mode {s}."),
+                )));
+            }
+            Some(s.clone())
+        }
+        _ => return refused("Expected mode to be a string or null."),
+    };
+    let effort = optional_filled(value, "effort", "Expected effort to be a non-empty string or null.")?;
+    let shares = send_shares(value)?;
+    Ok(SendRequest {
+        thread,
+        text: text.to_string(),
+        cwd,
+        instance,
+        mode,
+        model,
+        effort,
+        shares,
+    })
+}
+
+fn send_shares(value: &Value) -> Decoded<Vec<SendShare>> {
+    let Some(raw) = value.get("shares") else {
+        return Ok(Vec::new());
+    };
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    let Ok(shares) = serde_json::from_value::<Vec<SendShare>>(raw.clone()) else {
+        return refused("Expected shares to be a list of share objects.");
+    };
+    for share in &shares {
+        if !matches!(
+            share.kind.as_str(),
+            SHARE_KIND_CLIPBOARD
+                | SHARE_KIND_WINDOW
+                | SHARE_KIND_DISPLAY
+                | SHARE_KIND_USE_WINDOW
+                | SHARE_KIND_USE_DISPLAY
+        ) {
+            return refused(&format!("Unsupported share kind {}.", share.kind));
+        }
+        if !matches!(share.scope.as_str(), "once" | "allowance") {
+            return refused(&format!("Unsupported share scope {}.", share.scope));
+        }
+        if share.kind == SHARE_KIND_CLIPBOARD {
+            if share.target.is_some() {
+                return refused("Clipboard shares take no target.");
+            }
+        } else if share.target.as_deref().is_none_or(|t| t.trim().is_empty()) {
+            return refused(&format!("{} shares require a non-empty target.", share.kind));
+        }
+    }
+    Ok(shares)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{request, unread_frame_writes_settings, writes_settings};
+    use crowbar_protocol::lever::{
+        AddedModel, ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, LastPick,
+        NewThreadStart, SecretValue, SendShare, TitleModel,
+    };
+    use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn an_instance() -> HarnessInstanceConfig {
+        HarnessInstanceConfig {
+            id: "added".into(),
+            kind: HarnessKind::Acp,
+            name: "Added".into(),
+            accent: "#6D8191".into(),
+            enabled: true,
+            program: "a-harness".into(),
+            config_dir: Some("/tmp/a-harness".into()),
+            args: vec!["--flag".into()],
+            env: BTreeMap::from([("A".to_string(), "b".to_string())]),
+            sensitive_env: vec!["EXAMPLE_KEY".into()],
+            free_hosted_models: true,
+            models: InstanceModelsConfig {
+                hidden: vec!["a/hidden".into()],
+                starred: vec!["a/starred".into()],
+                order: vec!["a/starred".into(), "a/added".into()],
+                added: vec![AddedModel {
+                    id: "a/added".into(),
+                    name: "Added".into(),
+                    provider: Some("a".into()),
+                    provider_name: Some("A".into()),
+                }],
+            },
+            watch_paths: vec!["/tmp/a-harness/sessions".into()],
+        }
+    }
+
+    fn every_request_with_every_field_and_with_the_fewest() -> Vec<ClientRequest> {
+        let thread = || "t-1".to_string();
+        let some = |text: &str| Some(text.to_string());
+        vec![
+            ClientRequest::Status,
+            ClientRequest::Watch,
+            ClientRequest::List {
+                watch: true,
+                archived: true,
+            },
+            ClientRequest::List {
+                watch: false,
+                archived: false,
+            },
+            ClientRequest::Resume { thread: thread() },
+            ClientRequest::Send {
+                thread: some("t-1"),
+                text: "hello".into(),
+                cwd: some("/tmp"),
+                instance: some("opencode"),
+                mode: some("ask-first"),
+                model: some("a/model"),
+                effort: some("high"),
+                shares: vec![
+                    SendShare {
+                        kind: "window".into(),
+                        scope: "once".into(),
+                        target: some("0x1"),
+                        share_thread: some("pending:1"),
+                        token: some("token"),
+                    },
+                    SendShare {
+                        kind: "clipboard".into(),
+                        scope: "allowance".into(),
+                        target: None,
+                        share_thread: None,
+                        token: None,
+                    },
+                ],
+            },
+            ClientRequest::Send {
+                thread: None,
+                text: "hello".into(),
+                cwd: None,
+                instance: None,
+                mode: None,
+                model: None,
+                effort: None,
+                shares: Vec::new(),
+            },
+            ClientRequest::Stop {
+                thread: thread(),
+                turn: Some(3),
+            },
+            ClientRequest::Stop {
+                thread: thread(),
+                turn: None,
+            },
+            ClientRequest::StopAll,
+            ClientRequest::Answer {
+                thread: thread(),
+                request: "r-1".into(),
+                answer: "once".into(),
+                responses: Some(BTreeMap::from([("q-1".to_string(), "blue".to_string())])),
+            },
+            ClientRequest::Answer {
+                thread: thread(),
+                request: "r-1".into(),
+                answer: String::new(),
+                responses: None,
+            },
+            ClientRequest::AnswerShare {
+                thread: thread(),
+                request: "sh-1".into(),
+                answer: "allowance".into(),
+            },
+            ClientRequest::Unqueue {
+                thread: thread(),
+                queued: "q-1".into(),
+            },
+            ClientRequest::Archive {
+                thread: thread(),
+                archived: Some(false),
+            },
+            ClientRequest::Archive {
+                thread: thread(),
+                archived: None,
+            },
+            ClientRequest::Delete { thread: thread() },
+            ClientRequest::Rename {
+                thread: thread(),
+                title: "A title".into(),
+            },
+            ClientRequest::RegenerateTitle { thread: thread() },
+            ClientRequest::MarkUnread { thread: thread() },
+            ClientRequest::Seen { thread: thread() },
+            ClientRequest::Transcript { thread: thread() },
+            ClientRequest::MakeProject {
+                thread: thread(),
+                name: some("project"),
+                place: some("/tmp"),
+                path: some("/tmp/project"),
+            },
+            ClientRequest::MakeProject {
+                thread: thread(),
+                name: None,
+                place: None,
+                path: None,
+            },
+            ClientRequest::ListDirs { path: some("/tmp") },
+            ClientRequest::ListDirs { path: None },
+            ClientRequest::Models {
+                instance: some("opencode"),
+                refresh: true,
+                include_hidden: true,
+            },
+            ClientRequest::Models {
+                instance: None,
+                refresh: false,
+                include_hidden: false,
+            },
+            ClientRequest::SetFreeModels {
+                instance: some("opencode"),
+                enabled: true,
+            },
+            ClientRequest::SetFreeModels {
+                instance: None,
+                enabled: false,
+            },
+            ClientRequest::SetModel {
+                thread: thread(),
+                model: "a/model".into(),
+            },
+            ClientRequest::Efforts {
+                instance: some("opencode"),
+                model: "a/model".into(),
+            },
+            ClientRequest::Efforts {
+                instance: None,
+                model: "a/model".into(),
+            },
+            ClientRequest::SetEffort {
+                thread: thread(),
+                effort: some("high"),
+            },
+            ClientRequest::SetEffort {
+                thread: thread(),
+                effort: None,
+            },
+            ClientRequest::Commands {
+                thread: some("t-1"),
+                instance: some("opencode"),
+            },
+            ClientRequest::Commands {
+                thread: None,
+                instance: None,
+            },
+            ClientRequest::SetMode {
+                thread: thread(),
+                mode: "full-access".into(),
+            },
+            ClientRequest::SetDefaultMode {
+                mode: "ask-first".into(),
+            },
+            ClientRequest::Instances,
+            ClientRequest::AddInstance {
+                instance: an_instance(),
+                secrets: BTreeMap::from([("EXAMPLE_KEY".to_string(), SecretValue::new("not-a-secret"))]),
+            },
+            ClientRequest::AddInstance {
+                instance: an_instance(),
+                secrets: BTreeMap::new(),
+            },
+            ClientRequest::UpdateInstance {
+                instance: an_instance(),
+            },
+            ClientRequest::RemoveInstance { id: "added".into() },
+            ClientRequest::ResetInstance { id: "added".into() },
+            ClientRequest::SetInstanceSecret {
+                instance: "added".into(),
+                name: "EXAMPLE_KEY".into(),
+                value: SecretValue::new("not-a-secret"),
+            },
+            ClientRequest::RemoveInstanceSecret {
+                instance: "added".into(),
+                name: "EXAMPLE_KEY".into(),
+            },
+            ClientRequest::CheckInstances { id: some("added") },
+            ClientRequest::CheckInstances { id: None },
+            ClientRequest::SetNewThread {
+                new_thread: NewThreadStart {
+                    instance: some("opencode"),
+                    model: some("a/model"),
+                    effort: some("high"),
+                    mode: some("ask-first"),
+                },
+            },
+            ClientRequest::SetNewThread {
+                new_thread: NewThreadStart::default(),
+            },
+            ClientRequest::SetLastPick {
+                last_pick: LastPick {
+                    instance: some("opencode"),
+                    model: some("a/model"),
+                    effort: some("high"),
+                },
+            },
+            ClientRequest::SetLastPick {
+                last_pick: LastPick::default(),
+            },
+            ClientRequest::SetTitleModel {
+                titles: TitleModel {
+                    instance: some("opencode"),
+                    model: some("a/model"),
+                },
+            },
+            ClientRequest::SetTitleModel {
+                titles: TitleModel::default(),
+            },
+            ClientRequest::Waits {
+                thread: some("t-1"),
+                watch: true,
+            },
+            ClientRequest::Waits {
+                thread: None,
+                watch: false,
+            },
+            ClientRequest::EndWait { wait: "w-1".into() },
+            ClientRequest::Notified {
+                app: "org.example.App".into(),
+            },
+            ClientRequest::TerminalText {
+                scope: "visible".into(),
+                text: "$ ls".into(),
+                truncated: Some(true),
+                total_bytes: Some(4),
+            },
+            ClientRequest::TerminalText {
+                scope: "scrollback".into(),
+                text: String::new(),
+                truncated: None,
+                total_bytes: None,
+            },
+            ClientRequest::McpListTools { auth: "token".into() },
+            ClientRequest::McpCall {
+                auth: "token".into(),
+                session: "s-1".into(),
+                meta_session: some("s-2"),
+                tool: "a_tool".into(),
+                arguments: json!({ "a": 1 }),
+            },
+            ClientRequest::McpCall {
+                auth: "token".into(),
+                session: "s-1".into(),
+                meta_session: None,
+                tool: "a_tool".into(),
+                arguments: serde_json::Value::Null,
+            },
+        ]
+    }
+
+    fn ops_the_wire_defines() -> BTreeSet<String> {
+        let refused = serde_json::from_value::<ClientRequest>(json!({ "op": "no-such-op" }))
+            .expect_err("no request has this op")
+            .to_string();
+        let (_, expected) = refused
+            .split_once("expected one of ")
+            .unwrap_or_else(|| panic!("serde no longer lists the ops it expects: {refused}"));
+        expected.split('`').skip(1).step_by(2).map(str::to_string).collect()
+    }
+
+    #[test]
+    fn lever_reads_each_request_the_wire_contract_writes_as_that_request() {
+        let mut read = BTreeSet::new();
+        for written in every_request_with_every_field_and_with_the_fewest() {
+            let frame = serde_json::to_value(&written).expect("a request is JSON");
+            let op = frame["op"].as_str().expect("a request names its op").to_string();
+            match request(&op, &frame) {
+                Ok(decoded) => assert_eq!(decoded, written, "Lever read {frame} as another request"),
+                Err(outcome) => panic!("Lever refused {frame}: {:?}", outcome.reply),
+            }
+            read.insert(op);
+        }
+        assert_eq!(
+            read,
+            ops_the_wire_defines(),
+            "this test writes a request of every kind the wire defines"
+        );
+    }
+
+    #[test]
+    fn the_requests_that_write_the_settings_file_are_these_ten_read_or_unread() {
+        let mut writers = BTreeSet::new();
+        let mut classified = BTreeSet::new();
+        for written in every_request_with_every_field_and_with_the_fewest() {
+            let frame = serde_json::to_value(&written).expect("a request is JSON");
+            let op = frame["op"].as_str().expect("a request names its op").to_string();
+            assert_eq!(
+                unread_frame_writes_settings(&op),
+                writes_settings(&written),
+                "{op} read and {op} unread must be refused alike"
+            );
+            if writes_settings(&written) {
+                writers.insert(op.clone());
+            }
+            classified.insert(op);
+        }
+        assert_eq!(classified, ops_the_wire_defines());
+        assert_eq!(
+            writers.iter().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "add-instance",
+                "remove-instance",
+                "remove-instance-secret",
+                "reset-instance",
+                "set-default-mode",
+                "set-free-models",
+                "set-instance-secret",
+                "set-new-thread",
+                "set-title-model",
+                "update-instance",
+            ]
+        );
+        assert!(!unread_frame_writes_settings("no-such-op"));
+    }
+
+    #[test]
+    fn a_frame_whose_op_the_wire_does_not_define_is_refused_as_unsupported() {
+        let Err(outcome) = request("no-such-op", &json!({ "op": "no-such-op" })) else {
+            panic!("an op the wire does not define was read as a request");
+        };
+        assert_eq!(
+            outcome
+                .reply
+                .as_ref()
+                .and_then(|reply| reply.refusal_code())
+                .map(ErrorCode::as_str),
+            Some("unsupported")
+        );
+    }
+}

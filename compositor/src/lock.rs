@@ -26,14 +26,12 @@
 //! is not enough, and the compositor can start locked (`--start-locked`).
 //! Without one, the shell's request ends it, and the compositor starts
 //! unlocked. ADR 0032 accepts these, the lock screen's namespace, and the
-//! `lock` and `unlock` messages (see `control.rs`).
+//! `lock` and `unlock` messages (see `control/requests.rs`).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use crate::{State, event_loop::TimerKey, identity::Identity, log, surface::SurfaceId};
-
-/// The namespace of the shell's layer surface that is its lock screen.
-pub const LOCK_NAMESPACE: &str = "crowbaros-lock";
+pub use crate::model::lock::LOCK_NAMESPACE;
+use crate::{State, event_loop::TimerKey, log};
 
 /// What a locked display shows where no lock screen is: Nightwatch Void ground
 /// (`#030B13`), matching the lock screen's wallpaper edge.
@@ -44,63 +42,27 @@ pub const LOCKED_BACKGROUND: u32 = 0xff03_0b13;
 /// does not hold it longer.
 pub const LOCK_SHOWN_WITHIN: Duration = Duration::from_secs(1);
 
-#[derive(Debug)]
-pub(crate) struct Lock {
-    pub locked: bool,
-    /// For each output there was when the session locked, the first draw
-    /// that shows it locked.
-    locked_from: Vec<(u64, u64)>,
-    /// How long without input before the session locks itself.
-    idle_after: Option<Duration>,
-    /// Optional suspend timeout in seconds (emits `idle_suspend` to the shell).
-    suspend_after: Option<Duration>,
-    last_input: Instant,
-    timer: Option<crate::event_loop::TimerId>,
-}
-
-impl Default for Lock {
-    fn default() -> Self {
-        Lock {
-            locked: false,
-            locked_from: Vec::new(),
-            idle_after: None,
-            suspend_after: None,
-            last_input: Instant::now(),
-            timer: None,
-        }
-    }
-}
-
 impl State {
-    /// Whether the session is locked.
-    pub fn locked(&self) -> bool {
-        self.lock.locked
-    }
-
     /// Locks the session: `by` says what asked, for the log.
     pub fn lock(&mut self, by: &str) {
-        if self.lock.locked {
+        if self.lock.locked() {
             return;
         }
         log::info!("session locked by={by}");
         self.grab = None;
         self.cancel_drag();
-        self.seat.drag_press = None;
-        self.lock.locked = true;
+        self.forget_drag_press();
+        self.lock.engage();
         self.ask_on_lock();
         self.clear_clipboard_history();
         self.screenshot_output = None;
         self.shares_on_lock();
+        self.agent_input_on_lock();
         self.arm_idle_timer();
-        // Every draw from the next on shows the session locked.
-        self.lock.locked_from = self
-            .outputs
-            .iter()
-            .map(|output| (output.number, output.draws + 1))
-            .collect();
+        self.lock.shown_from_next_draw(&self.outputs);
         self.refresh_keyboard_focus();
-        self.seat.pointer_focus = None;
-        self.seat.cursor = None;
+        self.forget_pointer_focus();
+        self.set_client_cursor(None);
         self.refresh_pointer_focus();
         self.control_event("locked");
         self.queue_redraw_all();
@@ -110,17 +72,15 @@ impl State {
     /// is none, asks. The window that had the keyboard has it back, or the
     /// Agent's surface if it had it.
     pub fn unlock(&mut self) {
-        if !self.lock.locked {
+        if !self.lock.locked() {
             return;
         }
         log::info!("session unlocked");
-        self.lock.locked = false;
-        self.lock.locked_from.clear();
+        self.lock.release();
         self.agent_input_on_unlock();
         self.ask_on_unlock();
         let before = self
-            .seat
-            .desktop_keyboard_focus
+            .desktop_keyboard_focus()
             .map(|focus| self.root_of(focus))
             .filter(|focus| self.agent_surface() == Some(*focus) || self.window_is_shown(*focus));
         self.set_keyboard_focus(before);
@@ -140,85 +100,39 @@ impl State {
 
     /// The outputs that do not yet show the session locked, by name.
     pub(crate) fn lock_not_shown_on(&self) -> Vec<String> {
-        self.lock
-            .locked_from
-            .iter()
-            .filter_map(|(number, draw)| {
-                self.outputs
-                    .iter()
-                    .find(|output| output.number == *number && output.presented < *draw)
-                    .map(|output| output.name.clone())
-            })
-            .collect()
-    }
-
-    /// Whether a surface belongs to the lock screen: the shell's layer
-    /// surface of the lock namespace, or one of its subsurfaces.
-    pub(crate) fn is_lock_screen(&self, surface: SurfaceId) -> bool {
-        let root = self.root_of(surface);
-        let from_shell = self
-            .surfaces
-            .get(&root)
-            .and_then(|surface| self.clients.get(&surface.client))
-            .is_some_and(|client| matches!(client.identity, Identity::Shell));
-        from_shell
-            && self
-                .layer_of(root)
-                .is_some_and(|layer| layer.namespace == LOCK_NAMESPACE)
-    }
-
-    /// Keep the focused lock screen, or use the first mapped one.
-    pub(crate) fn lock_screen(&self) -> Option<SurfaceId> {
-        self.mapped_layers()
-            .filter(|layer| self.is_lock_screen(layer.surface))
-            .min_by_key(|layer| self.seat.keyboard_focus != Some(layer.surface))
-            .map(|layer| layer.surface)
+        self.lock.not_shown_on(&self.outputs)
     }
 
     /// Locks the session after this long without input, or never. The idle
     /// timer counts from now, or from the unlock while the session is locked.
     pub fn lock_after_idle(&mut self, after: Option<Duration>) {
-        self.lock.idle_after = after;
-        self.lock.last_input = Instant::now();
+        self.lock.lock_after_idle(after);
         self.arm_idle_timer();
     }
 
     pub(crate) fn power_timeouts(&self) -> (u32, u32) {
-        let lock_secs = self
-            .lock
-            .idle_after
-            .map_or(0, |d| d.as_secs().min(u32::MAX as u64) as u32);
-        let suspend_secs = self
-            .lock
-            .suspend_after
-            .map_or(0, |d| d.as_secs().min(u32::MAX as u64) as u32);
-        (lock_secs, suspend_secs)
+        self.lock.power_timeouts()
     }
 
     pub(crate) fn configure_power(&mut self, lock_after_secs: u32, suspend_after_secs: u32) {
-        self.lock.idle_after = (lock_after_secs > 0).then(|| Duration::from_secs(u64::from(lock_after_secs)));
-        self.lock.suspend_after = (suspend_after_secs > 0).then(|| Duration::from_secs(u64::from(suspend_after_secs)));
-        self.lock.last_input = Instant::now();
+        self.lock.configure_power(lock_after_secs, suspend_after_secs);
         self.arm_idle_timer();
     }
 
     /// The person did something: the idle timer starts again.
     pub(crate) fn input_seen(&mut self) {
-        self.lock.last_input = Instant::now();
+        self.lock.input_seen();
     }
 
     /// Sets the idle timer in place of the one there was, or none while the
     /// session is locked: there is nothing left for it to do until unlock.
     fn arm_idle_timer(&mut self) {
-        if let Some(timer) = self.lock.timer.take() {
-            self.event_loop.cancel_timer(timer);
+        if let Some(timer) = self.lock.take_idle_timer() {
+            self.cancel_timer(timer);
         }
-        if self.lock.locked {
-            return;
-        }
-        if let Some(after) = self.lock.idle_after {
-            let deadline = self.lock.last_input + after;
-            self.lock.timer = Some(self.event_loop.set_timer(deadline, TimerKey::IdleLock));
+        if let Some(deadline) = self.lock.idle_deadline() {
+            let timer = self.set_timer(deadline, TimerKey::IdleLock);
+            self.lock.set_idle_timer(timer);
         }
     }
 
@@ -226,12 +140,12 @@ impl State {
     /// unless a shown surface inhibits idle. The timer is set again while
     /// the session is not locked.
     pub(crate) fn idle_timer(&mut self) {
-        let Some(after) = self.lock.idle_after else {
+        let Some(ran_out) = self.lock.idle_ran_out() else {
             return;
         };
-        if self.lock.last_input.elapsed() >= after {
+        if ran_out {
             if self.idle_inhibited() {
-                self.lock.last_input = Instant::now();
+                self.lock.input_seen();
             } else {
                 self.lock("idle");
             }

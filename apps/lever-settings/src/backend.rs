@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MIT
-//! Lever person-socket client, live `watch` event stream, launcher sign-in
-//! bridge, and `LeverBackend` seam for displayless tests.
+//! Lever person-socket client, live `watch` event stream, the requests Lever
+//! Settings makes of Base's launcher service (a harness's sign-in, and saving
+//! where the Agent's surface shows), and `LeverBackend` seam for displayless
+//! tests.
 
-use crate::drawer_place::{
-    DrawerPlace, default_drawer_path, file_fingerprint, read_drawer_place_at, write_drawer_place_at,
-};
-use crowbar_actions::vendor_apps::{self, VendorAppDetails};
-use crowbar_ipc::frames::{FramedStream, LARGE_MAX_FRAME, VERSION_1};
-use crowbar_ipc::protocol::{
+use crate::drawer_place::{DrawerPlace, default_drawer_path, file_fingerprint, read_drawer_place_at};
+use crowbar_actions::vendor_apps::VendorAppDetails;
+use crowbar_ipc::frames::{FrameError, FramedStream, LARGE_MAX_FRAME, VERSION_1};
+use crowbar_ipc::line::line_exchange_with_timeouts;
+use crowbar_protocol::launcher::{self, AGENT_SIGN_IN_DESKTOP, Done, PersonRequest};
+use crowbar_protocol::lever::{
     ClientRequest, EffortInfo, Event, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot, NewThreadStart,
-    Offer, Reply, SecretValue, ServerMessage, StatusInfo, TitleModel,
+    Offer, Reply, SecretValue, ServerMessage, StatusInfo, TitleModel, read_reply,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -20,17 +22,18 @@ use std::time::{Duration, Instant};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const WATCH_POLL_TIMEOUT: Duration = Duration::from_millis(400);
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
-const AGENT_SIGN_IN_DESKTOP: &str = "/usr/share/applications/com.crowbaros.AgentSignIn.desktop";
+const LAUNCHER_READ_TIMEOUT: Duration = Duration::from_secs(launcher::LAUNCH_TIMEOUT.as_secs() + 1);
+const LAUNCHER_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BackendError {
+pub(crate) enum BackendError {
     Disconnected(String),
     Refused { code: String, message: String },
     Transport(String),
 }
 
 impl BackendError {
-    pub fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         match self {
             Self::Disconnected(msg) | Self::Transport(msg) | Self::Refused { message: msg, .. } => msg,
         }
@@ -48,7 +51,7 @@ impl fmt::Display for BackendError {
 }
 
 #[derive(Clone, Debug)]
-pub enum LiveEvent {
+pub(crate) enum LiveEvent {
     Connected {
         status: Box<StatusInfo>,
         snapshot: Box<InstancesSnapshot>,
@@ -59,8 +62,10 @@ pub enum LiveEvent {
     DrawerPlace(DrawerPlace),
 }
 
-pub trait LeverBackend: Send + Sync {
+pub(crate) trait LeverBackend: Send + Sync {
+    #[cfg(any(test, feature = "gallery"))]
     fn status(&self) -> Result<StatusInfo, BackendError>;
+    #[cfg(any(test, feature = "gallery"))]
     fn instances(&self) -> Result<InstancesSnapshot, BackendError>;
     fn check_instances(&self, id: Option<&str>) -> Result<InstancesSnapshot, BackendError>;
     fn add_instance(
@@ -94,20 +99,7 @@ pub trait LeverBackend: Send + Sync {
     fn write_drawer_place(&self, place: DrawerPlace) -> Result<(), BackendError>;
 }
 
-pub fn default_person_socket_path() -> PathBuf {
-    if let Some(raw) = std::env::var_os("CROWBAR_LEVER_SOCKET").filter(|v| !v.is_empty()) {
-        return PathBuf::from(raw);
-    }
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir).join("crowbar-lever").join("person");
-    }
-    // SAFETY: `geteuid` has no preconditions and cannot fail.
-    #[allow(unsafe_code)]
-    let uid = unsafe { libc::geteuid() };
-    PathBuf::from(format!("/run/user/{uid}/crowbar-lever/person"))
-}
-
-pub struct LiveLeverBackend {
+pub(crate) struct LiveLeverBackend {
     socket: PathBuf,
     drawer_path: Option<PathBuf>,
     launcher_socket: PathBuf,
@@ -115,7 +107,7 @@ pub struct LiveLeverBackend {
 
 impl LiveLeverBackend {
     #[cfg(test)]
-    pub fn new(socket: PathBuf, drawer_path: Option<PathBuf>, launcher_socket: PathBuf) -> Self {
+    pub(crate) fn new(socket: PathBuf, drawer_path: Option<PathBuf>, launcher_socket: PathBuf) -> Self {
         Self {
             socket,
             drawer_path,
@@ -123,9 +115,9 @@ impl LiveLeverBackend {
         }
     }
 
-    pub fn system(socket_override: Option<PathBuf>) -> Self {
+    pub(crate) fn system(socket_override: Option<PathBuf>) -> Self {
         Self {
-            socket: socket_override.unwrap_or_else(default_person_socket_path),
+            socket: socket_override.unwrap_or_else(crowbar_protocol::lever::default_person_socket_path),
             drawer_path: default_drawer_path(),
             launcher_socket: crowbar_actions::apps::default_launcher_socket_path(),
         }
@@ -149,26 +141,16 @@ impl LiveLeverBackend {
         stream
             .write_frame_before(req, deadline)
             .map_err(|e| BackendError::Disconnected(format!("Could not send request to Lever: {e}")))?;
-        loop {
-            let msg: ServerMessage = stream
-                .read_frame_before(deadline)
-                .map_err(|e| BackendError::Disconnected(format!("Lost connection to Lever: {e}")))?;
-            match msg {
-                ServerMessage::Reply(Reply::Error { code, message, .. }) => {
-                    return Err(BackendError::Refused { code, message });
-                }
-                ServerMessage::Reply(reply) => return Ok(reply),
-                ServerMessage::Event(_) => continue,
-            }
-        }
+        reply_before(&mut stream, deadline, |e| format!("Lost connection to Lever: {e}"))
     }
 
     /// Spawns a background watcher thread that subscribes to Lever's `watch`
     /// stream and tracks changes to `drawer.json`, reconnecting if Lever
     /// restarts. Stops automatically once the receiver is dropped.
-    pub fn spawn_watcher(self: &Arc<Self>, tx: async_channel::Sender<LiveEvent>) {
+    pub(crate) fn spawn_watcher(self: &Arc<Self>, tx: async_channel::Sender<LiveEvent>) {
         let backend = Arc::clone(self);
-        std::thread::Builder::new()
+        let err_tx = tx.clone();
+        if let Err(err) = std::thread::Builder::new()
             .name("lever-settings-watch".into())
             .spawn(move || {
                 let mut last_drawer_fp = backend.drawer_path.as_deref().and_then(file_fingerprint);
@@ -273,12 +255,12 @@ impl LiveLeverBackend {
                                 }
                             }
                             Ok(_) => {}
-                            Err(crowbar_ipc::frames::FrameError::TimedOut) => {
+                            Err(FrameError::TimedOut) => {
                                 if stream.is_peer_closed() {
                                     break;
                                 }
                             }
-                            Err(crowbar_ipc::frames::FrameError::Io(ref err))
+                            Err(FrameError::Io(ref err))
                                 if err.kind() == std::io::ErrorKind::WouldBlock
                                     || err.kind() == std::io::ErrorKind::TimedOut =>
                             {
@@ -302,7 +284,10 @@ impl LiveLeverBackend {
                     std::thread::sleep(RECONNECT_DELAY);
                 }
             })
-            .expect("spawn lever-settings watcher thread");
+        {
+            eprintln!("Lever Settings: failed to start watcher thread: {err}");
+            let _ = err_tx.send_blocking(LiveEvent::Disconnected(format!("Could not start Lever watcher: {err}")));
+        }
     }
 }
 
@@ -331,21 +316,34 @@ fn action_refusal(err: crowbar_actions::ActionError) -> BackendError {
 }
 
 fn read_next_reply(stream: &mut FramedStream, deadline: Instant) -> Result<Reply, BackendError> {
-    loop {
-        let msg: ServerMessage = stream
-            .read_frame_before(deadline)
-            .map_err(|e| BackendError::Disconnected(e.to_string()))?;
-        match msg {
-            ServerMessage::Reply(Reply::Error { code, message, .. }) => {
-                return Err(BackendError::Refused { code, message });
-            }
-            ServerMessage::Reply(reply) => return Ok(reply),
-            ServerMessage::Event(_) => continue,
-        }
+    reply_before(stream, deadline, |e| e.to_string())
+}
+
+fn reply_before(
+    stream: &mut FramedStream,
+    deadline: Instant,
+    lost: impl Fn(FrameError) -> String,
+) -> Result<Reply, BackendError> {
+    let reply = read_reply(
+        stream,
+        |stream| {
+            stream
+                .read_frame_before(deadline)
+                .map_err(|e| BackendError::Disconnected(lost(e)))
+        },
+        |_, _| Ok(()),
+    )?;
+    match reply {
+        Reply::Error { code, message, .. } => Err(BackendError::Refused {
+            code: code.into(),
+            message,
+        }),
+        reply => Ok(reply),
     }
 }
 
 impl LeverBackend for LiveLeverBackend {
+    #[cfg(any(test, feature = "gallery"))]
     fn status(&self) -> Result<StatusInfo, BackendError> {
         match self.request(&ClientRequest::Status)? {
             Reply::Status(s) => Ok(s),
@@ -355,6 +353,7 @@ impl LeverBackend for LiveLeverBackend {
         }
     }
 
+    #[cfg(any(test, feature = "gallery"))]
     fn instances(&self) -> Result<InstancesSnapshot, BackendError> {
         match self.request(&ClientRequest::Instances)? {
             Reply::Instances(s) => Ok(s),
@@ -516,11 +515,11 @@ impl LeverBackend for LiveLeverBackend {
     }
 
     fn vendor_app(&self, recipe: &str) -> Result<VendorAppDetails, BackendError> {
-        vendor_apps::show(recipe).map_err(action_refusal)
+        crowbar_vendor_apps::show(recipe).map_err(action_refusal)
     }
 
     fn install_vendor_app(&self, recipe: &str, on_output: &mut dyn FnMut(&str)) -> Result<(), BackendError> {
-        vendor_apps::install(recipe, |_, chunk| on_output(chunk))
+        crowbar_vendor_apps::install(recipe, |_, chunk| on_output(chunk))
             .map(|_| ())
             .map_err(action_refusal)
     }
@@ -533,12 +532,34 @@ impl LeverBackend for LiveLeverBackend {
     }
 
     fn write_drawer_place(&self, place: DrawerPlace) -> Result<(), BackendError> {
-        let Some(path) = self.drawer_path.as_deref() else {
-            return Err(BackendError::Transport(
-                "Could not determine CrowbarOS config folder for drawer settings.".into(),
-            ));
+        place.validate().map_err(BackendError::Transport)?;
+        let request = PersonRequest::SaveDrawerPlace {
+            fraction: place.fraction,
+            popped: place.popped,
         };
-        write_drawer_place_at(path, place).map_err(BackendError::Transport)
+        let reply: launcher::Reply<Done> = line_exchange_with_timeouts(
+            &self.launcher_socket,
+            &request,
+            launcher::MAX_REPLY_BYTES,
+            LAUNCHER_READ_TIMEOUT,
+            LAUNCHER_WRITE_TIMEOUT,
+        )
+        .map_err(|e| {
+            BackendError::Transport(format!(
+                "Could not save drawer settings: Base's launcher service at {} is unavailable ({e}).",
+                self.launcher_socket.display()
+            ))
+        })?;
+        match reply {
+            launcher::Reply::Accepted(Done {}) => Ok(()),
+            launcher::Reply::Refused(error) => Err(BackendError::Transport(format!(
+                "Could not save drawer settings: {}",
+                error
+                    .as_str()
+                    .filter(|reason| !reason.is_empty())
+                    .unwrap_or("Base's launcher service refused the request.")
+            ))),
+        }
     }
 }
 
@@ -546,10 +567,143 @@ impl LeverBackend for LiveLeverBackend {
 mod tests {
     use super::*;
     use crowbar_ipc::frames::{encode_frame, read_frame_bytes};
-    use crowbar_ipc::protocol::{HarnessKind, InstanceModelsConfig, InstanceState, LastPick};
+    use crowbar_protocol::lever::{HarnessKind, InstanceModelsConfig, InstanceState, LastPick};
     use std::collections::BTreeMap;
-    use std::io::Write;
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
+
+    fn scripted_launcher(sock: &Path, replies: Vec<Option<&'static str>>) -> std::thread::JoinHandle<Vec<String>> {
+        let listener = UnixListener::bind(sock).unwrap();
+        std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for reply in replies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                seen.push(line);
+                if let Some(reply) = reply {
+                    stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+                }
+            }
+            seen
+        })
+    }
+
+    fn launcher_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("crowbar-ls-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_drawers_place_is_saved_by_asking_the_launcher_and_lever_settings_writes_no_file() {
+        let dir = launcher_dir("drawer-saved");
+        let sock = dir.join("launcher.sock");
+        let file = dir.join(DrawerPlace::FILE_NAME);
+        let launcher = scripted_launcher(&sock, vec![Some(r#"{"ok":true}"#); 3]);
+        let backend = LiveLeverBackend::new(dir.join("missing.sock"), Some(file.clone()), sock);
+
+        for (fraction, popped) in [(Some(0.38), true), (None, false), (None, true)] {
+            assert_eq!(backend.write_drawer_place(DrawerPlace { fraction, popped }), Ok(()));
+        }
+
+        let seen = launcher.join().unwrap();
+        assert_eq!(
+            seen,
+            [
+                "{\"op\":\"save_drawer_place\",\"fraction\":0.38,\"popped\":true}\n",
+                "{\"op\":\"save_drawer_place\",\"fraction\":null,\"popped\":false}\n",
+                "{\"op\":\"save_drawer_place\",\"fraction\":null,\"popped\":true}\n",
+            ]
+        );
+        assert_eq!(
+            serde_json::from_str::<PersonRequest>(&seen[0]).unwrap(),
+            PersonRequest::SaveDrawerPlace {
+                fraction: Some(0.38),
+                popped: true,
+            }
+        );
+        assert!(!file.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(backend.read_drawer_place(), DrawerPlace::default());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_drawer_place_the_launcher_refuses_or_cannot_be_asked_for_is_reported_and_nothing_is_written() {
+        let dir = launcher_dir("drawer-refused");
+        let sock = dir.join("launcher.sock");
+        let file = dir.join(DrawerPlace::FILE_NAME);
+        let backend = LiveLeverBackend::new(dir.join("missing.sock"), Some(file.clone()), sock.clone());
+        let place = DrawerPlace {
+            fraction: Some(0.48),
+            popped: false,
+        };
+
+        let unreachable = backend.write_drawer_place(place).unwrap_err();
+        let BackendError::Transport(message) = &unreachable else {
+            panic!("expected a transport error, got {unreachable:?}");
+        };
+        assert!(
+            message.starts_with(&format!(
+                "Could not save drawer settings: Base's launcher service at {} is unavailable (",
+                sock.display()
+            )),
+            "{message}"
+        );
+
+        let launcher = scripted_launcher(
+            &sock,
+            vec![
+                Some(r#"{"ok":false,"error":"The width must be a part of the display's from 0.05 to 1"}"#),
+                Some(r#"{"ok":false,"error":"Only the person's account may make a request"}"#),
+                Some(r#"{"ok":false}"#),
+                None,
+            ],
+        );
+        for refused in [
+            "Could not save drawer settings: The width must be a part of the display's from 0.05 to 1",
+            "Could not save drawer settings: Only the person's account may make a request",
+            "Could not save drawer settings: Base's launcher service refused the request.",
+        ] {
+            assert_eq!(
+                backend.write_drawer_place(place),
+                Err(BackendError::Transport(refused.into()))
+            );
+        }
+        let closed = backend.write_drawer_place(place).unwrap_err();
+        assert_eq!(
+            closed,
+            BackendError::Transport(format!(
+                "Could not save drawer settings: Base's launcher service at {} is unavailable (peer returned an \
+                 incomplete reply).",
+                sock.display()
+            ))
+        );
+        assert_eq!(launcher.join().unwrap().len(), 4);
+
+        assert_eq!(
+            backend.write_drawer_place(DrawerPlace {
+                fraction: Some(0.0),
+                popped: true,
+            }),
+            Err(BackendError::Transport(
+                "drawer width fraction must be between 0.05 and 1".into()
+            ))
+        );
+        assert_eq!(
+            backend.write_drawer_place(DrawerPlace {
+                fraction: Some(f64::NAN),
+                popped: true,
+            }),
+            Err(BackendError::Transport(
+                "drawer width fraction must be between 0.05 and 1".into()
+            ))
+        );
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn sample_snapshot() -> InstancesSnapshot {
         InstancesSnapshot {
@@ -823,5 +977,228 @@ mod tests {
         assert_eq!(seen[0]["op"], "set-instance-secret");
         assert_eq!(seen[1]["op"], "remove-instance-secret");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn framed(body: &str) -> Vec<u8> {
+        [&u32::try_from(body.len()).unwrap().to_be_bytes()[..], body.as_bytes()].concat()
+    }
+
+    fn lever_sending(
+        name: &str,
+        frames: Vec<Vec<u8>>,
+        closes: bool,
+    ) -> (LiveLeverBackend, std::thread::JoinHandle<()>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("crowbar-ls-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("person.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
+            stream
+                .write_all(&encode_frame(&serde_json::json!({"version": VERSION_1})))
+                .unwrap();
+            let _ = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
+            for frame in frames {
+                stream.write_all(&frame).unwrap();
+            }
+            if !closes {
+                let _ = std::io::Read::read(&mut stream, &mut [0u8; 1]);
+            }
+        });
+        let backend = LiveLeverBackend::new(sock, None, dir.join("launcher.sock"));
+        (backend, server, dir)
+    }
+
+    fn asked(name: &str, frames: &[&str], closes: bool) -> Result<Reply, BackendError> {
+        let (backend, server, dir) = lever_sending(name, frames.iter().map(|frame| framed(frame)).collect(), closes);
+        let answer = backend.request(&ClientRequest::Instances);
+        drop(backend);
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        answer
+    }
+
+    fn read_from(frames: Vec<Vec<u8>>, closes: bool, wait: Duration) -> Result<Reply, BackendError> {
+        let (ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        for frame in frames {
+            theirs.write_all(&frame).unwrap();
+        }
+        if closes {
+            drop(theirs);
+            let mut stream = FramedStream::from_stream(ours, LARGE_MAX_FRAME);
+            return read_next_reply(&mut stream, Instant::now() + wait);
+        }
+        let mut stream = FramedStream::from_stream(ours, LARGE_MAX_FRAME);
+        let answer = read_next_reply(&mut stream, Instant::now() + wait);
+        drop(theirs);
+        answer
+    }
+
+    const AN_EVENT: &str = r#"{"event":"activity","working":["t-1"],"waiting":[]}"#;
+    const A_LATER_EVENT: &str = r#"{"event":"some-later-event","extra":true}"#;
+    const A_REFUSAL: &str =
+        r#"{"reply":"error","code":"invalid-request","message":"No.","request":"r-1","thread":"t-1"}"#;
+
+    #[test]
+    fn a_request_drops_the_events_before_its_reply_and_gives_the_first_reply() {
+        assert_eq!(
+            asked(
+                "events-first",
+                &[
+                    AN_EVENT,
+                    A_LATER_EVENT,
+                    r#"{"reply":"ok"}"#,
+                    r#"{"reply":"last-pick","last_pick":{}}"#
+                ],
+                true
+            ),
+            Ok(Reply::Ok)
+        );
+        assert_eq!(
+            asked("later-reply", &[r#"{"reply":"some-later-reply","extra":true}"#], true),
+            Ok(Reply::Unknown)
+        );
+    }
+
+    #[test]
+    fn a_request_lever_refuses_is_a_refusal_with_its_code_and_words() {
+        assert_eq!(
+            asked("refused", &[AN_EVENT, A_REFUSAL, r#"{"reply":"ok"}"#], true),
+            Err(BackendError::Refused {
+                code: "invalid-request".into(),
+                message: "No.".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_request_whose_reply_does_not_come_says_the_connection_was_lost_and_why() {
+        assert_eq!(
+            asked("closed", &[], true),
+            Err(BackendError::Disconnected(
+                "Lost connection to Lever: peer closed the connection".into()
+            ))
+        );
+        assert_eq!(
+            asked("closed-after-events", &[AN_EVENT, AN_EVENT], true),
+            Err(BackendError::Disconnected(
+                "Lost connection to Lever: peer closed the connection".into()
+            ))
+        );
+        assert_eq!(
+            asked("not-json", &[AN_EVENT, "not json", r#"{"reply":"ok"}"#], false),
+            Err(BackendError::Disconnected(
+                "Lost connection to Lever: invalid JSON frame: expected ident at line 1 column 2".into()
+            ))
+        );
+        assert_eq!(
+            asked("no-message", &[r#"{"neither":1}"#, r#"{"reply":"ok"}"#], false),
+            Err(BackendError::Disconnected(
+                "Lost connection to Lever: invalid JSON frame: expected a Lever message with a \"reply\" or \"event\" field"
+                    .into()
+            ))
+        );
+        assert_eq!(
+            asked(
+                "bad-reply",
+                &[r#"{"reply":"sent","thread":7}"#, r#"{"reply":"ok"}"#],
+                false
+            ),
+            Err(BackendError::Disconnected(
+                "Lost connection to Lever: invalid JSON frame: invalid type: integer `7`, expected a string".into()
+            ))
+        );
+
+        let too_long = u32::try_from(LARGE_MAX_FRAME + 1).unwrap();
+        let (backend, server, dir) = lever_sending("too-long", vec![too_long.to_be_bytes().to_vec()], false);
+        assert_eq!(
+            backend.request(&ClientRequest::Instances),
+            Err(BackendError::Disconnected(format!(
+                "Lost connection to Lever: frame too long ({} bytes, limit {LARGE_MAX_FRAME})",
+                LARGE_MAX_FRAME + 1
+            )))
+        );
+        drop(backend);
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[ignore = "waits out the whole of a request's time"]
+    fn a_request_lever_never_answers_ends_when_its_time_is_up() {
+        let began = Instant::now();
+        assert_eq!(
+            asked("silent", &[AN_EVENT], false),
+            Err(BackendError::Disconnected(
+                "Lost connection to Lever: timed out waiting for peer".into()
+            ))
+        );
+        assert!(began.elapsed() >= REQUEST_TIMEOUT);
+    }
+
+    #[test]
+    fn the_watchers_next_reply_drops_events_and_names_a_refusal() {
+        let long = Duration::from_secs(5);
+        assert_eq!(
+            read_from(
+                vec![framed(AN_EVENT), framed(A_LATER_EVENT), framed(r#"{"reply":"ok"}"#)],
+                true,
+                long
+            ),
+            Ok(Reply::Ok)
+        );
+        assert_eq!(
+            read_from(vec![framed(r#"{"reply":"some-later-reply"}"#)], true, long),
+            Ok(Reply::Unknown)
+        );
+        assert_eq!(
+            read_from(vec![framed(AN_EVENT), framed(A_REFUSAL)], true, long),
+            Err(BackendError::Refused {
+                code: "invalid-request".into(),
+                message: "No.".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn the_watchers_next_reply_that_does_not_come_says_only_why() {
+        let long = Duration::from_secs(5);
+        assert_eq!(
+            read_from(vec![framed(AN_EVENT)], true, long),
+            Err(BackendError::Disconnected("peer closed the connection".into()))
+        );
+        assert_eq!(
+            read_from(vec![framed(AN_EVENT), framed("not json")], false, long),
+            Err(BackendError::Disconnected(
+                "invalid JSON frame: expected ident at line 1 column 2".into()
+            ))
+        );
+        assert_eq!(
+            read_from(vec![framed(r#"{"neither":1}"#)], false, long),
+            Err(BackendError::Disconnected(
+                "invalid JSON frame: expected a Lever message with a \"reply\" or \"event\" field".into()
+            ))
+        );
+        let too_long = u32::try_from(LARGE_MAX_FRAME + 1).unwrap();
+        assert_eq!(
+            read_from(vec![too_long.to_be_bytes().to_vec()], false, long),
+            Err(BackendError::Disconnected(format!(
+                "frame too long ({} bytes, limit {LARGE_MAX_FRAME})",
+                LARGE_MAX_FRAME + 1
+            )))
+        );
+        let began = Instant::now();
+        let short = Duration::from_millis(150);
+        assert_eq!(
+            read_from(vec![framed(AN_EVENT), framed(AN_EVENT)], false, short),
+            Err(BackendError::Disconnected("timed out waiting for peer".into()))
+        );
+        assert!(began.elapsed() >= short);
+        assert_eq!(
+            read_from(vec![framed(r#"{"reply":"ok"}"#)], false, Duration::ZERO),
+            Err(BackendError::Disconnected("timed out waiting for peer".into()))
+        );
     }
 }

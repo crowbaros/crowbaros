@@ -8,7 +8,7 @@ use std::{
 };
 
 use super::Service;
-use super::turns::CaptureCoords;
+use super::coords::CaptureCoords;
 use super::wire::unix_now;
 use crate::{
     fulcrum::{self, DesktopContext, FulcrumError},
@@ -19,7 +19,7 @@ use crate::{
     },
     wayland::TreeBridgeEvent,
 };
-use crowbar_ipc::protocol::ShareAudit;
+use crowbar_protocol::lever::{SHARE_KIND_WINDOW, ShareAudit};
 
 /// How long the tree tool waits for a tree: longer than Fulcrum waits for
 /// the bridge to give one.
@@ -39,6 +39,16 @@ const TOOL_TEXT_CHARS: usize = 160;
 pub(super) struct TreeBridgeState {
     handle: Option<BridgeHandle>,
     factory: Option<BusFactory>,
+}
+
+impl TreeBridgeState {
+    /// Fulcrum went or came back: it holds no trees now.
+    pub(super) fn on_fulcrum_reconnected(&self) {
+        if let Some(bridge) = self.handle.as_ref() {
+            bridge.send(Command::Clear);
+            bridge.drain();
+        }
+    }
 }
 
 impl Service {
@@ -68,11 +78,7 @@ impl Service {
     /// Tells the bridge what Fulcrum asked of it, and gives Fulcrum what the
     /// bridge has.
     pub(super) fn pump_tree_bridge(&mut self) {
-        let events = self
-            .fulcrum_wayland
-            .as_mut()
-            .map(|m| m.take_tree_events())
-            .unwrap_or_default();
+        let events = self.fulcrum.take_tree_events();
         if !events.is_empty()
             && let Some(bridge) = self.tree_bridge()
         {
@@ -86,12 +92,10 @@ impl Service {
         }
         let outputs = self.trees.handle.as_ref().map(BridgeHandle::drain).unwrap_or_default();
         let mut lost = Vec::new();
-        if let Some(mgr) = self.fulcrum_wayland.as_mut() {
-            for output in &outputs {
-                if let Err(error) = mgr.send_tree_output(output, TREE_SEND_TIMEOUT) {
-                    eprintln!("crowbar-lever: {error}");
-                    lost.extend(output.window_id().map(|w| (w.to_string(), output.is_change())));
-                }
+        for output in &outputs {
+            if let Err(error) = self.fulcrum.send_tree_output(output, TREE_SEND_TIMEOUT) {
+                eprintln!("crowbar-lever: {error}");
+                lost.extend(output.window_id().map(|w| (w.to_string(), output.is_change())));
             }
         }
         // Resync lost updates immediately after a delta (since later deltas assume it) or on next read after a full tree.
@@ -99,14 +103,6 @@ impl Service {
             for (window_id, now) in lost {
                 bridge.send(Command::Resync { window_id, now });
             }
-        }
-    }
-
-    /// Fulcrum went or came back: it holds no trees now.
-    pub(super) fn clear_tree_bridge(&mut self) {
-        if let Some(bridge) = self.trees.handle.as_ref() {
-            bridge.send(Command::Clear);
-            bridge.drain();
         }
     }
 
@@ -122,13 +118,13 @@ impl Service {
         window_id: &str,
     ) -> Result<(String, ShareAudit), FulcrumError> {
         let window_id = super::shares::normalize_window_id(window_id);
-        if !super::turns::is_valid_window_id(&window_id) {
+        if !super::coords::is_valid_window_id(&window_id) {
             return Err(FulcrumError::InvalidRequest(format!(
                 "{window_id:?} is not a window ID (window IDs look like \"0x5\" from desktop_context)."
             )));
         }
         // Fall back to the pending share alias until the shell binds a new thread.
-        let alias = self.turns.pending_share_aliases.get(thread_id).cloned();
+        let alias = self.share_cards().alias(thread_id);
         let tree = match self.read_tree_on(thread_id, None, &window_id) {
             Err(FulcrumError::NotShared) if alias.is_some() => {
                 self.read_tree_on(thread_id, alias.as_deref(), &window_id)?
@@ -159,7 +155,7 @@ impl Service {
         let title = window.map(|w| w.title.clone()).unwrap_or_default();
         let (text, shown, truncated) = format_tree(&tree, &window_id, &app_id, &title, coords);
         let audit = ShareAudit {
-            kind: "window".to_string(),
+            kind: SHARE_KIND_WINDOW.to_string(),
             target: Some(window_id.clone()),
             title: (!title.is_empty()).then_some(title),
             app_id: (!app_id.is_empty()).then_some(app_id),
@@ -182,19 +178,18 @@ impl Service {
         alias: Option<&str>,
         window_id: &str,
     ) -> Result<TreeSnapshot, FulcrumError> {
-        let Some(mgr) = self.fulcrum_wayland.as_mut() else {
-            return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
-        };
         let (path, ephemeral) = match alias {
-            None => (
-                mgr.ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT)
-                    .map_err(FulcrumError::Unavailable)?,
-                None,
-            ),
+            None => {
+                let Some(res) = self.fulcrum.ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT) else {
+                    return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
+                };
+                (res.map_err(FulcrumError::Unavailable)?, None)
+            }
             Some(key) => {
-                let (id, path) = mgr
-                    .create_ephemeral_socket(key, fulcrum::SNAPSHOT_TIMEOUT)
-                    .map_err(FulcrumError::Unavailable)?;
+                let Some(res) = self.fulcrum.create_ephemeral_socket(key, fulcrum::SNAPSHOT_TIMEOUT) else {
+                    return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
+                };
+                let (id, path) = res.map_err(FulcrumError::Unavailable)?;
                 (path, Some(id))
             }
         };
@@ -207,9 +202,7 @@ impl Service {
                 if let Some(tree) = read.poll(step)? {
                     return Ok(tree);
                 }
-                if let Some(mgr) = self.fulcrum_wayland.as_mut() {
-                    mgr.drain_events();
-                }
+                self.fulcrum.drain_events();
                 self.pump_tree_bridge();
                 if Instant::now() >= deadline {
                     return Err(FulcrumError::Unavailable(
@@ -218,10 +211,8 @@ impl Service {
                 }
             }
         })();
-        if let Some(id) = ephemeral
-            && let Some(mgr) = self.fulcrum_wayland.as_mut()
-        {
-            mgr.destroy_ephemeral_socket(id);
+        if let Some(id) = ephemeral {
+            self.fulcrum.destroy_ephemeral_socket(id);
         }
         result
     }
@@ -235,7 +226,7 @@ impl Service {
         window_id: &str,
         snapshot: Option<&DesktopContext>,
     ) -> Option<CaptureCoords> {
-        let cached = self.turns.last_window_capture(thread_id, window_id);
+        let cached = self.share_cards().last_capture(thread_id, window_id);
         let current = snapshot.and_then(|ctx| {
             let window = ctx
                 .windows
@@ -251,7 +242,7 @@ impl Service {
         });
         let coords = coords_for(cached, current)?;
         if Some(coords) != cached {
-            self.turns.remember_window_coords(thread_id, window_id, coords);
+            self.share_cards().would_capture(thread_id, window_id, coords);
         }
         Some(coords)
     }

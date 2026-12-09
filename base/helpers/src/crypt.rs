@@ -41,7 +41,7 @@ fn phrase(password: &[u8]) -> Option<Secret> {
 
 /// The password hashed with `setting`, which is a salt or a whole stored
 /// hash. None when libcrypt fails, or the password or setting holds a NUL.
-pub fn crypt(password: &[u8], setting: &[u8]) -> Option<Vec<u8>> {
+fn crypt(password: &[u8], setting: &[u8]) -> Option<Vec<u8>> {
     let phrase = phrase(password)?;
     let setting = CString::new(setting).ok()?;
     let mut data = Secret::zeroed(CRYPT_DATA);
@@ -65,7 +65,7 @@ pub fn crypt(password: &[u8], setting: &[u8]) -> Option<Vec<u8>> {
 
 /// A new SHA-512 hash of the password, with a fresh salt, as /etc/shadow
 /// takes it.
-pub fn hash(password: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn hash(password: &[u8]) -> Option<Vec<u8>> {
     let mut salt = [0u8; GENSALT_OUTPUT];
     // SAFETY: the prefix ends in NUL; with no random bytes given, libcrypt
     // draws its own; `salt` is as large as we say.
@@ -87,8 +87,30 @@ pub fn hash(password: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Whether the password hashes to `stored`, compared in constant time.
-pub fn matches(password: &[u8], stored: &[u8]) -> bool {
+fn matches(password: &[u8], stored: &[u8]) -> bool {
     crypt(password, stored).is_some_and(|computed| same(&computed, stored))
+}
+
+/// Whether the password matches the stored hash. A locked or empty field
+/// matches nothing: `!`, `*`, or nothing at all.
+pub(crate) fn password_matches(password: &[u8], stored: Option<&[u8]>) -> bool {
+    match stored {
+        Some(stored) if !stored.is_empty() && !stored.starts_with(b"!") && !stored.starts_with(b"*") => {
+            matches(password, stored)
+        }
+        _ => false,
+    }
+}
+
+/// The hash /etc/shadow's contents hold for this account.
+pub(crate) fn shadow_hash(shadow: &[u8], account: &str) -> Option<Vec<u8>> {
+    shadow.split(|&b| b == b'\n').find_map(|line| {
+        let mut fields = line.split(|&b| b == b':');
+        (fields.next()? == account.as_bytes())
+            .then(|| fields.next())
+            .flatten()
+            .map(<[u8]>::to_vec)
+    })
 }
 
 /// Byte strings compared without stopping at the first difference.
@@ -116,5 +138,24 @@ mod tests {
         assert_eq!(phrase.as_bytes(), b"test-only-pw\0");
         assert_eq!(phrase.capacity(), phrase.len(), "it never grows, so it is never copied");
         assert!(super::phrase(b"a\0b").is_none());
+    }
+
+    #[test]
+    fn a_locked_or_empty_account_matches_nothing() {
+        let stored = hash(b"crowbar").unwrap();
+        let locked = [b"!".as_slice(), &stored].concat();
+        for stored in [Some(locked), Some(b"*".to_vec()), Some(vec![]), None] {
+            assert!(!password_matches(b"crowbar", stored.as_deref()), "{stored:?}");
+            assert!(!password_matches(b"", stored.as_deref()), "{stored:?}");
+        }
+    }
+
+    #[test]
+    fn the_persons_hash_is_found_by_name_in_shadow() {
+        let shadow = b"root:!:19000::::::\njim:$6$salt$hash:19000:0:99999:7:::\njimmy:*:1::::::\n";
+        assert_eq!(shadow_hash(shadow, "jim").as_deref(), Some(b"$6$salt$hash".as_slice()));
+        assert_eq!(shadow_hash(shadow, "jimmy").as_deref(), Some(b"*".as_slice()));
+        assert_eq!(shadow_hash(shadow, "ji"), None);
+        assert_eq!(shadow_hash(shadow, "alex"), None);
     }
 }

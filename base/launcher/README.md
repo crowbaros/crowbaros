@@ -1,0 +1,125 @@
+# The launcher
+
+The launcher service, `crowbar-launcher`: one Rust binary, which Base
+installs in `/usr/local/bin`. Its runit service is
+[`../desktop/launcher-run`](../desktop/launcher-run). The desktop's other
+helpers are in [`../helpers/`](../helpers/README.md).
+
+It runs as root, then as the person. It binds the shell's launcher socket (`/run/crowbar-launch/socket`), becomes the person's account with its groups, starts the person's session bus at `/run/user/1003/bus` and starts it again whenever it exits or stops answering, keeps the person's accessibility bus running beside it (AT-SPI's `at-spi-bus-launcher --launch-immediately`, which runs a bus at `/run/user/1003/at-spi/bus`, started again whenever it ends, and left alone while one that D-Bus activation started answers, setting `org.a11y.Status.IsEnabled` to true on the session bus so AccessKit apps wake without setting `ScreenReaderEnabled`; ADR 0046, ADR 0047), binds the person's private launch socket at `/run/user/1003/crowbar-launcher/socket`, and starts desktop entries with `gio launch` (with optional file or link arguments). On the shell's socket, it takes requests from the shell's user ID alone: launching apps, reading the person's saved appearance, Input, and Power preferences from fixed filenames with bounded size and ownership checks, reading and saving where the person left the Agent's surface (`drawer.json`: the drawer's width as a part of its display's, and whether the surface is a window, the only two values a request may say; the launcher is the one writer of that file, always as `{"fraction":…,"popped":…}` with `"fraction":null` for the width the drawer starts with), quick controls (the power words `suspend`, `reboot`, and `poweroff` become `power sleep`, `power restart`, and `power off`, which it asks the root helper for as the person, on a thread of its own, so the shell stays off the root helper's socket), and the person's launcher entries with the icons launcher entries name, drawn into bounded pixels. On the person's socket (`0700` directory, `0600` socket), it takes two requests from the person's user ID alone and refuses every other: `launch`, so `crowbar apps start` starts an app as the person's app outside any Lever thread's control group (the person's own start, or a thread's with `for: "person"`; a thread's own app starts on its own socket instead), and `save_drawer_place`, the same request as the shell's with the same checks and the same writer, so Lever Settings saves where the Agent's surface shows without writing the file itself. That socket offers no read of the place. `crowbar-launcher as-app PROGRAM [ARGS]` runs a program as the launcher starts an app, with the same environment and in the person's home; it changes no account, and only the person's may run it. Every app, and the bus itself, gets the bus's address, and what tells Qt and Chromium to offer the tree of their controls (`QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, `ACCESSIBILITY_ENABLED=1`; GTK 4 needs nothing).
+
+It checks its peers with `SO_PEERCRED`. On its sockets it takes one line of
+JSON and answers with one (`crowbar_ipc::line`). The environment it gives
+an app is `crowbar_person::app_environment`
+([`../person/`](../person/README.md)), which the unlock helper gives the
+keyring's daemon too.
+
+## The launcher service's `launch` request and person socket
+
+Both sockets accept `{"op":"launch","desktop":"<abs .desktop path>","args":[...]}`
+(`args` optional, defaulting to `[]`, at most 64 non-empty NUL-free file paths
+or links up to 4096 bytes each). `crowbar-launcher` refuses a link that is not
+a `file:` URI unless the desktop entry's `Exec=` has a `%u` or `%U` field code
+(or the entry is `DBusActivatable=true`), since `gio launch` would silently
+drop it. Files always pass: `gio launch` hands them to an `Exec=` with no
+field code as `%f`. It passes `--` before the desktop entry path and arguments
+to `gio launch` so a filename starting with `-` is never parsed as an option.
+
+Why a second socket at `/run/user/<uid>/crowbar-launcher/socket`:
+`/run/crowbar-launch/socket` stays owned by `root:crowbar-shell` (`0750`
+directory, `0660` socket) and refuses every account except `crowbar-shell` so
+no app can tamper with the shell's launcher channel or reach shell-only ops.
+`crowbar apps start` ([ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md))
+runs as the person's account — at a terminal, over SSH, or inside a Lever
+thread's control group ([ADR 0050](../../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md)) —
+and still needs Base's launcher service to start the app in the person's clean
+desktop environment and outside the thread's control group. The person socket
+lives in the person's private runtime directory (`0700` directory, `0600`
+socket), checks `SO_PEERCRED` against the person's UID alone, accepts up to
+64 KiB per line (`crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES`), and serves
+only `launch`. When `gio launch` fails, the refusal carries the bounded line
+`gio` itself wrote to the apps' log, so callers see what went wrong.
+
+## What it serves the shell
+
+The launcher also serves Viewer's fixed `wallpaper.rgba` preference through
+`wallpaper_info` (revision and dimensions) and `wallpaper_data` (pixels for
+that revision). These requests retain the shell-only peer check. The launcher
+opens the fixed configuration directory without following symlinks, requires
+a regular file owned by the person with one link, and validates dimensions
+and the exact length before reading pixels. A wallpaper is at most 4096 pixels
+on either side and 4,194,304 pixels total. The shared format is in
+[`crowbar-theme`](../../libs/crowbar-theme/src/wallpaper.rs); the data response
+is base64 so the request protocol remains one JSON line. Neither the shell
+nor the launcher decodes an image file or accepts a caller-supplied path.
+
+`launcher_entries` gives the shell the person's launcher entries and the
+icons launcher entries name ([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md)).
+It takes no argument, and keeps the shell-only peer check. The launcher
+service reads `~/.local/share/applications` through directory descriptors,
+following no symlink, and reads each `.desktop` file there that is a regular
+file the person owns, with one link, of at most 64 KiB of UTF-8, at most 1024
+of them, by file name. One the launcher would list, an application neither
+hidden nor kept from display, with a name, a way to start it, and its
+`TryExec` program on the person's `PATH`, comes back with its text and its
+full path, by which `launch` starts it, at most 64 of them. Any other comes
+back as its ID alone, marked hidden, so it still takes the place of a system
+entry of the same ID and takes none of the 64 places. A folder that is a
+symlink, or is not the person's, holds none, and the system's icons still
+come back.
+
+For each `Icon=` the listed entries name, and then each that the system's
+entries in `/usr/local/share/applications` and `/usr/share/applications`
+name but for hidden ones, it looks for a PNG or an SVG in the person's
+`~/.local/share/icons`, then `/usr/local/share/icons` and `/usr/share/icons`:
+in the hicolor theme's `scalable/apps`, then each of its PNG sizes, from 48
+up to 1024 and then down to 16, then as a file of its own; then in
+`/usr/share/pixmaps`. Or it takes the full path `Icon=` gives, if that is in
+the person's home or one of those icon folders, and nowhere else. A PNG file may
+be at most 1 MiB and 1024 pixels on a side, and an SVG file at most 256 KiB.
+In the system's folders, which only root may change, a symlink is followed
+to a file root owns. In the person's folder and on a full path no symlink is
+followed, and the file must be root's or the person's alone, with one link.
+An SVG is drawn with no fonts and nothing it links to, and a compressed one
+is refused. Each icon comes back drawn into 48 by 48 pixels of straight
+RGBA, base64, by its `Icon=` value, at most 128 of them.
+
+The request never holds the launcher service for long. It looks up at most
+512 icon names. A name found in no icon folder is remembered, and costs no
+lookup until a file is added to or removed from one of the folders it is
+looked for in. Each icon file is read and drawn on a thread of its own, so a
+read that stalls holds that thread and not the launcher service, and one
+reply waits for reading and drawing 300 ms in all. An icon not drawn by then
+is left out and counted in `deferred`; its drawing goes on, is not started
+again while it runs, and records what it drew, so a later reply has it. What
+is drawn is remembered for that version of its file. A file that cannot be
+read or drawn, whose reading and drawing took longer than 300 ms themselves,
+or whose thread ended in a panic, is remembered as such, and not tried
+again. At most four drawings run on after their replies stopped waiting;
+past that, none is started until one ends. A `TryExec` program is looked
+for only in the person's home and the system's `/usr`, `/bin`, and `/sbin`,
+which answer at once, by a path of plain names, one part at a time, following
+no link. A link at the end is read, not followed, and the program it names is
+looked for the same way, once; a relative name is taken from the link's own
+folder, each `..` it starts with taking one part off that folder. A look that would leave those folders, by a
+path elsewhere, a `..`, or a link, is not made: a full path is then taken to
+be there, so its entry is listed, and a folder on the `PATH` is passed over. The
+person's entries and the icon folders are still read on the launcher
+service's own thread, so a home on a file system that stalls can still hold
+it. The whole reply is at most 4 MiB. What does not fit is left out, and
+`omitted` counts the entries left out for the reply's bounds.
+
+## Build and test
+
+Base's build builds it in its Void build root with the compositor and the
+apps, and CI runs its tests. On a host with Rust:
+
+```sh
+cargo test --locked -p crowbar-launcher
+```
+
+The tests need no root, and serve real sockets in the system's temporary
+directory. One test starts a real session bus with the host's
+`dbus-daemon`, kills it, and sees it started again. It runs only with
+`CROWBAR_HOST_BUS_TESTS=1`, which CI sets, and otherwise prints that it
+skipped. Its bus has a configuration of its own that activates nothing, and
+its runtime directory is a temporary one.

@@ -4,7 +4,9 @@
 use crate::actions::ActionPermission;
 use crate::harness::{EffortOption, HarnessCommand, ModelCatalog, ModelOption};
 use crate::mcp;
-use crowbar_ipc::protocol::{RequestQuestion, RequestQuestionOption};
+use crowbar_protocol::lever::{
+    MCP_TOOL_PREFIX, RequestQuestion, RequestQuestionOption, TOOL_PREFIX, prefixed_tool_name,
+};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -207,16 +209,16 @@ pub(crate) fn parse_initialize_commands(init: &Value) -> Vec<HarnessCommand> {
 }
 
 /// Extracts the bare CrowbarOS MCP tool name when `raw` names a tool on
-/// Lever's registered `crowbar` MCP server (`mcp__crowbar__<name>`).
+/// Lever's registered MCP server ([`MCP_TOOL_PREFIX`], then the name).
 pub(crate) fn crowbar_mcp_tool_name(raw: &str) -> Option<&str> {
-    raw.strip_prefix("mcp__crowbar__").filter(|s| !s.is_empty())
+    raw.strip_prefix(MCP_TOOL_PREFIX).filter(|s| !s.is_empty())
 }
 
 /// Normalizes a Claude Code tool name so internal `mcp__` prefixes never cross
 /// Lever's wire protocol and Crowbar Share/input matchers recognize `crowbar_*`.
 pub(crate) fn normalize_tool_name(raw: &str) -> String {
     if let Some(tool) = crowbar_mcp_tool_name(raw) {
-        return format!("{}_{}", mcp::MCP_SERVER_NAME, tool);
+        return prefixed_tool_name(tool);
     }
     if let Some(rest) = raw.strip_prefix("mcp__") {
         return format!("mcp_{}", rest.replace("__", "_"));
@@ -224,7 +226,7 @@ pub(crate) fn normalize_tool_name(raw: &str) -> String {
     raw.to_string()
 }
 
-/// Returns `true` when `mcp__crowbar__<tool>` is read-only or guarded by
+/// Returns `true` when Lever's MCP tool `tool` is read-only or guarded by
 /// Fulcrum / root elevation so Claude Code should never prompt a second time.
 pub(crate) fn should_auto_allow_crowbar_mcp(tool: &str, action_permissions: &[ActionPermission]) -> bool {
     if matches!(
@@ -293,7 +295,7 @@ pub(crate) fn format_tool_call(
     display_name: Option<&str>,
 ) -> FormattedTool {
     if let Some(tool) = crowbar_mcp_tool_name(raw_tool_name) {
-        let title = format!("{}_{}", mcp::MCP_SERVER_NAME, tool);
+        let title = prefixed_tool_name(tool);
         let kind = if matches!(
             tool,
             mcp::TOOL_DESKTOP_CONTEXT
@@ -331,7 +333,7 @@ pub(crate) fn format_tool_call(
                 .or_else(|| cmd.as_deref().map(|c| bounded_single_line(c, 140)))
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "Run command".to_string());
-            let detail = cmd.map(|c| crate::acp::format::truncate_detail_lines(c.trim_end()));
+            let detail = cmd.map(|c| crate::format::truncate_detail_lines(c.trim_end()));
             FormattedTool {
                 kind: "command",
                 title,
@@ -349,7 +351,7 @@ pub(crate) fn format_tool_call(
                 .get("new_string")
                 .or_else(|| input.get("newString"))
                 .and_then(Value::as_str);
-            let detail = new.map(|n| crate::acp::format::line_diff(old, n));
+            let detail = new.map(|n| crate::format::line_diff(old, n));
             let title = path.clone().unwrap_or_else(|| "Edit file".to_string());
             FormattedTool {
                 kind: "edit",
@@ -372,11 +374,11 @@ pub(crate) fn format_tool_call(
                         .or_else(|| edit.get("newString"))
                         .and_then(Value::as_str)
                     {
-                        hunks.push(crate::acp::format::line_diff(old, new));
+                        hunks.push(crate::format::line_diff(old, new));
                     }
                 }
             }
-            let detail = (!hunks.is_empty()).then(|| crate::acp::format::truncate_detail_lines(&hunks.join("\n")));
+            let detail = (!hunks.is_empty()).then(|| crate::format::truncate_detail_lines(&hunks.join("\n")));
             let title = path.clone().unwrap_or_else(|| "Edit file".to_string());
             FormattedTool {
                 kind: "edit",
@@ -388,7 +390,7 @@ pub(crate) fn format_tool_call(
         "Write" => {
             let path = input_str(input, &["file_path", "path", "filePath"]).map(str::to_string);
             let content = input.get("content").and_then(Value::as_str);
-            let detail = content.map(|c| crate::acp::format::line_diff(None, c));
+            let detail = content.map(|c| crate::format::line_diff(None, c));
             let title = path.clone().unwrap_or_else(|| "Write file".to_string());
             FormattedTool {
                 kind: "edit",
@@ -400,7 +402,7 @@ pub(crate) fn format_tool_call(
         "NotebookEdit" => {
             let path = input_str(input, &["notebook_path", "path", "file_path"]).map(str::to_string);
             let source = input.get("new_source").and_then(Value::as_str);
-            let detail = source.map(|s| crate::acp::format::line_diff(None, s));
+            let detail = source.map(|s| crate::format::line_diff(None, s));
             let title = path.clone().unwrap_or_else(|| "Edit notebook".to_string());
             FormattedTool {
                 kind: "edit",
@@ -501,7 +503,7 @@ fn crowbar_tool_detail(input: &Value) -> Option<String> {
     if let Some(direct) = input_str(input, &["command", "path", "file_path", "url", "query", "code"]) {
         let cleaned = crate::fulcrum::strip_share_fences(direct);
         let trimmed = cleaned.trim_end();
-        return (!trimmed.is_empty()).then(|| crate::acp::format::truncate_detail_lines(trimmed));
+        return (!trimmed.is_empty()).then(|| crate::format::truncate_detail_lines(trimmed));
     }
     let obj = input.as_object()?;
     if obj.is_empty() {
@@ -510,7 +512,7 @@ fn crowbar_tool_detail(input: &Value) -> Option<String> {
     let rendered = serde_json::to_string_pretty(input).ok()?;
     let cleaned = crate::fulcrum::strip_share_fences(&rendered);
     let trimmed = cleaned.trim();
-    (!trimmed.is_empty()).then(|| crate::acp::format::truncate_detail_lines(trimmed))
+    (!trimmed.is_empty()).then(|| crate::format::truncate_detail_lines(trimmed))
 }
 
 /// Extracts sanitized output detail from a Claude Code `tool_result` block
@@ -547,7 +549,7 @@ pub(crate) fn format_tool_result_detail(title: &str, content: Option<&Value>, is
     } else {
         trimmed.to_string()
     };
-    Some(crate::acp::format::truncate_detail_lines(&bounded))
+    Some(crate::format::truncate_detail_lines(&bounded))
 }
 
 /// Parsed structure for an inbound Claude Code `AskUserQuestion` request.
@@ -764,7 +766,7 @@ pub(crate) fn format_exit_plan_mode(
             tracked_plan_files
                 .get(p)
                 .or_else(|| {
-                    let norm = super::normalize_lexical(Path::new(p));
+                    let norm = crate::sys::normalize_lexical(Path::new(p));
                     tracked_plan_files.get(norm.to_string_lossy().as_ref())
                 })
                 .cloned()
@@ -773,16 +775,16 @@ pub(crate) fn format_exit_plan_mode(
     let body = direct
         .or_else(from_disk)
         .or_else(from_tracked)
-        .map(|text| crate::acp::format::truncate_detail_lines(&text));
+        .map(|text| crate::format::truncate_detail_lines(&text));
     ("Approve this plan?".to_string(), body)
 }
 
-/// Scrubs Claude Code internal IDs and `mcp__crowbar__` prefixes from text
+/// Scrubs Claude Code internal IDs and [`MCP_TOOL_PREFIX`] prefixes from text
 /// shown to the person or persisted in Lever's store.
 pub(crate) fn redact_claude_text(input: &str, known_ids: Vec<&str>) -> String {
-    let mut out = crate::acp::format::redact_ids(input, known_ids);
-    if out.contains("mcp__crowbar__") {
-        out = out.replace("mcp__crowbar__", "crowbar_");
+    let mut out = crate::format::redact_ids(input, known_ids);
+    if out.contains(MCP_TOOL_PREFIX) {
+        out = out.replace(MCP_TOOL_PREFIX, TOOL_PREFIX);
     }
     out
 }

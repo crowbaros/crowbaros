@@ -5,8 +5,9 @@
 //! `net.connman.iwd.Agent` D-Bus callback and are never written to logs, error
 //! strings, files, or command-line arguments.
 
-pub use crate::dbus_props::ManagedObjects;
+pub(crate) use crate::dbus_props::ManagedObjects;
 use crate::dbus_props::{PropMap, fetch_managed_objects, get_bool, get_object_path, get_string, is_service_missing};
+use crowbar_actions::iwd;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -15,18 +16,18 @@ use std::sync::Mutex;
 use zbus::blocking::{Connection, Proxy};
 use zvariant::{ObjectPath, OwnedObjectPath};
 
-const IWD_DEST: &str = "net.connman.iwd";
+const IWD_DEST: &str = iwd::BUS_NAME;
 const IWD_AGENT_PATH: &str = "/com/crowbaros/StudioSettings/IwdAgent";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinkState {
+pub(crate) enum LinkState {
     Up,
     Down,
     Unknown,
 }
 
 impl LinkState {
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Up => "Connected",
             Self::Down => "Disconnected",
@@ -36,15 +37,15 @@ impl LinkState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EthernetInterface {
-    pub name: String,
-    pub state: LinkState,
-    pub addresses: Vec<String>,
-    pub mac: Option<String>,
+pub(crate) struct EthernetInterface {
+    pub(crate) name: String,
+    pub(crate) state: LinkState,
+    pub(crate) addresses: Vec<String>,
+    pub(crate) mac: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WifiSecurity {
+pub(crate) enum WifiSecurity {
     Open,
     Psk,
     Enterprise,
@@ -52,7 +53,7 @@ pub enum WifiSecurity {
 }
 
 impl WifiSecurity {
-    pub fn from_iwd(kind: &str) -> Self {
+    pub(crate) fn from_iwd(kind: &str) -> Self {
         match kind.to_ascii_lowercase().as_str() {
             "open" => Self::Open,
             "psk" | "wep" => Self::Psk,
@@ -61,7 +62,7 @@ impl WifiSecurity {
         }
     }
 
-    pub fn label(&self) -> &'static str {
+    pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::Open => "Open",
             Self::Psk => "WPA",
@@ -70,25 +71,25 @@ impl WifiSecurity {
         }
     }
 
-    pub fn needs_passphrase(&self) -> bool {
+    pub(crate) fn needs_passphrase(&self) -> bool {
         matches!(self, Self::Psk)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WifiNetwork {
-    pub path: String,
-    pub ssid: String,
-    pub security: WifiSecurity,
+pub(crate) struct WifiNetwork {
+    pub(crate) path: String,
+    pub(crate) ssid: String,
+    pub(crate) security: WifiSecurity,
     /// Signal strength in dBm (converted from iwd's hundredths of dBm).
-    pub signal_dbm: Option<i16>,
-    pub connected: bool,
-    pub known: bool,
-    pub known_network_path: Option<String>,
+    pub(crate) signal_dbm: Option<i16>,
+    pub(crate) connected: bool,
+    pub(crate) known: bool,
+    pub(crate) known_network_path: Option<String>,
 }
 
 impl WifiNetwork {
-    pub fn signal_label(&self) -> String {
+    pub(crate) fn signal_label(&self) -> String {
         match self.signal_dbm {
             Some(dbm) => format!("{dbm} dBm · {}", signal_quality(dbm)),
             None => "Signal unknown".into(),
@@ -96,7 +97,7 @@ impl WifiNetwork {
     }
 }
 
-pub fn signal_quality(dbm: i16) -> &'static str {
+pub(crate) fn signal_quality(dbm: i16) -> &'static str {
     if dbm >= -55 {
         "Excellent"
     } else if dbm >= -67 {
@@ -109,36 +110,36 @@ pub fn signal_quality(dbm: i16) -> &'static str {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WifiStation {
-    pub device_path: String,
-    pub device_name: String,
-    pub powered: bool,
-    pub state: String,
-    pub scanning: bool,
-    pub connected_ssid: Option<String>,
-    pub addresses: Vec<String>,
-    pub networks: Vec<WifiNetwork>,
+pub(crate) struct WifiStation {
+    pub(crate) device_path: String,
+    pub(crate) device_name: String,
+    pub(crate) powered: bool,
+    pub(crate) state: String,
+    pub(crate) scanning: bool,
+    pub(crate) connected_ssid: Option<String>,
+    pub(crate) addresses: Vec<String>,
+    pub(crate) networks: Vec<WifiNetwork>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WifiState {
+pub(crate) enum WifiState {
     Available(WifiStation),
     Unavailable(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NetworkSnapshot {
-    pub ethernet: Vec<EthernetInterface>,
-    pub wifi: WifiState,
+pub(crate) struct NetworkSnapshot {
+    pub(crate) ethernet: Vec<EthernetInterface>,
+    pub(crate) wifi: WifiState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NetworkError {
+pub(crate) enum NetworkError {
     Failed(String),
 }
 
 impl NetworkError {
-    pub fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         match self {
             Self::Failed(msg) => msg,
         }
@@ -146,7 +147,7 @@ impl NetworkError {
 }
 
 /// Port abstracting OS network inspection (`ip -j`) and Wi-Fi management (`iwd` D-Bus).
-pub trait NetworkBackend: Send + Sync {
+pub(crate) trait NetworkBackend: Send + Sync {
     fn fetch(&self) -> NetworkSnapshot;
     fn scan(&self, device_path: &str) -> Result<(), NetworkError>;
     fn connect(&self, network_path: &str, passphrase: Option<String>) -> Result<(), NetworkError>;
@@ -156,7 +157,7 @@ pub trait NetworkBackend: Send + Sync {
 
 /// Live OS implementation backed by `ip -j` and `net.connman.iwd`.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct SystemNetworkBackend;
+pub(crate) struct SystemNetworkBackend;
 
 impl NetworkBackend for SystemNetworkBackend {
     fn fetch(&self) -> NetworkSnapshot {
@@ -208,15 +209,15 @@ struct IpAddrInfoJson {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InterfaceInfo {
-    pub name: String,
-    pub state: LinkState,
-    pub addresses: Vec<String>,
-    pub mac: Option<String>,
-    pub is_wireless: bool,
+pub(crate) struct InterfaceInfo {
+    pub(crate) name: String,
+    pub(crate) state: LinkState,
+    pub(crate) addresses: Vec<String>,
+    pub(crate) mac: Option<String>,
+    pub(crate) is_wireless: bool,
 }
 
-pub fn parse_ip_addr_json(raw: &str, wireless_ifaces: &HashSet<String>) -> Result<Vec<InterfaceInfo>, String> {
+pub(crate) fn parse_ip_addr_json(raw: &str, wireless_ifaces: &HashSet<String>) -> Result<Vec<InterfaceInfo>, String> {
     let links: Vec<IpLinkJson> =
         serde_json::from_str(raw).map_err(|e| format!("Could not parse `ip -j addr` output: {e}"))?;
     let mut out = Vec::new();
@@ -283,17 +284,14 @@ fn fetch_interfaces(extra_wireless: &HashSet<String>) -> Vec<InterfaceInfo> {
     parse_ip_addr_json(&stdout, &wireless).unwrap_or_default()
 }
 
-pub fn parse_iwd_objects(
+pub(crate) fn parse_iwd_objects(
     objects: &ManagedObjects,
     ordered_signals: &HashMap<String, i16>,
     iface_addrs: &HashMap<String, Vec<String>>,
 ) -> WifiState {
     let mut stations: Vec<(&str, &PropMap, &PropMap)> = Vec::new();
     for (path, ifaces) in objects {
-        if let (Some(device), Some(station)) = (
-            ifaces.get("net.connman.iwd.Device"),
-            ifaces.get("net.connman.iwd.Station"),
-        ) {
+        if let (Some(device), Some(station)) = (ifaces.get(iwd::DEVICE_INTERFACE), ifaces.get(iwd::STATION_INTERFACE)) {
             stations.push((path.as_str(), device, station));
         }
     }
@@ -303,31 +301,32 @@ pub fn parse_iwd_objects(
         return WifiState::Unavailable("No Wi-Fi adapter detected on this machine.".into());
     };
 
-    let device_name = get_string(device_props, "Name").unwrap_or_else(|| "wlan0".into());
-    let powered = get_bool(device_props, "Powered").unwrap_or(true);
-    let state = get_string(station_props, "State").unwrap_or_else(|| "disconnected".into());
-    let scanning = get_bool(station_props, "Scanning").unwrap_or(false);
-    let connected_path = get_object_path(station_props, "ConnectedNetwork");
+    let device_name = get_string(device_props, iwd::DEVICE_NAME).unwrap_or_else(|| "wlan0".into());
+    let powered = get_bool(device_props, iwd::DEVICE_POWERED).unwrap_or(true);
+    let state = get_string(station_props, iwd::STATION_STATE).unwrap_or_else(|| "disconnected".into());
+    let scanning = get_bool(station_props, iwd::STATION_SCANNING).unwrap_or(false);
+    let connected_path = get_object_path(station_props, iwd::STATION_CONNECTED_NETWORK);
 
     let mut networks = Vec::new();
     let mut connected_ssid = None;
     for (path, ifaces) in objects {
-        let Some(net_props) = ifaces.get("net.connman.iwd.Network") else {
+        let Some(net_props) = ifaces.get(iwd::NETWORK_INTERFACE) else {
             continue;
         };
-        if let Some(net_dev) = get_object_path(net_props, "Device")
+        if let Some(net_dev) = get_object_path(net_props, iwd::NETWORK_DEVICE)
             && net_dev != device_path
         {
             continue;
         }
-        let Some(ssid) = get_string(net_props, "Name") else {
+        let Some(ssid) = get_string(net_props, iwd::NETWORK_NAME) else {
             continue;
         };
-        let security = WifiSecurity::from_iwd(&get_string(net_props, "Type").unwrap_or_else(|| "psk".into()));
-        let known_network_path = get_object_path(net_props, "KnownNetwork");
+        let security =
+            WifiSecurity::from_iwd(&get_string(net_props, iwd::NETWORK_TYPE).unwrap_or_else(|| "psk".into()));
+        let known_network_path = get_object_path(net_props, iwd::NETWORK_KNOWN_NETWORK);
         let known = known_network_path.is_some();
-        let connected =
-            get_bool(net_props, "Connected").unwrap_or(false) || connected_path.as_deref() == Some(path.as_str());
+        let connected = get_bool(net_props, iwd::NETWORK_CONNECTED).unwrap_or(false)
+            || connected_path.as_deref() == Some(path.as_str());
         if connected {
             connected_ssid = Some(ssid.clone());
         }
@@ -364,20 +363,21 @@ pub fn parse_iwd_objects(
     })
 }
 
-pub fn map_iwd_error(raw: &str) -> String {
+pub(crate) fn map_iwd_error(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("serviceunknown") || lower.contains("namehasnoowner") {
         "Wi-Fi service (iwd) is not running.".into()
-    } else if lower.contains("net.connman.iwd.inprogress") {
-        "A Wi-Fi operation is already in progress.".into()
-    } else if lower.contains("net.connman.iwd.busy") {
-        "Wi-Fi adapter is busy. Try again in a moment.".into()
-    } else if lower.contains("net.connman.iwd.invalidarguments") || lower.contains("net.connman.iwd.invalidformat") {
-        "Passphrase format was rejected by the network.".into()
-    } else if lower.contains("net.connman.iwd.canceled") || lower.contains("net.connman.iwd.aborted") {
-        "Wi-Fi connection was canceled.".into()
-    } else if lower.contains("net.connman.iwd.failed") {
-        "Could not connect to this Wi-Fi network. Check the passphrase and signal.".into()
+    } else if let Some(error) = iwd::NamedError::named_in(raw) {
+        match error {
+            iwd::NamedError::InProgress => "A Wi-Fi operation is already in progress.",
+            iwd::NamedError::Busy => "Wi-Fi adapter is busy. Try again in a moment.",
+            iwd::NamedError::InvalidArguments | iwd::NamedError::InvalidFormat => {
+                "Passphrase format was rejected by the network."
+            }
+            iwd::NamedError::Canceled | iwd::NamedError::Aborted => "Wi-Fi connection was canceled.",
+            iwd::NamedError::Failed => "Could not connect to this Wi-Fi network. Check the passphrase and signal.",
+        }
+        .into()
     } else if lower.contains("accessdenied") || lower.contains("permission") {
         "Permission denied by iwd. Your account must belong to the netdev group.".into()
     } else {
@@ -385,13 +385,13 @@ pub fn map_iwd_error(raw: &str) -> String {
     }
 }
 
-pub fn fetch_network() -> NetworkSnapshot {
+pub(crate) fn fetch_network() -> NetworkSnapshot {
     let mut iwd_device_names = HashSet::new();
     let iwd_data = fetch_iwd_raw();
     if let Ok((objects, _)) = &iwd_data {
         for ifaces in objects.values() {
-            if let Some(dev) = ifaces.get("net.connman.iwd.Device")
-                && let Some(name) = get_string(dev, "Name")
+            if let Some(dev) = ifaces.get(iwd::DEVICE_INTERFACE)
+                && let Some(name) = get_string(dev, iwd::DEVICE_NAME)
             {
                 iwd_device_names.insert(name);
             }
@@ -433,9 +433,10 @@ fn fetch_iwd_raw() -> Result<(ManagedObjects, HashMap<String, i16>), String> {
 
     let mut ordered = HashMap::new();
     for (path, ifaces) in &objects {
-        if ifaces.contains_key("net.connman.iwd.Station")
-            && let Ok(station_proxy) = Proxy::new(&conn, IWD_DEST, path.as_str(), "net.connman.iwd.Station")
-            && let Ok(list) = station_proxy.call::<_, _, Vec<(OwnedObjectPath, i16)>>("GetOrderedNetworks", &())
+        if ifaces.contains_key(iwd::STATION_INTERFACE)
+            && let Ok(station_proxy) = Proxy::new(&conn, IWD_DEST, path.as_str(), iwd::STATION_INTERFACE)
+            && let Ok(list) =
+                station_proxy.call::<_, _, Vec<(OwnedObjectPath, i16)>>(iwd::STATION_GET_ORDERED_NETWORKS, &())
         {
             for (net_path, strength) in list {
                 ordered.insert(net_path.as_str().to_string(), strength);
@@ -446,32 +447,32 @@ fn fetch_iwd_raw() -> Result<(ManagedObjects, HashMap<String, i16>), String> {
     Ok((objects, ordered))
 }
 
-pub fn scan_wifi(device_path: &str) -> Result<(), NetworkError> {
+pub(crate) fn scan_wifi(device_path: &str) -> Result<(), NetworkError> {
     let conn = Connection::system().map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
-    let proxy = Proxy::new(&conn, IWD_DEST, device_path, "net.connman.iwd.Station")
+    let proxy = Proxy::new(&conn, IWD_DEST, device_path, iwd::STATION_INTERFACE)
         .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
-    match proxy.call::<_, _, ()>("Scan", &()) {
+    match proxy.call::<_, _, ()>(iwd::STATION_SCAN, &()) {
         Ok(()) => Ok(()),
         Err(err) if err.to_string().contains("InProgress") => Ok(()),
         Err(err) => Err(NetworkError::Failed(map_iwd_error(&err.to_string()))),
     }
 }
 
-pub fn disconnect_wifi(device_path: &str) -> Result<(), NetworkError> {
+pub(crate) fn disconnect_wifi(device_path: &str) -> Result<(), NetworkError> {
     let conn = Connection::system().map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
-    let proxy = Proxy::new(&conn, IWD_DEST, device_path, "net.connman.iwd.Station")
+    let proxy = Proxy::new(&conn, IWD_DEST, device_path, iwd::STATION_INTERFACE)
         .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
     proxy
-        .call::<_, _, ()>("Disconnect", &())
+        .call::<_, _, ()>(iwd::STATION_DISCONNECT, &())
         .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))
 }
 
-pub fn forget_wifi(known_network_path: &str) -> Result<(), NetworkError> {
+pub(crate) fn forget_wifi(known_network_path: &str) -> Result<(), NetworkError> {
     let conn = Connection::system().map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
-    let proxy = Proxy::new(&conn, IWD_DEST, known_network_path, "net.connman.iwd.KnownNetwork")
+    let proxy = Proxy::new(&conn, IWD_DEST, known_network_path, iwd::KNOWN_NETWORK_INTERFACE)
         .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
     proxy
-        .call::<_, _, ()>("Forget", &())
+        .call::<_, _, ()>(iwd::KNOWN_NETWORK_FORGET, &())
         .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))
 }
 
@@ -487,21 +488,26 @@ impl IwdPassphraseAgent {
         }
     }
 
-    fn request_passphrase(&self, _network: ObjectPath<'_>) -> zbus::fdo::Result<String> {
-        let mut guard = self.passphrase.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    fn request_passphrase(&self, network: ObjectPath<'_>) -> zbus::fdo::Result<String> {
+        let _ = network;
+        let mut guard = self
+            .passphrase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard
             .take()
             .ok_or_else(|| zbus::fdo::Error::Failed("No passphrase supplied".into()))
     }
 
-    fn cancel(&self, _reason: String) {
+    fn cancel(&self, reason: String) {
+        let _ = reason;
         if let Ok(mut guard) = self.passphrase.lock() {
             guard.take();
         }
     }
 }
 
-pub fn connect_wifi(network_path: &str, passphrase: Option<String>) -> Result<(), NetworkError> {
+pub(crate) fn connect_wifi(network_path: &str, passphrase: Option<String>) -> Result<(), NetworkError> {
     let conn = Connection::system().map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
 
     let mut agent_registered = false;
@@ -512,24 +518,24 @@ pub fn connect_wifi(network_path: &str, passphrase: Option<String>) -> Result<()
         conn.object_server()
             .at(IWD_AGENT_PATH, agent)
             .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
-        let mgr = Proxy::new(&conn, IWD_DEST, "/net/connman/iwd", "net.connman.iwd.AgentManager")
+        let mgr = Proxy::new(&conn, IWD_DEST, iwd::AGENT_MANAGER_PATH, iwd::AGENT_MANAGER_INTERFACE)
             .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
         let path =
             ObjectPath::try_from(IWD_AGENT_PATH).map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
-        mgr.call::<_, _, ()>("RegisterAgent", &(path,))
+        mgr.call::<_, _, ()>(iwd::AGENT_MANAGER_REGISTER_AGENT, &(path,))
             .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
         agent_registered = true;
     }
 
-    let net_proxy = Proxy::new(&conn, IWD_DEST, network_path, "net.connman.iwd.Network")
+    let net_proxy = Proxy::new(&conn, IWD_DEST, network_path, iwd::NETWORK_INTERFACE)
         .map_err(|e| NetworkError::Failed(map_iwd_error(&e.to_string())))?;
-    let connect_result = net_proxy.call::<_, _, ()>("Connect", &());
+    let connect_result = net_proxy.call::<_, _, ()>(iwd::NETWORK_CONNECT, &());
 
     if agent_registered {
-        if let Ok(mgr) = Proxy::new(&conn, IWD_DEST, "/net/connman/iwd", "net.connman.iwd.AgentManager")
+        if let Ok(mgr) = Proxy::new(&conn, IWD_DEST, iwd::AGENT_MANAGER_PATH, iwd::AGENT_MANAGER_INTERFACE)
             && let Ok(path) = ObjectPath::try_from(IWD_AGENT_PATH)
         {
-            let _ = mgr.call::<_, _, ()>("UnregisterAgent", &(path,));
+            let _ = mgr.call::<_, _, ()>(iwd::AGENT_MANAGER_UNREGISTER_AGENT, &(path,));
         }
         let _ = conn.object_server().remove::<IwdPassphraseAgent, _>(IWD_AGENT_PATH);
     }
@@ -541,6 +547,12 @@ pub fn connect_wifi(network_path: &str, passphrase: Option<String>) -> Result<()
 mod tests {
     use super::*;
     use zvariant::{OwnedValue, Value};
+
+    #[test]
+    fn the_passphrase_agent_serves_the_interface_iwd_calls() {
+        use zbus::object_server::Interface;
+        assert_eq!(IwdPassphraseAgent::name().as_str(), iwd::AGENT_INTERFACE);
+    }
 
     fn owned_str(s: &str) -> OwnedValue {
         Value::from(s).try_to_owned().unwrap()
@@ -673,5 +685,81 @@ mod tests {
         assert!(err.contains("Could not connect"));
         assert!(map_iwd_error("org.freedesktop.DBus.Error.AccessDenied").contains("netdev"));
         assert!(map_iwd_error("org.freedesktop.DBus.Error.ServiceUnknown").contains("iwd"));
+    }
+
+    #[test]
+    fn every_error_iwd_names_is_told_to_the_person_in_these_words() {
+        const NOT_RUNNING: &str = "Wi-Fi service (iwd) is not running.";
+        const IN_PROGRESS: &str = "A Wi-Fi operation is already in progress.";
+        const BUSY: &str = "Wi-Fi adapter is busy. Try again in a moment.";
+        const REJECTED: &str = "Passphrase format was rejected by the network.";
+        const CANCELED: &str = "Wi-Fi connection was canceled.";
+        const FAILED: &str = "Could not connect to this Wi-Fi network. Check the passphrase and signal.";
+        const DENIED: &str = "Permission denied by iwd. Your account must belong to the netdev group.";
+        const OTHER: &str = "Wi-Fi request failed. Try refreshing the network list.";
+
+        for (name, said) in [
+            ("net.connman.iwd.InProgress", IN_PROGRESS),
+            ("net.connman.iwd.Busy", BUSY),
+            ("net.connman.iwd.InvalidArguments", REJECTED),
+            ("net.connman.iwd.InvalidFormat", REJECTED),
+            ("net.connman.iwd.Canceled", CANCELED),
+            ("net.connman.iwd.Aborted", CANCELED),
+            ("net.connman.iwd.Failed", FAILED),
+        ] {
+            for raw in [
+                name.to_owned(),
+                name.to_ascii_lowercase(),
+                name.to_ascii_uppercase(),
+                format!("{name}: Operation failed"),
+                format!("connecting ended with {name}"),
+                format!("{name}Again"),
+                format!("x{name}"),
+            ] {
+                assert_eq!(map_iwd_error(&raw), said, "{raw:?}");
+            }
+        }
+
+        for (raw, said) in [
+            ("", OTHER),
+            ("net.connman.iwd", OTHER),
+            ("net.connman.iwd.", OTHER),
+            ("net.connman.Failed", OTHER),
+            ("net.connman.iwd.Fail", OTHER),
+            ("net.connman.iwd.NotConnected", OTHER),
+            ("net.connman.iwd.NoAgent", OTHER),
+            ("net.connman.iwd. Failed", OTHER),
+            ("net.connman.iwdx.Failed", OTHER),
+            ("net.connman.iwd.Error.Failed", OTHER),
+            ("net.connman.iwd.Agent.Error.Canceled", OTHER),
+            ("net.connman.iwd.FA\u{130}LED", OTHER),
+            ("org.bluez.Error.Failed", OTHER),
+            ("org.bluez.Error.InProgress", OTHER),
+            ("org.freedesktop.DBus.Error.NoReply", OTHER),
+            ("org.freedesktop.DBus.Error.ServiceUnknown", NOT_RUNNING),
+            ("org.freedesktop.DBus.Error.NameHasNoOwner", NOT_RUNNING),
+            ("ORG.FREEDESKTOP.DBUS.ERROR.NAMEHASNOOWNER", NOT_RUNNING),
+            (
+                "org.freedesktop.DBus.Error.ServiceUnknown: net.connman.iwd.Failed",
+                NOT_RUNNING,
+            ),
+            ("org.freedesktop.DBus.Error.AccessDenied", DENIED),
+            ("Permission denied", DENIED),
+            ("net.connman.iwd.Failed: permission", FAILED),
+            ("net.connman.iwd.Busy: AccessDenied", BUSY),
+            ("net.connman.iwd.Failed, then net.connman.iwd.InProgress", IN_PROGRESS),
+            ("net.connman.iwd.Failed, then net.connman.iwd.Busy", BUSY),
+            ("net.connman.iwd.Busy, then net.connman.iwd.InProgress", IN_PROGRESS),
+            ("net.connman.iwd.Aborted, then net.connman.iwd.InvalidFormat", REJECTED),
+            (
+                "net.connman.iwd.Canceled, then net.connman.iwd.InvalidArguments",
+                REJECTED,
+            ),
+            ("net.connman.iwd.InvalidFormat, then net.connman.iwd.Busy", BUSY),
+            ("net.connman.iwd.Failed, then net.connman.iwd.Aborted", CANCELED),
+            ("net.connman.iwd.Failed, then net.connman.iwd.Canceled", CANCELED),
+        ] {
+            assert_eq!(map_iwd_error(raw), said, "{raw:?}");
+        }
     }
 }

@@ -1,0 +1,5 @@
+{
+  "op": "bind_share",
+  "from": "pending:1a2b-1",
+  "thread": "t-ba9876543210"
+}

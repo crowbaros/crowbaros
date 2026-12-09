@@ -5,8 +5,8 @@
 //! only when `CROWBAR_SHELL` names the binary. From `compositor/`:
 //!
 //! ```sh
-//! (cd ../apps/shell && python3 packaging/prepare-gpui.py && cargo build)
-//! CROWBAR_SHELL=$PWD/../apps/shell/target/debug/crowbaros-shell \
+//! (cd .. && python3 third_party/gpui/packaging/prepare-gpui.py && cargo build -p crowbaros-shell)
+//! CROWBAR_SHELL=$PWD/../target/debug/crowbaros-shell \
 //!     cargo test --test shell_outputs
 //! ```
 //!
@@ -38,7 +38,6 @@ fn start_shell(compositor: &Compositor, binary: &str, log: &Path) -> Child {
         .env("CROWBAR_SHELL_CONTROL_FD", control.as_raw_fd().to_string())
         // GPUI picks its Wayland backend by WAYLAND_DISPLAY while connecting via WAYLAND_SOCKET.
         .env("WAYLAND_DISPLAY", "wayland-unused")
-        .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
         .env("RUST_LOG", "crowbaros_shell=info")
         .env("RUST_BACKTRACE", "1")
         .stdin(Stdio::null())
@@ -63,13 +62,12 @@ fn wait_for(what: &str, shell: &mut Child, log: &Path, mut probe: impl FnMut() -
     let deadline = Instant::now() + Duration::from_secs(30);
     while !probe() {
         let stopped = shell.try_wait().unwrap();
-        if stopped.is_some() || Instant::now() > deadline {
-            panic!(
-                "{what} never happened; the shell {}:\n{}",
-                stopped.map_or("is still running".into(), |status| format!("stopped: {status}")),
-                std::fs::read_to_string(log).unwrap_or_default()
-            );
-        }
+        assert!(
+            stopped.is_none() && Instant::now() <= deadline,
+            "{what} never happened; the shell {}:\n{}",
+            stopped.map_or("is still running".into(), |status| format!("stopped: {status}")),
+            std::fs::read_to_string(log).unwrap_or_default()
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }

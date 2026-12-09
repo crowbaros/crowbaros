@@ -7,223 +7,86 @@
 //! cannot be read or fails validation leaves the last good settings in place
 //! and records why.
 
-use crate::harness::{self, HarnessConfig, HarnessDialect};
-use crate::sys;
-use crate::watcher::{StoreWatcher, WatchSpec};
-use crowbar_ipc::protocol::{
-    HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, NewThreadStart, SecretValue, TitleModel,
+use crate::factory;
+use crate::harness::{self, HarnessConfig};
+use crate::watcher::StoreWatcher;
+use crowbar_fs::dir_watcher::Target;
+use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
+pub use crowbar_protocol::lever::is_valid_instance_id;
+use crowbar_protocol::lever::{
+    HarnessInstanceConfig, HarnessKind, NewThreadStart, SETTINGS_FILE_NAME, STARTING_MODES, SecretValue, TitleModel,
+    expand_tilde,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
-use std::fs::OpenOptions;
-use std::io::{ErrorKind, Read, Write};
+use std::collections::HashSet;
 use std::os::fd::RawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-/// Fixed instance ID for the built-in OpenCode harness (ADR 0062).
-pub const OPENCODE_INSTANCE_ID: &str = "opencode";
-/// Fixed instance ID for the built-in Claude Code harness (ADR 0062).
-pub const CLAUDE_CODE_INSTANCE_ID: &str = "claude-code";
-/// Base's bundled OpenCode binary path.
-pub const BASE_OPENCODE_PROGRAM: &str = "/usr/local/bin/opencode";
-/// Default Claude Code binary path installed by its recipe (`claude-code.toml`).
-pub const DEFAULT_CLAUDE_CODE_PROGRAM: &str = "~/.local/bin/claude";
-/// Default accent colour for OpenCode (CrowbarOS Ice).
-pub const DEFAULT_OPENCODE_ACCENT: &str = "#49D7E8";
-/// Default accent colour for Claude Code.
-pub const DEFAULT_CLAUDE_CODE_ACCENT: &str = "#D97757";
-/// Default accent colour for generic ACP commands.
-pub const DEFAULT_ACP_ACCENT: &str = "#6D8191";
+pub use crowbar_protocol::lever::{CLAUDE_CODE_INSTANCE_ID, OPENCODE_INSTANCE_ID};
 /// Current schema version of `lever.json`.
 pub const SETTINGS_VERSION: u32 = 1;
 /// Hard ceiling on settings file size so a malformed file cannot exhaust memory.
 const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
-/// Starting modes permitted for new threads.
-const STARTING_MODES: [&str; 2] = ["ask-first", "full-access"];
 
 /// Default location of Lever's settings file:
 /// `$XDG_CONFIG_HOME/crowbaros/lever.json` when `XDG_CONFIG_HOME` is an
 /// absolute path, otherwise `$HOME/.config/crowbaros/lever.json`.
 pub fn default_settings_path() -> PathBuf {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        let path = PathBuf::from(xdg);
-        if path.is_absolute() {
-            return path.join("crowbaros").join("lever.json");
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        let path = PathBuf::from(home);
-        if path.is_absolute() {
-            return path.join(".config").join("crowbaros").join("lever.json");
-        }
-    }
-    PathBuf::from(".config/crowbaros/lever.json")
+    crowbar_config_path(SETTINGS_FILE_NAME)
+        .unwrap_or_else(|_| Path::new(crowbar_fs::PERSON_CONFIG_DIR).join(SETTINGS_FILE_NAME))
 }
 
-/// Whether `id` is one of the two fixed built-in instance IDs.
+/// Whether `id` is one of the fixed built-in instance IDs.
 pub fn is_builtin(id: &str) -> bool {
-    matches!(id, OPENCODE_INSTANCE_ID | CLAUDE_CODE_INSTANCE_ID)
+    factory::ALL_HARNESS_SPECS
+        .iter()
+        .any(|spec| spec.builtin_id == Some(id))
 }
 
-/// Default configuration of the built-in OpenCode instance.
-pub fn builtin_opencode() -> HarnessInstanceConfig {
-    HarnessInstanceConfig {
-        id: OPENCODE_INSTANCE_ID.to_string(),
-        kind: HarnessKind::OpenCode,
-        name: "OpenCode".to_string(),
-        accent: DEFAULT_OPENCODE_ACCENT.to_string(),
-        enabled: true,
-        program: BASE_OPENCODE_PROGRAM.to_string(),
-        config_dir: None,
-        args: vec!["acp".to_string()],
-        env: BTreeMap::new(),
-        sensitive_env: Vec::new(),
-        free_hosted_models: false,
-        models: InstanceModelsConfig::default(),
-        watch_paths: Vec::new(),
-    }
-}
-
-/// Default configuration of the built-in Claude Code instance.
-pub fn builtin_claude_code() -> HarnessInstanceConfig {
-    HarnessInstanceConfig {
-        id: CLAUDE_CODE_INSTANCE_ID.to_string(),
-        kind: HarnessKind::ClaudeCode,
-        name: "Claude Code".to_string(),
-        accent: DEFAULT_CLAUDE_CODE_ACCENT.to_string(),
-        enabled: false,
-        program: DEFAULT_CLAUDE_CODE_PROGRAM.to_string(),
-        config_dir: None,
-        args: Vec::new(),
-        env: BTreeMap::new(),
-        sensitive_env: Vec::new(),
-        free_hosted_models: false,
-        models: InstanceModelsConfig::default(),
-        watch_paths: Vec::new(),
-    }
-}
+pub use crate::factory::{builtin_claude_code, builtin_opencode};
 
 /// Default built-in configuration for `id`, if `id` is built in.
 pub fn builtin_default(id: &str) -> Option<HarnessInstanceConfig> {
-    match id {
-        OPENCODE_INSTANCE_ID => Some(builtin_opencode()),
-        CLAUDE_CODE_INSTANCE_ID => Some(builtin_claude_code()),
-        _ => None,
-    }
+    factory::ALL_HARNESS_SPECS
+        .iter()
+        .find(|spec| spec.builtin_id == Some(id))
+        .and_then(|spec| spec.builtin_instance.map(|build| build()))
 }
 
 /// Built-in instances on a fresh install with no settings file.
 pub fn default_instances() -> Vec<HarnessInstanceConfig> {
-    vec![builtin_opencode(), builtin_claude_code()]
+    factory::ALL_HARNESS_SPECS
+        .iter()
+        .filter_map(|spec| spec.builtin_instance.map(|build| build()))
+        .collect()
 }
 
 /// Default accent colour for a harness kind.
 pub fn default_accent(kind: HarnessKind) -> &'static str {
-    match kind {
-        HarnessKind::OpenCode => DEFAULT_OPENCODE_ACCENT,
-        HarnessKind::ClaudeCode => DEFAULT_CLAUDE_CODE_ACCENT,
-        HarnessKind::Acp => DEFAULT_ACP_ACCENT,
-    }
-}
-
-/// Expands a leading `~` or `~/` against `$HOME`.
-pub fn expand_tilde(raw: &str) -> PathBuf {
-    let trimmed = raw.trim();
-    if trimmed == "~"
-        && let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty())
-    {
-        return PathBuf::from(home);
-    }
-    if let Some(rest) = trimmed.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty())
-    {
-        return PathBuf::from(home).join(rest);
-    }
-    PathBuf::from(trimmed)
+    factory::describe(kind).default_accent
 }
 
 /// OpenCode's default config directory (`$XDG_CONFIG_HOME/opencode` or
 /// `$HOME/.config/opencode`).
 pub fn default_opencode_config_dir() -> Option<PathBuf> {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        let p = PathBuf::from(xdg);
-        if p.is_absolute() {
-            return Some(p.join("opencode"));
-        }
-    }
-    std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(|h| PathBuf::from(h).join(".config").join("opencode"))
+    xdg_config_dir().ok().map(|d| d.join("opencode"))
 }
 
-/// Builds the effective environment variables for spawning or inspecting
-/// `instance`.
-///
-/// For an OpenCode instance with a custom `config_dir` (different from the
-/// default `~/.config/opencode`), OpenCode 2.4.x stores its settings in
-/// `OPENCODE_CONFIG_DIR`, its sign-in credentials and session SQLite database
-/// (`opencode.db`) under `XDG_DATA_HOME/opencode`, its background server state
-/// (`service.json`) under `XDG_STATE_HOME/opencode`, and caches under
-/// `XDG_CACHE_HOME/opencode`. Setting all four under `config_dir` (unless
-/// explicitly overridden in `instance.env`) keeps each OpenCode instance's
-/// sign-in, sessions, and discovery database completely separate.
+/// The environment variables Lever starts or inspects `instance` with:
+/// [`HarnessInstanceConfig::effective_env`], with OpenCode's default config
+/// directory as [`default_opencode_config_dir`] resolves it.
 pub fn effective_env(instance: &HarnessInstanceConfig) -> Vec<(String, String)> {
-    let mut env: Vec<(String, String)> = instance.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    let has_key = |env: &[(String, String)], key: &str| env.iter().any(|(k, _)| k == key);
-
-    if let Some(raw_dir) = instance.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let dir = expand_tilde(raw_dir);
-        match instance.kind {
-            HarnessKind::OpenCode => {
-                let is_default = default_opencode_config_dir().as_deref() == Some(dir.as_path());
-                if !is_default {
-                    if !has_key(&env, "OPENCODE_CONFIG_DIR") {
-                        env.push(("OPENCODE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned()));
-                    }
-                    if !has_key(&env, "XDG_DATA_HOME") {
-                        env.push((
-                            "XDG_DATA_HOME".to_string(),
-                            dir.join("data").to_string_lossy().into_owned(),
-                        ));
-                    }
-                    if !has_key(&env, "XDG_STATE_HOME") {
-                        env.push((
-                            "XDG_STATE_HOME".to_string(),
-                            dir.join("state").to_string_lossy().into_owned(),
-                        ));
-                    }
-                    if !has_key(&env, "XDG_CACHE_HOME") {
-                        env.push((
-                            "XDG_CACHE_HOME".to_string(),
-                            dir.join("cache").to_string_lossy().into_owned(),
-                        ));
-                    }
-                }
-            }
-            HarnessKind::ClaudeCode => {
-                if !has_key(&env, "CLAUDE_CONFIG_DIR") {
-                    env.push(("CLAUDE_CONFIG_DIR".to_string(), dir.to_string_lossy().into_owned()));
-                }
-            }
-            HarnessKind::Acp => {}
-        }
-    }
-
-    env
+    instance.effective_env(default_opencode_config_dir().as_deref())
 }
 
 /// Converts a `HarnessInstanceConfig` into the adapter-level `HarnessConfig`.
 pub fn to_harness_config(instance: &HarnessInstanceConfig) -> HarnessConfig {
     let program = expand_tilde(&instance.program).to_string_lossy().into_owned();
-    let args = match instance.kind {
-        HarnessKind::OpenCode if instance.args.is_empty() => vec!["acp".to_string()],
-        _ => instance.args.clone(),
-    };
-    let dialect = match instance.kind {
-        HarnessKind::OpenCode => Some(HarnessDialect::OpenCodeAcp),
-        HarnessKind::Acp => Some(HarnessDialect::GenericAcp),
-        HarnessKind::ClaudeCode => Some(HarnessDialect::ClaudeCode),
+    let spec = factory::describe(instance.kind);
+    let args = if instance.args.is_empty() {
+        spec.default_args.iter().map(|a| (*a).to_string()).collect()
+    } else {
+        instance.args.clone()
     };
     let watch_paths = instance.watch_paths.iter().map(|p| expand_tilde(p)).collect();
     HarnessConfig {
@@ -233,7 +96,7 @@ pub fn to_harness_config(instance: &HarnessInstanceConfig) -> HarnessConfig {
         args,
         env: effective_env(instance),
         watch_paths,
-        dialect,
+        kind: instance.kind,
     }
 }
 
@@ -321,17 +184,6 @@ impl LeverSettings {
     pub fn enabled_instances(&self) -> impl Iterator<Item = &HarnessInstanceConfig> {
         self.instances.iter().filter(|i| i.enabled)
     }
-}
-
-/// Validates an instance ID: 1..=64 ASCII `[a-zA-Z0-9_-]` starting with an
-/// alphanumeric character.
-pub fn is_valid_instance_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id.as_bytes()[0].is_ascii_alphanumeric()
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 fn is_valid_accent(accent: &str) -> bool {
@@ -510,21 +362,19 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
 /// Normalizes an instance's fields (trimming whitespace, filling default accent,
 /// and assigning an isolated default config folder to added OpenCode instances).
 pub fn normalize_instance(mut inst: HarnessInstanceConfig) -> HarnessInstanceConfig {
+    let spec = factory::describe(inst.kind);
     inst.name = inst.name.trim().to_string();
     inst.program = inst.program.trim().to_string();
     inst.config_dir = inst.config_dir.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    if ((inst.kind == HarnessKind::OpenCode && inst.id != OPENCODE_INSTANCE_ID)
-        || (inst.kind == HarnessKind::ClaudeCode && inst.id != CLAUDE_CODE_INSTANCE_ID))
-        && inst.config_dir.is_none()
-    {
-        inst.config_dir = Some(format!("~/.config/crowbaros/harnesses/{}", inst.id));
+    if spec.builtin_id != Some(inst.id.as_str()) && inst.config_dir.is_none() {
+        inst.config_dir = inst.kind.isolated_config_dir(crowbar_fs::PERSON_CONFIG_DIR, &inst.id);
     }
     if inst.accent.trim().is_empty() {
-        inst.accent = default_accent(inst.kind).to_string();
+        inst.accent = spec.default_accent.to_string();
     } else {
         inst.accent = inst.accent.trim().to_string();
     }
-    if inst.kind != HarnessKind::OpenCode {
+    if !spec.supports_free_hosted_models {
         inst.free_hosted_models = false;
     }
     inst
@@ -553,41 +403,22 @@ pub enum ReadSettings {
 /// Reads and validates Lever's settings file without blocking on FIFOs or
 /// loading unbounded files.
 pub fn read_settings_file(path: &Path) -> ReadSettings {
-    let file = match OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return ReadSettings::Missing,
-        Err(e) => {
+    let raw = match read_regular_bounded(path, MAX_SETTINGS_BYTES as u64) {
+        Ok(raw) => raw,
+        Err(ReadError::NotFound(_)) => return ReadSettings::Missing,
+        Err(ReadError::NotRegularFile) => {
+            return ReadSettings::Error(format!("Settings path {} is not a regular file.", path.display()));
+        }
+        Err(ReadError::TooLarge { max_bytes }) => {
+            return ReadSettings::Error(format!(
+                "Settings file {} is larger than {max_bytes} bytes.",
+                path.display()
+            ));
+        }
+        Err(ReadError::PermissionDenied(e) | ReadError::Io(e)) => {
             return ReadSettings::Error(format!("Could not read settings file {}: {e}", path.display()));
         }
     };
-    let meta = match file.metadata() {
-        Ok(m) => m,
-        Err(e) => {
-            return ReadSettings::Error(format!("Could not inspect settings file {}: {e}", path.display()));
-        }
-    };
-    if !meta.is_file() {
-        return ReadSettings::Error(format!("Settings path {} is not a regular file.", path.display()));
-    }
-    if meta.len() > MAX_SETTINGS_BYTES as u64 {
-        return ReadSettings::Error(format!(
-            "Settings file {} is larger than {} bytes.",
-            path.display(),
-            MAX_SETTINGS_BYTES
-        ));
-    }
-    let mut raw = Vec::new();
-    let mut limited = file.take((MAX_SETTINGS_BYTES + 1) as u64);
-    if let Err(e) = limited.read_to_end(&mut raw) {
-        return ReadSettings::Error(format!("Could not read settings file {}: {e}", path.display()));
-    }
-    if raw.len() > MAX_SETTINGS_BYTES {
-        return ReadSettings::Error(format!(
-            "Settings file {} is larger than {} bytes.",
-            path.display(),
-            MAX_SETTINGS_BYTES
-        ));
-    }
     let mut settings: LeverSettings = match serde_json::from_slice(&raw) {
         Ok(s) => s,
         Err(e) => {
@@ -606,16 +437,9 @@ pub fn read_settings_file(path: &Path) -> ReadSettings {
 /// all). Returns the exact serialized bytes written.
 pub fn write_settings_file(path: &Path, settings: &LeverSettings) -> Result<Vec<u8>, String> {
     validate_settings(settings)?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| format!("Settings path {} has no parent directory.", path.display()))?;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)
-        .map_err(|e| format!("Could not create settings directory {}: {e}", parent.display()))?;
-
+    if path.parent().is_none_or(|p| p.as_os_str().is_empty()) {
+        return Err(format!("Settings path {} has no parent directory.", path.display()));
+    }
     let mut bytes = serde_json::to_vec_pretty(settings).map_err(|e| format!("Could not serialize settings: {e}"))?;
     bytes.push(b'\n');
     if bytes.len() > MAX_SETTINGS_BYTES {
@@ -625,24 +449,7 @@ pub fn write_settings_file(path: &Path, settings: &LeverSettings) -> Result<Vec<
             MAX_SETTINGS_BYTES
         ));
     }
-
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("lever.json");
-    let tmp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), sys::random_hex(6)));
-    let write_res = (|| -> std::io::Result<()> {
-        let mut file = OpenOptions::new().create_new(true).write(true).mode(0o600).open(&tmp)?;
-        sys::fchmod(&file, 0o600)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    if let Err(e) = write_res {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("Could not write settings file {}: {e}", path.display()));
-    }
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("Could not replace settings file {}: {e}", path.display()));
-    }
+    write_private_atomic(path, &bytes).map_err(|e| format!("Could not write settings file {}: {e}", path.display()))?;
     Ok(bytes)
 }
 
@@ -686,6 +493,7 @@ impl SettingsManager {
 
     /// Creates an in-memory settings manager with no backing file (for
     /// in-process unit tests).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn in_memory(settings: LeverSettings) -> Self {
         Self {
             path: None,
@@ -814,14 +622,20 @@ impl SettingsManager {
 fn build_watcher(path: &Path) -> Option<StoreWatcher> {
     let parent = path.parent()?.to_path_buf();
     let name = path.file_name()?.to_str()?.to_string();
-    StoreWatcher::new(vec![WatchSpec::files(parent, vec![name])])
-        .ok()
-        .flatten()
+    StoreWatcher::new(vec![Target {
+        dir: parent,
+        filenames: vec![name],
+    }])
+    .ok()
+    .flatten()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sys;
+    use crowbar_protocol::lever::{DEFAULT_OPENCODE_PROGRAM, InstanceModelsConfig};
+    use std::collections::BTreeMap;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -842,7 +656,7 @@ mod tests {
         assert_eq!(mgr.settings().instances.len(), 2);
         let oc = mgr.settings().instance(OPENCODE_INSTANCE_ID).unwrap();
         assert!(oc.enabled);
-        assert_eq!(oc.program, BASE_OPENCODE_PROGRAM);
+        assert_eq!(oc.program, DEFAULT_OPENCODE_PROGRAM);
         assert_eq!(oc.args, vec!["acp"]);
         assert!(!oc.free_hosted_models);
         let cc = mgr.settings().instance(CLAUDE_CODE_INSTANCE_ID).unwrap();

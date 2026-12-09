@@ -7,7 +7,6 @@ mod displays;
 mod fulcrum;
 mod network;
 mod pages;
-mod session;
 mod sound;
 mod storage;
 mod system_info;
@@ -27,12 +26,12 @@ use gpui::{
     App, Bounds, Context, FocusHandle, KeyBinding, Role, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
     div, prelude::*, px, rgb, size,
 };
-use pages::common::{page_action_button, page_button, tab_focus};
+use pages::common::{PageAction, page_action_button, page_button, tab_focus};
 use pages::{Backends, FooterMode, PageId, Pages, SettingsPage};
 
 actions!(studio, [Next, Previous, Save, Undo, Reload, Quit, CancelClose]);
 
-pub struct Settings {
+pub(crate) struct Settings {
     root: FocusHandle,
     close_focus: FocusHandle,
     sidebar_focus: [FocusHandle; PageId::ALL.len()],
@@ -45,9 +44,9 @@ pub struct Settings {
     _appearance_watch: Option<WatchHandle>,
     _input_watch: Option<WatchHandle>,
     _power_watch: Option<WatchHandle>,
-    pub page: PageId,
-    pub pages: Pages,
-    pub close_guard: DraftGuard,
+    pub(crate) page: PageId,
+    pub(crate) pages: Pages,
+    pub(crate) close_guard: DraftGuard,
 }
 
 impl Settings {
@@ -254,15 +253,17 @@ impl Render for Settings {
         for page_id in PageId::ALL {
             nav = nav.child(
                 page_action_button(
-                    ("sidebar", page_id.index()),
-                    &self.sidebar_focus[page_id.index()],
-                    page_id.label(),
-                    p,
+                    PageAction {
+                        id: ("sidebar", page_id.index()).into(),
+                        focus: &self.sidebar_focus[page_id.index()],
+                        label: page_id.label().into(),
+                        p,
+                        primary: self.page == page_id,
+                        enabled: true,
+                    },
                     window,
-                    self.page == page_id,
-                    true,
-                    move |this, w, cx| this.select_page(page_id, w, cx),
                     cx,
+                    move |this, w, cx| this.select_page(page_id, w, cx),
                 )
                 .role(Role::Tab)
                 .aria_selected(self.page == page_id),
@@ -277,69 +278,79 @@ impl Render for Settings {
                 "Discard unsaved changes?",
                 p,
                 page_action_button(
-                    "footer-keep-editing",
-                    &self.keep_editing_focus,
-                    "Keep editing",
-                    p,
+                    PageAction {
+                        id: "footer-keep-editing".into(),
+                        focus: &self.keep_editing_focus,
+                        label: "Keep editing".into(),
+                        p,
+                        primary: false,
+                        enabled: true,
+                    },
                     window,
-                    false,
-                    true,
-                    |this, window, cx| this.dismiss_close_confirmation(window, cx),
                     cx,
+                    Self::dismiss_close_confirmation,
                 ),
                 page_action_button(
-                    "footer-discard-close",
-                    &self.discard_close_focus,
-                    "Discard & close",
-                    p,
+                    PageAction {
+                        id: "footer-discard-close".into(),
+                        focus: &self.discard_close_focus,
+                        label: "Discard & close".into(),
+                        p,
+                        primary: true,
+                        enabled: !save_busy,
+                    },
                     window,
-                    true,
-                    !save_busy,
+                    cx,
                     |this, _, cx| {
                         if !this.pages.any_save_busy() {
                             cx.quit();
                         }
                     },
-                    cx,
                 ),
             )
         } else {
             status_footer(status, p)
                 .when(footer_mode == FooterMode::Refresh, |d| {
                     d.child(page_action_button(
-                        "footer-refresh",
-                        &self.footer_refresh_focus,
-                        "Refresh",
-                        p,
+                        PageAction {
+                            id: "footer-refresh".into(),
+                            focus: &self.footer_refresh_focus,
+                            label: "Refresh".into(),
+                            p,
+                            primary: false,
+                            enabled: can_refresh && !save_busy,
+                        },
                         window,
-                        false,
-                        can_refresh && !save_busy,
-                        |this, w, cx| this.reload(&Reload, w, cx),
                         cx,
+                        |this, w, cx| this.reload(&Reload, w, cx),
                     ))
                 })
                 .when(footer_mode == FooterMode::SaveUndo, |d| {
                     d.child(page_action_button(
-                        "footer-undo",
-                        &self.undo_focus,
-                        "Undo",
-                        p,
+                        PageAction {
+                            id: "footer-undo".into(),
+                            focus: &self.undo_focus,
+                            label: "Undo".into(),
+                            p,
+                            primary: false,
+                            enabled: active_dirty && !save_busy,
+                        },
                         window,
-                        false,
-                        active_dirty && !save_busy,
-                        |this, w, cx| this.undo(&Undo, w, cx),
                         cx,
+                        |this, w, cx| this.undo(&Undo, w, cx),
                     ))
                     .child(page_action_button(
-                        "footer-save",
-                        &self.save_focus,
-                        primary_label,
-                        p,
+                        PageAction {
+                            id: "footer-save".into(),
+                            focus: &self.save_focus,
+                            label: primary_label.into(),
+                            p,
+                            primary: true,
+                            enabled: can_primary && !save_busy,
+                        },
                         window,
-                        true,
-                        can_primary && !save_busy,
-                        |this, w, cx| this.save(&Save, w, cx),
                         cx,
+                        |this, w, cx| this.save(&Save, w, cx),
                     ))
                 })
         };
@@ -379,15 +390,17 @@ impl Render for Settings {
             .child(titlebar(
                 "Studio Settings",
                 page_action_button(
-                    "titlebar-close",
-                    &self.close_focus,
-                    "Close",
-                    p,
+                    PageAction {
+                        id: "titlebar-close".into(),
+                        focus: &self.close_focus,
+                        label: "Close".into(),
+                        p,
+                        primary: false,
+                        enabled: !save_busy,
+                    },
                     window,
-                    false,
-                    !save_busy,
-                    |this, w, cx| this.quit(&Quit, w, cx),
                     cx,
+                    |this, w, cx| this.quit(&Quit, w, cx),
                 )
                 .h(px(30.)),
                 p,
@@ -458,33 +471,30 @@ fn cli() -> Result<bool, String> {
                 .unwrap_or_default();
             println!("{}", serde_json::to_string_pretty(&prefs).map_err(|e| e.to_string())?);
         }
-        [arg] if arg == "--apply-session" => {
-            let paths = AppearancePaths::for_user().map_err(|e| e.message)?;
-            if let Some(p) = appearance::load_preferences(&paths).map_err(|e| e.message)? {
-                session::restore_motion(p.reduced_motion)?;
-            }
-        }
         _ => {
-            return Err("Usage: crowbaros-studio-settings [--version|--print-settings|--apply-session]".into());
+            return Err("Usage: crowbaros-studio-settings [--version|--print-settings]".into());
         }
     }
     Ok(true)
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     match cli() {
-        Ok(true) => return,
+        Ok(true) => return std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Studio Settings: {e}");
-            std::process::exit(1);
+            return std::process::ExitCode::FAILURE;
         }
         _ => (),
     }
-    let paths = AppearancePaths::for_user().unwrap_or_else(|e| {
-        eprintln!("Studio Settings: {e}");
-        std::process::exit(1)
-    });
+    let paths = match AppearancePaths::for_user() {
+        Ok(paths) => paths,
+        Err(e) => {
+            eprintln!("Studio Settings: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
     gpui_platform::application().run(move |cx: &mut App| {
         bootstrap_app(cx);
         bind_text_input_keys(cx);
@@ -497,6 +507,7 @@ fn main() {
             KeyBinding::new("escape", CancelClose, Some("StudioSettings")),
         ]);
         let bounds = Bounds::centered(None, size(px(980.), px(720.)), cx);
+        #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -521,4 +532,5 @@ fn main() {
         .expect("Wayland window must open");
         cx.activate(true);
     });
+    std::process::ExitCode::SUCCESS
 }

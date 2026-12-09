@@ -2,7 +2,7 @@
 //! Filesystem browsing, metadata formatting, search, previews, Trash, and safe non-overwriting
 //! file operations. Pure Rust with no GPUI dependency so every operation is unit-tested directly.
 
-pub mod archive;
+pub(crate) mod archive;
 mod browse;
 mod entry;
 mod ops;
@@ -10,34 +10,33 @@ mod paths;
 mod preview;
 mod trash;
 
-pub use browse::{
+pub(crate) use browse::{
     drives, format_folder_preview, home_folders, read_directory, read_directory_cancellable, read_recents_cancellable,
     search_below_cancellable,
 };
-pub use entry::{
+pub(crate) use entry::{
     Entry, SidebarEntry, SortField, SortOrder, format_inspector_date, format_item_count, format_permissions,
     format_short_date, format_size,
 };
-pub use ops::{
+pub(crate) use ops::{
     copy_entry, create_folder, delete_permanently, duplicate_entry, item_identity, move_entry, rename_entry,
 };
-pub use paths::{breadcrumbs, display_path, expand_path, home_dir, miller_ancestors, normalize_path, rename_stem_end};
-pub use preview::{
+pub(crate) use paths::{
+    breadcrumbs, display_path, expand_path, home_dir, miller_ancestors, normalize_path, rename_stem_end,
+};
+pub(crate) use preview::{
     ImageFingerprint, ImageProbeOutcome, ImageSizes, THUMBNAIL_BUDGET_PIXELS, fits_preview, images_to_release,
     probe_image_with_fingerprint, read_text_preview, thumbnail_choices,
 };
-pub use trash::{move_to_trash, move_to_trash_in, read_trash, restore_from_trash, restore_from_trash_in};
+pub(crate) use trash::{move_to_trash, move_to_trash_in, read_trash, restore_from_trash, restore_from_trash_in};
 
 #[cfg(test)]
-pub use entry::classify;
+pub(crate) use entry::classify;
 
 #[cfg(test)]
 pub(super) mod test_support {
     use std::{
-        env,
-        ffi::CString,
-        fs,
-        os::unix::ffi::OsStrExt,
+        env, fs,
         path::{Path, PathBuf},
         sync::atomic::{AtomicUsize, Ordering},
     };
@@ -53,18 +52,18 @@ pub(super) mod test_support {
 
     /// Root ignores permission bits, so the tests that rely on them say so and pass vacuously there.
     pub(super) fn permissions_apply() -> bool {
-        // SAFETY: geteuid has no preconditions.
-        unsafe { libc::geteuid() != 0 }
+        !rustix::process::geteuid().is_root()
     }
 
     pub(super) fn mkfifo(path: &Path) {
-        let c = CString::new(path.as_os_str().as_bytes()).unwrap();
-        // SAFETY: c is a valid NUL-terminated path.
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            rustix::fs::mkfifoat(rustix::fs::CWD, path, rustix::fs::Mode::from_raw_mode(0o600)),
+            Ok(())
+        );
     }
 
     pub(super) fn count_entries(dir: &Path) -> usize {
-        fs::read_dir(dir).map(|rd| rd.count()).unwrap_or(0)
+        fs::read_dir(dir).map(Iterator::count).unwrap_or(0)
     }
 
     /// Two tmpfs mounts are two filesystems, so a rename between them fails with EXDEV.

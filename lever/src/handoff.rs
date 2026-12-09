@@ -10,10 +10,11 @@
 //! turn exceeds the remaining room.
 
 use crate::store::{ActRecord, ThreadRecord, TurnRecord};
+use crowbar_protocol::lever::{TurnOrigin, TurnState};
 
 /// Maximum UTF-8 byte length of the rendered `<thread-history>` context block
 /// handed to a fresh harness session when a thread moves to a project folder.
-pub const MAX_HANDOFF_BYTES: usize = 32 * 1024;
+pub(crate) const MAX_HANDOFF_BYTES: usize = 32 * 1024;
 
 /// Maximum UTF-8 bytes kept for a single act's detail line inside a handoff.
 const MAX_ACT_DETAIL_BYTES: usize = 240;
@@ -27,7 +28,7 @@ const MAX_SUBAGENT_ANSWER_BYTES: usize = 1024;
 /// block for a new harness session starting in `new_cwd`.
 ///
 /// Returns `None` when there are no prior turns to hand off.
-pub fn render_thread_handoff(
+pub(crate) fn render_thread_handoff(
     record: &ThreadRecord,
     new_cwd: &str,
     before_turn: Option<u64>,
@@ -191,7 +192,7 @@ pub fn render_thread_handoff(
 fn format_turn_parts(turn: &TurnRecord, max_prompt_bytes: Option<usize>) -> (String, String) {
     let mut head = Vec::new();
     head.push(format!("[Turn {}]", turn.turn));
-    if turn.origin.as_deref() == Some("harness") {
+    if turn.origin == Some(TurnOrigin::Harness) {
         head.push("Origin: harness continuation".to_string());
     } else if !turn.message.trim().is_empty() {
         let text = neutralize_tags(turn.message.trim());
@@ -251,15 +252,17 @@ fn format_turn_parts(turn: &TurnRecord, max_prompt_bytes: Option<usize>) -> (Str
             ));
         }
     }
-    match turn.state.as_str() {
-        "done" | "working" => {}
-        "failed" => match turn.error.as_deref() {
+    match &turn.state {
+        TurnState::Done | TurnState::Working => {}
+        TurnState::Failed => match turn.error.as_deref() {
             Some(err) if !err.trim().is_empty() => {
-                body.push(format!("State: failed ({})", neutralize_tags(err.trim())))
+                body.push(format!("State: failed ({})", neutralize_tags(err.trim())));
             }
             _ => body.push("State: failed".to_string()),
         },
-        other => body.push(format!("State: {other}")),
+        other @ (TurnState::Stopped | TurnState::Interrupted | TurnState::Other(_)) => {
+            body.push(format!("State: {other}"));
+        }
     }
     (head.join("\n"), body.join("\n"))
 }
@@ -379,7 +382,7 @@ mod tests {
             context: None,
             shares: Vec::new(),
             answer: answer.to_string(),
-            state: "done".to_string(),
+            state: TurnState::Done,
             error: None,
             mode: Some("ask-first".to_string()),
             origin: None,

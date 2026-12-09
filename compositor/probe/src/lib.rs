@@ -22,25 +22,20 @@ use std::{
 };
 
 use fulcrum_wire::{
-    Arg, ArgReader, Connection, ConnectionError, DynamicNewId, Encode, NewId,
+    Arg, ArgReader, ConnectionError, DynamicNewId, Encode, NewId,
+    client::{self, Connect, DISPLAY_ID, Received, SendError, Session},
     protocol::{
         self,
         wayland::{self, wl_display, wl_registry},
     },
 };
 
+pub use fulcrum_wire::client::Global;
+
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// How long the probe waits for the compositor before it gives up.
-pub const PATIENCE: Duration = Duration::from_secs(10);
-
-/// A global as the registry advertised it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Global {
-    pub name: u32,
-    pub interface: String,
-    pub version: u32,
-}
+pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The compositor's `wl_display.error`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +57,33 @@ impl std::fmt::Display for ProtocolError {
 
 impl std::error::Error for ProtocolError {}
 
+impl From<client::ProtocolError> for ProtocolError {
+    fn from(error: client::ProtocolError) -> Self {
+        ProtocolError {
+            object: error.object,
+            code: error.code,
+            message: error.message,
+        }
+    }
+}
+
+pub(crate) fn refused(error: &client::ProtocolError) -> Error {
+    format!(
+        "wl_display.error({}) on {:?}: {}",
+        error.code,
+        fulcrum_wire::ObjectId(error.object),
+        error.message
+    )
+    .into()
+}
+
+pub(crate) fn unsent(error: SendError) -> Error {
+    match error {
+        SendError::TooLong(error) => error.into(),
+        SendError::Connection(error) => error.into(),
+    }
+}
+
 /// One event, read by its description.
 #[derive(Debug)]
 pub struct Event {
@@ -69,11 +91,6 @@ pub struct Event {
     pub interface: &'static str,
     pub name: &'static str,
     pub args: Vec<Arg>,
-}
-
-/// Connects to a socket by its path.
-pub fn connect(path: &Path) -> io::Result<UnixStream> {
-    UnixStream::connect(path)
 }
 
 /// The socket `WAYLAND_DISPLAY` names: a path, or a name in
@@ -89,11 +106,8 @@ pub fn display_path() -> Result<PathBuf, Error> {
 }
 
 pub struct Client {
-    conn: Connection,
-    next_id: u32,
-    registry: u32,
-    /// The interface of each object this end made.
-    objects: HashMap<u32, &'static str>,
+    session: Session,
+    /// The globals the registry has advertised and not removed.
     pub globals: Vec<Global>,
     pub error: Option<ProtocolError>,
     /// Events on objects other than the display and the registry, oldest
@@ -126,10 +140,7 @@ impl Client {
     /// it refuses a peer.
     pub fn new(stream: UnixStream) -> Result<Self, Error> {
         let mut client = Client {
-            conn: Connection::new(stream)?,
-            next_id: 2,
-            registry: 0,
-            objects: HashMap::from([(1, wl_display::NAME)]),
+            session: Session::new(stream)?,
             globals: Vec::new(),
             error: None,
             events: VecDeque::new(),
@@ -143,9 +154,8 @@ impl Client {
             layer_sizes: HashMap::new(),
             keymaps: Vec::new(),
         };
-        let registry = client.new_id(wl_registry::NAME);
-        client.registry = registry.0;
-        client.request(1, wl_display::Request::GetRegistry { registry })?;
+        client.session.get_registry().map_err(unsent)?;
+        client.flush()?;
         client.roundtrip()?;
         Ok(client)
     }
@@ -153,30 +163,32 @@ impl Client {
     /// Connects to the socket at `path`. A socket that nothing accepts on
     /// refuses the connection.
     pub fn connect(path: &Path) -> Result<Self, Error> {
-        let stream = connect(path).map_err(|error| format!("could not connect to {}: {error}", path.display()))?;
+        let stream = client::connect(path, Connect::Blocking)
+            .map_err(|error| format!("could not connect to {}: {error}", path.display()))?;
         Self::new(stream)
     }
 
     /// The next free ID, for an object of this interface.
     pub fn new_id(&mut self, interface: &'static str) -> NewId {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.objects.insert(id, interface);
-        NewId(id)
+        self.session.new_id(interface)
     }
 
     /// Sends a request on an object.
     pub fn request(&mut self, object: u32, request: impl Encode) -> Result<(), Error> {
-        let (bytes, fds) = request.to_message(object)?;
-        self.send_raw(bytes, fds)
+        self.session.queue(object, request).map_err(unsent)?;
+        self.flush()
     }
 
     /// Sends bytes as they are, for the tests of what the compositor refuses.
     pub fn send_raw(&mut self, bytes: Vec<u8>, fds: Vec<OwnedFd>) -> Result<(), Error> {
-        self.conn.queue(bytes, fds)?;
+        self.session.connection().queue(bytes, fds)?;
+        self.flush()
+    }
+
+    fn flush(&mut self) -> Result<(), Error> {
         let deadline = Instant::now() + PATIENCE;
         loop {
-            match self.conn.flush() {
+            match self.session.flush() {
                 Ok(true) => return Ok(()),
                 Ok(false) => {}
                 Err(ConnectionError::Io(error))
@@ -215,23 +227,12 @@ impl Client {
 
     fn wait_readable(&mut self, deadline: Instant) -> Result<(), Error> {
         let left = deadline.saturating_duration_since(Instant::now());
-        let mut fds = [rustix::event::PollFd::new(
-            self.conn.stream(),
-            rustix::event::PollFlags::IN,
-        )];
-        let timeout = rustix::event::Timespec {
-            tv_sec: left.as_secs() as _,
-            tv_nsec: i64::from(left.subsec_nanos()) as _,
-        };
-        match rustix::event::poll(&mut fds, Some(&timeout)) {
-            Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
-            Err(errno) => Err(errno.into()),
-        }
+        Ok(self.session.wait_readable(left)?)
     }
 
     /// Reads and handles what has arrived. Returns whether anything did.
     fn read(&mut self) -> Result<bool, Error> {
-        let read = match self.conn.fill() {
+        let read = match self.session.connection().fill() {
             Ok(read) => read,
             Err(ConnectionError::Closed) => {
                 self.closed = true;
@@ -239,24 +240,37 @@ impl Client {
             }
             Err(error) => return Err(error.into()),
         };
-        while let Some(incoming) = self.conn.next_message()? {
+        while let Some(incoming) = self.session.connection().next_message()? {
             let object = incoming.header.object;
-            let Some(interface) = self.objects.get(&object).copied() else {
+            let Some(interface) = self.session.interface(object) else {
                 // An event for an object this end already let go of.
                 continue;
+            };
+            let incoming = match self.session.sort(incoming) {
+                Received::Error(error) => {
+                    self.error = Some(error.into());
+                    continue;
+                }
+                Received::Handled => {
+                    if object != DISPLAY_ID {
+                        self.globals = self.session.globals().to_vec();
+                    }
+                    continue;
+                }
+                Received::Unreadable(incoming, _) | Received::Event(incoming) => incoming,
             };
             let info = protocol::interface(interface).ok_or("an object of an unknown interface")?;
             let message = info
                 .events
                 .get(usize::from(incoming.header.opcode))
                 .ok_or("an event with an unknown opcode")?;
-            let mut fds = std::mem::take(self.conn.fds());
+            let mut fds = std::mem::take(self.session.fds());
             let args = message.decode(&mut ArgReader::new(&incoming.body, &mut fds))?;
-            *self.conn.fds() = fds;
+            *self.session.fds() = fds;
             // Register server-created objects (e.g., data offers) so their events decode.
             for (info, arg) in message.args.iter().zip(&args) {
                 if let (Arg::NewId(made), Some(interface)) = (arg, info.interface) {
-                    self.objects.insert(made.0, interface);
+                    self.session.adopt(made.0, interface);
                 }
             }
             self.handle(Event {
@@ -279,28 +293,6 @@ impl Client {
             self.keymaps.push(String::from_utf8_lossy(&text).into_owned());
         }
         match (event.interface, event.name, event.args.as_slice()) {
-            ("wl_display", "error", [Arg::Object(object), Arg::Uint(code), Arg::String(message)]) => {
-                self.error = Some(ProtocolError {
-                    object: object.map_or(0, |object| object.0),
-                    code: *code,
-                    message: message.clone().unwrap_or_default(),
-                });
-            }
-            ("wl_display", "delete_id", [Arg::Uint(id)]) => {
-                self.objects.remove(id);
-            }
-            ("wl_registry", "global", [Arg::Uint(name), Arg::String(Some(interface)), Arg::Uint(version)])
-                if event.object == self.registry =>
-            {
-                self.globals.push(Global {
-                    name: *name,
-                    interface: interface.clone(),
-                    version: *version,
-                });
-            }
-            ("wl_registry", "global_remove", [Arg::Uint(name)]) if event.object == self.registry => {
-                self.globals.retain(|global| global.name != *name);
-            }
             ("wl_callback", "done", _) => {
                 if self.frame_callbacks.remove(&event.object) {
                     self.frames_done += 1;
@@ -361,9 +353,9 @@ impl Client {
 
     /// Waits until the compositor has handled every request sent so far.
     pub fn roundtrip(&mut self) -> Result<(), Error> {
-        let callback = self.new_id("wl_callback");
-        self.request(1, wl_display::Request::Sync { callback })?;
-        self.wait_until(|client| client.done.contains(&callback.0))
+        let callback = self.session.sync().map_err(unsent)?;
+        self.flush()?;
+        self.wait_until(|client| client.done.contains(&callback))
     }
 
     /// Whether the compositor has closed the connection.
@@ -393,19 +385,9 @@ impl Client {
     /// Binds the global of one number, as an interface: for a global of an
     /// interface that more than one global has.
     pub fn bind_name(&mut self, name: u32, interface: &'static str, version: u32) -> Result<u32, Error> {
-        let id = self.new_id(interface);
-        self.request(
-            self.registry,
-            wl_registry::Request::Bind {
-                name,
-                id: DynamicNewId {
-                    interface: interface.to_string(),
-                    version,
-                    id: id.0,
-                },
-            },
-        )?;
-        Ok(id.0)
+        let id = self.session.bind(name, interface, version).map_err(unsent)?;
+        self.flush()?;
+        Ok(id)
     }
 
     /// The highest global number this client was told about.
@@ -428,7 +410,7 @@ impl Client {
         // Record as wl_callback since the guessed interface may be unknown and needs no event decoding.
         let id = self.new_id("wl_callback");
         self.request(
-            self.registry,
+            self.session.registry(),
             wl_registry::Request::Bind {
                 name,
                 id: DynamicNewId {
@@ -691,7 +673,7 @@ impl Client {
     /// `fallback`, and waits for the compositor to have it.
     pub fn redraw(&mut self, window: &Toplevel, fallback: (i32, i32), argb: u32) -> Result<(), Error> {
         let size = match self.toplevel_size.get(&window.toplevel).copied() {
-            Some((0, _)) | Some((_, 0)) | None => fallback,
+            Some((0, _) | (_, 0)) | None => fallback,
             Some(given) => given,
         };
         let buffer = self.shm_buffer(size, argb)?;

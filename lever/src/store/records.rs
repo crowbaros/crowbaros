@@ -1,6 +1,9 @@
 //! Record and patch DTOs persisted in Lever's SQLite store.
 
-use crowbar_ipc::protocol::{RequestQuestion, ShareAudit, ShareRequestWire};
+use crowbar_protocol::lever::{
+    ActState, QueuedState, RequestQuestion, RequestState, ShareAudit, ShareRequestWire, SubagentState, ThreadState,
+    TurnOrigin, TurnState,
+};
 
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
@@ -15,7 +18,7 @@ pub struct ThreadSummary {
     pub started: i64,
     pub updated: i64,
     pub turns: u64,
-    pub state: String,
+    pub state: ThreadState,
     pub working: bool,
     /// A request of this thread waits for the person.
     pub waiting: bool,
@@ -107,14 +110,14 @@ pub struct TurnRecord {
     /// Lightweight audit metadata for Shares attached to this turn (never raw content).
     pub shares: Vec<ShareAudit>,
     pub answer: String,
-    pub state: String,
+    pub state: TurnState,
     pub error: Option<String>,
     /// The mode the turn began in, absent for turns recorded before modes.
     pub mode: Option<String>,
     /// `harness` for a turn the harness began itself, with no message from
     /// the person, as when a subagent's report wakes its thread; absent for
     /// the person's turns.
-    pub origin: Option<String>,
+    pub origin: Option<TurnOrigin>,
     /// When the turn began, and when it ended, if it has.
     pub started: i64,
     pub ended: Option<i64>,
@@ -151,7 +154,7 @@ pub struct QueuedRecord {
     /// cleared on Lever restart).
     pub had_shares: bool,
     /// `queued`, or `dropped` once a Stop withdrew it.
-    pub state: String,
+    pub state: QueuedState,
 }
 
 /// A message the harness took into a turn under way.
@@ -181,7 +184,7 @@ pub struct SubagentMessageRecord {
 pub struct SubagentRecord {
     pub id: String,
     pub title: String,
-    pub state: String,
+    pub state: SubagentState,
     pub error: Option<String>,
     pub started: i64,
     pub ended: Option<i64>,
@@ -196,7 +199,7 @@ pub struct SubagentPatch<'a> {
     pub turn_number: u64,
     pub harness_session_id: &'a str,
     pub title: Option<&'a str>,
-    pub state: Option<&'a str>,
+    pub state: Option<SubagentState>,
     pub error: Option<&'a str>,
 }
 
@@ -208,7 +211,7 @@ pub struct SubagentActPatch<'a> {
     pub harness_call_id: &'a str,
     pub kind: Option<&'a str>,
     pub title: Option<&'a str>,
-    pub state: Option<&'a str>,
+    pub state: Option<&'a ActState>,
     pub detail: Option<&'a str>,
     /// When true, replaces any previously stored `detail` even with `None`
     /// (used so late share-tool identification retroactively clears raw detail).
@@ -239,7 +242,7 @@ pub struct RequestRecord {
     pub answers: Vec<(String, String)>,
     pub questions: Vec<RequestQuestion>,
     /// `waiting`, `answered`, or `withdrawn`.
-    pub state: String,
+    pub state: RequestState,
     pub answer: Option<String>,
 }
 
@@ -262,7 +265,7 @@ pub struct ActRecord {
     pub id: String,
     pub kind: String,
     pub title: String,
-    pub state: String,
+    pub state: ActState,
     pub detail: Option<String>,
     /// How much of the turn's answer, in bytes, had come when the act began:
     /// where in the answer it falls. A subagent's act falls so in what the
@@ -280,7 +283,7 @@ pub struct ActPatch<'a> {
     pub is_new: bool,
     pub kind: Option<&'a str>,
     pub title: Option<&'a str>,
-    pub state: Option<&'a str>,
+    pub state: Option<&'a ActState>,
     pub detail: Option<&'a str>,
     /// When true, replaces any previously stored `detail` even with `None`
     /// (used so late share-tool identification retroactively clears raw detail).

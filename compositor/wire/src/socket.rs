@@ -267,7 +267,7 @@ mod tests {
     }
 
     fn pipe_fd() -> OwnedFd {
-        rustix::pipe::pipe().unwrap().0
+        std::io::pipe().unwrap().0.into()
     }
 
     fn message(object: u32, fds: usize) -> (Vec<u8>, Vec<OwnedFd>) {

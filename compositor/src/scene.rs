@@ -8,75 +8,47 @@
 
 use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1;
 
+pub use crate::model::scene::{FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
 use crate::{
     State,
-    geometry::Rect,
+    geometry::{Rect, subtract_rect},
     image::Image,
-    modes::Mode,
-    surface::{MAX_SUBSURFACE_DEPTH, SurfaceId},
-    windows::Window,
+    model::{
+        cursor::Cursor,
+        ids::SurfaceId,
+        modes::Mode,
+        scene::{Element, Scene},
+        windows::Window,
+    },
+    surface::MAX_SUBSURFACE_DEPTH,
+    windows::intersects,
+    xcursor::{POINTER_COLOUR, POINTER_SIZE},
 };
 
-/// The width of the frame the compositor draws around every window, in
-/// pixels (ADR 0020).
-pub const FRAME_WIDTH: i32 = 2;
 /// The width of the brief accent outline drawn around a captured window or
 /// display on every take (ADR 0044), in logical pixels.
-pub const CAPTURE_OUTLINE_WIDTH: i32 = 4;
+pub(crate) const CAPTURE_OUTLINE_WIDTH: i32 = 4;
 /// Inner highlight width drawn inside [`CAPTURE_OUTLINE_WIDTH`] so a capture
 /// outline is unmistakable even on a window that already holds focus.
-pub const CAPTURE_OUTLINE_INNER_WIDTH: i32 = 2;
+pub(crate) const CAPTURE_OUTLINE_INNER_WIDTH: i32 = 2;
 /// High-contrast inner highlight colour for the capture outline ring.
 pub const CAPTURE_OUTLINE_INNER: u32 = 0xfff5_fafc;
 /// Outer accent width of the standing outline drawn inside a window while the
 /// Agent's pointer is at work in it (ADR 0046), in logical pixels.
-pub const USE_OUTLINE_OUTER_WIDTH: i32 = 2;
+pub(crate) const USE_OUTLINE_OUTER_WIDTH: i32 = 2;
 /// Contrast seam width between the outer and inner rings of the standing use
 /// outline, in logical pixels.
-pub const USE_OUTLINE_GAP_WIDTH: i32 = 1;
+pub(crate) const USE_OUTLINE_GAP_WIDTH: i32 = 1;
 /// Inner accent width of the standing use outline, in logical pixels.
-pub const USE_OUTLINE_INNER_WIDTH: i32 = 2;
+pub(crate) const USE_OUTLINE_INNER_WIDTH: i32 = 2;
 /// Logical width and height of the compositor-drawn Agent's pointer sprite.
-pub const AGENT_POINTER_SIZE: i32 = 24;
+pub(crate) const AGENT_POINTER_SIZE: i32 = 24;
 /// Logical hotspot offset `(x, y)` of the Agent's pointer arrow tip.
-pub const AGENT_POINTER_HOTSPOT: (i32, i32) = (1, 1);
+pub(crate) const AGENT_POINTER_HOTSPOT: (i32, i32) = (1, 1);
 /// Dark outer contour colour for the Agent's pointer sprite.
 const AGENT_POINTER_OUTLINE: u32 = 0xff08_0d12;
 /// High-contrast inner rim colour for the Agent's pointer sprite.
 const AGENT_POINTER_RIM: u32 = 0xfff5_fafc;
-/// The frame of the window that holds the keyboard: CrowbarOS Nullkeel Ice (`#49D7E8`).
-pub const FRAME_FOCUSED: u32 = 0xff49_d7e8;
-/// The frame of every other window: CrowbarOS Nullkeel Dark Line (`#364957`).
-pub const FRAME_UNFOCUSED: u32 = 0xff36_4957;
-
-/// One thing an output shows.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Element {
-    /// A surface, drawn into `rect` at the size it is shown, in the output's
-    /// pixels.
-    Surface { surface: SurfaceId, rect: Rect },
-    /// A rectangle of one opaque colour: part of a frame.
-    Solid { rect: Rect, colour: u32 },
-    /// The cursor theme's image of a shape, drawn into `rect` (see
-    /// `xcursor.rs`).
-    Cursor { shape: u32, rect: Rect },
-    /// The compositor-drawn Agent's pointer sprite, tinted with `accent`
-    /// (ADR 0046).
-    AgentPointer { rect: Rect, accent: u32 },
-    /// A semi-transparent premultiplied backdrop scrim (for trusted asks).
-    Scrim { rect: Rect, colour: u32 },
-    /// Fulcrum's self-rendered, unthemed ask card (ADR 0054).
-    Ask { rect: Rect, serial: u64 },
-}
-
-#[doc(hidden)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Scene {
-    pub size: (i32, i32),
-    pub background: u32,
-    pub elements: Vec<Element>,
-}
 
 impl State {
     /// What an output shows now.
@@ -94,7 +66,7 @@ impl State {
     /// The same, in the output's logical units: what the scene is before it
     /// is scaled to the output's pixels.
     fn logical_scene(&self, number: u64) -> Option<Scene> {
-        let output = self.outputs.iter().find(|output| output.number == number)?;
+        let output = self.outputs().iter().find(|output| output.number == number)?;
         let origin = output.position;
         let to_output = |(x, y): (i32, i32)| (x - origin.0, y - origin.1);
         let mut elements = Vec::new();
@@ -126,7 +98,7 @@ impl State {
         };
         let on_output = self.workspace_on_output(number);
         let showing: Vec<&Window> = self
-            .windows
+            .window_stack()
             .iter()
             .filter(|window| window.workspace == on_output)
             .collect();
@@ -136,7 +108,7 @@ impl State {
             .unwrap_or(showing.len());
         let output_logical = output.logical_size();
         let output_bounds = Rect::new(0, 0, output_logical.0, output_logical.1);
-        let focused = self.seat.keyboard_focus.map(|focus| self.root_of(focus));
+        let focused = self.keyboard_focus_surface().map(|focus| self.root_of(focus));
         let windows = |windows: &[&Window], elements: &mut Vec<Element>| {
             for window in windows {
                 self.push_window(window, focused, origin, output_bounds, true, elements);
@@ -166,13 +138,13 @@ impl State {
         // Draw active agent pointers/drag icons above sibling windows per band, skipping covered ones and staying below overlays.
         let push_agent_pointers = |band: &[&Window], elements: &mut Vec<Element>| {
             for window in band {
-                let Some(owner) = self.agent_input.window_owner.get(&window.surface) else {
+                let Some(owner) = self.window_owner(window.surface) else {
                     continue;
                 };
                 if self.is_window_fully_covered(window.surface) {
                     continue;
                 }
-                let Some(thread_state) = self.agent_input.threads.get(owner) else {
+                let Some(thread_state) = self.agent_thread(owner) else {
                     continue;
                 };
                 if thread_state.pointer_window != Some(window.surface) {
@@ -185,7 +157,7 @@ impl State {
                 let (wx, wy) = to_output((rect.x, rect.y));
                 let at = (wx.saturating_add(lx), wy.saturating_add(ly));
                 if let Some(icon_surface) = self.agent_drag_icon(owner)
-                    && let Some(icon) = self.surfaces.get(&icon_surface)
+                    && let Some(icon) = self.surface(icon_surface)
                 {
                     let (dx, dy) = icon.current.drag_offset;
                     self.push_tree(
@@ -227,8 +199,7 @@ impl State {
             }
         }
         // Draw capture outlines above OVERLAY layers and popups so drawers cannot hide active takes (ADR 0047).
-        let mut outline_targets: Vec<crate::shares::CaptureOutlineTarget> =
-            self.shares.capture_outlines.iter().map(|o| o.target.clone()).collect();
+        let mut outline_targets: Vec<crate::model::shares::CaptureOutlineTarget> = self.capture_outline_targets();
         for target in self.open_capture_stream_targets() {
             if !outline_targets.contains(&target) {
                 outline_targets.push(target);
@@ -236,7 +207,7 @@ impl State {
         }
         for target in &outline_targets {
             match target {
-                crate::shares::CaptureOutlineTarget::Window(surface) => {
+                crate::model::shares::CaptureOutlineTarget::Window(surface) => {
                     if let Some(window) = showing.iter().find(|w| w.surface == *surface) {
                         let rect = self.window_rect(window);
                         let (x, y) = to_output((rect.x, rect.y));
@@ -257,10 +228,10 @@ impl State {
                         }
                     }
                 }
-                crate::shares::CaptureOutlineTarget::Display(name) if name == &output.name => {
+                crate::model::shares::CaptureOutlineTarget::Display(name) if name == &output.name => {
                     push_capture_outline(output_bounds, self.theme_colors[0], &mut elements);
                 }
-                crate::shares::CaptureOutlineTarget::Display(_) => {}
+                crate::model::shares::CaptureOutlineTarget::Display(_) => {}
             }
         }
         // Draw trusted asks last above everything except the human cursor, and exclude them from captures (ADR 0054).
@@ -285,7 +256,7 @@ impl State {
     /// wallpaper (`BACKGROUND` layer, replaced by the theme's flat canvas
     /// colour per ADR 0047), the Agent's surface, floating mark overlay, lock
     /// screen, and any ask cards.
-    fn is_capture_excluded_layer(&self, layer: &crate::layer::LayerSurface) -> bool {
+    fn is_capture_excluded_layer(&self, layer: &crate::model::layer::LayerSurface) -> bool {
         layer.layer() == zwlr_layer_shell_v1::layer::BACKGROUND
             || layer.namespace == crate::agent::AGENT_NAMESPACE
             || layer.namespace == crate::agent::MARK_NAMESPACE
@@ -300,14 +271,14 @@ impl State {
         if !self.window_is_shown(surface) {
             return false;
         }
-        let Some(window) = self.windows.iter().find(|w| w.surface == surface) else {
+        let Some(window) = self.window_stack().iter().find(|w| w.surface == surface) else {
             return false;
         };
         let rect = self.window_rect(window);
         if rect.width <= 0 || rect.height <= 0 {
             return false;
         }
-        self.outputs.iter().any(|output| {
+        self.outputs().iter().any(|output| {
             let (ow, oh) = output.logical_size();
             let output_bounds = Rect::new(output.position.0, output.position.1, ow, oh);
             !rect.intersection(&output_bounds).is_empty()
@@ -319,9 +290,8 @@ impl State {
     pub(crate) fn scene_has_gpu_content(&self, scene: &Scene) -> bool {
         scene.elements.iter().any(|element| match element {
             Element::Surface { surface, .. } => self
-                .surfaces
-                .get(surface)
-                .is_some_and(|s| matches!(s.current.content, Some(crate::surface::Content::Gpu(_)))),
+                .surface(*surface)
+                .is_some_and(|s| matches!(s.current.content, Some(crate::model::surface::Content::Gpu(_)))),
             Element::Solid { .. }
             | Element::Cursor { .. }
             | Element::AgentPointer { .. }
@@ -339,7 +309,7 @@ impl State {
         if self.locked() {
             return None;
         }
-        let output = self.outputs.iter().find(|output| output.number == number)?;
+        let output = self.outputs().iter().find(|output| output.number == number)?;
         let origin = output.position;
         let to_output = |(x, y): (i32, i32)| (x - origin.0, y - origin.1);
         let mut elements = Vec::new();
@@ -356,7 +326,7 @@ impl State {
             }
         };
         let showing: Vec<&Window> = self
-            .windows
+            .window_stack()
             .iter()
             .filter(|window| {
                 window.workspace == self.workspace_on_output(number) && !self.is_agent_window(window.surface)
@@ -368,7 +338,7 @@ impl State {
             .unwrap_or(showing.len());
         let output_logical = output.logical_size();
         let output_bounds = Rect::new(0, 0, output_logical.0, output_logical.1);
-        let focused = self.seat.keyboard_focus.map(|focus| self.root_of(focus));
+        let focused = self.keyboard_focus_surface().map(|focus| self.root_of(focus));
         let windows = |windows: &[&Window], elements: &mut Vec<Element>| {
             for window in windows {
                 self.push_window(window, focused, origin, output_bounds, false, elements);
@@ -423,15 +393,15 @@ impl State {
         if self.capture_held_by_lock(surface) || self.is_agent_window(surface) {
             return None;
         }
-        let window = self.windows.iter().find(|w| w.surface == surface)?;
+        let window = self.window_stack().iter().find(|w| w.surface == surface)?;
         let rect = self.window_rect(window);
         if rect.width <= 0 || rect.height <= 0 {
             return None;
         }
         let scale_120 = self
             .output_of_window(surface)
-            .and_then(|number| self.outputs.iter().find(|o| o.number == number))
-            .map_or(crate::output::SCALE_ONE, |o| o.scale_120);
+            .and_then(|number| self.outputs().iter().find(|o| o.number == number))
+            .map_or(crate::model::output::SCALE_ONE, |o| o.scale_120);
         let pix_w = ((i64::from(rect.width) * i64::from(scale_120) + 60) / 120).max(1) as u64;
         let pix_h = ((i64::from(rect.height) * i64::from(scale_120) + 60) / 120).max(1) as u64;
         let (dst_w, dst_h) = scaled_dimensions_u64(pix_w, pix_h, MAX_CAPTURE_EDGE);
@@ -445,7 +415,7 @@ impl State {
         if self.capture_held_by_lock(surface) || self.is_agent_window(surface) {
             return None;
         }
-        let window = self.windows.iter().find(|w| w.surface == surface)?;
+        let window = self.window_stack().iter().find(|w| w.surface == surface)?;
         let rect = self.window_rect(window);
         if rect.width <= 0 || rect.height <= 0 {
             return None;
@@ -475,8 +445,8 @@ impl State {
         }
         let scale_120 = self
             .output_of_window(surface)
-            .and_then(|number| self.outputs.iter().find(|o| o.number == number))
-            .map_or(crate::output::SCALE_ONE, |o| o.scale_120);
+            .and_then(|number| self.outputs().iter().find(|o| o.number == number))
+            .map_or(crate::model::output::SCALE_ONE, |o| o.scale_120);
         let pix_w = ((src_w * i64::from(scale_120) + 60) / 120).max(1) as u64;
         let pix_h = ((src_h * i64::from(scale_120) + 60) / 120).max(1) as u64;
         let (dst_w, dst_h) = scaled_dimensions_u64(pix_w, pix_h, MAX_CAPTURE_EDGE);
@@ -521,11 +491,11 @@ impl State {
     /// A scene in an output's logical units, scaled to its pixels. Each
     /// edge is rounded on its own, so that what meets still meets.
     fn in_pixels(&self, number: u64, mut scene: Scene) -> Scene {
-        let Some(output) = self.outputs.iter().find(|output| output.number == number) else {
+        let Some(output) = self.outputs().iter().find(|output| output.number == number) else {
             return scene;
         };
         scene.size = output.size;
-        if output.scale_120 != crate::output::SCALE_ONE {
+        if output.scale_120 != crate::model::output::SCALE_ONE {
             for element in &mut scene.elements {
                 match element {
                     Element::Surface { rect, .. }
@@ -567,7 +537,7 @@ impl State {
         let rect = Rect::new(x, y, rect.width, rect.height);
         let fullscreen = window.mode == Mode::Fullscreen;
         let agent_owner = include_agent_overlays
-            .then(|| self.agent_input.window_owner.get(&window.surface))
+            .then(|| self.window_owner(window.surface))
             .flatten();
         if !fullscreen {
             for side in frame_outside(rect) {
@@ -638,7 +608,7 @@ impl State {
     /// surface's corner at `at`. A surface that shows nothing hides its
     /// subsurfaces too.
     fn push_tree(&self, id: SurfaceId, at: (i32, i32), elements: &mut Vec<Element>, depth: usize) {
-        let Some(surface) = self.surfaces.get(&id) else {
+        let Some(surface) = self.surface(id) else {
             return;
         };
         if surface.current.content.is_none() {
@@ -652,7 +622,7 @@ impl State {
                     rect: Rect::new(at.0, at.1, width, height),
                 });
             } else if depth < MAX_SUBSURFACE_DEPTH
-                && let Some(child) = self.surfaces.get(member)
+                && let Some(child) = self.surface(*member)
             {
                 self.push_tree(
                     *member,
@@ -674,13 +644,13 @@ impl State {
         for element in &scene.elements {
             match element {
                 Element::Surface { surface, rect } => {
-                    if let Some(surface) = self.surfaces.get(surface) {
+                    if let Some(surface) = self.surface(*surface) {
                         surface.current.draw_into(&mut image, *rect);
                     }
                 }
                 Element::Solid { rect, colour } => image.fill(*rect, *colour),
                 Element::Cursor { shape, rect } => {
-                    if let Some(cursor) = self.cursor_theme.image(*shape) {
+                    if let Some(cursor) = self.cursor_image(*shape) {
                         image.draw_scaled(&cursor.image, *rect);
                     }
                 }
@@ -697,6 +667,212 @@ impl State {
             }
         }
         image
+    }
+
+    /// The theme's image of a shape at the pointer, or the square where
+    /// there is no theme.
+    pub(crate) fn own_pointer(&self, at: (i32, i32), shape: u32) -> Element {
+        match self.cursor_image(shape) {
+            Some(cursor) => Element::Cursor {
+                shape,
+                rect: Rect::new(
+                    at.0.saturating_sub(cursor.hotspot.0),
+                    at.1.saturating_sub(cursor.hotspot.1),
+                    cursor.image.width,
+                    cursor.image.height,
+                ),
+            },
+            None => Element::Solid {
+                rect: Rect::new(at.0, at.1, POINTER_SIZE, POINTER_SIZE),
+                colour: POINTER_COLOUR,
+            },
+        }
+    }
+
+    /// The pointer's image on an output, to draw after `scene`.
+    pub(crate) fn cursor_elements(&self, output: u64, scene: &Scene) -> Vec<Element> {
+        let Some(position) = self.outputs().iter().find(|o| o.number == output).map(|o| o.position) else {
+            return Vec::new();
+        };
+        let (x, y) = self.pointer_at();
+        let at = (
+            (x as i32).saturating_sub(position.0),
+            (y as i32).saturating_sub(position.1),
+        );
+        let mut elements = Vec::new();
+        if let Some(surface) = self.drag_icon()
+            && let Some(icon) = self.surface(surface)
+        {
+            let (dx, dy) = icon.current.drag_offset;
+            self.push_tree_public(
+                surface,
+                (at.0.saturating_add(dx), at.1.saturating_add(dy)),
+                &mut elements,
+            );
+        }
+        let own_shape = match self.client_cursor() {
+            None => Some(crate::xcursor::DEFAULT_SHAPE),
+            Some(Cursor::Shape(shape)) => Some(shape),
+            Some(Cursor::Hidden) => None,
+            Some(Cursor::Surface { surface, hotspot }) => {
+                self.push_tree_public(
+                    surface,
+                    (at.0.saturating_sub(hotspot.0), at.1.saturating_sub(hotspot.1)),
+                    &mut elements,
+                );
+                None
+            }
+        };
+        if !elements.is_empty() {
+            let bounds = Rect::new(0, 0, scene.size.0, scene.size.1);
+            elements.retain(|element| match element {
+                Element::Surface { rect, .. } => intersects(rect, &bounds),
+                Element::Solid { .. }
+                | Element::Cursor { .. }
+                | Element::AgentPointer { .. }
+                | Element::Scrim { .. }
+                | Element::Ask { .. } => true,
+            });
+            // Only the compositor's own cursor may cover a frame or ask card.
+            let covered: Vec<Rect> = elements
+                .iter()
+                .filter_map(|element| match element {
+                    Element::Surface { rect, .. } => Some(*rect),
+                    Element::Solid { .. }
+                    | Element::Cursor { .. }
+                    | Element::AgentPointer { .. }
+                    | Element::Scrim { .. }
+                    | Element::Ask { .. } => None,
+                })
+                .collect();
+            elements.extend(
+                scene
+                    .elements
+                    .iter()
+                    .filter(|element| match element {
+                        Element::Solid { rect, .. } | Element::Ask { rect, .. } => {
+                            covered.iter().any(|cursor| intersects(cursor, rect))
+                        }
+                        Element::Surface { .. }
+                        | Element::Cursor { .. }
+                        | Element::AgentPointer { .. }
+                        | Element::Scrim { .. } => false,
+                    })
+                    .copied(),
+            );
+        }
+        if let Some(shape) = own_shape {
+            elements.push(self.own_pointer(at, shape));
+        }
+        elements
+    }
+
+    /// The person's pointer image in a window's logical coordinates, for
+    /// `ext-image-copy-capture-v1` window captures with `PAINT_CURSORS`.
+    /// Never includes the Agent's pointer.
+    pub(crate) fn window_cursor_elements(&self, window_rect: Rect) -> Vec<Element> {
+        let (x, y) = self.pointer_at();
+        let at = (
+            (x as i32).saturating_sub(window_rect.x),
+            (y as i32).saturating_sub(window_rect.y),
+        );
+        let bounds = Rect::new(0, 0, window_rect.width, window_rect.height);
+        let mut elements = Vec::new();
+        if let Some(surface) = self.drag_icon()
+            && let Some(icon) = self.surface(surface)
+        {
+            let (dx, dy) = icon.current.drag_offset;
+            self.push_tree_public(
+                surface,
+                (at.0.saturating_add(dx), at.1.saturating_add(dy)),
+                &mut elements,
+            );
+        }
+        let own_shape = match self.client_cursor() {
+            None => Some(crate::xcursor::DEFAULT_SHAPE),
+            Some(Cursor::Shape(shape)) => Some(shape),
+            Some(Cursor::Hidden) => None,
+            Some(Cursor::Surface { surface, hotspot }) => {
+                self.push_tree_public(
+                    surface,
+                    (at.0.saturating_sub(hotspot.0), at.1.saturating_sub(hotspot.1)),
+                    &mut elements,
+                );
+                None
+            }
+        };
+        if let Some(shape) = own_shape {
+            elements.push(self.own_pointer(at, shape));
+        }
+        elements.retain(|element| match element {
+            Element::Surface { rect, .. }
+            | Element::Solid { rect, .. }
+            | Element::Cursor { rect, .. }
+            | Element::AgentPointer { rect, .. }
+            | Element::Scrim { rect, .. }
+            | Element::Ask { rect, .. } => intersects(rect, &bounds),
+        });
+        elements
+    }
+
+    /// Draws everything an output shows with the CPU renderer: the
+    /// background, the shell's lower layers, the windows bottom to top with
+    /// their popups, and the shell's upper layers.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn render_output(&self, number: u64) -> Option<Image> {
+        let scene = self.scene(number)?;
+        Some(self.draw_scene(&scene))
+    }
+
+    /// Returns `true` when every visible on-screen pixel of `surface` is
+    /// covered by mapped windows stacked above it on the active workspace.
+    pub(crate) fn is_window_fully_covered(&self, surface: SurfaceId) -> bool {
+        let showing: Vec<&crate::model::windows::Window> = self
+            .windows
+            .iter()
+            .filter(|w| self.window_is_shown(w.surface))
+            .collect();
+        let Some(pos) = showing.iter().position(|w| w.surface == surface) else {
+            return true;
+        };
+        let rect = self.window_rect(showing[pos]);
+        if rect.width <= 0 || rect.height <= 0 {
+            return true;
+        }
+        let mut remaining: Vec<Rect> = self
+            .outputs()
+            .iter()
+            .filter_map(|o| {
+                let clipped = rect.intersection(&o.rect());
+                (!clipped.is_empty()).then_some(clipped)
+            })
+            .collect();
+        if remaining.is_empty() {
+            return true;
+        }
+        // Match `logical_scene` paint order: every window after `pos` in `showing` paints above `showing[pos]`.
+        for cover in &showing[pos + 1..] {
+            if !self.surface(cover.surface).is_some_and(|s| s.current.content.is_some()) {
+                continue;
+            }
+            let cover_rect = self.window_rect(cover);
+            if cover_rect.is_empty() {
+                continue;
+            }
+            let mut next = Vec::with_capacity(remaining.len());
+            for piece in remaining {
+                subtract_rect(piece, cover_rect, &mut next);
+            }
+            remaining = next;
+            if remaining.is_empty() {
+                return true;
+            }
+            if remaining.len() > 64 {
+                // Keep rectangle subtraction bounded on pathological stacks.
+                return false;
+            }
+        }
+        remaining.is_empty()
     }
 }
 
@@ -909,7 +1085,7 @@ fn push_surround(inner: Rect, bounds: Rect, fill: u32, line: u32, elements: &mut
 #[cfg(test)]
 mod tests {
     use super::{FRAME_FOCUSED, FRAME_UNFOCUSED};
-    use crate::{backend::POINTER_COLOUR, lock::LOCKED_BACKGROUND, windows::BACKGROUND};
+    use crate::{lock::LOCKED_BACKGROUND, model::windows::BACKGROUND, xcursor::POINTER_COLOUR};
 
     #[test]
     fn nullkeel_palette_colours() {

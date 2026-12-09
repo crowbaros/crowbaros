@@ -3,7 +3,7 @@
 
 use crate::Settings;
 use crate::async_state::AsyncState;
-use crate::pages::common::{message_card, page_header, tab_focus};
+use crate::pages::common::{PageHeader, message_card, page_header, tab_focus};
 use crate::pages::{SettingsPage, SystemInfoCollector};
 use crate::system_info::SystemSummary;
 use crate::theme::Palette;
@@ -12,26 +12,26 @@ use gpui::{Context, Div, FocusHandle, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 /// Pure, GPUI-independent state machine for the About / System page.
-pub struct AboutState {
-    pub async_state: AsyncState<SystemSummary>,
+pub(crate) struct AboutState {
+    pub(crate) async_state: AsyncState<SystemSummary>,
 }
 
 impl AboutState {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             async_state: AsyncState::new(),
         }
     }
 
-    pub fn begin_refresh(&mut self) -> bool {
+    pub(crate) fn begin_refresh(&mut self) -> bool {
         self.async_state.begin_refresh()
     }
 
-    pub fn finish_refresh(&mut self, summary: SystemSummary) {
+    pub(crate) fn finish_refresh(&mut self, summary: SystemSummary) {
         self.async_state.finish_ready(summary);
     }
 
-    pub fn footer_status(&self) -> String {
+    pub(crate) fn footer_status(&self) -> String {
         if self.async_state.is_loading() {
             "Reading system summary…".into()
         } else if let Some(info) = self.async_state.value() {
@@ -42,14 +42,14 @@ impl AboutState {
     }
 }
 
-pub struct AboutPage {
-    pub state: AboutState,
+pub(crate) struct AboutPage {
+    pub(crate) state: AboutState,
     collect_system_info: SystemInfoCollector,
     refresh_focus: FocusHandle,
 }
 
 impl AboutPage {
-    pub fn new(collect_system_info: SystemInfoCollector, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(collect_system_info: SystemInfoCollector, cx: &mut Context<Settings>) -> Self {
         Self {
             state: AboutState::new(),
             collect_system_info,
@@ -98,19 +98,21 @@ impl SettingsPage for AboutPage {
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let page = div().flex().flex_col().gap_4().child(page_header(
-            "About CrowbarOS",
-            "System summary and Studio Settings details.",
-            "about-refresh",
-            &self.refresh_focus,
-            self.state.async_state.is_loading(),
-            false,
-            None,
-            p,
+            PageHeader {
+                title: "About CrowbarOS",
+                subtitle: "System summary and Studio Settings details.",
+                refresh_id: "about-refresh",
+                refresh_focus: &self.refresh_focus,
+                loading: self.state.async_state.is_loading(),
+                disabled: false,
+                status_badge: None,
+                p,
+            },
             window,
+            cx,
             |this, _, cx| {
                 this.pages.about.refresh(cx);
             },
-            cx,
         ));
 
         let sys_card = if let Some(info) = self.state.async_state.value() {

@@ -1,0 +1,7 @@
+{
+  "reply": "ask",
+  "id": "rh-4242-1",
+  "decision": "no",
+  "reason": "refused",
+  "act": "action: software install\npackages: tree\ncommand: /usr/bin/xbps-install -y -- tree"
+}

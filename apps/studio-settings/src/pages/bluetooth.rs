@@ -5,39 +5,40 @@ use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::bluetooth::{BluetoothAdapter, BluetoothBackend, BluetoothDevice, BluetoothError, BluetoothState};
 use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_button, page_header, tab_focus, toggled, unavailable_card};
+use crate::pages::common::{PageHeader, message_card, page_button, page_header, tab_focus, toggled, unavailable_card};
 use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_TECHNICAL, action_chip, badge, card, divider, section_header,
+    toggle_pill,
 };
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
 /// Pure, GPUI-independent state machine for the Bluetooth page.
-pub struct BluetoothPageState {
-    pub async_state: AsyncState<BluetoothState>,
+pub(crate) struct BluetoothPageState {
+    pub(crate) async_state: AsyncState<BluetoothState>,
 }
 
 impl BluetoothPageState {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             async_state: AsyncState::new(),
         }
     }
 
-    pub fn begin_refresh(&mut self) -> bool {
+    pub(crate) fn begin_refresh(&mut self) -> bool {
         self.async_state.begin_refresh()
     }
 
-    pub fn finish_refresh(&mut self, state: BluetoothState) {
+    pub(crate) fn finish_refresh(&mut self, state: BluetoothState) {
         self.async_state.finish_ready(state);
     }
 
-    pub fn begin_mutation(&mut self, pending_status: impl Into<String>) -> bool {
+    pub(crate) fn begin_mutation(&mut self, pending_status: impl Into<String>) -> bool {
         self.async_state.begin_mutation(pending_status)
     }
 
-    pub fn finish_mutation(
+    pub(crate) fn finish_mutation(
         &mut self,
         result: Result<BluetoothState, BluetoothError>,
         done_status: impl Into<String>,
@@ -56,7 +57,7 @@ impl BluetoothPageState {
         }
     }
 
-    pub fn footer_status(&self) -> String {
+    pub(crate) fn footer_status(&self) -> String {
         if !self.async_state.status.is_empty() {
             self.async_state.status.clone()
         } else if self.async_state.is_loading() {
@@ -81,8 +82,8 @@ impl BluetoothPageState {
     }
 }
 
-pub struct BluetoothPage {
-    pub state: BluetoothPageState,
+pub(crate) struct BluetoothPage {
+    pub(crate) state: BluetoothPageState,
     backend: Arc<dyn BluetoothBackend>,
     refresh_focus: FocusHandle,
     scan_focus: FocusHandle,
@@ -98,7 +99,7 @@ fn run_bluetooth_mutation(
 }
 
 impl BluetoothPage {
-    pub fn new(backend: Arc<dyn BluetoothBackend>, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(backend: Arc<dyn BluetoothBackend>, cx: &mut Context<Settings>) -> Self {
         Self {
             state: BluetoothPageState::new(),
             backend,
@@ -222,18 +223,12 @@ impl BluetoothPage {
                             })),
                         )
                         .child(
-                            div()
+                            toggle_pill(adapter.powered, p)
                                 .id("bluetooth-power-toggle")
                                 .role(Role::Switch)
                                 .aria_label("Bluetooth power")
                                 .aria_toggled(toggled(adapter.powered))
                                 .track_focus(&self.power_focus)
-                                .w(px(44.))
-                                .h(px(26.))
-                                .px(px(3.))
-                                .flex()
-                                .items_center()
-                                .rounded_full()
                                 .border_2()
                                 .border_color(rgb(if power_focused {
                                     p.focus
@@ -242,14 +237,7 @@ impl BluetoothPage {
                                 } else {
                                     p.line
                                 }))
-                                .bg(rgb(if adapter.powered { p.accent } else { p.line }))
-                                .when(adapter.powered, |d| d.justify_end())
                                 .cursor_pointer()
-                                .child(div().size(px(18.)).rounded_full().bg(rgb(if adapter.powered {
-                                    p.on_accent
-                                } else {
-                                    p.text
-                                })))
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     w.focus(&power_focus_click, cx);
                                     let path = adapter_path_power.clone();
@@ -473,19 +461,21 @@ impl SettingsPage for BluetoothPage {
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let page = div().flex().flex_col().gap_5().child(page_header(
-            "Bluetooth",
-            "Pair and connect wireless headphones, keyboards, and accessories through BlueZ.",
-            "bluetooth-refresh",
-            &self.refresh_focus,
-            self.state.async_state.is_loading(),
-            self.state.async_state.busy,
-            None,
-            p,
+            PageHeader {
+                title: "Bluetooth",
+                subtitle: "Pair and connect wireless headphones, keyboards, and accessories through BlueZ.",
+                refresh_id: "bluetooth-refresh",
+                refresh_focus: &self.refresh_focus,
+                loading: self.state.async_state.is_loading(),
+                disabled: self.state.async_state.busy,
+                status_badge: None,
+                p,
+            },
             window,
+            cx,
             |this, _, cx| {
                 this.pages.bluetooth.refresh(cx);
             },
-            cx,
         ));
 
         if self.state.async_state.is_initial_loading() {

@@ -27,10 +27,17 @@ colors, and bounded wallpaper pixels. Existing foot/GTK entry configurations
 are preserved; new ones include the generated theme files. Apps with existing
 custom configurations can include `foot/theme.ini` or import `colors.css`.
 
+The window and the headless commands apply a theme and cycle its background
+through `crowbar_actions::appearance::apply_theme` and `cycle_background`,
+the functions Base's launcher calls for the shell's theme switcher
+([ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)).
+Theme Studio hands them the directories of its own theme store, so they write
+where it lists and saves.
+
 ## Build and run on Void
 
 ```sh
-python3 apps/shell/packaging/prepare-gpui.py
+python3 third_party/gpui/packaging/prepare-gpui.py
 cargo test --locked --manifest-path apps/theme-studio/Cargo.toml
 base/void_base.py build --lab-account
 lab/void/desktop_check.py

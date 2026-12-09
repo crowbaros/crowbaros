@@ -7,21 +7,19 @@
 //! access to the shell's private control channel.
 
 use crate::error::ActionError;
-use crate::input::InputSettings;
-use crate::power::PowerSettings;
+use crate::settings_model::input::{INPUT_SCHEMA_VERSION, InputSettings};
+use crate::settings_model::power::{POWER_SCHEMA_VERSION, PowerSettings};
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
+use crowbar_protocol::settings_bridge::{
+    ConfigureInput, ConfigurePower, Field, FieldKind, InputConfig, PowerConfig, ReplyKind, Request, error_message,
+};
 use serde_json::{Value, json};
 use std::env;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Environment variable pointing to Fulcrum's settings bridge socket.
-pub const SOCKET_ENV: &str = "CROWBAR_DISPLAY_SOCKET";
-
-/// Default settings bridge socket path on Base when `CROWBAR_DISPLAY_SOCKET` is
-/// unset (for example, at a console or over SSH while the desktop is running).
-pub const DEFAULT_SOCKET_PATH: &str = "/run/crowbar-displays/socket";
+pub use crowbar_ipc::settings_bridge::{DEFAULT_SOCKET_PATH, SOCKET_ENV};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(4);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -45,10 +43,6 @@ impl FulcrumError {
         match self {
             Self::NotConfigured(msg) | Self::Unavailable(msg) | Self::Rejected(msg) | Self::Failed(msg) => msg,
         }
-    }
-
-    pub fn is_not_configured(&self) -> bool {
-        matches!(self, Self::NotConfigured(_))
     }
 
     pub fn is_unavailable_or_not_configured(&self) -> bool {
@@ -190,42 +184,73 @@ pub fn exchange_at(
         },
     )?;
 
-    if reply["reply"].as_str() == Some("error") {
-        let message = reply["message"].as_str().unwrap_or(default_reject_msg);
+    if ReplyKind::of(&reply) == Some(ReplyKind::Error) {
+        let message = error_message(&reply).unwrap_or(default_reject_msg);
         return Err(FulcrumError::Rejected(message.to_string()));
     }
     Ok(reply)
 }
 
+fn unreadable(field: Field, settings: &str) -> FulcrumError {
+    let fault = match field.kind {
+        FieldKind::OutputName | FieldKind::LayoutName => "Missing",
+        FieldKind::WholeNumber | FieldKind::NonNegativeInteger | FieldKind::Boolean => "Invalid",
+    };
+    FulcrumError::Failed(format!("{fault} {} in Fulcrum {settings} reply.", field.name))
+}
+
+/// The settings bridge request that applies every field of `settings` to the
+/// running desktop (`configure_input`).
+pub fn configure_input_request(settings: &InputSettings) -> Value {
+    let InputSettings {
+        schema_version: _,
+        layout,
+        repeat_rate,
+        repeat_delay,
+        pointer_speed,
+        natural_scroll,
+    } = settings;
+    json!(Request::ConfigureInput(ConfigureInput {
+        layout: Some(layout.clone()),
+        repeat_rate: Some(i64::from(*repeat_rate)),
+        repeat_delay: Some(i64::from(*repeat_delay)),
+        pointer_speed: Some(i64::from(*pointer_speed)),
+        natural_scroll: Some(*natural_scroll),
+    }))
+}
+
+/// The settings bridge request that applies every field of `settings` to the
+/// running desktop (`configure_power`).
+pub fn configure_power_request(settings: &PowerSettings) -> Value {
+    let PowerSettings {
+        schema_version: _,
+        lock_after_secs,
+        suspend_after_secs,
+    } = settings;
+    json!(Request::ConfigurePower(ConfigurePower {
+        lock_after_secs: Some(u64::from(*lock_after_secs)),
+        suspend_after_secs: Some(u64::from(*suspend_after_secs)),
+    }))
+}
+
 impl FulcrumBridge for SocketFulcrumBridge {
     fn load_input_config(&self) -> Result<InputSettings, FulcrumError> {
-        let reply = self.exchange(&json!({ "op": "input_config" }), "Fulcrum rejected input query.")?;
-        if reply["reply"].as_str() != Some("input_config") {
+        let reply = self.exchange(&json!(Request::InputConfig), "Fulcrum rejected input query.")?;
+        if ReplyKind::of(&reply) != Some(ReplyKind::InputConfig) {
             return Err(FulcrumError::Failed(
                 "Unexpected reply when reading input settings.".into(),
             ));
         }
-        let layout = reply["layout"]
-            .as_str()
-            .ok_or_else(|| FulcrumError::Failed("Missing layout in Fulcrum input reply.".into()))?;
-        let repeat_rate = reply["repeat_rate"]
-            .as_i64()
-            .and_then(|v| i32::try_from(v).ok())
-            .ok_or_else(|| FulcrumError::Failed("Invalid repeat_rate in Fulcrum input reply.".into()))?;
-        let repeat_delay = reply["repeat_delay"]
-            .as_i64()
-            .and_then(|v| i32::try_from(v).ok())
-            .ok_or_else(|| FulcrumError::Failed("Invalid repeat_delay in Fulcrum input reply.".into()))?;
-        let pointer_speed = reply["pointer_speed"]
-            .as_i64()
-            .and_then(|v| i32::try_from(v).ok())
-            .ok_or_else(|| FulcrumError::Failed("Invalid pointer_speed in Fulcrum input reply.".into()))?;
-        let natural_scroll = reply["natural_scroll"]
-            .as_bool()
-            .ok_or_else(|| FulcrumError::Failed("Invalid natural_scroll in Fulcrum input reply.".into()))?;
+        let InputConfig {
+            layout,
+            repeat_rate,
+            repeat_delay,
+            pointer_speed,
+            natural_scroll,
+        } = InputConfig::from_reply(&reply).map_err(|field| unreadable(field, "input"))?;
         let settings = InputSettings {
-            schema_version: crate::input::INPUT_SCHEMA_VERSION,
-            layout: layout.to_string(),
+            schema_version: INPUT_SCHEMA_VERSION,
+            layout,
             repeat_rate,
             repeat_delay,
             pointer_speed,
@@ -239,18 +264,8 @@ impl FulcrumBridge for SocketFulcrumBridge {
 
     fn configure_input(&self, settings: &InputSettings) -> Result<(), FulcrumError> {
         settings.validate().map_err(|e| FulcrumError::Rejected(e.message))?;
-        let reply = self.exchange(
-            &json!({
-                "op": "configure_input",
-                "layout": settings.layout,
-                "repeat_rate": settings.repeat_rate,
-                "repeat_delay": settings.repeat_delay,
-                "pointer_speed": settings.pointer_speed,
-                "natural_scroll": settings.natural_scroll,
-            }),
-            "Fulcrum rejected input change.",
-        )?;
-        if reply["reply"].as_str() != Some("ok") {
+        let reply = self.exchange(&configure_input_request(settings), "Fulcrum rejected input change.")?;
+        if ReplyKind::of(&reply) != Some(ReplyKind::Ok) {
             return Err(FulcrumError::Failed(
                 "Unexpected reply when updating input settings.".into(),
             ));
@@ -259,22 +274,18 @@ impl FulcrumBridge for SocketFulcrumBridge {
     }
 
     fn load_power_config(&self) -> Result<PowerSettings, FulcrumError> {
-        let reply = self.exchange(&json!({ "op": "power_config" }), "Fulcrum rejected power query.")?;
-        if reply["reply"].as_str() != Some("power_config") {
+        let reply = self.exchange(&json!(Request::PowerConfig), "Fulcrum rejected power query.")?;
+        if ReplyKind::of(&reply) != Some(ReplyKind::PowerConfig) {
             return Err(FulcrumError::Failed(
                 "Unexpected reply when reading power settings.".into(),
             ));
         }
-        let lock_after_secs = reply["lock_after_secs"]
-            .as_u64()
-            .and_then(|v| u32::try_from(v).ok())
-            .ok_or_else(|| FulcrumError::Failed("Invalid lock_after_secs in Fulcrum power reply.".into()))?;
-        let suspend_after_secs = reply["suspend_after_secs"]
-            .as_u64()
-            .and_then(|v| u32::try_from(v).ok())
-            .ok_or_else(|| FulcrumError::Failed("Invalid suspend_after_secs in Fulcrum power reply.".into()))?;
+        let PowerConfig {
+            lock_after_secs,
+            suspend_after_secs,
+        } = PowerConfig::from_reply(&reply).map_err(|field| unreadable(field, "power"))?;
         let settings = PowerSettings {
-            schema_version: crate::power::POWER_SCHEMA_VERSION,
+            schema_version: POWER_SCHEMA_VERSION,
             lock_after_secs,
             suspend_after_secs,
         };
@@ -286,15 +297,8 @@ impl FulcrumBridge for SocketFulcrumBridge {
 
     fn configure_power(&self, settings: &PowerSettings) -> Result<(), FulcrumError> {
         settings.validate().map_err(|e| FulcrumError::Rejected(e.message))?;
-        let reply = self.exchange(
-            &json!({
-                "op": "configure_power",
-                "lock_after_secs": settings.lock_after_secs,
-                "suspend_after_secs": settings.suspend_after_secs,
-            }),
-            "Fulcrum rejected power change.",
-        )?;
-        if reply["reply"].as_str() != Some("ok") {
+        let reply = self.exchange(&configure_power_request(settings), "Fulcrum rejected power change.")?;
+        if ReplyKind::of(&reply) != Some(ReplyKind::Ok) {
             return Err(FulcrumError::Failed(
                 "Unexpected reply when updating power settings.".into(),
             ));
@@ -358,6 +362,183 @@ mod tests {
         assert_eq!(seen[1]["op"], "configure_input");
         assert_eq!(seen[2]["op"], "power_config");
         assert_eq!(seen[3]["op"], "configure_power");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    macro_rules! contract {
+        ($message:literal) => {
+            serde_json::from_str::<Value>(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../compositor/tests/fixtures/settings-bridge/",
+                $message,
+                ".json"
+            )))
+            .unwrap()
+        };
+    }
+
+    #[test]
+    fn socket_bridge_speaks_fulcrums_settings_bridge_contract() {
+        let path = short_socket_path("contract");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for reply in [
+                contract!("input_config.reply"),
+                contract!("configure_input.reply"),
+                contract!("power_config.reply"),
+                contract!("configure_power.reply"),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                seen.push(serde_json::from_str::<Value>(line.trim_end()).unwrap());
+                stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+            }
+            seen
+        });
+
+        let input = InputSettings {
+            schema_version: crate::input::INPUT_SCHEMA_VERSION,
+            layout: "gb".into(),
+            repeat_rate: 35,
+            repeat_delay: 300,
+            pointer_speed: 4,
+            natural_scroll: true,
+        };
+        let power = PowerSettings {
+            schema_version: crate::power::POWER_SCHEMA_VERSION,
+            lock_after_secs: 600,
+            suspend_after_secs: 1800,
+        };
+        let client = SocketFulcrumBridge::at(&path);
+        assert_eq!(client.load_input_config(), Ok(input.clone()));
+        assert_eq!(client.configure_input(&input), Ok(()));
+        assert_eq!(client.load_power_config(), Ok(power.clone()));
+        assert_eq!(client.configure_power(&power), Ok(()));
+
+        assert_eq!(
+            server.join().unwrap(),
+            [
+                contract!("input_config.request"),
+                contract!("configure_input.request"),
+                contract!("power_config.request"),
+                contract!("configure_power.request"),
+            ]
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_configure_request_is_the_line_its_op_and_then_each_setting_in_the_contracts_order_make() {
+        assert_eq!(
+            configure_input_request(&InputSettings::default()).to_string(),
+            json!({
+                "op": "configure_input",
+                "layout": "us",
+                "repeat_rate": 25,
+                "repeat_delay": 200,
+                "pointer_speed": 0,
+                "natural_scroll": false,
+            })
+            .to_string()
+        );
+        assert_eq!(
+            configure_power_request(&PowerSettings::default()).to_string(),
+            json!({
+                "op": "configure_power",
+                "lock_after_secs": 300,
+                "suspend_after_secs": 0,
+            })
+            .to_string()
+        );
+    }
+
+    #[test]
+    fn a_settings_reply_with_a_field_that_cannot_be_read_fails_naming_the_first_such_field() {
+        const INPUT: [(&str, &str); 7] = [
+            (
+                r#"{"reply":"input_config","repeat_rate":35,"repeat_delay":300,"pointer_speed":4,"natural_scroll":true}"#,
+                "Missing layout in Fulcrum input reply.",
+            ),
+            (
+                r#"{"reply":"input_config","layout":7,"repeat_rate":35,"repeat_delay":300,"pointer_speed":4,"natural_scroll":true}"#,
+                "Missing layout in Fulcrum input reply.",
+            ),
+            (
+                r#"{"reply":"input_config","layout":"gb","repeat_rate":35.5,"repeat_delay":300,"pointer_speed":4,"natural_scroll":true}"#,
+                "Invalid repeat_rate in Fulcrum input reply.",
+            ),
+            (
+                r#"{"reply":"input_config","layout":"gb","repeat_rate":35,"repeat_delay":"300","pointer_speed":4,"natural_scroll":true}"#,
+                "Invalid repeat_delay in Fulcrum input reply.",
+            ),
+            (
+                r#"{"reply":"input_config","layout":"gb","repeat_rate":35,"repeat_delay":300,"pointer_speed":5000000000,"natural_scroll":true}"#,
+                "Invalid pointer_speed in Fulcrum input reply.",
+            ),
+            (
+                r#"{"reply":"input_config","layout":"gb","repeat_rate":35,"repeat_delay":300,"pointer_speed":4,"natural_scroll":"yes"}"#,
+                "Invalid natural_scroll in Fulcrum input reply.",
+            ),
+            (
+                r#"{"reply":"input_config","layout":"gb","repeat_rate":5000000000,"repeat_delay":"300","pointer_speed":4}"#,
+                "Invalid repeat_rate in Fulcrum input reply.",
+            ),
+        ];
+        const POWER: [(&str, &str); 4] = [
+            (
+                r#"{"reply":"power_config","lock_after_secs":-5,"suspend_after_secs":1800}"#,
+                "Invalid lock_after_secs in Fulcrum power reply.",
+            ),
+            (
+                r#"{"reply":"power_config","lock_after_secs":600}"#,
+                "Invalid suspend_after_secs in Fulcrum power reply.",
+            ),
+            (
+                r#"{"reply":"power_config","lock_after_secs":600,"suspend_after_secs":5000000000}"#,
+                "Invalid suspend_after_secs in Fulcrum power reply.",
+            ),
+            (
+                r#"{"reply":"power_config","lock_after_secs":"600","suspend_after_secs":true}"#,
+                "Invalid lock_after_secs in Fulcrum power reply.",
+            ),
+        ];
+        let path = short_socket_path("unreadable");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            for (reply, _) in INPUT.iter().chain(&POWER) {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+            }
+        });
+
+        let client = SocketFulcrumBridge::at(&path);
+        for (reply, refusal) in INPUT {
+            assert_eq!(
+                client.load_input_config(),
+                Err(FulcrumError::Failed(refusal.into())),
+                "{reply}"
+            );
+        }
+        for (reply, refusal) in POWER {
+            assert_eq!(
+                client.load_power_config(),
+                Err(FulcrumError::Failed(refusal.into())),
+                "{reply}"
+            );
+        }
+
+        server.join().unwrap();
         let _ = std::fs::remove_file(&path);
     }
 

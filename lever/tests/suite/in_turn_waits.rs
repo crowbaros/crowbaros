@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 fn start_lever_with_fulcrum(dir: &Path, script: &Path, fulcrum_socket: Option<&Path>) -> RunningLever {
     let mut extra: Vec<String> = vec![
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "OpenCode".into(),
         "--harness-arg".into(),

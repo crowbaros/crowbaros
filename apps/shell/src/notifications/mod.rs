@@ -4,7 +4,7 @@
 //! The person's notification service (`base/notify`) owns the notification
 //! name on their session bus and connects to a socket here that only the
 //! person's account, and the shell's own, may reach. It sends each
-//! notification as a frame ([`crowbar_ipc::notifications`]); the shell draws
+//! notification as a frame ([`crowbar_protocol::notifications`]); the shell draws
 //! it as a plain-text card at the top right, under the bar, and answers when
 //! the card goes away.
 //!
@@ -14,47 +14,53 @@
 //! desktop is locked, what arrives then is dropped, and nothing is kept.
 
 mod link;
-mod view;
 
-pub use link::{Link, start_from_env};
-pub use view::{CardsView, Place, close_all, connection_ended, dismiss, follow_agent, receive};
+pub(crate) use link::{Event, Link, start_from_env};
 
-use crowbar_ipc::notifications::{
+use crowbar_protocol::notifications::{
     CloseReason, MAX_APP_NAME, MAX_BODY, MAX_SUMMARY, Urgency, clamp_timeout, clean_text,
 };
 use std::time::Duration;
 
+/// Where the cards' layer is: its height and its distance from the right
+/// edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Place {
+    pub(crate) height: f32,
+    pub(crate) right: f32,
+}
+
 /// The most cards shown at once.
-pub const MAX_CARDS: usize = 3;
+pub(crate) const MAX_CARDS: usize = 3;
 
 /// One card the shell shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Card {
-    pub id: u32,
-    pub app: String,
-    pub summary: String,
-    pub body: String,
-    pub urgency: Urgency,
+pub(crate) struct Card {
+    pub(crate) id: u32,
+    pub(crate) app: String,
+    pub(crate) summary: String,
+    pub(crate) body: String,
+    pub(crate) urgency: Urgency,
     /// How long it stays, or `None` until it is clicked.
-    pub timeout: Option<Duration>,
+    pub(crate) timeout: Option<Duration>,
     /// Which showing of this card it is, so a timer from an earlier one
     /// closes nothing.
-    pub seq: u64,
+    pub(crate) seq: u64,
 }
 
 /// What [`Cards::show`] did: the card's showing, its app's name as shown,
 /// how long it stays, and the card it pushed out.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Shown {
-    pub seq: u64,
-    pub app: String,
-    pub timeout: Option<Duration>,
-    pub pushed_out: Option<u32>,
+pub(crate) struct Shown {
+    pub(crate) seq: u64,
+    pub(crate) app: String,
+    pub(crate) timeout: Option<Duration>,
+    pub(crate) pushed_out: Option<u32>,
 }
 
 /// Why the shell takes a card down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Hide {
+pub(crate) enum Hide {
     Expired,
     Dismissed,
     /// The app closed it.
@@ -66,7 +72,7 @@ pub enum Hide {
 
 impl Hide {
     /// What the app is told.
-    pub fn reason(self) -> CloseReason {
+    pub(crate) fn reason(self) -> CloseReason {
         match self {
             Self::Expired => CloseReason::Expired,
             Self::Dismissed => CloseReason::Dismissed,
@@ -76,7 +82,7 @@ impl Hide {
     }
 
     /// The word the shell's log gives it.
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Expired => "expired",
             Self::Dismissed => "dismissed",
@@ -89,7 +95,7 @@ impl Hide {
 
 /// The cards shown, newest first.
 #[derive(Debug, Default)]
-pub struct Cards {
+pub(crate) struct Cards {
     shown: Vec<Card>,
     seq: u64,
     /// The connection of the service the cards came from, which hears
@@ -98,7 +104,7 @@ pub struct Cards {
 }
 
 impl Cards {
-    pub fn shown(&self) -> &[Card] {
+    pub(crate) fn shown(&self) -> &[Card] {
         &self.shown
     }
 
@@ -107,7 +113,7 @@ impl Cards {
     /// the service sent. A fourth card pushes out the oldest that is not
     /// critical. With three critical cards up, a new card is not shown and
     /// this returns `None`: a critical card stays until it is clicked.
-    pub fn show(
+    pub(crate) fn show(
         &mut self,
         id: u32,
         app: &str,
@@ -154,29 +160,29 @@ impl Cards {
     }
 
     /// Removes the card if this showing of it is still up: its time ran out.
-    pub fn expire(&mut self, id: u32, seq: u64) -> bool {
+    pub(crate) fn expire(&mut self, id: u32, seq: u64) -> bool {
         self.remove(id, Some(seq))
     }
 
     /// Removes the card, whichever showing it is: the person clicked it, or
     /// the app closed it.
-    pub fn close(&mut self, id: u32) -> bool {
+    pub(crate) fn close(&mut self, id: u32) -> bool {
         self.remove(id, None)
     }
 
     /// The connection of the service the cards came from.
-    pub fn from(&self) -> u64 {
+    pub(crate) fn from(&self) -> u64 {
         self.from
     }
 
     /// The service the next cards come from. The shell takes the last
     /// one's cards down before a new one's come.
-    pub fn set_from(&mut self, number: u64) {
+    pub(crate) fn set_from(&mut self, number: u64) {
         self.from = number;
     }
 
     /// Removes every card, and says which.
-    pub fn clear(&mut self) -> Vec<u32> {
+    pub(crate) fn clear(&mut self) -> Vec<u32> {
         self.shown.drain(..).map(|c| c.id).collect()
     }
 }

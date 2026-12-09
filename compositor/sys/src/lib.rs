@@ -4,6 +4,11 @@
 //! the unsafe part behind a safe interface, and says in a `SAFETY` comment why
 //! the wrapper holds.
 
+#![expect(
+    unsafe_code,
+    reason = "this crate holds Fulcrum's bindings to the kernel and to the C libraries it links, each behind a safe interface"
+)]
+
 mod dl;
 pub mod dmabuf;
 pub mod drm;

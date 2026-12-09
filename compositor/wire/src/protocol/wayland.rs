@@ -3,7 +3,7 @@
 
 //! The `wayland` protocol.
 
-#![allow(unused_imports, clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception)]
+#![allow(unused_imports, clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception, reason = "generated Wayland protocol bindings")]
 
 use crate::codec::{ArgInfo, ArgKind, ArgReader, ArgWriter, DecodeError, DynamicNewId, Encode, Fixed, InterfaceInfo, MessageInfo, NewId, ObjectId};
 use std::os::fd::OwnedFd;
@@ -69,7 +69,7 @@ pub mod wl_display {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -132,7 +132,7 @@ pub mod wl_display {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -198,7 +198,7 @@ pub mod wl_registry {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -261,7 +261,7 @@ pub mod wl_registry {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -302,7 +302,7 @@ pub mod wl_callback {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -348,7 +348,7 @@ pub mod wl_callback {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -420,7 +420,7 @@ pub mod wl_compositor {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -451,7 +451,7 @@ pub mod wl_compositor {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -538,7 +538,7 @@ pub mod wl_shm_pool {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -569,7 +569,7 @@ pub mod wl_shm_pool {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -641,7 +641,7 @@ pub mod wl_shm {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -687,7 +687,7 @@ pub mod wl_shm {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -892,7 +892,7 @@ pub mod wl_buffer {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -930,7 +930,7 @@ pub mod wl_buffer {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -1027,7 +1027,7 @@ pub mod wl_data_offer {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -1095,7 +1095,7 @@ pub mod wl_data_offer {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -1174,7 +1174,7 @@ pub mod wl_data_source {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -1260,7 +1260,7 @@ pub mod wl_data_source {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -1349,7 +1349,7 @@ pub mod wl_data_device {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -1456,7 +1456,7 @@ pub mod wl_data_device {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -1536,7 +1536,7 @@ pub mod wl_data_device_manager {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -1567,7 +1567,7 @@ pub mod wl_data_device_manager {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -1633,7 +1633,7 @@ pub mod wl_shell {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -1664,7 +1664,7 @@ pub mod wl_shell {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -1856,7 +1856,7 @@ pub mod wl_shell_surface {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -1924,7 +1924,7 @@ pub mod wl_shell_surface {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -2139,7 +2139,7 @@ pub mod wl_surface {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -2218,7 +2218,7 @@ pub mod wl_surface {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -2310,7 +2310,7 @@ pub mod wl_seat {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -2367,7 +2367,7 @@ pub mod wl_seat {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -2447,7 +2447,7 @@ pub mod wl_pointer {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -2656,7 +2656,7 @@ pub mod wl_pointer {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -2730,7 +2730,7 @@ pub mod wl_keyboard {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -2870,7 +2870,7 @@ pub mod wl_keyboard {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -2929,7 +2929,7 @@ pub mod wl_touch {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -3068,7 +3068,7 @@ pub mod wl_touch {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -3116,7 +3116,7 @@ pub mod wl_output {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -3241,7 +3241,7 @@ pub mod wl_output {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -3356,7 +3356,7 @@ pub mod wl_region {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -3387,7 +3387,7 @@ pub mod wl_region {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -3454,7 +3454,7 @@ pub mod wl_subcompositor {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -3485,7 +3485,7 @@ pub mod wl_subcompositor {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -3586,7 +3586,7 @@ pub mod wl_subsurface {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -3617,7 +3617,7 @@ pub mod wl_subsurface {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -3696,7 +3696,7 @@ pub mod wl_fixes {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -3727,7 +3727,7 @@ pub mod wl_fixes {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 

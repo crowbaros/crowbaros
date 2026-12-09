@@ -5,14 +5,14 @@ use crowbar_fs::{parse_file_uri, percent_encode_path};
 use gpui::{ClipboardEntry, ClipboardItem};
 use std::{collections::HashSet, io::Read, path::PathBuf};
 
-pub const URI_LIST: &str = "text/uri-list";
-pub const KDE_CUT: &str = "application/x-kde-cutselection";
-pub const GNOME_FILES: &str = "x-special/gnome-copied-files";
+pub(crate) const URI_LIST: &str = "text/uri-list";
+pub(crate) const KDE_CUT: &str = "application/x-kde-cutselection";
+pub(crate) const GNOME_FILES: &str = "x-special/gnome-copied-files";
 // A Files-to-Files cut carries the identity observed when the person selected the source.
-pub const FILES_CUT: &str = "application/vnd.crowbaros.files.cut+json";
+pub(crate) const FILES_CUT: &str = "application/vnd.crowbaros.files.cut+json";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
-pub fn offer(clips: &[FileClipboard]) -> ClipboardItem {
+pub(crate) fn offer(clips: &[FileClipboard]) -> ClipboardItem {
     let cut = clips.first().is_some_and(|clip| clip.op == ClipboardOp::Cut);
     let files: Vec<_> = clips
         .iter()
@@ -33,15 +33,14 @@ pub fn offer(clips: &[FileClipboard]) -> ClipboardItem {
         } else {
             serde_json::to_vec(&files)
         };
-        entries.push(ClipboardEntry::Mime(
-            FILES_CUT,
-            data.expect("URIs and integer pairs serialize"),
-        ));
+        if let Ok(bytes) = data {
+            entries.push(ClipboardEntry::Mime(FILES_CUT, bytes));
+        }
     }
     ClipboardItem { entries }
 }
 
-pub enum Transfer {
+pub(crate) enum Transfer {
     Copy(Vec<PathBuf>),
     Cut(Vec<FileClipboard>),
     ExternalCut(Vec<PathBuf>),
@@ -54,14 +53,14 @@ fn local_path(uri: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| "The selection must contain local file URIs.".into())
 }
 
-pub struct ClipboardOffer {
-    pub mime: &'static str,
-    pub data: Box<dyn Read + Send>,
-    pub kde_marker: Option<Box<dyn Read + Send>>,
+pub(crate) struct ClipboardOffer {
+    pub(crate) mime: &'static str,
+    pub(crate) data: Box<dyn Read + Send>,
+    pub(crate) kde_marker: Option<Box<dyn Read + Send>>,
 }
 
 impl ClipboardOffer {
-    pub fn read(self) -> Result<Transfer, String> {
+    pub(crate) fn read(self) -> Result<Transfer, String> {
         let contents = read(self.mime, self.data)?;
         match (contents, self.kde_marker) {
             (Transfer::Copy(paths), Some(marker)) => {
@@ -192,7 +191,7 @@ mod tests {
                     URI_LIST => assert_eq!(payload, b"file:///tmp/one%20note\r\nfile:///tmp/two\r\n"),
                     GNOME_FILES => assert_eq!(payload, b"cut\nfile:///tmp/one%20note\nfile:///tmp/two"),
                     FILES_CUT => {
-                        assert!(matches!(read(mime, payload.as_slice()), Ok(Transfer::Cut(items)) if items == clips))
+                        assert!(matches!(read(mime, payload.as_slice()), Ok(Transfer::Cut(items)) if items == clips));
                     }
                     _ => {}
                 }

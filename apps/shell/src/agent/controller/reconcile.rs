@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use crate::agent::slash::{self, MenuKind};
+
+impl AgentController {
+    pub(super) fn set_composer_text(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
+        let text = text.into();
+        self.composer.current_draft = text.clone();
+        self.slash_menu.forget_dismissal_unless_for(&text);
+        if !self.state.list_view() {
+            let key = draft_key(&self.state);
+            if text.trim().is_empty() || slash::is_drawer_command(&text) {
+                self.composer.drafts.remove(&key);
+            } else {
+                self.composer.drafts.insert(key, text.clone());
+            }
+        }
+        if let Some(prev) = effects
+            .iter_mut()
+            .rev()
+            .find(|e| matches!(e, AgentEffect::SetComposerText(_)))
+        {
+            *prev = AgentEffect::SetComposerText(text);
+        } else {
+            effects.push(AgentEffect::SetComposerText(text));
+        }
+    }
+
+    pub(super) fn reconcile_ui(&mut self, effects: &mut Vec<AgentEffect>) {
+        let needs_choice = self.state.needs_first_run_card();
+        if self.was_choosing && !needs_choice {
+            self.was_choosing = false;
+            if !self.state.list_view() {
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
+            effects.push(AgentEffect::AgentKeyboard(true));
+        } else if !self.was_choosing && needs_choice {
+            self.was_choosing = true;
+            effects.push(AgentEffect::Focus(FocusTarget::Surface));
+        }
+
+        if let Some(model) = self.slash_menu.effort_after.clone() {
+            if self.state.error().is_some() {
+                self.slash_menu.effort_after = None;
+            } else if self.state.shown_model().as_deref() == Some(model.as_str())
+                && let Some(levels) = self.state.efforts_for(&model)
+            {
+                let has_levels = !levels.is_empty();
+                self.slash_menu.effort_after = None;
+                if has_levels && self.composer.current_draft.is_empty() && !self.state.mode_locked() {
+                    self.set_composer_text("/effort ", effects);
+                }
+            }
+        }
+
+        self.fetches.catalog_changed(&self.state);
+
+        self.fetches.ask_where_home_is(&self.state, &self.project, effects);
+
+        let menu = self.menu();
+        let menu_kind = menu.as_ref().map(|m| m.kind);
+        if self.slash_menu.last_menu_kind != menu_kind {
+            if self.slash_menu.last_menu_kind == Some(MenuKind::Models) {
+                self.slash_menu.provider = None;
+            }
+            self.fetches.menu_closed(self.slash_menu.last_menu_kind, &self.state);
+            self.slash_menu.last_menu_kind = menu_kind;
+        }
+
+        self.slash_menu.highlight_start_of(&menu, &self.composer.current_draft);
+
+        self.fetches.prefetch_offer(&mut self.state, effects);
+
+        self.fetches.ask_for_open_picker(&mut self.state, effects);
+
+        self.fetches.ask_for_menu(&mut self.state, &menu, effects);
+
+        let list_open = menu.is_some();
+        let rail_open = menu.as_ref().is_some_and(|m| !m.rail.is_empty());
+        effects.push(AgentEffect::SyncComposerMenu { list_open, rail_open });
+    }
+}

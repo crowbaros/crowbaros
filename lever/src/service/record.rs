@@ -1,0 +1,1128 @@
+//! The one place Lever's service writes a thread's record: the store, the
+//! ends the store has yet to take, and the turns at work, written together
+//! so that each thing recorded is written the same way wherever it happens.
+
+use super::HarnessKey;
+use super::journal::WriteBehindJournal;
+use super::own_act::OwnAct;
+use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
+use super::wire::{
+    Broadcast, PeerReply, act_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event,
+    unix_now,
+};
+use crate::harness::SessionHistory;
+use crate::log::{Event, Log};
+use crate::store::{
+    ActPatch, NewQueuedTurn, NewRequest, NewThread, QueuedRecord, Store, SubagentActPatch, SubagentPatch,
+    SubagentRecord, ThreadMeta, ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
+};
+use crowbar_protocol::lever::{Event as WireEvent, NoteWire, QueuedState, RequestState, SubagentState, TurnState};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// A thread's record as it is to be read: what the store holds, with the
+/// ends the store has yet to take and what works and waits now.
+pub(super) struct Recorded<'a> {
+    store: &'a Store,
+    journal: &'a WriteBehindJournal,
+    turns: &'a TurnTracker,
+}
+
+/// What it takes to write a thread's record.
+pub(super) struct Recorder<'a> {
+    store: &'a Store,
+    journal: &'a mut WriteBehindJournal,
+    turns: &'a mut TurnTracker,
+}
+
+impl<'a> Recorded<'a> {
+    pub(super) fn new(store: &'a Store, journal: &'a WriteBehindJournal, turns: &'a TurnTracker) -> Self {
+        Self { store, journal, turns }
+    }
+
+    /// How long until Lever tries again to save an end the store did not
+    /// take, when it holds one.
+    pub(super) fn retry_wait(&self) -> Option<Duration> {
+        self.journal.retry_wait()
+    }
+
+    /// Whether the store has yet to take how a turn of the thread ended.
+    pub(super) fn turn_end_unsaved(&self, thread_id: &str) -> bool {
+        self.journal.has_unsaved_turn_ending(thread_id)
+    }
+
+    /// Whether the store has yet to take how a turn or a subagent of the
+    /// thread ended.
+    pub(super) fn end_unsaved(&self, thread_id: &str) -> bool {
+        self.journal.has_unsaved_for_thread(thread_id)
+    }
+
+    /// Whether any thread works on a turn.
+    pub(super) fn any_turn_works(&self) -> bool {
+        self.turns.any_turn_works()
+    }
+
+    /// The number of the turn a thread works on.
+    pub(super) fn working_turn_number(&self, thread_id: &str) -> Option<u64> {
+        self.turns.working_turn_number(thread_id)
+    }
+
+    /// Every thread that works on a turn, with the turn's number.
+    pub(super) fn working_turn_numbers(&self) -> HashMap<String, u64> {
+        self.turns
+            .working_turns()
+            .map(|(thread, active)| (thread.clone(), active.turn))
+            .collect()
+    }
+
+    /// Whether a thread is being deleted: what its harness says of it now
+    /// goes nowhere.
+    pub(super) fn being_deleted(&self, thread_id: &str) -> bool {
+        self.turns.deleting(thread_id)
+    }
+
+    /// Whether something of a thread waits or is on its way besides a turn:
+    /// a queued message, a steered message the harness has yet to answer, a
+    /// request, or a subagent that works.
+    pub(super) fn holds_work(&self, thread_id: &str) -> bool {
+        self.has_queued(thread_id)
+            || self.turns.has_pending_steer(thread_id)
+            || self.turns.has_waiting_request(thread_id)
+            || self.turns.has_working_subagent(thread_id)
+    }
+
+    /// Whether the person's Stop of a thread stands: it holds until their
+    /// next message, or the thread's turn was asked to stop.
+    pub(super) fn stop_stands(&self, thread_id: &str) -> bool {
+        self.turns.stop_held(thread_id)
+            || self
+                .turns
+                .working_turn(thread_id)
+                .is_some_and(|active| active.stop_asked.is_some())
+    }
+
+    /// Whether a Stop of a thread caught `turn`: it holds until the
+    /// person's next message, or that turn works and was asked to stop.
+    pub(super) fn stop_caught(&self, thread_id: &str, turn: u64) -> bool {
+        self.turns.stop_held(thread_id)
+            || self
+                .turns
+                .working_turn(thread_id)
+                .is_some_and(|active| active.turn == turn && active.stop_asked.is_some())
+    }
+
+    /// Whether the person asked to stop a subagent that works.
+    pub(super) fn subagent_stop_asked(&self, subagent_id: &str) -> bool {
+        self.turns
+            .working_subagent(subagent_id)
+            .is_some_and(|sub| sub.stop_asked.is_some())
+    }
+
+    /// Whether a request the harness asks for a thread, or for the subagent
+    /// in `subagent_session`, comes too late to wait: the thread is being
+    /// deleted, or the turn or the subagent it is for was asked to stop.
+    pub(super) fn request_comes_too_late(&self, thread_id: &str, subagent_session: Option<&str>) -> bool {
+        let stopped_turn = self
+            .turns
+            .working_turn(thread_id)
+            .filter(|active| active.stop_asked.is_some())
+            .map(|active| active.turn);
+        self.turns.deleting(thread_id)
+            || match subagent_session {
+                None => stopped_turn.is_some(),
+                Some(session) => self
+                    .turns
+                    .working_subagent_of_session(thread_id, session)
+                    .is_some_and(|sub| sub.stop_asked.is_some() || stopped_turn == Some(sub.turn)),
+            }
+    }
+
+    /// The turn a tool call is made in, with Lever's ID for the subagent
+    /// that makes it when one does. A subagent's call needs the subagent to
+    /// work with no Stop asked of it, and the thread's own needs its turn to
+    /// work, begun or with its prompt out, with no Stop asked of it. The
+    /// error is what the tool is told, `stopped` when the person stopped
+    /// the turn.
+    pub(super) fn tool_caller(
+        &self,
+        thread_id: &str,
+        is_subagent: bool,
+        session: Option<&str>,
+        stopped: &str,
+    ) -> Result<(u64, Option<String>), String> {
+        if is_subagent {
+            return session
+                .and_then(|sid| self.turns.unstopped_subagent_of_session(sid))
+                .map(|sub| (sub.turn, Some(sub.subagent_id.clone())))
+                .ok_or_else(|| "Could not identify an active subagent for this tool call.".to_string());
+        }
+        let Some(active) = self.turns.working_turn(thread_id) else {
+            return Err("Could not identify an active turn for this tool call.".to_string());
+        };
+        if active.stop_asked.is_some() {
+            return Err(stopped.to_string());
+        }
+        if !matches!(
+            active.dispatch,
+            TurnDispatch::PromptInFlight { .. } | TurnDispatch::HarnessStarted { .. }
+        ) {
+            return Err("Could not identify an active turn for this tool call.".to_string());
+        }
+        Ok((self.turns.working_turn_number(thread_id).unwrap_or(1), None))
+    }
+
+    /// The thread a working subagent of `owner` in a harness session is of.
+    pub(super) fn thread_of_subagent_session(&self, owner: &str, session: &str) -> Option<String> {
+        self.turns
+            .working_subagent_of_session(owner, session)
+            .map(|sub| sub.thread_id.clone())
+    }
+
+    /// The turn of a working subagent that runs in a harness session.
+    pub(super) fn subagent_turn_in_session(&self, session: &str) -> Option<u64> {
+        self.turns
+            .working_subagents()
+            .find(|sub| sub.harness_session_id == session)
+            .map(|sub| sub.turn)
+    }
+
+    /// Whether a subagent of a thread works.
+    pub(super) fn has_working_subagent(&self, thread_id: &str) -> bool {
+        self.turns.has_working_subagent(thread_id)
+    }
+
+    /// A subagent that works, by Lever's ID for it.
+    pub(super) fn working_subagent(&self, subagent_id: &str) -> Option<&'a WorkingSubagent> {
+        self.turns.working_subagent(subagent_id)
+    }
+
+    /// A thread's working subagent that runs in a harness session.
+    pub(super) fn working_subagent_of_session(&self, thread_id: &str, session: &str) -> Option<&'a WorkingSubagent> {
+        self.turns.working_subagent_of_session(thread_id, session)
+    }
+
+    /// The harness sessions heard of as subagents' of the threads
+    /// `of_thread` picks.
+    pub(super) fn subagent_sessions_of(&self, of_thread: impl FnMut(&str) -> bool) -> Vec<String> {
+        self.turns.harness_children_where(of_thread)
+    }
+
+    /// Whether a harness session was heard of as a subagent's of a thread
+    /// `of_thread` picks.
+    pub(super) fn is_subagent_session_of(&self, session: &str, of_thread: impl FnMut(&str) -> bool) -> bool {
+        self.turns.contains_harness_child_where(session, of_thread)
+    }
+
+    /// Whether a harness session is a subagent's of a thread other than
+    /// `thread_id` that `of_thread` picks.
+    pub(super) fn subagent_session_is_anothers(
+        &self,
+        thread_id: &str,
+        session: &str,
+        of_thread: impl FnMut(&str) -> bool,
+    ) -> bool {
+        self.turns.subagent_owned_by_other_where(thread_id, session, of_thread)
+    }
+
+    /// Whether a request of one of the thread's subagents waits.
+    pub(super) fn subagent_request_waits(&self, thread_id: &str) -> bool {
+        self.turns.has_waiting_subagent_request(thread_id)
+    }
+
+    /// Whether neither a turn nor a subagent of a thread works.
+    pub(super) fn nothing_works_for(&self, thread_id: &str) -> bool {
+        self.turns.nothing_works_for(thread_id)
+    }
+
+    /// When a subagent first heard of in `turn` belongs to work the person
+    /// asked to stop: a Stop of its thread holds, the turn works and was
+    /// asked to stop, or the turn ended stopped and is the thread's newest.
+    pub(super) fn stop_over_new_subagent(&self, thread_id: &str, turn: u64) -> Option<Instant> {
+        if self.turns.stop_held(thread_id) {
+            return Some(Instant::now());
+        }
+        if let Some(active) = self.turns.working_turn(thread_id) {
+            return active.stop_asked.filter(|_| active.turn == turn);
+        }
+        match self.latest_turn(thread_id) {
+            Ok(Some((latest, TurnState::Stopped, _))) if latest == turn => Some(Instant::now()),
+            _ => None,
+        }
+    }
+
+    /// What the store holds of the subagent in a harness session: its
+    /// title, how it stands, and its error.
+    pub(super) fn subagent_summary(
+        &self,
+        thread_id: &str,
+        session: &str,
+    ) -> Result<Option<(String, SubagentState, Option<String>)>, String> {
+        self.store.subagent_summary(thread_id, session)
+    }
+
+    /// The turn the store has the subagent in a harness session in.
+    pub(super) fn subagent_turn(&self, thread_id: &str, session: &str) -> Result<Option<u64>, String> {
+        self.store.subagent_turn(thread_id, session)
+    }
+
+    /// Whether something of a thread still works on its harness session, so
+    /// that the session cannot be let go or changed for another now.
+    pub(super) fn session_at_work(&self, thread_id: &str) -> bool {
+        self.turns.has_live_session_work(thread_id)
+    }
+
+    /// A request that waits for the person, by Lever's ID for it.
+    pub(super) fn waiting_request(&self, request_id: &str) -> Option<&'a Waiting> {
+        self.turns.waiting_request(request_id)
+    }
+
+    /// The effort a thread's turn asks of its session, until its prompt is
+    /// out.
+    pub(super) fn effort_asked(&self, thread_id: &str) -> Option<String> {
+        self.turns
+            .working_turn(thread_id)
+            .filter(|active| !matches!(active.dispatch, TurnDispatch::PromptInFlight { .. }))
+            .and_then(|active| active.desired_effort.clone())
+    }
+
+    /// Whether a thread that moved to another folder still holds the
+    /// session it had before.
+    pub(super) fn holds_old_session(&self, thread_id: &str) -> bool {
+        self.turns.session_reset_pending(thread_id)
+    }
+
+    /// What the store holds about a thread apart from its turns.
+    pub(super) fn meta(&self, thread_id: &str) -> Result<Option<ThreadMeta>, String> {
+        self.store.thread_meta(thread_id)
+    }
+
+    /// Whether a thread is archived.
+    pub(super) fn archived(&self, thread_id: &str) -> Result<bool, String> {
+        self.store.is_thread_archived(thread_id)
+    }
+
+    /// A thread's newest turn: its number, how it stands, and whether the
+    /// harness began it.
+    pub(super) fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, TurnState, bool)>, String> {
+        self.store.latest_turn(thread_id)
+    }
+
+    /// A thread's title, and who gave it when someone did.
+    pub(super) fn title(&self, thread_id: &str) -> Result<Option<(String, Option<TitleBy>)>, String> {
+        self.store.thread_title(thread_id)
+    }
+
+    /// A thread's whole record as the store holds it, without the ends the
+    /// store has yet to take.
+    pub(super) fn as_stored(&self, thread_id: &str) -> Result<Option<ThreadRecord>, String> {
+        self.store.get_thread(thread_id)
+    }
+
+    /// The harness sessions a thread had before the one it has now.
+    pub(super) fn retired_sessions(&self, thread_id: &str) -> Result<Vec<String>, String> {
+        self.store.retired_sessions_for_thread(thread_id)
+    }
+
+    /// The IDs a harness gave a thread's acts, and those it gave the
+    /// sessions of its subagents, each where the store could be read.
+    pub(super) fn harness_ids(&self, thread_id: &str) -> (Option<Vec<String>>, Option<Vec<String>>) {
+        (
+            self.store.harness_call_ids(thread_id).ok(),
+            self.store.subagent_harness_session_ids(thread_id).ok(),
+        )
+    }
+
+    /// The first of a thread's messages that wait behind a turn, with the
+    /// turn it waits behind.
+    pub(super) fn next_queued(&self, thread_id: &str) -> Result<Option<(u64, QueuedRecord)>, String> {
+        Ok(self.store.queued_of(thread_id, false)?.into_iter().next())
+    }
+
+    /// A thread's messages that wait behind a turn, each with the turn it
+    /// waits behind.
+    pub(super) fn queued(&self, thread_id: &str) -> Result<Vec<(u64, QueuedRecord)>, String> {
+        self.store.queued_of(thread_id, false)
+    }
+
+    /// Whether a thread has messages that wait behind a turn.
+    pub(super) fn has_queued(&self, thread_id: &str) -> bool {
+        self.store.queued_of(thread_id, false).is_ok_and(|q| !q.is_empty())
+    }
+
+    /// Every thread as the list shows it, each with the ends the store has
+    /// yet to take and with what works and waits now.
+    pub(super) fn threads(&self) -> Result<Vec<ThreadSummary>, String> {
+        let mut threads = self.store.list_threads()?;
+        for thread in &mut threads {
+            let has_working_turn = self.turns.has_working_turn(&thread.id);
+            let has_working_subagent = self.turns.has_working_subagent(&thread.id);
+            let has_waiting_request = self.turns.has_waiting_request(&thread.id);
+            self.journal
+                .overlay_thread_summary(thread, has_working_turn, has_working_subagent, has_waiting_request);
+        }
+        Ok(threads)
+    }
+
+    /// A thread's whole record, with the ends the store has yet to take.
+    pub(super) fn thread(&self, thread_id: &str) -> Result<Option<ThreadRecord>, String> {
+        let mut record = self.store.get_thread(thread_id)?;
+        if let Some(record) = record.as_mut() {
+            self.journal.overlay_thread_record(thread_id, record);
+        }
+        Ok(record)
+    }
+}
+
+impl<'a> Recorder<'a> {
+    pub(super) fn new(store: &'a Store, journal: &'a mut WriteBehindJournal, turns: &'a mut TurnTracker) -> Self {
+        Self { store, journal, turns }
+    }
+
+    /// The store did not take something of a thread. The log says so, and
+    /// the turn the thread is working on ends as failed, not as done.
+    pub(super) fn could_not_save(&mut self, thread_id: &str, err: &str, log: &mut Log) {
+        store_failed(log, err);
+        if let Some(active) = self.turns.working_turn_mut(thread_id) {
+            active.unsaved = true;
+        }
+    }
+
+    /// Tries again to save each end the store did not take.
+    pub(super) fn save_endings(&mut self) {
+        self.journal.flush(self.store);
+    }
+
+    /// Begins a turn with the person's message, on a thread that begins
+    /// with it when `new_thread` says what the thread is. A Stop that held
+    /// until their next message holds no longer.
+    pub(super) fn turn_begun(
+        &mut self,
+        thread_id: &str,
+        new_thread: Option<NewThread<'_>>,
+        message: &str,
+        mode: Option<&str>,
+        now: i64,
+    ) -> Result<u64, String> {
+        let turn = self.store.begin_turn(thread_id, new_thread, message, None, mode, now)?;
+        self.turns.lift_held_stop(thread_id);
+        Ok(turn)
+    }
+
+    /// Opens the turn that work a harness began on its own is recorded in:
+    /// the thread's newest, when the harness began it and it ended done,
+    /// unless `afresh`, and a new one otherwise. Err when the store begins
+    /// none, which the log says.
+    pub(super) fn harness_turn_opened(
+        &mut self,
+        thread_id: &str,
+        afresh: bool,
+        now: i64,
+        log: &mut Log,
+    ) -> Result<u64, ()> {
+        let reopened = match self.store.latest_turn(thread_id) {
+            Ok(Some((turn, TurnState::Done, true))) if !afresh => {
+                match self.store.reopen_harness_turn(thread_id, turn, now) {
+                    Ok(true) => Some(turn),
+                    Ok(false) => None,
+                    Err(err) => {
+                        store_failed(log, &err);
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        match reopened {
+            Some(turn) => Ok(turn),
+            None => self.store.begin_harness_turn(thread_id, now).map_err(|err| {
+                store_failed(log, &err);
+            }),
+        }
+    }
+
+    /// Writes the desktop context a turn's prompt carried.
+    pub(super) fn turn_context(&mut self, thread_id: &str, turn: u64, context: &str, log: &mut Log) {
+        if let Err(err) = self.store.set_turn_context(thread_id, turn, context) {
+            self.could_not_save(thread_id, &err, log);
+        }
+    }
+
+    /// Writes what the shares a turn's prompt carried were, without what
+    /// they held.
+    pub(super) fn turn_shares(&mut self, thread_id: &str, turn: u64, shares: &str, log: &mut Log) {
+        if let Err(err) = self.store.set_turn_shares(thread_id, turn, shares) {
+            self.could_not_save(thread_id, &err, log);
+        }
+    }
+
+    /// Writes the history a harness had of a thread's session into the
+    /// thread's record.
+    pub(super) fn history_imported(
+        &mut self,
+        thread_id: &str,
+        history: &SessionHistory,
+        fallback_title: Option<&str>,
+    ) -> Result<(), String> {
+        self.store
+            .import_thread_history(thread_id, history, fallback_title, unix_now())
+    }
+
+    /// Keeps a message to wait behind a turn, or one on its way into a
+    /// turn until the harness says whether it took it.
+    pub(super) fn queued(&mut self, message: NewQueuedTurn<'_>) -> Result<QueuedRecord, String> {
+        self.store.insert_queued(message)
+    }
+
+    /// A message on its way into a turn was not taken into it: it waits
+    /// behind the turn, or is dropped with it, as `to` says. Says whether
+    /// it was still on its way.
+    pub(super) fn steered_not_taken(
+        &mut self,
+        thread_id: &str,
+        queued_id: &str,
+        to: &QueuedState,
+    ) -> Result<bool, String> {
+        self.store
+            .set_queued_state(thread_id, queued_id, &QueuedState::Steering, to)
+    }
+
+    /// Forgets a message that waited, once it went as a turn of its own or
+    /// into one. The log says when the store does not.
+    pub(super) fn queued_forgotten(&mut self, queued_id: &str, log: &mut Log) {
+        if let Err(err) = self.store.forget_queued(queued_id) {
+            store_failed(log, &err);
+        }
+    }
+
+    /// Drops what waits behind a thread's turn, or all the thread has
+    /// waiting, and gives each message dropped with the turn it waited
+    /// behind.
+    pub(super) fn queued_dropped(
+        &mut self,
+        thread_id: &str,
+        turn: Option<u64>,
+    ) -> Result<Vec<(u64, QueuedRecord)>, String> {
+        self.store.drop_queued(thread_id, turn)
+    }
+
+    /// Takes back a message that waits, and says whether it still waited.
+    pub(super) fn queued_taken_back(&mut self, thread_id: &str, queued_id: &str) -> Result<bool, String> {
+        self.store.remove_queued(thread_id, queued_id)
+    }
+
+    /// Keeps a message the harness took into a turn with that turn.
+    pub(super) fn steer_taken(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        text: &str,
+        context: Option<&str>,
+        shares: Option<&str>,
+    ) -> Result<(), String> {
+        self.store
+            .insert_steer(thread_id, turn, text, context, shares, unix_now())
+    }
+
+    /// Keeps a wait that outlasts its turn.
+    pub(super) fn wait_kept(&mut self, wait: &WaitRecord) -> Result<(), String> {
+        self.store.insert_wait(wait)
+    }
+
+    /// Ends a wait, and says whether the record still had it.
+    pub(super) fn wait_ended(&mut self, wait_id: &str) -> Result<bool, String> {
+        self.store.delete_wait(wait_id)
+    }
+
+    /// Holds a wait for `reason`, and gives it as it is held when the
+    /// record has it.
+    pub(super) fn wait_held(&mut self, wait_id: &str, reason: &str, now: i64) -> Result<Option<WaitRecord>, String> {
+        self.store.hold_wait(wait_id, reason, now)
+    }
+
+    /// Keeps when a wait on the clock next comes.
+    pub(super) fn wait_comes_next(&mut self, wait_id: &str, next_at: Option<i64>) -> Result<(), String> {
+        self.store.set_wait_next_at(wait_id, next_at)
+    }
+
+    /// Marks a message that waits as going, before it is sent as a turn of
+    /// its own, and says whether it still waited.
+    pub(super) fn queued_goes(&mut self, thread_id: &str, queued_id: &str) -> Result<bool, String> {
+        self.store
+            .set_queued_state(thread_id, queued_id, &QueuedState::Queued, &QueuedState::Going)
+    }
+
+    /// A message that was going could not begin its turn: it waits again,
+    /// to be tried at the next pass, and the log says so once.
+    pub(super) fn queued_waits_again(&mut self, thread_id: &str, queued_id: &str, log: &mut Log) {
+        if let Err(err) = self
+            .store
+            .set_queued_state(thread_id, queued_id, &QueuedState::Going, &QueuedState::Queued)
+        {
+            store_failed(log, &err);
+        }
+        if self.turns.mark_drain_stuck(thread_id.to_string()) {
+            let _ = log.write(Event::Error, "a queued message could not begin its turn yet");
+        }
+    }
+
+    /// A message that waited went as a turn of its own: the thread's next
+    /// waits for that turn's end, and the record keeps the message with
+    /// its turn alone.
+    pub(super) fn queued_went(&mut self, thread_id: &str, queued_id: &str, log: &mut Log) {
+        self.turns.drain_done(thread_id);
+        self.turns.clear_drain_stuck(thread_id);
+        self.queued_forgotten(queued_id, log);
+    }
+
+    /// Marks a thread read or unread, and says whether that changed it.
+    pub(super) fn unread(&mut self, thread_id: &str, unread: bool) -> Result<bool, String> {
+        self.store.set_thread_unread(thread_id, unread)
+    }
+
+    /// Archives a thread, or brings it back.
+    pub(super) fn archive(&mut self, thread_id: &str, archived: bool) -> Result<(), String> {
+        self.store.archive_thread(thread_id, archived)
+    }
+
+    /// Notes that a harness deleted one of a thread's sessions.
+    pub(super) fn session_deleted(&mut self, thread_id: &str, session_id: &str) -> Result<(), String> {
+        self.store.mark_session_deleted(thread_id, session_id, unix_now())
+    }
+
+    /// Deletes a thread's record, and forgets what the turns kept of the
+    /// thread between its turns.
+    pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<(), String> {
+        self.store.delete_thread(thread_id, unix_now())?;
+        self.turns.forget_subagent_thread(thread_id);
+        self.turns.lift_held_stop(thread_id);
+        self.turns.drain_done(thread_id);
+        self.turns.take_session_reset(thread_id);
+        self.turns.purge_desktop_context(thread_id);
+        Ok(())
+    }
+
+    /// Takes a piece of a turn's answer as the harness sends it. What of it
+    /// may be kept is written and told to who watches the thread, after any
+    /// break the store put before it, though the store did not take it.
+    /// None while all of it may yet be part of a picture.
+    pub(super) fn answer_text(&mut self, thread_id: &str, turn: u64, text: &str, log: &mut Log) -> Option<Broadcast> {
+        let safe_text = self
+            .turns
+            .text_redactor((thread_id.to_string(), String::new()))
+            .push(text);
+        if safe_text.is_empty() {
+            return None;
+        }
+        let lead = match self.store.append_answer(thread_id, turn, &safe_text, unix_now()) {
+            Ok(lead) => lead,
+            Err(err) => {
+                self.could_not_save(thread_id, &err, log);
+                ""
+            }
+        };
+        Some(Broadcast {
+            thread_id: thread_id.to_string(),
+            message: text_event(thread_id, turn, format!("{lead}{safe_text}")),
+        })
+    }
+
+    /// Takes a piece of what a subagent says in `role` as the harness sends
+    /// it. What of it may be kept is written, and told to who watches the
+    /// thread when the store took it, after any break the store put before
+    /// it. None while all of it may yet be part of a picture.
+    pub(super) fn subagent_text(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: &str,
+        role: &str,
+        text: &str,
+        log: &mut Log,
+    ) -> Option<Broadcast> {
+        let safe_text = self
+            .turns
+            .text_redactor((thread_id.to_string(), format!("{subagent_id}:{role}")))
+            .push(text);
+        if safe_text.is_empty() {
+            return None;
+        }
+        match self
+            .store
+            .append_subagent_message(thread_id, subagent_id, role, &safe_text, unix_now())
+        {
+            Ok(Some(lead)) => Some(Broadcast {
+                thread_id: thread_id.to_string(),
+                message: subagent_text_event(thread_id, turn, subagent_id, role, format!("{lead}{safe_text}")),
+            }),
+            Ok(None) => None,
+            Err(err) => {
+                self.could_not_save(thread_id, &err, log);
+                None
+            }
+        }
+    }
+
+    /// Keeps the harness session a thread works in.
+    pub(super) fn harness_session(&mut self, thread_id: &str, session_id: &str) -> Result<(), String> {
+        self.store.set_harness_session_id(thread_id, session_id)
+    }
+
+    /// Keeps the mode a harness says a thread's session is at: in the turn
+    /// that works on it, and in the record.
+    pub(super) fn session_mode(&mut self, thread_id: &str, mode: &str, log: &mut Log) {
+        if let Some(active) = self.turns.working_turn_mut(thread_id) {
+            active.mode = mode.to_string();
+        }
+        if let Err(err) = self.store.set_thread_mode(thread_id, mode, unix_now()) {
+            self.could_not_save(thread_id, &err, log);
+        }
+    }
+
+    /// Writes a thread's title as `by` gave it, and says whether it was
+    /// written: a title the person or a Model wrote stands over a
+    /// harness's, and a thread that is gone takes none.
+    pub(super) fn title(&mut self, thread_id: &str, title: &str, by: TitleBy) -> Result<bool, String> {
+        self.store.set_thread_title(thread_id, title, by, unix_now())
+    }
+
+    /// Writes what is left of a turn's answer once the turn is over, and of
+    /// what each of its subagents that no longer works said, and tells who
+    /// watches the thread.
+    pub(super) fn flush_turn_text(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        if let Some(mut redactor) = self.turns.take_text_redactor(&(thread_id.to_string(), String::new())) {
+            let tail = redactor.flush();
+            if !tail.is_empty() {
+                match self.store.append_answer(thread_id, turn, &tail, unix_now()) {
+                    Err(err) => store_failed(log, &err),
+                    Ok(lead) => broadcasts.push(Broadcast {
+                        thread_id: thread_id.to_string(),
+                        message: text_event(thread_id, turn, format!("{lead}{tail}")),
+                    }),
+                }
+            }
+        }
+        // Flush redactors for non-working subagents so finished entries do not linger in memory.
+        let orphan_subs: Vec<String> = self
+            .turns
+            .text_redactor_streams()
+            .filter_map(|(tid, stream)| {
+                if tid != thread_id || stream.is_empty() {
+                    return None;
+                }
+                let (sub_id, _) = stream.split_once(':')?;
+                (!self.turns.is_working_subagent(sub_id)).then(|| sub_id.to_string())
+            })
+            .collect();
+        for sub_id in orphan_subs {
+            broadcasts.extend(self.flush_subagent_text(thread_id, turn, &sub_id, None, log));
+        }
+        broadcasts
+    }
+
+    /// Records how a turn ended, and has the thread's queued messages sent
+    /// next when it ended done or failed. An end the store does not take is
+    /// kept and tried again on each wake.
+    pub(super) fn turn_ended(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        state: TurnState,
+        error: Option<&str>,
+        log: &mut Log,
+    ) {
+        // Drain queued messages only after done/failed turns; stopped/interrupted turns wait for the user.
+        if matches!(state, TurnState::Done | TurnState::Failed)
+            && self.store.queued_of(thread_id, false).is_ok_and(|q| !q.is_empty())
+        {
+            self.turns.want_drain(thread_id.to_string());
+        }
+        if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
+            store_failed(log, &err);
+            self.journal.push_turn_ending(thread_id, turn, state, error);
+        }
+    }
+
+    /// Writes what is left of what a subagent said, but for `exclude_role`,
+    /// and tells who watches the thread.
+    pub(super) fn flush_subagent_text(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: &str,
+        exclude_role: Option<&str>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let prefix = format!("{subagent_id}:");
+        let mut keys: Vec<(String, String)> = self
+            .turns
+            .text_redactor_streams()
+            .filter(|(tid, stream)| {
+                tid == thread_id
+                    && stream
+                        .strip_prefix(&prefix)
+                        .is_some_and(|role| exclude_role != Some(role))
+            })
+            .cloned()
+            .collect();
+        keys.sort();
+        let mut broadcasts = Vec::new();
+        for key in keys {
+            if let Some(mut redactor) = self.turns.take_text_redactor(&key) {
+                let tail = redactor.flush();
+                let role = key.1.strip_prefix(&prefix).unwrap_or("answer");
+                if !tail.is_empty() {
+                    match self
+                        .store
+                        .append_subagent_message(thread_id, subagent_id, role, &tail, unix_now())
+                    {
+                        Ok(Some(lead)) => {
+                            broadcasts.push(Broadcast {
+                                thread_id: thread_id.to_string(),
+                                message: subagent_text_event(
+                                    thread_id,
+                                    turn,
+                                    subagent_id,
+                                    role,
+                                    format!("{lead}{tail}"),
+                                ),
+                            });
+                        }
+                        Ok(None) => {}
+                        Err(err) => store_failed(log, &err),
+                    }
+                }
+            }
+        }
+        broadcasts
+    }
+
+    /// Writes what is left of what a subagent said and records how it
+    /// ended. An end the store does not take is kept and tried again on
+    /// each wake.
+    pub(super) fn subagent_ended(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: &str,
+        state: SubagentState,
+        error: Option<&str>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let broadcasts = self.flush_subagent_text(thread_id, turn, subagent_id, None, log);
+        if let Err(err) = self
+            .store
+            .finish_subagent(thread_id, subagent_id, &state, error, unix_now())
+        {
+            store_failed(log, &err);
+            self.journal
+                .push_subagent_ending(thread_id, subagent_id, state, error.map(str::to_string));
+        }
+        broadcasts
+    }
+
+    /// Keeps a note on a turn of a thread and tells who is watching.
+    pub(super) fn note(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        raw_json: &str,
+        plain_text: &str,
+        after_turn: bool,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let note = match self
+            .store
+            .insert_note(thread_id, turn, raw_json, plain_text, after_turn, unix_now())
+        {
+            Ok(note) => note,
+            Err(err) => {
+                self.could_not_save(thread_id, &err, log);
+                return Vec::new();
+            }
+        };
+        vec![Broadcast {
+            thread_id: thread_id.to_string(),
+            message: WireEvent::Note {
+                thread: thread_id.to_string(),
+                turn,
+                note: NoteWire {
+                    id: note.id,
+                    text: note.text,
+                },
+            }
+            .into(),
+        }]
+    }
+
+    /// Keeps how a subagent ended for the next wake to save, when the store
+    /// has already refused the subagent's row.
+    pub(super) fn keep_subagent_end(
+        &mut self,
+        thread_id: &str,
+        subagent_id: &str,
+        state: SubagentState,
+        error: Option<String>,
+    ) {
+        self.journal.push_subagent_ending(thread_id, subagent_id, state, error);
+    }
+
+    /// A harness started for the thread: a session reset that waited for
+    /// one is done.
+    pub(super) fn harness_started(&mut self, thread_id: &str) {
+        self.turns.take_session_reset(thread_id);
+    }
+
+    /// Forgets what was kept of a thread for as long as its harness ran.
+    pub(super) fn harness_stopped(&mut self, thread_id: &str) {
+        self.turns.clear_thread_harness_ephemeral(thread_id);
+    }
+
+    /// Fails each deletion that waited on a harness that is gone, and adds
+    /// what each peer that asked is told.
+    pub(super) fn deletes_failed(&mut self, key: &HarnessKey, message: &str, replies: &mut Vec<PeerReply>) {
+        self.turns.fail_pending_deletes_for(key, message, replies);
+    }
+
+    /// Notes a harness session heard of as a subagent's of a thread, and
+    /// says whether it is the first heard of it since the thread's harness
+    /// started.
+    pub(super) fn heard_of_subagent_session(&mut self, thread_id: &str, session: &str) -> bool {
+        self.turns.insert_harness_child(thread_id, session)
+    }
+
+    /// Notes that a thread has had a subagent in the harness now running:
+    /// what its session says after its turn ended is a turn the harness
+    /// began.
+    pub(super) fn thread_had_subagent(&mut self, thread_id: &str) {
+        self.turns.note_subagent_thread(thread_id.to_string());
+    }
+
+    /// Tracks a subagent that works, so its thread stays working after the
+    /// turn that began it ends.
+    pub(super) fn subagent_works(&mut self, subagent: WorkingSubagent) {
+        self.turns.note_subagent_thread(subagent.thread_id.clone());
+        self.turns.hold_working_subagent(subagent.subagent_id.clone(), subagent);
+    }
+
+    /// Ends the tracking of a subagent, and gives it back.
+    pub(super) fn subagent_let_go(&mut self, subagent_id: &str) -> Option<WorkingSubagent> {
+        self.turns.take_working_subagent(subagent_id)
+    }
+
+    /// Ends the tracking of a thread's subagent that no longer works, and
+    /// says whether it worked. The quiet a turn the harness began waits
+    /// for counts from now.
+    pub(super) fn subagent_stopped_working(&mut self, thread_id: &str, subagent_id: &str) -> bool {
+        let was_working = self.turns.take_working_subagent(subagent_id).is_some();
+        if was_working {
+            self.turns.heard_from(thread_id);
+        }
+        was_working
+    }
+
+    /// Writes a subagent's row and reads it back with the end the store has
+    /// yet to take, if it has one. Says whether it had one.
+    pub(super) fn subagent(
+        &mut self,
+        patch: &SubagentPatch<'_>,
+        now: i64,
+    ) -> Result<(u64, SubagentRecord, bool), String> {
+        let (turn, mut record) = self.store.upsert_subagent(patch, now)?;
+        let ended_unsaved = self.journal.overlay_subagent(&mut record);
+        Ok((turn, record, ended_unsaved))
+    }
+
+    /// Moves a thread's record to a project's folder. The turn that works
+    /// on the session it had goes on without the history the next one is
+    /// handed, and no longer says that history was delivered.
+    pub(super) fn moved_to_project(
+        &mut self,
+        thread_id: &str,
+        cwd: &str,
+        needs_handoff: bool,
+        old_session: Option<&str>,
+    ) -> Result<(), String> {
+        self.store
+            .move_thread_to_project(thread_id, cwd, needs_handoff, old_session, unix_now())?;
+        if let Some(active) = self.turns.working_turn_mut(thread_id) {
+            active.handoff_pending = false;
+        }
+        Ok(())
+    }
+
+    /// Notes that the harness took the history a thread's turn handed it,
+    /// once it acknowledges or answers that turn's prompt.
+    pub(super) fn handoff_delivered(&mut self, thread_id: &str, log: &mut Log) {
+        if let Some(active) = self.turns.working_turn_mut(thread_id)
+            && active.handoff_pending
+            && matches!(active.dispatch, TurnDispatch::PromptInFlight { .. })
+        {
+            active.handoff_pending = false;
+            if let Err(err) = self.store.clear_needs_handoff(thread_id) {
+                store_failed(log, &err);
+            }
+        }
+    }
+
+    /// Writes an act the harness reports of a turn, and gives its ID with
+    /// the event for who watches the thread. A turn the harness began is
+    /// not quiet while the act works. None when the store does not take it.
+    pub(super) fn harness_act(&mut self, patch: &ActPatch<'_>, log: &mut Log) -> Option<(String, Broadcast)> {
+        match self.store.upsert_act(patch, unix_now()) {
+            Ok((turn, act)) => {
+                self.turns.note_harness_act(patch.thread_id, turn, &act.id, &act.state);
+                let event = Broadcast {
+                    thread_id: patch.thread_id.to_string(),
+                    message: act_event(patch.thread_id, turn, &act),
+                };
+                Some((act.id, event))
+            }
+            Err(err) => {
+                self.could_not_save(patch.thread_id, &err, log);
+                None
+            }
+        }
+    }
+
+    /// Writes an act the harness reports of a subagent in `turn`, and gives
+    /// its ID with the event for who watches the thread. None when the
+    /// store does not take it.
+    pub(super) fn subagent_harness_act(
+        &mut self,
+        patch: &SubagentActPatch<'_>,
+        turn: u64,
+        log: &mut Log,
+    ) -> Option<(String, Broadcast)> {
+        match self.store.upsert_subagent_act(patch, unix_now()) {
+            Ok(act) => {
+                let event = Broadcast {
+                    thread_id: patch.thread_id.to_string(),
+                    message: subagent_act_event(patch.thread_id, turn, patch.subagent_id, &act),
+                };
+                Some((act.id, event))
+            }
+            Err(err) => {
+                self.could_not_save(patch.thread_id, &err, log);
+                None
+            }
+        }
+    }
+
+    /// Keeps a request the harness asks, to wait for the person, and gives
+    /// the event for who watches its thread. `handle` is the harness's for
+    /// answering it. None when the store does not take it.
+    pub(super) fn request_waits(&mut self, request: &NewRequest<'_>, handle: u64, log: &mut Log) -> Option<Broadcast> {
+        match self.store.insert_request(request, unix_now()) {
+            Ok(record) => {
+                let event = Broadcast {
+                    thread_id: request.thread_id.to_string(),
+                    message: request_event(request.thread_id, request.turn_number, &record),
+                };
+                self.turns.hold_request(
+                    record.id.clone(),
+                    Waiting {
+                        handle,
+                        thread_id: request.thread_id.to_string(),
+                        turn: request.turn_number,
+                        record,
+                    },
+                );
+                Some(event)
+            }
+            Err(err) => {
+                self.could_not_save(request.thread_id, &err, log);
+                None
+            }
+        }
+    }
+
+    /// Ends a request Lever holds, in the record, and tells who watches its
+    /// thread. An end the store does not take is kept, said to whoever asks,
+    /// and tried again on each wake.
+    pub(super) fn request_ended(
+        &mut self,
+        request_id: &str,
+        state: RequestState,
+        answer: Option<&str>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let Some(waiting) = self.turns.take_waiting_request(request_id) else {
+            return Vec::new();
+        };
+        self.turns.heard_from(&waiting.thread_id);
+        let (thread_id, turn, record) = match self.store.end_request(request_id, &state, answer, unix_now()) {
+            Ok(Some(ended)) => ended,
+            Ok(None) => return Vec::new(),
+            Err(err) => {
+                store_failed(log, &err);
+                self.journal
+                    .push_request_end(request_id, &waiting.thread_id, state.clone(), answer);
+                let mut record = waiting.record;
+                record.state = state;
+                record.answer = answer.map(str::to_string);
+                (waiting.thread_id, waiting.turn, record)
+            }
+        };
+        vec![Broadcast {
+            thread_id: thread_id.clone(),
+            message: request_event(&thread_id, turn, &record),
+        }]
+    }
+
+    /// Records an act Lever made itself, in the turn or in the subagent it
+    /// was made for, and tells who watches the thread. An act the store
+    /// does not take is told to no one.
+    pub(super) fn own_act(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: Option<&str>,
+        act: OwnAct<'_>,
+    ) -> Vec<Broadcast> {
+        let OwnAct {
+            call_id,
+            kind,
+            title,
+            state,
+            detail,
+        } = act;
+        if let Some(sub_id) = subagent_id {
+            let patch = SubagentActPatch {
+                subagent_id: sub_id,
+                thread_id,
+                harness_call_id: call_id,
+                kind: Some(kind),
+                title: Some(title),
+                state: Some(state),
+                detail,
+                replace_detail: true,
+            };
+            return match self.store.upsert_subagent_act(&patch, unix_now()) {
+                Ok(record) => vec![Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: subagent_act_event(thread_id, turn, sub_id, &record),
+                }],
+                Err(_) => Vec::new(),
+            };
+        }
+        let patch = ActPatch {
+            thread_id,
+            turn_number: turn,
+            harness_call_id: call_id,
+            is_new: true,
+            kind: Some(kind),
+            title: Some(title),
+            state: Some(state),
+            detail,
+            replace_detail: true,
+        };
+        match self.store.upsert_act(&patch, unix_now()) {
+            Ok((actual_turn, record)) => vec![Broadcast {
+                thread_id: thread_id.to_string(),
+                message: act_event(thread_id, actual_turn, &record),
+            }],
+            Err(_) => Vec::new(),
+        }
+    }
+}

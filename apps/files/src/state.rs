@@ -14,7 +14,7 @@ use std::{
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum ViewMode {
+pub(crate) enum ViewMode {
     Columns,
     #[default]
     List,
@@ -22,7 +22,7 @@ pub enum ViewMode {
 }
 
 impl ViewMode {
-    pub fn icon(self) -> &'static str {
+    pub(crate) fn icon(self) -> &'static str {
         match self {
             Self::Columns => "view-columns",
             Self::List => "view-list",
@@ -30,7 +30,7 @@ impl ViewMode {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Columns => "Columns",
             Self::List => "List",
@@ -40,7 +40,7 @@ impl ViewMode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Location {
+pub(crate) enum Location {
     Directory(PathBuf),
     Recents,
     Trash,
@@ -48,7 +48,7 @@ pub enum Location {
 }
 
 impl Location {
-    pub fn directory(&self) -> Option<&Path> {
+    pub(crate) fn directory(&self) -> Option<&Path> {
         match self {
             Self::Directory(p) => Some(p.as_path()),
             Self::Search { root, .. } => Some(root.as_path()),
@@ -56,11 +56,11 @@ impl Location {
         }
     }
 
-    pub fn is_trash(&self) -> bool {
+    pub(crate) fn is_trash(&self) -> bool {
         matches!(self, Self::Trash)
     }
 
-    pub fn title(&self, home: &Path) -> String {
+    pub(crate) fn title(&self, home: &Path) -> String {
         match self {
             Self::Directory(p) => fs_model::display_path(p, home),
             Self::Recents => "Recents".into(),
@@ -72,14 +72,14 @@ impl Location {
 
 /// Display/sort options shared by directory listings, Miller columns, and search jobs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ListingOptions {
-    pub show_hidden: bool,
-    pub sort_field: SortField,
-    pub sort_order: SortOrder,
+pub(crate) struct ListingOptions {
+    pub(crate) show_hidden: bool,
+    pub(crate) sort_field: SortField,
+    pub(crate) sort_order: SortOrder,
 }
 
 /// Read the entries for `location` on a background worker thread, stopping early if `cancel` is set.
-pub fn load_location_cancellable(
+pub(crate) fn load_location_cancellable(
     location: &Location,
     home: &Path,
     opts: ListingOptions,
@@ -103,36 +103,36 @@ pub fn load_location_cancellable(
 
 /// Read the entries for `location` on a background worker thread.
 #[cfg(test)]
-pub fn load_location(location: &Location, home: &Path, opts: ListingOptions) -> Result<Vec<Entry>, String> {
+pub(crate) fn load_location(location: &Location, home: &Path, opts: ListingOptions) -> Result<Vec<Entry>, String> {
     load_location_cancellable(location, home, opts, &AtomicBool::new(false))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClipboardOp {
+pub(crate) enum ClipboardOp {
     Copy,
     Cut,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileClipboard {
-    pub op: ClipboardOp,
-    pub path: PathBuf,
+pub(crate) struct FileClipboard {
+    pub(crate) op: ClipboardOp,
+    pub(crate) path: PathBuf,
     /// The device and inode of what was cut or copied. A cut's paste checks it (see
     /// [`FileClipboard::may_paste`]).
-    pub identity: Option<(u64, u64)>,
+    pub(crate) identity: Option<(u64, u64)>,
 }
 
 impl FileClipboard {
     /// Whether a paste may go ahead, given the device and inode now at the path. A cut moves the
     /// item itself, so it must still be that item. A copy takes the path's contents as they are
     /// now: an editor's save gives the file a new inode without making it something else.
-    pub fn may_paste(&self, now: Option<(u64, u64)>) -> bool {
+    pub(crate) fn may_paste(&self, now: Option<(u64, u64)>) -> bool {
         self.op == ClipboardOp::Copy || now == self.identity
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PromptMode {
+pub(crate) enum PromptMode {
     Path,
     Search,
     Rename(PathBuf),
@@ -140,13 +140,13 @@ pub enum PromptMode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum QuickPreviewContent {
+pub(crate) enum QuickPreviewContent {
     Loading,
     Ready(Option<String>),
 }
 
 #[derive(Clone, Debug)]
-pub enum Overlay {
+pub(crate) enum Overlay {
     QuickPreview(Entry, QuickPreviewContent),
     Help,
     ViewMenu,
@@ -166,25 +166,25 @@ enum PendingSelect {
 }
 
 #[derive(Clone, Debug)]
-pub struct Pane {
-    pub id: u64,
-    pub location: Location,
-    pub entries: Vec<Entry>,
-    pub selected: Option<usize>,
+pub(crate) struct Pane {
+    pub(crate) id: u64,
+    pub(crate) location: Location,
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) selected: Option<usize>,
     marked: HashSet<PathBuf>,
     anchor: Option<usize>,
-    pub back: Vec<Location>,
-    pub forward: Vec<Location>,
-    pub error: Option<String>,
-    pub loading: bool,
-    pub load_generation: u64,
+    pub(crate) back: Vec<Location>,
+    pub(crate) forward: Vec<Location>,
+    pub(crate) error: Option<String>,
+    pub(crate) loading: bool,
+    pub(crate) load_generation: u64,
     pending_select: Option<PendingSelect>,
 }
 
 impl Pane {
     /// Create a pane positioned at `initial` with no synchronous disk I/O. Call
     /// [`Self::begin_reload`] to obtain the first load generation for a background worker.
-    pub fn new(id: u64, initial: PathBuf) -> Self {
+    pub(crate) fn new(id: u64, initial: PathBuf) -> Self {
         Self {
             id,
             location: Location::Directory(initial),
@@ -201,11 +201,11 @@ impl Pane {
         }
     }
 
-    pub fn selected_entry(&self) -> Option<&Entry> {
+    pub(crate) fn selected_entry(&self) -> Option<&Entry> {
         self.selected.and_then(|i| self.entries.get(i))
     }
 
-    pub fn selected_entries(&self) -> Vec<&Entry> {
+    pub(crate) fn selected_entries(&self) -> Vec<&Entry> {
         self.entries
             .iter()
             .enumerate()
@@ -214,11 +214,11 @@ impl Pane {
             .collect()
     }
 
-    pub fn is_selected(&self, idx: usize) -> bool {
+    pub(crate) fn is_selected(&self, idx: usize) -> bool {
         self.selected == Some(idx) || self.entries.get(idx).is_some_and(|e| self.marked.contains(&e.path))
     }
 
-    pub fn select(&mut self, idx: usize, toggle: bool, range: bool) {
+    pub(crate) fn select(&mut self, idx: usize, toggle: bool, range: bool) {
         if idx >= self.entries.len() {
             return;
         }
@@ -246,7 +246,7 @@ impl Pane {
         self.selected = Some(idx);
     }
 
-    pub fn extend_selection(&mut self, delta: isize) {
+    pub(crate) fn extend_selection(&mut self, delta: isize) {
         if !self.entries.is_empty() {
             let next = self
                 .selected
@@ -258,7 +258,7 @@ impl Pane {
     }
 
     /// Navigate to `target` without performing disk I/O, returning the new load generation.
-    pub fn navigate(&mut self, target: Location, select_path: Option<PathBuf>) -> u64 {
+    pub(crate) fn navigate(&mut self, target: Location, select_path: Option<PathBuf>) -> u64 {
         let changed = self.location != target;
         if changed {
             self.back.push(self.location.clone());
@@ -275,7 +275,7 @@ impl Pane {
         self.begin_load(select_path, !changed)
     }
 
-    pub fn go_back(&mut self) -> Option<u64> {
+    pub(crate) fn go_back(&mut self) -> Option<u64> {
         let prev = self.back.pop()?;
         let current = std::mem::replace(&mut self.location, prev);
         self.forward.push(current);
@@ -286,7 +286,7 @@ impl Pane {
         Some(self.begin_load(None, false))
     }
 
-    pub fn go_forward(&mut self) -> Option<u64> {
+    pub(crate) fn go_forward(&mut self) -> Option<u64> {
         let next = self.forward.pop()?;
         let current = std::mem::replace(&mut self.location, next);
         self.back.push(current);
@@ -297,7 +297,7 @@ impl Pane {
         Some(self.begin_load(None, false))
     }
 
-    pub fn go_up(&mut self) -> Option<u64> {
+    pub(crate) fn go_up(&mut self) -> Option<u64> {
         let current_dir = match &self.location {
             Location::Directory(p) => p.clone(),
             Location::Search { root, .. } => {
@@ -315,7 +315,7 @@ impl Pane {
 
     /// Start an in-place reload of the current location, keeping existing entries visible until
     /// the background read completes.
-    pub fn begin_reload(&mut self, prefer_select: Option<PathBuf>) -> u64 {
+    pub(crate) fn begin_reload(&mut self, prefer_select: Option<PathBuf>) -> u64 {
         self.begin_load(prefer_select, true)
     }
 
@@ -343,7 +343,7 @@ impl Pane {
 
     /// Apply a completed background load if `generation` matches the pane's current load.
     /// Returns `false` when the result is stale and discarded.
-    pub fn apply_load(&mut self, generation: u64, result: Result<Vec<Entry>, String>) -> bool {
+    pub(crate) fn apply_load(&mut self, generation: u64, result: Result<Vec<Entry>, String>) -> bool {
         if generation != self.load_generation {
             return false;
         }
@@ -380,7 +380,7 @@ impl Pane {
         true
     }
 
-    pub fn move_selection(&mut self, delta: isize) {
+    pub(crate) fn move_selection(&mut self, delta: isize) {
         if self.entries.is_empty() {
             self.selected = None;
             return;
@@ -391,28 +391,28 @@ impl Pane {
         self.select(next, false, false);
     }
 
-    pub fn select_first(&mut self) {
+    pub(crate) fn select_first(&mut self) {
         self.select(0, false, false);
     }
 
-    pub fn select_last(&mut self) {
+    pub(crate) fn select_last(&mut self) {
         self.select(self.entries.len().saturating_sub(1), false, false);
     }
 }
 
 /// Persistent user state for Files (pinned folders, view mode, inspector visibility).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SavedState {
+pub(crate) struct SavedState {
     #[serde(default = "default_schema")]
-    pub schema_version: u32,
+    pub(crate) schema_version: u32,
     #[serde(default)]
-    pub view_mode: ViewMode,
+    pub(crate) view_mode: ViewMode,
     #[serde(default = "default_true")]
-    pub show_inspector: bool,
+    pub(crate) show_inspector: bool,
     #[serde(default)]
-    pub show_hidden: bool,
+    pub(crate) show_hidden: bool,
     #[serde(default)]
-    pub pinned: Vec<PathBuf>,
+    pub(crate) pinned: Vec<PathBuf>,
     /// Set when an existing state file could not be loaded (e.g. exceeded `MAX_STATE_BYTES`),
     /// preventing subsequent saves from overwriting the user's file on disk with defaults.
     #[serde(skip)]
@@ -439,11 +439,11 @@ impl SavedState {
         }
     }
 
-    pub fn config_path() -> Option<PathBuf> {
+    pub(crate) fn config_path() -> Option<PathBuf> {
         crowbar_fs::crowbar_config_path("files.json").ok()
     }
 
-    pub fn load() -> Self {
+    pub(crate) fn load() -> Self {
         let Some(path) = Self::config_path() else {
             return Self::defaults(false);
         };
@@ -463,7 +463,7 @@ impl SavedState {
         }
     }
 
-    pub fn save(&self) -> Result<(), String> {
+    pub(crate) fn save(&self) -> Result<(), String> {
         let Some(path) = Self::config_path() else {
             return Err("Cannot determine configuration directory for Files preferences.".into());
         };
@@ -482,7 +482,7 @@ impl SavedState {
         crowbar_fs::write_private_atomic(path, &json).map_err(|e| format!("Could not save preferences: {e}"))
     }
 
-    pub fn try_toggle_pin(&mut self, dir: &Path) -> Result<bool, String> {
+    pub(crate) fn try_toggle_pin(&mut self, dir: &Path) -> Result<bool, String> {
         if self.persist_blocked {
             return Err("Saved preferences could not be loaded; existing file left unchanged.".into());
         }
@@ -501,7 +501,7 @@ impl SavedState {
     }
 
     #[cfg(test)]
-    pub fn toggle_pin(&mut self, dir: &Path) -> bool {
+    pub(crate) fn toggle_pin(&mut self, dir: &Path) -> bool {
         self.try_toggle_pin(dir).unwrap_or(false)
     }
 }

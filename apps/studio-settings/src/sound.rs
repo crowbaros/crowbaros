@@ -5,6 +5,9 @@
 //! mutations, and `pw-mon` to detect external audio graph changes (such as
 //! keyboard media keys or the shell) without waking the UI while idle.
 
+use crowbar_actions::pw_mon;
+use crowbar_actions::wpctl::status::{self as wpctl_status, StatusList, StatusRow, StatusTree};
+use crowbar_actions::wpctl::{self, Node};
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -12,41 +15,44 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct AudioEndpoint {
-    pub id: u32,
-    pub name: String,
+pub(crate) struct AudioEndpoint {
+    pub(crate) id: u32,
+    pub(crate) name: String,
     /// Perceptual linear volume where `0.0` is 0% and `1.0` is 100%.
-    pub volume: f32,
-    pub muted: bool,
-    pub is_default: bool,
+    pub(crate) volume: f32,
+    pub(crate) muted: bool,
+    pub(crate) is_default: bool,
 }
 
+/// The highest level a sink or a source is set to and shown at: 150 percent.
+const VOLUME_CEILING: f32 = 1.5;
+
 impl AudioEndpoint {
-    pub fn volume_percent(&self) -> u32 {
-        (self.volume * 100.0).round().clamp(0.0, 150.0) as u32
+    pub(crate) fn volume_percent(&self) -> u32 {
+        wpctl::level_percent(self.volume, VOLUME_CEILING * 100.0)
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct SoundSnapshot {
-    pub sinks: Vec<AudioEndpoint>,
-    pub sources: Vec<AudioEndpoint>,
+pub(crate) struct SoundSnapshot {
+    pub(crate) sinks: Vec<AudioEndpoint>,
+    pub(crate) sources: Vec<AudioEndpoint>,
 }
 
 impl SoundSnapshot {
-    pub fn default_sink(&self) -> Option<&AudioEndpoint> {
+    pub(crate) fn default_sink(&self) -> Option<&AudioEndpoint> {
         self.sinks.iter().find(|s| s.is_default).or_else(|| self.sinks.first())
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SoundError {
+pub(crate) enum SoundError {
     Unavailable(String),
     Failed(String),
 }
 
 impl SoundError {
-    pub fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         match self {
             Self::Unavailable(msg) | Self::Failed(msg) => msg,
         }
@@ -54,7 +60,7 @@ impl SoundError {
 }
 
 /// Port abstracting PipeWire / WirePlumber audio state, mutations, and event watching.
-pub trait AudioBackend: Send + Sync {
+pub(crate) trait AudioBackend: Send + Sync {
     fn fetch(&self) -> Result<SoundSnapshot, SoundError>;
     fn set_default(&self, id: u32) -> Result<(), SoundError>;
     fn set_volume(&self, id: u32, volume: f32) -> Result<(), SoundError>;
@@ -64,7 +70,7 @@ pub trait AudioBackend: Send + Sync {
 
 /// Live OS implementation backed by `wpctl` and `pw-mon`.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct SystemAudioBackend;
+pub(crate) struct SystemAudioBackend;
 
 impl AudioBackend for SystemAudioBackend {
     fn fetch(&self) -> Result<SoundSnapshot, SoundError> {
@@ -84,131 +90,72 @@ impl AudioBackend for SystemAudioBackend {
     }
 
     fn spawn_watcher(&self, tx: Sender<SoundSnapshot>) {
-        spawn_sound_watcher(tx)
+        spawn_sound_watcher(tx);
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Section {
-    None,
-    Audio,
-    Sinks,
-    Sources,
-}
-
-fn strip_tree_prefix(line: &str) -> &str {
-    line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '├' | '└' | '─' | '|' | '-' | '`'))
-}
-
-fn parse_endpoint_line(line: &str) -> Option<AudioEndpoint> {
-    let trimmed = strip_tree_prefix(line);
-    if trimmed.is_empty() {
+fn endpoint_of(row: &StatusRow<'_>) -> Option<AudioEndpoint> {
+    let id = row.id?;
+    let volume = row.volume?;
+    let level = volume.level?;
+    if !level.is_finite() || level < 0.0 {
         return None;
     }
-    let (is_default, rest) = if let Some(after_star) = trimmed.strip_prefix('*') {
-        (true, after_star.trim_start())
-    } else {
-        (false, trimmed)
-    };
-    let (id_str, after_id) = rest.split_once('.')?;
-    let id: u32 = id_str.trim().parse().ok()?;
-    let after_id = after_id.trim();
-
-    let (name_part, vol_part) = after_id.rsplit_once("[vol:")?;
-    let name = name_part.trim().to_string();
-    if name.is_empty() {
-        return None;
-    }
-    let inner = vol_part.trim().trim_end_matches(']').trim();
-    let muted = inner.contains("MUTED");
-    let vol_token = inner.split_whitespace().next()?;
-    let volume: f32 = vol_token.parse().ok()?;
-    if !volume.is_finite() || volume < 0.0 {
-        return None;
-    }
-
     Some(AudioEndpoint {
         id,
-        name,
-        volume: clamp_volume(volume),
-        muted,
-        is_default,
+        name: row.name.to_string(),
+        volume: clamp_volume(level),
+        muted: volume.muted,
+        is_default: row.is_default,
     })
 }
 
-pub fn clamp_volume(volume: f32) -> f32 {
-    if !volume.is_finite() {
-        return 0.0;
-    }
-    volume.clamp(0.0, 1.5)
+pub(crate) fn clamp_volume(volume: f32) -> f32 {
+    wpctl::clamp_level(volume, VOLUME_CEILING)
 }
 
-pub fn format_wpctl_volume(volume: f32) -> String {
-    format!("{:.2}", clamp_volume(volume))
+#[cfg(test)]
+fn format_wpctl_volume(volume: f32) -> String {
+    wpctl::format_volume(volume, VOLUME_CEILING)
 }
 
-pub fn parse_wpctl_status(raw: &str) -> Result<SoundSnapshot, SoundError> {
+pub(crate) fn parse_wpctl_status(raw: &str) -> Result<SoundSnapshot, SoundError> {
     if !raw.contains("PipeWire") && !raw.contains("Audio") {
         return Err(SoundError::Unavailable("PipeWire audio service is not running.".into()));
     }
 
-    let mut section = Section::None;
     let mut sinks = Vec::new();
     let mut sources = Vec::new();
 
-    for line in raw.lines() {
-        let plain = line.trim();
-        if plain == "Audio" {
-            section = Section::Audio;
+    for section in wpctl_status::read(raw) {
+        if section.tree != StatusTree::Audio {
             continue;
         }
-        if plain == "Video" || plain == "Settings" {
-            section = Section::None;
-            continue;
-        }
-        if section == Section::None {
-            continue;
-        }
-        let stripped = strip_tree_prefix(line);
-        if stripped.starts_with("Sinks:") {
-            section = Section::Sinks;
-            continue;
-        }
-        if stripped.starts_with("Sources:") {
-            section = Section::Sources;
-            continue;
-        }
-        if stripped.starts_with("Devices:") || stripped.starts_with("Filters:") || stripped.starts_with("Streams:") {
-            section = Section::Audio;
-            continue;
-        }
-
-        match section {
-            Section::Sinks => {
-                if let Some(ep) = parse_endpoint_line(line) {
-                    sinks.push(ep);
-                }
-            }
-            Section::Sources => {
-                if let Some(ep) = parse_endpoint_line(line) {
-                    sources.push(ep);
-                }
-            }
-            _ => {}
-        }
+        let endpoints = match section.list {
+            Some(StatusList::Sinks) => &mut sinks,
+            Some(StatusList::Sources) => &mut sources,
+            _ => continue,
+        };
+        endpoints.extend(section.rows.iter().filter_map(endpoint_of));
     }
 
     Ok(SoundSnapshot { sinks, sources })
 }
 
-pub fn fetch_sound() -> Result<SoundSnapshot, SoundError> {
-    let output = Command::new("wpctl").arg("status").output().map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            SoundError::Unavailable("WirePlumber (`wpctl`) is not installed.".into())
-        } else {
-            SoundError::Unavailable(format!("Could not run `wpctl`: {err}"))
-        }
-    })?;
+fn status_not_run(err: &std::io::Error) -> SoundError {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        SoundError::Unavailable(format!("WirePlumber (`{}`) is not installed.", wpctl::PROGRAM))
+    } else {
+        SoundError::Unavailable(format!("Could not run `{}`: {err}", wpctl::PROGRAM))
+    }
+}
+
+fn change_not_run(e: &std::io::Error) -> SoundError {
+    SoundError::Failed(format!("Could not invoke `{}`: {e}", wpctl::PROGRAM))
+}
+
+pub(crate) fn fetch_sound() -> Result<SoundSnapshot, SoundError> {
+    let output = status_command().output().map_err(|err| status_not_run(&err))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if stderr.contains("Could not connect") || stderr.contains("No such file") || stderr.trim().is_empty() {
@@ -223,24 +170,42 @@ pub fn fetch_sound() -> Result<SoundSnapshot, SoundError> {
     parse_wpctl_status(&stdout)
 }
 
-pub fn set_default(id: u32) -> Result<(), SoundError> {
-    run_wpctl(&["set-default", &id.to_string()])
+fn wpctl_command(args: Vec<String>) -> Command {
+    let mut command = Command::new(wpctl::PROGRAM);
+    command.args(args);
+    command
 }
 
-pub fn set_volume(id: u32, volume: f32) -> Result<(), SoundError> {
-    let formatted = format_wpctl_volume(volume);
-    run_wpctl(&["set-volume", &id.to_string(), &formatted])
+fn status_command() -> Command {
+    wpctl_command(wpctl::status_args())
 }
 
-pub fn set_mute(id: u32, muted: bool) -> Result<(), SoundError> {
-    run_wpctl(&["set-mute", &id.to_string(), if muted { "1" } else { "0" }])
+fn default_command(id: u32) -> Command {
+    wpctl_command(wpctl::set_default_args(id))
 }
 
-fn run_wpctl(args: &[&str]) -> Result<(), SoundError> {
-    let output = Command::new("wpctl")
-        .args(args)
-        .output()
-        .map_err(|e| SoundError::Failed(format!("Could not invoke `wpctl`: {e}")))?;
+fn volume_command(id: u32, volume: f32) -> Command {
+    wpctl_command(wpctl::set_volume_args(Node::Id(id), volume, VOLUME_CEILING))
+}
+
+fn mute_command(id: u32, muted: bool) -> Command {
+    wpctl_command(wpctl::set_mute_args(Node::Id(id), muted))
+}
+
+pub(crate) fn set_default(id: u32) -> Result<(), SoundError> {
+    run_wpctl(default_command(id))
+}
+
+pub(crate) fn set_volume(id: u32, volume: f32) -> Result<(), SoundError> {
+    run_wpctl(volume_command(id, volume))
+}
+
+pub(crate) fn set_mute(id: u32, muted: bool) -> Result<(), SoundError> {
+    run_wpctl(mute_command(id, muted))
+}
+
+fn run_wpctl(mut command: Command) -> Result<(), SoundError> {
+    let output = command.output().map_err(|e| change_not_run(&e))?;
     if output.status.success() {
         Ok(())
     } else {
@@ -254,15 +219,14 @@ fn run_wpctl(args: &[&str]) -> Result<(), SoundError> {
     }
 }
 
-fn is_pw_mon_trigger(line: &str) -> bool {
-    let trimmed = line.trim();
-    trimmed.starts_with("changed:")
-        || trimmed.starts_with("added:")
-        || trimmed.starts_with("removed:")
-        || trimmed.contains("default.audio.")
-        || trimmed.contains("Props")
-        || trimmed.contains(":volume")
-        || trimmed.contains(":mute")
+fn monitor_command() -> Command {
+    let mut command = Command::new(pw_mon::PROGRAM);
+    command
+        .args(pw_mon::watch_args())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    command
 }
 
 /// Trailing-edge coalescer so a `changed:` volume/mute event arriving after `added:` is never dropped.
@@ -286,9 +250,8 @@ fn coalesce_watcher_events<F>(
             }
             let wait = settle.min(remaining_max);
             match ping_rx.recv_timeout(wait) {
-                Ok(()) => continue,
-                Err(RecvTimeoutError::Timeout) => break,
-                Err(RecvTimeoutError::Disconnected) => break,
+                Ok(()) => {}
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
             }
         }
         if let Ok(current) = fetch()
@@ -306,7 +269,7 @@ fn coalesce_watcher_events<F>(
 /// [`SoundSnapshot`] values only when the parsed audio state actually changes.
 /// While audio is idle, `pw-mon` produces no output and the UI receives zero
 /// wakeups.
-pub fn spawn_sound_watcher(tx: Sender<SoundSnapshot>) {
+pub(crate) fn spawn_sound_watcher(tx: Sender<SoundSnapshot>) {
     let (ping_tx, ping_rx) = mpsc::channel();
     let _ = thread::Builder::new()
         .name("crowbar-sound-coalesce".into())
@@ -323,13 +286,7 @@ pub fn spawn_sound_watcher(tx: Sender<SoundSnapshot>) {
     let _ = thread::Builder::new()
         .name("crowbar-sound-watch".into())
         .spawn(move || {
-            let Ok(mut child) = Command::new("pw-mon")
-                .arg("--no-colors")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-            else {
+            let Ok(mut child) = monitor_command().spawn() else {
                 return;
             };
             let Some(stdout) = child.stdout.take() else {
@@ -344,7 +301,7 @@ pub fn spawn_sound_watcher(tx: Sender<SoundSnapshot>) {
                 match reader.read_line(&mut line) {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
-                        if is_pw_mon_trigger(&line) && ping_tx.send(()).is_err() {
+                        if pw_mon::names_a_change(&line) && ping_tx.send(()).is_err() {
                             break;
                         }
                     }
@@ -438,12 +395,312 @@ Audio
         assert!(matches!(err, SoundError::Unavailable(_)));
     }
 
+    macro_rules! wpctl_status_sample {
+        ($name:literal) => {
+            (
+                $name,
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../libs/crowbar-actions/src/wpctl/status/samples/",
+                    $name,
+                    ".txt"
+                )),
+            )
+        };
+    }
+
+    fn endpoint(id: u32, name: &str, volume: f32, muted: bool, is_default: bool) -> AudioEndpoint {
+        AudioEndpoint {
+            id,
+            name: name.into(),
+            volume,
+            muted,
+            is_default,
+        }
+    }
+
+    fn snapshot(sinks: Vec<AudioEndpoint>, sources: Vec<AudioEndpoint>) -> Result<SoundSnapshot, SoundError> {
+        Ok(SoundSnapshot { sinks, sources })
+    }
+
+    #[test]
+    fn the_sinks_and_sources_are_read_the_same_from_every_sample_of_wpctl_status() {
+        let built_in = "Built-in Audio Analog Stereo";
+        let headset = "USB Headset Analog Stereo";
+        let cases = [
+            (
+                wpctl_status_sample!("dummy-output"),
+                snapshot(vec![endpoint(32, "Dummy Output", 1.0, false, true)], vec![]),
+                Some(32),
+            ),
+            (
+                wpctl_status_sample!("two-sinks-two-sources"),
+                snapshot(
+                    vec![
+                        endpoint(
+                            74,
+                            "HD Audio HDMI / DisplayPort 1 Output [DELL U4025QW] (Stereo)",
+                            0.40,
+                            false,
+                            false,
+                        ),
+                        endpoint(82, "HD Audio Speaker", 0.55, true, true),
+                    ],
+                    vec![
+                        endpoint(59, "HD Audio Microphones", 1.0, false, false),
+                        endpoint(113, "C922 Pro Stream Webcam Analog Stereo", 0.42, false, true),
+                    ],
+                ),
+                Some(82),
+            ),
+            (
+                wpctl_status_sample!("sinks-only"),
+                snapshot(vec![endpoint(32, "Dummy Output", 1.0, false, true)], vec![]),
+                Some(32),
+            ),
+            (
+                wpctl_status_sample!("full-status"),
+                snapshot(
+                    vec![
+                        endpoint(57, built_in, 0.40, false, false),
+                        endpoint(61, headset, 0.75, false, true),
+                    ],
+                    vec![
+                        endpoint(58, built_in, 1.0, false, true),
+                        endpoint(62, "USB Headset Mono", 0.50, true, false),
+                    ],
+                ),
+                Some(61),
+            ),
+            (
+                wpctl_status_sample!("no-default"),
+                snapshot(
+                    vec![
+                        endpoint(57, built_in, 0.40, false, false),
+                        endpoint(61, headset, 0.75, false, false),
+                    ],
+                    vec![endpoint(58, built_in, 1.0, false, false)],
+                ),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("muted-rows"),
+                snapshot(
+                    vec![endpoint(57, built_in, 0.0, true, true)],
+                    vec![endpoint(58, built_in, 0.85, true, true)],
+                ),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("row-without-volume"),
+                snapshot(vec![endpoint(61, headset, 0.75, false, false)], vec![]),
+                Some(61),
+            ),
+            (
+                wpctl_status_sample!("names-with-brackets-and-dots"),
+                snapshot(
+                    vec![
+                        endpoint(57, "Monitor 2.1 [HDMI] (ver. 3)", 0.40, false, false),
+                        endpoint(61, "USB Audio 2.0 [Rev. B] Analog Stereo", 0.70, false, true),
+                    ],
+                    vec![endpoint(58, "Mic [vol: boosted] Front", 1.0, false, true)],
+                ),
+                Some(61),
+            ),
+            (wpctl_status_sample!("empty-sections"), snapshot(vec![], vec![]), None),
+            (
+                wpctl_status_sample!("sources-before-sinks"),
+                snapshot(
+                    vec![endpoint(57, built_in, 0.40, false, true)],
+                    vec![endpoint(58, built_in, 1.0, false, true)],
+                ),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("trailing-whitespace"),
+                snapshot(
+                    vec![
+                        endpoint(57, built_in, 0.40, false, true),
+                        endpoint(61, headset, 0.75, true, false),
+                    ],
+                    vec![endpoint(58, built_in, 1.0, false, true)],
+                ),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("truncated-in-a-name"),
+                snapshot(vec![endpoint(57, built_in, 0.40, false, false)], vec![]),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("truncated-in-a-volume"),
+                snapshot(vec![endpoint(57, built_in, 0.40, false, false)], vec![]),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("id-not-a-number"),
+                snapshot(vec![endpoint(57, built_in, 0.40, false, false)], vec![]),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("volumes-out-of-range"),
+                snapshot(vec![endpoint(57, built_in, 1.5, false, false)], vec![]),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("video-before-audio"),
+                snapshot(
+                    vec![endpoint(57, built_in, 0.40, false, true)],
+                    vec![endpoint(58, built_in, 1.0, false, true)],
+                ),
+                Some(57),
+            ),
+            (
+                wpctl_status_sample!("sinks-under-video"),
+                snapshot(vec![], vec![]),
+                None,
+            ),
+            (
+                wpctl_status_sample!("audio-heading-twice"),
+                snapshot(vec![], vec![endpoint(58, built_in, 1.0, false, true)]),
+                None,
+            ),
+            (wpctl_status_sample!("no-audio-heading"), snapshot(vec![], vec![]), None),
+            (
+                ("empty", ""),
+                Err(SoundError::Unavailable("PipeWire audio service is not running.".into())),
+                None,
+            ),
+        ];
+        for ((sample, text), expected, default_sink) in cases {
+            let parsed = parse_wpctl_status(text);
+            assert_eq!(parsed, expected, "{sample}");
+            assert_eq!(
+                parsed
+                    .ok()
+                    .and_then(|snapshot| snapshot.default_sink().map(|sink| sink.id)),
+                default_sink,
+                "{sample}"
+            );
+        }
+    }
+
     #[test]
     fn clamps_and_formats_volumes_safely() {
         assert_eq!(format_wpctl_volume(-0.2), "0.00");
         assert_eq!(format_wpctl_volume(0.65), "0.65");
         assert_eq!(format_wpctl_volume(2.5), "1.50");
         assert_eq!(format_wpctl_volume(f32::NAN), "0.00");
+    }
+
+    fn command_line(command: &Command) -> (String, Vec<String>) {
+        (
+            command.get_program().to_string_lossy().into_owned(),
+            command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect(),
+        )
+    }
+
+    fn wpctl(args: &[&str]) -> (String, Vec<String>) {
+        ("wpctl".to_owned(), args.iter().map(|arg| (*arg).to_owned()).collect())
+    }
+
+    #[test]
+    fn a_wpctl_that_cannot_be_run_is_told_to_the_person_in_these_words() {
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            status_not_run(&missing),
+            SoundError::Unavailable("WirePlumber (`wpctl`) is not installed.".to_owned())
+        );
+        assert_eq!(
+            status_not_run(&denied),
+            SoundError::Unavailable("Could not run `wpctl`: permission denied".to_owned())
+        );
+        assert_eq!(
+            change_not_run(&missing),
+            SoundError::Failed("Could not invoke `wpctl`: entity not found".to_owned())
+        );
+        assert_eq!(
+            change_not_run(&std::io::Error::other("no room")),
+            SoundError::Failed("Could not invoke `wpctl`: no room".to_owned())
+        );
+    }
+
+    #[test]
+    fn every_sound_change_runs_wpctl_from_the_path_with_these_arguments() {
+        assert_eq!(command_line(&status_command()), wpctl(&["status"]));
+        assert_eq!(command_line(&default_command(82)), wpctl(&["set-default", "82"]));
+        assert_eq!(command_line(&default_command(0)), wpctl(&["set-default", "0"]));
+        assert_eq!(
+            command_line(&default_command(u32::MAX)),
+            wpctl(&["set-default", "4294967295"])
+        );
+        assert_eq!(command_line(&mute_command(82, true)), wpctl(&["set-mute", "82", "1"]));
+        assert_eq!(
+            command_line(&mute_command(113, false)),
+            wpctl(&["set-mute", "113", "0"])
+        );
+        for command in [
+            status_command(),
+            default_command(1),
+            volume_command(1, 0.5),
+            mute_command(1, true),
+        ] {
+            assert_eq!(command.get_envs().count(), 0);
+            assert_eq!(command.get_current_dir(), None);
+        }
+    }
+
+    #[test]
+    fn the_monitor_is_run_from_the_path_with_these_arguments() {
+        let command = monitor_command();
+        assert_eq!(
+            command_line(&command),
+            ("pw-mon".to_owned(), vec!["--no-colors".to_owned()])
+        );
+        assert_eq!(command.get_envs().count(), 0);
+        assert_eq!(command.get_current_dir(), None);
+    }
+
+    #[test]
+    fn a_volume_is_written_with_two_decimals_and_never_above_one_and_a_half() {
+        for (volume, written) in [
+            (0.0, "0.00"),
+            (-0.0, "-0.00"),
+            (0.004, "0.00"),
+            (0.006, "0.01"),
+            (0.65, "0.65"),
+            (1.0, "1.00"),
+            (1.004, "1.00"),
+            (1.25, "1.25"),
+            (1.5, "1.50"),
+            (1.51, "1.50"),
+            (2.5, "1.50"),
+            (f32::MAX, "1.50"),
+            (f32::INFINITY, "0.00"),
+            (f32::NEG_INFINITY, "0.00"),
+            (f32::NAN, "0.00"),
+            (-0.2, "0.00"),
+            (f32::MIN, "0.00"),
+        ] {
+            assert_eq!(
+                command_line(&volume_command(61, volume)),
+                wpctl(&["set-volume", "61", written]),
+                "{volume}"
+            );
+            assert_eq!(format_wpctl_volume(volume), written, "{volume}");
+        }
+        for step in 0..=2000_u16 {
+            let volume = f32::from(step) / 1000.0;
+            assert_eq!(
+                format_wpctl_volume(volume),
+                format!("{:.2}", volume.clamp(0.0, 1.5)),
+                "{volume}"
+            );
+        }
     }
 
     #[test]

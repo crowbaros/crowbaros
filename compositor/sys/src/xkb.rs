@@ -21,11 +21,11 @@ struct RuleNames {
     options: *const c_char,
 }
 
-#[allow(non_camel_case_types)]
+#[expect(non_camel_case_types, reason = "C type names match libxkbcommon headers")]
 type xkb_keycode_t = u32;
-#[allow(non_camel_case_types)]
+#[expect(non_camel_case_types, reason = "C type names match libxkbcommon headers")]
 type xkb_mod_mask_t = u32;
-#[allow(non_camel_case_types)]
+#[expect(non_camel_case_types, reason = "C type names match libxkbcommon headers")]
 type xkb_layout_index_t = u32;
 
 const XKB_KEYMAP_FORMAT_TEXT_V1: c_int = 1;
@@ -68,6 +68,11 @@ unsafe extern "C" {
     fn xkb_state_update_key(state: *mut c_void, key: xkb_keycode_t, direction: c_int) -> c_int;
     fn xkb_state_serialize_mods(state: *mut c_void, components: c_int) -> xkb_mod_mask_t;
     fn xkb_state_serialize_layout(state: *mut c_void, components: c_int) -> xkb_layout_index_t;
+}
+
+#[cfg(test)]
+#[link(name = "xkbcommon")]
+unsafe extern "C" {
     fn xkb_state_key_get_one_sym(state: *mut c_void, key: xkb_keycode_t) -> u32;
 }
 
@@ -201,7 +206,8 @@ impl Keyboard {
     }
 
     /// The keysym a key gives now, for the compositor's own keys.
-    pub fn keysym(&self, keycode: u32) -> u32 {
+    #[cfg(test)]
+    fn keysym(&self, keycode: u32) -> u32 {
         // SAFETY: the state is valid for as long as `self`.
         unsafe { xkb_state_key_get_one_sym(self.state.as_ptr(), keycode) }
     }
@@ -218,7 +224,7 @@ pub struct KeyStroke {
 impl Keyboard {
     /// Finds an evdev keycode and shift/level3 modifiers to produce `keysym`
     /// in layout 0 of this keymap (scanning levels 0..4).
-    pub fn lookup_keysym(&self, keysym: u32) -> Option<KeyStroke> {
+    fn lookup_keysym(&self, keysym: u32) -> Option<KeyStroke> {
         if keysym == 0 {
             return None;
         }

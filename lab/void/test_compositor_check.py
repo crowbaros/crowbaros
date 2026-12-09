@@ -40,7 +40,7 @@ class FakeGuest:
     def stop(self):
         self.stopped = True
 
-    def ssh(self, command, check=True, timeout=120, user='root'):
+    def ssh(self, command, check=True, timeout=120, user='root', input=None):
         self.commands.append(command)
         return subprocess.CompletedProcess([], 0, '', '')
 
@@ -87,6 +87,29 @@ class CompositorOnBase(unittest.TestCase):
             for match in pattern.finditer(source):
                 self.assertLessEqual(len(match.group(1)), 15, f'{path}: {match.group(0)}')
         self.assertIn('pidof crowbar-compositor', Path(compositor_check.__file__).read_text(encoding='utf-8'))
+
+    def test_the_tree_checks_start_levers_tree_driver_as_a_program_of_its_own_and_stop_it_by_that_name(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        vm = FakeGuest(temporary.name)
+        ev = compositor_check.Evidence(vm)
+        self.addCleanup(ev.stream.close)
+        with patch.object(compositor_check, 'wait_for', return_value=None):
+            compositor_check.run_tree_checks(ev, qmp=None)
+        self.assertEqual(compositor_check.TREE_DRIVER, '/usr/local/bin/crowbar-tree-driver')
+        self.assertIn(Path(compositor_check.TREE_DRIVER).name, base.binaries())
+        started = (f'{compositor_check.AS_LAUNCHED_APP} /usr/local/bin/crowbar-tree-driver '
+                   '/run/crowbar/compositor-agent/wayland /tmp/tree-driver.sock '
+                   '</dev/null >/tmp/tree-driver.out 2>&1')
+        [start] = [command for command in vm.commands if 'setsid' in command and 'tree-driver.sock' in command]
+        self.assertEqual(start, f'rm -f /tmp/tree-driver.sock; cd /tmp && setsid -f {started}; true')
+        [stop] = [command for command in vm.commands if command.startswith('pkill ')]
+        [pattern] = re.findall(r"pkill -f '([^']*tree-driver[^']*)'", stop)
+        self.assertEqual(pattern, '[c]rowbar-tree-driver')
+        self.assertTrue(re.search(pattern, started))
+        self.assertFalse(re.search(pattern, stop))
+        self.assertNotIn('crowbar-lever', '\n'.join(vm.commands))
+        self.assertIn("Lever's bridge binds the tree bridge on Lever's own connection", ev.failed())
 
     def main(self, *arguments, passes=True, stopped=None):
         """Run the check's `main` on a guest that is not there, with one

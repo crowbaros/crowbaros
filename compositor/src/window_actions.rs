@@ -28,12 +28,9 @@
 //!   type.** `starting_app`, which `crowbar apps start` sends before a thread
 //!   starts an app, holds it for [`STARTING_APP_HOLD`]: a window of the
 //!   person's apps that maps while they type opens beneath the window their
-//!   keys go to and leaves the keyboard there (`windows.rs`).
+//!   keys go to and leaves the keyboard there (`mapping.rs`).
 
-use std::{
-    borrow::Cow,
-    time::{Duration, Instant},
-};
+use std::borrow::Cow;
 
 use fulcrum_wire::{
     NewId,
@@ -42,60 +39,20 @@ use fulcrum_wire::{
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    control::{parse_window_id, window_id},
+    client::{ObjectKind, ProtocolError},
     identity::Identity,
     log,
-    surface::SurfaceId,
-    workspaces::WORKSPACES,
+    model::{
+        ids::{ClientId, SurfaceId, parse_window_id, window_id},
+        workspaces::WORKSPACES,
+    },
 };
 
 /// The version of `crowbar_windows_v1` Fulcrum speaks.
-pub const WINDOWS_VERSION: u32 = 2;
-
-/// How long after the person's last key they still count as typing.
-pub const TYPING_QUIET: Duration = Duration::from_secs(5);
-
-/// How long after a thread says it is starting an app a window of the
-/// person's apps that maps while they type does not take their keyboard.
-pub const STARTING_APP_HOLD: Duration = Duration::from_secs(20);
+pub(crate) const WINDOWS_VERSION: u32 = 2;
 
 /// The most bytes of an app ID or a title a list gives.
 const MAX_LABEL_BYTES: usize = 512;
-
-/// What Fulcrum keeps for the actions on windows and workspaces.
-pub(crate) struct WindowActionsState {
-    /// The control group of Lever's threads, as `/proc/<pid>/cgroup` names
-    /// it (on Base, `/crowbar-lever/threads`). A caller on the person's
-    /// actions socket whose control group is under it is that thread.
-    pub(crate) thread_cgroups: Option<String>,
-    /// Keys from the person's own keyboard that went to a window or a shell
-    /// layer and are still down.
-    typing_keys: Vec<u32>,
-    /// When the last of those keys went down or up.
-    last_typed: Option<Instant>,
-    /// How long the person counts as typing after their last key.
-    typing_quiet: Duration,
-    /// Until when a window of the person's apps that maps while they type
-    /// does not take their keyboard, after a thread said it was starting an
-    /// app.
-    starting_app_until: Option<Instant>,
-    /// How long a thread's `starting_app` holds.
-    starting_app_hold: Duration,
-}
-
-impl Default for WindowActionsState {
-    fn default() -> Self {
-        Self {
-            thread_cgroups: None,
-            typing_keys: Vec::new(),
-            last_typed: None,
-            typing_quiet: TYPING_QUIET,
-            starting_app_until: None,
-            starting_app_hold: STARTING_APP_HOLD,
-        }
-    }
-}
 
 /// Why an action was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,49 +144,37 @@ impl State {
     /// `/proc/<pid>/cgroup` names them, so that a thread's process on the
     /// person's actions socket is held to that thread's rules.
     pub fn set_thread_cgroups(&mut self, path: Option<String>) {
-        self.window_actions.thread_cgroups = path;
+        self.window_actions.set_thread_cgroups(path);
     }
 
     /// For the tests: how long the person counts as typing after their last
     /// key.
-    pub fn set_typing_quiet(&mut self, quiet: Duration) {
-        self.window_actions.typing_quiet = quiet;
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_typing_quiet(&mut self, quiet: std::time::Duration) {
+        self.window_actions.set_typing_quiet(quiet);
     }
 
     /// For the tests: how long a thread's `starting_app` holds.
-    pub fn set_starting_app_hold(&mut self, hold: Duration) {
-        self.window_actions.starting_app_hold = hold;
-    }
-
-    /// Whether the person is typing now.
-    pub fn person_is_typing(&self) -> bool {
-        let state = &self.window_actions;
-        !state.typing_keys.is_empty() || state.last_typed.is_some_and(|at| at.elapsed() < state.typing_quiet)
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_starting_app_hold(&mut self, hold: std::time::Duration) {
+        self.window_actions.set_starting_app_hold(hold);
     }
 
     /// The person's own key went down and was sent to `focus`.
     pub(crate) fn note_person_typed(&mut self, key: u32) {
-        let state = &mut self.window_actions;
-        if !state.typing_keys.contains(&key) {
-            state.typing_keys.push(key);
-        }
-        state.last_typed = Some(Instant::now());
+        self.window_actions.note_typed(key);
     }
 
     /// The person's own key went up. Only a key that counted going down
     /// counts going up.
     pub(crate) fn note_person_key_up(&mut self, key: u32) {
-        let state = &mut self.window_actions;
-        if let Some(at) = state.typing_keys.iter().position(|held| *held == key) {
-            state.typing_keys.remove(at);
-            state.last_typed = Some(Instant::now());
-        }
+        self.window_actions.note_key_up(key);
     }
 
     /// The thread a client acts for: the thread of its socket, or, on the
     /// person's actions socket, the thread its control group says.
     pub(crate) fn window_actions_thread(&self, client_id: ClientId) -> Option<String> {
-        let client = self.clients.get(&client_id)?;
+        let client = self.client(client_id)?;
         match client.identity {
             Identity::Thread(sock) => Some(
                 self.thread_id_for_socket(sock)
@@ -243,10 +188,10 @@ impl State {
     /// Reads the control group of a new client on the person's actions
     /// socket, and holds it to a thread's rules where it is a thread's.
     pub(crate) fn attribute_person_client(&mut self, client_id: ClientId) {
-        let Some(threads) = self.window_actions.thread_cgroups.clone() else {
+        let Some(threads) = self.window_actions.thread_cgroups() else {
             return;
         };
-        let Some(client) = self.clients.get_mut(&client_id) else {
+        let Some(client) = self.client_mut(client_id) else {
             return;
         };
         let file = client
@@ -261,17 +206,7 @@ impl State {
 
     /// The window that has the person's keyboard, or whose popup has it.
     fn keyboard_window(&self) -> Option<SurfaceId> {
-        self.window_of_focus(self.seat.keyboard_focus?)
-    }
-
-    /// The window a keyboard focus is in, itself or through a popup.
-    pub(crate) fn window_of_focus(&self, focus: SurfaceId) -> Option<SurfaceId> {
-        let root = self.root_of(focus);
-        if self.windows.iter().any(|window| window.surface == root) {
-            return Some(root);
-        }
-        self.toplevel_of(root)
-            .filter(|toplevel| self.windows.iter().any(|window| window.surface == *toplevel))
+        self.window_of_focus(self.keyboard_focus_surface()?)
     }
 
     /// The windows the person's keys go to: the one that has the keyboard
@@ -281,8 +216,8 @@ impl State {
     /// has gone; Fulcrum forgets it once the keyboard goes anywhere else.
     fn keyboard_windows(&self) -> Vec<SurfaceId> {
         [
-            self.seat.keyboard_focus,
-            self.seat.desktop_keyboard_focus,
+            self.keyboard_focus_surface(),
+            self.desktop_keyboard_focus(),
             self.agent_keyboard_before(),
         ]
         .into_iter()
@@ -294,12 +229,11 @@ impl State {
     /// Whether a window may be reached by an action: an app's window,
     /// mapped, and none of the shell's.
     fn reachable_window(&self, surface: SurfaceId) -> bool {
-        self.windows.iter().any(|window| window.surface == surface)
+        self.window_stack().iter().any(|window| window.surface == surface)
             && !self.is_agent_window(surface)
             && self
-                .surfaces
-                .get(&surface)
-                .and_then(|surface| self.clients.get(&surface.client))
+                .surface(surface)
+                .and_then(|surface| self.client(surface.client))
                 .is_some_and(|client| !client.identity.is_shell())
     }
 
@@ -309,19 +243,19 @@ impl State {
         match *action {
             Action::Show(workspace) => {
                 // Showing a workspace ends any agent-workspace visit and takes keyboard focus from windows there.
-                let ends_visit = self.agent_workspaces.visit.is_some_and(|visit| {
+                let ends_visit = self.agent_workspaces.visited_workspace().is_some_and(|visited| {
                     keyboard
                         .iter()
-                        .any(|window| self.workspace_of(*window) == Some(visit.workspace))
+                        .any(|window| self.workspace_of(*window) == Some(visited))
                 });
                 ends_visit
-                    || (workspace != self.workspace
+                    || (workspace != self.workspace()
                         && keyboard.iter().any(|window| self.workspace_of(*window).is_some()))
             }
             Action::Move(window, workspace) => {
                 keyboard.contains(&window) && self.workspace_of(window) != Some(workspace)
             }
-            Action::Focus(window) => self.seat.keyboard_focus.map(|focus| self.root_of(focus)) != Some(window),
+            Action::Focus(window) => self.keyboard_focus_surface().map(|focus| self.root_of(focus)) != Some(window),
             // Count Close as moving keyboard because apps may open a prompt (e.g. "Save changes?") that takes focus.
             Action::Close(_) => true,
         }
@@ -372,7 +306,7 @@ impl State {
     }
 
     fn make_windows_op(&mut self, client_id: ClientId, id: NewId) -> Result<u32, ProtocolError> {
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.create(
                 id,
                 Cow::Borrowed(crowbar_windows_op_v1::NAME),
@@ -388,7 +322,7 @@ impl State {
         if let Err((refusal, message)) = result {
             log::info!("windows: refused {}: {message}", refusal.name());
         }
-        let Some(client) = self.clients.get_mut(&client_id) else {
+        let Some(client) = self.client_mut(client_id) else {
             return;
         };
         match result {
@@ -404,7 +338,7 @@ impl State {
     }
 
     fn list_windows(&mut self, client_id: ClientId, id: NewId) -> Result<(), ProtocolError> {
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.create(
                 id,
                 Cow::Borrowed(crowbar_windows_list_v1::NAME),
@@ -415,7 +349,7 @@ impl State {
         }
         if self.locked() {
             let (refusal, message) = LOCKED;
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.send(
                     id.0,
                     crowbar_windows_list_v1::Event::Refused {
@@ -428,14 +362,14 @@ impl State {
         }
         let keyboard = self.keyboard_window();
         let events: Vec<crowbar_windows_list_v1::Event> = self
-            .windows
+            .window_stack()
             .iter()
             .filter(|window| self.reachable_window(window.surface))
             .map(|window| {
-                let requests = self.xdg.get(&window.surface).map(|xdg| &xdg.toplevel);
+                let requests = self.xdg_surface(window.surface).map(|xdg| &xdg.toplevel);
                 let display = self
                     .display_of_window(window.surface)
-                    .and_then(|number| self.outputs.iter().find(|output| output.number == number))
+                    .and_then(|number| self.outputs().iter().find(|output| output.number == number))
                     .map(|output| cap(&output.name));
                 crowbar_windows_list_v1::Event::Window {
                     id: window_id(window.surface),
@@ -447,8 +381,8 @@ impl State {
                 }
             })
             .collect();
-        let workspace = self.workspace;
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        let workspace = self.workspace();
+        if let Some(client) = self.client_mut(client_id) {
             for event in events {
                 client.send(id.0, event);
             }
@@ -459,26 +393,16 @@ impl State {
 
     /// A thread is about to start an app: for a while, a window of the
     /// person's apps that maps while they type does not take their keyboard
-    /// (`windows.rs`). Answered done, locked or not: it changes no window.
+    /// (`mapping.rs`). Answered done, locked or not: it changes no window.
     fn starting_app(&mut self, client_id: ClientId, id: NewId) -> Result<(), ProtocolError> {
         let object = self.make_windows_op(client_id, id)?;
         let who = self
             .window_actions_thread(client_id)
             .unwrap_or_else(|| "the person".to_string());
         log::info!("windows: {who} is starting an app");
-        self.window_actions.starting_app_until = Some(Instant::now() + self.window_actions.starting_app_hold);
+        self.window_actions.app_is_starting();
         self.answer_windows_op(client_id, object, Ok(()));
         Ok(())
-    }
-
-    /// Whether a new window of the person's apps that maps now must leave
-    /// their keyboard where it is: they are typing, and a thread said a
-    /// little while ago that it was starting an app.
-    pub(crate) fn holds_keyboard_for_a_starting_app(&self) -> bool {
-        self.window_actions
-            .starting_app_until
-            .is_some_and(|until| Instant::now() < until)
-            && self.person_is_typing()
     }
 
     /// Handles a request on `crowbar_windows_v1`.

@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: MIT
+
+use super::{SYSTEM_THEMES_DIR, ThemeStore, atomic_write, contained, read_bounded};
+use crate::{Theme, slugify, validate_filename, validate_slug};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+const SUPPORTED_IMAGE_EXTS: [&str; 8] = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"];
+
+impl ThemeStore {
+    /// Resolve a background filename for `theme` to an existing file on disk, if available.
+    ///
+    /// Search order:
+    /// 1. `theme.root_dir/backgrounds/<bg>`
+    /// 2. `<system_dir>/<theme.id>/backgrounds/<bg>`
+    /// 3. `/usr/share/crowbaros/themes/<theme.id>/backgrounds/<bg>`
+    /// 4. Where [`builtin_background_path`] finds it, under either of its names
+    pub fn resolve_background_path(&self, theme: &Theme, bg: Option<&str>) -> Option<PathBuf> {
+        validate_slug(&theme.id).ok()?;
+        let filename = match bg {
+            Some(name) => {
+                validate_filename(name).ok()?;
+                name
+            }
+            None => theme.backgrounds.first().map(String::as_str)?,
+        };
+        if validate_filename(filename).is_err() {
+            return None;
+        }
+
+        if let Some(root) = &theme.root_dir {
+            let candidate = root.join("backgrounds").join(filename);
+            if candidate.is_file() && contained(&candidate, root) {
+                return Some(candidate);
+            }
+        }
+
+        let sys_candidate = self.system_dir.join(&theme.id).join("backgrounds").join(filename);
+        if sys_candidate.is_file() {
+            return Some(sys_candidate);
+        }
+
+        let installed_theme_bg = PathBuf::from(SYSTEM_THEMES_DIR)
+            .join(&theme.id)
+            .join("backgrounds")
+            .join(filename);
+        if installed_theme_bg.is_file() {
+            return Some(installed_theme_bg);
+        }
+
+        builtin_background_path(filename, ShellAssetName::OwnThenShipped)
+    }
+}
+
+/// Which of a built-in background's names the shell's asset folders are searched for.
+///
+/// The shell ships `signal-feather.png` as `wallpaper.png`, and every other
+/// built-in background under its own name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellAssetName {
+    /// The background's own name, then the name the shell ships it under.
+    OwnThenShipped,
+    /// Only the name the shell ships it under.
+    Shipped,
+}
+
+/// The folder the shell's assets and the built-in backgrounds are installed in.
+pub const SHELL_ASSETS_DIR: &str = "/usr/share/crowbaros-shell";
+
+/// Find the image of the built-in background `filename` on disk, if it is there.
+///
+/// Search order:
+/// 1. `/usr/share/crowbaros-shell/`, under the names `shell_asset` asks for
+/// 2. In a checkout, `apps/shell/assets/`, under the same names
+/// 3. In a checkout, the brand kit's wallpapers, where `quiet-signal.png` is
+///    `quiet-signal-4k.png`
+pub fn builtin_background_path(filename: &str, shell_asset: ShellAssetName) -> Option<PathBuf> {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let folders = BuiltinFolders {
+        installed: PathBuf::from(SHELL_ASSETS_DIR),
+        checkout_shell_assets: manifest_dir.join("../../apps/shell/assets"),
+        brand_kit: manifest_dir.join("../../docs/branding/crowbaros-brand-kit/wallpapers"),
+    };
+    folders
+        .candidates(filename, shell_asset)
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+}
+
+struct BuiltinFolders {
+    installed: PathBuf,
+    checkout_shell_assets: PathBuf,
+    brand_kit: PathBuf,
+}
+
+impl BuiltinFolders {
+    fn candidates(&self, filename: &str, shell_asset: ShellAssetName) -> Vec<PathBuf> {
+        if validate_filename(filename).is_err() {
+            return Vec::new();
+        }
+        let shipped = match filename {
+            "signal-feather.png" => "wallpaper.png",
+            other => other,
+        };
+        let own = (shell_asset == ShellAssetName::OwnThenShipped && shipped != filename).then_some(filename);
+        let brand = match filename {
+            "quiet-signal.png" => "quiet-signal-4k.png",
+            other => other,
+        };
+        [&self.installed, &self.checkout_shell_assets]
+            .into_iter()
+            .flat_map(|folder| own.into_iter().chain([shipped]).map(|name| folder.join(name)))
+            .chain([self.brand_kit.join(brand)])
+            .collect()
+    }
+}
+
+pub(super) fn copy_background_image(src: &Path, dest_dir: &Path, existing: &[String]) -> Result<String, String> {
+    if !src.is_file() {
+        return Err(format!(
+            "Background image '{}' does not exist or is not a file.",
+            src.display()
+        ));
+    }
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|e| SUPPORTED_IMAGE_EXTS.contains(&e.as_str()))
+        .ok_or_else(|| {
+            format!(
+                "Unsupported background image format '{}': expected png, jpg, jpeg, webp, bmp, gif, tif, or tiff.",
+                src.display()
+            )
+        })?;
+
+    let meta = fs::metadata(src).map_err(|e| format!("Cannot inspect background image '{}': {e}", src.display()))?;
+    if meta.len() == 0 {
+        return Err(format!("Background image '{}' is empty.", src.display()));
+    }
+
+    let raw_stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("background");
+    let clean_stem = {
+        let s = slugify(raw_stem);
+        if s.is_empty() { "background".to_string() } else { s }
+    };
+
+    let mut candidate = format!("{clean_stem}.{ext}");
+    let mut suffix = 2u32;
+    while existing.iter().any(|n| n == &candidate) || dest_dir.join(&candidate).exists() {
+        candidate = format!("{clean_stem}-{suffix}.{ext}");
+        suffix += 1;
+    }
+    validate_filename(&candidate)?;
+
+    let bytes = read_bounded(src, 64 * 1024 * 1024)?;
+    atomic_write(&dest_dir.join(&candidate), &bytes)?;
+    Ok(candidate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    struct Layout {
+        root: PathBuf,
+        folders: BuiltinFolders,
+    }
+
+    impl Layout {
+        fn new(files: &[&str]) -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "crowbar-theme-builtin-backgrounds-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            for file in files {
+                let path = root.join(file);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, b"image").unwrap();
+            }
+            let folders = BuiltinFolders {
+                installed: root.join("installed"),
+                checkout_shell_assets: root.join("assets"),
+                brand_kit: root.join("brand"),
+            };
+            Self { root, folders }
+        }
+
+        fn installed() -> Self {
+            Self::new(&[
+                "installed/wallpaper.png",
+                "installed/nightwatch.png",
+                "installed/mark.png",
+                "installed/quiet-signal.png",
+            ])
+        }
+
+        fn checkout() -> Self {
+            Self::new(&[
+                "assets/wallpaper.png",
+                "assets/nightwatch.png",
+                "assets/mark.png",
+                "assets/quiet-signal.png",
+                "brand/signal-feather.png",
+                "brand/nightwatch.png",
+                "brand/quiet-signal-4k.png",
+            ])
+        }
+
+        fn candidates(&self, filename: &str, shell_asset: ShellAssetName) -> Vec<String> {
+            self.folders
+                .candidates(filename, shell_asset)
+                .iter()
+                .map(|path| path.strip_prefix(&self.root).unwrap().to_str().unwrap().to_owned())
+                .collect()
+        }
+
+        fn found(&self, filename: &str, shell_asset: ShellAssetName) -> Option<String> {
+            self.folders
+                .candidates(filename, shell_asset)
+                .into_iter()
+                .find(|candidate| candidate.is_file())
+                .map(|path| path.strip_prefix(&self.root).unwrap().to_str().unwrap().to_owned())
+        }
+    }
+
+    impl Drop for Layout {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    const BOTH: [ShellAssetName; 2] = [ShellAssetName::OwnThenShipped, ShellAssetName::Shipped];
+
+    #[test]
+    fn a_built_in_background_is_looked_for_in_the_shells_folders_and_then_the_brand_kit() {
+        let layout = Layout::new(&[]);
+        for (filename, candidates) in [
+            (
+                "nightwatch.png",
+                [
+                    "installed/nightwatch.png",
+                    "assets/nightwatch.png",
+                    "brand/nightwatch.png",
+                ],
+            ),
+            (
+                "quiet-signal.png",
+                [
+                    "installed/quiet-signal.png",
+                    "assets/quiet-signal.png",
+                    "brand/quiet-signal-4k.png",
+                ],
+            ),
+            (
+                "wallpaper.png",
+                ["installed/wallpaper.png", "assets/wallpaper.png", "brand/wallpaper.png"],
+            ),
+            (
+                "ocean-wave.png",
+                [
+                    "installed/ocean-wave.png",
+                    "assets/ocean-wave.png",
+                    "brand/ocean-wave.png",
+                ],
+            ),
+        ] {
+            for shell_asset in BOTH {
+                assert_eq!(layout.candidates(filename, shell_asset), candidates, "{filename}");
+            }
+        }
+        assert_eq!(
+            layout.candidates("signal-feather.png", ShellAssetName::OwnThenShipped),
+            [
+                "installed/signal-feather.png",
+                "installed/wallpaper.png",
+                "assets/signal-feather.png",
+                "assets/wallpaper.png",
+                "brand/signal-feather.png",
+            ]
+        );
+        assert_eq!(
+            layout.candidates("signal-feather.png", ShellAssetName::Shipped),
+            [
+                "installed/wallpaper.png",
+                "assets/wallpaper.png",
+                "brand/signal-feather.png"
+            ]
+        );
+        for filename in ["", ".", "..", "../wallpaper.png", "a/b.png", ".hidden.png"] {
+            for shell_asset in BOTH {
+                assert_eq!(layout.candidates(filename, shell_asset), [""; 0], "{filename:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_built_in_backgrounds_resolve_where_the_shell_is_installed_and_in_a_checkout() {
+        for (layout, folder) in [(Layout::installed(), "installed"), (Layout::checkout(), "assets")] {
+            for shell_asset in BOTH {
+                for (filename, found) in [
+                    ("signal-feather.png", Some("wallpaper.png")),
+                    ("nightwatch.png", Some("nightwatch.png")),
+                    ("quiet-signal.png", Some("quiet-signal.png")),
+                    ("wallpaper.png", Some("wallpaper.png")),
+                    ("ocean-wave.png", None),
+                ] {
+                    assert_eq!(
+                        layout.found(filename, shell_asset),
+                        found.map(|name| format!("{folder}/{name}")),
+                        "{filename} in {folder}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_brand_kit_is_the_last_place_a_built_in_background_is_looked_for() {
+        let layout = Layout::new(&[
+            "brand/signal-feather.png",
+            "brand/nightwatch.png",
+            "brand/quiet-signal-4k.png",
+        ]);
+        for shell_asset in BOTH {
+            for (filename, found) in [
+                ("signal-feather.png", Some("brand/signal-feather.png")),
+                ("nightwatch.png", Some("brand/nightwatch.png")),
+                ("quiet-signal.png", Some("brand/quiet-signal-4k.png")),
+                ("wallpaper.png", None),
+            ] {
+                assert_eq!(layout.found(filename, shell_asset).as_deref(), found, "{filename}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_search_under_both_names_finds_signal_feather_under_its_own_name_in_a_shell_folder() {
+        let layout = Layout::new(&[
+            "installed/signal-feather.png",
+            "installed/wallpaper.png",
+            "assets/signal-feather.png",
+        ]);
+        assert_eq!(
+            layout
+                .found("signal-feather.png", ShellAssetName::OwnThenShipped)
+                .as_deref(),
+            Some("installed/signal-feather.png")
+        );
+        assert_eq!(
+            layout.found("signal-feather.png", ShellAssetName::Shipped).as_deref(),
+            Some("installed/wallpaper.png")
+        );
+        let checkout = Layout::new(&["assets/signal-feather.png", "brand/signal-feather.png"]);
+        assert_eq!(
+            checkout
+                .found("signal-feather.png", ShellAssetName::OwnThenShipped)
+                .as_deref(),
+            Some("assets/signal-feather.png")
+        );
+        assert_eq!(
+            checkout.found("signal-feather.png", ShellAssetName::Shipped).as_deref(),
+            Some("brand/signal-feather.png")
+        );
+    }
+}

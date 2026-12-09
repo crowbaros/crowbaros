@@ -88,7 +88,7 @@ impl BridgeHandle {
         })
     }
 
-    pub fn fd(&self) -> RawFd {
+    pub(crate) fn fd(&self) -> RawFd {
         self.wake_read.as_raw_fd()
     }
 
@@ -102,7 +102,7 @@ impl BridgeHandle {
     pub fn drain(&self) -> Vec<Output> {
         let mut buf = [0u8; 64];
         while matches!(read(&self.wake_read, &mut buf), Ok(n) if n > 0) {}
-        let mut queue = self.out.lock().unwrap_or_else(|p| p.into_inner());
+        let mut queue = self.out.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         queue.drain(..).collect()
     }
 }

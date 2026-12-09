@@ -2,10 +2,18 @@
 //! harness processes and control groups (ADR 0050), active turns across
 //! concurrent threads, discovery, catalog caching, and Lever's wire messages.
 
+mod action_worker;
 mod captures;
 mod catalog;
+mod coords;
+mod decode;
 mod discovery;
+mod dispatch;
 mod events;
+mod fulcrum_link;
+mod harness_gone;
+mod harness_io;
+mod instance_resolve;
 mod instances;
 mod journal;
 mod later;
@@ -13,49 +21,59 @@ mod lifecycle;
 mod machine_events;
 mod mcp_tools;
 mod ops;
+mod own_act;
 mod queue;
+mod record;
 mod requests;
 mod root_asks;
+mod share_audit_state;
+mod share_cards;
+mod share_ledger;
 mod shares;
+mod slots;
+mod socket;
+mod stop;
 mod subagents;
 mod terminal;
+#[cfg(any(test, feature = "test-support"))]
+mod test_support;
 mod titles;
 mod trees;
 mod turns;
 mod waits;
+mod wake;
 mod wire;
 
+pub use captures::sweep_stale_captures_dir;
 pub use discovery::DEFAULT_DISCOVERY_DEBOUNCE;
-pub use instances::sanitize_instances_event_for_surface;
-pub(crate) use root_asks::IN_TURN_ROOT_WAIT;
-pub use shares::sweep_stale_captures_dir;
-pub use wire::{Broadcast, Effects, PeerReply, RequestOutcome, THREAD_LIST_SUBSCRIPTION, unix_now};
+#[cfg(any(test, feature = "test-support"))]
+pub use test_support::{Broadcast, Effects, PeerReply, RequestOutcome};
+pub use wire::{THREAD_LIST_SUBSCRIPTION, unix_now};
 
+use action_worker::{ActionInvocationRequest, PendingActions, refresh_actions_catalog};
 use captures::CaptureCoordinator;
 use catalog::CatalogState;
 use discovery::DiscoveryCoordinator;
+use fulcrum_link::FulcrumLink;
 use journal::WriteBehindJournal;
 use mcp_tools::McpTools;
-use shares::CaptureEntry;
-use turns::{TurnDispatch, TurnTracker, WorkingSubagent};
-use wire::{store_failed, subagent_event_json};
+use record::{Recorded, Recorder};
+use share_cards::ShareCards;
+use shares::short_app_label;
+use turns::{TurnDispatch, TurnTracker};
+use wire::store_failed;
 
 use crate::actions::ActionCatalog;
 use crate::cgroup::CgroupManager;
-use crate::discovery::SessionDiscoverer;
 use crate::fulcrum;
-use crate::harness::{
-    Harness, HarnessConfig, HarnessDialect, HarnessEvent, HarnessFactory, HarnessLaunchOptions, HarnessSpawnError,
-};
-use crate::keyring::{Keyring, LockedKeyring};
+use crate::harness::{Harness, HarnessFactory};
+use crate::keyring::Keyring;
 use crate::log::{Event, Log};
+use crate::mcp::McpServerSpec;
 use crate::probe::InstanceProber;
-use crate::settings::{self, LeverSettings, SettingsManager};
-use crate::store::{Store, SubagentRecord};
-use crate::wayland::FulcrumWaylandManager;
-use crowbar_ipc::protocol::{HarnessInstanceConfig, HarnessKind, InstanceModelsConfig};
-use serde_json::json;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::settings::SettingsManager;
+use crate::store::Store;
+use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -63,9 +81,6 @@ use std::time::{Duration, Instant};
 /// Default time an idle thread's harness process stays running after its last
 /// active turn, subagent, or waiting request ends (2 minutes).
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(2 * 60);
-/// Maximum idle time for the short-lived probe harness used for non-thread
-/// catalog (`models`, `efforts`, `commands`) and idle-thread `delete` calls.
-const MAX_PROBE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Default time a harness has to end a turn after Lever asks it to stop.
 pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the harness says nothing in a turn it began itself before Lever
@@ -115,66 +130,12 @@ pub struct HarnessPollFd {
     pub stdin_fd: Option<RawFd>,
 }
 
-pub(super) struct ManagedHarness {
-    pub(super) instance_id: String,
-    pub(super) harness: Box<dyn Harness>,
-    pub(super) generation: u64,
-    pub(super) idle_since: Option<Instant>,
-    /// True when launch settings, `free_hosted_models`, or OS action
-    /// permissions changed while this harness was running, so it should be
-    /// stopped once idle.
-    pub(super) env_stale: bool,
-    /// True when `free_hosted_models` changed while this harness was running,
-    /// holding new turns and catalog queries on this instance until active
-    /// turns finish.
-    pub(super) free_models_stale: bool,
-    /// Why this harness is to be stopped once the event in hand is applied.
-    pub(super) kill_wanted: Option<&'static str>,
-    /// True once this harness left a live `session/list` unanswered.
-    pub(super) live_list_unanswered: bool,
-    /// True when the slot was configured for per-thread cgroup placement.
-    pub(super) in_cgroup: bool,
-}
-
-pub(super) fn session_owned_by_other_in(
-    harnesses: &BTreeMap<HarnessKey, ManagedHarness>,
-    instance_id: &str,
-    thread_id: &str,
-    session_id: &str,
-) -> bool {
-    harnesses.values().any(|slot| {
-        slot.instance_id == instance_id
-            && slot
-                .harness
-                .thread_for_session(session_id)
-                .is_some_and(|owner| owner != thread_id)
-    })
-}
-
-/// Shared field-level helper so callers that hold disjoint borrows on `Service`
-/// (such as `handle_mcp_call`) refresh `actions` and mark running harnesses
-/// stale identically to [`Service::refresh_actions`].
-pub(super) fn refresh_actions_catalog(
-    actions: &mut ActionCatalog,
-    harnesses: &mut BTreeMap<HarnessKey, ManagedHarness>,
-) -> bool {
-    match actions.refresh() {
-        Ok(true) => {
-            for slot in harnesses.values_mut() {
-                slot.env_stale = true;
-            }
-            true
-        }
-        Ok(false) | Err(_) => false,
-    }
-}
 pub struct Service {
     store: Store,
     instances: instances::InstanceCoordinator,
-    fulcrum_wayland: Option<FulcrumWaylandManager>,
-    fulcrum_wayland_gen: u64,
+    fulcrum: FulcrumLink,
     captures: CaptureCoordinator,
-    harnesses: BTreeMap<HarnessKey, ManagedHarness>,
+    harnesses: slots::HarnessSlots,
     harness_factory: Box<dyn HarnessFactory>,
     next_harness_gen: u64,
     cgroups: CgroupManager,
@@ -193,22 +154,7 @@ pub struct Service {
     journal: WriteBehindJournal,
     mcp: McpTools,
     actions: ActionCatalog,
-    /// Connected Agent's surface peer IDs (used to decide whether an unshared
-    /// MCP tool call can pause for an inline Share card).
-    surface_peers: HashSet<u64>,
-    /// Deferred replies to other peers queued by a synchronous request handler
-    /// (for example `answer-share` unblocking a paused MCP tool peer).
-    pending_peer_replies: Vec<PeerReply>,
-    /// Broadcasts queued outside `handle_request` (e.g. a paused tool peer
-    /// disconnecting in `on_peer_gone`), flushed on `on_wake`.
-    pending_peer_broadcasts: Vec<Broadcast>,
-    /// Volatile `0600` PNG files created in `$XDG_RUNTIME_DIR` when a harness
-    /// does not advertise `prompt_capabilities.image`, keyed by thread ID.
-    capture_files: HashMap<String, Vec<CaptureEntry>>,
-    /// TTL before volatile capture PNG files are automatically swept.
-    capture_ttl: Duration,
-    /// Optional runtime root override for tests where `$XDG_RUNTIME_DIR` is unset.
-    capture_runtime_override: Option<PathBuf>,
+    peers: dispatch::PeerState,
     /// Maximum wait before an unanswered inline Share card expires.
     share_request_timeout: Duration,
     /// Serialized in-flight `foot` terminal read and bounded wait queue (#529).
@@ -217,8 +163,6 @@ pub struct Service {
     waits: waits::WaitCoordinator,
     /// Waits that outlast their turn, and schedules (ADR 0052, ADR 0058, #592).
     later: later::LaterWaits,
-    /// The process that sent the request in hand, when Lever knows it.
-    request_peer: Option<crate::channel::PeerProcess>,
     /// A thread's acts as root waiting on the person's ask (ADR 0054, #566).
     root_asks: root_asks::RootAskCoordinator,
     /// Non-blocking worker invocations for non-root OS actions (`crowbar`), so
@@ -231,190 +175,20 @@ pub struct Service {
     titles: titles::TitleCoordinator,
 }
 
-struct PendingActionEntry {
-    req_id: u64,
-    thread_id: String,
-    turn: Option<u64>,
-    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-
-/// Coordinates background worker threads running non-root `crowbar` OS actions.
-struct PendingActions {
-    wake_rx: Option<std::os::unix::net::UnixStream>,
-    wake_tx: Option<std::os::unix::net::UnixStream>,
-    next_req_id: u64,
-    tx: std::sync::mpsc::Sender<(u64, u64, bool, String)>,
-    rx: std::sync::mpsc::Receiver<(u64, u64, bool, String)>,
-    active: HashMap<u64, PendingActionEntry>,
-}
-
-impl Default for PendingActions {
-    fn default() -> Self {
-        let (wake_rx, wake_tx) = match std::os::unix::net::UnixStream::pair() {
-            Ok((rx, tx)) => {
-                let _ = rx.set_nonblocking(true);
-                let _ = tx.set_nonblocking(true);
-                (Some(rx), Some(tx))
-            }
-            Err(_) => (None, None),
-        };
-        let (tx, rx) = std::sync::mpsc::channel();
-        Self {
-            wake_rx,
-            wake_tx,
-            next_req_id: 0,
-            tx,
-            rx,
-            active: HashMap::new(),
-        }
-    }
-}
-
-impl Drop for PendingActions {
-    fn drop(&mut self) {
-        for entry in self.active.values() {
-            entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-}
-
-impl PendingActions {
-    fn wake_fd(&self) -> Option<RawFd> {
-        use std::os::fd::AsRawFd;
-        self.wake_rx.as_ref().map(AsRawFd::as_raw_fd)
-    }
-
-    fn drain_wake(&mut self) {
-        use std::io::Read;
-        if let Some(rx) = self.wake_rx.as_mut() {
-            let mut buf = [0u8; 64];
-            while rx.read(&mut buf).is_ok_and(|n| n > 0) {}
-        }
-    }
-
-    fn has_work_for_thread(&self, thread_id: &str) -> bool {
-        self.active.values().any(|e| e.thread_id == thread_id)
-    }
-
-    fn has_work_for_turn(&self, thread_id: &str, turn: u64) -> bool {
-        self.active
-            .values()
-            .any(|e| e.thread_id == thread_id && e.turn == Some(turn))
-    }
-
-    fn active_thread_ids(&self) -> Vec<String> {
-        self.active.values().map(|e| e.thread_id.clone()).collect()
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn spawn(
-        &mut self,
-        peer_id: u64,
-        thread_id: String,
-        turn: Option<u64>,
-        bin: PathBuf,
-        action: crate::actions::ActionTool,
-        arguments: serde_json::Value,
-        cgroup_dir: Option<PathBuf>,
-        wayland_display: Option<PathBuf>,
-    ) {
-        if let Some(prev) = self.active.remove(&peer_id) {
-            prev.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        self.next_req_id = self.next_req_id.wrapping_add(1);
-        let req_id = self.next_req_id;
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.active.insert(
-            peer_id,
-            PendingActionEntry {
-                req_id,
-                thread_id: thread_id.clone(),
-                turn,
-                cancel: cancel.clone(),
-            },
-        );
-        let tx = self.tx.clone();
-        let wake = self.wake_tx.as_ref().and_then(|s| s.try_clone().ok());
-        std::thread::spawn(move || {
-            let (ok, text) = crate::actions::invoke_binary(
-                &bin,
-                &action,
-                &arguments,
-                &thread_id,
-                cgroup_dir.as_deref(),
-                wayland_display.as_deref(),
-                None,
-                Some(&cancel),
-            );
-            let _ = tx.send((peer_id, req_id, ok, text));
-            if let Some(mut w) = wake {
-                use std::io::Write;
-                let _ = w.write_all(&[1]);
-            }
-        });
-    }
-
-    fn drain_replies(&mut self) -> Vec<PeerReply> {
-        self.drain_wake();
-        let mut replies = Vec::new();
-        while let Ok((peer_id, req_id, ok, text)) = self.rx.try_recv() {
-            if self.active.get(&peer_id).is_some_and(|e| e.req_id == req_id) {
-                self.active.remove(&peer_id);
-                replies.push(PeerReply {
-                    peer_id,
-                    message: json!({
-                        "reply": "mcp-result",
-                        "ok": ok,
-                        "text": text,
-                    }),
-                    subscribe: None,
-                });
-            }
-        }
-        replies
-    }
-
-    fn cancel_peer(&mut self, peer_id: u64) {
-        if let Some(entry) = self.active.remove(&peer_id) {
-            entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-
-    fn cancel_thread(&mut self, thread_id: &str, why: &str) -> Vec<PeerReply> {
-        self.cancel_for_turn(thread_id, None, why)
-    }
-
-    fn cancel_for_turn(&mut self, thread_id: &str, turn: Option<u64>, why: &str) -> Vec<PeerReply> {
-        let matching: Vec<u64> = self
-            .active
-            .iter()
-            .filter(|(_, entry)| entry.thread_id == thread_id && turn.is_none_or(|t| entry.turn == Some(t)))
-            .map(|(peer, _)| *peer)
-            .collect();
-        let mut replies = Vec::new();
-        for peer_id in matching {
-            if let Some(entry) = self.active.remove(&peer_id) {
-                entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                replies.push(PeerReply {
-                    peer_id,
-                    message: json!({
-                        "reply": "mcp-result",
-                        "ok": false,
-                        "text": why,
-                    }),
-                    subscribe: None,
-                });
-            }
-        }
-        replies
-    }
+struct ServiceTiming {
+    idle_timeout: Duration,
+    stop_timeout: Duration,
+    wake_quiet: Duration,
 }
 
 impl Service {
     /// Constructs Lever's production service backed by a watched
     /// [`SettingsManager`] (`~/.config/crowbaros/lever.json`), a non-blocking
     /// [`InstanceProber`], and a [`Keyring`].
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "public service constructor accepts injected OS ports and settings"
+    )]
     pub fn with_settings(
         store: Store,
         mut settings_mgr: SettingsManager,
@@ -442,102 +216,17 @@ impl Service {
             DiscoveryCoordinator::new_empty(discovery_debounce),
             fulcrum_wayland_socket,
             tool_socket,
-            idle_timeout,
-            stop_timeout,
-            wake_quiet,
+            ServiceTiming {
+                idle_timeout,
+                stop_timeout,
+                wake_quiet,
+            },
         );
         svc.reconcile_discovery();
         svc.set_auto_titles(true);
         svc
     }
 
-    /// Convenience constructor for in-process tests that supply a single
-    /// in-memory `HarnessConfig` and optional fake `SessionDiscoverer`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        store: Store,
-        harness_config: Option<HarnessConfig>,
-        harness_factory: Box<dyn HarnessFactory>,
-        discoverer: Option<Box<dyn SessionDiscoverer>>,
-        fulcrum_wayland_socket: Option<PathBuf>,
-        tool_socket: PathBuf,
-        idle_timeout: Duration,
-        stop_timeout: Duration,
-        wake_quiet: Duration,
-        discovery_debounce: Duration,
-    ) -> Self {
-        let legacy_free = store.free_hosted_models().unwrap_or(false);
-        let mut settings_list = Vec::new();
-        let mut single_id = None;
-        if let Some(cfg) = harness_config {
-            let kind = match cfg.dialect {
-                Some(HarnessDialect::GenericAcp) => HarnessKind::Acp,
-                Some(HarnessDialect::ClaudeCode) => HarnessKind::ClaudeCode,
-                Some(HarnessDialect::OpenCodeAcp) | None => HarnessKind::OpenCode,
-            };
-            let id = if cfg.id.is_empty() {
-                settings::OPENCODE_INSTANCE_ID.to_string()
-            } else {
-                cfg.id
-            };
-            single_id = Some(id.clone());
-            settings_list.push(HarnessInstanceConfig {
-                id,
-                kind,
-                name: cfg.name,
-                accent: settings::default_accent(kind).to_string(),
-                enabled: true,
-                program: cfg.program,
-                config_dir: None,
-                args: cfg.args,
-                env: cfg.env.into_iter().collect(),
-                sensitive_env: Vec::new(),
-                free_hosted_models: legacy_free && kind == HarnessKind::OpenCode,
-                models: InstanceModelsConfig::default(),
-                watch_paths: cfg
-                    .watch_paths
-                    .into_iter()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect(),
-            });
-        }
-        let mut lever_settings = LeverSettings {
-            version: settings::SETTINGS_VERSION,
-            instances: settings_list,
-            new_thread: Default::default(),
-            titles: Default::default(),
-        };
-        if let Ok(legacy_mode) = store.default_mode()
-            && legacy_mode != crate::harness::STARTING_MODE
-        {
-            lever_settings.new_thread.mode = Some(legacy_mode);
-        }
-        let last_pick = store.last_pick().unwrap_or_default();
-        let settings_mgr = SettingsManager::in_memory(lever_settings);
-        let keyring: std::sync::Arc<dyn Keyring> = std::sync::Arc::new(LockedKeyring);
-        let instances = instances::InstanceCoordinator::new(
-            settings_mgr,
-            Box::new(instances::StaticReadyProber::new(std::sync::Arc::clone(&keyring))),
-            keyring,
-            last_pick,
-            false,
-            false,
-        );
-        let discovery = DiscoveryCoordinator::new_single(single_id, discoverer, discovery_debounce);
-        Self::build(
-            store,
-            instances,
-            harness_factory,
-            discovery,
-            fulcrum_wayland_socket,
-            tool_socket,
-            idle_timeout,
-            stop_timeout,
-            wake_quiet,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn build(
         store: Store,
         instances: instances::InstanceCoordinator,
@@ -545,26 +234,24 @@ impl Service {
         discovery: DiscoveryCoordinator,
         fulcrum_wayland_socket: Option<PathBuf>,
         tool_socket: PathBuf,
-        idle_timeout: Duration,
-        stop_timeout: Duration,
-        wake_quiet: Duration,
+        timing: ServiceTiming,
     ) -> Self {
+        let ServiceTiming {
+            idle_timeout,
+            stop_timeout,
+            wake_quiet,
+        } = timing;
         let mut captures = CaptureCoordinator::default();
-        let mut fulcrum_wayland_gen = 0;
-        let fulcrum_wayland = fulcrum_wayland_socket.map(|path| {
-            let mut mgr = FulcrumWaylandManager::new(path);
-            mgr.try_connect(fulcrum::SNAPSHOT_TIMEOUT);
-            fulcrum_wayland_gen = mgr.reconnect_generation();
+        let fulcrum = FulcrumLink::new(fulcrum_wayland_socket);
+        if fulcrum.is_configured() {
             let _ = captures.ensure_worker();
-            mgr
-        });
+        }
         Self {
             store,
             instances,
-            fulcrum_wayland,
-            fulcrum_wayland_gen,
+            fulcrum,
             captures,
-            harnesses: BTreeMap::new(),
+            harnesses: slots::HarnessSlots::default(),
             harness_factory,
             next_harness_gen: 0,
             cgroups: CgroupManager::disabled(),
@@ -579,22 +266,266 @@ impl Service {
             journal: WriteBehindJournal::default(),
             mcp: McpTools::new(tool_socket),
             actions: ActionCatalog::new(None),
-            surface_peers: HashSet::new(),
-            pending_peer_replies: Vec::new(),
-            pending_peer_broadcasts: Vec::new(),
-            capture_files: HashMap::new(),
-            capture_ttl: shares::CAPTURE_TTL,
-            capture_runtime_override: None,
+            peers: dispatch::PeerState::default(),
             share_request_timeout: shares::SHARE_REQUEST_TIMEOUT,
             terminal_reads: terminal::TerminalReadTracker::default(),
             waits: waits::WaitCoordinator::default(),
             later: later::LaterWaits::default(),
-            request_peer: None,
             root_asks: root_asks::RootAskCoordinator::default(),
             pending_actions: PendingActions::default(),
             trees: trees::TreeBridgeState::default(),
             titles: titles::TitleCoordinator::default(),
         }
+    }
+
+    /// The tool servers Lever hands a thread's harness.
+    fn mcp_servers_for_thread(&mut self, thread_id: &str) -> Vec<McpServerSpec> {
+        let perms = self.actions.permission_specs();
+        self.mcp.servers_for_thread(thread_id, perms)
+    }
+
+    /// Whether Lever has seen this instance offer a provider's Models.
+    fn instance_provider_models_seen(&self, instance_id: &str) -> bool {
+        self.store.instance_provider_models_seen(instance_id).unwrap_or(false)
+    }
+
+    /// Whether a thread has an act as root waiting on the person.
+    fn has_root_ask(&self, thread_id: &str) -> bool {
+        self.root_asks.has_work_for_thread(thread_id)
+    }
+
+    /// What Lever polls to hear the root helper answer an ask.
+    fn root_ask_wake_fd(&self) -> Option<RawFd> {
+        self.root_asks.wake_fd()
+    }
+
+    /// The threads that have an act as root waiting on the person, on its
+    /// way or kept for a root helper that is not there yet.
+    fn root_ask_thread_ids(&self) -> Vec<String> {
+        self.root_asks
+            .thread_ids()
+            .chain(
+                self.store
+                    .root_asks()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|r| r.thread_id),
+            )
+            .collect()
+    }
+
+    /// Withdraws every act as root of `thread_id`: the root helper cancels
+    /// each ask with Fulcrum, nothing runs, and a tool that waits is told.
+    fn withdraw_root_asks(&mut self, thread_id: &str, why: &str, log: &mut Log) {
+        for (record, peer, running) in self.root_asks.withdraw_thread(thread_id) {
+            if let Err(err) = self.store.forget_root_ask(&record.id) {
+                let _ = log.write(
+                    Event::Error,
+                    &format!("could not forget a withdrawn act as root: {err}"),
+                );
+            }
+            if let Some(peer_id) = peer {
+                self.peers.keep_reply(wire::PeerReply {
+                    peer_id,
+                    message: wire::mcp_result(
+                        false,
+                        if running {
+                            format!("{why} The act as root had begun with the person's yes: a command is ended, and a software, power, or snapshot change finishes. Its result will not come: {}.", record.title)
+                        } else {
+                            format!("{why} The act as root was withdrawn, and nothing ran: {}.", record.title)
+                        },
+                        None,
+                    ),
+                    subscribe: None,
+                });
+            }
+        }
+        // Also purge unstarted DB rows queued for an unavailable root helper so they do not run after Stop.
+        if let Err(err) = self.store.forget_root_asks_of(thread_id) {
+            let _ = log.write(
+                Event::Error,
+                &format!("could not forget a thread's acts as root: {err}"),
+            );
+        }
+    }
+
+    /// What a share of `target` is called in a thread's record: a window by
+    /// its app and title, as the thread last saw them or as Fulcrum has them.
+    fn resolve_share_request_label(&mut self, thread_id: &str, kind: &str, target: Option<&str>) -> Option<String> {
+        let target = target?;
+        match kind {
+            SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY => Some(target.to_string()),
+            SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW => {
+                let norm_target = fulcrum::normalize_window_id(target);
+                let cached = self
+                    .turns
+                    .latest_desktop_context_for_thread(thread_id)
+                    .and_then(|s| {
+                        s.windows
+                            .iter()
+                            .find(|w| fulcrum::normalize_window_id(&w.id) == norm_target)
+                    })
+                    .cloned();
+                let win = cached.or_else(|| {
+                    self.fetch_fulcrum_snapshot().and_then(|s| {
+                        s.windows
+                            .into_iter()
+                            .find(|w| fulcrum::normalize_window_id(&w.id) == norm_target)
+                    })
+                });
+                if let Some(win) = win {
+                    let app = short_app_label(&win.app_id);
+                    let title = win.title.trim();
+                    if !app.is_empty() && !title.is_empty() && !title.eq_ignore_ascii_case(app) {
+                        return Some(format!("{app} — {title}"));
+                    }
+                    if !title.is_empty() {
+                        return Some(title.to_string());
+                    }
+                    if !app.is_empty() {
+                        return Some(app.to_string());
+                    }
+                }
+                Some(target.to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// Reconciles per-instance discovery watchers/runners against the current
+    /// settings file.
+    fn reconcile_discovery(&mut self) {
+        self.discovery.reconcile(&self.instances);
+    }
+
+    /// Resumes any discovery scan that was skipped while `instance_id`'s
+    /// keyring secrets were locked.
+    fn resume_deferred_discovery_for(&mut self, instance_id: &str) {
+        self.discovery.resume_deferred_for(instance_id);
+    }
+
+    /// Whether a thread's history is being read from its harness.
+    fn loading_history(&self, thread_id: &str) -> bool {
+        self.discovery.is_loading_history(thread_id)
+    }
+
+    /// Whether anything of a thread, or of an instance's probe, still needs
+    /// the harness process in this slot.
+    fn slot_has_active_work(&self, key: &HarnessKey) -> bool {
+        self.turns.has_active_work_for(key)
+            || key.thread_id().is_some_and(|tid| {
+                self.terminal_reads.has_work_for_thread(tid)
+                    || self.captures.has_work_for_thread(tid)
+                    || self.waits.has_work_for_thread(tid)
+                    || self.pending_actions.has_work_for_thread(tid)
+            })
+            || self.catalog.has_active_work_for(key)
+            || self.discovery.has_active_work_for(key)
+            || self.harnesses.harness(key).is_some_and(Harness::probing_models)
+    }
+
+    /// Starts the idle clock of each harness nothing needs, and stops it for
+    /// each that something does.
+    fn refresh_idle_timers(&mut self) {
+        for key in self.harnesses.keys() {
+            let active = self.slot_has_active_work(&key);
+            self.harnesses.note_active(&key, active);
+        }
+    }
+
+    /// The harness processes Lever has running, a title's run among them:
+    /// what ending another harness's processes, or reaping orphans, must
+    /// leave alone.
+    fn active_harness_pids(&self, exclude: Option<&HarnessKey>) -> Vec<u32> {
+        self.harnesses
+            .pids_except(exclude)
+            .chain(self.titles.run_pids())
+            .collect()
+    }
+
+    /// Whether the request in hand came from inside a thread's control group:
+    /// from the Agent, not the person.
+    fn request_from_thread(&self) -> bool {
+        self.peers.request_peer().is_some_and(|peer| {
+            sender_is_a_thread(peer.start_time, crate::sys::start_time(peer.pid), || {
+                self.cgroups.thread_id_for_pid(peer.pid).is_some()
+            })
+        })
+    }
+
+    /// The Share cards that wait, and what the threads were shown, with the
+    /// replies kept for the tools that wait on them.
+    fn share_cards(&mut self) -> ShareCards<'_> {
+        ShareCards::new(&mut self.turns, &mut self.peers)
+    }
+
+    /// Records one Agent input act (including exact typed text for `type`) in
+    /// Lever's SQLite thread record and broadcasts it to subscribed peers.
+    fn record_input_act(
+        &mut self,
+        thread_id: &str,
+        turn: u64,
+        subagent_id: Option<&str>,
+        op: &shares::PendingInputOp,
+        ok: bool,
+        error_text: Option<&str>,
+    ) -> Vec<wire::Broadcast> {
+        let win_label = self
+            .resolve_share_request_label(thread_id, SHARE_KIND_USE_WINDOW, Some(op.window_id()))
+            .unwrap_or_else(|| op.window_id().to_string());
+        let (title, detail) = shares::format_input_act_record(op, &win_label, error_text);
+        let call_id = format!("input-{}", crate::sys::random_hex(6));
+        let state = if ok {
+            crowbar_protocol::lever::ActState::Done
+        } else {
+            crowbar_protocol::lever::ActState::Failed
+        };
+        self.record().own_act(
+            thread_id,
+            turn,
+            subagent_id,
+            own_act::OwnAct {
+                call_id: &call_id,
+                kind: "input",
+                title: &title,
+                state: &state,
+                detail: detail.as_deref(),
+            },
+        )
+    }
+
+    /// Keeps a reply for a peer other than the one whose request is in hand,
+    /// to go once that request is answered or Lever next wakes.
+    fn reply_later(&mut self, reply: wire::PeerReply) {
+        self.peers.keep_reply(reply);
+    }
+
+    /// As [`Self::reply_later`], for each of `replies`.
+    fn reply_later_all(&mut self, replies: impl IntoIterator<Item = wire::PeerReply>) {
+        self.peers.keep_replies(replies);
+    }
+
+    /// Cancels the captures and the actions a turn still has on their way,
+    /// and tells each tool that waits on one why.
+    fn cancel_turn_work(&mut self, thread_id: &str, turn: u64, capture_why: &str, action_why: &str) {
+        self.captures.cancel_for_turn(thread_id, Some(turn), capture_why);
+        let cancelled_actions = self.pending_actions.cancel_for_turn(thread_id, Some(turn), action_why);
+        self.reply_later_all(cancelled_actions);
+    }
+
+    /// A thread's record as it is to be read.
+    fn recorded(&self) -> Recorded<'_> {
+        Recorded::new(&self.store, &self.journal, &self.turns)
+    }
+
+    /// The in-turn waits, with a thread's record to read beside them.
+    fn waits_beside_record(&mut self) -> (&mut waits::WaitCoordinator, Recorded<'_>) {
+        (&mut self.waits, Recorded::new(&self.store, &self.journal, &self.turns))
+    }
+
+    /// What writes a thread's record.
+    fn record(&mut self) -> Recorder<'_> {
+        Recorder::new(&self.store, &mut self.journal, &mut self.turns)
     }
 
     /// Configures per-thread control group management (called by `crowbar-lever`
@@ -603,37 +534,30 @@ impl Service {
         self.cgroups = cgroups;
     }
 
-    /// Drains queued `crowbar_agent_context_v1` and `crowbar_thread_socket_v1`
-    /// events on Lever's persistent Fulcrum Wayland connection and resolves
-    /// any in-turn waits woken by desktop window events.
-    pub fn on_fulcrum_wayland_readable(&mut self) -> Effects {
-        if let Some(mgr) = self.fulcrum_wayland.as_mut() {
-            mgr.drain_events();
-        }
+    /// Takes what Fulcrum sent on Lever's own connection, and notes whether
+    /// that connection went or came back.
+    fn drain_fulcrum_events(&mut self) {
+        self.fulcrum.drain_events();
         self.sync_fulcrum_wayland_generation();
-        self.pump_tree_bridge();
-        let desktop_locked = self
-            .fulcrum_wayland
-            .as_ref()
-            .and_then(FulcrumWaylandManager::is_desktop_locked)
-            .unwrap_or(false);
-        let desktop_unlocked = self.instances.last_desktop_locked && !desktop_locked;
-        self.instances.last_desktop_locked = desktop_locked;
-        let mut effects = self.process_waits();
-        if desktop_unlocked && self.instances.probed.values().any(|p| p.keyring_locked) {
-            self.request_keyring_probe();
-        }
+    }
+
+    /// Whether Fulcrum says the desktop is locked.
+    fn desktop_locked(&self) -> bool {
+        self.fulcrum.is_desktop_locked()
+    }
+
+    /// What ends each time Fulcrum or a wait woke Lever: the idle clocks are
+    /// set, and the effects leave with the change in what works and waits,
+    /// and with the replies kept for other peers.
+    fn settle(&mut self, mut effects: wire::Effects) -> wire::Effects {
         self.refresh_idle_timers();
         effects.broadcasts.extend(self.turns.activity_changed());
-        effects.replies.extend(self.take_peer_replies());
+        effects.replies.extend(self.drain_peer_replies());
         effects
     }
 
     pub(super) fn fetch_fulcrum_snapshot(&mut self) -> Option<fulcrum::DesktopContext> {
-        let snap = self
-            .fulcrum_wayland
-            .as_mut()
-            .and_then(|mgr| mgr.fetch_snapshot(fulcrum::SNAPSHOT_TIMEOUT));
+        let snap = self.fulcrum.fetch_snapshot(fulcrum::SNAPSHOT_TIMEOUT);
         self.sync_fulcrum_wayland_generation();
         snap
     }
@@ -646,28 +570,26 @@ impl Service {
         key: &str,
         f: impl FnOnce(&Path) -> Result<T, fulcrum::FulcrumError>,
     ) -> Result<T, fulcrum::FulcrumError> {
-        let Some(mgr) = self.fulcrum_wayland.as_mut() else {
-            return Err(fulcrum::FulcrumError::Unavailable(
-                "Fulcrum is not configured.".to_string(),
-            ));
-        };
         let (path, ephemeral_id) = if key == thread_id {
-            let p = mgr
-                .ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT)
-                .map_err(fulcrum::FulcrumError::Unavailable)?;
-            (p, None)
+            let Some(res) = self.fulcrum.ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT) else {
+                return Err(fulcrum::FulcrumError::Unavailable(
+                    "Fulcrum is not configured.".to_string(),
+                ));
+            };
+            (res.map_err(fulcrum::FulcrumError::Unavailable)?, None)
         } else {
-            let (id, p) = mgr
-                .create_ephemeral_socket(key, fulcrum::SNAPSHOT_TIMEOUT)
-                .map_err(fulcrum::FulcrumError::Unavailable)?;
+            let Some(res) = self.fulcrum.create_ephemeral_socket(key, fulcrum::SNAPSHOT_TIMEOUT) else {
+                return Err(fulcrum::FulcrumError::Unavailable(
+                    "Fulcrum is not configured.".to_string(),
+                ));
+            };
+            let (id, p) = res.map_err(fulcrum::FulcrumError::Unavailable)?;
             (p, Some(id))
         };
         self.sync_fulcrum_wayland_generation();
         let res = f(&path);
         if let Some(id) = ephemeral_id {
-            if let Some(mgr) = self.fulcrum_wayland.as_mut() {
-                mgr.destroy_ephemeral_socket(id);
-            }
+            self.fulcrum.destroy_ephemeral_socket(id);
             self.sync_fulcrum_wayland_generation();
         }
         res
@@ -678,8 +600,10 @@ impl Service {
     /// when Lever has no Fulcrum connection or Fulcrum made no socket, which
     /// is logged.
     pub(super) fn thread_wayland_socket(&mut self, thread_id: &str, log: &mut Log) -> Option<PathBuf> {
-        let mgr = self.fulcrum_wayland.as_mut()?;
-        match mgr.ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT) {
+        match self
+            .fulcrum
+            .ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT)?
+        {
             Ok(path) => Some(path),
             Err(err) => {
                 let _ = log.write(
@@ -695,65 +619,22 @@ impl Service {
     /// manager connection dropped or reconnected (e.g. Fulcrum restarted), so
     /// harnesses pick up fresh `WAYLAND_DISPLAY` sockets once idle.
     pub(super) fn sync_fulcrum_wayland_generation(&mut self) {
-        let Some(gen_now) = self
-            .fulcrum_wayland
-            .as_ref()
-            .map(FulcrumWaylandManager::reconnect_generation)
-        else {
-            return;
-        };
-        if gen_now != self.fulcrum_wayland_gen {
-            self.fulcrum_wayland_gen = gen_now;
+        if self.fulcrum.take_reconnected() {
             self.captures.clear_sessions();
-            self.clear_tree_bridge();
+            self.trees.on_fulcrum_reconnected();
             self.waits.on_fulcrum_reconnected();
-            for (key, slot) in &mut self.harnesses {
-                if matches!(key, HarnessKey::Thread(_)) {
-                    slot.env_stale = true;
-                }
-            }
+            self.harnesses.mark_thread_slots_env_stale();
         }
-    }
-
-    /// Overrides volatile capture TTL and inline Share timeout (for tests).
-    pub fn set_share_timeouts_for_test(&mut self, capture_ttl: Duration, share_request_timeout: Duration) {
-        self.capture_ttl = capture_ttl;
-        self.share_request_timeout = share_request_timeout;
-    }
-
-    /// Overrides the volatile capture runtime root (for tests running in
-    /// environments without `$XDG_RUNTIME_DIR`).
-    pub fn set_capture_runtime_dir_for_test(&mut self, dir: PathBuf) {
-        self.capture_runtime_override = Some(dir);
-    }
-
-    /// Overrides the `crowbar` command binary path watched by `ActionCatalog`
-    /// (for in-process tests).
-    pub fn set_crowbar_bin_for_test(&mut self, bin: PathBuf) {
-        self.actions = ActionCatalog::new(Some(bin));
     }
 
     /// Drains any deferred peer replies queued by a request handler (such as
     /// `answer-share` or `stop` unblocking a paused MCP tool peer).
-    pub fn take_peer_replies(&mut self) -> Vec<PeerReply> {
-        std::mem::take(&mut self.pending_peer_replies)
-    }
-
-    /// Pollable descriptors for every running harness process.
-    pub fn harness_poll_fds(&self) -> Vec<HarnessPollFd> {
-        self.harnesses
-            .iter()
-            .map(|(key, slot)| HarnessPollFd {
-                key: key.clone(),
-                stdout_fd: slot.harness.stdout_fd(),
-                stdin_fd: slot.harness.wants_write().then(|| slot.harness.stdin_fd()).flatten(),
-            })
-            .chain(self.title_poll_fds())
-            .collect()
+    fn drain_peer_replies(&mut self) -> Vec<wire::PeerReply> {
+        self.peers.take_replies()
     }
 
     pub fn fulcrum_wayland_fd(&self) -> Option<RawFd> {
-        self.fulcrum_wayland.as_ref().and_then(FulcrumWaylandManager::raw_fd)
+        self.fulcrum.fd()
     }
 
     pub fn capture_worker_fd(&self) -> Option<RawFd> {
@@ -782,9 +663,7 @@ impl Service {
                     Event::Harness,
                     &format!("reloaded {count} OS action tool(s) from crowbar describe"),
                 );
-                for slot in self.harnesses.values_mut() {
-                    slot.env_stale = true;
-                }
+                self.harnesses.mark_all_env_stale();
             }
             Ok(false) => {}
             Err(err) => {
@@ -793,258 +672,16 @@ impl Service {
         }
     }
 
-    pub(super) fn thread_harness(&self, thread_id: &str) -> Option<&dyn Harness> {
-        self.harnesses
-            .get(&HarnessKey::Thread(thread_id.to_string()))
-            .map(|s| s.harness.as_ref())
-    }
-
-    pub(super) fn thread_harness_mut(&mut self, thread_id: &str) -> Option<&mut Box<dyn Harness>> {
-        self.harnesses
-            .get_mut(&HarnessKey::Thread(thread_id.to_string()))
-            .map(|s| &mut s.harness)
-    }
-
-    pub(super) fn probe_harness(&self, instance_id: &str) -> Option<&dyn Harness> {
-        self.harnesses
-            .get(&HarnessKey::Probe(instance_id.to_string()))
-            .map(|s| s.harness.as_ref())
-    }
-
-    pub(super) fn probe_harness_mut(&mut self, instance_id: &str) -> Option<&mut Box<dyn Harness>> {
-        self.harnesses
-            .get_mut(&HarnessKey::Probe(instance_id.to_string()))
-            .map(|s| &mut s.harness)
-    }
-
-    pub(super) fn slot_instance_id(&self, key: &HarnessKey) -> Option<String> {
-        self.harnesses
-            .get(key)
-            .map(|s| s.instance_id.clone())
-            .or_else(|| key.probe_instance_id().map(str::to_string))
-    }
-
-    pub(super) fn any_free_models_stale_for(&self, instance_id: &str) -> bool {
-        self.harnesses
-            .values()
-            .any(|s| s.instance_id == instance_id && s.free_models_stale)
-    }
-
-    /// The harness processes Lever has running, a title's run among them:
-    /// what ending another harness's processes, or reaping orphans, must
-    /// leave alone.
-    pub(super) fn active_harness_pids(&self, exclude: Option<&HarnessKey>) -> Vec<u32> {
-        self.harnesses
-            .iter()
-            .filter(|(k, _)| exclude != Some(*k))
-            .filter_map(|(_, s)| s.harness.pid())
-            .chain(self.title_run_pids())
-            .collect()
-    }
-
-    /// Whether `session_id` is currently owned or being loaded by any running
-    /// harness of the same instance for a thread other than `thread_id`.
-    pub(super) fn session_owned_or_loading_elsewhere(
-        &self,
-        instance_id: &str,
-        thread_id: &str,
-        session_id: &str,
-    ) -> bool {
-        self.harnesses.iter().any(|(key, slot)| {
-            if slot.instance_id != instance_id || key.thread_id() == Some(thread_id) {
-                return false;
-            }
-            slot.harness
-                .thread_for_session(session_id)
-                .is_some_and(|owner| owner != thread_id)
-                || slot.harness.is_loading_session(session_id)
-        })
-    }
-
-    /// Whether `session_id` is currently owned by any running harness of the
-    /// same instance for a thread other than `thread_id`.
-    pub(super) fn session_owned_by_other(&self, instance_id: &str, thread_id: &str, session_id: &str) -> bool {
-        session_owned_by_other_in(&self.harnesses, instance_id, thread_id, session_id)
-    }
-
-    /// Resolves the harness instance owning `thread_id` from its live slot,
-    /// falling back to the stored thread record.
-    pub(super) fn live_thread_instance(&self, thread_id: &str) -> Option<String> {
-        if let Some(id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string())) {
-            return Some(id);
-        }
-        self.store
-            .thread_meta(thread_id)
-            .ok()
-            .flatten()
-            .and_then(|meta| self.resolve_thread_instance(&meta))
-    }
-
-    /// All live child/subagent session IDs belonging to threads on `instance_id`.
-    pub(super) fn harness_children_for_instance(&self, instance_id: &str) -> Vec<String> {
-        self.turns
-            .harness_children_where(|tid| self.live_thread_instance(tid).as_deref() == Some(instance_id))
-    }
-
-    /// Whether `child_sid` is a live child/subagent session on `instance_id`.
-    pub(super) fn instance_has_harness_child(&self, instance_id: &str, child_sid: &str) -> bool {
-        self.turns.contains_harness_child_where(child_sid, |tid| {
-            self.live_thread_instance(tid).as_deref() == Some(instance_id)
-        })
-    }
-
-    /// Whether `child_sid` is currently owned by another thread on the same
-    /// harness instance as `thread_id`.
-    pub(super) fn subagent_owned_by_other_in_instance(&self, thread_id: &str, child_sid: &str) -> bool {
-        let Some(instance_id) = self.live_thread_instance(thread_id) else {
-            return false;
-        };
-        self.turns.subagent_owned_by_other_where(thread_id, child_sid, |tid| {
-            self.live_thread_instance(tid).as_deref() == Some(instance_id.as_str())
-        })
-    }
-
-    pub(super) fn clear_idle_since(&mut self, key: &HarnessKey) {
-        if let Some(slot) = self.harnesses.get_mut(key) {
-            slot.idle_since = None;
-        }
-    }
-
-    pub(super) fn request_kill_for_thread(&mut self, thread_id: &str, why: &'static str) {
-        if let Some(slot) = self.harnesses.get_mut(&HarnessKey::Thread(thread_id.to_string())) {
-            slot.kill_wanted = Some(why);
-        }
-    }
-
-    fn holds_prompt_during_subagent_request(&self, thread_id: &str) -> bool {
-        self.thread_harness(thread_id)
-            .is_some_and(|h| h.capabilities().holds_prompt_during_subagent_request)
-    }
-
-    fn subagent_request_holds_prompt(&self, thread_id: &str) -> bool {
-        self.holds_prompt_during_subagent_request(thread_id) && self.turns.has_waiting_subagent_request(thread_id)
-    }
-
-    pub(super) fn slot_has_active_work(&self, key: &HarnessKey) -> bool {
-        self.turns.has_active_work_for(key)
-            || key.thread_id().is_some_and(|tid| {
-                self.terminal_reads.has_work_for_thread(tid)
-                    || self.captures.has_work_for_thread(tid)
-                    || self.waits.has_work_for_thread(tid)
-                    || self.pending_actions.has_work_for_thread(tid)
-            })
-            || self.catalog.has_active_work_for(key)
-            || self.discovery.has_active_work_for(key)
-            || self.harnesses.get(key).is_some_and(|s| s.harness.probing_models())
-    }
-
-    fn harness_label(&self, key: &HarnessKey, instance_id: Option<&str>, pid: Option<u32>) -> String {
-        let name = instance_id
-            .and_then(|id| self.instance_config(id))
-            .map(|c| c.name.as_str())
-            .or(instance_id)
-            .unwrap_or("harness");
-        match (pid, key.thread_id()) {
-            (Some(pid), Some(tid)) => format!("{name} (process {pid}) for {tid}"),
-            (Some(pid), None) => format!("{name} (process {pid})"),
-            (None, Some(tid)) => format!("{name} for {tid}"),
-            (None, None) => name.to_string(),
-        }
-    }
-
-    fn slot_idle_timeout(&self, key: &HarnessKey) -> Duration {
-        match key {
-            HarnessKey::Thread(_) => self.idle_timeout,
-            HarnessKey::Probe(_) | HarnessKey::Title(_) => self.idle_timeout.min(MAX_PROBE_IDLE_TIMEOUT),
-        }
-    }
-
-    /// How long `key` may still sit idle, when it is idle.
-    fn slot_idle_remaining(&self, key: &HarnessKey) -> Option<Duration> {
-        let slot = self.harnesses.get(key)?;
-        let since = slot.idle_since?;
-        if self.slot_has_active_work(key) {
-            return None;
-        }
-        Some(self.slot_idle_timeout(key).saturating_sub(since.elapsed()))
-    }
-
     /// Attempts to re-establish Lever's persistent Wayland manager connection
     /// to Fulcrum when configured and currently disconnected.
     pub(super) fn maybe_reconnect_fulcrum(&mut self, force: bool) {
-        if let Some(mgr) = self.fulcrum_wayland.as_mut() {
-            mgr.reconnect_if_needed(FULCRUM_RECONNECT_TIMEOUT, FULCRUM_RECONNECT_INTERVAL, force);
-        }
+        self.fulcrum
+            .reconnect_if_needed(FULCRUM_RECONNECT_TIMEOUT, FULCRUM_RECONNECT_INTERVAL, force);
         self.sync_fulcrum_wayland_generation();
     }
 
     fn next_fulcrum_reconnect(&self) -> Option<Duration> {
-        self.fulcrum_wayland
-            .as_ref()
-            .and_then(|m| m.next_reconnect_wait(FULCRUM_RECONNECT_INTERVAL))
-    }
-
-    /// Timeout in milliseconds for `poll(2)`, or `-1` when Lever waits for
-    /// nothing but its peers and its harnesses.
-    pub fn poll_timeout_ms(&self) -> libc::c_int {
-        if self.harnesses.values().any(|s| s.harness.has_pending_events()) || self.titles.has_pending_events() {
-            return 0;
-        }
-        let idle = self
-            .harnesses
-            .keys()
-            .filter_map(|key| self.slot_idle_remaining(key))
-            .min();
-        let retry = self.journal.retry_wait();
-        let stop = self
-            .turns
-            .working_turns
-            .values()
-            .filter_map(|t| t.stop_asked)
-            .chain(self.turns.working_subagents.values().filter_map(|s| s.stop_asked))
-            .map(|asked| self.stop_timeout.saturating_sub(asked.elapsed()))
-            .chain(self.catalog.min_mode_wait(self.stop_timeout))
-            .min();
-        let quiet = self
-            .turns
-            .working_turns
-            .iter()
-            .filter_map(|(tid, active)| self.harness_turn_quiet_in(tid, active))
-            .min();
-        let discovery = self.discovery.next_wait(Instant::now());
-        let share_timeout = self.next_share_request_timeout();
-        let terminal_timeout = self.terminal_reads.next_timeout();
-        let wait_timeout = self.waits.next_timeout();
-        let machine_timeout = self.machine_next_timeout();
-        let later_timeout = self.later_next_timeout();
-        let root_ask_timeout = self.root_asks.next_timeout();
-        let capture_expiry = self.next_capture_expiry();
-        let fulcrum_reconnect = self.next_fulcrum_reconnect();
-        let title_timeout = self.titles.next_timeout();
-        match [
-            idle,
-            retry,
-            stop,
-            quiet,
-            discovery,
-            share_timeout,
-            terminal_timeout,
-            wait_timeout,
-            machine_timeout,
-            later_timeout,
-            root_ask_timeout,
-            capture_expiry,
-            fulcrum_reconnect,
-            title_timeout,
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-        {
-            None => -1,
-            // Round sub-millisecond waits up so poll does not busy-spin.
-            Some(wait) => wait.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as libc::c_int,
-        }
+        self.fulcrum.next_reconnect_wait(FULCRUM_RECONNECT_INTERVAL)
     }
 
     /// How long until a `HarnessStarted` turn may be taken as done once quiet,
@@ -1062,85 +699,13 @@ impl Service {
         self.turns.harness_turn_quiet_in(tid, active, self.wake_quiet)
     }
 
-    /// Detects any harness process that exited on its own (even when a
-    /// surviving child still holds its stdout pipe open, #427), drains any
-    /// remaining buffered stdout without running post-batch idle reaping or
-    /// queue draining, and runs full exit teardown right away.
-    pub fn reap_exited_harnesses(&mut self, log: &mut Log) -> Effects {
-        let mut effects = Effects::default();
-        let exited_keys: Vec<HarnessKey> = self
-            .harnesses
-            .iter_mut()
-            .filter_map(|(k, slot)| slot.harness.has_exited().then(|| k.clone()))
-            .collect();
-        for key in exited_keys {
-            if self.harnesses.contains_key(&key) {
-                effects.extend(self.drain_harness_readable_only(&key, log));
-            }
-            if self.harnesses.contains_key(&key) {
-                effects.extend(self.on_harness_exited_for(&key, log));
-            }
-        }
-        self.harvest_reaped_orphans();
-        effects.extend(self.process_waits());
-        effects
-    }
-
-    /// What Lever does each time it wakes: tears down any exited harness, reaps
-    /// ended orphans, saves the ends of turns the database did not take before,
-    /// carries out a Stop a harness did not, stops harnesses whose environment
-    /// changed once idle, and stops any harness that has been idle for its
-    /// timeout.
-    pub fn on_wake(&mut self, log: &mut Log) -> Effects {
-        let mut effects = Effects {
-            broadcasts: std::mem::take(&mut self.pending_peer_broadcasts),
-            replies: std::mem::take(&mut self.pending_peer_replies),
-        };
-        effects.extend(self.reap_exited_harnesses(log));
-        for _ in 0..8 {
-            let pending_keys: Vec<HarnessKey> = self
-                .harnesses
-                .iter()
-                .filter(|(_, slot)| slot.harness.has_pending_events())
-                .map(|(k, _)| k.clone())
-                .collect();
-            if pending_keys.is_empty() {
-                break;
-            }
-            for key in pending_keys {
-                if self.harnesses.contains_key(&key) {
-                    effects.extend(self.on_harness_readable_for(&key, log));
-                }
-            }
-        }
-        effects.broadcasts.extend(self.process_titles(log));
-        self.harvest_reaped_orphans();
-        self.maybe_reconnect_fulcrum(false);
-        self.give_up_unanswered_live_list(log);
-        for inst_id in self.discovery.take_due_instances(Instant::now()) {
-            self.trigger_discovery_for(&inst_id, log);
-        }
-        self.save_endings();
-        self.sweep_expired_captures();
-        let expired_shares = self.expire_waiting_shares();
-        let expired_terminal = self.expire_terminal_reads();
-        let wait_effects = self.process_waits();
-        let root_effects = self.process_root_asks(log);
-        effects.extend(root_effects);
-        effects.replies.extend(self.pending_actions.drain_replies());
-        effects
-            .broadcasts
-            .extend(std::mem::take(&mut self.pending_peer_broadcasts));
-        effects.replies.extend(std::mem::take(&mut self.pending_peer_replies));
-        effects.broadcasts.extend(expired_shares);
-        effects.broadcasts.extend(expired_terminal);
-        effects.extend(wait_effects);
-        effects.broadcasts.extend(self.send_held_prompts(log));
+    /// The turns a harness began that were asked to stop, have said nothing
+    /// since, and have nothing of theirs still on its way.
+    fn harness_turns_stopped_and_quiet(&self) -> Vec<(String, u64)> {
         // Quiet HarnessStarted turns with no active work after Stop end as stopped without killing the harness.
         let mut stopped_quiet: Vec<(String, u64)> = self
             .turns
-            .working_turns
-            .iter()
+            .working_turns()
             .filter(|(tid, t)| {
                 let TurnDispatch::HarnessStarted {
                     last_heard, open_acts, ..
@@ -1154,13 +719,12 @@ impl Service {
                     && open_acts.is_empty()
                     && !self
                         .turns
-                        .waiting
-                        .values()
+                        .waiting_requests()
                         .any(|w| &w.thread_id == *tid && w.turn == t.turn)
                     && !self
                         .turns
-                        .waiting_shares
-                        .values()
+                        .shares()
+                        .waiting_shares()
                         .any(|w| &w.thread_id == *tid && w.turn == t.turn)
                     && !self.terminal_reads.has_work_for_turn(tid, t.turn)
                     && !self.captures.has_work_for_turn(tid, t.turn)
@@ -1168,38 +732,34 @@ impl Service {
                     && !self.pending_actions.has_work_for_turn(tid, t.turn)
                     && !self
                         .turns
-                        .working_subagents
-                        .values()
+                        .working_subagents()
                         .any(|s| &s.thread_id == *tid && s.turn == t.turn)
             })
             .map(|(tid, t)| (tid.clone(), t.turn))
             .collect();
         stopped_quiet.sort();
-        for (thread_id, turn) in stopped_quiet {
-            self.turns.working_turns.remove(&thread_id);
-            effects
-                .broadcasts
-                .extend(self.end_turn(&thread_id, turn, "stopped", None, log));
-            effects.broadcasts.push(Broadcast {
-                thread_id: thread_id.clone(),
-                message: json!({ "event": "stopped", "thread": thread_id, "turn": turn }),
-            });
-        }
+        stopped_quiet
+    }
+
+    /// The turns that were asked to stop and have not within the time a
+    /// harness has to.
+    fn turns_overdue_to_stop(&self) -> Vec<(String, u64)> {
         let mut overdue: Vec<(String, u64)> = self
             .turns
-            .working_turns
-            .iter()
+            .working_turns()
             .filter(|(_, t)| t.stop_asked.is_some_and(|asked| asked.elapsed() >= self.stop_timeout))
             .map(|(tid, t)| (tid.clone(), t.turn))
             .collect();
         overdue.sort();
-        for (thread_id, turn) in overdue {
-            effects.extend(self.force_stop(&thread_id, turn, log));
-        }
+        overdue
+    }
+
+    /// The turns a harness began that have been quiet for as long as Lever
+    /// waits before it takes such a turn as done.
+    fn harness_turns_gone_quiet(&self) -> Vec<(String, u64)> {
         let mut quiet: Vec<(String, u64)> = self
             .turns
-            .working_turns
-            .iter()
+            .working_turns()
             .filter(|(tid, active)| {
                 self.harness_turn_quiet_in(tid, active)
                     .is_some_and(|left| left.is_zero())
@@ -1207,594 +767,151 @@ impl Service {
             .map(|(tid, active)| (tid.clone(), active.turn))
             .collect();
         quiet.sort();
-        for (thread_id, turn) in quiet {
-            effects.broadcasts.extend(self.end_harness_turn(&thread_id, turn, log));
-        }
-        self.refresh_idle_timers();
+        quiet
+    }
+
+    /// The threads with a subagent that was asked to stop and has not within
+    /// the time a harness has to.
+    fn threads_overdue_to_stop_a_subagent(&self) -> Vec<String> {
         let mut overdue_subagent_threads: Vec<String> = self
             .turns
-            .working_subagents
-            .values()
+            .working_subagents()
             .filter(|s| s.stop_asked.is_some_and(|asked| asked.elapsed() >= self.stop_timeout))
             .map(|s| s.thread_id.clone())
             .collect();
         overdue_subagent_threads.sort();
         overdue_subagent_threads.dedup();
-        for tid in overdue_subagent_threads {
-            effects.extend(self.kill_harness_slot(
-                &HarnessKey::Thread(tid),
-                "it did not stop a subagent when asked",
-                log,
-            ));
-        }
-        // Kill harnesses failing to answer a mode change within stop_timeout since the thread stays held and mode is unknown.
-        let overdue_mode_threads = self.catalog.overdue_mode_threads(self.stop_timeout);
-        for tid in overdue_mode_threads {
-            let key = HarnessKey::Thread(tid);
-            if self.harnesses.contains_key(&key) {
-                effects.extend(self.kill_harness_slot(&key, "it did not answer a change of mode", log));
-            }
-        }
-        self.reap_stale_and_idle_harnesses(log);
-        effects.broadcasts.extend(self.drain_queues(log));
-        // Run later-waits after ended turns and drain_queues so queued user messages take precedence.
-        effects.broadcasts.extend(self.run_later_waits(log));
-        effects.broadcasts.extend(self.turns.activity_changed());
-        effects.replies.extend(self.take_peer_replies());
-        effects
+        overdue_subagent_threads
     }
 
-    fn reap_stale_and_idle_harnesses(&mut self, log: &mut Log) {
-        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
-        for key in keys {
-            let Some(slot) = self.harnesses.get(&key) else {
-                continue;
-            };
-            let stale = slot.env_stale;
-            let active = self.slot_has_active_work(&key);
-            if stale && !active {
-                self.stop_harness_slot(&key, "after harness settings changed", log);
-            } else if let HarnessKey::Probe(ref inst_id) = key
-                && self.catalog.instance(inst_id).is_some_and(|c| c.models_refresh_pending)
-                && !active
-            {
-                let inst_id = inst_id.clone();
-                self.catalog.instance_mut(&inst_id).models_refresh_pending = false;
-                self.stop_harness_slot(&key, "to refresh Models after sign-in", log);
-                self.read_what_the_harness_offers(&inst_id, log);
-            } else if self.slot_idle_remaining(&key).is_some_and(|left| left.is_zero()) {
-                self.stop_harness_slot(&key, "after idle timeout", log);
-            }
-        }
+    /// Whether a harness, or a title's run, has read what Lever has yet to
+    /// apply.
+    fn harness_events_pending(&self) -> bool {
+        self.harnesses.any_pending_events() || self.titles.has_pending_events()
     }
 
-    /// Drops any deferred replies waiting for a peer that has disconnected.
-    /// An in-flight `session/set_config_option` RPC keeps its thread locked
-    /// until the harness answers, with `peer_id` cleared so no reply is sent.
-    pub fn on_peer_gone(&mut self, peer_id: u64) {
-        let was_surface = self.surface_peers.remove(&peer_id);
-        let withdrawn = self.withdraw_waiting_shares(|w| w.peer_id == peer_id, "The tool connection closed.");
-        self.pending_peer_broadcasts.extend(withdrawn);
-        self.cancel_terminal_reads(|r| r.peer_id == peer_id, "The tool connection closed.", false);
-        let cancelled_waits = self.cancel_waits_for_peer(peer_id, "The connection closed.");
-        self.pending_peer_broadcasts.extend(cancelled_waits);
-        self.captures.cancel_for_peer(peer_id, "The connection closed.");
+    /// The soonest of what the service keeps itself and waits on: an end the
+    /// store has yet to take, a Stop or a change of mode a harness has yet to
+    /// answer, a turn a harness began going quiet, the next discovery, a
+    /// Share card, a terminal read, an in-turn wait, an act as root, the next
+    /// try at Fulcrum, and a title's run.
+    fn own_next_wait(&self) -> Option<Duration> {
+        let retry = self.recorded().retry_wait();
+        let stop = self
+            .turns
+            .working_turns()
+            .filter_map(|(_, t)| t.stop_asked)
+            .chain(self.turns.working_subagents().filter_map(|s| s.stop_asked))
+            .map(|asked| self.stop_timeout.saturating_sub(asked.elapsed()))
+            .chain(self.catalog.min_mode_wait(self.stop_timeout))
+            .min();
+        let quiet = self
+            .turns
+            .working_turns()
+            .filter_map(|(tid, active)| self.harness_turn_quiet_in(tid, active))
+            .min();
+        let discovery = self.discovery.next_wait(Instant::now());
+        let share_timeout = self.turns.shares().next_request_timeout(self.share_request_timeout);
+        let terminal_timeout = self.terminal_reads.next_timeout();
+        let wait_timeout = self.waits.next_timeout();
+        let root_ask_timeout = self.root_asks.next_timeout();
+        let fulcrum_reconnect = self.next_fulcrum_reconnect();
+        let title_timeout = self.titles.next_timeout();
+        [
+            retry,
+            stop,
+            quiet,
+            discovery,
+            share_timeout,
+            terminal_timeout,
+            wait_timeout,
+            root_ask_timeout,
+            fulcrum_reconnect,
+            title_timeout,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// The change in what works and waits, when there is one since Lever
+    /// last told its peers.
+    fn activity_changed(&mut self) -> Option<wire::Broadcast> {
+        self.turns.activity_changed()
+    }
+
+    /// Whether a Share card waits on the person.
+    fn any_share_waits(&self) -> bool {
+        self.turns.shares().any_share_waits()
+    }
+
+    /// Cancels the captures and the actions a peer that is gone still had
+    /// on their way.
+    fn cancel_peer_work(&mut self, peer_id: u64, why: &str) {
+        self.captures.cancel_for_peer(peer_id, why);
         self.pending_actions.cancel_peer(peer_id);
-        if was_surface && self.surface_peers.is_empty() && !self.turns.waiting_shares.is_empty() {
-            let no_surface = self.withdraw_waiting_shares(
-                |_| true,
-                "The Agent's surface closed before the share request was answered.",
-            );
-            self.pending_peer_broadcasts.extend(no_surface);
-        }
+    }
+
+    /// Forgets what the service kept to answer a peer that is gone.
+    fn forget_peer(&mut self, peer_id: u64) {
         self.catalog.on_peer_gone(peer_id);
         self.turns.on_peer_gone(peer_id);
         self.discovery.on_peer_gone(peer_id);
         self.instances.on_peer_gone(peer_id);
-        self.refresh_idle_timers();
     }
 
-    pub fn on_harness_writable_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
-        if let HarnessKey::Title(id) = key {
-            let broadcasts = self.on_title_writable(*id, log);
-            return Effects {
-                broadcasts,
-                replies: self.take_peer_replies(),
-            };
-        }
-        let ok = self.harnesses.get_mut(key).is_none_or(|s| s.harness.on_writable());
-        if !ok {
-            let mut effects = self.on_harness_exited_for(key, log);
-            effects.broadcasts.extend(self.drain_queues(log));
-            effects.broadcasts.extend(self.turns.activity_changed());
-            effects.replies.extend(self.take_peer_replies());
-            return effects;
-        }
-        Effects::default()
-    }
-
-    /// Flushes writable buffers across all running harnesses (convenience for
-    /// in-process tests).
-    pub fn on_harness_writable(&mut self, log: &mut Log) -> Effects {
-        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
-        let mut effects = Effects::default();
-        for key in keys {
-            effects.extend(self.on_harness_writable_for(&key, log));
-        }
-        effects
-    }
-
-    fn drain_harness_readable_only(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
-        let (events, probes, batch_gen, instance_id) = match self.harnesses.get_mut(key) {
-            Some(slot) => {
-                let events = slot.harness.on_readable();
-                let probes = slot.harness.take_new_probe_sessions();
-                (events, probes, slot.generation, slot.instance_id.clone())
-            }
-            None => return Effects::default(),
-        };
-        // Persist probe sessions as ignored before handling events in case an event ends the harness.
-        for probe in probes {
-            if let Err(err) = self
-                .store
-                .remember_ignored_session(&instance_id, &probe, "probe", unix_now())
-            {
-                store_failed(log, &err);
-            }
-        }
-        let mut effects = Effects::default();
-        self.in_harness_batch = true;
-        for ev in events {
-            match ev {
-                HarnessEvent::Exited => {
-                    effects.extend(self.on_harness_exited_for(key, log));
-                    break;
-                }
-                other => effects.extend(self.apply_harness_event(key, other, log)),
-            }
-            let kill_why = self.harnesses.get_mut(key).and_then(|s| s.kill_wanted.take());
-            if let Some(why) = kill_why {
-                effects.extend(self.kill_harness_slot(key, why, log));
-            }
-            // Stop processing remaining events from the batch if the slot was replaced or stopped.
-            if self.harnesses.get(key).is_none_or(|s| s.generation != batch_gen) {
-                break;
-            }
-        }
-        self.in_harness_batch = false;
-        effects
-    }
-
-    pub fn on_harness_readable_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
-        if let HarnessKey::Title(id) = key {
-            let broadcasts = self.on_title_readable(*id, log);
-            return Effects {
-                broadcasts,
-                replies: self.take_peer_replies(),
-            };
-        }
-        // Mark file writes before draining harness events so a turn's own edits are not misattributed (#591).
-        self.mark_own_turn_changes();
-        let mut effects = self.drain_harness_readable_only(key, log);
-        // Tear down exited harness groups even without stdout EOF (surviving child) before reaping/draining (#427).
-        if self.harnesses.get_mut(key).is_some_and(|s| s.harness.has_exited()) {
-            effects.extend(self.on_harness_exited_for(key, log));
-        }
-        // Flush held prompts after the batch in case a withdrawn request or ended subagent unblocked one.
-        effects.broadcasts.extend(self.send_held_prompts(log));
-        self.refresh_idle_timers();
-        self.reap_stale_and_idle_harnesses(log);
-        effects.broadcasts.extend(self.drain_queues(log));
-        effects.broadcasts.extend(self.turns.activity_changed());
-        effects.replies.extend(self.take_peer_replies());
-        effects
-    }
-
-    /// Reads pending events from all running harnesses (convenience for
-    /// in-process tests).
-    pub fn on_harness_readable(&mut self, log: &mut Log) -> Effects {
-        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
-        let mut effects = Effects::default();
-        for key in keys {
-            effects.extend(self.on_harness_readable_for(&key, log));
-        }
-        for id in self.title_run_ids() {
-            effects.broadcasts.extend(self.on_title_readable(id, log));
-        }
-        effects.replies.extend(self.take_peer_replies());
-        effects
-    }
-
-    pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
+    /// Stops the worker that takes captures off Lever's loop.
+    fn stop_capture_worker(&mut self) {
         self.captures.shutdown();
-        self.cleanup_all_captures();
-        // Drop Fulcrum Wayland connection early to immediately revoke memory-only allowances and thread sockets.
-        if let Some(mut mgr) = self.fulcrum_wayland.take() {
-            mgr.shutdown();
-        }
-        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
-        for key in keys {
-            self.stop_harness_slot(&key, "on Lever stop", log);
-        }
-        self.stop_title_runs();
+    }
+
+    /// Closes Lever's connection to Fulcrum, which takes back every
+    /// allowance kept in memory and every thread's socket at once.
+    fn close_fulcrum(&mut self) {
+        self.fulcrum.shutdown();
+    }
+
+    /// Saves what the record has yet to take, marks what still works or
+    /// waits as closed, and closes the store.
+    fn close_record(mut self, log: &mut Log) -> Result<(), String> {
         // Flush pending endings before marking remaining working/waiting state closed so shutdown leaves SQLite consistent.
-        self.save_endings();
+        self.record().save_endings();
         if let Err(err) = self.store.interrupt_all_working(unix_now()) {
             store_failed(log, &err);
         }
         if let Err(err) = self.store.withdraw_all_waiting() {
             store_failed(log, &err);
         }
-        self.save_endings();
+        self.record().save_endings();
         self.store.close()
     }
+}
 
-    pub(super) fn ensure_harness(&mut self, key: HarnessKey, instance_id: &str, log: &mut Log) -> Result<(), String> {
-        self.ensure_harness_with_config(key, instance_id, None, log)
+/// Whether a message's sender counts as a thread's, not the person's: it is
+/// in a thread's control group, or it is not the process that connected any
+/// more (it is gone, or its ID is another's now), and so cannot be told from
+/// a thread's. Such a sender lifts no hold (ADR 0058).
+fn sender_is_a_thread(
+    started_at_connect: Option<u64>,
+    started_now: Option<u64>,
+    in_thread: impl FnOnce() -> bool,
+) -> bool {
+    match (started_at_connect, started_now) {
+        (Some(then), Some(now)) if then == now => in_thread(),
+        _ => true,
     }
+}
 
-    pub(super) fn ensure_harness_with_config(
-        &mut self,
-        key: HarnessKey,
-        instance_id: &str,
-        pre_resolved: Option<HarnessConfig>,
-        log: &mut Log,
-    ) -> Result<(), String> {
-        if self.harnesses.contains_key(&key) {
-            if self.harnesses.get(&key).is_some_and(|s| s.env_stale) && !self.slot_has_active_work(&key) {
-                self.stop_harness_slot(&key, "after harness settings changed", log);
-            } else {
-                return Ok(());
-            }
-        }
-        let cfg = match pre_resolved {
-            Some(cfg) => cfg,
-            None => self
-                .resolve_harness_config(instance_id)
-                .map_err(|err| err.message().to_string())?,
-        };
-        let free_hosted_models = self.free_hosted_models_for(instance_id);
-        self.refresh_actions();
-        let thread_id = key.thread_id().map(str::to_string);
-        let cgroup_dir = thread_id
-            .as_deref()
-            .and_then(|tid| self.cgroups.prepare_thread_group(tid, log));
-        let wayland_display = thread_id
-            .as_deref()
-            .and_then(|tid| self.thread_wayland_socket(tid, log));
-        self.sync_fulcrum_wayland_generation();
-        let mcp_server = self.mcp.register_harness(&key, self.actions.permission_specs());
+#[cfg(test)]
+mod sender_tests {
+    use super::sender_is_a_thread;
 
-        let spawn_opts = HarnessLaunchOptions {
-            free_hosted_models,
-            mcp_server: mcp_server.clone(),
-            thread_id: thread_id.clone(),
-            cgroup_dir: cgroup_dir.clone(),
-            wayland_display: wayland_display.clone(),
-            unsaved: false,
-        };
-        let (harness, in_cgroup) = match self.harness_factory.spawn(&cfg, spawn_opts) {
-            Ok(harness) => (harness, cgroup_dir.is_some()),
-            Err(HarnessSpawnError::Cgroup(io_err)) => {
-                if let Some(tid) = thread_id.as_deref() {
-                    self.cgroups.note_spawn_placement_failed(tid, &io_err, log);
-                }
-                match self.harness_factory.spawn(
-                    &cfg,
-                    HarnessLaunchOptions {
-                        free_hosted_models,
-                        mcp_server,
-                        thread_id: thread_id.clone(),
-                        cgroup_dir: None,
-                        wayland_display,
-                        unsaved: false,
-                    },
-                ) {
-                    Ok(harness) => (harness, false),
-                    Err(err) => {
-                        self.mcp.remove_harness(&key);
-                        return Err(err.to_string());
-                    }
-                }
-            }
-            Err(HarnessSpawnError::Harness(msg)) => {
-                self.mcp.remove_harness(&key);
-                if let Some(tid) = thread_id.as_deref() {
-                    self.cgroups.remove_if_empty(tid);
-                }
-                return Err(msg);
-            }
-        };
-
-        if !in_cgroup && let (Some(tid), Some(pid)) = (thread_id.as_deref(), harness.pid()) {
-            self.cgroups
-                .record_fallback_process(tid, pid, harness.start_time().unwrap_or(0));
-        }
-
-        let who = self.harness_label(&key, Some(instance_id), harness.pid());
-        let _ = log.write(Event::Harness, &format!("started {who}"));
-
-        self.next_harness_gen = self.next_harness_gen.wrapping_add(1);
-        let generation = self.next_harness_gen;
-        if let Some(tid) = thread_id.as_deref() {
-            self.turns.pending_session_resets.remove(tid);
-        }
-        let slot_in_cgroup = in_cgroup && harness.is_in_cgroup();
-        self.harnesses.insert(
-            key,
-            ManagedHarness {
-                instance_id: instance_id.to_string(),
-                harness,
-                generation,
-                idle_since: None,
-                env_stale: false,
-                free_models_stale: false,
-                kill_wanted: None,
-                live_list_unanswered: false,
-                in_cgroup: slot_in_cgroup,
-            },
-        );
-        Ok(())
-    }
-
-    /// Records the harness child's fallback process group when the child
-    /// spawns lazily after `ensure_harness` (for example in `ensure_session`)
-    /// without cgroup placement.
-    pub(super) fn sync_fallback_pid(&mut self, key: &HarnessKey) {
-        let Some(tid) = key.thread_id() else {
-            return;
-        };
-        let Some(slot) = self.harnesses.get(key) else {
-            return;
-        };
-        if let Some(pid) = slot.harness.pid()
-            && (!slot.in_cgroup || !slot.harness.is_in_cgroup())
-        {
-            self.cgroups
-                .record_fallback_process(tid, pid, slot.harness.start_time().unwrap_or(0));
-        }
-    }
-
-    pub(super) fn stop_harness_slot(&mut self, key: &HarnessKey, reason: &str, log: &mut Log) {
-        let keep = self.active_harness_pids(Some(key));
-        let mut stopped_instance = None;
-        if let Some(slot) = self.harnesses.remove(key) {
-            let pid = slot.harness.pid();
-            let inst_id = slot.instance_id;
-            slot.harness.stop();
-            if let Some(tid) = key.thread_id() {
-                self.cgroups.remove_if_empty(tid);
-                self.cgroups.prune_fallback_groups(tid, &keep);
-            }
-            let who = self.harness_label(key, Some(&inst_id), pid);
-            let _ = log.write(Event::Harness, &format!("stopped {who} {reason}"));
-            stopped_instance = Some(inst_id);
-        }
-        self.cleanup_slot_ephemeral(key, stopped_instance.as_deref());
-    }
-
-    pub(super) fn kill_harness_slot(&mut self, key: &HarnessKey, why: &str, log: &mut Log) -> Effects {
-        let keep = self.active_harness_pids(Some(key));
-        let mut stopped_instance = None;
-        if let Some(slot) = self.harnesses.remove(key) {
-            let pid = slot.harness.pid();
-            let inst_id = slot.instance_id;
-            slot.harness.kill_tree(&keep);
-            if let Some(tid) = key.thread_id() {
-                self.cgroups.kill_thread_group(tid, &keep);
-            }
-            let who = self.harness_label(key, Some(&inst_id), pid);
-            let _ = log.write(
-                Event::Harness,
-                &format!("stopped {who} and every process under it: {why}"),
-            );
-            stopped_instance = Some(inst_id);
-        } else if let Some(tid) = key.thread_id() {
-            self.cgroups.kill_thread_group(tid, &keep);
-        }
-        self.after_harness_gone_for(key, stopped_instance.as_deref(), "The harness was stopped.", log)
-    }
-
-    pub(super) fn end_thread_processes(&mut self, thread_id: &str, reason: &str, log: &mut Log) -> Effects {
-        let key = HarnessKey::Thread(thread_id.to_string());
-        let keep = self.active_harness_pids(Some(&key));
-        let mut stopped_instance = None;
-        let had_harness = self.harnesses.contains_key(&key);
-        if let Some(slot) = self.harnesses.remove(&key) {
-            let pid = slot.harness.pid();
-            let inst_id = slot.instance_id;
-            slot.harness.kill_tree(&keep);
-            let who = self.harness_label(&key, Some(&inst_id), pid);
-            let _ = log.write(Event::Harness, &format!("stopped {who} {reason}"));
-            stopped_instance = Some(inst_id);
-        }
-        self.cgroups.kill_thread_group(thread_id, &keep);
-        if had_harness {
-            self.after_harness_gone_for(&key, stopped_instance.as_deref(), reason, log)
-        } else {
-            self.mcp.remove_harness(&key);
-            Effects::default()
-        }
-    }
-
-    fn on_harness_exited_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
-        let keep = self.active_harness_pids(Some(key));
-        let mut stopped_instance = None;
-        if let Some(slot) = self.harnesses.remove(key) {
-            let pid = slot.harness.pid();
-            let fault = slot.harness.fault();
-            let inst_id = slot.instance_id;
-            slot.harness.kill_tree(&keep);
-            if let Some(tid) = key.thread_id() {
-                self.cgroups.kill_thread_group(tid, &keep);
-            }
-            let who = self.harness_label(key, Some(&inst_id), pid);
-            let what = match fault {
-                Some(fault) => format!("{who} was stopped: it {fault}"),
-                None => format!("{who} exited unexpectedly"),
-            };
-            let _ = log.write(Event::Harness, &what);
-            stopped_instance = Some(inst_id);
-        } else if let Some(tid) = key.thread_id() {
-            self.cgroups.kill_thread_group(tid, &keep);
-        }
-        self.after_harness_gone_for(
-            key,
-            stopped_instance.as_deref(),
-            "The harness exited unexpectedly.",
-            log,
-        )
-    }
-
-    fn cleanup_slot_ephemeral(&mut self, key: &HarnessKey, instance_id: Option<&str>) {
-        self.mcp.remove_harness(key);
-        self.lose_live_list_for(key);
-        match key {
-            HarnessKey::Thread(tid) => {
-                self.turns.clear_thread_harness_ephemeral(tid);
-                self.drop_thread_capture_sessions(tid);
-                self.discovery.clear_history_load_for(tid);
-            }
-            HarnessKey::Probe(inst_id) => {
-                if let Some(cat) = self.catalog.by_instance.get_mut(inst_id) {
-                    cat.probe_wanted = false;
-                    cat.models_refresh_pending = false;
-                }
-            }
-            HarnessKey::Title(_) => {}
-        }
-        if let Some(inst_id) = instance_id
-            && !self.harnesses.values().any(|s| s.instance_id == inst_id)
-        {
-            self.catalog.clear_on_all_harnesses_stopped_for(inst_id);
-        }
-        if self.harnesses.is_empty() {
-            self.catalog.clear_thread_ephemeral_on_all_stopped();
-        }
-    }
-
-    fn after_harness_gone_for(
-        &mut self,
-        key: &HarnessKey,
-        instance_id: Option<&str>,
-        why: &str,
-        log: &mut Log,
-    ) -> Effects {
-        self.cleanup_slot_ephemeral(key, instance_id);
-
-        let mut replies = self.fail_pending_peer_requests_for(key, why);
-        let Some(tid) = key.thread_id() else {
-            return Effects {
-                broadcasts: Vec::new(),
-                replies,
-            };
-        };
-
-        self.catalog.modes_in_flight.retain(|(t, _)| t != tid);
-        let mut broadcasts = self.withdraw_requests(|w| w.thread_id == tid, log);
-        broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == tid, why));
-        self.cancel_terminal_reads(|r| r.thread_id == tid, why, true);
-        broadcasts.extend(self.cancel_waits(|t, _, _| t == tid, why, true));
-        self.captures.cancel_for_thread(tid, why);
-        replies.extend(self.take_peer_replies());
-
-        let mut remaining_steers = Vec::new();
-        for pending in std::mem::take(&mut self.turns.pending_steers) {
-            if pending.thread_id == tid {
-                let effects = self.queue_untaken(pending, log);
-                replies.extend(effects.replies);
-                broadcasts.extend(effects.broadcasts);
-            } else {
-                remaining_steers.push(pending);
-            }
-        }
-        self.turns.pending_steers = remaining_steers;
-
-        let now = unix_now();
-        let sub_ids: Vec<String> = self
-            .turns
-            .working_subagents
-            .iter()
-            .filter(|(_, s)| s.thread_id == tid)
-            .map(|(id, _)| id.clone())
-            .collect();
-        let mut ended_subs: Vec<WorkingSubagent> = sub_ids
-            .into_iter()
-            .filter_map(|id| self.turns.working_subagents.remove(&id))
-            .collect();
-        ended_subs.sort_by(|a, b| a.thread_id.cmp(&b.thread_id).then(a.subagent_id.cmp(&b.subagent_id)));
-        for sub in ended_subs {
-            let state = if sub.stop_asked.is_some() {
-                "stopped"
-            } else {
-                "interrupted"
-            };
-            broadcasts.extend(self.end_subagent(&sub.thread_id, sub.turn, &sub.subagent_id, state, None, log));
-            let record = SubagentRecord {
-                id: sub.subagent_id,
-                title: sub.title,
-                state: state.to_string(),
-                error: None,
-                started: sub.started,
-                ended: Some(now),
-                messages: Vec::new(),
-                acts: Vec::new(),
-            };
-            broadcasts.push(Broadcast {
-                thread_id: sub.thread_id.clone(),
-                message: subagent_event_json(&sub.thread_id, sub.turn, &record),
-            });
-        }
-
-        if let Some(active) = self.turns.working_turns.remove(tid) {
-            let state = if active.stop_asked.is_some() {
-                "stopped"
-            } else {
-                "interrupted"
-            };
-            broadcasts.extend(self.end_turn(tid, active.turn, state, None, log));
-            broadcasts.push(Broadcast {
-                thread_id: tid.to_string(),
-                message: json!({
-                    "event": state,
-                    "thread": tid,
-                    "turn": active.turn,
-                }),
-            });
-        }
-
-        Effects { broadcasts, replies }
-    }
-
-    fn fail_pending_peer_requests_for(&mut self, key: &HarnessKey, message: &str) -> Vec<PeerReply> {
-        let mut replies = Vec::new();
-        self.turns.fail_pending_deletes_for(key, message, &mut replies);
-        match key {
-            HarnessKey::Thread(tid) => {
-                self.catalog.fail_pending_for_thread(tid, message, &mut replies);
-                self.discovery.fail_pending_for_thread(tid, message, &mut replies);
-            }
-            HarnessKey::Probe(inst_id) => {
-                self.catalog.fail_pending_probe(inst_id, message, &mut replies);
-            }
-            HarnessKey::Title(_) => {}
-        }
-        replies
-    }
-
-    pub(super) fn refresh_idle_timers(&mut self) {
-        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
-        for key in keys {
-            let active = self.slot_has_active_work(&key);
-            if let Some(slot) = self.harnesses.get_mut(&key) {
-                if !active {
-                    if slot.idle_since.is_none() {
-                        slot.idle_since = Some(Instant::now());
-                    }
-                } else {
-                    slot.idle_since = None;
-                }
-            }
-        }
+    #[test]
+    fn only_the_process_that_connected_and_is_in_no_thread_counts_as_the_person() {
+        assert!(!sender_is_a_thread(Some(7), Some(7), || false));
+        assert!(sender_is_a_thread(Some(7), Some(7), || true));
+        assert!(sender_is_a_thread(Some(7), None, || false));
+        assert!(sender_is_a_thread(Some(7), Some(9), || false));
+        assert!(sender_is_a_thread(None, Some(7), || false));
     }
 }

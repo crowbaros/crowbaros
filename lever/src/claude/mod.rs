@@ -1,26 +1,33 @@
 //! Direct adapter driving Claude Code over its bidirectional `stream-json`
 //! NDJSON stdio protocol behind Lever's [`Harness`] port (ADR 0064).
 
+mod events;
 pub(crate) mod format;
 pub(crate) mod probe;
 mod protocol;
+mod session;
 pub(crate) mod transport;
 
 #[cfg(test)]
 mod tests;
 
-use crate::acp::AcpHarness;
 use crate::actions::ActionPermission;
+use crate::discovery::SessionDiscoverer;
 use crate::harness::{
-    EffortOption, EffortSelector, Harness, HarnessCapabilities, HarnessCommand, HarnessConfig, HarnessDialect,
-    HarnessEvent, HarnessFactory, HarnessLaunchOptions, HarnessSpawnError, ModelCatalog, PromptImage, TurnOutcome,
+    EffortOption, EffortSelector, FirstTitleTiming, Harness, HarnessCapabilities, HarnessCommand, HarnessConfig,
+    HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError, ModelCatalog, PromptImage, TurnOutcome,
 };
-use crate::mcp::{self, McpServerSpec};
-use crowbar_ipc::protocol::RequestQuestion;
+use crate::keyring::Keyring;
+use crate::mcp::McpServerSpec;
+use crate::sys::normalize_lexical;
+use crowbar_protocol::lever::{
+    CLAUDE_CONFIG_DIR_ENV, DEFAULT_CLAUDE_CODE_PROGRAM, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig,
+    RequestQuestion,
+};
 use format::{
     crowbar_mcp_tool_name, format_exit_plan_mode, format_permission_request, format_tool_call,
     format_tool_result_detail, from_claude_mode, parse_account_auth, parse_ask_user_question, parse_initialize_catalog,
-    parse_initialize_commands, redact_claude_text, should_auto_allow_crowbar_mcp, single_choice_answers_map,
+    parse_initialize_commands, should_auto_allow_crowbar_mcp, single_choice_answers_map,
     structured_question_answers_map, to_claude_mode,
 };
 use protocol::{
@@ -33,27 +40,76 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
-pub use transport::sweep_stale_mcp_configs;
-use transport::{ClaudeTransport, prepare_spawn_env, probe_args, thread_args, unsaved_args, write_private_mcp_config};
+use std::sync::Arc;
+use transport::{ClaudeTransport, prepare_spawn_env, probe_args};
 
-/// Production [`HarnessFactory`] routing Claude Code instances to
-/// [`ClaudeHarness`] and ACP instances to [`AcpHarness`].
-#[derive(Debug, Default, Clone, Copy)]
-pub struct ProductionHarnessFactory;
+/// Oldest Claude Code version Lever supports (`2.1.49` effort levels, `2.1.111`
+/// `auto` mode without opt-in flag & `xhigh`, `<=2.1.144` `apply_flag_settings`,
+/// `2.1.211` `forwardSubagentText`, `2.1.285` background subagent `can_use_tool`
+/// stdio routing).
+pub(crate) const MIN_CLAUDE_CODE_VERSION: (u64, u64, u64) = (2, 1, 285);
 
-impl HarnessFactory for ProductionHarnessFactory {
-    fn spawn(
-        &mut self,
-        config: &HarnessConfig,
-        options: HarnessLaunchOptions,
-    ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
-        match config.dialect.unwrap_or_default() {
-            HarnessDialect::ClaudeCode => Ok(Box::new(ClaudeHarness::spawn_with_options(config, options)?)),
-            HarnessDialect::OpenCodeAcp | HarnessDialect::GenericAcp => {
-                Ok(Box::new(AcpHarness::spawn_with_options(config, options)?))
-            }
-        }
+const BUILTIN_INSTANCE_ID: &str = crowbar_protocol::lever::CLAUDE_CODE_INSTANCE_ID;
+const SMALL_TITLE_MODEL: &str = "haiku";
+const KEEP_CONFIGURED_VERSION_ENV: &[&str] = &[CLAUDE_CONFIG_DIR_ENV];
+
+pub(crate) fn builtin_instance() -> HarnessInstanceConfig {
+    HarnessInstanceConfig {
+        id: BUILTIN_INSTANCE_ID.to_string(),
+        kind: HarnessKind::ClaudeCode,
+        name: "Claude Code".to_string(),
+        accent: HarnessKind::ClaudeCode.default_accent().to_string(),
+        enabled: false,
+        program: DEFAULT_CLAUDE_CODE_PROGRAM.to_string(),
+        config_dir: None,
+        args: HarnessKind::ClaudeCode
+            .default_args()
+            .iter()
+            .map(|a| (*a).to_string())
+            .collect(),
+        env: BTreeMap::new(),
+        sensitive_env: Vec::new(),
+        free_hosted_models: false,
+        models: InstanceModelsConfig::default(),
+        watch_paths: Vec::new(),
     }
+}
+
+fn spawn_claude(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dyn Harness>, HarnessSpawnError> {
+    Ok(Box::new(ClaudeHarness::spawn_with_options(config, options)?))
+}
+
+/// Description of the Claude Code harness kind.
+pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
+    default_accent: HarnessKind::ClaudeCode.default_accent(),
+    default_args: HarnessKind::ClaudeCode.default_args(),
+    builtin_id: Some(BUILTIN_INSTANCE_ID),
+    builtin_instance: Some(builtin_instance),
+    isolates_added_config_dir: HarnessKind::ClaudeCode.isolates_added_config_dir(),
+    supports_free_hosted_models: HarnessKind::ClaudeCode.supports_free_hosted_models(),
+    tracks_signin: HarnessKind::ClaudeCode.tracks_signin(),
+    live_models_imply_signin: false,
+    min_version: Some(MIN_CLAUDE_CODE_VERSION),
+    probe_version_with_args: true,
+    version_probe_scrub_inherited_env: transport::SCRUBBED_CLAUDE_ENV,
+    version_probe_keep_configured_env: KEEP_CONFIGURED_VERSION_ENV,
+    signin_env_vars: probe::CLAUDE_CODE_SIGNIN_VARS,
+    detect_local_signin: probe::detect_claude_code_signin,
+    probe_account: Some(probe::probe_claude_account),
+    small_title_model: Some(SMALL_TITLE_MODEL),
+    first_title_timing: FirstTitleTiming::OnFirstMessage,
+    spawn: spawn_claude,
+    sweep_at_start: Some(transport::sweep_stale_mcp_configs),
+};
+
+const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::ClaudeCode.has_small_title_model());
+
+pub(crate) fn discoverer(
+    _config: &HarnessConfig,
+    _keyring: Option<Arc<dyn Keyring>>,
+    _sensitive_env: Vec<String>,
+) -> Option<Box<dyn SessionDiscoverer>> {
+    None
 }
 
 enum PendingControl {
@@ -133,7 +189,7 @@ struct PendingSubagentLaunch {
 }
 
 /// Live Claude Code adapter driven over stdio NDJSON.
-pub struct ClaudeHarness {
+pub(crate) struct ClaudeHarness {
     config: HarnessConfig,
     options: HarnessLaunchOptions,
     home: PathBuf,
@@ -159,7 +215,6 @@ pub struct ClaudeHarness {
 
     thread_to_session: HashMap<String, String>,
     session_to_thread: HashMap<String, String>,
-    retired_session_ids: HashSet<String>,
     session_models: HashMap<String, String>,
     session_modes: HashMap<String, String>,
     session_efforts: HashMap<String, EffortSelector>,
@@ -194,7 +249,7 @@ pub struct ClaudeHarness {
 }
 
 impl ClaudeHarness {
-    pub fn spawn_with_options(
+    pub(crate) fn spawn_with_options(
         config: &HarnessConfig,
         options: HarnessLaunchOptions,
     ) -> Result<Self, HarnessSpawnError> {
@@ -212,10 +267,10 @@ impl ClaudeHarness {
             .env
             .iter()
             .rev()
-            .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
+            .find(|(k, _)| k == CLAUDE_CONFIG_DIR_ENV)
             .map(|(_, v)| v.trim())
             .filter(|s| !s.is_empty())
-            .map(|dir| crate::settings::expand_tilde(dir).join("plans"))
+            .map(|dir| crowbar_protocol::lever::expand_tilde(dir).join("plans"))
             .unwrap_or_else(|| home.join(".claude").join("plans"));
 
         let is_probe_slot = options.thread_id.is_none();
@@ -245,7 +300,6 @@ impl ClaudeHarness {
             probing_efforts: HashSet::new(),
             thread_to_session: HashMap::new(),
             session_to_thread: HashMap::new(),
-            retired_session_ids: HashSet::new(),
             session_models: HashMap::new(),
             session_modes: HashMap::new(),
             session_efforts: HashMap::new(),
@@ -293,8 +347,10 @@ impl ClaudeHarness {
             &self.config.name,
             &self.config.program,
             &args,
-            &env_set,
-            &env_remove,
+            transport::SpawnEnv {
+                set: &env_set,
+                remove: &env_remove,
+            },
             None,
             self.options.cgroup_dir.as_deref(),
             None,
@@ -306,1351 +362,31 @@ impl ClaudeHarness {
         self.transport = Some(transport);
         Ok(())
     }
-
-    fn spawn_thread_process(
-        &mut self,
-        spawn: &PendingSessionSpawn,
-        session_id: String,
-        resume: bool,
-        afresh: bool,
-    ) -> Result<(), HarnessSpawnError> {
-        self.session_initialized = false;
-        self.pending_controls.clear();
-        self.permissions.clear();
-        self.action_permissions = spawn
-            .mcp_servers
-            .iter()
-            .find(|m| m.name == mcp::MCP_SERVER_NAME)
-            .map(|m| m.action_permissions.clone())
-            .unwrap_or_default();
-
-        // Unsaved runs omit thread ID and start with probe-mode env.
-        let unsaved = self.options.unsaved;
-        let (env_set, env_remove) = prepare_spawn_env(
-            &self.config.env,
-            (!unsaved).then_some(spawn.thread_id.as_str()),
-            self.options.wayland_display.as_deref(),
-            unsaved,
-        );
-        let cwd_path = PathBuf::from(&spawn.cwd);
-        let cwd_arg = cwd_path.is_dir().then_some(cwd_path.as_path());
-
-        let mcp_cfg = write_private_mcp_config(&spawn.mcp_servers)?;
-        let mut args = thread_args(&session_id, resume, mcp_cfg.path());
-        if unsaved {
-            args.extend(unsaved_args());
-        }
-        args.extend(self.config.args.iter().cloned());
-
-        let transport = match ClaudeTransport::spawn(
-            &self.config.name,
-            &self.config.program,
-            &args,
-            &env_set,
-            &env_remove,
-            cwd_arg,
-            self.options.cgroup_dir.as_deref(),
-            Some(mcp_cfg),
-        ) {
-            Ok(t) => t,
-            Err(HarnessSpawnError::Cgroup(_)) => {
-                // Retry once without cgroup; Service records fallback PID via sync_fallback_pid.
-                let retry_cfg = write_private_mcp_config(&spawn.mcp_servers)?;
-                let mut retry_args = thread_args(&session_id, resume, retry_cfg.path());
-                if unsaved {
-                    retry_args.extend(unsaved_args());
-                }
-                retry_args.extend(self.config.args.iter().cloned());
-                ClaudeTransport::spawn(
-                    &self.config.name,
-                    &self.config.program,
-                    &retry_args,
-                    &env_set,
-                    &env_remove,
-                    cwd_arg,
-                    None,
-                    Some(retry_cfg),
-                )?
-            }
-            Err(err) => return Err(err),
-        };
-        self.in_cgroup = transport.is_in_cgroup();
-        let mut transport = transport;
-        let req_id = transport.next_request_id();
-        transport.send_json(&initialize_request(&req_id));
-        self.pending_controls.insert(
-            req_id,
-            PendingControl::InitializeThread {
-                thread_id: spawn.thread_id.clone(),
-                turn: spawn.turn,
-                session_id,
-                afresh,
-            },
-        );
-        self.transport = Some(transport);
-        Ok(())
-    }
-
-    fn can_retry_missing_resume(&self) -> bool {
-        self.resuming_existing && !self.retried_fresh && !self.session_initialized && self.pending_session.is_some()
-    }
-
-    fn perform_missing_resume_retry(&mut self, events: &mut Vec<HarnessEvent>) -> bool {
-        if !self.can_retry_missing_resume() {
-            return false;
-        }
-        let Some(spawn) = self.pending_session.clone() else {
-            return false;
-        };
-        self.retried_fresh = true;
-        if let Some(old) = self.transport.take() {
-            old.stop();
-        }
-        let fresh_sid = new_uuid_v4();
-        if let Err(err) = self.spawn_thread_process(&spawn, fresh_sid, false, true) {
-            self.pending_session = None;
-            self.resuming_existing = false;
-            events.push(HarnessEvent::SessionFailed {
-                thread_id: spawn.thread_id,
-                turn: spawn.turn,
-                message: err.to_string(),
-                no_models: false,
-            });
-        }
-        true
-    }
-
-    fn sync_session_effort(&mut self, session_id: &str, model: &str) {
-        if let Some(opts) = self.model_efforts.get(model).cloned() {
-            let cur = self
-                .session_current_effort
-                .get(session_id)
-                .filter(|c| opts.iter().any(|o| o.id == **c))
-                .cloned()
-                .unwrap_or_default();
-            self.session_efforts.insert(
-                session_id.to_string(),
-                EffortSelector {
-                    options: opts,
-                    current: cur,
-                },
-            );
-        } else {
-            self.session_efforts.remove(session_id);
-        }
-    }
-
-    fn enqueue_probe_models_result(&mut self) {
-        let Some(catalog) = self.cached_catalog.clone() else {
-            return;
-        };
-        self.pending_events.push_back(HarnessEvent::ModelsProbed(Ok(catalog)));
-        if let Some(commands) = self.cached_commands.clone() {
-            self.pending_events.push_back(HarnessEvent::Commands {
-                thread_id: None,
-                commands,
-            });
-        }
-    }
-
-    fn enqueue_probe_efforts_result(&mut self, model: &str) {
-        self.probing_efforts.remove(model);
-        let levels = self.model_efforts.get(model).cloned().unwrap_or_default();
-        self.pending_events.push_back(HarnessEvent::EffortsProbed {
-            model: model.to_string(),
-            result: Ok(levels),
-        });
-    }
-
-    fn known_ids(&self, thread_id: Option<&str>) -> Vec<&str> {
-        let mut ids = Vec::new();
-        if let Some(tid) = thread_id {
-            ids.extend(self.thread_to_session.get(tid).map(String::as_str));
-            if let Some(tools) = self.thread_tool_ids.get(tid) {
-                ids.extend(tools.iter().map(String::as_str));
-            }
-            if let Some(subs) = self.thread_subagent_ids.get(tid) {
-                ids.extend(subs.iter().map(String::as_str));
-            }
-            for (launcher, task) in &self.launcher_to_task {
-                if self.task_to_thread.get(task).map(String::as_str) == Some(tid) {
-                    ids.push(launcher.as_str());
-                }
-            }
-        } else {
-            ids.extend(self.session_to_thread.keys().map(String::as_str));
-            ids.extend(self.task_to_thread.keys().map(String::as_str));
-            ids.extend(self.launcher_to_task.keys().map(String::as_str));
-        }
-        ids
-    }
-
-    fn redact_for_thread(&self, thread_id: Option<&str>, text: &str) -> String {
-        redact_claude_text(text, self.known_ids(thread_id))
-    }
-
-    fn handle_message(&mut self, value: Value, events: &mut Vec<HarnessEvent>) {
-        let Some(msg_type) = value.get("type").and_then(Value::as_str) else {
-            return;
-        };
-        match msg_type {
-            "control_response" => self.handle_control_response(&value, events),
-            "control_request" => self.handle_control_request(&value, events),
-            "control_cancel_request" => self.handle_control_cancel(&value, events),
-            "stream_event" => self.handle_stream_event(&value, events),
-            "assistant" => self.handle_assistant_message(&value, events),
-            "user" => self.handle_user_message(&value, events),
-            "system" => self.handle_system_message(&value, events),
-            "command_lifecycle" => self.handle_command_lifecycle(&value, events),
-            "result" => self.handle_result_message(&value, events),
-            _ => {}
-        }
-    }
-
-    fn handle_control_response(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
-        let Some(resp) = value.get("response") else {
-            return;
-        };
-        let Some(req_id) = resp.get("request_id").and_then(Value::as_str) else {
-            return;
-        };
-        let Some(pending) = self.pending_controls.remove(req_id) else {
-            return;
-        };
-        let ok = resp.get("subtype").and_then(Value::as_str) == Some("success");
-        let body = resp.get("response").unwrap_or(&Value::Null);
-        let err_msg = resp
-            .get("error")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("Claude Code rejected the request.");
-
-        match pending {
-            PendingControl::InitializeProbe => {
-                if !ok {
-                    if let Some(t) = self.transport.take() {
-                        t.stop();
-                    }
-                    events.push(HarnessEvent::InitializeFailed {
-                        message: err_msg.to_string(),
-                    });
-                    return;
-                }
-                if let Some(msg) = check_claude_version(body) {
-                    if let Some(t) = self.transport.take() {
-                        t.stop();
-                    }
-                    events.push(HarnessEvent::InitializeFailed { message: msg });
-                    return;
-                }
-                let (_, who) = body.get("account").map(parse_account_auth).unwrap_or((false, None));
-                self.signed_in_as = who;
-                let parsed = parse_initialize_catalog(body);
-                self.cached_catalog = Some(parsed.catalog);
-                self.model_efforts = parsed.efforts;
-                self.cached_commands = Some(parse_initialize_commands(body));
-                self.initialized = true;
-                events.push(HarnessEvent::Initialized);
-                if std::mem::take(&mut self.wanted_probe_models) {
-                    self.enqueue_probe_models_result();
-                }
-                let pending_models: Vec<String> = self.probing_efforts.iter().cloned().collect();
-                for m in pending_models {
-                    self.enqueue_probe_efforts_result(&m);
-                }
-            }
-            PendingControl::InitializeThread {
-                thread_id,
-                turn,
-                session_id,
-                afresh,
-            } => {
-                if !ok {
-                    if is_missing_session_text(err_msg) && self.perform_missing_resume_retry(events) {
-                        return;
-                    }
-                    self.pending_session = None;
-                    self.resuming_existing = false;
-                    if let Some(t) = self.transport.take() {
-                        t.stop();
-                    }
-                    let message = self.redact_for_thread(Some(&thread_id), err_msg);
-                    events.push(HarnessEvent::SessionFailed {
-                        thread_id,
-                        turn,
-                        message,
-                        no_models: false,
-                    });
-                    return;
-                }
-                if let Some(msg) = check_claude_version(body) {
-                    self.pending_session = None;
-                    self.resuming_existing = false;
-                    if let Some(t) = self.transport.take() {
-                        t.stop();
-                    }
-                    events.push(HarnessEvent::SessionFailed {
-                        thread_id,
-                        turn,
-                        message: msg,
-                        no_models: false,
-                    });
-                    return;
-                }
-                self.pending_session = None;
-                self.resuming_existing = false;
-                self.session_initialized = true;
-                let (_, who) = body.get("account").map(parse_account_auth).unwrap_or((false, None));
-                if who.is_some() {
-                    self.signed_in_as = who;
-                }
-                let parsed = parse_initialize_catalog(body);
-                let commands = parse_initialize_commands(body);
-                let mode = body
-                    .get("current_permission_mode")
-                    .and_then(Value::as_str)
-                    .and_then(from_claude_mode)
-                    .unwrap_or("ask-first")
-                    .to_string();
-                let current_model = parsed.catalog.default_model.clone();
-                self.model_efforts = parsed.efforts;
-                self.thread_to_session.insert(thread_id.clone(), session_id.clone());
-                self.session_to_thread.insert(session_id.clone(), thread_id.clone());
-                self.session_modes.insert(session_id.clone(), mode);
-                if let Some(ref m) = current_model {
-                    self.session_models.insert(session_id.clone(), m.clone());
-                    self.sync_session_effort(&session_id, m);
-                }
-                self.cached_catalog = Some(parsed.catalog.clone());
-                self.cached_commands = Some(commands.clone());
-
-                events.push(HarnessEvent::SessionReady {
-                    thread_id: thread_id.clone(),
-                    session_id,
-                    afresh,
-                    catalog: Some(parsed.catalog),
-                    current_model,
-                });
-                if !commands.is_empty() {
-                    events.push(HarnessEvent::Commands {
-                        thread_id: Some(thread_id),
-                        commands,
-                    });
-                }
-            }
-            PendingControl::SetModel {
-                thread_id,
-                turn,
-                session_id,
-                model,
-            } => {
-                if ok {
-                    self.session_models.insert(session_id.clone(), model.clone());
-                    self.sync_session_effort(&session_id, &model);
-                    events.push(HarnessEvent::ModelSet {
-                        thread_id,
-                        turn,
-                        model,
-                        catalog: None,
-                    });
-                } else {
-                    events.push(HarnessEvent::ModelSetFailed {
-                        thread_id: thread_id.clone(),
-                        turn,
-                        message: self.redact_for_thread(Some(&thread_id), err_msg),
-                    });
-                }
-            }
-            PendingControl::SetMode {
-                thread_id,
-                turn,
-                session_id,
-                mode,
-            } => {
-                if ok {
-                    self.session_modes.insert(session_id, mode);
-                    events.push(HarnessEvent::ModeSet { thread_id, turn });
-                } else {
-                    events.push(HarnessEvent::ModeSetFailed {
-                        thread_id: thread_id.clone(),
-                        turn,
-                        message: self.redact_for_thread(Some(&thread_id), err_msg),
-                    });
-                }
-            }
-            PendingControl::SetEffort {
-                thread_id,
-                turn,
-                session_id,
-                effort,
-            } => {
-                if ok {
-                    self.session_current_effort.insert(session_id.clone(), effort.clone());
-                    if let Some(sel) = self.session_efforts.get_mut(&session_id) {
-                        sel.current = effort;
-                    }
-                    events.push(HarnessEvent::EffortSet { thread_id, turn });
-                } else {
-                    events.push(HarnessEvent::EffortSetFailed {
-                        thread_id: thread_id.clone(),
-                        turn,
-                        message: self.redact_for_thread(Some(&thread_id), err_msg),
-                    });
-                }
-            }
-            PendingControl::Interrupt => {
-                if let Some(cancelled) = body.get("cancelled").and_then(Value::as_array) {
-                    for uuid_val in cancelled {
-                        if let Some(uuid) = uuid_val.as_str()
-                            && let Some(pos) = self.pending_steers.iter().position(|s| s.uuid == uuid)
-                        {
-                            let steer = self.pending_steers.remove(pos);
-                            events.push(HarnessEvent::SteerAnswered {
-                                steer: steer.steer_id,
-                                taken: Err("Stopped before the message was taken.".to_string()),
-                            });
-                        }
-                    }
-                }
-                if let Some(still_queued) = body.get("still_queued").and_then(Value::as_array) {
-                    let mut to_cancel = Vec::new();
-                    for uuid_val in still_queued {
-                        if let Some(uuid) = uuid_val.as_str()
-                            && let Some(steer) = self
-                                .pending_steers
-                                .iter_mut()
-                                .find(|s| s.uuid == uuid && !s.cancel_sent)
-                        {
-                            steer.cancel_sent = true;
-                            to_cancel.push((steer.steer_id, steer.uuid.clone()));
-                        }
-                    }
-                    for (steer_id, uuid) in to_cancel {
-                        if let Some(transport) = self.transport.as_mut() {
-                            let cancel_req = transport.next_request_id();
-                            transport.send_json(&cancel_async_message_request(&cancel_req, &uuid));
-                            self.pending_controls
-                                .insert(cancel_req, PendingControl::CancelAsyncMessage { steer_id, uuid });
-                        }
-                    }
-                }
-                self.flush_deferred_turn_finish(events);
-            }
-            PendingControl::CancelAsyncMessage { steer_id, uuid } => {
-                if let Some(pos) = self
-                    .pending_steers
-                    .iter()
-                    .position(|s| s.steer_id == steer_id || s.uuid == uuid)
-                {
-                    let steer = self.pending_steers.remove(pos);
-                    let stopped =
-                        self.stop_requested || matches!(self.deferred_turn_finish, Some((_, _, TurnOutcome::Stopped)));
-                    let confirmed_cancelled = ok && body.get("cancelled").and_then(Value::as_bool) == Some(true);
-                    let taken = if confirmed_cancelled {
-                        let msg = if stopped {
-                            "Stopped before the message was taken."
-                        } else {
-                            "The turn ended before the message was taken."
-                        };
-                        Err(msg.to_string())
-                    } else if stopped {
-                        Err("Stopped before the message was taken.".to_string())
-                    } else {
-                        // Without cancelled: true on normal completion, assume Claude took the steer so Lever does not replay it.
-                        Ok(())
-                    };
-                    events.push(HarnessEvent::SteerAnswered {
-                        steer: steer.steer_id,
-                        taken,
-                    });
-                }
-                self.flush_deferred_turn_finish(events);
-            }
-            PendingControl::StopTask => {}
-        }
-    }
-
-    fn handle_control_request(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
-        let Some(request_id) = value.get("request_id").and_then(Value::as_str) else {
-            return;
-        };
-        let Some(req) = value.get("request") else {
-            self.send_json(&error_control_response(request_id, "Missing request payload."));
-            return;
-        };
-        let Some(can_use) = parse_can_use_tool(request_id, req) else {
-            self.send_json(&error_control_response(
-                request_id,
-                "Unsupported control request subtype.",
-            ));
-            return;
-        };
-        self.handle_can_use_tool(can_use, events);
-    }
-
-    fn handle_can_use_tool(&mut self, req: CanUseToolRequest, events: &mut Vec<HarnessEvent>) {
-        // Auto-allow Fulcrum-guarded/root/read-only MCP tools so Claude never double-asks.
-        if let Some(tool) = crowbar_mcp_tool_name(&req.tool_name)
-            && should_auto_allow_crowbar_mcp(tool, &self.action_permissions)
-        {
-            self.send_json(&allow_control_response(
-                &req.request_id,
-                req.input,
-                None,
-                req.tool_use_id.as_deref(),
-            ));
-            return;
-        }
-
-        let Some(thread_id) = self.active_thread_id().map(str::to_string) else {
-            self.send_json(&deny_control_response(
-                &req.request_id,
-                "No thread session owns this request.",
-                true,
-                req.tool_use_id.as_deref(),
-            ));
-            return;
-        };
-
-        let harness_subagent_id = req
-            .tool_use_id
-            .as_deref()
-            .and_then(|id| self.tool_owner_subagent.get(id).cloned())
-            .or_else(|| {
-                req.agent_id
-                    .as_deref()
-                    .filter(|aid| self.task_to_thread.contains_key(*aid))
-                    .map(str::to_string)
-            });
-        let subagent_title = harness_subagent_id
-            .as_deref()
-            .and_then(|sid| self.task_titles.get(sid).cloned());
-
-        let handle = self.next_permission;
-        self.next_permission += 1;
-
-        match req.tool_name.as_str() {
-            "AskUserQuestion" => {
-                let parsed = parse_ask_user_question(&req.input);
-                let single_choice_ids = if parsed.questions.len() == 1 && !parsed.questions[0].multi_select {
-                    parsed.questions[0].options.iter().map(|o| o.id.clone()).collect()
-                } else {
-                    Vec::new()
-                };
-                self.permissions.insert(
-                    handle,
-                    PendingPermission::Question {
-                        request_id: req.request_id,
-                        tool_use_id: req.tool_use_id,
-                        orig_input: req.input,
-                        questions: parsed.questions.clone(),
-                        raw_question_keys: parsed.raw_question_keys,
-                        single_choice_ids,
-                    },
-                );
-                events.push(HarnessEvent::PermissionRequested {
-                    thread_id,
-                    harness_subagent_id,
-                    subagent_title,
-                    handle,
-                    harness_call_id: String::new(),
-                    kind: Some("question".to_string()),
-                    title: parsed.title,
-                    detail: parsed.detail,
-                    path: None,
-                    answers: parsed.answers,
-                    questions: parsed.questions,
-                });
-            }
-            "ExitPlanMode" => {
-                let (title, detail) = format_exit_plan_mode(
-                    &req.input,
-                    &self.plans_dir,
-                    &self.tracked_plan_files,
-                    req.blocked_path.as_deref(),
-                );
-                self.permissions.insert(
-                    handle,
-                    PendingPermission::Plan {
-                        request_id: req.request_id,
-                        tool_use_id: req.tool_use_id,
-                        orig_input: req.input,
-                    },
-                );
-                events.push(HarnessEvent::PermissionRequested {
-                    thread_id,
-                    harness_subagent_id,
-                    subagent_title,
-                    handle,
-                    harness_call_id: String::new(),
-                    kind: Some("plan".to_string()),
-                    title,
-                    detail,
-                    path: None,
-                    answers: vec![
-                        ("once".to_string(), "Approve plan".to_string()),
-                        ("no".to_string(), "Refuse".to_string()),
-                    ],
-                    questions: Vec::new(),
-                });
-            }
-            _ => {
-                let call_id = req.tool_use_id.clone().unwrap_or_default();
-                if !call_id.is_empty() {
-                    self.thread_tool_ids
-                        .entry(thread_id.clone())
-                        .or_default()
-                        .insert(call_id.clone());
-                }
-                let fmt =
-                    format_permission_request(&req.tool_name, &req.input, &self.home, req.display_name.as_deref());
-                let session_updates = session_permission_updates(&req.permission_suggestions);
-                let mut answers = vec![("once".to_string(), "Allow once".to_string())];
-                if !session_updates.is_empty() {
-                    answers.push(("always".to_string(), "Always allow".to_string()));
-                }
-                answers.push(("no".to_string(), "Refuse".to_string()));
-                self.permissions.insert(
-                    handle,
-                    PendingPermission::Tool {
-                        request_id: req.request_id,
-                        tool_use_id: req.tool_use_id,
-                        orig_input: req.input,
-                        session_updates,
-                    },
-                );
-                events.push(HarnessEvent::PermissionRequested {
-                    thread_id,
-                    harness_subagent_id,
-                    subagent_title,
-                    handle,
-                    harness_call_id: call_id,
-                    kind: Some(fmt.kind.to_string()),
-                    title: fmt.title,
-                    detail: fmt.detail,
-                    path: fmt.path,
-                    answers,
-                    questions: Vec::new(),
-                });
-            }
-        }
-    }
-
-    fn handle_control_cancel(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
-        let Some(cancel_id) = value.get("request_id").and_then(Value::as_str) else {
-            return;
-        };
-        let handle = self.permissions.iter().find_map(|(h, perm)| {
-            let rid = match perm {
-                PendingPermission::Tool { request_id, .. }
-                | PendingPermission::Plan { request_id, .. }
-                | PendingPermission::Question { request_id, .. } => request_id.as_str(),
-            };
-            (rid == cancel_id).then_some(*h)
-        });
-        if let Some(handle) = handle {
-            self.permissions.remove(&handle);
-            events.push(HarnessEvent::PermissionWithdrawn { handle });
-        }
-    }
-
-    fn handle_stream_event(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
-        let Some(thread_id) = self.active_thread_id().map(str::to_string) else {
-            return;
-        };
-        let parent_id = value.get("parent_tool_use_id").and_then(Value::as_str);
-        if parent_id.is_none() && self.active_turn.is_none() {
-            return;
-        }
-        if let Some(pid) = parent_id
-            && !self.launcher_to_task.contains_key(pid)
-        {
-            self.buffered_child_messages
-                .entry(pid.to_string())
-                .or_default()
-                .push(value.clone());
-            return;
-        }
-        let Some(ev) = value.get("event") else {
-            return;
-        };
-        let Some(ev_type) = ev.get("type").and_then(Value::as_str) else {
-            return;
-        };
-        match ev_type {
-            "message_start" => {
-                if let Some(pid) = parent_id {
-                    self.subagent_stream_saw_text.remove(pid);
-                } else {
-                    self.main_stream_saw_text = false;
-                }
-            }
-            "content_block_delta" => {
-                let Some(delta) = ev.get("delta") else {
-                    return;
-                };
-                if delta.get("type").and_then(Value::as_str) == Some("text_delta")
-                    && let Some(text) = delta.get("text").and_then(Value::as_str)
-                    && !text.is_empty()
-                {
-                    if let Some(pid) = parent_id {
-                        if let Some(task_id) = self.launcher_to_task.get(pid).cloned() {
-                            self.subagent_stream_saw_text.insert(pid.to_string(), true);
-                            let title = self.task_titles.get(&task_id).cloned();
-                            events.push(HarnessEvent::SubagentMessage {
-                                thread_id,
-                                harness_subagent_id: task_id,
-                                title,
-                                role: "answer".to_string(),
-                                text: text.to_string(),
-                            });
-                        }
-                    } else {
-                        self.main_stream_saw_text = true;
-                        events.push(HarnessEvent::TextChunk {
-                            thread_id,
-                            text: text.to_string(),
-                        });
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn handle_assistant_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
-        let Some(thread_id) = self.active_thread_id().map(str::to_string) else {
-            return;
-        };
-        let parent_id = value.get("parent_tool_use_id").and_then(Value::as_str);
-        if parent_id.is_none() && self.active_turn.is_none() {
-            return;
-        }
-        if let Some(pid) = parent_id
-            && !self.launcher_to_task.contains_key(pid)
-        {
-            self.buffered_child_messages
-                .entry(pid.to_string())
-                .or_default()
-                .push(value.clone());
-            return;
-        }
-        let child_task = parent_id.and_then(|pid| self.launcher_to_task.get(pid).cloned());
-        let child_title = child_task.as_deref().and_then(|tid| self.task_titles.get(tid).cloned());
-
-        let Some(blocks) = value
-            .get("message")
-            .and_then(|m| m.get("content"))
-            .and_then(Value::as_array)
-        else {
-            return;
-        };
-
-        let already_streamed = if let Some(pid) = parent_id {
-            self.subagent_stream_saw_text.remove(pid).unwrap_or(false)
-        } else {
-            std::mem::take(&mut self.main_stream_saw_text)
-        };
-
-        for block in blocks {
-            let Some(kind) = block.get("type").and_then(Value::as_str) else {
-                continue;
-            };
-            match kind {
-                "text" => {
-                    let Some(text) = block.get("text").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    if text.is_empty() || already_streamed {
-                        continue;
-                    }
-                    if let (Some(_), Some(task_id)) = (parent_id, child_task.as_ref()) {
-                        events.push(HarnessEvent::SubagentMessage {
-                            thread_id: thread_id.clone(),
-                            harness_subagent_id: task_id.clone(),
-                            title: child_title.clone(),
-                            role: "answer".to_string(),
-                            text: text.to_string(),
-                        });
-                    } else {
-                        events.push(HarnessEvent::TextChunk {
-                            thread_id: thread_id.clone(),
-                            text: text.to_string(),
-                        });
-                    }
-                }
-                "tool_use" => {
-                    let call_id = block.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-                    let name = block.get("name").and_then(Value::as_str).unwrap_or("");
-                    let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
-                    if call_id.is_empty() || name.is_empty() {
-                        continue;
-                    }
-                    self.thread_tool_ids
-                        .entry(thread_id.clone())
-                        .or_default()
-                        .insert(call_id.clone());
-
-                    if matches!(name, "AskUserQuestion" | "ExitPlanMode" | "EnterPlanMode") {
-                        continue;
-                    }
-                    if matches!(name, "Agent" | "Task") {
-                        let title = input
-                            .get("description")
-                            .or_else(|| input.get("subagent_type"))
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string);
-                        let prompt = input
-                            .get("prompt")
-                            .and_then(Value::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string);
-                        self.pending_subagent_launches
-                            .insert(call_id, PendingSubagentLaunch { title, prompt });
-                        continue;
-                    }
-
-                    let fmt = format_tool_call(name, &input, &self.home, None);
-                    self.tool_titles.insert(call_id.clone(), fmt.title.clone());
-                    if name == "Write"
-                        && let Some(ref p) = fmt.path
-                        && let Some(content) = input.get("content").and_then(Value::as_str)
-                    {
-                        let p_path = Path::new(p);
-                        let norm_plans = normalize_lexical(&self.plans_dir);
-                        let norm_file = normalize_lexical(p_path);
-                        if (!norm_plans.is_absolute() || p_path.is_absolute())
-                            && norm_file.starts_with(&norm_plans)
-                            && norm_file != norm_plans
-                        {
-                            self.pending_plan_writes
-                                .insert(call_id.clone(), (norm_file, content.to_string()));
-                        }
-                    } else if name == "Edit"
-                        && let Some(ref p) = fmt.path
-                    {
-                        let norm = normalize_lexical(Path::new(p)).to_string_lossy().into_owned();
-                        self.tracked_plan_files.remove(p);
-                        self.tracked_plan_files.remove(&norm);
-                    }
-
-                    let is_new = self.emitted_tool_ids.insert(call_id.clone());
-                    if let Some(ref task_id) = child_task {
-                        self.tool_owner_subagent.insert(call_id.clone(), task_id.clone());
-                        events.push(HarnessEvent::SubagentAct {
-                            thread_id: thread_id.clone(),
-                            harness_subagent_id: task_id.clone(),
-                            subagent_title: child_title.clone(),
-                            harness_call_id: call_id,
-                            kind: Some(fmt.kind.to_string()),
-                            title: Some(fmt.title),
-                            state: Some("working".to_string()),
-                            detail: fmt.detail,
-                        });
-                    } else {
-                        events.push(HarnessEvent::Act {
-                            thread_id: thread_id.clone(),
-                            harness_call_id: call_id,
-                            is_new,
-                            kind: Some(fmt.kind.to_string()),
-                            title: Some(fmt.title),
-                            state: Some("working".to_string()),
-                            detail: fmt.detail,
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn handle_user_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
-        let is_replay = value
-            .get("isReplay")
-            .or_else(|| value.get("is_replay"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !is_replay
-            && let Some(uuid) = value.get("uuid").and_then(Value::as_str)
-            && let Some(pos) = self.pending_steers.iter().position(|s| s.uuid == uuid)
-        {
-            let steer = self.pending_steers.remove(pos);
-            events.push(HarnessEvent::SteerAnswered {
-                steer: steer.steer_id,
-                taken: Ok(()),
-            });
-            self.flush_deferred_turn_finish(events);
-        }
-
-        let Some(thread_id) = self.active_thread_id().map(str::to_string) else {
-            return;
-        };
-        let parent_id = value.get("parent_tool_use_id").and_then(Value::as_str);
-        if let Some(pid) = parent_id
-            && !self.launcher_to_task.contains_key(pid)
-        {
-            self.buffered_child_messages
-                .entry(pid.to_string())
-                .or_default()
-                .push(value.clone());
-            return;
-        }
-        let Some(blocks) = value
-            .get("message")
-            .and_then(|m| m.get("content"))
-            .and_then(Value::as_array)
-        else {
-            return;
-        };
-
-        for block in blocks {
-            if block.get("type").and_then(Value::as_str) != Some("tool_result") {
-                continue;
-            }
-            let Some(call_id) = block.get("tool_use_id").and_then(Value::as_str) else {
-                continue;
-            };
-            let is_error = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
-            if let Some((plan_path, content)) = self.pending_plan_writes.remove(call_id)
-                && !is_error
-            {
-                self.tracked_plan_files
-                    .insert(plan_path.to_string_lossy().into_owned(), content);
-            }
-            if self.pending_subagent_launches.contains_key(call_id) || self.launcher_to_task.contains_key(call_id) {
-                continue;
-            }
-            if !self.emitted_tool_ids.contains(call_id) {
-                continue;
-            }
-            let state = if is_error { "failed" } else { "done" };
-            let title = self.tool_titles.get(call_id).map(String::as_str).unwrap_or("");
-            let detail = format_tool_result_detail(title, block.get("content"), is_error)
-                .map(|d| self.redact_for_thread(Some(&thread_id), &d));
-
-            let subagent_id = parent_id
-                .and_then(|pid| self.launcher_to_task.get(pid).cloned())
-                .or_else(|| self.tool_owner_subagent.get(call_id).cloned());
-            if let Some(task_id) = subagent_id {
-                let sub_title = self.task_titles.get(&task_id).cloned();
-                events.push(HarnessEvent::SubagentAct {
-                    thread_id: thread_id.clone(),
-                    harness_subagent_id: task_id,
-                    subagent_title: sub_title,
-                    harness_call_id: call_id.to_string(),
-                    kind: None,
-                    title: None,
-                    state: Some(state.to_string()),
-                    detail,
-                });
-            } else {
-                events.push(HarnessEvent::Act {
-                    thread_id: thread_id.clone(),
-                    harness_call_id: call_id.to_string(),
-                    is_new: false,
-                    kind: None,
-                    title: None,
-                    state: Some(state.to_string()),
-                    detail,
-                });
-            }
-        }
-    }
-
-    fn handle_system_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
-        let Some(subtype) = value.get("subtype").and_then(Value::as_str) else {
-            return;
-        };
-        let Some(thread_id) = self.active_thread_id().map(str::to_string) else {
-            return;
-        };
-        let Some(session_id) = self.thread_to_session.get(&thread_id).cloned() else {
-            return;
-        };
-
-        match subtype {
-            "status" => {
-                if let Some(raw_mode) = value.get("permissionMode").and_then(Value::as_str)
-                    && let Some(mode) = from_claude_mode(raw_mode)
-                {
-                    let changed = self.session_modes.get(&session_id).map(String::as_str) != Some(mode);
-                    if changed {
-                        self.session_modes.insert(session_id, mode.to_string());
-                        events.push(HarnessEvent::CatalogUpdated {
-                            thread_id,
-                            catalog: None,
-                            current_model: None,
-                            current_mode: Some(mode.to_string()),
-                            effort_changed: false,
-                        });
-                    }
-                }
-            }
-            "task_started" => {
-                let tool_use_id = value.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
-                let raw_task_id = value
-                    .get("task_id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(tool_use_id);
-                if raw_task_id.is_empty() {
-                    return;
-                }
-                let task_id = raw_task_id.to_string();
-                let launch = if !tool_use_id.is_empty() {
-                    self.launcher_to_task.insert(tool_use_id.to_string(), task_id.clone());
-                    self.pending_subagent_launches.remove(tool_use_id)
-                } else {
-                    None
-                };
-                self.thread_subagent_ids
-                    .entry(thread_id.clone())
-                    .or_default()
-                    .insert(task_id.clone());
-                self.task_to_thread.insert(task_id.clone(), thread_id.clone());
-
-                let desc = value
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                let title = desc
-                    .or_else(|| launch.as_ref().and_then(|l| l.title.clone()))
-                    .unwrap_or_else(|| "Subagent".to_string());
-                self.task_titles.insert(task_id.clone(), title.clone());
-
-                events.push(HarnessEvent::SubagentUpdated {
-                    thread_id: thread_id.clone(),
-                    harness_subagent_id: task_id.clone(),
-                    title: Some(title.clone()),
-                    state: Some("working".to_string()),
-                    error: None,
-                    from_launcher: false,
-                });
-
-                let prompt = value
-                    .get("prompt")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .or_else(|| launch.and_then(|l| l.prompt));
-                if let Some(prompt_text) = prompt
-                    && self.prompted_subagents.insert(task_id.clone())
-                {
-                    events.push(HarnessEvent::SubagentMessage {
-                        thread_id,
-                        harness_subagent_id: task_id,
-                        title: Some(title),
-                        role: "prompt".to_string(),
-                        text: prompt_text,
-                    });
-                }
-
-                if !tool_use_id.is_empty()
-                    && let Some(buffered) = self.buffered_child_messages.remove(tool_use_id)
-                {
-                    for msg in buffered {
-                        self.handle_message(msg, events);
-                    }
-                }
-            }
-            "task_progress" | "task_updated" => {
-                let raw_task_id = value.get("task_id").and_then(Value::as_str).unwrap_or("");
-                if raw_task_id.is_empty() {
-                    return;
-                }
-                let new_title = value
-                    .get("patch")
-                    .and_then(|p| p.get("description"))
-                    .or_else(|| value.get("description"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                if let Some(ref t) = new_title
-                    && self.task_titles.get(raw_task_id) != Some(t)
-                {
-                    self.task_titles.insert(raw_task_id.to_string(), t.clone());
-                    events.push(HarnessEvent::SubagentUpdated {
-                        thread_id,
-                        harness_subagent_id: raw_task_id.to_string(),
-                        title: new_title,
-                        state: None,
-                        error: None,
-                        from_launcher: false,
-                    });
-                }
-            }
-            "task_notification" => {
-                let tool_use_id = value.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
-                let task_id = value
-                    .get("task_id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| self.launcher_to_task.get(tool_use_id).map(String::as_str))
-                    .unwrap_or("");
-                if task_id.is_empty() {
-                    return;
-                }
-                let raw_status = value.get("status").and_then(Value::as_str).unwrap_or("completed");
-                let state = if self.stopped_subagent_tasks.remove(task_id) || raw_status == "stopped" {
-                    "stopped"
-                } else if raw_status == "failed" {
-                    "failed"
-                } else {
-                    "done"
-                };
-                let summary = value
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| self.redact_for_thread(Some(&thread_id), s));
-                let error = (state == "failed").then_some(summary).flatten();
-                events.push(HarnessEvent::SubagentUpdated {
-                    thread_id,
-                    harness_subagent_id: task_id.to_string(),
-                    title: None,
-                    state: Some(state.to_string()),
-                    error,
-                    from_launcher: false,
-                });
-            }
-            _ => {}
-        }
-    }
-
-    fn handle_command_lifecycle(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
-        let Some(cmd_uuid) = value.get("command_uuid").and_then(Value::as_str) else {
-            return;
-        };
-        let Some(state) = value.get("state").and_then(Value::as_str) else {
-            return;
-        };
-        match state {
-            "started" => {
-                if let Some(pos) = self.pending_steers.iter().position(|s| s.uuid == cmd_uuid) {
-                    let steer = self.pending_steers.remove(pos);
-                    events.push(HarnessEvent::SteerAnswered {
-                        steer: steer.steer_id,
-                        taken: Ok(()),
-                    });
-                    self.flush_deferred_turn_finish(events);
-                }
-            }
-            "cancelled" | "discarded" | "refused" => {
-                if let Some(pos) = self.pending_steers.iter().position(|s| s.uuid == cmd_uuid) {
-                    let steer = self.pending_steers.remove(pos);
-                    let reason = value
-                        .get("reason")
-                        .or_else(|| value.get("error"))
-                        .or_else(|| value.get("message"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("The harness could not take that steer.")
-                        .to_string();
-                    let tid = self.active_thread_id().map(str::to_string);
-                    let clean = self.redact_for_thread(tid.as_deref(), &reason);
-                    events.push(HarnessEvent::SteerAnswered {
-                        steer: steer.steer_id,
-                        taken: Err(clean),
-                    });
-                    self.flush_deferred_turn_finish(events);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn flush_deferred_turn_finish(&mut self, events: &mut Vec<HarnessEvent>) {
-        if self.pending_steers.is_empty()
-            && let Some((turn, thread_id, outcome)) = self.deferred_turn_finish.take()
-        {
-            events.push(HarnessEvent::PromptFinished {
-                thread_id,
-                turn,
-                outcome,
-            });
-        }
-    }
-
-    fn send_cancel_for_pending_steers(&mut self) {
-        let mut to_cancel = Vec::new();
-        for steer in &mut self.pending_steers {
-            if !steer.cancel_sent {
-                steer.cancel_sent = true;
-                to_cancel.push((steer.steer_id, steer.uuid.clone()));
-            }
-        }
-        for (steer_id, uuid) in to_cancel {
-            if let Some(transport) = self.transport.as_mut() {
-                let req_id = transport.next_request_id();
-                transport.send_json(&cancel_async_message_request(&req_id, &uuid));
-                self.pending_controls
-                    .insert(req_id, PendingControl::CancelAsyncMessage { steer_id, uuid });
-            }
-        }
-    }
-
-    fn handle_result_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
-        let errors: Vec<String> = value
-            .get("errors")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
-
-        if !self.session_initialized
-            && errors.iter().any(|e| is_missing_session_text(e))
-            && self.perform_missing_resume_retry(events)
-        {
-            return;
-        }
-
-        let Some((turn, thread_id)) = self.active_turn.take() else {
-            self.send_cancel_for_pending_steers();
-            return;
-        };
-        let was_stopped = std::mem::take(&mut self.stop_requested);
-        self.main_stream_saw_text = false;
-
-        let is_error = value.get("is_error").and_then(Value::as_bool).unwrap_or(false);
-        let subtype = value.get("subtype").and_then(Value::as_str).unwrap_or("success");
-
-        let outcome = if was_stopped {
-            TurnOutcome::Stopped
-        } else if is_error || subtype != "success" {
-            let raw_msg = if !errors.is_empty() {
-                errors.join("; ")
-            } else {
-                value
-                    .get("result")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Claude Code did not finish the turn.")
-                    .to_string()
-            };
-            TurnOutcome::Failed(self.redact_for_thread(Some(&thread_id), &raw_msg))
-        } else {
-            TurnOutcome::Done
-        };
-        if !self.pending_steers.is_empty() {
-            self.send_cancel_for_pending_steers();
-            self.deferred_turn_finish = Some((turn, thread_id, outcome));
-        } else {
-            events.push(HarnessEvent::PromptFinished {
-                thread_id,
-                turn,
-                outcome,
-            });
-        }
-    }
-
-    fn active_thread_id(&self) -> Option<&str> {
-        self.options
-            .thread_id
-            .as_deref()
-            .or_else(|| self.pending_session.as_ref().map(|s| s.thread_id.as_str()))
-    }
-
-    fn send_json(&mut self, value: &Value) {
-        if let Some(transport) = self.transport.as_mut() {
-            transport.send_json(value);
-        }
-    }
-
-    fn reset_thread_ephemeral(&mut self) {
-        self.active_turn = None;
-        self.deferred_turn_finish = None;
-        self.stop_requested = false;
-        self.main_stream_saw_text = false;
-        self.pending_steers.clear();
-        self.pending_controls.clear();
-        self.permissions.clear();
-        self.emitted_tool_ids.clear();
-        self.tool_titles.clear();
-        self.pending_plan_writes.clear();
-        self.pending_subagent_launches.clear();
-        self.launcher_to_task.clear();
-        self.task_to_thread.clear();
-        self.task_titles.clear();
-        self.prompted_subagents.clear();
-        self.stopped_subagent_tasks.clear();
-        self.subagent_stream_saw_text.clear();
-        self.tool_owner_subagent.clear();
-        self.buffered_child_messages.clear();
-        self.session_initialized = false;
-    }
-}
-
-fn is_missing_session_text(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.contains("no conversation found")
-}
-
-/// Missing `claude_code_version` is tolerated here because
-/// `probe_program_version` already enforces `--version` before launch.
-fn check_claude_version(body: &Value) -> Option<String> {
-    let raw = body.get("claude_code_version").and_then(Value::as_str)?;
-    let parsed = crate::probe::parse_semver(raw)?;
-    (parsed < crate::probe::MIN_CLAUDE_CODE_VERSION).then(|| {
-        format!(
-            "Version {raw} is older than Lever supports (requires {}.{}.{} or newer).",
-            crate::probe::MIN_CLAUDE_CODE_VERSION.0,
-            crate::probe::MIN_CLAUDE_CODE_VERSION.1,
-            crate::probe::MIN_CLAUDE_CODE_VERSION.2
-        )
-    })
-}
-
-pub(crate) fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            std::path::Component::CurDir => {}
-            c => out.push(c.as_os_str()),
-        }
-    }
-    out
 }
 
 impl Harness for ClaudeHarness {
     fn pid(&self) -> Option<u32> {
-        self.transport.as_ref().map(ClaudeTransport::pid)
+        self.transport.as_ref().map(|t| t.process.pid())
     }
 
     fn start_time(&self) -> Option<u64> {
-        self.transport.as_ref().map(ClaudeTransport::started)
+        self.transport.as_ref().map(|t| t.process.started())
     }
 
     fn stdout_fd(&self) -> Option<RawFd> {
-        self.transport.as_ref().map(ClaudeTransport::stdout_fd)
+        self.transport.as_ref().map(|t| t.process.stdout_fd())
     }
 
     fn stdin_fd(&self) -> Option<RawFd> {
-        self.transport.as_ref().and_then(ClaudeTransport::stdin_fd)
+        self.transport.as_ref().and_then(|t| t.process.stdin_fd())
     }
 
     fn wants_write(&self) -> bool {
-        self.transport.as_ref().is_some_and(ClaudeTransport::wants_write)
+        self.transport.as_ref().is_some_and(|t| t.process.wants_write())
     }
 
     fn on_writable(&mut self) -> bool {
-        self.transport.as_mut().is_none_or(ClaudeTransport::on_writable)
+        self.transport.as_mut().is_none_or(|t| t.process.on_writable())
     }
 
     fn on_readable(&mut self) -> Vec<HarnessEvent> {
@@ -1665,7 +401,7 @@ impl Harness for ClaudeHarness {
         }
         let mut raw_messages = Vec::new();
         let eof = if let Some(transport) = self.transport.as_mut() {
-            transport.read_messages(|msg| raw_messages.push(msg))
+            transport.process.read_messages(|msg| raw_messages.push(msg))
         } else {
             false
         };
@@ -1707,11 +443,11 @@ impl Harness for ClaudeHarness {
     }
 
     fn fault(&self) -> Option<&'static str> {
-        self.transport.as_ref().and_then(ClaudeTransport::fault)
+        self.transport.as_ref().and_then(|t| t.process.fault())
     }
 
     fn has_exited(&mut self) -> bool {
-        let exited = self.transport.as_mut().is_some_and(ClaudeTransport::has_exited);
+        let exited = self.transport.as_mut().is_some_and(|t| t.process.has_exited());
         if !exited {
             return false;
         }
@@ -1720,7 +456,7 @@ impl Harness for ClaudeHarness {
             // Drain final stdout lines before deciding whether to retry a missing resume.
             let mut raw_messages = Vec::new();
             if let Some(transport) = self.transport.as_mut() {
-                let _ = transport.read_messages(|msg| raw_messages.push(msg));
+                let _ = transport.process.read_messages(|msg| raw_messages.push(msg));
             }
             for msg in raw_messages {
                 self.handle_message(msg, &mut events);
@@ -1874,7 +610,6 @@ impl Harness for ClaudeHarness {
     fn detach_session(&mut self, thread_id: &str, _retired_turn: Option<u64>) {
         if let Some(old_sid) = self.thread_to_session.remove(thread_id) {
             self.session_to_thread.remove(&old_sid);
-            self.retired_session_ids.insert(old_sid.clone());
             self.session_models.remove(&old_sid);
             self.session_modes.remove(&old_sid);
             self.session_efforts.remove(&old_sid);
@@ -1986,19 +721,13 @@ impl Harness for ClaudeHarness {
                     request_id,
                     tool_use_id,
                     ..
-                },
-                None,
-            )
-            | (
-                PendingPermission::Plan {
+                }
+                | PendingPermission::Plan {
                     request_id,
                     tool_use_id,
                     ..
-                },
-                None,
-            )
-            | (
-                PendingPermission::Question {
+                }
+                | PendingPermission::Question {
                     request_id,
                     tool_use_id,
                     ..

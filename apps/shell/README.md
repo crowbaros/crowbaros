@@ -11,7 +11,7 @@ Use a Void development environment with the dependencies in the
 [build/run guide](../../docs/development/local-vms.md). From this directory:
 
 ```sh
-python3 packaging/prepare-gpui.py
+python3 ../../third_party/gpui/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --release --locked
 ```
@@ -49,8 +49,9 @@ same desktop as `agent-workspaces` with the Quick Theme Switcher open over the
 built-in themes, the one `--theme` names active.
 
 The shell builds on our copy of GPUI, `gpui-pre` 0.3.15 with our patches,
-which `packaging/prepare-gpui.py` makes in `gpui-source/` and every app of ours
-shares ([patches](patches/README.md)). Its layer surfaces keep a stretched
+which `third_party/gpui/packaging/prepare-gpui.py` makes in
+`third_party/gpui/gpui-source/` and every app of ours shares
+([patches](../../third_party/gpui/patches/README.md)). Its layer surfaces keep a stretched
 axis stretched, and a still window commits nothing. GPUI caps a window that
 does not have the keyboard, as the bar and dock do not, at about 30 frames a
 second; the shell's layers and the Agent's surface turn that cap off, so they
@@ -68,7 +69,8 @@ compositor's shell socket and control channel, which take the shell's user ID
 alone ([ADR 0032](../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)).
 The [development guide](../../docs/development/local-vms.md) also describes a
 nested, same-user rendering experiment, which runs no launcher service and has
-no separate accounts.
+no separate accounts. The shell needs Base's launcher service, so that
+experiment starts an app and not the shell.
 
 The [Void NVIDIA record](../../docs/research/compositor-nvidia-2026-11-15.md)
 shows rendering, resize, and suspend/resume for the tested setup. The earlier
@@ -103,8 +105,9 @@ historical behavior evidence, not a current Fedora workflow.
   at most 32 launcher entry IDs that fit one request; a full dock offers no
   Keep in Dock. Base's pins (Files, Chromium, the terminal,
   Settings) are the dock's until the person changes them, and a pin whose app
-  is not installed is kept but not shown. In a same-user session with no
-  launcher service the shell keeps them in its runtime directory.
+  is not installed is kept but not shown. A shell that starts while the
+  launcher service does not answer has Base's pins, and a change made while
+  it does not answer is not kept.
 - Clicking the top-right Quick Settings control opens a floating layer popover
   with Wi-Fi (`iwd`), Bluetooth (`BlueZ`), PipeWire volume and microphone mute,
   display brightness (when `/sys/class/backlight/*` exists), Lock/Suspend/Reboot/Power
@@ -138,9 +141,8 @@ historical behavior evidence, not a current Fedora workflow.
   with no icon it can draw gets the generic one, as does one whose icon the
   service has not had time to draw yet, until a later opening. Base's own
   apps are known by their exact IDs, so no other app's entry takes their
-  icons by its name. In a same-user session with
-  no launcher service, the catalog reads that account's own entries, and they
-  get the generic icon.
+  icons by its name. While the launcher service does not answer, the list
+  stays as it was last read.
 - Workspace and window focus requests go over the compositor's control
   channel, and the compositor tells the shell of each change to the windows
   and workspaces as it happens, so the bar shows it at once.
@@ -195,8 +197,9 @@ historical behavior evidence, not a current Fedora workflow.
   with the person's other preferences, in `~/.config/crowbaros/drawer.json`,
   which Base's launcher service writes and reads for the shell
   (`save_drawer_place`, `drawer_place`), so they outlast a restart of the
-  machine. In a same-user session with no launcher service the shell keeps
-  them in its runtime directory. Summoned again, the surface
+  machine. The launcher service is the one writer of that file: while it
+  does not answer, where the person leaves the surface is not kept.
+  Summoned again, the surface
   comes up as it was left: the drawer at that width, or the window. From 760
   pixels wide, in either, the list of threads shows beside the thread. The compositor tells the shell of
   each gesture, with the display and whether the keyboard is in the drawer,
@@ -391,7 +394,7 @@ historical behavior evidence, not a current Fedora workflow.
   with no line added at its end, so it can be pasted into a terminal and
   read before it runs. Its wrap control lets long lines run, to be scrolled
   sideways, or wraps them again. A path in a sentence stays on one line
-  where it fits ([the GPUI patch](patches/README.md#a-path-wraps-as-one-word)). The person's message sits to
+  where it fits ([GPUI's line breaking](../../third_party/gpui/patches/README.md#what-became-of-the-patches-the-022-copy-carried)). The person's message sits to
   the right. While a turn works its acts show as lines, with how long the
   turn has worked. What the Agent says before an act shows among the acts,
   where it said it, smaller and in the muted colour, each piece a paragraph
@@ -614,7 +617,7 @@ historical behavior evidence, not a current Fedora workflow.
   shell's (`CROWBAR_NOTIFY_SOCKET`) that takes only the person's user ID
   (`CROWBAR_NOTIFY_UID`) and the shell's own, states version 1, and sends each
   notification as a frame of JSON
-  ([`crowbar-ipc`](../../libs/crowbar-ipc/src/notifications.rs)). One service
+  ([`crowbar-protocol`](../../libs/crowbar-protocol/src/notifications.rs)). One service
   is connected at a time, and a new one takes the last one's place and its
   cards down. A peer has 2 s to state its version, and at most four may be
   stating theirs at once. The shell answers when a card goes, so the app hears why.
@@ -651,10 +654,19 @@ their framing, under
 [the control channel](../../compositor/README.md#the-control-channel). Desktop shortcuts and window-layout behavior come
 from the compositor.
 
-`src/compositor.rs`, `src/launcher_client.rs`, and `src/control_server.rs`
-retain Hyprland, `systemd-run`, and `systemctl` fallback paths from before Void.
-Base's services do not use them; do not use `--start-session` as a Void startup
-command. Their old service and Lua hook are archived and are not installed.
+The shell talks to one compositor, Fulcrum, over the control channel
+(`src/compositor/`), and starts apps only through Base's launcher service
+(`src/launcher_client.rs`). It reaches the person's files through that
+service alone too: their launcher entries, saved appearance, custom
+wallpaper, dock pins, the place of the Agent's surface, screenshots, and
+saved Input and Power settings. A shell started without
+`CROWBAR_SHELL_CONTROL_FD` has no compositor to talk to. One started without
+`CROWBAR_LAUNCH_SOCKET` has no launcher service, and does what it does when
+the service cannot be reached: it starts no app, lists only the entries it
+read as it started, shows the built-in appearance and wallpaper and Base's
+dock pins, saves and opens no screenshot, restores no saved Input or Power
+settings, and keeps nothing the person changes. The service and Lua hook
+from before Void are archived and are not installed.
 
 The [desktop acceptance record](../../docs/development/void-desktop-smoke-2026-11-15.md)
 covers the desktop as it was on that date. Accessibility and input methods are
@@ -662,7 +674,8 @@ not established yet.
 
 ## Licensing
 
-Native source is MIT. Manrope and IBM Plex Mono retain their OFL notices.
+Native source is MIT. Manrope and IBM Plex Mono retain their OFL notices in
+[`libs/crowbar-ui/fonts/`](../../libs/crowbar-ui/fonts/).
 syntect, which colours code, is MIT, and the Sublime Text grammars it carries
 keep their own permissive notices in its source.
 The adapted GPUI input example and our GPUI patches retain Apache-2.0 terms.
@@ -707,7 +720,7 @@ history does not clear an app's clipboard. Neither overlay opens while locked.
 The character catalogue includes common emoji, typography, arrows, math,
 and currencies. Search matches names, categories, keywords, and the glyph
 itself. Base supplies Noto Color Emoji for emoji coverage. The picker uses
-`input::TextInput`, including its IME path; Enter during composition does not
+`crowbar_ui::TextInput`, including its IME path; Enter during composition does not
 copy a result. It follows the active desktop palette.
 
 Fulcrum captures text without blocking the shell's UI or moving focus,

@@ -439,7 +439,8 @@ fn writes_and_cleans_private_0600_mcp_config_and_scrubs_env() {
 #[test]
 fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
     use super::*;
-    use crate::harness::{Harness, HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions};
+    use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions};
+    use crowbar_protocol::lever::HarnessKind;
 
     let make_harness = |is_thread: bool, resuming: bool| {
         let cfg = HarnessConfig {
@@ -449,7 +450,7 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
             args: Vec::new(),
             env: vec![("HOME".into(), "/home/person".into())],
             watch_paths: Vec::new(),
-            dialect: Some(HarnessDialect::ClaudeCode),
+            kind: HarnessKind::ClaudeCode,
         };
         let opts = HarnessLaunchOptions {
             thread_id: is_thread.then(|| "t-init".into()),
@@ -554,7 +555,8 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
 #[test]
 fn stream_events_require_active_turn_and_dedup_multiple_assistant_text_blocks() {
     use super::*;
-    use crate::harness::{HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions};
+    use crate::harness::{HarnessConfig, HarnessEvent, HarnessLaunchOptions};
+    use crowbar_protocol::lever::HarnessKind;
 
     let cfg = HarnessConfig {
         id: "claude-code".into(),
@@ -563,7 +565,7 @@ fn stream_events_require_active_turn_and_dedup_multiple_assistant_text_blocks() 
         args: Vec::new(),
         env: vec![("HOME".into(), "/home/person".into())],
         watch_paths: Vec::new(),
-        dialect: Some(HarnessDialect::ClaudeCode),
+        kind: HarnessKind::ClaudeCode,
     };
     let mut h = ClaudeHarness::spawn_with_options(
         &cfg,
@@ -625,7 +627,8 @@ fn stream_events_require_active_turn_and_dedup_multiple_assistant_text_blocks() 
 #[test]
 fn can_use_tool_omits_and_rejects_always_without_usable_rules_and_edit_invalidates_plan_cache() {
     use super::*;
-    use crate::harness::{Harness, HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions};
+    use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions};
+    use crowbar_protocol::lever::HarnessKind;
 
     let tmp = std::env::temp_dir().join(format!("crowbar-plan-edit-{}", new_uuid_v4()));
     let custom_cfg = tmp.join("cfg");
@@ -643,7 +646,7 @@ fn can_use_tool_omits_and_rejects_always_without_usable_rules_and_edit_invalidat
             ("CLAUDE_CONFIG_DIR".into(), custom_cfg.to_string_lossy().into_owned()),
         ],
         watch_paths: Vec::new(),
-        dialect: Some(HarnessDialect::ClaudeCode),
+        kind: HarnessKind::ClaudeCode,
     };
     let mut h = ClaudeHarness::spawn_with_options(
         &cfg,
@@ -804,7 +807,8 @@ printf '%s\n' '{"type":"control_response","response":{"subtype":"success","reque
 #[test]
 fn can_steer_requires_active_turn_without_deferred_finish_or_stop() {
     use super::*;
-    use crate::harness::{Harness, HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions};
+    use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions};
+    use crowbar_protocol::lever::HarnessKind;
 
     let cfg = HarnessConfig {
         id: "claude-code".into(),
@@ -813,7 +817,7 @@ fn can_steer_requires_active_turn_without_deferred_finish_or_stop() {
         args: Vec::new(),
         env: vec![("HOME".into(), "/home/person".into())],
         watch_paths: Vec::new(),
-        dialect: Some(HarnessDialect::ClaudeCode),
+        kind: HarnessKind::ClaudeCode,
     };
     let mut h = ClaudeHarness::spawn_with_options(
         &cfg,
@@ -856,7 +860,8 @@ fn can_steer_requires_active_turn_without_deferred_finish_or_stop() {
 #[test]
 fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
     use super::*;
-    use crate::harness::{HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions, TurnOutcome};
+    use crate::harness::{HarnessConfig, HarnessEvent, HarnessLaunchOptions, TurnOutcome};
+    use crowbar_protocol::lever::HarnessKind;
 
     let make_harness = |outcome: TurnOutcome| {
         let cfg = HarnessConfig {
@@ -866,7 +871,7 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
             args: Vec::new(),
             env: vec![("HOME".into(), "/home/person".into())],
             watch_paths: Vec::new(),
-            dialect: Some(HarnessDialect::ClaudeCode),
+            kind: HarnessKind::ClaudeCode,
         };
         let mut h = ClaudeHarness::spawn_with_options(
             &cfg,
@@ -965,7 +970,8 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
 #[test]
 fn empty_second_text_block_does_not_duplicate_first_streamed_block() {
     use super::*;
-    use crate::harness::{HarnessConfig, HarnessDialect, HarnessEvent, HarnessLaunchOptions};
+    use crate::harness::{HarnessConfig, HarnessEvent, HarnessLaunchOptions};
+    use crowbar_protocol::lever::HarnessKind;
 
     let cfg = HarnessConfig {
         id: "claude-code".into(),
@@ -974,7 +980,7 @@ fn empty_second_text_block_does_not_duplicate_first_streamed_block() {
         args: Vec::new(),
         env: vec![("HOME".into(), "/home/person".into())],
         watch_paths: Vec::new(),
-        dialect: Some(HarnessDialect::ClaudeCode),
+        kind: HarnessKind::ClaudeCode,
     };
     let mut h = ClaudeHarness::spawn_with_options(
         &cfg,

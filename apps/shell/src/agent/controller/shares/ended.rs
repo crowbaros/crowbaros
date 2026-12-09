@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use crate::agent::types::ErrorCode;
+
+impl Shares {
+    pub(in crate::agent::controller) fn disconnected(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+        self.unsent_attach = None;
+        self.pending_clipboard_allowance.clear();
+        self.pending_visual_allowance.clear();
+        self.pending_use_allowance.clear();
+        self.orphaned_allowances.clear();
+        if let Some(pending) = self.pending_new_thread_shares.take() {
+            effects.push(AgentEffect::RevokeShare {
+                thread: pending.pending_key,
+                kind: None,
+                target: None,
+                token: None,
+            });
+        }
+        for (key, token) in std::mem::take(&mut self.pending_once_sends) {
+            if token.is_some()
+                || (!state.has_allowance(&key.thread, key.kind, key.target.as_deref())
+                    && !self.has_allowance_holder(&key))
+            {
+                effects.push(AgentEffect::RevokeShare {
+                    thread: key.thread,
+                    kind: Some(key.kind),
+                    target: key.target,
+                    token,
+                });
+            }
+        }
+        let pending: Vec<_> = self.pending_share_answers.drain().collect();
+        for (req_id, (key, is_allowance)) in pending {
+            self.release_failed_share_card(&key, &req_id, is_allowance, true, effects);
+        }
+    }
+
+    pub(in crate::agent::controller) fn lever_refused(
+        &mut self,
+        state: &AgentState,
+        error_request: &Option<String>,
+        error_code: Option<&ErrorCode>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        if let Some(req_id) = error_request.as_deref() {
+            // Correlate request-scoped errors to their share card rather than revoking unsent composer shares.
+            if let Some((key, is_allowance)) = self.pending_share_answers.remove(req_id) {
+                let should_cleanup = !matches!(error_code, Some(ErrorCode::NotShared));
+                self.release_failed_share_card(&key, req_id, is_allowance, should_cleanup, effects);
+            }
+        } else {
+            self.revoke_unsent_shares(state, effects);
+        }
+    }
+
+    pub(in crate::agent::controller) fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
+        self.pending_once_clipboard.remove(thread);
+        self.pending_once_visual.remove(thread);
+        self.pending_once_use.remove(thread);
+        self.pending_clipboard_allowance.remove(thread);
+        self.pending_visual_allowance.remove(thread);
+        self.pending_use_allowance.remove(thread);
+        self.clipboard_attach_on_next_send.remove(thread);
+        self.visual_attach_on_next_send.remove(thread);
+        self.use_attach_on_next_send.remove(thread);
+        self.allowance_holders.retain(|key, _| key.thread != thread);
+        self.orphaned_allowances.retain(|key| key.thread != thread);
+        effects.push(AgentEffect::RevokeShare {
+            thread: thread.to_string(),
+            kind: None,
+            target: None,
+            token: None,
+        });
+    }
+
+    pub(in crate::agent::controller) fn prune_stale_visual_targets(&mut self, desktop: &Desktop) -> bool {
+        let mut changed = false;
+        let live_windows: HashSet<&str> = desktop.shareable_windows().iter().map(|w| w.id.as_str()).collect();
+        let live_displays: HashSet<&str> = desktop.shareable_displays().iter().map(String::as_str).collect();
+        let is_live = |target: &VisualShareTarget| match target {
+            VisualShareTarget::Window(id) => live_windows.contains(id.as_str()),
+            VisualShareTarget::Display(name) => live_displays.contains(name.as_str()),
+        };
+        if let Some(target) = self.new_thread_visual.target()
+            && !is_live(target)
+        {
+            self.new_thread_visual = VisualShareMode::Off;
+            changed = true;
+        }
+        if let Some(target) = self.new_thread_use.target()
+            && !is_live(target)
+        {
+            self.new_thread_use = VisualShareMode::Off;
+            changed = true;
+        }
+        if let Some(target) = self.visual_picker_target.as_ref()
+            && !is_live(target)
+        {
+            self.visual_picker_target = None;
+            changed = true;
+        }
+        let before_once = self.pending_once_visual.len();
+        self.pending_once_visual.retain(|_, target| is_live(target));
+        if self.pending_once_visual.len() != before_once {
+            changed = true;
+        }
+        let before_once_use = self.pending_once_use.len();
+        self.pending_once_use.retain(|_, target| is_live(target));
+        if self.pending_once_use.len() != before_once_use {
+            changed = true;
+        }
+        let mut stale_pending_visual = Vec::new();
+        self.pending_visual_allowance.retain(|tid, target| {
+            let keep = is_live(target);
+            if !keep {
+                stale_pending_visual.push((tid.clone(), target.clone()));
+            }
+            keep
+        });
+        let mut stale_pending_use = Vec::new();
+        self.pending_use_allowance.retain(|tid, target| {
+            let keep = is_live(target);
+            if !keep {
+                stale_pending_use.push((tid.clone(), target.clone()));
+            }
+            keep
+        });
+        let before_attach = self.visual_attach_on_next_send.len();
+        self.visual_attach_on_next_send.retain(|_, target| is_live(target));
+        if self.visual_attach_on_next_send.len() != before_attach {
+            changed = true;
+        }
+        let before_use_attach = self.use_attach_on_next_send.len();
+        self.use_attach_on_next_send.retain(|_, target| is_live(target));
+        if self.use_attach_on_next_send.len() != before_use_attach {
+            changed = true;
+        }
+        if !stale_pending_visual.is_empty() {
+            changed = true;
+            for (tid, target) in stale_pending_visual {
+                let key = AllowanceKey::visual(tid.clone(), &target);
+                self.remove_allowance_holder(&key, &AllowanceHolder::Composer);
+                self.orphaned_allowances.remove(&key);
+                if self.visual_attach_on_next_send.get(&tid) == Some(&target) {
+                    self.visual_attach_on_next_send.remove(&tid);
+                }
+            }
+        }
+        if !stale_pending_use.is_empty() {
+            changed = true;
+            for (tid, target) in stale_pending_use {
+                let key = AllowanceKey::use_target(tid.clone(), &target);
+                self.remove_allowance_holder(&key, &AllowanceHolder::Composer);
+                self.orphaned_allowances.remove(&key);
+                if self.use_attach_on_next_send.get(&tid) == Some(&target) {
+                    self.use_attach_on_next_send.remove(&tid);
+                }
+            }
+        }
+        changed
+    }
+}

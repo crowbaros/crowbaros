@@ -3,17 +3,46 @@
 use super::Store;
 use super::records::*;
 use crate::sys;
+use crowbar_protocol::lever::{ActState, QueuedState, RequestState, TurnState};
 use rusqlite::{OptionalExtension, params};
 
-/// What stands between the words before an act and the words after it in a
-/// turn's answer: the break of a paragraph.
-pub const ANSWER_BREAK: &str = "\n\n";
+pub use crowbar_protocol::lever::ANSWER_BREAK;
 
 /// An act as the record has it: its ID, its turn, its kind, title, state,
 /// and detail, and where in the answer it falls.
-type ExistingAct = (String, u64, String, String, String, Option<String>, Option<u64>);
+type ExistingAct = (String, u64, String, String, ActState, Option<String>, Option<u64>);
+
+pub(crate) struct NewQueuedTurn<'a> {
+    pub(crate) thread_id: &'a str,
+    pub(crate) turn_number: u64,
+    pub(crate) text: &'a str,
+    pub(crate) context: Option<&'a str>,
+    pub(crate) from_surface: bool,
+    pub(crate) had_shares: bool,
+    pub(crate) state: QueuedState,
+    pub(crate) now: i64,
+}
 
 impl Store {
+    pub(super) fn create_thread(&self, id: &str, thread: &NewThread<'_>, now: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO threads (id, title, cwd, harness_instance, harness_name, mode, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                params![
+                    id,
+                    thread.title,
+                    thread.cwd,
+                    thread.harness_instance,
+                    thread.harness_name,
+                    thread.mode,
+                    now
+                ],
+            )
+            .map_err(|e| format!("could not create thread: {e}"))?;
+        Ok(())
+    }
+
     /// Begins a turn with the person's message, in a new thread when
     /// `new_thread` is given. The turn, and the thread from it on, is in
     /// `mode` when one is given. All of it is saved or none of it: a thread is
@@ -91,7 +120,7 @@ impl Store {
 
     /// A thread's newest turn: its number, its state, and whether the
     /// harness began it.
-    pub fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, String, bool)>, String> {
+    pub fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, TurnState, bool)>, String> {
         self.conn
             .query_row(
                 "SELECT turn_number, state, origin = 'harness' FROM turns WHERE thread_id = ?1 \
@@ -100,7 +129,7 @@ impl Store {
                 |r| {
                     Ok((
                         r.get::<_, i64>(0)? as u64,
-                        r.get(1)?,
+                        TurnState::from(r.get::<_, String>(1)?),
                         r.get::<_, Option<bool>>(2)?.unwrap_or(false),
                     ))
                 },
@@ -193,7 +222,7 @@ impl Store {
         &self,
         thread_id: &str,
         turn_number: u64,
-        state: &str,
+        state: &TurnState,
         error: Option<&str>,
         now: i64,
     ) -> Result<(), String> {
@@ -202,11 +231,17 @@ impl Store {
             .execute(
                 "UPDATE turns SET state = ?1, error = ?2, ended_at = ?3 \
                  WHERE thread_id = ?4 AND turn_number = ?5",
-                params![state, safe_error.as_deref(), now, thread_id, turn_number as i64],
+                params![
+                    state.as_str(),
+                    safe_error.as_deref(),
+                    now,
+                    thread_id,
+                    turn_number as i64
+                ],
             )
             .map_err(|e| format!("could not finish turn: {e}"))?;
         // Only autonomous turn completions/failures mark the thread unread.
-        if matches!(state, "done" | "failed") {
+        if matches!(state, TurnState::Done | TurnState::Failed) {
             self.conn
                 .execute("UPDATE threads SET unread = 1 WHERE id = ?1", params![thread_id])
                 .map_err(|e| format!("could not mark the thread unread: {e}"))?;
@@ -299,7 +334,7 @@ impl Store {
                             r.get::<_, i64>(1)? as u64,
                             r.get(2)?,
                             r.get(3)?,
-                            r.get(4)?,
+                            ActState::from(r.get::<_, String>(4)?),
                             r.get(5)?,
                             r.get::<_, Option<i64>>(6)?.map(|at| at as u64),
                         ))
@@ -320,7 +355,7 @@ impl Store {
                             r.get::<_, i64>(1)? as u64,
                             r.get(2)?,
                             r.get(3)?,
-                            r.get(4)?,
+                            ActState::from(r.get::<_, String>(4)?),
                             r.get(5)?,
                             r.get::<_, Option<i64>>(6)?.map(|at| at as u64),
                         ))
@@ -338,7 +373,7 @@ impl Store {
         {
             let new_kind = patch.kind.map(str::to_string).unwrap_or(cur_kind);
             let new_title = safe_title.unwrap_or(cur_title);
-            let new_state = patch.state.map(str::to_string).unwrap_or(cur_state);
+            let new_state = patch.state.cloned().unwrap_or(cur_state);
             let new_detail = if patch.replace_detail || redact_existing {
                 safe_detail
             } else {
@@ -347,7 +382,7 @@ impl Store {
             self.conn
                 .execute(
                     "UPDATE acts SET kind = ?1, title = ?2, state = ?3, detail = ?4 WHERE id = ?5",
-                    params![new_kind, new_title, new_state, new_detail, id],
+                    params![new_kind, new_title, new_state.as_str(), new_detail, id],
                 )
                 .map_err(|e| format!("could not update act: {e}"))?;
             (
@@ -373,7 +408,7 @@ impl Store {
             let id = format!("act-{}", sys::random_hex(6));
             let new_kind = patch.kind.unwrap_or("other").to_string();
             let new_title = safe_title.unwrap_or_else(|| "Act".to_string());
-            let new_state = patch.state.unwrap_or("pending").to_string();
+            let new_state = patch.state.cloned().unwrap_or(ActState::Pending);
             let new_detail = safe_detail;
             let at: Option<u64> = self
                 .conn
@@ -396,7 +431,7 @@ impl Store {
                         patch.harness_call_id,
                         new_kind,
                         new_title,
-                        new_state,
+                        new_state.as_str(),
                         new_detail,
                         seq,
                         at.map(|at| at as i64)
@@ -450,18 +485,17 @@ impl Store {
     /// gives it Lever's ID. One in `state` `steering` is a message steered
     /// into the turn whose place in the queue is kept until the harness says
     /// whether it took it: it is not shown, and does not go.
-    #[allow(clippy::too_many_arguments)]
-    pub fn insert_queued(
-        &self,
-        thread_id: &str,
-        turn_number: u64,
-        text: &str,
-        context: Option<&str>,
-        from_surface: bool,
-        had_shares: bool,
-        state: &str,
-        now: i64,
-    ) -> Result<QueuedRecord, String> {
+    pub(crate) fn insert_queued(&self, queued: NewQueuedTurn<'_>) -> Result<QueuedRecord, String> {
+        let NewQueuedTurn {
+            thread_id,
+            turn_number,
+            text,
+            context,
+            from_surface,
+            had_shares,
+            state,
+            now,
+        } = queued;
         let id = format!("q-{}", sys::random_hex(6));
         self.all_or_none("queue the message", || {
             self.conn
@@ -476,7 +510,7 @@ impl Store {
                         context,
                         i64::from(from_surface),
                         i64::from(had_shares),
-                        state,
+                        state.as_str(),
                         now
                     ],
                 )
@@ -489,7 +523,7 @@ impl Store {
             context: context.and_then(|c| serde_json::from_str(c).ok()),
             from_surface,
             had_shares,
-            state: state.to_string(),
+            state,
         })
     }
 
@@ -514,7 +548,7 @@ impl Store {
                         context: raw_context.and_then(|s| serde_json::from_str(&s).ok()),
                         from_surface: r.get::<_, i64>(4)? != 0,
                         had_shares: r.get::<_, i64>(5)? != 0,
-                        state: r.get(6)?,
+                        state: QueuedState::from(r.get::<_, String>(6)?),
                     },
                 ))
             })
@@ -541,12 +575,18 @@ impl Store {
 
     /// Moves a queued message from one state to another, as from `queued` to
     /// `going` while it begins its turn, and says whether it was in the first.
-    pub fn set_queued_state(&self, thread_id: &str, id: &str, from: &str, to: &str) -> Result<bool, String> {
+    pub fn set_queued_state(
+        &self,
+        thread_id: &str,
+        id: &str,
+        from: &QueuedState,
+        to: &QueuedState,
+    ) -> Result<bool, String> {
         let moved = self
             .conn
             .execute(
                 "UPDATE queued SET state = ?4 WHERE thread_id = ?1 AND id = ?2 AND state = ?3",
-                params![thread_id, id, from, to],
+                params![thread_id, id, from.as_str(), to.as_str()],
             )
             .map_err(|e| format!("could not change the queued message: {e}"))?;
         Ok(moved > 0)
@@ -576,7 +616,7 @@ impl Store {
         Ok(waiting
             .into_iter()
             .map(|(turn, mut q)| {
-                q.state = "dropped".to_string();
+                q.state = QueuedState::Dropped;
                 (turn, q)
             })
             .collect())
@@ -644,10 +684,10 @@ impl Store {
         let safe_title = super::strip_base64_png_payloads(request.title).into_owned();
         let safe_detail = super::sanitize_act_detail_for_storage(request.detail);
         let answers = serde_json::to_string(request.answers).map_err(|e| format!("could not encode answers: {e}"))?;
-        let sanitized_questions: Vec<crowbar_ipc::protocol::RequestQuestion> = request
+        let sanitized_questions: Vec<crowbar_protocol::lever::RequestQuestion> = request
             .questions
             .iter()
-            .map(|q| crowbar_ipc::protocol::RequestQuestion {
+            .map(|q| crowbar_protocol::lever::RequestQuestion {
                 id: q.id.clone(),
                 header: q
                     .header
@@ -658,7 +698,7 @@ impl Store {
                 options: q
                     .options
                     .iter()
-                    .map(|opt| crowbar_ipc::protocol::RequestQuestionOption {
+                    .map(|opt| crowbar_protocol::lever::RequestQuestionOption {
                         id: opt.id.clone(),
                         label: super::strip_base64_png_payloads(&opt.label).into_owned(),
                         description: opt
@@ -710,7 +750,7 @@ impl Store {
             path: request.path.map(str::to_string),
             answers: request.answers.to_vec(),
             questions: sanitized_questions,
-            state: "waiting".to_string(),
+            state: RequestState::Waiting,
             answer: None,
         })
     }
@@ -721,7 +761,7 @@ impl Store {
     pub fn end_request(
         &self,
         request_id: &str,
-        state: &str,
+        state: &RequestState,
         answer: Option<&str>,
         now: i64,
     ) -> Result<Option<(String, u64, RequestRecord)>, String> {
@@ -729,7 +769,7 @@ impl Store {
             .conn
             .execute(
                 "UPDATE requests SET state = ?1, answer = ?2 WHERE id = ?3 AND state = 'waiting'",
-                params![state, answer, request_id],
+                params![state.as_str(), answer, request_id],
             )
             .map_err(|e| format!("could not end request: {e}"))?;
         if changed == 0 {
@@ -780,7 +820,7 @@ impl Store {
                         questions: questions
                             .and_then(|s| serde_json::from_str(&s).ok())
                             .unwrap_or_default(),
-                        state: r.get(10)?,
+                        state: RequestState::from(r.get::<_, String>(10)?),
                         answer: r.get(11)?,
                     },
                 ))

@@ -1,0 +1,39 @@
+//! Shared fakes for the tests that run Lever's `Service` in the test process.
+
+pub(crate) mod fake_harness;
+#[path = "../../shared/fake_root_helper.rs"]
+pub(crate) mod fake_root_helper;
+#[path = "../../shared/four_kind_crowbar.rs"]
+pub(crate) mod four_kind_crowbar;
+#[path = "../../shared/sources.rs"]
+mod sources;
+#[path = "../../shared/temp_dir.rs"]
+mod temp_dir;
+
+pub(crate) use temp_dir::TempDir;
+
+#[test]
+fn no_test_here_starts_a_process_of_its_own() {
+    let starts_one = [
+        concat!("process::", "Command"),
+        concat!("process::", "Child"),
+        concat!("process::", "{"),
+        concat!("process::", "*"),
+        concat!("Command::", "new("),
+        concat!("CARGO_BIN_", "EXE"),
+        concat!("fork", "("),
+    ];
+    let sources = sources::rust_sources(&["tests/in_process", "tests/shared"]);
+    assert!(sources.len() >= 4, "found {} source files", sources.len());
+    for (path, source) in sources {
+        for start in starts_one {
+            assert!(
+                !source.contains(start),
+                "{} has `{start}`: the service the tests here run in this program waits for every ended child of \
+                 the program that it did not start, so a test here that starts a process and waits for it finds \
+                 it already taken. A test that starts a process is one of tests/suite.",
+                path.display(),
+            );
+        }
+    }
+}

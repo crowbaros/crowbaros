@@ -1,7 +1,18 @@
 # crowbar-ipc
 
-Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base/notify`,
-`lever`, `lever/client`, `libs/crowbar-actions`, `apps/shell`, and `apps/studio-settings`):
+Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base/launcher`,
+`base/notify`, `lever`, `lever/client`, `libs/crowbar-actions`, `libs/crowbar-actions/cli`,
+`libs/crowbar-vendor-apps`, `libs/crowbar-protocol`,
+`apps/shell`, `apps/lever-settings`, and `apps/studio-settings`): the transport, the checks
+of who is at the other end of a socket, and the root helper's own wire contract.
+
+The desktop's other wire contracts (Lever's protocol, the launcher's requests,
+the notification link, and the action catalog) are
+[`crowbar-protocol`](../crowbar-protocol/README.md), which depends on this
+crate. This crate never depends on it, and `crowbar-helpers`, which holds the
+root helper, links this crate and never that one, so a change to one of those
+contracts is not compiled into the process that acts as root (`xtask` checks
+both, [the layers](../../docs/architecture.md)).
 
 - **`cgroup`**: Lever's per-thread Linux control group (cgroup v2) path
   contract and `/proc/<pid>/cgroup` parser ([ADR 0050](../../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md),
@@ -13,10 +24,10 @@ Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base
   which every Lever thread ID (`t-<12 lowercase hex digits>`) satisfies
   literally with no escaping, no `.` / `..` traversal, and no collision with
   cgroup interface files or `.probe-<pid>`. Exposes `thread_cgroup_dir`,
-  `thread_cgroup_path`, `cgroup_path_from_dir`, `thread_id_from_proc_cgroup`,
+  `cgroup_path_from_dir`, `thread_id_from_proc_cgroup_under`,
   `thread_id_from_proc_cgroup_bytes_under`, `thread_id_from_cgroup_path`,
-  `thread_id_for_pid`, `CgroupCaller`, `caller_from_proc_cgroup`,
-  `caller_for_pid_under`, `caller_for_peer_under` (using `SO_PEERPIDFD` when
+  `thread_id_for_pid_under`, `CgroupCaller`, `caller_from_proc_cgroup_under`,
+  `caller_for_peer_under` (using `SO_PEERPIDFD` when
   supported to rule out PID reuse), and `*_under` variants for custom test
   subtrees: processes in `/crowbar-lever/threads/<thread_id>` (including nested
   subgroups) map to `CgroupCaller::Thread(thread_id)` / `Some(thread_id)`,
@@ -30,21 +41,29 @@ Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base
   its path via `unshare(CLONE_NEWCGROUP)`.
 - **`frames`**: 4-byte big-endian length-prefixed JSON framing, incremental
   `FrameDecoder`, version-1 handshakes, and monotonic deadline `FramedStream`
-  I/O. (`compositor/src/frames.rs` stays independent and zero-`serde`.)
+  I/O. `version_frame` is the one builder of the frame that states a version,
+  `{"version": n}`, which each end of a channel writes first:
+  `states_version` reads its payload back, and `state_version` is the
+  blocking handshake. (`compositor/src/frames.rs` stays independent and
+  zero-`serde`.)
 - **`line`**: Bounded newline-delimited JSON request/reply exchange over Unix
-  stream sockets (`line_exchange`, `line_exchange_stream`, `write_json_line`,
-  `read_bounded_line`), with best-effort zeroing of serialized request buffers
-  before drop.
-- **`notifications`**: The versioned link from the person's notification
-  service (`base/notify`) to the shell: `ToShell`, `ToService`, `CloseReason`,
-  `Urgency`, how long a card stays (`timeout_for`, `clamp_timeout`), and
-  `clean_text`, which both ends use to bound and clean what an app sent.
-- **`peer`**: Safe `SO_PEERCRED` (`peer_cred`, `peer_uid`) and `SO_PEERPIDFD`
-  (`peer_pidfd`) peer identity lookups.
-- **`protocol`**: Strongly typed `serde` contract for Lever's surface, person,
-  and tool sockets (`ClientRequest`, `Reply`, `Event`, `ServerMessage`,
-  `DesktopContext`, `TurnWire`, `ActWire`, `RequestWire`, `SubagentWire`,
-  `Offer`, `StatusInfo`, and shared formatting/mode helpers).
+  stream sockets (`line_exchange_with_timeouts`, `line_exchange_stream`, `write_json_line`,
+  `read_bounded_line`, `read_buffered_bounded_bytes`), with best-effort zeroing of serialized request buffers
+  before drop, and the one line of JSON in and one out on the unlock helper's
+  socket and the launcher's: the 4096-byte bound (`MAX_REQUEST`),
+  `read_request_line`, `read_buffered_request_line`, `parse_request_object`,
+  and the `refusal` reply.
+- **`login`**: Whether a peer came from a login, a text console or SSH, by
+  the kernel's login user ID (`peer_login_uid`, `login_uid_from`,
+  `NO_LOGIN_UID`), which the root helper reads to tell an act off the desktop
+  (ADR 0054).
+- **`peer`**: Safe `SO_PEERCRED` (`peer_cred`, `peer_uid`), `SO_PEERPIDFD`
+  (`peer_pidfd`), and `current_euid` identity lookups.
+- **`process`**: When a process started, in clock ticks since boot, read
+  from the 22nd field of `/proc/<pid>/stat` (`start_time`, and
+  `start_time_from` for the text), so a process ID kept with it is not taken
+  for a later process with the same ID. Lever and the vendor-app installer
+  read it here.
 - **`root_helper`**: Strongly typed version-1 framed wire contract for Base's
   root helper (`/run/crowbar-root-helper/socket`, ADR 0054): `RootRequest`
   (`status`, `act`, `batch`), `RootAct` (`action`, `command`), `CallerIdentity`,
@@ -55,7 +74,44 @@ Shared local IPC primitives for CrowbarOS Rust components (`base/helpers`, `base
   names, snapshot labels, and service names (`is_valid_service_name`), and
   the services Base keeps up (`KEPT_UP_SERVICES`, `service_act_refusal`),
   which `services start` may start and `services stop` and
-  `services restart` refuse.
+  `services restart` refuse. It also holds each named act once, for the
+  helper and its callers alike: `RootAction` (the twelve thing and act
+  pairs), the argument keys, the `RootAct` constructors that build each
+  request, and the result each act answers with (`Snapshot`,
+  `SnapshotInventory`, `SnapshotChange`, `ServiceActResult`,
+  `PowerActResult`, `SoftwareResult`, `SoftwareUpdateResult`), and
+  `STORAGE_TOP`, where the snapshot helper mounts the whole of the person's
+  storage, which Studio Settings leaves out of the volumes it lists. A caller's
+  end of the socket is here once as well: `Exchange` makes the handshake at
+  the contract's version, sends one request, and reads the replies one at a
+  time (`begin`, `next_reply`, `next_reply_before`, `wait_without_limit`,
+  `answer_password`), and `BeginError` says which of the first two steps
+  failed. What a caller does with a reply, how long it waits, who it takes
+  the peer to be, and what it reports are its own: `crowbar-actions` asks
+  for a password at a terminal, and Lever refuses one.
+- **`secret`**: `Secret`, a buffer for the person's password that has all the
+  room it will ever have from the start, never moves, and is zeroed when
+  dropped, and `wipe`, which zeroes bytes with writes the compiler may not
+  leave out.
+- **`settings_bridge`**: `SOCKET_ENV`, the name of the environment variable
+  (`CROWBAR_DISPLAY_SOCKET`) that names the socket of Fulcrum's settings
+  bridge, and `DEFAULT_SOCKET_PATH`, where the socket is on Base. They are
+  here, and not in `crowbar-protocol` with the bridge's requests and replies,
+  because `crowbar-person` sets the variable for every app and is linked into
+  the root helper.
+- **`shell_control`**: `FD_ENV`, the name of the environment variable
+  (`CROWBAR_SHELL_CONTROL_FD`) in which `crowbar-shell-connect` hands the
+  shell its control channel to Fulcrum, and `adopt`, which takes the
+  descriptor that value names as the shell's socket and marks it
+  close-on-exec. It is here, and not in `crowbar-protocol`, because
+  `crowbar-helpers` sets the variable.
+- **`unlock`**: The one line of JSON the shell's lock screen writes on the
+  unlock helper's socket and the one line the helper answers (ADR 0032):
+  `UnlockRequest`, which the shell writes, `PASSWORD_FIELD`, by which the
+  helper lifts the password out of a line it wipes, and `UnlockReply`, which
+  the helper writes and the shell reads. Every message is written out once
+  in [`fixtures/unlock/`](fixtures/unlock/README.md), which the tests here,
+  the shell's, and the helper's read.
 
 ## Test
 

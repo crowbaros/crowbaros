@@ -1,0 +1,701 @@
+// SPDX-License-Identifier: MIT
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::mark::{render_mark_pill, render_mark_stop, render_root_sign};
+use crate::{
+    agent::{self, AgentEffect, AgentIntent, FocusTarget, fullscreen_mark_overlay_output},
+    compositor,
+    model::Model,
+    ui::{MARK_LAYER, layer, with_margin},
+};
+
+/// Monotonic generation bumped synchronously on the UI thread whenever the
+/// person triggers a global stop (mark Stop or `Super+Escape`), so any
+/// earlier queued `SendWithShare` / `ResumeAndSend` still waiting on the share
+/// worker cannot undo the stop by calling `resume_agent` or dispatching `send`.
+static STOP_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// The `STOP_EPOCH` the share worker last gave the Agent its hands back under.
+/// A resume checks the epoch and calls `resume_agent` holding this lock; the
+/// immediate stop calls `stop_agent` holding it too, unless a resume for a
+/// message sent after its Stop has already begun. So a resume from before a
+/// Stop never lands after it, and a Stop never lands after the person's next
+/// message gave the hands back.
+static RESUMED_EPOCH: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+/// Stops the Agent's hands across every window and interrupts every active turn
+/// when the person clicks the Stop control beside the mark.
+pub(crate) fn stop_all_from_mark(model: &Entity<Model>, cx: &mut App) {
+    log::info!("SHELL agent-mark stop=true");
+    let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::StopAllFromMark));
+    if apply_effects_from_app(model, effects, cx) {
+        cx.refresh_windows();
+    }
+}
+
+/// Turns YOLO mode off when the person clicks the YOLO state on the mark,
+/// in the bar or over a fullscreen window.
+pub(crate) fn yolo_off_from_mark(model: &Entity<Model>, cx: &mut App) {
+    log::info!("SHELL agent-mark yolo-off=true");
+    let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::SwitchYoloMode(false)));
+    if apply_effects_from_app(model, effects, cx) {
+        cx.refresh_windows();
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ShellEffect {
+    SendLeverCommand(agent::types::AgentCommand),
+    GrantShare(agent::ShareGrant),
+    RevokeShare {
+        thread: String,
+        kind: Option<compositor::ShareKind>,
+        target: Option<String>,
+        token: Option<String>,
+    },
+    BindShare {
+        from: String,
+        thread: String,
+    },
+    SendWithShare {
+        grants: Vec<agent::ShareGrant>,
+        command: agent::types::AgentCommand,
+    },
+    ResumeAndSend {
+        grants: Vec<agent::ShareGrant>,
+        command: agent::types::AgentCommand,
+    },
+    StopAgentHands,
+    Root(agent::RootOp),
+    AnswerShareWithGrant {
+        grant: Option<agent::ShareGrant>,
+        thread: String,
+        request: String,
+        answer: String,
+    },
+    LaunchSignIn,
+    LaunchSettings {
+        page: Option<String>,
+    },
+    Copy(String),
+    AgentKeyboard(bool),
+    SyncMarkOverlay,
+    SyncAgentView,
+    LogMarkChange {
+        prev: agent::Mark,
+        next: agent::Mark,
+    },
+    LogRequestAnswer(String),
+    NotifyMarkOverlay,
+    RefreshWindows,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ViewEffect {
+    SetComposerText(String),
+    SetComposerPlaceholder(String),
+    SetProjectNameText(String),
+    SetProjectFolderText(String),
+    SyncComposerMenu { list_open: bool, rail_open: bool },
+    Focus(FocusTarget),
+    ProjectFormOpened,
+    ScrollToBottom,
+    ScrollToBottomIfNearBottom,
+    ResetScroll,
+    NotifyDrawer,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RoutedEffect {
+    Shell(Box<ShellEffect>),
+    View(ViewEffect),
+}
+
+/// Exhaustively routes every `AgentEffect` to either the shell runtime or the
+/// `super::AgentSurface` view so adding a new effect is a compile error if unhandled.
+pub(super) fn classify_effect(effect: AgentEffect) -> RoutedEffect {
+    match effect {
+        AgentEffect::SendLeverCommand(cmd) => RoutedEffect::Shell(Box::new(ShellEffect::SendLeverCommand(cmd))),
+        AgentEffect::GrantShare(grant) => RoutedEffect::Shell(Box::new(ShellEffect::GrantShare(grant))),
+        AgentEffect::RevokeShare {
+            thread,
+            kind,
+            target,
+            token,
+        } => RoutedEffect::Shell(Box::new(ShellEffect::RevokeShare {
+            thread,
+            kind,
+            target,
+            token,
+        })),
+        AgentEffect::BindShare { from, thread } => {
+            RoutedEffect::Shell(Box::new(ShellEffect::BindShare { from, thread }))
+        }
+        AgentEffect::SendWithShare { grants, command } => {
+            RoutedEffect::Shell(Box::new(ShellEffect::SendWithShare { grants, command }))
+        }
+        AgentEffect::ResumeAndSend { grants, command } => {
+            RoutedEffect::Shell(Box::new(ShellEffect::ResumeAndSend { grants, command }))
+        }
+        AgentEffect::StopAgentHands => RoutedEffect::Shell(Box::new(ShellEffect::StopAgentHands)),
+        AgentEffect::Root(op) => RoutedEffect::Shell(Box::new(ShellEffect::Root(op))),
+        AgentEffect::AnswerShareWithGrant {
+            grant,
+            thread,
+            request,
+            answer,
+        } => RoutedEffect::Shell(Box::new(ShellEffect::AnswerShareWithGrant {
+            grant,
+            thread,
+            request,
+            answer,
+        })),
+        AgentEffect::LaunchSignIn => RoutedEffect::Shell(Box::new(ShellEffect::LaunchSignIn)),
+        AgentEffect::LaunchSettings { page } => RoutedEffect::Shell(Box::new(ShellEffect::LaunchSettings { page })),
+        AgentEffect::Copy(text) => RoutedEffect::Shell(Box::new(ShellEffect::Copy(text))),
+        AgentEffect::AgentKeyboard(to_surface) => RoutedEffect::Shell(Box::new(ShellEffect::AgentKeyboard(to_surface))),
+        AgentEffect::SyncMarkOverlay => RoutedEffect::Shell(Box::new(ShellEffect::SyncMarkOverlay)),
+        AgentEffect::SyncAgentView => RoutedEffect::Shell(Box::new(ShellEffect::SyncAgentView)),
+        AgentEffect::LogMarkChange { prev, next } => {
+            RoutedEffect::Shell(Box::new(ShellEffect::LogMarkChange { prev, next }))
+        }
+        AgentEffect::LogRequestAnswer(answer) => RoutedEffect::Shell(Box::new(ShellEffect::LogRequestAnswer(answer))),
+        AgentEffect::NotifyMarkOverlay => RoutedEffect::Shell(Box::new(ShellEffect::NotifyMarkOverlay)),
+        AgentEffect::RefreshWindows => RoutedEffect::Shell(Box::new(ShellEffect::RefreshWindows)),
+        AgentEffect::SetComposerText(text) => RoutedEffect::View(ViewEffect::SetComposerText(text)),
+        AgentEffect::SetComposerPlaceholder(text) => RoutedEffect::View(ViewEffect::SetComposerPlaceholder(text)),
+        AgentEffect::SetProjectNameText(text) => RoutedEffect::View(ViewEffect::SetProjectNameText(text)),
+        AgentEffect::SetProjectFolderText(text) => RoutedEffect::View(ViewEffect::SetProjectFolderText(text)),
+        AgentEffect::SyncComposerMenu { list_open, rail_open } => {
+            RoutedEffect::View(ViewEffect::SyncComposerMenu { list_open, rail_open })
+        }
+        AgentEffect::Focus(target) => RoutedEffect::View(ViewEffect::Focus(target)),
+        AgentEffect::ProjectFormOpened => RoutedEffect::View(ViewEffect::ProjectFormOpened),
+        AgentEffect::ScrollToBottom => RoutedEffect::View(ViewEffect::ScrollToBottom),
+        AgentEffect::ScrollToBottomIfNearBottom => RoutedEffect::View(ViewEffect::ScrollToBottomIfNearBottom),
+        AgentEffect::ResetScroll => RoutedEffect::View(ViewEffect::ResetScroll),
+        AgentEffect::NotifyDrawer => RoutedEffect::View(ViewEffect::NotifyDrawer),
+    }
+}
+
+/// Runs every Fulcrum Share mutation (`grant_share`, `revoke_share`,
+/// `bind_share`) and Share-coupled Lever dispatch in strict FIFO order on one
+/// dedicated worker thread so rapid toggle/send/cancel actions never overtake
+/// one another.
+fn enqueue_share_work(work: impl FnOnce() + Send + 'static) {
+    use std::sync::{OnceLock, mpsc};
+    type Task = Box<dyn FnOnce() + Send + 'static>;
+    static SHARE_TX: OnceLock<mpsc::Sender<Task>> = OnceLock::new();
+    let tx = SHARE_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Task>();
+        let _ = std::thread::Builder::new()
+            .name("crowbar-share-worker".into())
+            .spawn(move || {
+                while let Ok(task) = rx.recv() {
+                    task();
+                }
+            });
+        tx
+    });
+    let _ = tx.send(Box::new(work));
+}
+
+fn share_kind_noun(kind: compositor::ShareKind) -> &'static str {
+    match kind {
+        compositor::ShareKind::Window | compositor::ShareKind::UseWindow => "window",
+        compositor::ShareKind::Display | compositor::ShareKind::UseDisplay => "display",
+        compositor::ShareKind::Clipboard => "clipboard",
+    }
+}
+
+fn apply_grants(
+    compositor: &compositor::CompositorClient,
+    tx: &crate::events::Sender,
+    grants: &[agent::ShareGrant],
+) -> bool {
+    if grants.len() == 1 {
+        let grant = &grants[0];
+        if let Err(err) = compositor.grant_share(
+            &grant.thread,
+            grant.kind,
+            grant.target.as_deref(),
+            grant.scope,
+            grant.token.as_deref(),
+        ) {
+            let noun = share_kind_noun(grant.kind);
+            log::warn!("Grant share before send failed ({noun}): {err}");
+            let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                thread: Some(grant.thread.clone()),
+                request: None,
+                kind: Some(grant.kind),
+                target: grant.target.clone(),
+                message: format!("Could not share {noun}: {err}"),
+            });
+            return false;
+        }
+    } else if grants.len() > 1 {
+        let thread = grants[0].thread.clone();
+        let clipboard = grants.iter().find(|g| g.kind == compositor::ShareKind::Clipboard);
+        let visual = grants
+            .iter()
+            .find(|g| matches!(g.kind, compositor::ShareKind::Window | compositor::ShareKind::Display));
+        let use_grant = grants.iter().find(|g| g.kind.is_use());
+        if let Err(err) = compositor.grant_shares(
+            &thread,
+            &compositor::SharesGrantRequest {
+                clipboard_scope: clipboard.map(|c| c.scope),
+                clipboard_token: clipboard.and_then(|c| c.token.as_deref()),
+                visual_kind: visual.map(|v| v.kind),
+                visual_target: visual.and_then(|v| v.target.as_deref()),
+                visual_scope: visual.map(|v| v.scope),
+                visual_token: visual.and_then(|v| v.token.as_deref()),
+                use_kind: use_grant.map(|u| u.kind),
+                use_target: use_grant.and_then(|u| u.target.as_deref()),
+                use_scope: use_grant.map(|u| u.scope),
+                use_token: use_grant.and_then(|u| u.token.as_deref()),
+            },
+        ) {
+            log::warn!("Batch grant shares before send failed: {err}");
+            let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                thread: Some(thread),
+                request: None,
+                kind: None,
+                target: None,
+                message: format!("Could not share with this thread: {err}"),
+            });
+            return false;
+        }
+    }
+    true
+}
+
+const STOPPED_BEFORE_SEND: &str = "The Agent was stopped before this message was sent. Send it again to carry on.";
+
+/// Tells the controller a queued send never reached Lever, so the composer
+/// stops waiting and the person can send it again.
+fn not_sent(tx: &crate::events::Sender, message: &str) {
+    let _ = tx.send(crate::events::Event::SendNotSent(message.to_string()));
+}
+
+/// Executes one shell-level (non-drawer-view) effect. Returns `true` when
+/// windows should be refreshed.
+pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, cx: &mut App) -> bool {
+    match effect {
+        ShellEffect::SendLeverCommand(cmd) => {
+            if let Some(tx) = model.read(cx).agent_tx.clone() {
+                tx.dispatch(cmd);
+            }
+            false
+        }
+        ShellEffect::GrantShare(grant) => {
+            let (compositor, tx) = {
+                let m = model.read(cx);
+                (m.compositor.clone(), m.tx.clone())
+            };
+            enqueue_share_work(move || {
+                if let Err(err) = compositor.grant_share(
+                    &grant.thread,
+                    grant.kind,
+                    grant.target.as_deref(),
+                    grant.scope,
+                    grant.token.as_deref(),
+                ) {
+                    let noun = share_kind_noun(grant.kind);
+                    log::warn!("Grant share failed ({noun}): {err}");
+                    let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                        thread: Some(grant.thread),
+                        request: None,
+                        kind: Some(grant.kind),
+                        target: grant.target,
+                        message: format!("Could not share {noun}: {err}"),
+                    });
+                }
+            });
+            false
+        }
+        ShellEffect::RevokeShare {
+            thread,
+            kind,
+            target,
+            token,
+        } => {
+            let compositor = model.read(cx).compositor.clone();
+            enqueue_share_work(move || {
+                if let Err(err) = compositor.revoke_share(&thread, kind, target.as_deref(), token.as_deref()) {
+                    log::warn!("Revoke share failed: {err}");
+                }
+            });
+            false
+        }
+        ShellEffect::Root(op) => {
+            let (compositor, tx) = {
+                let m = model.read(cx);
+                (m.compositor.clone(), m.tx.clone())
+            };
+            // Serialize on the share worker so root asks stay ordered behind prior share grants.
+            enqueue_share_work(move || {
+                let (result, what) = match &op {
+                    agent::RootOp::AskYoloMode => (compositor.ask_yolo_mode(), "ask for YOLO mode"),
+                    agent::RootOp::YoloModeOff => (compositor.yolo_mode_off(), "turn YOLO mode off"),
+                    agent::RootOp::AskRootAllowance(thread) => (
+                        compositor.ask_root_allowance(thread),
+                        "ask to let this thread act as root",
+                    ),
+                    agent::RootOp::EndRootAllowance(thread) => (
+                        compositor.end_root_allowance(thread),
+                        "end this thread's root allowance",
+                    ),
+                };
+                log::info!("SHELL root op={op:?} ok={}", result.is_ok());
+                if let Err(err) = result {
+                    log::warn!("Could not {what}: {err}");
+                    let _ = tx.send(crate::events::Event::RootAskFailed(format!("Could not {what}: {err}")));
+                }
+            });
+            false
+        }
+        ShellEffect::BindShare { from, thread } => {
+            let (compositor, tx) = {
+                let m = model.read(cx);
+                (m.compositor.clone(), m.tx.clone())
+            };
+            enqueue_share_work(move || {
+                if let Err(err) = compositor.bind_share(&from, &thread) {
+                    log::warn!("Bind share failed: {err}; revoking pending share key");
+                    let _ = compositor.revoke_share(&from, None, None, None);
+                    let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                        thread: Some(thread),
+                        request: None,
+                        kind: None,
+                        target: None,
+                        message: format!("Could not keep share allowance: {err}"),
+                    });
+                }
+            });
+            false
+        }
+        ShellEffect::SendWithShare { grants, command } => {
+            let epoch = STOP_EPOCH.load(Ordering::Acquire);
+            let (compositor, agent_tx, tx) = {
+                let m = model.read(cx);
+                (m.compositor.clone(), m.agent_tx.clone(), m.tx.clone())
+            };
+            enqueue_share_work(move || {
+                if STOP_EPOCH.load(Ordering::Acquire) != epoch {
+                    return not_sent(&tx, STOPPED_BEFORE_SEND);
+                }
+                if !apply_grants(&compositor, &tx, &grants) {
+                    return;
+                }
+                if STOP_EPOCH.load(Ordering::Acquire) != epoch {
+                    return not_sent(&tx, STOPPED_BEFORE_SEND);
+                }
+                if let Some(agent_tx) = agent_tx {
+                    agent_tx.dispatch(command);
+                }
+            });
+            false
+        }
+        ShellEffect::ResumeAndSend { grants, command } => {
+            let epoch = STOP_EPOCH.load(Ordering::Acquire);
+            let (compositor, agent_tx, tx) = {
+                let m = model.read(cx);
+                (m.compositor.clone(), m.agent_tx.clone(), m.tx.clone())
+            };
+            enqueue_share_work(move || {
+                if STOP_EPOCH.load(Ordering::Acquire) != epoch {
+                    return not_sent(&tx, STOPPED_BEFORE_SEND);
+                }
+                // Apply share grants before resuming hands so a grant failure leaves hands stopped.
+                if !apply_grants(&compositor, &tx, &grants) {
+                    return;
+                }
+                // Abort send if Fulcrum still holds the Agent's hands, or its inputs will be refused.
+                let resumed = {
+                    let mut resumed_epoch = RESUMED_EPOCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if STOP_EPOCH.load(Ordering::Acquire) != epoch {
+                        return not_sent(&tx, STOPPED_BEFORE_SEND);
+                    }
+                    *resumed_epoch = epoch;
+                    compositor.resume_agent()
+                };
+                if let Err(err) = resumed {
+                    log::warn!("Resume agent hands before send failed: {err}");
+                    return not_sent(&tx, &format!("Could not give the Agent its hands back: {err}"));
+                }
+                if STOP_EPOCH.load(Ordering::Acquire) != epoch {
+                    return not_sent(&tx, STOPPED_BEFORE_SEND);
+                }
+                if let Some(agent_tx) = agent_tx {
+                    agent_tx.dispatch(command);
+                }
+            });
+            false
+        }
+        ShellEffect::StopAgentHands => {
+            let stop_epoch = STOP_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+            let (compositor, agent_tx) = {
+                let m = model.read(cx);
+                (m.compositor.clone(), m.agent_tx.clone())
+            };
+            // Stop immediately (not behind slow share work) and again on the worker so queued resumes/sends cannot override it.
+            let now = compositor.clone();
+            std::thread::spawn(move || {
+                let resumed_epoch = RESUMED_EPOCH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if *resumed_epoch < stop_epoch
+                    && let Err(err) = now.stop_agent()
+                {
+                    log::warn!("Stop agent hands failed: {err}");
+                }
+                drop(resumed_epoch);
+            });
+            if let Some(agent_tx) = &agent_tx {
+                agent_tx.dispatch(agent::types::AgentCommand::StopAll);
+            }
+            enqueue_share_work(move || {
+                if let Err(err) = compositor.stop_agent() {
+                    log::warn!("Stop agent hands failed: {err}");
+                }
+                if let Some(agent_tx) = agent_tx {
+                    agent_tx.dispatch(agent::types::AgentCommand::StopAll);
+                }
+            });
+            false
+        }
+        ShellEffect::AnswerShareWithGrant {
+            grant,
+            thread,
+            request,
+            answer,
+        } => {
+            let (compositor, agent_tx, tx) = {
+                let m = model.read(cx);
+                (m.compositor.clone(), m.agent_tx.clone(), m.tx.clone())
+            };
+            enqueue_share_work(move || {
+                if let Some(grant) = grant
+                    && let Err(err) = compositor.grant_share(
+                        &grant.thread,
+                        grant.kind,
+                        grant.target.as_deref(),
+                        grant.scope,
+                        grant.token.as_deref(),
+                    )
+                {
+                    let noun = share_kind_noun(grant.kind);
+                    log::warn!("Grant share before answering card failed ({noun}): {err}");
+                    let _ = tx.send(crate::events::Event::ShareGrantFailed {
+                        thread: Some(grant.thread),
+                        request: Some(request),
+                        kind: Some(grant.kind),
+                        target: grant.target,
+                        message: format!("Could not share {noun}: {err}"),
+                    });
+                    return;
+                }
+                if let Some(agent_tx) = agent_tx {
+                    agent_tx.dispatch(agent::types::AgentCommand::AnswerShare {
+                        thread,
+                        request,
+                        answer,
+                    });
+                }
+            });
+            false
+        }
+        ShellEffect::LaunchSignIn => {
+            let (launcher, compositor, tx) = {
+                let m = model.read(cx);
+                (m.launcher_client.clone(), m.compositor.clone(), m.tx.carrying())
+            };
+            launcher.launch_agent_sign_in(compositor, tx);
+            false
+        }
+        ShellEffect::LaunchSettings { page } => {
+            let (launcher, compositor, tx) = {
+                let m = model.read(cx);
+                (m.launcher_client.clone(), m.compositor.clone(), m.tx.carrying())
+            };
+            launcher.launch_lever_settings(page.as_deref(), compositor, tx);
+            false
+        }
+        ShellEffect::Copy(text) => {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            log::info!("SHELL agent-thread copied=true");
+            false
+        }
+        ShellEffect::AgentKeyboard(to_surface) => {
+            model.read(cx).compositor.agent_keyboard(to_surface);
+            false
+        }
+        ShellEffect::SyncMarkOverlay => sync_mark_overlay(model, cx),
+        ShellEffect::SyncAgentView => {
+            super::sync_agent_view(model, cx);
+            false
+        }
+        ShellEffect::LogMarkChange { prev, next } => {
+            log::info!("SHELL agent-mark state={} prev={}", next.label(), prev.label());
+            false
+        }
+        ShellEffect::LogRequestAnswer(answer) => {
+            log::info!("SHELL agent-request answer={answer}");
+            false
+        }
+        ShellEffect::NotifyMarkOverlay => {
+            let overlay = model
+                .read(cx)
+                .mark_overlay
+                .as_ref()
+                .and_then(|(w, _)| w.downcast::<MarkOverlay>());
+            if let Some(w) = overlay {
+                let _ = w.update(cx, |_, _, cx| cx.notify());
+            }
+            false
+        }
+        ShellEffect::RefreshWindows => true,
+    }
+}
+
+/// Applies effects emitted outside `super::AgentSurface` (e.g. from Lever events or
+/// summon gestures). Returns `true` when GPUI windows should be refreshed.
+pub(crate) fn apply_effects_from_app(model: &Entity<Model>, effects: Vec<AgentEffect>, cx: &mut App) -> bool {
+    let mut refresh = false;
+    for effect in effects {
+        match classify_effect(effect) {
+            RoutedEffect::View(view_effect) => {
+                if let Some(w) = agent_window(model.read(cx)) {
+                    let _ = w.update(cx, |view, w, cx| view.apply_view_effect(view_effect, Some(w), cx));
+                }
+            }
+            RoutedEffect::Shell(shell_effect) => {
+                if execute_shell_effect(model, *shell_effect, cx) {
+                    refresh = true;
+                }
+            }
+        }
+    }
+    refresh
+}
+
+pub(crate) struct MarkOverlay {
+    pub(crate) model: Entity<Model>,
+}
+
+impl Render for MarkOverlay {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let m = self.model.read(cx);
+        let p = m.palette();
+        let mark_state = m.agent.state().mark();
+        let show_stop = m.agent.state().mark_shows_stop();
+        let mark_highlight = m.agent.state().mark_highlighted();
+        let pill = render_mark_pill(mark_state, mark_highlight, p);
+        let root_sign = m.agent.state().root_sign();
+        let agent_view = m.agent_view.clone();
+        // Measure the overlay's own display width first because it may be on another display than the bar.
+        let display_width = window
+            .display(cx)
+            .map(|display| display.bounds().size.width.into())
+            .or_else(|| agent_view.lock().ok().map(|v| v.bar_width))
+            .unwrap_or(0.);
+        let overlay_w: f32 = window.viewport_size().width.into();
+        let offset_x = (display_width - overlay_w - 12.).max(0.);
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_end()
+            .font_family("Manrope")
+            .when(pill.is_some() || root_sign.is_some(), |d| {
+                d.child(
+                    div()
+                        .px(px(4.))
+                        .py(px(3.))
+                        .rounded(px(7.))
+                        .bg(rgb(p.canvas))
+                        .border_1()
+                        .border_color(rgb(p.line))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .when_some(root_sign, |row, sign| {
+                            row.child(
+                                render_root_sign(sign, p, Some((agent_view.clone(), offset_x, 8.))).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        if sign == agent::RootSign::Yolo {
+                                            yolo_off_from_mark(&this.model, cx);
+                                        }
+                                    }),
+                                ),
+                            )
+                        })
+                        .when_some(pill, gpui::ParentElement::child)
+                        .when(show_stop, |row| {
+                            row.child(
+                                render_mark_stop(p, Some((agent_view.clone(), offset_x, 8.)))
+                                    .on_click(cx.listener(|this, _, _, cx| stop_all_from_mark(&this.model, cx))),
+                            )
+                        }),
+                )
+            })
+    }
+}
+
+/// Opens, moves, or removes the floating fullscreen mark overlay to match
+/// whether a fullscreen window is covering the bar while the mark is active.
+pub(crate) fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
+    let (want_output, existing_output, mark) = {
+        let m = model.read(cx);
+        // A popped-out window does not cover a fullscreen window like the drawer, so keep showing the mark.
+        let drawer_shows = m.agent_window.is_some() && !m.drawer_place.popped;
+        let effective_mark = m.agent.state().effective_mark();
+        let want =
+            fullscreen_mark_overlay_output(effective_mark, m.agent.state().root_sign(), &m.snapshot, drawer_shows);
+        let existing = m.mark_overlay.as_ref().map(|(_, out)| out.clone());
+        (want, existing, effective_mark)
+    };
+    let mut overlay_changed = false;
+    if want_output != existing_output {
+        if let Some((w, _)) = model.update(cx, |m, _| m.mark_overlay.take()) {
+            log::info!("SHELL agent-mark overlay=false state={}", mark.label());
+            let _ = w.update(cx, |_, w, _| w.remove_window());
+            overlay_changed = true;
+        }
+        if let Some(target_output) = want_output {
+            let overlay_model = model.clone();
+            match cx.open_window(
+                with_margin(
+                    layer(
+                        MARK_LAYER,
+                        Layer::Overlay,
+                        Anchor::TOP | Anchor::RIGHT,
+                        super::MARK_OVERLAY_WIDTH,
+                        28.,
+                        Some(-1.),
+                        KeyboardInteractivity::None,
+                    ),
+                    (px(8.), px(12.), px(0.), px(0.)),
+                ),
+                move |_, cx| cx.new(|_| MarkOverlay { model: overlay_model }),
+            ) {
+                Ok(w) => {
+                    log::info!(
+                        "SHELL agent-mark overlay=true output={} state={}",
+                        target_output,
+                        mark.label()
+                    );
+                    model.update(cx, |m, _| m.mark_overlay = Some((w.into(), target_output)));
+                    overlay_changed = true;
+                }
+                Err(e) => log::error!("Opening the Agent mark overlay: {e}"),
+            }
+        }
+    }
+    super::sync_agent_view(model, cx);
+    overlay_changed
+}
+
+/// The Agent's surface, while it is up.
+pub(crate) fn agent_window(model: &Model) -> Option<WindowHandle<super::AgentSurface>> {
+    model.agent_window.and_then(|window| window.downcast())
+}

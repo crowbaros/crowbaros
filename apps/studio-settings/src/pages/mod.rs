@@ -1,61 +1,57 @@
 // SPDX-License-Identifier: MIT
 //! Page registry, narrow [`SettingsPage`] contract, and injected OS [`Backends`].
 
-pub mod about;
-pub mod appearance;
-pub mod bluetooth;
-pub mod common;
-pub mod default_apps;
-pub mod displays;
-pub mod input;
-pub mod network;
-pub mod power;
-pub mod sound;
-pub mod storage;
+pub(crate) mod about;
+pub(crate) mod appearance;
+pub(crate) mod bluetooth;
+pub(crate) mod common;
+pub(crate) mod default_apps;
+pub(crate) mod displays;
+pub(crate) mod input;
+pub(crate) mod network;
+pub(crate) mod power;
+pub(crate) mod sound;
+pub(crate) mod storage;
 
 use crate::Settings;
 use crate::bluetooth::{BluetoothBackend, SystemBluetoothBackend};
 use crate::default_apps::DefaultAppsPaths;
 use crate::fulcrum::{FulcrumControl, SocketFulcrumControl};
 use crate::network::{NetworkBackend, SystemNetworkBackend};
-use crate::session;
 use crate::sound::{AudioBackend, SystemAudioBackend};
 use crate::storage::{self as storage_info, StorageReport};
 use crate::system_info::{self, SystemSummary};
 use crate::theme::Palette;
-use crowbar_actions::appearance::{AppearancePaths, Motion};
+use crowbar_actions::appearance::AppearancePaths;
 use crowbar_actions::fulcrum::{FulcrumBridge, SocketFulcrumBridge};
 use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
 use gpui::{Context, Div, Window};
 use std::sync::Arc;
 
-pub type MotionConnector = Arc<dyn Fn() -> Result<Box<dyn Motion>, String> + Send + Sync>;
-pub type StorageCollector = Arc<dyn Fn() -> Result<StorageReport, String> + Send + Sync>;
-pub type SystemInfoCollector = Arc<dyn Fn() -> SystemSummary + Send + Sync>;
+pub(crate) type StorageCollector = Arc<dyn Fn() -> Result<StorageReport, String> + Send + Sync>;
+pub(crate) type SystemInfoCollector = Arc<dyn Fn() -> SystemSummary + Send + Sync>;
 
 /// Injected OS ports used across Studio Settings pages.
-pub struct Backends {
-    pub fulcrum: Arc<dyn FulcrumControl>,
-    pub settings_bridge: Arc<dyn FulcrumBridge>,
-    pub network: Arc<dyn NetworkBackend>,
-    pub bluetooth: Arc<dyn BluetoothBackend>,
-    pub audio: Arc<dyn AudioBackend>,
-    pub motion_connect: MotionConnector,
-    pub collect_storage: StorageCollector,
-    pub collect_system_info: SystemInfoCollector,
-    pub default_apps_paths: DefaultAppsPaths,
+pub(crate) struct Backends {
+    pub(crate) fulcrum: Arc<dyn FulcrumControl>,
+    pub(crate) settings_bridge: Arc<dyn FulcrumBridge>,
+    pub(crate) network: Arc<dyn NetworkBackend>,
+    pub(crate) bluetooth: Arc<dyn BluetoothBackend>,
+    pub(crate) audio: Arc<dyn AudioBackend>,
+    pub(crate) collect_storage: StorageCollector,
+    pub(crate) collect_system_info: SystemInfoCollector,
+    pub(crate) default_apps_paths: DefaultAppsPaths,
 }
 
 impl Backends {
-    pub fn system() -> Self {
+    pub(crate) fn system() -> Self {
         Self {
             fulcrum: Arc::new(SocketFulcrumControl::from_env()),
             settings_bridge: Arc::new(SocketFulcrumBridge::from_env()),
             network: Arc::new(SystemNetworkBackend),
             bluetooth: Arc::new(SystemBluetoothBackend),
             audio: Arc::new(SystemAudioBackend),
-            motion_connect: Arc::new(|| session::Session::connect().map(|s| Box::new(s) as Box<dyn Motion>)),
             collect_storage: Arc::new(storage_info::collect),
             collect_system_info: Arc::new(system_info::collect),
             default_apps_paths: DefaultAppsPaths::for_user(),
@@ -64,7 +60,7 @@ impl Backends {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PageId {
+pub(crate) enum PageId {
     Appearance,
     Displays,
     Network,
@@ -78,7 +74,7 @@ pub enum PageId {
 }
 
 impl PageId {
-    pub const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Appearance,
         Self::Displays,
         Self::Network,
@@ -91,7 +87,7 @@ impl PageId {
         Self::Storage,
     ];
 
-    pub fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         match self {
             Self::Appearance => 0,
             Self::Displays => 1,
@@ -106,7 +102,7 @@ impl PageId {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Appearance => "Appearance",
             Self::Displays => "Displays",
@@ -123,13 +119,13 @@ impl PageId {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FooterMode {
+pub(crate) enum FooterMode {
     SaveUndo,
     Refresh,
 }
 
 /// Narrow contract every Studio Settings page implements for `main.rs` chrome.
-pub trait SettingsPage {
+pub(crate) trait SettingsPage {
     fn on_enter(&mut self, _cx: &mut Context<Settings>) {}
     fn on_leave(&mut self, _cx: &mut Context<Settings>) {}
     fn prepare_render(&mut self, _p: Palette, _cx: &mut Context<Settings>) {}
@@ -176,25 +172,30 @@ pub trait SettingsPage {
 }
 
 /// Owns all page-scoped modules and dispatches narrow [`SettingsPage`] calls.
-pub struct Pages {
-    pub appearance: appearance::AppearancePage,
-    pub displays: displays::DisplaysPage,
-    pub network: network::NetworkPage,
-    pub sound: sound::SoundPage,
-    pub bluetooth: bluetooth::BluetoothPage,
-    pub input: input::InputPage,
-    pub power: power::PowerPage,
-    pub default_apps: default_apps::DefaultAppsPage,
-    pub storage: storage::StoragePage,
-    pub about: about::AboutPage,
+pub(crate) struct Pages {
+    pub(crate) appearance: appearance::AppearancePage,
+    pub(crate) displays: displays::DisplaysPage,
+    pub(crate) network: network::NetworkPage,
+    pub(crate) sound: sound::SoundPage,
+    pub(crate) bluetooth: bluetooth::BluetoothPage,
+    pub(crate) input: input::InputPage,
+    pub(crate) power: power::PowerPage,
+    pub(crate) default_apps: default_apps::DefaultAppsPage,
+    pub(crate) storage: storage::StoragePage,
+    pub(crate) about: about::AboutPage,
 }
 
 impl Pages {
-    pub fn new(paths: AppearancePaths, backends: Backends, window: &mut Window, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(
+        paths: AppearancePaths,
+        backends: Backends,
+        window: &mut Window,
+        cx: &mut Context<Settings>,
+    ) -> Self {
         let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
         let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
         Self {
-            appearance: appearance::AppearancePage::new(paths, backends.motion_connect, cx),
+            appearance: appearance::AppearancePage::new(paths, cx),
             displays: displays::DisplaysPage::new(backends.fulcrum, cx),
             network: network::NetworkPage::new(backends.network, window, cx),
             sound: sound::SoundPage::new(backends.audio, cx),
@@ -207,7 +208,7 @@ impl Pages {
         }
     }
 
-    pub fn active(&self, page: PageId) -> &dyn SettingsPage {
+    pub(crate) fn active(&self, page: PageId) -> &dyn SettingsPage {
         match page {
             PageId::Appearance => &self.appearance,
             PageId::Displays => &self.displays,
@@ -222,7 +223,7 @@ impl Pages {
         }
     }
 
-    pub fn active_mut(&mut self, page: PageId) -> &mut dyn SettingsPage {
+    pub(crate) fn active_mut(&mut self, page: PageId) -> &mut dyn SettingsPage {
         match page {
             PageId::Appearance => &mut self.appearance,
             PageId::Displays => &mut self.displays,
@@ -237,11 +238,11 @@ impl Pages {
         }
     }
 
-    pub fn has_unsaved_edits(&self) -> bool {
+    pub(crate) fn has_unsaved_edits(&self) -> bool {
         PageId::ALL.iter().any(|&id| self.active(id).has_unsaved_edits())
     }
 
-    pub fn any_save_busy(&self) -> bool {
+    pub(crate) fn any_save_busy(&self) -> bool {
         PageId::ALL.iter().any(|&id| self.active(id).blocks_close())
     }
 }

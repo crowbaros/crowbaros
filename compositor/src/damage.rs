@@ -5,7 +5,7 @@
 //! surface that moved, appeared, or went damages where it was and where it
 //! is; so does a frame that changed colour. A surface that only committed
 //! damages what its commits damaged, as its client said, or all of it where
-//! the commits do not say (see `surface.rs`). Elements that changed places
+//! the commits do not say (see `surface/commit.rs`). Elements that changed places
 //! in the order damage both places. An output that changed size or
 //! background is damaged whole.
 //!
@@ -14,30 +14,19 @@
 //! damage of every frame since: the tracker keeps the last few frames'
 //! damage, and a buffer older than those is drawn whole.
 
-use std::collections::VecDeque;
-
 use crate::{
     State,
     geometry::Rect,
-    scene::{Element, Scene},
+    model::{
+        damage::{DamageTracker, Drawn},
+        scene::{Element, Scene},
+    },
 };
 
 /// How many frames' damage is kept.
 const HISTORY: usize = 4;
 /// Damage of more rectangles than this is drawn as one, around them all.
 const MAX_RECTS: usize = 16;
-
-/// An element as drawn: for a surface, with the count of its commits then.
-type Drawn = (Element, u64);
-
-/// What one output's frames changed.
-#[derive(Clone, Default)]
-pub(crate) struct DamageTracker {
-    /// The last scene drawn: its size, background, and elements.
-    last: Option<((i32, i32), u32, Vec<Drawn>)>,
-    /// Each frame's damage, the newest first.
-    history: VecDeque<Vec<Rect>>,
-}
 
 impl DamageTracker {
     /// Whether a scene differs from the last one drawn, so that it must be
@@ -86,7 +75,7 @@ impl DamageTracker {
 /// it shows.
 fn commits_of(state: &State, element: &Element) -> u64 {
     match element {
-        Element::Surface { surface, .. } => state.surfaces.get(surface).map_or(0, |surface| surface.commits),
+        Element::Surface { surface, .. } => state.surface(*surface).map_or(0, |surface| surface.commits),
         Element::Solid { .. }
         | Element::Cursor { .. }
         | Element::AgentPointer { .. }
@@ -111,12 +100,12 @@ fn rect_of(element: &Element) -> Rect {
 type Damaged = Option<(Vec<Rect>, (i32, i32))>;
 
 /// A surface's damage since a count of its commits.
-type Since<'a> = &'a dyn Fn(crate::surface::SurfaceId, u64) -> Damaged;
+type Since<'a> = &'a dyn Fn(crate::model::ids::SurfaceId, u64) -> Damaged;
 
 /// A surface's damage since a count of its commits, from the state.
-fn since(state: &State) -> impl Fn(crate::surface::SurfaceId, u64) -> Damaged + '_ {
+fn since(state: &State) -> impl Fn(crate::model::ids::SurfaceId, u64) -> Damaged + '_ {
     |surface, commits| {
-        let surface = state.surfaces.get(&surface)?;
+        let surface = state.surface(surface)?;
         Some((surface.damage_since(commits)?, surface.current.size()))
     }
 }

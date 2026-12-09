@@ -4,10 +4,11 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
-description = "Shared CrowbarOS filesystem helpers: private atomic XDG config writes, bounded O_NONBLOCK regular-file reads, and file:// URI decoding"
+description = "Shared CrowbarOS filesystem helpers: private atomic XDG config writes, bounded O_NONBLOCK regular-file reads, file:// URI decoding, and the inotify wrapper"
 
 [dependencies]
-libc = "0.2"
+libc = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
 
 [lints]
 workspace = true

@@ -21,10 +21,13 @@
 //! does. `crowbar-unlock hash PASSWORD` prints a hash for /etc/shadow, as the
 //! image build sets the lab's password.
 
-use crate::{crypt, keyring, launcher::app, request, sys};
-use crowbar_ipc::{frames, line::zeroize_bytes};
-use serde_json::{Value, json};
-use std::io::{Read, Write};
+use crate::{crypt, keyring, sys};
+use crowbar_ipc::unlock::{PASSWORD_FIELD, UnlockReply};
+use crowbar_ipc::{frames, line, secret::wipe};
+use crowbar_person::app_environment;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use std::io::Read;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::Arc;
@@ -37,10 +40,10 @@ const COMPOSITOR: &str = "/run/crowbar-trusted/unlock/compositor";
 const SHELL: &str = "crowbar-shell";
 const WRONG_PAUSE: Duration = Duration::from_secs(2);
 
-pub const MAX_PASSWORD: usize = 1024;
+const MAX_PASSWORD: usize = 1024;
 
 /// What the helper asks of the system, so a test can stand in for it.
-pub trait Authority {
+trait Authority {
     /// The person's password hash from /etc/shadow, or None when there is no
     /// person's account.
     fn stored_hash(&self) -> Option<Vec<u8>>;
@@ -55,14 +58,14 @@ pub trait Authority {
 }
 
 /// Unlocks the person's keyring with a password, on a thread of its own.
-pub type Keyring = Arc<dyn Fn(&Password) -> Result<(), String> + Send + Sync>;
+type Keyring = Arc<dyn Fn(&Password) -> Result<(), String> + Send + Sync>;
 
 /// A password the shell sent, cleared from memory when dropped.
-pub struct Password(String);
+struct Password(String);
 
 impl Password {
     /// The password, to check or to hand on.
-    pub fn as_str(&self) -> &str {
+    fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -70,39 +73,17 @@ impl Password {
 impl Drop for Password {
     fn drop(&mut self) {
         let mut bytes = std::mem::take(&mut self.0).into_bytes();
-        zeroize_bytes(&mut bytes);
+        wipe(&mut bytes);
     }
-}
-
-/// Whether the password matches the stored hash. A locked or empty field
-/// matches nothing: `!`, `*`, or nothing at all.
-pub fn password_matches(password: &[u8], stored: Option<&[u8]>) -> bool {
-    match stored {
-        Some(stored) if !stored.is_empty() && !stored.starts_with(b"!") && !stored.starts_with(b"*") => {
-            crypt::matches(password, stored)
-        }
-        _ => false,
-    }
-}
-
-/// The hash /etc/shadow's contents hold for this account.
-pub fn shadow_hash(shadow: &[u8], account: &str) -> Option<Vec<u8>> {
-    shadow.split(|&b| b == b'\n').find_map(|line| {
-        let mut fields = line.split(|&b| b == b':');
-        (fields.next()? == account.as_bytes())
-            .then(|| fields.next())
-            .flatten()
-            .map(<[u8]>::to_vec)
-    })
 }
 
 /// The password in one request line, which is cleared once read.
 fn read_password(stream: &mut impl Read) -> Result<Password, String> {
-    let mut line = request::read_line(stream, request::MAX_REQUEST)?;
-    let parsed = request::parse_object(&line);
-    zeroize_bytes(&mut line);
+    let mut request = line::read_request_line(stream, line::MAX_REQUEST)?;
+    let parsed = line::parse_request_object(&request);
+    wipe(&mut request);
     let mut request = parsed?;
-    let password = match request.remove("password") {
+    let password = match request.remove(PASSWORD_FIELD) {
         Some(Value::String(password)) => Password(password),
         _ => return Err("A request is the password, and nothing else".into()),
     };
@@ -115,36 +96,36 @@ fn read_password(stream: &mut impl Read) -> Result<Password, String> {
 /// The reply to one connection from a peer with this user ID, and the
 /// password, when it matched and the desktop unlocked. Only the shell's is
 /// read.
-pub fn answer(
+fn answer(
     peer: u32,
     shell_uid: u32,
     stream: &mut impl Read,
     authority: &mut impl Authority,
-) -> (Value, Option<Password>) {
+) -> (UnlockReply, Option<Password>) {
     if peer != shell_uid {
-        return (request::refusal("Only the shell may ask to unlock"), None);
+        return (UnlockReply::refused("Only the shell may ask to unlock"), None);
     }
     let password = match read_password(stream) {
         Ok(password) => password,
-        Err(error) => return (request::refusal(error), None),
+        Err(error) => return (UnlockReply::refused(error), None),
     };
     if password.as_str().chars().count() > MAX_PASSWORD
-        || !password_matches(password.as_str().as_bytes(), authority.stored_hash().as_deref())
+        || !crypt::password_matches(password.as_str().as_bytes(), authority.stored_hash().as_deref())
     {
         authority.pause();
-        return (request::refusal("Wrong password"), None);
+        return (UnlockReply::refused("Wrong password"), None);
     }
     // Unlock the keyring only after the compositor unlocks; nothing reads secrets while locked.
     match authority.tell_compositor("unlock") {
-        Ok(()) => (json!({"ok": true}), Some(password)),
-        Err(error) => (request::refusal(error), None),
+        Ok(()) => (UnlockReply::unlocked(), Some(password)),
+        Err(error) => (UnlockReply::refused(error), None),
     }
 }
 
 /// Unlocks the person's keyring with the password that matched, and logs
 /// whether it did, never the password. A keyring that stays locked, as one
 /// whose password is no longer the login's does, leaves the desktop as it is.
-pub fn unlock_keyring_and_log(keyring: &Keyring, password: Password) {
+fn unlock_keyring_and_log(keyring: &Keyring, password: Password) {
     match keyring(&password) {
         Ok(()) => println!("KEYRING unlocked"),
         Err(error) => println!("KEYRING stayed locked: {error}"),
@@ -156,7 +137,7 @@ pub fn unlock_keyring_and_log(keyring: &Keyring, password: Password) {
 /// when the bus or the daemon hangs, and the shell waits for its answer
 /// less than that, so the next unlock of the desktop must not wait for it.
 #[derive(Default)]
-pub struct KeyringOpener {
+struct KeyringOpener {
     busy: Arc<AtomicBool>,
 }
 
@@ -175,7 +156,7 @@ impl KeyringOpener {
     /// this one is skipped and its password cleared at once: the one running
     /// has the same person's password, and a second daemon started beside it
     /// would only race it. The skip is logged.
-    pub fn open(&self, keyring: Keyring, password: Password) -> Option<JoinHandle<()>> {
+    fn open(&self, keyring: Keyring, password: Password) -> Option<JoinHandle<()>> {
         if self.busy.swap(true, Ordering::AcqRel) {
             println!("KEYRING skipped: an unlock before this one is still unlocking it");
             return None;
@@ -197,7 +178,7 @@ impl KeyringOpener {
 
 /// Answers one connection on the helper's socket, logs whether it unlocked,
 /// and returns the thread that unlocks the keyring, if one started.
-pub fn serve_one(
+fn serve_one(
     listener: &UnixListener,
     shell_uid: u32,
     authority: &mut impl Authority,
@@ -210,10 +191,10 @@ pub fn serve_one(
     let _ = connection.set_write_timeout(Some(Duration::from_secs(2)));
     let (reply, password) = match sys::peer_uid(&connection) {
         Ok(peer) => answer(peer, shell_uid, &mut connection, authority),
-        Err(error) => (request::refusal(error), None),
+        Err(error) => (UnlockReply::refused(error), None),
     };
-    println!("UNLOCK ok={}", reply["ok"]);
-    let _ = connection.write_all(format!("{reply}\n").as_bytes());
+    println!("UNLOCK ok={}", reply.ok);
+    let _ = line::write_json_line(&mut connection, &reply);
     // The shell has its answer before the keyring is unlocked.
     drop(connection);
     password.and_then(|password| opener.open(authority.keyring(), password))
@@ -226,7 +207,7 @@ struct System;
 impl Authority for System {
     fn stored_hash(&self) -> Option<Vec<u8>> {
         let person = sys::account_by_uid(crate::PERSON_UID).ok()??;
-        shadow_hash(&std::fs::read("/etc/shadow").ok()?, &person.name)
+        crypt::shadow_hash(&std::fs::read("/etc/shadow").ok()?, &person.name)
     }
     fn tell_compositor(&mut self, op: &str) -> Result<(), String> {
         tell_compositor(Path::new(COMPOSITOR), op)
@@ -237,10 +218,10 @@ impl Authority for System {
     fn keyring(&self) -> Keyring {
         Arc::new(|password: &Password| {
             let person = sys::require(sys::account_by_uid(crate::PERSON_UID), "for the person")?;
-            let locale = app::system_locale(std::path::Path::new(app::LOCALE));
+            let locale = app_environment::system_locale(std::path::Path::new(app_environment::LOCALE));
             // Run in the launcher/session-bus environment so the daemon matches a bus-started one.
             let as_person = |program: &str| {
-                let mut command = app::app_command(program, &person, &locale);
+                let mut command = app_environment::app_command(program, &person, &locale);
                 sys::run_as(&mut command, &person).map_err(|e| e.to_string())?;
                 Ok(command)
             };
@@ -257,28 +238,50 @@ const MAX_COMPOSITOR_MESSAGE: usize = 4096;
 
 /// Sends `lock` or `unlock` to the compositor at `path`, and returns its
 /// refusal, if any.
-pub fn tell_compositor(path: &Path, op: &str) -> Result<(), String> {
-    let reply = (|| -> std::io::Result<Value> {
+fn tell_compositor(path: &Path, op: &str) -> Result<(), String> {
+    let reply = (|| -> std::io::Result<AuthorityReply> {
         let mut connection = UnixStream::connect(path)?;
         connection.set_read_timeout(Some(Duration::from_secs(5)))?;
         connection.set_write_timeout(Some(Duration::from_secs(5)))?;
         frames::state_version(&mut connection, COMPOSITOR_VERSION, MAX_COMPOSITOR_MESSAGE)?;
-        frames::write_frame(&mut connection, &json!({ "op": op }))?;
+        frames::write_frame(&mut connection, &AuthorityRequest { op })?;
         frames::read_frame(&mut connection, MAX_COMPOSITOR_MESSAGE).map_err(std::io::Error::from)
     })()
     .map_err(|e| e.to_string())?;
-    if reply["reply"] == "ok" {
-        return Ok(());
+    match reply {
+        AuthorityReply::Done => Ok(()),
+        AuthorityReply::Refused(Some(why)) => Err(why),
+        AuthorityReply::Refused(None) => Err("The compositor refused".into()),
     }
-    Err(reply["message"]
-        .as_str()
-        .filter(|m| !m.is_empty())
-        .unwrap_or("The compositor refused")
-        .into())
+}
+
+#[derive(Serialize)]
+struct AuthorityRequest<'a> {
+    op: &'a str,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum AuthorityReply {
+    Done,
+    Refused(Option<String>),
+}
+
+impl<'de> Deserialize<'de> for AuthorityReply {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let reply = Value::deserialize(deserializer)?;
+        if reply.get("reply").and_then(Value::as_str) == Some("ok") {
+            return Ok(Self::Done);
+        }
+        let why = reply
+            .get("message")
+            .and_then(Value::as_str)
+            .filter(|why| !why.is_empty());
+        Ok(Self::Refused(why.map(str::to_string)))
+    }
 }
 
 /// `crowbar-unlock [lock | hash PASSWORD]`.
-pub fn main(args: &[String]) -> Result<(), String> {
+pub(crate) fn main(args: &[String]) -> Result<(), String> {
     match args {
         [] => {
             let shell = sys::require(sys::account_by_name(SHELL), SHELL)?;
@@ -303,6 +306,7 @@ mod tests {
     use super::*;
     use crate::crypt;
     use serde_json::json;
+    use std::io::Write;
 
     const SHELL_UID: u32 = 1001;
 
@@ -374,7 +378,7 @@ mod tests {
         if let Some(matched) = matched {
             unlock_keyring_and_log(&fake.keyring(), matched);
         }
-        reply
+        serde_json::to_value(&reply).unwrap()
     }
 
     #[test]
@@ -423,8 +427,8 @@ mod tests {
     /// unlocked, so a slow keyring never holds the desktop locked.
     #[test]
     fn over_its_socket_the_shell_is_answered_before_the_keyring_is_unlocked() {
-        let dir = crate::sys::tests::TempDir::new();
-        let path = dir.0.join("socket");
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("socket");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let (answered, heard) = std::sync::mpsc::channel();
         let mut fake = Fake::new("crowbar");
@@ -447,8 +451,8 @@ mod tests {
     /// the first ends, the next is heard again.
     #[test]
     fn while_the_keyring_is_still_unlocking_the_next_unlock_is_answered() {
-        let dir = crate::sys::tests::TempDir::new();
-        let path = dir.0.join("socket");
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("socket");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let (release, held) = std::sync::mpsc::channel();
         let mut fake = Fake::new("crowbar");
@@ -525,16 +529,6 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_or_empty_account_matches_nothing() {
-        let stored = crypt::hash(b"crowbar").unwrap();
-        let locked = [b"!".as_slice(), &stored].concat();
-        for stored in [Some(locked), Some(b"*".to_vec()), Some(vec![]), None] {
-            assert!(!password_matches(b"crowbar", stored.as_deref()), "{stored:?}");
-            assert!(!password_matches(b"", stored.as_deref()), "{stored:?}");
-        }
-    }
-
-    #[test]
     fn an_account_from_the_account_file_does_not_take_the_lab_password() {
         let mut fake = Fake::new("their own");
         assert_eq!(
@@ -563,16 +557,13 @@ mod tests {
             "{\"password\":\"crowbar\"}",
         ] {
             let (reply, _) = answer(SHELL_UID, SHELL_UID, &mut line.as_bytes(), &mut fake);
-            assert_eq!(reply["ok"], false, "{line}");
-            assert_ne!(reply["error"], "Wrong password", "{line}");
+            assert!(!reply.ok, "{line}");
+            assert_ne!(reply.error.as_deref(), Some("Wrong password"), "{line}");
         }
         let long = "x".repeat(MAX_PASSWORD + 1);
         assert_eq!(ask(&mut fake, &long), json!({"ok": false, "error": "Wrong password"}));
-        let huge = format!("{}\n", json!({ "password": "x".repeat(request::MAX_REQUEST) }));
-        assert_eq!(
-            answer(SHELL_UID, SHELL_UID, &mut huge.as_bytes(), &mut fake).0["ok"],
-            false
-        );
+        let huge = format!("{}\n", json!({ "password": "x".repeat(line::MAX_REQUEST) }));
+        assert!(!answer(SHELL_UID, SHELL_UID, &mut huge.as_bytes(), &mut fake).0.ok);
         assert!(fake.told.is_empty());
     }
 
@@ -586,18 +577,9 @@ mod tests {
                 &mut b"{\"password\":\"crowbar\"}\n".as_slice(),
                 &mut fake,
             );
-            assert_eq!(reply, json!({"ok": false, "error": "Only the shell may ask to unlock"}));
+            assert_eq!(reply, UnlockReply::refused("Only the shell may ask to unlock"));
         }
         assert!(fake.told.is_empty());
-    }
-
-    #[test]
-    fn the_persons_hash_is_found_by_name_in_shadow() {
-        let shadow = b"root:!:19000::::::\njim:$6$salt$hash:19000:0:99999:7:::\njimmy:*:1::::::\n";
-        assert_eq!(shadow_hash(shadow, "jim").as_deref(), Some(b"$6$salt$hash".as_slice()));
-        assert_eq!(shadow_hash(shadow, "jimmy").as_deref(), Some(b"*".as_slice()));
-        assert_eq!(shadow_hash(shadow, "ji"), None);
-        assert_eq!(shadow_hash(shadow, "alex"), None);
     }
 
     /// Asks a helper serving at `path` with one password, as the shell does.
@@ -615,8 +597,8 @@ mod tests {
 
     #[test]
     fn over_its_socket_the_helper_hears_one_attempt_at_a_time() {
-        let dir = crate::sys::tests::TempDir::new();
-        let path = dir.0.join("socket");
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("socket");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let mut fake = Fake::new("crowbar");
         fake.sleep = std::time::Duration::from_millis(300);
@@ -644,11 +626,9 @@ mod tests {
     /// Plays the compositor at its unlock socket for one connection: reads
     /// as many bytes as `hears`, checks them, and sends `says`, a step at a
     /// time. The bytes are those of the compositor's README.
-    fn compositor(
-        steps: Vec<(&'static [u8], &'static [u8])>,
-    ) -> (crate::sys::tests::TempDir, std::thread::JoinHandle<()>) {
-        let dir = crate::sys::tests::TempDir::new();
-        let listener = UnixListener::bind(dir.0.join("compositor")).unwrap();
+    fn compositor(steps: Vec<(&'static [u8], &'static [u8])>) -> (tempfile::TempDir, std::thread::JoinHandle<()>) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let listener = UnixListener::bind(dir.path().join("compositor")).unwrap();
         let served = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             for (hears, says) in steps {
@@ -673,7 +653,7 @@ mod tests {
             ("unlock", b"\0\0\0\x0f{\"op\":\"unlock\"}".as_slice()),
         ] {
             let (dir, served) = compositor(vec![(VERSION, VERSION), (frame, b"\0\0\0\x0e{\"reply\":\"ok\"}")]);
-            assert_eq!(tell_compositor(&dir.0.join("compositor"), op), Ok(()));
+            assert_eq!(tell_compositor(&dir.path().join("compositor"), op), Ok(()));
             served.join().unwrap();
         }
     }
@@ -688,7 +668,7 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            tell_compositor(&dir.0.join("compositor"), "unlock"),
+            tell_compositor(&dir.path().join("compositor"), "unlock"),
             Err("not now".to_string())
         );
         served.join().unwrap();
@@ -709,7 +689,7 @@ mod tests {
         ] {
             let (dir, served) = compositor(vec![(VERSION, says)]);
             let start = std::time::Instant::now();
-            let told = tell_compositor(&dir.0.join("compositor"), "unlock");
+            let told = tell_compositor(&dir.path().join("compositor"), "unlock");
             assert!(told.is_err(), "{:?}", String::from_utf8_lossy(says));
             assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
             served.join().unwrap();
@@ -718,8 +698,8 @@ mod tests {
 
     #[test]
     fn over_its_socket_the_helper_refuses_anyone_but_the_shell() {
-        let dir = crate::sys::tests::TempDir::new();
-        let path = dir.0.join("socket");
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("socket");
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let mut fake = Fake::new("crowbar");
         let asker = std::thread::spawn(move || ask_socket(&path, "crowbar"));
@@ -728,5 +708,438 @@ mod tests {
             assert_eq!(reply, json!({"ok": false, "error": "Only the shell may ask to unlock"}));
         }
         assert!(fake.told.is_empty());
+    }
+
+    macro_rules! authority_contract {
+        ($message:literal) => {
+            (
+                concat!($message, ".json"),
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../compositor/tests/fixtures/unlock-authority/",
+                    $message,
+                    ".json"
+                )),
+            )
+        };
+    }
+
+    fn frame(message: &str) -> Vec<u8> {
+        let mut frame = u32::try_from(message.len()).unwrap().to_be_bytes().to_vec();
+        frame.extend_from_slice(message.as_bytes());
+        frame
+    }
+
+    fn read_frame(stream: &mut UnixStream) -> Value {
+        let mut length = [0u8; 4];
+        stream.read_exact(&mut length).unwrap();
+        let mut message = vec![0u8; u32::from_be_bytes(length) as usize];
+        stream.read_exact(&mut message).unwrap();
+        serde_json::from_slice(&message).unwrap()
+    }
+
+    fn compositor_answering(reply: &'static str) -> (tempfile::TempDir, std::thread::JoinHandle<Value>) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let listener = UnixListener::bind(dir.path().join("compositor")).unwrap();
+        let served = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            assert_eq!(read_frame(&mut stream), json!({"version": 1}));
+            stream.write_all(VERSION).unwrap();
+            let request = read_frame(&mut stream);
+            stream.write_all(&frame(reply)).unwrap();
+            request
+        });
+        (dir, served)
+    }
+
+    #[test]
+    fn the_helper_sends_and_reads_the_messages_of_fulcrums_unlock_authority_contract() {
+        let (refusal, refused) = authority_contract!("error.reply");
+        let refused_because = serde_json::from_str::<Value>(refused).unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut read = std::collections::BTreeSet::new();
+
+        for (op, (request_file, request), (reply_file, reply), told) in [
+            (
+                "lock",
+                authority_contract!("lock.request"),
+                authority_contract!("lock.reply"),
+                Ok(()),
+            ),
+            (
+                "unlock",
+                authority_contract!("unlock.request"),
+                authority_contract!("unlock.reply"),
+                Ok(()),
+            ),
+            (
+                "unlock",
+                authority_contract!("unlock.request"),
+                (refusal, refused),
+                Err(refused_because),
+            ),
+        ] {
+            let (dir, served) = compositor_answering(reply);
+            assert_eq!(
+                tell_compositor(&dir.path().join("compositor"), op),
+                told,
+                "{reply_file}"
+            );
+            assert_eq!(
+                served.join().unwrap(),
+                serde_json::from_str::<Value>(request).unwrap(),
+                "{request_file}"
+            );
+            read.extend([request_file, reply_file]);
+        }
+
+        let held: std::collections::BTreeSet<String> = std::fs::read_dir(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../compositor/tests/fixtures/unlock-authority/"
+        ))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|file| file != "README.md")
+        .collect();
+        assert_eq!(held, read.into_iter().map(str::to_string).collect());
+    }
+
+    macro_rules! unlock_contract {
+        ($message:literal) => {
+            (
+                concat!($message, ".json"),
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../libs/crowbar-ipc/fixtures/unlock/",
+                    $message,
+                    ".json"
+                )),
+            )
+        };
+    }
+
+    fn refusal_of_a_compositor_that_gives_no_message() -> String {
+        let (dir, served) = compositor_answering("{\"reply\":\"error\"}");
+        let refusal = tell_compositor(&dir.path().join("compositor"), "unlock").unwrap_err();
+        served.join().unwrap();
+        refusal
+    }
+
+    const UNLOCK_FRAME: &[u8] = b"\0\0\0\x0f{\"op\":\"unlock\"}";
+    const NO_REASON: &str = "The compositor refused";
+
+    fn told_by_a_compositor_that_answers(reply: &'static str) -> Result<(), String> {
+        let (dir, served) = compositor_answering(reply);
+        let told = tell_compositor(&dir.path().join("compositor"), "unlock");
+        assert_eq!(served.join().unwrap(), json!({"op": "unlock"}), "{reply}");
+        told
+    }
+
+    fn told_by_a_compositor_that_says(says: &'static [u8]) -> Result<(), String> {
+        let (dir, served) = compositor(vec![(VERSION, VERSION), (UNLOCK_FRAME, says)]);
+        let told = tell_compositor(&dir.path().join("compositor"), "unlock");
+        served.join().unwrap();
+        told
+    }
+
+    #[test]
+    fn a_request_to_the_compositor_is_its_op_and_nothing_else_whatever_the_op() {
+        for (op, frame) in [
+            ("lock", b"\0\0\0\x0d{\"op\":\"lock\"}".as_slice()),
+            ("unlock", UNLOCK_FRAME),
+            ("", b"\0\0\0\x09{\"op\":\"\"}"),
+            ("a \"b\"\n", b"\0\0\0\x12{\"op\":\"a \\\"b\\\"\\n\"}"),
+            ("caf\u{e9}", b"\0\0\0\x0e{\"op\":\"caf\xc3\xa9\"}"),
+        ] {
+            let (dir, served) = compositor(vec![(VERSION, VERSION), (frame, b"\0\0\0\x0e{\"reply\":\"ok\"}")]);
+            assert_eq!(tell_compositor(&dir.path().join("compositor"), op), Ok(()), "{op:?}");
+            served.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn only_a_reply_of_ok_is_done_whatever_else_the_reply_holds() {
+        for reply in [
+            r#"{"reply":"ok"}"#,
+            r#"  { "reply" : "ok" }  "#,
+            r#"{"reply":"ok","message":"not read","more":[1,{"reply":"error"}],"code":7}"#,
+            r#"{"message":"not read","reply":"ok"}"#,
+            r#"{"reply":"error","message":"not read","reply":"ok"}"#,
+        ] {
+            assert_eq!(told_by_a_compositor_that_answers(reply), Ok(()), "{reply}");
+        }
+    }
+
+    #[test]
+    fn a_reply_that_is_not_ok_is_a_refusal_with_its_message_where_that_is_a_string_that_is_not_empty() {
+        for (reply, refusal) in [
+            (r#"{"reply":"error","message":"not now"}"#, "not now"),
+            (r#"{"message":"not now","reply":"error"}"#, "not now"),
+            (
+                r#"{"reply":"error","message":"not now","code":7,"more":{"message":"other"}}"#,
+                "not now",
+            ),
+            (r#"{"reply":"error","message":"first","message":"last"}"#, "last"),
+            (r#"{"reply":"ok","reply":"error","message":"not now"}"#, "not now"),
+            (r#"{"reply":"error","message":" "}"#, " "),
+            (
+                r#"{"reply":"error","message":"caf\u00e9 \"no\"\n"}"#,
+                "caf\u{e9} \"no\"\n",
+            ),
+            (r#"{"reply":"later","message":"busy"}"#, "busy"),
+            (r#"{"message":"no reply named"}"#, "no reply named"),
+            (r#"{"reply":"OK","message":"not ok"}"#, "not ok"),
+            (r#"{"reply":true,"message":"not ok"}"#, "not ok"),
+            (r#"{"reply":"error"}"#, NO_REASON),
+            (r#"{"reply":"error","message":""}"#, NO_REASON),
+            (r#"{"reply":"error","message":7}"#, NO_REASON),
+            (r#"{"reply":"error","message":null}"#, NO_REASON),
+            (r#"{"reply":"error","message":["not now"]}"#, NO_REASON),
+            (r#"{"reply":"error","message":{"message":"not now"}}"#, NO_REASON),
+            (r#"{"reply":"error","Message":"not now"}"#, NO_REASON),
+            (r#"{"reply":"later"}"#, NO_REASON),
+            (r#"{"reply":"OK"}"#, NO_REASON),
+            (r#"{"reply":" ok"}"#, NO_REASON),
+            (r#"{"reply":"ok "}"#, NO_REASON),
+            (r#"{"reply":""}"#, NO_REASON),
+            (r#"{"reply":true}"#, NO_REASON),
+            (r#"{"reply":1}"#, NO_REASON),
+            (r#"{"reply":null}"#, NO_REASON),
+            (r#"{"reply":["ok"]}"#, NO_REASON),
+            (r#"{"reply":{"reply":"ok"}}"#, NO_REASON),
+            (r#"{"Reply":"ok"}"#, NO_REASON),
+            (r#"{"ok":true}"#, NO_REASON),
+            (r#"{}"#, NO_REASON),
+        ] {
+            assert_eq!(
+                told_by_a_compositor_that_answers(reply),
+                Err(refusal.to_string()),
+                "{reply}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reply_that_is_not_an_object_is_a_refusal_with_no_reason() {
+        for reply in [
+            "[]",
+            r#"["ok"]"#,
+            r#"["ok","not now"]"#,
+            r#"[{"reply":"ok"}]"#,
+            r#""ok""#,
+            r#""reply""#,
+            "true",
+            "false",
+            "null",
+            "0",
+            "1.5",
+        ] {
+            assert_eq!(
+                told_by_a_compositor_that_answers(reply),
+                Err(NO_REASON.to_string()),
+                "{reply}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reply_that_is_not_json_is_the_readers_error() {
+        for (says, error) in [
+            (b"\0\0\0\x00".as_slice(), "EOF while parsing a value at line 1 column 0"),
+            (b"\0\0\0\x02ok", "expected value at line 1 column 1"),
+            (
+                b"\0\0\0\x0d{\"reply\":\"ok\"",
+                "EOF while parsing an object at line 1 column 13",
+            ),
+            (
+                b"\0\0\0\x10{\"reply\":\"ok\"} x",
+                "trailing characters at line 1 column 16",
+            ),
+            (
+                b"\0\0\0\x1c{\"reply\":\"ok\"}{\"reply\":\"ok\"}",
+                "trailing characters at line 1 column 15",
+            ),
+            (
+                b"\0\0\0\x0e{\"reply\":\"o\xff\"}",
+                "invalid unicode code point at line 1 column 12",
+            ),
+            (b"\0\0\0\x0c{reply:\"ok\"}", "key must be a string at line 1 column 2"),
+        ] {
+            assert_eq!(
+                told_by_a_compositor_that_says(says),
+                Err(error.to_string()),
+                "{}",
+                String::from_utf8_lossy(says)
+            );
+        }
+    }
+
+    #[test]
+    fn a_compositor_that_closes_before_its_whole_reply_or_sends_one_too_long_is_the_readers_error() {
+        for (says, error) in [
+            (b"".as_slice(), "peer closed the connection"),
+            (b"\0\0", "peer closed the connection"),
+            (b"\0\0\0\x0e{\"reply\":", "peer closed the connection"),
+            (b"\0\0\x10\x01", "frame too long (4097 bytes, limit 4096)"),
+        ] {
+            assert_eq!(
+                told_by_a_compositor_that_says(says),
+                Err(error.to_string()),
+                "{}",
+                String::from_utf8_lossy(says)
+            );
+        }
+    }
+
+    #[test]
+    fn the_request_and_the_reply_are_the_messages_of_fulcrums_unlock_authority_contract() {
+        for (op, (file, request)) in [
+            ("lock", authority_contract!("lock.request")),
+            ("unlock", authority_contract!("unlock.request")),
+        ] {
+            assert_eq!(
+                serde_json::to_value(AuthorityRequest { op }).unwrap(),
+                serde_json::from_str::<Value>(request).unwrap(),
+                "{file}"
+            );
+            assert_eq!(
+                serde_json::to_string(&AuthorityRequest { op }).unwrap(),
+                format!("{{\"op\":\"{op}\"}}")
+            );
+        }
+        for (file, reply) in [authority_contract!("lock.reply"), authority_contract!("unlock.reply")] {
+            assert_eq!(
+                serde_json::from_str::<AuthorityReply>(reply).unwrap(),
+                AuthorityReply::Done,
+                "{file}"
+            );
+        }
+        let (file, refused) = authority_contract!("error.reply");
+        let why = serde_json::from_str::<Value>(refused).unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(!why.is_empty());
+        assert_eq!(
+            serde_json::from_str::<AuthorityReply>(refused).unwrap(),
+            AuthorityReply::Refused(Some(why)),
+            "{file}"
+        );
+        assert_eq!(
+            serde_json::from_str::<AuthorityReply>(r#"{"reply":"error","message":""}"#).unwrap(),
+            AuthorityReply::Refused(None)
+        );
+        assert_eq!(
+            serde_json::from_str::<AuthorityReply>("[]").unwrap(),
+            AuthorityReply::Refused(None)
+        );
+        assert!(serde_json::from_str::<AuthorityReply>(r#"{"reply":"ok""#).is_err());
+    }
+
+    #[test]
+    fn the_longest_reply_the_helper_reads_is_read() {
+        let message = format!(r#"{{"reply":"error","message":"{}"}}"#, "n".repeat(4096 - 30));
+        assert_eq!(message.len(), 4096);
+        let reply: &'static str = Box::leak(message.into_boxed_str());
+        assert_eq!(told_by_a_compositor_that_answers(reply), Err("n".repeat(4096 - 30)));
+    }
+
+    #[test]
+    fn the_helper_reads_the_request_and_sends_every_reply_of_the_unlock_sockets_contract() {
+        let (request_file, request) = unlock_contract!("unlock.request");
+        let request: Value = serde_json::from_str(request).unwrap();
+        let password = request[PASSWORD_FIELD].as_str().unwrap();
+        let as_sent = format!("{request}\n");
+        let cut_short = request.to_string();
+        let too_long = format!("{}\n", json!({ PASSWORD_FIELD: "x".repeat(line::MAX_REQUEST) }));
+        let mut read = std::collections::BTreeSet::from([request_file]);
+
+        for ((reply_file, reply), peer, line, stored, compositor_refusal) in [
+            (
+                unlock_contract!("unlocked.reply"),
+                SHELL_UID,
+                as_sent.as_str(),
+                password,
+                None,
+            ),
+            (
+                unlock_contract!("wrong-password.reply"),
+                SHELL_UID,
+                as_sent.as_str(),
+                "another password",
+                None,
+            ),
+            (
+                unlock_contract!("not-the-shell.reply"),
+                SHELL_UID + 1,
+                as_sent.as_str(),
+                password,
+                None,
+            ),
+            (
+                unlock_contract!("not-only-a-password.reply"),
+                SHELL_UID,
+                "{}\n",
+                password,
+                None,
+            ),
+            (
+                unlock_contract!("not-an-object.reply"),
+                SHELL_UID,
+                "[]\n",
+                password,
+                None,
+            ),
+            (
+                unlock_contract!("request-cut-short.reply"),
+                SHELL_UID,
+                cut_short.as_str(),
+                password,
+                None,
+            ),
+            (
+                unlock_contract!("request-too-long.reply"),
+                SHELL_UID,
+                too_long.as_str(),
+                password,
+                None,
+            ),
+            (
+                unlock_contract!("compositor-refused.reply"),
+                SHELL_UID,
+                as_sent.as_str(),
+                password,
+                Some(refusal_of_a_compositor_that_gives_no_message()),
+            ),
+        ] {
+            let mut fake = Fake::new(stored);
+            fake.compositor_refusal = compositor_refusal;
+            let (sent, matched) = answer(peer, SHELL_UID, &mut line.as_bytes(), &mut fake);
+            assert_eq!(
+                serde_json::to_value(&sent).unwrap(),
+                serde_json::from_str::<Value>(reply).unwrap(),
+                "{reply_file}"
+            );
+            let unlocks = reply_file == "unlocked.reply.json";
+            assert_eq!(sent.ok, unlocks, "{reply_file}");
+            assert_eq!(
+                matched.as_ref().map(Password::as_str),
+                unlocks.then_some(password),
+                "{reply_file}"
+            );
+            read.insert(reply_file);
+        }
+
+        let held: std::collections::BTreeSet<String> = std::fs::read_dir(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../libs/crowbar-ipc/fixtures/unlock/"
+        ))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|file| file != "README.md")
+        .collect();
+        assert_eq!(held, read.into_iter().map(str::to_string).collect());
     }
 }

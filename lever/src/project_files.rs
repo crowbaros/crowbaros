@@ -22,7 +22,7 @@
 //! at most [`MAX_DIRS`]. A whole project does not go into `.git`; a scope set
 //! on `.git` itself does.
 
-use crate::inotify::Inotify;
+use crowbar_fs::inotify::Inotify;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::io;
@@ -30,9 +30,9 @@ use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 
 /// The most folders one scope watches.
-pub const MAX_DIRS_PER_SCOPE: usize = 1024;
+pub(crate) const MAX_DIRS_PER_SCOPE: usize = 1024;
 /// The most folders Lever watches for every scope together.
-pub const MAX_DIRS: usize = 8192;
+pub(crate) const MAX_DIRS: usize = 8192;
 /// The most Lever reads of what changed each time it wakes.
 const READ_BOUND: usize = 256 * 1024;
 /// A folder a whole project's scope does not go into.
@@ -51,7 +51,7 @@ const MASK: u32 = libc::IN_CREATE
 
 /// How a file changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileChange {
+pub(crate) enum FileChange {
     /// Made, or moved in.
     Created,
     /// Closed after it was written.
@@ -61,7 +61,7 @@ pub enum FileChange {
 }
 
 impl FileChange {
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Created => "created",
             Self::Written => "written",
@@ -72,7 +72,7 @@ impl FileChange {
 
 /// A change to an entry of a watched folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileEvent {
+pub(crate) struct FileEvent {
     pub path: PathBuf,
     pub change: FileChange,
 }
@@ -104,7 +104,7 @@ impl Watched {
 
 /// What one look at the project files found.
 #[derive(Debug, Default)]
-pub struct Drained {
+pub(crate) struct Drained {
     /// Each change, with the scopes it is for.
     pub events: Vec<(FileEvent, Vec<String>)>,
     /// Scopes whose own folder is gone, moved, or no longer what its path
@@ -132,7 +132,7 @@ impl Scope {
     }
 }
 
-pub struct ProjectFiles {
+pub(crate) struct ProjectFiles {
     inotify: Inotify,
     dirs: HashMap<i32, Watched>,
     refs: HashMap<i32, usize>,
@@ -140,7 +140,7 @@ pub struct ProjectFiles {
 }
 
 impl ProjectFiles {
-    pub fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         Ok(Self {
             inotify: Inotify::new()?,
             dirs: HashMap::new(),
@@ -149,26 +149,26 @@ impl ProjectFiles {
         })
     }
 
-    pub fn raw_fd(&self) -> RawFd {
+    pub(crate) fn raw_fd(&self) -> RawFd {
         self.inotify.raw_fd()
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.scopes.is_empty()
     }
 
-    pub fn has_scope(&self, owner: &str) -> bool {
+    pub(crate) fn has_scope(&self, owner: &str) -> bool {
         self.scopes.contains_key(owner)
     }
 
     /// How many folders are watched.
     #[cfg(test)]
-    pub fn watched(&self) -> usize {
+    pub(crate) fn watched(&self) -> usize {
         self.dirs.len()
     }
 
     /// Watches `dir` for `owner`: alone, or with every folder under it.
-    pub fn add_scope(&mut self, owner: &str, dir: &Path, recursive: bool) -> Result<(), String> {
+    pub(crate) fn add_scope(&mut self, owner: &str, dir: &Path, recursive: bool) -> Result<(), String> {
         self.remove_scope(owner);
         let meta = std::fs::symlink_metadata(dir).map_err(|e| format!("Lever cannot watch {}: {e}", dir.display()))?;
         if !meta.is_dir() {
@@ -229,7 +229,7 @@ impl ProjectFiles {
         Ok(())
     }
 
-    pub fn remove_scope(&mut self, owner: &str) {
+    pub(crate) fn remove_scope(&mut self, owner: &str) {
         if let Some(scope) = self.scopes.remove(owner) {
             for wd in scope.wds {
                 self.release(wd);
@@ -361,7 +361,7 @@ impl ProjectFiles {
     }
 
     /// What changed since the last look.
-    pub fn drain(&mut self) -> Drained {
+    pub(crate) fn drain(&mut self) -> Drained {
         let batch = self.inotify.read(READ_BOUND);
         if batch.overflowed {
             // On inotify overflow, re-verify all watched directories since move events were dropped.

@@ -2,34 +2,53 @@
 //! Client for Base's root helper service (`crowbar-root-helper`, ADR 0054).
 //!
 //! Off the desktop, or with Fulcrum away, the root helper takes the person's
-//! own act only with their password. A program that may ask the person for it
-//! at its controlling terminal, as the `crowbar` command does, says so once
-//! with [`take_password_at_terminal`]. Any other caller is told the act needs
-//! a terminal, and nothing runs.
+//! own act only with their password. A front end that may ask the person for it
+//! registers a [`PasswordSource`] once with [`set_password_source`], as the
+//! `crowbar` command does for its controlling terminal. Any other caller is
+//! told the act needs a terminal, and nothing runs.
 
 use crate::error::{ActionError, ErrorKind};
-use crate::terminal::{PasswordAnswer, PasswordTerminal, Waited};
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
-    MAX_REPLY_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest, password_frame,
-    resolve_socket_path,
+    BeginError, Exchange, MAX_REPLY_FRAME, OutputStream, RootAct, RootErrorCode, RootReply, RootRequest,
+    password_frame, resolve_socket_path,
 };
+use crowbar_ipc::secret::Secret;
 use serde_json::Value;
 use std::io;
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-/// Whether this program asks the person for their password at its
-/// controlling terminal when the root helper takes it.
-static PASSWORD_AT_TERMINAL: AtomicBool = AtomicBool::new(false);
+pub use crowbar_ipc::root_helper::ENV_THREAD_ID;
 
-/// Says this program may ask the person for their password at its
-/// controlling terminal when the root helper takes it, off the desktop or
-/// with Fulcrum away. The `crowbar` command does; an app does not.
-pub fn take_password_at_terminal() {
-    PASSWORD_AT_TERMINAL.store(true, Ordering::Relaxed);
+/// What the person gave when asked for their password.
+#[derive(Debug)]
+pub enum PasswordAnswer {
+    /// The password typed, ended by Enter.
+    Password(Secret),
+    /// The person pressed `Ctrl+C`, or `Ctrl+D` on an empty line, or the
+    /// terminal closed.
+    Cancelled,
+    /// The program has no controlling terminal to ask at.
+    NoTerminal,
+    /// The root helper spoke, or hung up, before the person finished: its
+    /// own word, such as that it gave up waiting, ends the prompt.
+    HelperSpoke,
+    /// A signal from elsewhere came while the prompt waited.
+    Interrupted,
+}
+
+/// How a wait for the root helper's answer ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waited {
+    /// The root helper spoke, or hung up.
+    Helper,
+    /// The person pressed `Ctrl+C`, or the terminal went.
+    Cancelled,
+    /// A caught signal came.
+    Signal,
 }
 
 /// Where a caller takes the person's password when the root helper asks for
@@ -48,37 +67,27 @@ pub trait PasswordPrompt {
     fn done(&mut self) {}
 }
 
-/// The controlling terminal, if this program said it may ask there, held
-/// quiet from the first prompt until the root helper says something else,
-/// so echo stays off while it checks a password.
-#[derive(Default)]
-struct TerminalPrompt {
-    terminal: Option<PasswordTerminal>,
+/// A front end's factory for per-exchange [`PasswordPrompt`] handles.
+pub trait PasswordSource: Send + Sync {
+    /// Creates a fresh prompt for one exchange with the root helper.
+    fn prompt(&self) -> Box<dyn PasswordPrompt>;
 }
 
-impl PasswordPrompt for TerminalPrompt {
-    fn ask(&mut self, act: &str, account: &str, wrong: bool, helper: BorrowedFd<'_>) -> PasswordAnswer {
-        if !PASSWORD_AT_TERMINAL.load(Ordering::Relaxed) {
-            return PasswordAnswer::NoTerminal;
-        }
-        if self.terminal.is_none() {
-            self.terminal = PasswordTerminal::open();
-        }
-        match &mut self.terminal {
-            Some(terminal) => terminal.ask(act, account, wrong, helper),
-            None => PasswordAnswer::NoTerminal,
-        }
-    }
+static PASSWORD_SOURCE: OnceLock<Box<dyn PasswordSource>> = OnceLock::new();
 
-    fn wait_for_helper(&mut self, helper: BorrowedFd<'_>) -> Waited {
-        match &mut self.terminal {
-            Some(terminal) => terminal.wait_for(helper),
-            None => Waited::Helper,
-        }
-    }
+/// Registers the front end's [`PasswordSource`] for asking the person for
+/// their password when the root helper takes it, off the desktop or with
+/// Fulcrum away. The `crowbar` command registers its controlling terminal;
+/// an app registers none.
+pub fn set_password_source(source: Box<dyn PasswordSource>) {
+    let _ = PASSWORD_SOURCE.set(source);
+}
 
-    fn done(&mut self) {
-        self.terminal = None;
+struct NoPasswordPrompt;
+
+impl PasswordPrompt for NoPasswordPrompt {
+    fn ask(&mut self, _act: &str, _account: &str, _wrong: bool, _helper: BorrowedFd<'_>) -> PasswordAnswer {
+        PasswordAnswer::NoTerminal
     }
 }
 
@@ -91,9 +100,6 @@ fn no_terminal() -> ActionError {
         "This act as root takes the person's password at a terminal, since it was not asked on the desktop, and this program has none. Nothing ran.",
     )
 }
-
-/// Environment variable set by Lever when running `crowbar` on a thread's behalf.
-pub const ENV_THREAD_ID: &str = "CROWBAR_THREAD_ID";
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -163,24 +169,26 @@ fn map_frame_error(err: FrameError, stage: &str) -> ActionError {
     }
 }
 
+fn begin(socket: &Path, request: &RootRequest, deadline: Instant) -> Result<Exchange, ActionError> {
+    let framed =
+        FramedStream::connect_before(socket, MAX_REPLY_FRAME, deadline).map_err(|e| map_frame_error(e, "connect"))?;
+    Exchange::begin(framed, request, deadline).map_err(|e| match e {
+        BeginError::Handshake(e) => map_frame_error(e, "handshake"),
+        BeginError::Request(e) => map_frame_error(e, "request"),
+    })
+}
+
 /// Sends one typed [`RootRequest`] to the root helper at `socket` and reads its
 /// terminal [`RootReply`] (used for fast read-only queries with a 10 s timeout).
 pub fn call(socket: &Path, request: &RootRequest) -> Result<RootReply, ActionError> {
     let deadline = Instant::now() + CALL_TIMEOUT;
-    let mut framed =
-        FramedStream::connect_before(socket, MAX_REPLY_FRAME, deadline).map_err(|e| map_frame_error(e, "connect"))?;
-    framed
-        .handshake_before(PROTOCOL_VERSION, deadline)
-        .map_err(|e| map_frame_error(e, "handshake"))?;
-    framed
-        .write_frame_before(request, deadline)
-        .map_err(|e| map_frame_error(e, "request"))?;
+    let mut exchange = begin(socket, request, deadline)?;
     loop {
-        match framed
-            .read_frame_before::<RootReply>(deadline)
+        match exchange
+            .next_reply_before(deadline)
             .map_err(|e| map_frame_error(e, "reply"))?
         {
-            RootReply::Output { .. } | RootReply::Running => continue,
+            RootReply::Output { .. } | RootReply::Running => {}
             // A query that takes a password is not one to ask in 10 seconds.
             RootReply::Password { .. } => return Err(no_terminal()),
             terminal => return Ok(terminal),
@@ -196,14 +204,31 @@ pub fn call_streaming(
     request: &RootRequest,
     on_output: impl FnMut(OutputStream, &str),
 ) -> Result<RootReply, ActionError> {
-    call_streaming_with(
+    call_streaming_with_source(
         socket,
         request,
         CALL_TIMEOUT,
         on_output,
-        &mut TerminalPrompt::default(),
+        PASSWORD_SOURCE.get().map(Box::as_ref),
         ROOT_UID,
     )
+}
+
+fn call_streaming_with_source(
+    socket: &Path,
+    request: &RootRequest,
+    handshake_timeout: Duration,
+    on_output: impl FnMut(OutputStream, &str),
+    source: Option<&dyn PasswordSource>,
+    password_peer_uid: u32,
+) -> Result<RootReply, ActionError> {
+    let mut registered = source.map(PasswordSource::prompt);
+    let mut fallback = NoPasswordPrompt;
+    let prompt: &mut dyn PasswordPrompt = match registered.as_deref_mut() {
+        Some(prompt) => prompt,
+        None => &mut fallback,
+    };
+    call_streaming_with(socket, request, handshake_timeout, on_output, prompt, password_peer_uid)
 }
 
 /// The root helper runs as root: the only peer a password goes to.
@@ -216,14 +241,7 @@ fn call_streaming_with_handshake_timeout(
     handshake_timeout: Duration,
     on_output: impl FnMut(OutputStream, &str),
 ) -> Result<RootReply, ActionError> {
-    call_streaming_with(
-        socket,
-        request,
-        handshake_timeout,
-        on_output,
-        &mut TerminalPrompt::default(),
-        ROOT_UID,
-    )
+    call_streaming_with_source(socket, request, handshake_timeout, on_output, None, ROOT_UID)
 }
 
 /// How long the caller has to send the password once it has it.
@@ -237,22 +255,14 @@ fn call_streaming_with(
     prompt: &mut dyn PasswordPrompt,
     password_peer_uid: u32,
 ) -> Result<RootReply, ActionError> {
-    let deadline = Instant::now() + handshake_timeout;
-    let mut framed =
-        FramedStream::connect_before(socket, MAX_REPLY_FRAME, deadline).map_err(|e| map_frame_error(e, "connect"))?;
-    framed
-        .handshake_before(PROTOCOL_VERSION, deadline)
-        .map_err(|e| map_frame_error(e, "handshake"))?;
-    framed
-        .write_frame_before(request, deadline)
-        .map_err(|e| map_frame_error(e, "request"))?;
+    let mut exchange = begin(socket, request, Instant::now() + handshake_timeout)?;
     // Clear SO_RCVTIMEO after handshake/request so interactive asks and long XBPS runs never time out.
-    framed
-        .set_read_timeout(None)
+    exchange
+        .wait_without_limit()
         .map_err(|e| ActionError::io(format!("Root helper failed clearing read timeout: {e}")))?;
     loop {
         // Wait on helper fd and signal wake pipe so signals restore the terminal and abort cleanly.
-        match prompt.wait_for_helper(framed_fd(&framed)) {
+        match prompt.wait_for_helper(exchange.as_fd()) {
             Waited::Helper => {}
             Waited::Cancelled => {
                 prompt.done();
@@ -265,9 +275,7 @@ fn call_streaming_with(
                 return Err(interrupted());
             }
         }
-        let reply = framed
-            .read_frame::<RootReply>()
-            .map_err(|e| map_frame_error(e, "reply"))?;
+        let reply = exchange.next_reply().map_err(|e| map_frame_error(e, "reply"))?;
         let RootReply::Password { act, account, wrong } = reply else {
             // Restore the terminal once the helper moves past password prompts.
             prompt.done();
@@ -279,15 +287,14 @@ fn call_streaming_with(
             continue;
         };
         // Verify SO_PEERCRED UID before prompting so a non-root CROWBAR_ROOT_HELPER_SOCKET never sees a password.
-        let peer = crowbar_ipc::peer_uid(&framed.raw_fd())
+        let peer = crowbar_ipc::peer_uid(&exchange)
             .map_err(|e| ActionError::io(format!("Could not tell who serves the root helper's socket: {e}")))?;
         if peer != password_peer_uid {
             return Err(ActionError::permission_denied(format!(
                 "The root helper's socket is served by user ID {peer}, not root, so no password was asked for or sent. Nothing ran."
             )));
         }
-        let helper = framed_fd(&framed);
-        let password = match prompt.ask(&act, &account, wrong, helper) {
+        let password = match prompt.ask(&act, &account, wrong, exchange.as_fd()) {
             PasswordAnswer::Password(password) => password,
             PasswordAnswer::Cancelled => {
                 prompt.done();
@@ -309,81 +316,21 @@ fn call_streaming_with(
         let frame = password_frame(password.as_bytes())
             .ok_or_else(|| ActionError::invalid_input("The password is too long."))?;
         drop(password);
-        framed
-            .write_secret_frame_before(frame.as_bytes(), Instant::now() + PASSWORD_SEND_TIMEOUT)
+        exchange
+            .answer_password(&frame, Instant::now() + PASSWORD_SEND_TIMEOUT)
             .map_err(|e| map_frame_error(e, "password"))?;
     }
 }
 
-/// The root helper's socket, for the prompt to watch while it reads.
-fn framed_fd(framed: &FramedStream) -> BorrowedFd<'_> {
-    // SAFETY: `framed.raw_fd()` remains open for the borrow of `framed`.
-    unsafe { BorrowedFd::borrow_raw(framed.raw_fd()) }
-}
-
-/// Invokes a named typed OS action (`<thing> <act>`) through the root helper at
-/// `socket`, forwarding `CROWBAR_THREAD_ID` when set and non-empty.
-pub fn run_action(socket: &Path, thing: &str, act: &str, args: Value) -> Result<Value, ActionError> {
-    run_action_with_thread(socket, thing, act, args, thread_id_from_env())
-}
-
-/// Same as [`run_action`] with an explicit optional `thread_id` tag.
-pub fn run_action_with_thread(
-    socket: &Path,
-    thing: &str,
-    act: &str,
-    args: Value,
-    thread_id: Option<String>,
-) -> Result<Value, ActionError> {
-    let thread_id = thread_id.filter(|s| !s.is_empty());
+/// Asks the root helper at `socket` for one read-only act, which it answers
+/// with no ask, within the 10 s of [`call`], forwarding `CROWBAR_THREAD_ID`
+/// when set and non-empty.
+pub fn run_query(socket: &Path, act: RootAct) -> Result<Value, ActionError> {
     let req = RootRequest::Act {
-        act: RootAct::Action {
-            thing: thing.to_string(),
-            act: act.to_string(),
-            args,
-        },
-        thread_id,
+        act,
+        thread_id: thread_id_from_env(),
     };
     match call(socket, &req)? {
-        RootReply::Ok { result } => Ok(result),
-        RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
-        RootReply::Status { .. } | RootReply::Output { .. } | RootReply::Running | RootReply::Password { .. } => {
-            Err(ActionError::internal("Unexpected reply from the root helper."))
-        }
-    }
-}
-
-/// Invokes a named typed mutating OS action through the root helper at
-/// `socket`, streaming command output chunks to `on_output` with no reply timeout.
-pub fn run_action_streaming(
-    socket: &Path,
-    thing: &str,
-    act: &str,
-    args: Value,
-    on_output: impl FnMut(OutputStream, &str),
-) -> Result<Value, ActionError> {
-    run_action_streaming_with_thread(socket, thing, act, args, thread_id_from_env(), on_output)
-}
-
-/// Same as [`run_action_streaming`] with an explicit optional `thread_id` tag.
-pub fn run_action_streaming_with_thread(
-    socket: &Path,
-    thing: &str,
-    act: &str,
-    args: Value,
-    thread_id: Option<String>,
-    on_output: impl FnMut(OutputStream, &str),
-) -> Result<Value, ActionError> {
-    let thread_id = thread_id.filter(|s| !s.is_empty());
-    let req = RootRequest::Act {
-        act: RootAct::Action {
-            thing: thing.to_string(),
-            act: act.to_string(),
-            args,
-        },
-        thread_id,
-    };
-    match call_streaming(socket, &req, on_output)? {
         RootReply::Ok { result } => Ok(result),
         RootReply::Error { code, message } => Err(ActionError::new(map_error_code(code), message)),
         RootReply::Status { .. } | RootReply::Output { .. } | RootReply::Running | RootReply::Password { .. } => {
@@ -441,8 +388,7 @@ pub fn run_acts_streaming_with_thread(
 mod tests {
     use super::*;
     use crowbar_ipc::frames;
-    use crowbar_ipc::root_helper::{MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME, password_from_frame};
-    use crowbar_ipc::secret::Secret;
+    use crowbar_ipc::root_helper::{MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME, PROTOCOL_VERSION, password_from_frame};
     use serde_json::json;
     use std::os::unix::net::UnixListener;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -660,19 +606,50 @@ mod tests {
 
         let _ = std::fs::remove_file(&sock);
         let helper = password_taking_helper(UnixListener::bind(&sock).unwrap(), b"test-only-pw");
-        let err = call_streaming_with(
-            &sock,
-            &install_request(),
-            CALL_TIMEOUT,
-            |_, _| {},
-            &mut TerminalPrompt::default(),
-            own_uid(),
-        )
-        .unwrap_err();
+        let err = call_streaming_with_source(&sock, &install_request(), CALL_TIMEOUT, |_, _| {}, None, own_uid())
+            .unwrap_err();
         assert!(helper.join().unwrap().is_empty(), "the helper heard no password");
         let _ = std::fs::remove_file(&sock);
         assert_eq!(err.kind, ErrorKind::Unavailable);
         assert!(err.message.contains("password at a terminal"), "{}", err.message);
+    }
+
+    #[test]
+    fn a_registered_password_source_supplies_a_prompt_for_the_exchange() {
+        struct FixedSource(&'static [u8]);
+
+        impl PasswordSource for FixedSource {
+            fn prompt(&self) -> Box<dyn PasswordPrompt> {
+                let bytes = self.0;
+                Box::new(FnPrompt(move |_: &str, _: &str, _: bool| {
+                    let mut secret = Secret::with_capacity(bytes.len());
+                    secret.extend_from_slice(bytes);
+                    PasswordAnswer::Password(secret)
+                }))
+            }
+        }
+
+        let sock = temp_socket("password-source");
+        let helper = password_taking_helper(UnixListener::bind(&sock).unwrap(), b"test-only-pw");
+        let source = FixedSource(b"test-only-pw");
+        let reply = call_streaming_with_source(
+            &sock,
+            &install_request(),
+            CALL_TIMEOUT,
+            |_, _| {},
+            Some(&source),
+            own_uid(),
+        )
+        .unwrap();
+        let heard = helper.join().unwrap();
+        let _ = std::fs::remove_file(&sock);
+        assert_eq!(
+            reply,
+            RootReply::Ok {
+                result: json!({ "ran": true })
+            }
+        );
+        assert_eq!(heard, vec![b"test-only-pw".to_vec()]);
     }
 
     #[test]

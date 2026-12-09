@@ -107,11 +107,6 @@ pub fn load_user_active_theme() -> ActiveTheme {
         .unwrap_or_else(|_| ActiveTheme::fallback())
 }
 
-/// Load the person's active [`UiPalette`], falling back to Nullkeel Dark.
-pub fn load_user_palette() -> UiPalette {
-    UiPalette::from_active(&load_user_active_theme())
-}
-
 /// Lightweight change detector around [`ThemeStore`] using [`ThemeStore::active_fingerprint`].
 #[derive(Clone, Debug)]
 pub struct ThemeWatcher {
@@ -148,11 +143,6 @@ impl ThemeWatcher {
     /// Return the last observed `(mtime_nanos, byte_len)` fingerprint.
     pub fn last_fingerprint(&self) -> Option<(u64, u64)> {
         self.last_fingerprint
-    }
-
-    /// Synchronize the recorded fingerprint with disk without emitting a change event.
-    pub fn sync_fingerprint(&mut self) {
-        self.last_fingerprint = self.store.active_fingerprint();
     }
 
     /// Check whether the active theme file changed on disk since construction or the last
@@ -445,7 +435,7 @@ mod tests {
         assert!(watcher.poll().is_none());
 
         fx.store.apply_theme("nord", None, Some(false)).unwrap();
-        watcher.sync_fingerprint();
+        watcher.last_fingerprint = watcher.store.active_fingerprint();
         assert!(watcher.poll().is_none());
         assert_eq!(watcher.current().theme_id, "nord");
     }

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Safe, non-overwriting filesystem mutations: create, rename, copy, move, duplicate, and delete.
 
-use super::paths::{trash_root, validate_entry_name};
-use super::trash::trashinfo_name;
+use super::paths::{trash_root, trashinfo_name, validate_entry_name};
 use std::{
-    ffi::{CString, OsStr, OsString},
+    ffi::{OsStr, OsString},
     fs::{self, Metadata},
     io,
     os::unix::{
@@ -15,7 +14,7 @@ use std::{
 };
 
 /// The device and inode of what is at `path`, without following a link.
-pub fn item_identity(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn item_identity(path: &Path) -> Option<(u64, u64)> {
     identity(path).ok()
 }
 
@@ -30,28 +29,18 @@ fn is_cross_device(err: &io::Error) -> bool {
 /// Renames `src` to `dst` and never replaces what is at `dst`, even if it appears after a check:
 /// an existing target fails with `AlreadyExists`.
 fn rename_noreplace(src: &Path, dst: &Path) -> io::Result<()> {
-    let from = CString::new(src.as_os_str().as_bytes())?;
-    let to = CString::new(dst.as_os_str().as_bytes())?;
-    // SAFETY: both paths are NUL-terminated C strings that outlive the call.
-    let rc = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if rc == 0 {
-        return Ok(());
+    match rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        src,
+        rustix::fs::CWD,
+        dst,
+        rustix::fs::RenameFlags::NOREPLACE,
+    ) {
+        Ok(()) => Ok(()),
+        // A filesystem without RENAME_NOREPLACE, such as NFS or some FUSE mounts, answers EINVAL.
+        Err(err) if err == rustix::io::Errno::INVAL => rename_noreplace_fallback(src, dst),
+        Err(err) => Err(io::Error::from(err)),
     }
-    let err = io::Error::last_os_error();
-    // A filesystem without RENAME_NOREPLACE, such as NFS or some FUSE mounts, answers EINVAL.
-    if err.raw_os_error() == Some(libc::EINVAL) {
-        return rename_noreplace_fallback(src, dst);
-    }
-    Err(err)
 }
 
 /// For a filesystem without RENAME_NOREPLACE. A file or link is linked to its new name, which
@@ -120,7 +109,7 @@ pub(super) fn place_new(
         let target = dir.join(candidate_name(name, idx, is_folder));
         match place(&target) {
             Ok(()) => return Ok(target),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
     }
@@ -132,7 +121,7 @@ pub(super) fn is_real_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
 }
 
-pub fn create_folder(dir: &Path, name: &str) -> Result<PathBuf, String> {
+pub(crate) fn create_folder(dir: &Path, name: &str) -> Result<PathBuf, String> {
     let valid = validate_entry_name(name)?;
     let target = dir.join(&valid);
     match fs::create_dir(&target) {
@@ -142,7 +131,7 @@ pub fn create_folder(dir: &Path, name: &str) -> Result<PathBuf, String> {
     }
 }
 
-pub fn rename_entry(src: &Path, new_name: &str) -> Result<PathBuf, String> {
+pub(crate) fn rename_entry(src: &Path, new_name: &str) -> Result<PathBuf, String> {
     let valid = validate_entry_name(new_name)?;
     let parent = src
         .parent()
@@ -169,7 +158,7 @@ fn stage_copy(src: &Path, dir: &Path) -> io::Result<(PathBuf, Snapshot)> {
         let mut read = Snapshot::default();
         match copy_node(src, &staging, Path::new(""), &mut read, &mut started) {
             Ok(()) => return Ok((staging, read)),
-            Err(e) if !started && e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) if !started && e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => {
                 if started {
                     let _ = remove_staging(&staging);
@@ -460,7 +449,7 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
 
-pub fn copy_entry(src: &Path, dst_dir: &Path) -> Result<PathBuf, String> {
+pub(crate) fn copy_entry(src: &Path, dst_dir: &Path) -> Result<PathBuf, String> {
     let is_folder = is_real_folder(src);
     if is_folder && is_ancestor(src, dst_dir) {
         return Err("Cannot copy a folder into itself.".into());
@@ -478,9 +467,9 @@ pub fn copy_entry(src: &Path, dst_dir: &Path) -> Result<PathBuf, String> {
 
 /// A move that failed. `copied` says a whole copy was published and the original stayed.
 #[derive(Debug)]
-pub struct MoveFailure {
-    pub message: String,
-    pub copied: bool,
+pub(crate) struct MoveFailure {
+    pub(crate) message: String,
+    pub(crate) copied: bool,
 }
 
 impl From<String> for MoveFailure {
@@ -489,7 +478,7 @@ impl From<String> for MoveFailure {
     }
 }
 
-pub fn move_entry(src: &Path, dst_dir: &Path) -> Result<PathBuf, MoveFailure> {
+pub(crate) fn move_entry(src: &Path, dst_dir: &Path) -> Result<PathBuf, MoveFailure> {
     if is_real_folder(src) && is_ancestor(src, dst_dir) {
         return Err(String::from("Cannot move a folder into itself.").into());
     }
@@ -512,12 +501,12 @@ pub fn move_entry(src: &Path, dst_dir: &Path) -> Result<PathBuf, MoveFailure> {
     Ok(dst)
 }
 
-pub fn duplicate_entry(src: &Path) -> Result<PathBuf, String> {
+pub(crate) fn duplicate_entry(src: &Path) -> Result<PathBuf, String> {
     let parent = src.parent().ok_or_else(|| "Cannot duplicate root.".to_string())?;
     copy_entry(src, parent)
 }
 
-pub fn delete_permanently(target: &Path) -> Result<(), String> {
+pub(crate) fn delete_permanently(target: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(target).map_err(|e| format!("Cannot access {}: {e}", target.display()))?;
     if meta.is_dir() && !meta.file_type().is_symlink() {
         fs::remove_dir_all(target).map_err(|e| format!("Cannot remove folder: {e}"))?;

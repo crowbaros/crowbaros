@@ -46,6 +46,12 @@ pub fn peer_uid(socket: &impl AsRawFd) -> io::Result<u32> {
     peer_cred(socket).map(|cred| cred.uid)
 }
 
+/// Returns the effective user ID of the current process (`geteuid(2)`).
+pub fn current_euid() -> u32 {
+    // SAFETY: `geteuid` has no preconditions and always succeeds.
+    unsafe { libc::geteuid() }
+}
+
 /// Linux `SO_PEERPIDFD` socket option (added in Linux 6.5, `asm-generic/socket.h` value 77).
 #[cfg(all(
     target_os = "linux",
@@ -128,6 +134,12 @@ mod tests {
         let cred = peer_cred(&ours).unwrap();
         assert_eq!(cred, PeerCred { pid, uid, gid });
         assert_eq!(peer_uid(&ours).unwrap(), uid);
+    }
+
+    #[test]
+    fn current_euid_matches_libc_geteuid() {
+        // SAFETY: `geteuid` has no preconditions and always succeeds.
+        assert_eq!(current_euid(), unsafe { libc::geteuid() });
     }
 
     #[test]

@@ -8,16 +8,17 @@
 use crate::fulcrum::CLIPBOARD_TEXT_CAP;
 use crate::version::PROTOCOL_VERSION;
 use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME};
-use serde_json::{Value, json};
+use crowbar_protocol::lever::{ClientRequest, default_person_socket_path};
+use serde_json::Value;
 use std::io::{self, Read};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 /// Scope label for `foot`'s `pipe-visible` binding.
-pub const SCOPE_VISIBLE: &str = "visible";
+pub(crate) const SCOPE_VISIBLE: &str = "visible";
 /// Scope label for `foot`'s `pipe-scrollback` binding.
-pub const SCOPE_SCROLLBACK: &str = "scrollback";
+pub(crate) const SCOPE_SCROLLBACK: &str = "scrollback";
 
 /// Upper bound on total bytes drained from `foot`'s pipe so a runaway producer
 /// cannot keep the helper running indefinitely. If scrollback ever exceeds
@@ -29,10 +30,10 @@ const PIPE_SOCKET_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Bounded UTF-8 text captured from `foot`'s pipe standard input.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CapturedPipeText {
-    pub text: String,
-    pub truncated: bool,
-    pub total_bytes: u64,
+struct CapturedPipeText {
+    text: String,
+    truncated: bool,
+    total_bytes: u64,
 }
 
 /// Entry point for `crowbar-lever foot-pipe <visible|scrollback>`.
@@ -48,33 +49,11 @@ pub fn run_foot_pipe(scope: &str) -> Result<(), String> {
     send_terminal_text(&socket, scope, &captured)
 }
 
-/// Resolves Lever's person socket path for the current person account, matching
-/// `crowbar-agent`: `$CROWBAR_LEVER_SOCKET`, then `$XDG_RUNTIME_DIR/crowbar-lever/person`,
-/// then `/run/user/<euid>/crowbar-lever/person`.
-pub fn default_person_socket_path() -> PathBuf {
-    if let Some(explicit) = std::env::var_os("CROWBAR_LEVER_SOCKET").filter(|v| !v.is_empty()) {
-        return PathBuf::from(explicit);
-    }
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            // SAFETY: `geteuid` has no preconditions and returns the effective UID.
-            let uid = unsafe { libc::geteuid() };
-            PathBuf::from(format!("/run/user/{uid}"))
-        });
-    runtime.join("crowbar-lever/person")
-}
-
 /// Reads plain terminal text from `reader` within `cap` bytes on valid UTF-8
 /// boundaries. For `visible`, retains the head up to `cap` bytes; for
 /// `scrollback`, retains the most recent (tail) `cap` bytes so the latest
 /// terminal output is preserved.
-pub fn read_bounded_terminal_input<R: Read>(
-    mut reader: R,
-    scope: &str,
-    cap: usize,
-) -> Result<CapturedPipeText, String> {
+fn read_bounded_terminal_input<R: Read>(mut reader: R, scope: &str, cap: usize) -> Result<CapturedPipeText, String> {
     let mut chunk = [0u8; 8192];
     let mut total_bytes: u64 = 0;
 
@@ -196,7 +175,7 @@ fn trim_utf8_tail_cap(text: String, cap: usize, already_truncated: bool) -> (Str
 }
 
 /// Delivers `captured` terminal text to Lever's person socket over protocol v1.
-pub fn send_terminal_text(socket_path: &Path, scope: &str, captured: &CapturedPipeText) -> Result<(), String> {
+fn send_terminal_text(socket_path: &Path, scope: &str, captured: &CapturedPipeText) -> Result<(), String> {
     let mut stream =
         UnixStream::connect(socket_path).map_err(|e| format!("could not connect to {}: {e}", socket_path.display()))?;
     let _ = stream.set_read_timeout(Some(PIPE_SOCKET_TIMEOUT));
@@ -205,13 +184,12 @@ pub fn send_terminal_text(socket_path: &Path, scope: &str, captured: &CapturedPi
     frames::state_version(&mut stream, PROTOCOL_VERSION as u32, DEFAULT_MAX_FRAME)
         .map_err(|e| format!("Lever person socket handshake failed: {e}"))?;
 
-    let req = json!({
-        "op": "terminal-text",
-        "scope": scope,
-        "text": captured.text,
-        "truncated": captured.truncated,
-        "total_bytes": captured.total_bytes,
-    });
+    let req = ClientRequest::TerminalText {
+        scope: scope.to_string(),
+        text: captured.text.clone(),
+        truncated: Some(captured.truncated),
+        total_bytes: Some(captured.total_bytes),
+    };
     frames::write_frame(&mut stream, &req).map_err(|e| format!("failed to send terminal text to Lever: {e}"))?;
     let reply: Value = frames::read_frame(&mut stream, DEFAULT_MAX_FRAME)
         .map_err(|e| format!("failed reading Lever reply on person socket: {e}"))?;
@@ -228,6 +206,8 @@ pub fn send_terminal_text(socket_path: &Path, scope: &str, captured: &CapturedPi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_protocol::lever::TerminalTextTaken;
+    use serde_json::json;
     use std::os::unix::net::UnixListener;
     use std::thread;
 
@@ -284,8 +264,8 @@ mod tests {
             let ver: Value = frames::read_frame(&mut stream, DEFAULT_MAX_FRAME).unwrap();
             assert_eq!(ver["version"], PROTOCOL_VERSION);
             frames::write_frame(&mut stream, &json!({ "version": PROTOCOL_VERSION })).unwrap();
-            let req: Value = frames::read_frame(&mut stream, DEFAULT_MAX_FRAME).unwrap();
-            frames::write_frame(&mut stream, &json!({ "reply": "ok", "accepted": true })).unwrap();
+            let req = String::from_utf8(frames::read_frame_bytes(&mut stream, DEFAULT_MAX_FRAME).unwrap()).unwrap();
+            frames::write_frame(&mut stream, &TerminalTextTaken { accepted: true }).unwrap();
             req
         });
 
@@ -295,7 +275,12 @@ mod tests {
             total_bytes: 14,
         };
         send_terminal_text(&sock_path, SCOPE_VISIBLE, &captured).unwrap();
-        let req = server.join().unwrap();
+        let sent = server.join().unwrap();
+        assert_eq!(
+            sent,
+            r#"{"op":"terminal-text","scope":"visible","text":"line 1\nline 2\n","truncated":false,"total_bytes":14}"#
+        );
+        let req: Value = serde_json::from_str(&sent).unwrap();
         assert_eq!(req["op"], "terminal-text");
         assert_eq!(req["scope"], "visible");
         assert_eq!(req["text"], "line 1\nline 2\n");

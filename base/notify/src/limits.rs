@@ -8,14 +8,14 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// One app may send this many at once, and then one a second.
-pub const APP_BURST: u64 = 5;
-pub const APP_PER_SECOND: u64 = 1;
+pub(crate) const APP_BURST: u64 = 5;
+const APP_PER_SECOND: u64 = 1;
 /// All apps together may send this many at once, and then four a second.
-pub const ALL_BURST: u64 = 20;
-pub const ALL_PER_SECOND: u64 = 4;
+const ALL_BURST: u64 = 20;
+const ALL_PER_SECOND: u64 = 4;
 /// The most apps' buckets kept. A full bucket holds nothing worth keeping,
 /// so those go first when there are more.
-pub const MAX_APPS: usize = 64;
+const MAX_APPS: usize = 64;
 /// A token, in the thousandths a bucket counts in, so it fills by whole
 /// milliseconds and loses nothing to rounding.
 const TOKEN: u64 = 1000;
@@ -57,13 +57,13 @@ impl Bucket {
 
 /// The buckets, of every app and of all.
 #[derive(Debug)]
-pub struct Limits {
+pub(crate) struct Limits {
     all: Bucket,
     apps: HashMap<String, Bucket>,
 }
 
 impl Limits {
-    pub fn new(now: Instant) -> Self {
+    pub(crate) fn new(now: Instant) -> Self {
         Self {
             all: Bucket::full(ALL_BURST, now),
             apps: HashMap::new(),
@@ -71,7 +71,7 @@ impl Limits {
     }
 
     /// Whether `app` may send one more now. When it may, it is counted.
-    pub fn allow(&mut self, app: &str, now: Instant) -> bool {
+    pub(crate) fn allow(&mut self, app: &str, now: Instant) -> bool {
         self.all.fill(ALL_BURST, ALL_PER_SECOND, now);
         if !self.apps.contains_key(app) && self.apps.len() >= MAX_APPS {
             self.forget_full(now);

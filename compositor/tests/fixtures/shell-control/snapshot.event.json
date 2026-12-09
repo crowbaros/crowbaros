@@ -1,0 +1,29 @@
+{
+  "event": "snapshot",
+  "workspace": 1,
+  "active": "0x1",
+  "locked": false,
+  "visiting": null,
+  "windows": [
+    {
+      "id": "0x1",
+      "app_id": "org.example.Editor",
+      "title": "notes.md",
+      "workspace": 1,
+      "attention": false,
+      "fullscreen": false,
+      "output": "DP-1",
+      "thread": null
+    },
+    {
+      "id": "0x4",
+      "app_id": "org.example.Page",
+      "title": "Example Domain",
+      "workspace": 0,
+      "attention": false,
+      "fullscreen": false,
+      "output": "",
+      "thread": "t-0123456789ab"
+    }
+  ]
+}

@@ -25,9 +25,10 @@ fn stub_harness_children(lever_pid: u32) -> Vec<u32> {
     direct_children(lever_pid)
         .into_iter()
         .filter(|&pid| {
-            std::fs::read(format!("/proc/{pid}/cmdline"))
-                .ok()
-                .is_some_and(|raw| String::from_utf8_lossy(&raw).contains("crowbar-stub-harness"))
+            matches!(
+                std::fs::read(format!("/proc/{pid}/cmdline")),
+                Ok(raw) if String::from_utf8_lossy(&raw).contains("crowbar-stub-harness")
+            )
         })
         .collect()
 }
@@ -430,7 +431,7 @@ fn external_session_started_by_hand_is_listed_and_its_process_is_not_moved_or_en
     );
     let extra: Vec<String> = vec![
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "Stub".into(),
         "--harness-arg".into(),
@@ -646,7 +647,7 @@ fn start_lever_in_cgroup(dir: &Path, cgroup: &DelegatedCgroupGuard, script: &Pat
                 "name": "Stub",
                 "accent": "#8a7a6a",
                 "enabled": true,
-                "program": STUB_BIN,
+                "program": stub_bin(),
                 "args": ["--script", script.to_str().unwrap()],
             }]
         }))
@@ -771,10 +772,9 @@ fn real_cgroup_v2_isolates_each_threads_process_tree_and_kills_it_on_archive_or_
     );
 
     let mut lever = start_lever_in_cgroup(&dir.0, &cg, &script);
-    assert!(
-        cg.root.join("threads").is_dir(),
-        "Lever must create threads/ under its delegated cgroup root"
-    );
+    wait_until("Lever to create threads/ under its delegated cgroup root", || {
+        cg.root.join("threads").is_dir()
+    });
 
     let mut peer = handshake(&lever.person);
     let (thread_a, _) = send(&mut peer, None, "thread-a");
@@ -957,7 +957,7 @@ fn a_deleted_threads_own_files_go_with_it_and_an_archived_ones_stay() {
     );
     let extra: Vec<String> = vec![
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "Stub".into(),
         "--harness-arg".into(),

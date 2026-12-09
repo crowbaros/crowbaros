@@ -1,5 +1,5 @@
 //! The only writable targets are named children of Base's private Btrfs store.
-use serde::Serialize;
+use crowbar_ipc::root_helper::{STORAGE_TOP, Snapshot, SnapshotInventory};
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
@@ -8,7 +8,6 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const TOP: &str = "/run/crowbar-storage/top";
 const STORE: &str = ".crowbar-store";
 const LIMIT: usize = 128;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -55,7 +54,7 @@ fn same(a: &Path, b: &Path) -> Result<bool> {
 }
 
 fn layout() -> Result<(PathBuf, String)> {
-    let top = Path::new(TOP);
+    let top = Path::new(STORAGE_TOP);
     let store = top.join(STORE);
     let root = command("/usr/bin/findmnt", &["-n", "-o", "FSROOT", "--mountpoint", "/"])?;
     if root != "/" {
@@ -64,9 +63,12 @@ fn layout() -> Result<(PathBuf, String)> {
     let backing = top.join(root.trim_start_matches('/'));
     let home = store.join("home");
     let store_meta = fs::symlink_metadata(&store)?;
-    if command("/usr/bin/findmnt", &["-n", "-o", "FSTYPE,FSROOT", "--mountpoint", TOP])?
-        .split_whitespace()
-        .collect::<Vec<_>>()
+    if command(
+        "/usr/bin/findmnt",
+        &["-n", "-o", "FSTYPE,FSROOT", "--mountpoint", STORAGE_TOP],
+    )?
+    .split_whitespace()
+    .collect::<Vec<_>>()
         != ["btrfs", "/"]
         || !store_meta.is_dir()
         || store_meta.ino() != 256
@@ -83,13 +85,6 @@ fn layout() -> Result<(PathBuf, String)> {
         return Err("Cannot verify the permanent home and the empty system mountpoint".into());
     }
     Ok((store, root))
-}
-
-#[derive(Serialize)]
-struct Snapshot {
-    label: String,
-    created: String,
-    exclusive_bytes: Option<u64>,
 }
 
 fn metadata(text: &str) -> Result<(u64, String)> {
@@ -151,7 +146,7 @@ fn selected(store: &Path) -> Result<Option<String>> {
     Ok(Some(selection.into()))
 }
 
-fn collect_inventory(store: &Path, pending: Option<&str>) -> Result<serde_json::Value> {
+fn collect_inventory(store: &Path, pending: Option<&str>) -> Result<SnapshotInventory> {
     let sizes = exclusive_sizes(store)?;
     let mut snapshots = Vec::new();
     for entry in fs::read_dir(store.join("snapshots"))? {
@@ -170,10 +165,10 @@ fn collect_inventory(store: &Path, pending: Option<&str>) -> Result<serde_json::
         });
     }
     snapshots.sort_by(|a, b| b.created.cmp(&a.created).then(a.label.cmp(&b.label)));
-    Ok(serde_json::json!({
-        "snapshots": snapshots,
-        "pending": pending.map(root_label).transpose()?,
-    }))
+    Ok(SnapshotInventory {
+        snapshots,
+        pending: pending.map(root_label).transpose()?.map(str::to_owned),
+    })
 }
 
 /// Read-only system snapshot inventory for the root helper (`snapshots list`),
@@ -183,7 +178,8 @@ fn collect_inventory(store: &Path, pending: Option<&str>) -> Result<serde_json::
 /// Uses a shared flock so concurrent readers (such as Studio Settings and a
 /// thread calling `crowbar snapshots list`) do not conflict with one another,
 /// while still conflicting with exclusive `create`/`rollback` operations.
-pub fn list_inventory() -> std::result::Result<serde_json::Value, (crowbar_ipc::root_helper::RootErrorCode, String)> {
+pub(crate) fn list_inventory()
+-> std::result::Result<SnapshotInventory, (crowbar_ipc::root_helper::RootErrorCode, String)> {
     use crowbar_ipc::root_helper::RootErrorCode;
 
     let (store, running) = layout().map_err(|e| (RootErrorCode::Unavailable, e.to_string()))?;
@@ -197,12 +193,6 @@ pub fn list_inventory() -> std::result::Result<serde_json::Value, (crowbar_ipc::
     let boot = selected(&store).map_err(|e| (RootErrorCode::CorruptState, e.to_string()))?;
     let pending = boot.as_deref().filter(|s| *s != running);
     collect_inventory(&store, pending).map_err(|e| (RootErrorCode::IoError, e.to_string()))
-}
-
-fn inventory(store: &Path, pending: Option<&str>) -> Result<()> {
-    let out = collect_inventory(store, pending)?;
-    println!("{out}");
-    Ok(())
 }
 
 fn confirm(op: Change, name: &str) -> Result<()> {
@@ -270,7 +260,7 @@ fn stage(store: &Path, p: &Path, name: &str) -> Result<()> {
         return Err("Restore root limit reached".into());
     }
     let relative = format!("/{STORE}/roots/{number}-{name}");
-    let dest = Path::new(TOP).join(relative.trim_start_matches('/'));
+    let dest = Path::new(STORAGE_TOP).join(relative.trim_start_matches('/'));
     if dest.try_exists()? {
         return Err("Restore root already exists".into());
     }
@@ -289,7 +279,7 @@ fn stage(store: &Path, p: &Path, name: &str) -> Result<()> {
 /// A change to Base's snapshot store: making a read-only snapshot of the
 /// running system, or staging one to restore at the next boot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Change {
+pub(crate) enum Change {
     Create,
     Restore,
 }
@@ -299,7 +289,7 @@ type ChangeError = (crowbar_ipc::root_helper::RootErrorCode, String);
 /// Makes the change, already confirmed, holding the store's exclusive lock.
 /// The root helper calls this on Fulcrum's yes; the command line calls it
 /// once the person types `yes` at the terminal.
-pub fn change(op: Change, name: &str) -> std::result::Result<(), ChangeError> {
+pub(crate) fn change(op: Change, name: &str) -> std::result::Result<(), ChangeError> {
     use crowbar_ipc::root_helper::RootErrorCode;
     let io = |e: Box<dyn Error>| (RootErrorCode::IoError, e.to_string());
     let conflict = |m: &str| (RootErrorCode::Conflict, m.to_string());
@@ -340,13 +330,9 @@ pub fn change(op: Change, name: &str) -> std::result::Result<(), ChangeError> {
 fn run(args: &[String]) -> Result<()> {
     let (op, name) = match args {
         [op] if op == "list" => {
-            let (store, running) = layout()?;
-            let lock = File::open(&store)?;
-            lock.try_lock_shared()
-                .map_err(|_| "Another snapshot operation is in progress")?;
-            let boot = selected(&store)?;
-            let pending = boot.as_deref().filter(|s| *s != running);
-            return inventory(&store, pending);
+            let inventory = list_inventory().map_err(|(_, message)| message)?;
+            println!("{}", serde_json::to_string(&inventory)?);
+            return Ok(());
         }
         [op, name] if op == "create" && label(name) => (Change::Create, name.as_str()),
         [op, name] if op == "rollback" && label(name) => (Change::Restore, name.as_str()),
@@ -356,7 +342,7 @@ fn run(args: &[String]) -> Result<()> {
     change(op, name).map_err(|(_, message)| message.into())
 }
 
-pub fn main(args: &[String]) -> std::result::Result<(), String> {
+pub(crate) fn main(args: &[String]) -> std::result::Result<(), String> {
     run(args).map_err(|e| e.to_string())
 }
 
@@ -411,10 +397,10 @@ mod tests {
 
     #[test]
     fn shared_listing_locks_run_concurrently_and_conflict_with_exclusive_writes() {
-        let dir = crate::sys::tests::TempDir::new();
-        let reader_a = File::open(&dir.0).unwrap();
-        let reader_b = File::open(&dir.0).unwrap();
-        let writer = File::open(&dir.0).unwrap();
+        let dir = tempfile::TempDir::new().unwrap();
+        let reader_a = File::open(dir.path()).unwrap();
+        let reader_b = File::open(dir.path()).unwrap();
+        let writer = File::open(dir.path()).unwrap();
 
         reader_a.try_lock_shared().unwrap();
         reader_b.try_lock_shared().unwrap();
@@ -423,7 +409,7 @@ mod tests {
         drop(reader_a);
         drop(reader_b);
         writer.try_lock().unwrap();
-        let blocked_reader = File::open(&dir.0).unwrap();
+        let blocked_reader = File::open(dir.path()).unwrap();
         assert!(blocked_reader.try_lock_shared().is_err());
     }
 }

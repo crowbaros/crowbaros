@@ -5,43 +5,44 @@
 
 use super::wire::unix_now;
 use crate::store::{Store, SubagentRecord, ThreadRecord, ThreadSummary};
+use crowbar_protocol::lever::{RequestState, SubagentState, ThreadState, TurnState};
 use std::time::Duration;
 
 /// How long Lever waits before it tries again to save how a turn ended.
 pub(super) const UNSAVED_RETRY: Duration = Duration::from_millis(250);
 
 /// How a turn ended, kept until the database has it.
-pub(super) struct Ending {
-    pub(super) thread_id: String,
-    pub(super) turn: u64,
-    pub(super) state: &'static str,
-    pub(super) error: Option<String>,
+struct Ending {
+    thread_id: String,
+    turn: u64,
+    state: TurnState,
+    error: Option<String>,
 }
 
 /// How a subagent ended, kept until the database has it.
-pub(super) struct SubagentEnding {
-    pub(super) thread_id: String,
-    pub(super) subagent_id: String,
-    pub(super) state: &'static str,
-    pub(super) error: Option<String>,
+struct SubagentEnding {
+    thread_id: String,
+    subagent_id: String,
+    state: SubagentState,
+    error: Option<String>,
 }
 
 /// How a request ended, kept until the database has it.
-pub(super) struct RequestEnd {
-    pub(super) request_id: String,
-    pub(super) thread_id: String,
-    pub(super) state: &'static str,
-    pub(super) answer: Option<String>,
+struct RequestEnd {
+    request_id: String,
+    thread_id: String,
+    state: RequestState,
+    answer: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct WriteBehindJournal {
     /// Ends the database did not take, tried again on each wake.
-    pub(super) unsaved_endings: Vec<Ending>,
+    unsaved_endings: Vec<Ending>,
     /// Ends of subagents the database did not take, tried again on each wake.
-    pub(super) unsaved_subagent_endings: Vec<SubagentEnding>,
+    unsaved_subagent_endings: Vec<SubagentEnding>,
     /// Ends of requests the database did not take, tried again on each wake.
-    pub(super) unsaved_request_ends: Vec<RequestEnd>,
+    unsaved_request_ends: Vec<RequestEnd>,
 }
 
 impl WriteBehindJournal {
@@ -61,7 +62,7 @@ impl WriteBehindJournal {
             || self.unsaved_subagent_endings.iter().any(|e| e.thread_id == thread_id)
     }
 
-    pub(super) fn push_turn_ending(&mut self, thread_id: &str, turn: u64, state: &'static str, error: Option<&str>) {
+    pub(super) fn push_turn_ending(&mut self, thread_id: &str, turn: u64, state: TurnState, error: Option<&str>) {
         self.unsaved_endings.push(Ending {
             thread_id: thread_id.to_string(),
             turn,
@@ -74,7 +75,7 @@ impl WriteBehindJournal {
         &mut self,
         thread_id: &str,
         subagent_id: &str,
-        state: &'static str,
+        state: SubagentState,
         error: Option<String>,
     ) {
         self.unsaved_subagent_endings.push(SubagentEnding {
@@ -89,7 +90,7 @@ impl WriteBehindJournal {
         &mut self,
         request_id: &str,
         thread_id: &str,
-        state: &'static str,
+        state: RequestState,
         answer: Option<&str>,
     ) {
         self.unsaved_request_ends.push(RequestEnd {
@@ -104,7 +105,7 @@ impl WriteBehindJournal {
         let now = unix_now();
         self.unsaved_request_ends.retain(|end| {
             store
-                .end_request(&end.request_id, end.state, end.answer.as_deref(), now)
+                .end_request(&end.request_id, &end.state, end.answer.as_deref(), now)
                 .is_err()
         });
         self.unsaved_subagent_endings.retain(|ending| {
@@ -112,7 +113,7 @@ impl WriteBehindJournal {
                 .finish_subagent(
                     &ending.thread_id,
                     &ending.subagent_id,
-                    ending.state,
+                    &ending.state,
                     ending.error.as_deref(),
                     now,
                 )
@@ -126,7 +127,7 @@ impl WriteBehindJournal {
                 .finish_turn(
                     &ending.thread_id,
                     ending.turn,
-                    ending.state,
+                    &ending.state,
                     ending.error.as_deref(),
                     now,
                 )
@@ -148,18 +149,18 @@ impl WriteBehindJournal {
             .iter()
             .rfind(|ending| ending.thread_id == thread.id && ending.turn == thread.turns)
         {
-            thread.state = ending.state.to_string();
+            thread.state = ThreadState::from(&ending.state);
             thread.working = false;
         }
         if has_working_subagent {
             thread.working = true;
-            thread.state = "working".to_string();
+            thread.state = ThreadState::Working;
         } else if thread.working && !has_working_turn {
             // No working turn or subagent remains; DB shows working only because subagent endings are unsaved.
             if self.unsaved_subagent_endings.iter().any(|e| e.thread_id == thread.id) {
                 thread.working = false;
-                if thread.state == "working" {
-                    thread.state = "done".to_string();
+                if thread.state == ThreadState::Working {
+                    thread.state = ThreadState::Done;
                 }
             }
         }
@@ -170,14 +171,14 @@ impl WriteBehindJournal {
     pub(super) fn overlay_thread_record(&self, thread_id: &str, record: &mut ThreadRecord) {
         for ending in self.unsaved_endings.iter().filter(|e| e.thread_id == thread_id) {
             if let Some(turn) = record.turns.iter_mut().find(|turn| turn.turn == ending.turn) {
-                turn.state = ending.state.to_string();
+                turn.state = ending.state.clone();
                 turn.error = ending.error.clone();
             }
         }
         for end in self.unsaved_request_ends.iter().filter(|e| e.thread_id == thread_id) {
             for turn in &mut record.turns {
                 if let Some(request) = turn.requests.iter_mut().find(|r| r.id == end.request_id) {
-                    request.state = end.state.to_string();
+                    request.state = end.state.clone();
                     request.answer = end.answer.clone();
                 }
             }
@@ -189,7 +190,7 @@ impl WriteBehindJournal {
         {
             for turn in &mut record.turns {
                 if let Some(sub) = turn.subagents.iter_mut().find(|s| s.id == end.subagent_id) {
-                    sub.state = end.state.to_string();
+                    sub.state = end.state.clone();
                     sub.error = end.error.clone();
                 }
             }
@@ -207,7 +208,7 @@ impl WriteBehindJournal {
         else {
             return false;
         };
-        record.state = end.state.to_string();
+        record.state = end.state.clone();
         record.error = end.error.clone();
         true
     }

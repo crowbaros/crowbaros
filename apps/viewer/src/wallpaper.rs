@@ -49,7 +49,7 @@ fn save_in(dir: &Path, image: &LoadedImage, turns: u8) -> Result<(), String> {
     }
     let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| format!("Could not create the wallpaper: {e}"))?;
     file.write_all(&bytes)
-        .and_then(|_| file.as_file().sync_all())
+        .and_then(|()| file.as_file().sync_all())
         .map_err(|e| format!("Could not save the wallpaper: {e}"))?;
     file.persist(dir.join(wallpaper::FILE_NAME))
         .map_err(|e| format!("Could not activate the wallpaper: {}", e.error))?;
@@ -63,11 +63,11 @@ fn sync_directory(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("The wallpaper changed, but saving the folder to disk failed: {e}"))
 }
 
-pub fn save(image: &LoadedImage, turns: u8) -> Result<(), String> {
+pub(crate) fn save(image: &LoadedImage, turns: u8) -> Result<(), String> {
     save_in(&config_dir()?, image, turns)
 }
 
-pub fn restore() -> Result<(), String> {
+pub(crate) fn restore() -> Result<(), String> {
     let dir = config_dir()?;
     match fs::remove_file(dir.join(wallpaper::FILE_NAME)) {
         Ok(()) => sync_directory(&dir),

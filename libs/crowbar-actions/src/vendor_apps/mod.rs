@@ -1,34 +1,19 @@
 // SPDX-License-Identifier: MIT
 //! Vendor app OS actions (`vendor-apps list`, `vendor-apps show`,
 //! `vendor-apps save`, `vendor-apps install`, `vendor-apps remove`,
-//! `vendor-apps update`) and the underlying recipe engine (ADR 0040, ADR 0042,
-//! ADR 0049, ADR 0054).
+//! `vendor-apps update`): their arguments and answers, the recipe a person
+//! or the Agent saves, and the port the actions are carried out through
+//! (ADR 0040, ADR 0042, ADR 0049, ADR 0054).
+//!
+//! Nothing here downloads, checks, or unpacks. The engine that does is the
+//! `crowbar-vendor-apps` crate, which implements [`VendorAppsPort`].
 
-pub(crate) mod beneath;
-pub(crate) mod checksum;
-pub(crate) mod desktop_entry;
-pub(crate) mod exec;
-pub(crate) mod fetch;
-pub(crate) mod format;
-pub mod install;
-pub(crate) mod journal;
-pub(crate) mod launcher;
-pub(crate) mod machine;
-pub(crate) mod origin;
 pub mod recipe;
-pub(crate) mod step;
-pub mod store;
-#[cfg(test)]
-pub(crate) mod testdir;
-pub(crate) mod version;
-pub(crate) mod void;
 
 use crate::error::ActionError;
-use crate::root_helper;
 use crowbar_ipc::root_helper::OutputStream;
 use recipe::{Recipe, RootCommand};
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -211,176 +196,44 @@ pub struct VendorAppUpdateResult {
     pub results: Vec<VendorAppUpdateItem>,
 }
 
-type SinkPtr = *mut (dyn FnMut(OutputStream, &str) + 'static);
+/// What carries out the six `vendor-apps` actions. The engine in
+/// `crowbar-vendor-apps` implements it, and a program that can install hands
+/// that engine to [`crate::dispatch::DispatchContext`].
+///
+/// An act that needs root sends its root acts to Base's root helper at
+/// `root_helper_socket`, and `on_output` takes what the act prints as it
+/// runs.
+pub trait VendorAppsPort {
+    /// Lists all known vendor-app recipes and which are installed, with versions.
+    fn list(&self) -> Result<VendorAppList, ActionError>;
 
-thread_local! {
-    static OUTPUT_SINK: Cell<Option<SinkPtr>> = const { Cell::new(None) };
-}
+    /// Shows one vendor app's recipe details, TOML, installed state, and root acts.
+    fn show(&self, name: &str) -> Result<VendorAppDetails, ActionError>;
 
-#[must_use]
-struct SinkGuard(Option<SinkPtr>);
+    /// Validates and saves a person's recipe in `~/.config/crowbaros/recipes/<name>.toml`.
+    fn save(&self, args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError>;
 
-impl Drop for SinkGuard {
-    fn drop(&mut self) {
-        OUTPUT_SINK.with(|cell| cell.set(self.0));
-    }
-}
+    /// Installs a vendor app by recipe name.
+    fn install(
+        &self,
+        root_helper_socket: &Path,
+        name: &str,
+        on_output: &mut dyn FnMut(OutputStream, &str),
+    ) -> Result<VendorAppInstallResult, ActionError>;
 
-/// Runs `f` with a thread-local output sink so all progress lines (including
-/// recovery notices, vendor install step output, and root helper output) flow
-/// to `on_output` without polluting process stdout.
-fn with_output_sink<T, F>(mut on_output: impl FnMut(OutputStream, &str), f: F) -> T
-where
-    F: FnOnce() -> T,
-{
-    let trait_obj: &mut dyn FnMut(OutputStream, &str) = &mut on_output;
-    // SAFETY: `SinkGuard` restores the previous sink before return/unwind, so `ptr` never outlives `on_output`.
-    let ptr: SinkPtr = unsafe { std::mem::transmute::<*mut dyn FnMut(OutputStream, &str), SinkPtr>(trait_obj) };
-    let prev = OUTPUT_SINK.with(|cell| cell.replace(Some(ptr)));
-    let _guard = SinkGuard(prev);
-    f()
-}
+    /// Removes an installed vendor app.
+    fn remove(
+        &self,
+        root_helper_socket: &Path,
+        name: &str,
+        on_output: &mut dyn FnMut(OutputStream, &str),
+    ) -> Result<VendorAppRemoveResult, ActionError>;
 
-pub(crate) fn has_output_sink() -> bool {
-    OUTPUT_SINK.with(|cell| cell.get().is_some())
-}
-
-pub(crate) fn emit_chunk(stream: OutputStream, text: &str) {
-    if let Some(ptr) = OUTPUT_SINK.with(Cell::take) {
-        // Take OUTPUT_SINK across the callback and restore via SinkGuard to prevent reentrant &mut aliasing.
-        let _restore = SinkGuard(Some(ptr));
-        // SAFETY: `ptr` was installed on this thread, is uniquely held while removed from OUTPUT_SINK, and remains valid until `with_output_sink` returns.
-        unsafe { (*ptr)(stream, text) };
-    } else {
-        match stream {
-            OutputStream::Stdout => print!("{text}"),
-            OutputStream::Stderr => eprint!("{text}"),
-        }
-    }
-}
-
-pub(crate) fn emit_out_line(line: &str) {
-    if has_output_sink() {
-        emit_chunk(OutputStream::Stdout, &format!("{line}\n"));
-    } else {
-        println!("{line}");
-    }
-}
-
-pub(crate) fn emit_err_line(line: &str) {
-    if has_output_sink() {
-        emit_chunk(OutputStream::Stderr, &format!("{line}\n"));
-    } else {
-        eprintln!("{line}");
-    }
-}
-
-/// Lists all known vendor-app recipes and which are installed, with versions.
-pub fn list() -> Result<VendorAppList, ActionError> {
-    let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    with_output_sink(|_, _| {}, || install::list_apps(&cx))
-}
-
-/// Shows one vendor app's recipe details, TOML, installed state, and root acts.
-pub fn show(name: &str) -> Result<VendorAppDetails, ActionError> {
-    let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    with_output_sink(|_, _| {}, || install::show_app(&cx, name))
-}
-
-/// Validates and saves a person's recipe in `~/.config/crowbaros/recipes/<name>.toml`.
-pub fn save(args: &VendorAppSaveArgs) -> Result<VendorAppSaveResult, ActionError> {
-    let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    with_output_sink(|_, _| {}, || install::save_recipe(&cx, args))
-}
-
-/// Installs a vendor app by recipe name using the default root helper socket,
-/// streaming live output to `on_output`.
-pub fn install(name: &str, on_output: impl FnMut(OutputStream, &str)) -> Result<VendorAppInstallResult, ActionError> {
-    install_at(&root_helper::default_socket_path(), name, on_output)
-}
-
-/// Same as [`install`] targeting an explicit root helper socket path.
-pub fn install_at(
-    root_helper_socket: &Path,
-    name: &str,
-    on_output: impl FnMut(OutputStream, &str),
-) -> Result<VendorAppInstallResult, ActionError> {
-    let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    with_output_sink(on_output, || install::install_app(&cx, root_helper_socket, name))
-}
-
-/// Removes an installed vendor app using the default root helper socket,
-/// streaming live output to `on_output`.
-pub fn remove(name: &str, on_output: impl FnMut(OutputStream, &str)) -> Result<VendorAppRemoveResult, ActionError> {
-    remove_at(&root_helper::default_socket_path(), name, on_output)
-}
-
-/// Same as [`remove`] targeting an explicit root helper socket path.
-pub fn remove_at(
-    root_helper_socket: &Path,
-    name: &str,
-    on_output: impl FnMut(OutputStream, &str),
-) -> Result<VendorAppRemoveResult, ActionError> {
-    let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    with_output_sink(on_output, || install::remove_app(&cx, root_helper_socket, name))
-}
-
-/// Updates installed vendor apps (or the named subset) using the default root
-/// helper socket, streaming live output to `on_output`.
-pub fn update(
-    names: &[String],
-    on_output: impl FnMut(OutputStream, &str),
-) -> Result<VendorAppUpdateResult, ActionError> {
-    update_at(&root_helper::default_socket_path(), names, on_output)
-}
-
-/// Same as [`update`] targeting an explicit root helper socket path.
-pub fn update_at(
-    root_helper_socket: &Path,
-    names: &[String],
-    on_output: impl FnMut(OutputStream, &str),
-) -> Result<VendorAppUpdateResult, ActionError> {
-    let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
-    with_output_sink(on_output, || install::update_apps(&cx, root_helper_socket, names))
-}
-
-/// Whether this process is the system's root: user ID 0, which is 0 outside
-/// any user namespace too. Root inside a namespace of its own, as Base's
-/// build root runs its tests, is an ordinary account outside it and can
-/// change nothing root owns. A mapping that cannot be read counts as root.
-pub fn is_systems_root() -> bool {
-    // SAFETY: geteuid(2) takes nothing and cannot fail.
-    let uid = unsafe { libc::geteuid() };
-    uid == 0
-        && std::fs::read_to_string("/proc/self/uid_map")
-            .map(|map| outside_id(&map, uid) == Some(0))
-            .unwrap_or(true)
-}
-
-/// The user ID outside this namespace that `uid` inside it is, from the
-/// lines of `/proc/self/uid_map`: `<inside> <outside> <count>`. None when
-/// no line maps it.
-pub(crate) fn outside_id(map: &str, uid: u32) -> Option<u32> {
-    map.lines().find_map(|line| {
-        let mut words = line.split_whitespace().map(|w| w.parse::<u64>().ok());
-        let (inside, outside, count) = (words.next()??, words.next()??, words.next()??);
-        let uid = u64::from(uid);
-        (inside <= uid && uid < inside + count).then(|| (outside + uid - inside) as u32)
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn root_is_the_system_s_only_where_it_maps_to_root_outside() {
-        assert_eq!(outside_id("         0          0 4294967295\n", 0), Some(0));
-        // Maps `unshare -r` (as in Base's build root) and subordinate-ID namespaces.
-        assert_eq!(outside_id("         0       1000          1\n", 0), Some(1000));
-        assert_eq!(outside_id("0 1000 1\n1 100000 65536\n", 0), Some(1000));
-        assert_eq!(outside_id("0 1000 1\n1 100000 65536\n", 5), Some(100004));
-        assert_eq!(outside_id("1 100000 65536\n", 0), None);
-        assert_eq!(outside_id("garbage\n", 0), None);
-    }
+    /// Updates installed vendor apps, or the named ones.
+    fn update(
+        &self,
+        root_helper_socket: &Path,
+        names: &[String],
+        on_output: &mut dyn FnMut(OutputStream, &str),
+    ) -> Result<VendorAppUpdateResult, ActionError>;
 }

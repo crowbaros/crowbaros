@@ -3,7 +3,12 @@
 //! (`CROWBAR_DISPLAY_SOCKET`) for Studio Settings, and saved preference restore.
 
 use anyhow::{Context, Result, bail};
+use crowbar_actions::fulcrum::{SOCKET_ENV, configure_input_request, configure_power_request};
+use crowbar_actions::input::{INPUT_SCHEMA_VERSION, InputSettings};
+use crowbar_actions::power::{POWER_SCHEMA_VERSION, PowerSettings};
 use crowbar_ipc::line::read_bounded_line;
+use crowbar_protocol::settings_bridge::{FieldKind, Refusal, Reply, ReplyKind, Request};
+use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -12,7 +17,6 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::PathBuf,
-    process::Command,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -30,14 +34,18 @@ fn runtime() -> Result<PathBuf> {
     Ok(dir)
 }
 
-pub fn send(command: &str) -> Result<()> {
+pub(crate) fn send(command: &str) -> Result<()> {
     let mut s = UnixStream::connect(runtime()?.join("control.sock")).context("CrowbarOS shell is not running")?;
     s.set_write_timeout(Some(Duration::from_secs(1)))?;
     s.write_all(command.as_bytes())?;
     Ok(())
 }
 
-pub fn server(tx: Sender, compositor: CompositorClient, agent_view: Arc<Mutex<AgentViewSnapshot>>) -> Result<File> {
+pub(crate) fn server(
+    tx: Sender,
+    compositor: CompositorClient,
+    agent_view: Arc<Mutex<AgentViewSnapshot>>,
+) -> Result<File> {
     let dir = runtime()?;
     let lock = OpenOptions::new()
         .create(true)
@@ -47,7 +55,7 @@ pub fn server(tx: Sender, compositor: CompositorClient, agent_view: Arc<Mutex<Ag
     lock.try_lock().context("CrowbarOS shell is already running")?;
     let path = dir.join("control.sock");
     if path.exists() {
-        fs::remove_file(&path)?
+        fs::remove_file(&path)?;
     }
     let listener = UnixListener::bind(&path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
@@ -87,7 +95,7 @@ pub fn server(tx: Sender, compositor: CompositorClient, agent_view: Arc<Mutex<Ag
 }
 
 fn same_user(stream: &UnixStream) -> bool {
-    let uid = unsafe { libc::geteuid() };
+    let uid = crowbar_ipc::peer::current_euid();
     crowbar_ipc::peer_uid(stream).ok() == Some(uid)
 }
 
@@ -95,171 +103,91 @@ fn same_user(stream: &UnixStream) -> bool {
 /// Only display, input, and power configuration cross this seam; window,
 /// workspace, launcher, and lock operations are always refused.
 fn handle_display_request(line: &str, adapter: &dyn Adapter) -> serde_json::Value {
-    let err = |msg: &str| serde_json::json!({ "reply": "error", "message": msg });
-    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(line) else {
-        return err("Display request must be a JSON object");
+    let request = match Request::read(line) {
+        Ok(request) => request,
+        Err(refused) => return refusal(&refusal_text(&refused)),
     };
-    let Some(op) = map.get("op").and_then(|v| v.as_str()) else {
-        return err("Display request must name its op");
+    let answer = match &request {
+        Request::Outputs => adapter.outputs(),
+        Request::InputConfig => adapter.input_config(),
+        Request::PowerConfig => adapter.power_config(),
+        Request::ConfigureOutput(_) => configure(&request, |sent| adapter.configure_output(sent)),
+        Request::ConfigureInput(_) => configure(&request, |sent| adapter.configure_input(sent)),
+        Request::ConfigurePower(_) => configure(&request, |sent| adapter.configure_power(sent)),
     };
-    match op {
-        "outputs" => {
-            if map.len() != 1 {
-                return err("outputs takes no additional fields");
-            }
-            match adapter.outputs() {
-                Ok(reply) => reply,
-                Err(e) => err(&e.to_string()),
-            }
-        }
-        "configure_output" => {
-            const ALLOWED: &[&str] = &["op", "name", "width", "height", "refresh", "x", "y", "scale"];
-            if let Some(extra) = map.keys().find(|k| !ALLOWED.contains(&k.as_str())) {
-                return err(&format!("configure_output takes no field {extra:?}"));
-            }
-            let Some(name) = map.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
-                return err("configure_output requires a non-empty output name");
-            };
-            let mut clean = serde_json::Map::new();
-            clean.insert("op".into(), serde_json::Value::String("configure_output".into()));
-            clean.insert("name".into(), serde_json::Value::String(name.into()));
-            for field in ["width", "height", "refresh", "x", "y", "scale"] {
-                if let Some(val) = map.get(field) {
-                    if let Some(n) = val.as_i64() {
-                        clean.insert(field.into(), serde_json::Value::Number(n.into()));
-                    } else {
-                        return err(&format!("{field} must be a whole number"));
-                    }
-                }
-            }
-            match adapter.configure_output(serde_json::Value::Object(clean)) {
-                Ok(()) => serde_json::json!({ "reply": "ok" }),
-                Err(e) => err(&e.to_string()),
+    answer.unwrap_or_else(|e| refusal(&e.to_string()))
+}
+
+fn refusal(message: &str) -> serde_json::Value {
+    serde_json::json!(Reply::Error {
+        message: message.into()
+    })
+}
+
+fn configure(request: &Request, apply: impl FnOnce(serde_json::Value) -> Result<()>) -> Result<serde_json::Value> {
+    apply(serde_json::to_value(request)?)?;
+    Ok(serde_json::json!(Reply::Ok))
+}
+
+fn refusal_text(refused: &Refusal) -> String {
+    match refused {
+        Refusal::NotAnObject => "Display request must be a JSON object".into(),
+        Refusal::NoOp => "Display request must name its op".into(),
+        Refusal::UnknownOp => "Only display, input, and power configuration ops are allowed".into(),
+        Refusal::QueryWithFields(op) => format!("{} takes no additional fields", op.name()),
+        Refusal::UnknownField(op, extra) => format!("{} takes no field {extra:?}", op.name()),
+        Refusal::BadValue(op, field) => {
+            let name = field.name;
+            match field.kind {
+                FieldKind::OutputName => format!("{} requires a non-empty output name", op.name()),
+                FieldKind::LayoutName => format!("{name} must be a non-empty layout name"),
+                FieldKind::WholeNumber => format!("{name} must be a whole number"),
+                FieldKind::NonNegativeInteger => format!("{name} must be a non-negative integer"),
+                FieldKind::Boolean => format!("{name} must be a boolean"),
             }
         }
-        "input_config" => {
-            if map.len() != 1 {
-                return err("input_config takes no additional fields");
-            }
-            match adapter.input_config() {
-                Ok(reply) => reply,
-                Err(e) => err(&e.to_string()),
-            }
-        }
-        "configure_input" => {
-            const ALLOWED: &[&str] = &[
-                "op",
-                "layout",
-                "repeat_rate",
-                "repeat_delay",
-                "pointer_speed",
-                "natural_scroll",
-            ];
-            if let Some(extra) = map.keys().find(|k| !ALLOWED.contains(&k.as_str())) {
-                return err(&format!("configure_input takes no field {extra:?}"));
-            }
-            let mut clean = serde_json::Map::new();
-            clean.insert("op".into(), serde_json::Value::String("configure_input".into()));
-            if let Some(val) = map.get("layout") {
-                let Some(s) = val.as_str().filter(|s| !s.is_empty() && s.len() <= 32) else {
-                    return err("layout must be a non-empty layout name");
-                };
-                clean.insert("layout".into(), serde_json::Value::String(s.into()));
-            }
-            for field in ["repeat_rate", "repeat_delay", "pointer_speed"] {
-                if let Some(val) = map.get(field) {
-                    let Some(n) = val.as_i64() else {
-                        return err(&format!("{field} must be a whole number"));
-                    };
-                    clean.insert(field.into(), serde_json::Value::Number(n.into()));
-                }
-            }
-            if let Some(val) = map.get("natural_scroll") {
-                let Some(b) = val.as_bool() else {
-                    return err("natural_scroll must be a boolean");
-                };
-                clean.insert("natural_scroll".into(), serde_json::Value::Bool(b));
-            }
-            match adapter.configure_input(serde_json::Value::Object(clean)) {
-                Ok(()) => serde_json::json!({ "reply": "ok" }),
-                Err(e) => err(&e.to_string()),
-            }
-        }
-        "power_config" => {
-            if map.len() != 1 {
-                return err("power_config takes no additional fields");
-            }
-            match adapter.power_config() {
-                Ok(reply) => reply,
-                Err(e) => err(&e.to_string()),
-            }
-        }
-        "configure_power" => {
-            const ALLOWED: &[&str] = &["op", "lock_after_secs", "suspend_after_secs"];
-            if let Some(extra) = map.keys().find(|k| !ALLOWED.contains(&k.as_str())) {
-                return err(&format!("configure_power takes no field {extra:?}"));
-            }
-            let mut clean = serde_json::Map::new();
-            clean.insert("op".into(), serde_json::Value::String("configure_power".into()));
-            for field in ["lock_after_secs", "suspend_after_secs"] {
-                if let Some(val) = map.get(field) {
-                    let Some(n) = val.as_u64() else {
-                        return err(&format!("{field} must be a non-negative integer"));
-                    };
-                    clean.insert(field.into(), serde_json::Value::Number(n.into()));
-                }
-            }
-            match adapter.configure_power(serde_json::Value::Object(clean)) {
-                Ok(()) => serde_json::json!({ "reply": "ok" }),
-                Err(e) => err(&e.to_string()),
-            }
-        }
-        _ => err("Only display, input, and power configuration ops are allowed"),
     }
 }
 
-/// Restores a schema-1 preference through the same validation as a live
-/// settings request. The file cannot choose an operation or omit fields.
+/// Restores a preference saved at the actions library's schema version
+/// through the same validation as a live settings request. The file cannot
+/// choose an operation or omit fields.
 fn restore_preference(kind: &str, saved: serde_json::Value, adapter: &dyn Adapter) -> Result<()> {
     if saved.is_null() {
         return Ok(());
     }
-    let (op, fields): (&str, &[&str]) = match kind {
-        "input" => (
-            "configure_input",
-            &[
-                "layout",
-                "repeat_rate",
-                "repeat_delay",
-                "pointer_speed",
-                "natural_scroll",
-            ],
-        ),
-        "power" => ("configure_power", &["lock_after_secs", "suspend_after_secs"]),
+    let request = match kind {
+        "input" => configure_input_request(&saved_settings::<InputSettings>(kind, saved, INPUT_SCHEMA_VERSION)?),
+        "power" => configure_power_request(&saved_settings::<PowerSettings>(kind, saved, POWER_SCHEMA_VERSION)?),
         _ => bail!("Unknown preference kind"),
     };
-    let mut request = saved.as_object().context("Preferences must be an object")?.clone();
-    if request.remove("schema_version") != Some(serde_json::json!(1))
-        || request.len() != fields.len()
-        || fields.iter().any(|field| !request.contains_key(*field))
-    {
-        bail!("Invalid or unsupported saved {kind} preferences");
-    }
-    request.insert("op".into(), serde_json::json!(op));
     let reply = handle_display_request(&serde_json::to_string(&request)?, adapter);
-    if reply["reply"] != "ok" {
+    if ReplyKind::of(&reply) != Some(ReplyKind::Ok) {
         bail!("Saved {kind} preferences were rejected");
     }
     Ok(())
+}
+
+fn saved_settings<T: Default + Serialize + DeserializeOwned>(
+    kind: &str,
+    saved: serde_json::Value,
+    schema_version: u32,
+) -> Result<T> {
+    let fields = saved.as_object().context("Preferences must be an object")?;
+    let written = serde_json::to_value(T::default())?;
+    let has_the_written_fields = written
+        .as_object()
+        .is_some_and(|written| written.len() == fields.len() && written.keys().all(|field| fields.contains_key(field)));
+    if !has_the_written_fields || fields.get("schema_version") != Some(&serde_json::json!(schema_version)) {
+        bail!("Invalid or unsupported saved {kind} preferences");
+    }
+    serde_json::from_value(saved).map_err(|_| anyhow::anyhow!("Saved {kind} preferences were rejected"))
 }
 
 /// The launcher reads the person's private files; the shell alone applies
 /// them to Fulcrum. This runs before accepting live settings changes, each
 /// time the shell starts (including after the compositor restarts).
 fn restore_saved_preferences(compositor: &CompositorClient, launcher: &LauncherClient) {
-    if !launcher.is_configured() {
-        return;
-    }
     for kind in ["input", "power"] {
         // runit starts launcher and shell independently; retry briefly while the launcher binds.
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -281,14 +209,14 @@ fn restore_saved_preferences(compositor: &CompositorClient, launcher: &LauncherC
 /// Exposes a strictly bounded Unix socket (`CROWBAR_DISPLAY_SOCKET`) that lets
 /// Studio Settings inspect and configure settings via Fulcrum without giving
 /// any app access to the shell's control channel.
-pub fn start_display_bridge(compositor: CompositorClient, launcher: LauncherClient) {
-    let Some(path) = std::env::var_os("CROWBAR_DISPLAY_SOCKET").map(PathBuf::from) else {
+pub(crate) fn start_display_bridge(compositor: CompositorClient, launcher: LauncherClient) {
+    let Some(path) = std::env::var_os(SOCKET_ENV).map(PathBuf::from) else {
         return;
     };
     let allowed_uid = std::env::var("CROWBAR_DISPLAY_UID")
         .ok()
         .and_then(|s| s.parse::<u32>().ok());
-    let self_uid = unsafe { libc::geteuid() };
+    let self_uid = crowbar_ipc::peer::current_euid();
     let _ = fs::remove_file(&path);
     let listener = match UnixListener::bind(&path) {
         Ok(l) => l,
@@ -318,14 +246,9 @@ pub fn start_display_bridge(compositor: CompositorClient, launcher: LauncherClie
             let reply = match read_bounded_line(&stream, 4096) {
                 Ok(line) => match compositor.adapter() {
                     Ok(adapter) => handle_display_request(&line, adapter.as_ref()),
-                    Err(e) => {
-                        serde_json::json!({ "reply": "error", "message": e.to_string() })
-                    }
+                    Err(e) => refusal(&e.to_string()),
                 },
-                Err(_) => serde_json::json!({
-                    "reply": "error",
-                    "message": "Invalid or oversized display request",
-                }),
+                Err(_) => refusal("Invalid or oversized display request"),
             };
             if let Ok(mut bytes) = serde_json::to_vec(&reply) {
                 bytes.push(b'\n');
@@ -335,33 +258,12 @@ pub fn start_display_bridge(compositor: CompositorClient, launcher: LauncherClie
     });
 }
 
-pub fn start_session() -> Result<()> {
-    let status = Command::new("systemctl")
-        .args([
-            "--user",
-            "import-environment",
-            "WAYLAND_DISPLAY",
-            "HYPRLAND_INSTANCE_SIGNATURE",
-            "XDG_CURRENT_DESKTOP",
-            "XDG_SESSION_TYPE",
-        ])
-        .status()?;
-    if !status.success() {
-        bail!("Unable to import Wayland session")
-    };
-    let s = Command::new("systemctl")
-        .args(["--user", "restart", "crowbaros-shell.service"])
-        .status()?;
-    if !s.success() {
-        bail!("Unable to start CrowbarOS shell service")
-    };
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compositor::test_support::scripted;
+    use crate::compositor::Compositor;
+    use crate::compositor::test_support::{exchange_versions, framed, read_frame, scripted};
+    use std::thread::JoinHandle;
 
     #[test]
     fn saved_input_and_power_are_restored_through_the_bounded_bridge() {
@@ -408,6 +310,397 @@ mod tests {
             assert!(restore_preference("power", saved, &adapter).is_err());
         }
         peer.join().unwrap();
+    }
+
+    fn as_the_actions_library_saves<T: Serialize>(settings: &T) -> serde_json::Value {
+        serde_json::from_slice(&serde_json::to_vec_pretty(settings).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn settings_as_the_actions_library_saves_them_are_restored_field_for_field() {
+        let (adapter, peer) = scripted(vec![
+            (
+                r#"{"op":"configure_input","layout":"us","repeat_rate":25,"repeat_delay":200,"pointer_speed":0,"natural_scroll":false}"#,
+                &[r#"{"reply":"ok"}"#],
+            ),
+            (
+                r#"{"op":"configure_power","lock_after_secs":300,"suspend_after_secs":0}"#,
+                &[r#"{"reply":"ok"}"#],
+            ),
+        ]);
+        restore_preference(
+            "input",
+            as_the_actions_library_saves(&InputSettings::default()),
+            &adapter,
+        )
+        .unwrap();
+        restore_preference(
+            "power",
+            as_the_actions_library_saves(&PowerSettings::default()),
+            &adapter,
+        )
+        .unwrap();
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn a_saved_file_is_refused_for_its_shape_and_then_for_its_values_without_reaching_the_compositor() {
+        let (adapter, peer) = scripted(vec![]);
+        let refusal =
+            |kind: &str, saved: serde_json::Value| restore_preference(kind, saved, &adapter).unwrap_err().to_string();
+
+        assert_eq!(
+            refusal("input", serde_json::json!([1, "us", 25, 200, 0, false])),
+            "Preferences must be an object"
+        );
+        assert_eq!(
+            refusal("sound", serde_json::json!({"schema_version": 1})),
+            "Unknown preference kind"
+        );
+
+        for saved in [
+            serde_json::json!({
+                "schema_version": 2, "layout": "us", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0, "natural_scroll": false,
+            }),
+            serde_json::json!({
+                "schema_version": 1.0, "layout": "us", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0, "natural_scroll": false,
+            }),
+            serde_json::json!({
+                "layout": "us", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0, "natural_scroll": false,
+            }),
+            serde_json::json!({
+                "schema_version": 1, "layout": "us", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0,
+            }),
+            serde_json::json!({
+                "schema_version": 1, "layout": "us", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0, "natural_scroll": false, "op": "unlock",
+            }),
+            serde_json::json!({
+                "schema_version": 1, "layout": "us", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0, "scroll": false,
+            }),
+        ] {
+            assert_eq!(
+                refusal("input", saved.clone()),
+                "Invalid or unsupported saved input preferences",
+                "{saved}"
+            );
+        }
+
+        for saved in [
+            serde_json::json!({
+                "schema_version": 1, "layout": "", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0, "natural_scroll": false,
+            }),
+            serde_json::json!({
+                "schema_version": 1, "layout": 7, "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0, "natural_scroll": false,
+            }),
+            serde_json::json!({
+                "schema_version": 1, "layout": "us", "repeat_rate": 25.5,
+                "repeat_delay": 200, "pointer_speed": 0, "natural_scroll": false,
+            }),
+            serde_json::json!({
+                "schema_version": 1, "layout": "us", "repeat_rate": 25,
+                "repeat_delay": "200", "pointer_speed": 0, "natural_scroll": false,
+            }),
+            serde_json::json!({
+                "schema_version": 1, "layout": "us", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 0, "natural_scroll": "yes",
+            }),
+            serde_json::json!({
+                "schema_version": 1, "layout": "us", "repeat_rate": 25,
+                "repeat_delay": 200, "pointer_speed": 5_000_000_000_i64, "natural_scroll": false,
+            }),
+        ] {
+            assert_eq!(
+                refusal("input", saved.clone()),
+                "Saved input preferences were rejected",
+                "{saved}"
+            );
+        }
+
+        for saved in [
+            serde_json::json!({"schema_version": 1, "lock_after_secs": -5, "suspend_after_secs": 0}),
+            serde_json::json!({"schema_version": 1, "lock_after_secs": 300, "suspend_after_secs": 5_000_000_000_u64}),
+        ] {
+            assert_eq!(
+                refusal("power", saved.clone()),
+                "Saved power preferences were rejected",
+                "{saved}"
+            );
+        }
+
+        peer.join().unwrap();
+    }
+
+    macro_rules! contract {
+        ($message:literal) => {
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../compositor/tests/fixtures/settings-bridge/",
+                $message,
+                ".json"
+            ))
+        };
+    }
+
+    #[test]
+    fn display_bridge_passes_fulcrums_settings_bridge_contract_both_ways_unchanged() {
+        const EXCHANGES: [(&str, &str); 6] = [
+            (contract!("outputs.request"), contract!("outputs.reply")),
+            (
+                contract!("configure_output.request"),
+                contract!("configure_output.reply"),
+            ),
+            (contract!("input_config.request"), contract!("input_config.reply")),
+            (contract!("configure_input.request"), contract!("configure_input.reply")),
+            (contract!("power_config.request"), contract!("power_config.reply")),
+            (contract!("configure_power.request"), contract!("configure_power.reply")),
+        ];
+        let (compositor, peer) = scripted(vec![
+            (EXCHANGES[0].0, &[EXCHANGES[0].1]),
+            (EXCHANGES[1].0, &[EXCHANGES[1].1]),
+            (EXCHANGES[2].0, &[EXCHANGES[2].1]),
+            (EXCHANGES[3].0, &[EXCHANGES[3].1]),
+            (EXCHANGES[4].0, &[EXCHANGES[4].1]),
+            (EXCHANGES[5].0, &[EXCHANGES[5].1]),
+        ]);
+
+        for (request, reply) in EXCHANGES {
+            let handed_back = handle_display_request(request, &compositor);
+            let written: serde_json::Value = serde_json::from_str(reply).unwrap();
+            assert_eq!(handed_back, written, "the reply to {request}");
+        }
+
+        peer.join().unwrap();
+    }
+
+    fn recording_what_fulcrum_is_sent(replies: Vec<&'static str>) -> (Compositor, JoinHandle<Vec<String>>) {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let peer = std::thread::spawn(move || {
+            exchange_versions(&mut theirs);
+            replies
+                .into_iter()
+                .map(|reply| {
+                    let sent = read_frame(&mut theirs);
+                    theirs.write_all(&framed(reply)).unwrap();
+                    sent
+                })
+                .collect()
+        });
+        (Compositor::new(ours, None).unwrap(), peer)
+    }
+
+    #[test]
+    fn display_bridge_refuses_in_its_own_words_and_sends_fulcrum_nothing() {
+        const REFUSED: [(&str, &str); 29] = [
+            ("not json", "Display request must be a JSON object"),
+            (r#"["op","outputs"]"#, "Display request must be a JSON object"),
+            (r#"{"name":"Virtual-1"}"#, "Display request must name its op"),
+            (r#"{"op":7}"#, "Display request must name its op"),
+            (
+                r#"{"op":"unlock"}"#,
+                "Only display, input, and power configuration ops are allowed",
+            ),
+            (
+                r#"{"op":"focus_workspace","id":2}"#,
+                "Only display, input, and power configuration ops are allowed",
+            ),
+            (r#"{"op":"outputs","extra":1}"#, "outputs takes no additional fields"),
+            (
+                r#"{"op":"input_config","layout":"gb"}"#,
+                "input_config takes no additional fields",
+            ),
+            (
+                r#"{"op":"power_config","extra":1}"#,
+                "power_config takes no additional fields",
+            ),
+            (
+                r#"{"op":"configure_output","name":"Virtual-1","evil":true}"#,
+                r#"configure_output takes no field "evil""#,
+            ),
+            (
+                r#"{"op":"configure_output","zebra":1,"layout":"gb","scale":"120"}"#,
+                r#"configure_output takes no field "zebra""#,
+            ),
+            (
+                r#"{"op":"configure_output","scale":120}"#,
+                "configure_output requires a non-empty output name",
+            ),
+            (
+                r#"{"op":"configure_output","name":"","scale":120}"#,
+                "configure_output requires a non-empty output name",
+            ),
+            (
+                r#"{"op":"configure_output","name":7,"scale":"120"}"#,
+                "configure_output requires a non-empty output name",
+            ),
+            (
+                r#"{"op":"configure_output","name":"Virtual-1","scale":"120"}"#,
+                "scale must be a whole number",
+            ),
+            (
+                r#"{"op":"configure_output","name":"Virtual-1","scale":1e2}"#,
+                "scale must be a whole number",
+            ),
+            (
+                r#"{"op":"configure_output","name":"Virtual-1","scale":"120","y":null,"width":1.5}"#,
+                "width must be a whole number",
+            ),
+            (
+                r#"{"op":"configure_output","name":"Virtual-1","refresh":18446744073709551615}"#,
+                "refresh must be a whole number",
+            ),
+            (
+                r#"{"op":"configure_input","evil":true}"#,
+                r#"configure_input takes no field "evil""#,
+            ),
+            (
+                r#"{"op":"configure_input","name":"Virtual-1"}"#,
+                r#"configure_input takes no field "name""#,
+            ),
+            (
+                r#"{"op":"configure_input","layout":""}"#,
+                "layout must be a non-empty layout name",
+            ),
+            (
+                r#"{"op":"configure_input","layout":7}"#,
+                "layout must be a non-empty layout name",
+            ),
+            (
+                r#"{"op":"configure_input","layout":"a-layout-name-of-thirty-three-byt"}"#,
+                "layout must be a non-empty layout name",
+            ),
+            (
+                r#"{"op":"configure_input","natural_scroll":"yes","repeat_delay":"300"}"#,
+                "repeat_delay must be a whole number",
+            ),
+            (
+                r#"{"op":"configure_input","pointer_speed":0.5}"#,
+                "pointer_speed must be a whole number",
+            ),
+            (
+                r#"{"op":"configure_input","natural_scroll":"yes"}"#,
+                "natural_scroll must be a boolean",
+            ),
+            (
+                r#"{"op":"configure_power","scale":120}"#,
+                r#"configure_power takes no field "scale""#,
+            ),
+            (
+                r#"{"op":"configure_power","lock_after_secs":-5}"#,
+                "lock_after_secs must be a non-negative integer",
+            ),
+            (
+                r#"{"op":"configure_power","suspend_after_secs":"1800","lock_after_secs":600}"#,
+                "suspend_after_secs must be a non-negative integer",
+            ),
+        ];
+        let (compositor, peer) = recording_what_fulcrum_is_sent(vec![]);
+
+        for (request, message) in REFUSED {
+            assert_eq!(
+                handle_display_request(request, &compositor).to_string(),
+                serde_json::json!({ "reply": "error", "message": message }).to_string(),
+                "{request}"
+            );
+        }
+
+        assert_eq!(peer.join().unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn display_bridge_sends_fulcrum_each_request_cleaned_with_its_fields_in_the_contracts_order() {
+        const OK: &str = r#"{"reply":"ok"}"#;
+        const OUTPUTS: &str = r#"{"reply":"outputs","outputs":[],"more":{"b":1,"a":2}}"#;
+        const INPUT: &str = r#"{"reply":"input_config","natural_scroll":false,"layout":"us"}"#;
+        const POWER: &str = r#"{"reply":"power_config","suspend_after_secs":0,"lock_after_secs":300}"#;
+        const NO_SUCH_OUTPUT: &str = r#"{"reply":"error","message":"no such output"}"#;
+        const EXCHANGES: [(&str, &str, &str, &str); 13] = [
+            (r#"{"op":"outputs"}"#, r#"{"op":"outputs"}"#, OUTPUTS, OUTPUTS),
+            (
+                r#" { "op" : "input_config" } "#,
+                r#"{"op":"input_config"}"#,
+                INPUT,
+                INPUT,
+            ),
+            (r#"{"op":"power_config"}"#, r#"{"op":"power_config"}"#, POWER, POWER),
+            (
+                r#"{"scale":150,"name":"Virtual-1","op":"configure_output"}"#,
+                r#"{"op":"configure_output","name":"Virtual-1","scale":150}"#,
+                OK,
+                OK,
+            ),
+            (
+                r#"{"scale":180,"y":-1080,"x":2560,"refresh":59951,"height":1080,"width":1920,"name":"DP-1","op":"configure_output"}"#,
+                r#"{"op":"configure_output","name":"DP-1","width":1920,"height":1080,"refresh":59951,"x":2560,"y":-1080,"scale":180}"#,
+                OK,
+                OK,
+            ),
+            (
+                r#"{"op":"configure_output","name":"DP-1"}"#,
+                r#"{"op":"configure_output","name":"DP-1"}"#,
+                OK,
+                OK,
+            ),
+            (
+                r#"{"op":"configure_output","name":"DP-9","x":0,"y":0}"#,
+                r#"{"op":"configure_output","name":"DP-9","x":0,"y":0}"#,
+                NO_SUCH_OUTPUT,
+                r#"{"reply":"error","message":"The compositor refused: \"no such output\""}"#,
+            ),
+            (r#"{"op":"configure_input"}"#, r#"{"op":"configure_input"}"#, OK, OK),
+            (
+                r#"{"natural_scroll":true,"pointer_speed":-4,"repeat_delay":300,"repeat_rate":5000000000,"layout":"gb","op":"configure_input"}"#,
+                r#"{"op":"configure_input","layout":"gb","repeat_rate":5000000000,"repeat_delay":300,"pointer_speed":-4,"natural_scroll":true}"#,
+                OK,
+                OK,
+            ),
+            (
+                r#"{"op":"configure_input","layout":"a-layout-name-of-thirty-two-byte"}"#,
+                r#"{"op":"configure_input","layout":"a-layout-name-of-thirty-two-byte"}"#,
+                OK,
+                OK,
+            ),
+            (
+                r#"{"op":"configure_input","natural_scroll":false,"layout":"Not A Layout"}"#,
+                r#"{"op":"configure_input","layout":"Not A Layout","natural_scroll":false}"#,
+                OK,
+                OK,
+            ),
+            (
+                r#"{"suspend_after_secs":18446744073709551615,"op":"configure_power"}"#,
+                r#"{"op":"configure_power","suspend_after_secs":18446744073709551615}"#,
+                OK,
+                OK,
+            ),
+            (
+                r#"{"suspend_after_secs":0,"lock_after_secs":600,"op":"configure_power"}"#,
+                r#"{"op":"configure_power","lock_after_secs":600,"suspend_after_secs":0}"#,
+                OK,
+                OK,
+            ),
+        ];
+        let (compositor, peer) =
+            recording_what_fulcrum_is_sent(EXCHANGES.iter().map(|(_, _, fulcrum_says, _)| *fulcrum_says).collect());
+
+        for (request, _, _, handed_back) in EXCHANGES {
+            assert_eq!(
+                handle_display_request(request, &compositor).to_string(),
+                handed_back,
+                "the reply to {request}"
+            );
+        }
+
+        assert_eq!(
+            peer.join().unwrap(),
+            EXCHANGES.map(|(_, sent_to_fulcrum, _, _)| sent_to_fulcrum)
+        );
     }
 
     #[test]

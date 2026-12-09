@@ -1,0 +1,116 @@
+//! The service's public edge. The socket loop is handed each reply and event
+//! as the typed frame the service built, and a peer's connection makes it
+//! JSON as it is sent.
+
+use super::instances::sanitize_snapshot_for_surface;
+use super::{HarnessKey, Service};
+use crate::channel::{self, Channel, DispatchResult, EventFrame, PeerProcess, RequestDispatcher};
+use crate::log::Log;
+use crowbar_protocol::lever::{Event, InstancesSnapshot};
+use serde_json::Value;
+
+impl RequestDispatcher for Service {
+    type Broadcast = channel::Broadcast;
+
+    fn dispatch_request(
+        &mut self,
+        peer_id: u64,
+        channel: Channel,
+        peer: Option<PeerProcess>,
+        request: &Value,
+        log: &mut Log,
+    ) -> DispatchResult<channel::Broadcast> {
+        let outcome = self.answer_request_from(peer_id, channel.is_person, channel.is_tool, peer, request, log);
+        DispatchResult {
+            reply: outcome.reply,
+            subscribe: outcome.subscribe,
+            broadcasts: outcome.broadcasts,
+        }
+    }
+}
+
+/// What the socket loop calls. Each returns its frames as the wire
+/// contract's types.
+impl Service {
+    /// The thread list, for the peers that watch it. A list watch is a
+    /// metadata-only subscription; it never starts the harness.
+    pub fn thread_list_event(&self) -> Option<EventFrame> {
+        self.thread_list_frame()
+    }
+
+    /// An `instances` event as a peer on the surface socket is sent it:
+    /// without what only the person may read.
+    pub fn instances_event_for_surface(snapshot: &InstancesSnapshot) -> EventFrame {
+        Event::Instances(sanitize_snapshot_for_surface(snapshot.clone())).into()
+    }
+
+    /// Drains any deferred peer replies queued by a request handler (such as
+    /// `answer-share` or `stop` unblocking a paused MCP tool peer).
+    pub fn take_reply_frames(&mut self) -> Vec<channel::PeerReply> {
+        self.drain_peer_replies()
+    }
+
+    /// What Lever does each time it wakes: tears down any exited harness,
+    /// saves what the database did not take before, carries out a Stop a
+    /// harness did not, and stops harnesses that have been idle for their
+    /// timeout.
+    pub fn frames_on_wake(&mut self, log: &mut Log) -> channel::Effects {
+        self.wake(log)
+    }
+
+    /// Detects any harness process that exited on its own and runs its exit
+    /// teardown right away.
+    pub fn reap_exited_harnesses(&mut self, log: &mut Log) -> channel::Effects {
+        self.reap_harnesses(log)
+    }
+
+    /// Reads pending events from the harness in the slot `key`.
+    pub fn frames_on_harness_readable_for(&mut self, key: &HarnessKey, log: &mut Log) -> channel::Effects {
+        self.harness_readable_for(key, log)
+    }
+
+    /// Writes what waits for the harness in the slot `key`.
+    pub fn frames_on_harness_writable_for(&mut self, key: &HarnessKey, log: &mut Log) -> channel::Effects {
+        self.harness_writable_for(key, log)
+    }
+
+    /// Drains queued events on Lever's persistent Fulcrum Wayland connection
+    /// and resolves any in-turn waits woken by desktop window events.
+    pub fn frames_on_fulcrum_wayland_readable(&mut self) -> channel::Effects {
+        self.fulcrum_wayland_readable()
+    }
+
+    /// Collects completed background discovery for `instance_id`.
+    pub fn frames_on_discovery_ready_for(&mut self, instance_id: &str, log: &mut Log) -> channel::Effects {
+        self.discovery_ready_for(instance_id, log)
+    }
+
+    /// Handles a wake from the keyring watcher: re-probes any instance that
+    /// declares `sensitive_env` so locked instances recover at unlock.
+    pub fn frames_on_keyring_changed(&mut self, log: &mut Log) -> channel::Effects {
+        self.keyring_changed(log)
+    }
+
+    /// Re-reads Lever's settings file when `inotify` reports a change and
+    /// applies any changes without stopping active turns.
+    pub fn frames_on_settings_changed(&mut self, log: &mut Log) -> channel::Effects {
+        self.settings_changed(log)
+    }
+
+    /// Collects completed background probe results and broadcasts the
+    /// updated instance snapshot.
+    pub fn frames_on_probe_ready(&mut self, log: &mut Log) -> channel::Effects {
+        self.probe_ready(log)
+    }
+
+    /// Drains completed off-loop captures and finishes what waited on them.
+    pub fn frames_on_capture_ready(&mut self, log: &mut Log) -> channel::Effects {
+        self.capture_ready(log)
+    }
+
+    /// Called by Lever's main poll loop whenever any wait descriptor becomes
+    /// readable.
+    pub fn frames_on_wait_fds_ready(&mut self) -> channel::Effects {
+        self.wait_fds_ready()
+    }
+}

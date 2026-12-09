@@ -12,6 +12,7 @@
 //! again, so a keyring whose password is not the login's is found still
 //! locked.
 
+use crowbar_ipc::secret_service::{BUS_NAME, COLLECTION_INTERFACE, LOCKED_PROPERTY, LOGIN_COLLECTION_PATH};
 use std::io::{Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -24,23 +25,21 @@ const DBUS_SEND: &str = "/usr/bin/dbus-send";
 /// unlock the login keyring with the password on its standard input, as the
 /// person's secret store and nothing else.
 const DAEMON_ARGS: [&str; 3] = ["--replace", "--unlock", "--components=secrets"];
-/// The login keyring, on the session bus.
-const LOGIN: &str = "/org/freedesktop/secrets/collection/login";
 /// How long each program may take before it is stopped.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What `dbus-send` is given to ask the session bus whether the login keyring
 /// is locked. The bus starts the keyring's daemon on demand to answer.
-fn locked_query() -> [&'static str; 8] {
+fn locked_query() -> [String; 8] {
     [
-        "--session",
-        "--print-reply",
-        "--reply-timeout=5000",
-        "--dest=org.freedesktop.secrets",
-        LOGIN,
-        "org.freedesktop.DBus.Properties.Get",
-        "string:org.freedesktop.Secret.Collection",
-        "string:Locked",
+        "--session".to_owned(),
+        "--print-reply".to_owned(),
+        "--reply-timeout=5000".to_owned(),
+        format!("--dest={BUS_NAME}"),
+        LOGIN_COLLECTION_PATH.to_owned(),
+        "org.freedesktop.DBus.Properties.Get".to_owned(),
+        format!("string:{COLLECTION_INTERFACE}"),
+        format!("string:{LOCKED_PROPERTY}"),
     ]
 }
 
@@ -135,7 +134,7 @@ fn login(as_person: &dyn Fn(&str) -> Result<Command, String>) -> Result<Login, S
 /// Unlocks the person's login keyring with `password`, or makes it with that
 /// password if there is none. `as_person` gives a command for a program, to
 /// run as the person, in their environment.
-pub fn unlock(as_person: &dyn Fn(&str) -> Result<Command, String>, password: &[u8]) -> Result<(), String> {
+pub(crate) fn unlock(as_person: &dyn Fn(&str) -> Result<Command, String>, password: &[u8]) -> Result<(), String> {
     if login(as_person)? == Login::Unlocked {
         return Ok(());
     }
@@ -168,7 +167,9 @@ mod tests {
         assert_eq!(login_from(true, &reply("false")), Ok(Login::Unlocked));
         assert_eq!(login_from(true, &reply("true")), Ok(Login::Locked));
         for error in ["UnknownMethod", "UnknownObject"] {
-            let output = format!("Error org.freedesktop.DBus.Error.{error}: Object does not exist at path “{LOGIN}”\n");
+            let output = format!(
+                "Error org.freedesktop.DBus.Error.{error}: Object does not exist at path “{LOGIN_COLLECTION_PATH}”\n"
+            );
             assert_eq!(login_from(false, &output), Ok(Login::Locked), "{error}");
         }
         assert_eq!(
@@ -192,8 +193,19 @@ mod tests {
     #[test]
     fn the_daemon_replaces_any_running_and_unlocks_the_secret_store() {
         assert_eq!(DAEMON_ARGS, ["--replace", "--unlock", "--components=secrets"]);
-        assert_eq!(&locked_query()[..2], ["--session", "--print-reply"]);
-        assert!(locked_query().contains(&LOGIN));
+        assert_eq!(
+            locked_query(),
+            [
+                "--session",
+                "--print-reply",
+                "--reply-timeout=5000",
+                "--dest=org.freedesktop.secrets",
+                "/org/freedesktop/secrets/collection/login",
+                "org.freedesktop.DBus.Properties.Get",
+                "string:org.freedesktop.Secret.Collection",
+                "string:Locked",
+            ]
+        );
     }
 
     /// The password goes on the daemon's standard input, never in its

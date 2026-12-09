@@ -1,0 +1,464 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+
+/// Background, border, and text colors for a drawer button across its default,
+/// keyboard-focused, and hovered states. Primary buttons keep their accent fill
+/// under focus and hover so `on_accent` text never loses contrast against a
+/// dark surface background.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ButtonColors {
+    pub(crate) bg: Option<u32>,
+    pub(crate) border: u32,
+    pub(crate) text: u32,
+    pub(crate) focus_bg: Option<u32>,
+    pub(crate) focus_border: u32,
+    pub(crate) hover_bg: Option<u32>,
+    pub(crate) hover_opacity: Option<f32>,
+}
+
+pub(crate) fn button_colors(p: Palette, primary: bool) -> ButtonColors {
+    if primary {
+        ButtonColors {
+            bg: Some(p.accent),
+            border: p.accent,
+            text: p.on_accent,
+            focus_bg: Some(p.accent),
+            focus_border: p.text,
+            hover_bg: None,
+            hover_opacity: Some(0.9),
+        }
+    } else {
+        ButtonColors {
+            bg: None,
+            border: p.line,
+            text: p.text,
+            focus_bg: Some(p.surface),
+            focus_border: p.focus,
+            hover_bg: Some(p.surface),
+            hover_opacity: None,
+        }
+    }
+}
+
+/// The name of the control an action is behind, on the shell's control
+/// socket.
+pub(super) fn control_id(action: &ThreadAction) -> String {
+    match action {
+        ThreadAction::New => "new-thread".to_string(),
+        ThreadAction::List => "threads".into(),
+        ThreadAction::Open(thread) => format!("thread:{thread}"),
+        ThreadAction::Archive => "archive".into(),
+        ThreadAction::AskMakeProject => "make-project".into(),
+        ThreadAction::CancelMakeProject => "cancel-make-project".into(),
+        ThreadAction::ConfirmMakeProject => "confirm-make-project".into(),
+        ThreadAction::PickProjectPlace(place) => format!("project-place:{place}"),
+        ThreadAction::ToggleProjectBrowse => "project-browse".into(),
+        ThreadAction::BrowseProjectDir(dir) => format!("project-dir:{dir}"),
+        ThreadAction::UseProjectFolder(path) => format!("project-use:{path}"),
+        ThreadAction::AskDelete => "delete".into(),
+        ThreadAction::Delete => "confirm-delete".into(),
+        ThreadAction::CancelDelete => "cancel-delete".into(),
+        ThreadAction::Rename { .. } => "thread-menu:rename".into(),
+        ThreadAction::RegenerateTitle(_) => "thread-menu:regenerate-title".into(),
+        ThreadAction::MarkUnread(_) => "thread-menu:mark-unread".into(),
+        ThreadAction::ArchiveThread(_) => "thread-menu:archive".into(),
+        ThreadAction::AskDeleteThread(_) => "thread-menu:delete".into(),
+        ThreadAction::Copy { what, .. } => match what {
+            agent::CopyWhat::Path => "thread-menu:copy-path".into(),
+            agent::CopyWhat::Thread => "thread-menu:copy-thread".into(),
+            agent::CopyWhat::Id => "thread-menu:copy-id".into(),
+        },
+        ThreadAction::ChooseFreeModels(true) => "choose-free-models".into(),
+        ThreadAction::ChooseFreeModels(false) => "disable-free-models".into(),
+        ThreadAction::SignIn => "sign-in".into(),
+        ThreadAction::OpenSettings { .. } => "open-lever-settings".into(),
+        ThreadAction::Act(id) => format!("act:{id}"),
+        ThreadAction::ActWhole(id) => format!("act-whole:{id}"),
+        ThreadAction::Context(turn) => format!("context:{turn}"),
+        ThreadAction::Acts(turn) => format!("acts:{turn}"),
+        ThreadAction::Subagent(id) => format!("subagent:{id}"),
+        ThreadAction::Unqueue(id) => format!("unqueue:{id}"),
+        ThreadAction::EndWait(id) => format!("end-wait:{id}"),
+        ThreadAction::ToggleShareMenu => "share-clipboard".into(),
+        ThreadAction::PickClipboardShare(ClipboardShareMode::Once) => "share-clipboard-once".into(),
+        ThreadAction::PickClipboardShare(ClipboardShareMode::Allowance) => "share-clipboard-allowance".into(),
+        ThreadAction::PickClipboardShare(ClipboardShareMode::Off) | ThreadAction::ClearClipboardShare => {
+            "share-clipboard-off".into()
+        }
+        ThreadAction::ToggleVisualShareMenu => "share-window".into(),
+        ThreadAction::SelectVisualTarget(VisualShareTarget::Window(id)) => format!("share-target:window:{id}"),
+        ThreadAction::SelectVisualTarget(VisualShareTarget::Display(name)) => format!("share-target:display:{name}"),
+        ThreadAction::PickVisualShare {
+            scope: ShareScope::Once,
+            ..
+        } => "share-window-once".into(),
+        ThreadAction::PickVisualShare {
+            scope: ShareScope::Allowance,
+            ..
+        } => "share-window-allowance".into(),
+        ThreadAction::ClearVisualShare => "share-window-off".into(),
+        ThreadAction::RevokeVisualAllowance(VisualShareTarget::Window(id)) => {
+            format!("share-revoke:window:{id}")
+        }
+        ThreadAction::RevokeVisualAllowance(VisualShareTarget::Display(name)) => {
+            format!("share-revoke:display:{name}")
+        }
+        ThreadAction::ToggleUseShareMenu => "share-use".into(),
+        ThreadAction::PickUseShare {
+            scope: ShareScope::Once,
+            ..
+        } => "share-use-once".into(),
+        ThreadAction::PickUseShare {
+            scope: ShareScope::Allowance,
+            ..
+        } => "share-use-allowance".into(),
+        ThreadAction::ClearUseShare => "share-use-off".into(),
+        ThreadAction::RevokeUseShare(VisualShareTarget::Window(id)) => {
+            format!("share-use-revoke:window:{id}")
+        }
+        ThreadAction::RevokeUseShare(VisualShareTarget::Display(name)) => {
+            format!("share-use-revoke:display:{name}")
+        }
+    }
+}
+
+/// A button for an act that cannot be undone: the danger colour, not filled,
+/// so it never reads as the way forward.
+pub(crate) fn danger_colors(p: Palette) -> ButtonColors {
+    ButtonColors {
+        bg: None,
+        border: p.danger(),
+        text: p.danger(),
+        focus_bg: Some(style::mix(p.canvas, p.danger(), 0.14)),
+        focus_border: p.text,
+        hover_bg: Some(style::mix(p.canvas, p.danger(), 0.14)),
+        hover_opacity: None,
+    }
+}
+
+pub(super) struct ButtonSpec {
+    pub(super) id: ElementId,
+    pub(super) label: SharedString,
+    pub(super) action: ThreadAction,
+    pub(super) enabled: bool,
+    pub(super) colors: ButtonColors,
+    pub(super) strong: bool,
+}
+
+pub(super) struct FolderRowSpec {
+    pub(super) id: SharedString,
+    pub(super) name: String,
+    pub(super) note: Option<&'static str>,
+    pub(super) action: ThreadAction,
+    pub(super) on: bool,
+}
+
+pub(super) struct ToggleSpec {
+    pub(super) label: String,
+    pub(super) open: bool,
+    pub(super) action: ThreadAction,
+    pub(super) color: u32,
+    pub(super) stretch: bool,
+}
+
+impl AgentSurface {
+    pub(super) fn button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        action: ThreadAction,
+        enabled: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.button_with(
+            ButtonSpec {
+                id: id.into(),
+                label: label.into(),
+                action,
+                enabled,
+                colors: button_colors(p, false),
+                strong: false,
+            },
+            cx,
+        )
+    }
+
+    pub(super) fn primary_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        action: ThreadAction,
+        enabled: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.button_with(
+            ButtonSpec {
+                id: id.into(),
+                label: label.into(),
+                action,
+                enabled,
+                colors: button_colors(p, true),
+                strong: true,
+            },
+            cx,
+        )
+    }
+
+    pub(super) fn danger_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        action: ThreadAction,
+        enabled: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.button_with(
+            ButtonSpec {
+                id: id.into(),
+                label: label.into(),
+                action,
+                enabled,
+                colors: danger_colors(p),
+                strong: true,
+            },
+            cx,
+        )
+    }
+
+    pub(super) fn button_with(&self, spec: ButtonSpec, cx: &mut Context<Self>) -> Stateful<Div> {
+        let ButtonSpec {
+            id,
+            label,
+            action,
+            enabled,
+            colors,
+            strong,
+        } = spec;
+        let click = action.clone();
+        let control = control_id(&action);
+        div()
+            .id(id)
+            .relative()
+            .tab_index(0)
+            .min_h(px(style::CONTROL))
+            .px(px(12.))
+            .py(px(3.))
+            .flex()
+            .items_center()
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(rgb(colors.border))
+            .text_size(px(style::UI))
+            .text_color(rgb(colors.text))
+            .when_some(colors.bg, |s, bg| s.bg(rgb(bg)))
+            .font_weight(if strong {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .focus(move |s| {
+                let s = s.border_color(rgb(colors.focus_border));
+                if let Some(bg) = colors.focus_bg {
+                    s.bg(rgb(bg))
+                } else {
+                    s
+                }
+            })
+            .when(!enabled, |s| s.opacity(0.5))
+            .when(enabled, |s| {
+                s.cursor_pointer().hover(move |s| {
+                    let s = if let Some(bg) = colors.hover_bg {
+                        s.bg(rgb(bg))
+                    } else {
+                        s
+                    };
+                    if let Some(op) = colors.hover_opacity {
+                        s.opacity(op)
+                    } else {
+                        s
+                    }
+                })
+            })
+            .child(label)
+            .child(tracked(&self.frame, control, true))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if enabled {
+                    this.action(click.clone(), w, cx);
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                if enabled {
+                    this.action(action.clone(), w, cx);
+                }
+            }))
+    }
+
+    pub(super) fn folder_row(&self, spec: FolderRowSpec, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let FolderRowSpec {
+            id,
+            name,
+            note,
+            action,
+            on,
+        } = spec;
+        let click = action.clone();
+        let control = control_id(&action);
+        let fill = p.surface;
+        div()
+            .id(id)
+            .relative()
+            .tab_index(0)
+            .w_full()
+            .h(px(style::CONTROL))
+            .px(px(8.))
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(transparent_black())
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            .when(on, |r| {
+                r.bg(rgb(fill)).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(6.))
+                        .bottom(px(6.))
+                        .w(px(2.))
+                        .rounded_full()
+                        .bg(rgb(p.focus)),
+                )
+            })
+            .focus(move |s| s.border_color(rgb(p.focus)))
+            .hover(move |s| s.bg(rgb(fill)))
+            .child(icon("folder", p.muted, 14.))
+            .child(
+                div()
+                    .flex_none()
+                    .font_family("IBM Plex Mono")
+                    .text_size(px(style::SMALL))
+                    .text_color(rgb(p.text))
+                    .child(name),
+            )
+            .when_some(note, |row, note| {
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .child(note),
+                )
+            })
+            .child(tracked(&self.frame, control, true))
+            .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                this.action(action.clone(), w, cx);
+            }))
+    }
+
+    pub(super) fn toggle(
+        &self,
+        label: String,
+        open: bool,
+        action: ThreadAction,
+        color: u32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.toggle_sized(
+            ToggleSpec {
+                label,
+                open,
+                action,
+                color,
+                stretch: true,
+            },
+            p,
+            cx,
+        )
+    }
+
+    pub(super) fn compact_toggle(
+        &self,
+        label: String,
+        open: bool,
+        action: ThreadAction,
+        color: u32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let control = control_id(&action);
+        div()
+            .id(SharedString::from(control.clone()))
+            .relative()
+            .max_w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .px(px(6.))
+            .py(px(2.))
+            .rounded(px(style::RADIUS_S))
+            .bg(rgb(style::hover_fill(p)))
+            .text_size(px(style::META))
+            .text_color(rgb(color))
+            .cursor_pointer()
+            .hover(move |s| s.text_color(rgb(p.text)))
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().child(label))
+            .child(
+                div()
+                    .flex_none()
+                    .child(icon(if open { "chevron-down" } else { "chevron-right" }, color, 12.)),
+            )
+            .child(tracked(&self.frame, control, true))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                this.action(action.clone(), w, cx);
+            }))
+    }
+
+    fn toggle_sized(&self, spec: ToggleSpec, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let ToggleSpec {
+            label,
+            open,
+            action,
+            color,
+            stretch,
+        } = spec;
+        let control = control_id(&action);
+        let text = if stretch {
+            div().flex_1().min_w_0().text_ellipsis().child(label)
+        } else {
+            div().flex_none().child(label)
+        };
+        div()
+            .id(SharedString::from(control.clone()))
+            .relative()
+            .when(!stretch, gpui::Styled::flex_none)
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .py(px(2.))
+            .text_size(px(style::SMALL))
+            .text_color(rgb(color))
+            .cursor_pointer()
+            .hover(move |s| s.text_color(rgb(p.text)))
+            .child(
+                div()
+                    .flex_none()
+                    .child(icon(if open { "chevron-down" } else { "chevron-right" }, color, 14.)),
+            )
+            .child(text)
+            .child(tracked(&self.frame, control, true))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                this.action(action.clone(), w, cx);
+                w.focus(&this.input.focus_handle(cx), cx);
+            }))
+    }
+}

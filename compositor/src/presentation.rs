@@ -15,29 +15,29 @@ use fulcrum_wire::protocol::presentation_time::{wp_presentation, wp_presentation
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    surface::SurfaceId,
+    client::{ObjectKind, ProtocolError},
+    model::ids::{ClientId, SurfaceId},
 };
 
 /// The `wp_presentation` version Fulcrum offers.
-pub const PRESENTATION_VERSION: u32 = 2;
+pub(crate) const PRESENTATION_VERSION: u32 = 2;
 /// `CLOCK_MONOTONIC`, which the kernel stamps page flips with.
 const CLOCK_MONOTONIC: u32 = 1;
 
 /// When a frame was shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shown {
-    pub seconds: u64,
-    pub nanoseconds: u32,
+pub(crate) struct Shown {
+    pub(crate) seconds: u64,
+    pub(crate) nanoseconds: u32,
     /// The display's vertical blank count, or 0 where none is known.
-    pub sequence: u64,
+    pub(crate) sequence: u64,
     /// `wp_presentation_feedback.kind`.
-    pub flags: u32,
+    pub(crate) flags: u32,
 }
 
 impl Shown {
     /// Now, on the monotonic clock, as for a frame no display reports.
-    pub fn now() -> Shown {
+    pub(crate) fn now() -> Shown {
         let time = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
         Shown {
             seconds: time.tv_sec as u64,
@@ -48,7 +48,7 @@ impl Shown {
     }
 
     /// A page flip, as the kernel reported it.
-    pub fn flip(seconds: u32, microseconds: u32, sequence: u32) -> Shown {
+    pub(crate) fn flip(seconds: u32, microseconds: u32, sequence: u32) -> Shown {
         use wp_presentation_feedback::kind;
         Shown {
             seconds: u64::from(seconds),
@@ -62,7 +62,7 @@ impl Shown {
 impl State {
     /// A client bound `wp_presentation`: it learns the clock.
     pub(crate) fn presentation_bound(&mut self, client_id: ClientId, object: u32) {
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.send(
                 object,
                 wp_presentation::Event::ClockId {
@@ -80,10 +80,8 @@ impl State {
         let wp_presentation::Request::Feedback { surface, callback } = request else {
             return Ok(());
         };
-        let surface_id = self
-            .surface_of(client_id, surface)
-            .expect("the dispatch checked the argument's interface");
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let surface_id = self.checked_surface(client_id, surface);
+        let client = self.dispatching_client(client_id);
         client.create(
             callback,
             Cow::Borrowed(wp_presentation_feedback::NAME),
@@ -91,7 +89,7 @@ impl State {
             1,
             ObjectKind::PresentationFeedback,
         )?;
-        if let Some(surface) = self.surfaces.get_mut(&surface_id) {
+        if let Some(surface) = self.find_surface_mut(surface_id) {
             surface.pending.presentation.push(callback.0);
         }
         Ok(())
@@ -99,7 +97,7 @@ impl State {
 
     /// Tells a client its feedback is discarded, and lets go of it.
     pub(crate) fn discard_feedback(&mut self, client_id: ClientId, feedbacks: Vec<u32>) {
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             for feedback in feedbacks {
                 client.send(feedback, wp_presentation_feedback::Event::Discarded);
                 client.destroy(feedback);
@@ -112,7 +110,7 @@ impl State {
     pub(crate) fn wait_for_presentation(&mut self, output: u64, surfaces: &[SurfaceId]) {
         let mut waiting = Vec::new();
         for surface in surfaces {
-            if let Some(state) = self.surfaces.get_mut(surface) {
+            if let Some(state) = self.find_surface_mut(*surface) {
                 for feedback in std::mem::take(&mut state.current.presentation) {
                     waiting.push((state.client, feedback));
                 }
@@ -132,7 +130,7 @@ impl State {
         // The time between frames, in nanoseconds.
         let refresh = u32::try_from(1_000_000_000_000u64 / u64::from(output.refresh.max(1) as u32)).unwrap_or(0);
         for (client_id, feedback) in presenting {
-            let Some(client) = self.clients.get_mut(&client_id) else {
+            let Some(client) = self.client_mut(client_id) else {
                 continue;
             };
             for bound in client.outputs_bound(number) {
@@ -164,7 +162,7 @@ impl State {
     pub(crate) fn present_offscreen(&mut self, surfaces: &[SurfaceId], shown: Shown, refresh_mhz: i32) {
         let mut waiting = Vec::new();
         for surface in surfaces {
-            if let Some(state) = self.surfaces.get_mut(surface) {
+            if let Some(state) = self.find_surface_mut(*surface) {
                 for feedback in std::mem::take(&mut state.current.presentation) {
                     waiting.push((state.client, feedback));
                 }
@@ -175,7 +173,7 @@ impl State {
         }
         let refresh = u32::try_from(1_000_000_000_000u64 / u64::from(refresh_mhz.max(1) as u32)).unwrap_or(0);
         for (client_id, feedback) in waiting {
-            let Some(client) = self.clients.get_mut(&client_id) else {
+            let Some(client) = self.client_mut(client_id) else {
                 continue;
             };
             // Off-screen workspaces have no physical display, so omit sync_output and keep flags = 0.

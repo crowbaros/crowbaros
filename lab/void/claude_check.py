@@ -4,9 +4,10 @@ Claude Code and driving Lever against `stub_model.py`.
 
 Run: lab/void/claude_check.py [--no-build]
 Builds Base's image with `--lab-account` (unless `--no-build`), boots a fresh
-copy under UEFI, installs real Claude Code via `crowbar-install claude-code`,
-starts `stub_model.py` speaking `/v1/messages`, and drives `crowbar-lever` over
-its person socket through probe, model/5-mode discovery, plain turn, Bash
+copy under UEFI, installs real Claude Code via `crowbar vendor-apps install
+claude-code`, starts `stub_model.py` speaking `/v1/messages`, and drives
+`crowbar-lever` over its person socket through probe, model/5-mode discovery,
+plain turn, Bash
 permission turn (checking `/proc/<pid>/cmdline`, `/proc/<pid>/environ`,
 `--mcp-config` permissions, and cgroup isolation live while waiting), and an
 auto-allowed normalized `crowbar_desktop_context` MCP turn, verifying
@@ -18,7 +19,6 @@ import json
 from pathlib import Path
 import re
 import shlex
-import stat
 import sys
 import time
 
@@ -36,6 +36,10 @@ EXPECTED_MODES = ["ask-first", "accept-edits", "auto", "plan", "full-access"]
 PERSON_UID = void_base.PERSON_UID
 LEVER_PERSON_SOCKET = f"/run/user/{PERSON_UID}/crowbar-lever/person"
 SETTINGS_SENTINEL = '{"theme":"dark","crowbarCheckSentinel":"keep-untouched"}\n'
+INSTALL_CLAUDE_CODE = (
+    "PATH=/home/crowbar/.local/bin:/usr/local/bin:/usr/bin:/bin "
+    "/usr/local/bin/crowbar vendor-apps install claude-code"
+)
 
 GUEST_DRIVER = r"""
 import json, os, socket, stat, struct, sys, time
@@ -122,10 +126,6 @@ def wait_turn_done(f, tid, on_request=None):
             delta = msg.get("text")
             if isinstance(delta, str):
                 answer_parts.append(delta)
-        elif ev == "message":
-            txt = msg.get("text")
-            if isinstance(txt, str) and not answer_parts:
-                pass
         elif ev == "act":
             acts.append({
                 "kind": msg.get("kind"),
@@ -286,38 +286,13 @@ def claude_stub_script():
     }
 
 
-def inspect_proc_security(cmdline_bytes, environ_bytes, mcp_mode, parent_mode=None, forbidden_secret=None):
-    """Checks `/proc/<pid>/cmdline`, `/proc/<pid>/environ`, and `--mcp-config` permissions."""
-    args = [part.decode("utf-8", errors="replace") for part in cmdline_bytes.split(b"\x00") if part]
-    mcp_path = None
-    for idx, arg in enumerate(args):
-        if arg == "--mcp-config" and idx + 1 < len(args):
-            mcp_path = args[idx + 1]
-            break
-    if not mcp_path:
-        return False, "missing --mcp-config argument", None
-    if b"CROWBAR_MCP_AUTH" in cmdline_bytes:
-        return False, "CROWBAR_MCP_AUTH appeared on claude argv", mcp_path
-    if b"CROWBAR_MCP_AUTH" in environ_bytes:
-        return False, "CROWBAR_MCP_AUTH appeared in claude environ", mcp_path
-    if forbidden_secret:
-        needle = forbidden_secret.encode("utf-8") if isinstance(forbidden_secret, str) else forbidden_secret
-        if needle in cmdline_bytes or needle in environ_bytes:
-            return False, "forbidden secret appeared in claude process metadata", mcp_path
-    if stat.S_IMODE(mcp_mode) != 0o600:
-        return False, f"expected 0600 mcp-config, saw {oct(stat.S_IMODE(mcp_mode))}", mcp_path
-    if parent_mode is not None and stat.S_IMODE(parent_mode) != 0o700:
-        return False, f"expected 0700 mcp-config dir, saw {oct(stat.S_IMODE(parent_mode))}", mcp_path
-    return True, f"mcp_config={mcp_path} mode=0600 auth_scrubbed=true", mcp_path
-
-
 def verify_turns_report(report):
     """Validates every requirement on the end-to-end Claude guest run report."""
     checks = []
 
     cli_ver = report.get("claude_cli_version")
     checks.append((
-        "crowbar-install installed real Claude Code >= 2.1.285",
+        "crowbar vendor-apps installed real Claude Code >= 2.1.285",
         version_at_least(cli_ver),
         f"version={cli_ver!r}",
     ))
@@ -437,11 +412,8 @@ def run_guest_check(vm, log):
         raise RuntimeError(f"Timed out waiting for Lever person socket at {LEVER_PERSON_SOCKET}")
 
     try:
-        log.log("Installing real Claude Code inside the guest via crowbar-install...")
-        install_res = sh_person(
-            "PATH=/home/crowbar/.local/bin:/usr/local/bin:/usr/bin:/bin /usr/local/bin/crowbar-install claude-code",
-            timeout=300,
-        )
+        log.log("Installing real Claude Code inside the guest via crowbar vendor-apps...")
+        install_res = sh_person(INSTALL_CLAUDE_CODE, timeout=300)
         ver_res = sh_person(f"{shlex.quote(home)}/.local/bin/claude --version", timeout=30)
         cli_ver = ver_res.stdout.strip()
         log.log(f"Installed claude-code: {cli_ver} (rc={install_res.returncode})")

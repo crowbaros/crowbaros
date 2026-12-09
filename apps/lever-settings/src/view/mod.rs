@@ -2,13 +2,16 @@
 //! Root GPUI view for Lever Settings: quiet breadcrumb titlebar, flat sidebar,
 //! single-surface pages, inline error band, and conditional confirm/status bar.
 
-pub mod general;
-pub mod harnesses;
-pub mod threads;
-pub mod widgets;
+pub(crate) mod general;
+pub(crate) mod harnesses;
+mod inputs;
+mod tasks;
+pub(crate) mod threads;
+pub(crate) mod widgets;
 
 use crate::backend::{BackendError, LeverBackend, LiveEvent};
-use crate::state::{LeverSettingsState, PageId, PendingConfirm, format_shell_args, parse_shell_args};
+use crate::state::{LeverSettingsState, PageId, PendingConfirm};
+use crowbar_protocol::lever::DEFAULT_OPENCODE_PROGRAM;
 use crowbar_ui::{
     FONT_UI, FocusPool, SIDEBAR_WIDTH, TEXT_BODY, TEXT_SUPPORTING, TextInput, TextInputEvent, UiPalette,
     watch_user_palette,
@@ -17,14 +20,15 @@ use gpui::{
     Context, Entity, FocusHandle, FontWeight, IntoElement, Role, Subscription, Window, actions, div, prelude::*, px,
     rgb,
 };
+use inputs::{make_input, make_masked_input};
 use std::cell::RefCell;
 use std::sync::Arc;
-use widgets::{attach_activation_custom_border, ghost_action, ghost_icon_action, subtle_button};
+use widgets::{WidgetCtx, attach_activation_custom_border, ghost_action, ghost_icon_action, subtle_button};
 
 actions!(lever_settings, [Next, Previous, Escape, Quit]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dropdown {
+pub(crate) enum Dropdown {
     ThreadsHarness,
     ThreadsModel,
     ThreadsEffort,
@@ -35,88 +39,46 @@ pub enum Dropdown {
     GeneralWidth,
 }
 
-pub struct LeverSettingsView {
-    pub state: LeverSettingsState,
-    pub backend: Arc<dyn LeverBackend>,
-    pub palette: UiPalette,
-    pub open_dropdown: Option<Dropdown>,
-    pub color_picker_open: bool,
-    pub adding_env: bool,
-    pub new_env_sensitive: bool,
-    pub editing_secret_var: Option<(String, String)>,
-    pub adding_model: bool,
-    pub wiz_new_env_sensitive: bool,
+pub(crate) struct LeverSettingsView {
+    pub(crate) state: LeverSettingsState,
+    pub(crate) backend: Arc<dyn LeverBackend>,
+    pub(crate) palette: UiPalette,
+    pub(crate) open_dropdown: Option<Dropdown>,
+    pub(crate) color_picker_open: bool,
+    pub(crate) adding_env: bool,
+    pub(crate) new_env_sensitive: bool,
+    pub(crate) editing_secret_var: Option<(String, String)>,
+    pub(crate) adding_model: bool,
+    pub(crate) wiz_new_env_sensitive: bool,
     root_focus: FocusHandle,
     sidebar_focus: [FocusHandle; PageId::ALL.len()],
     focus_pool: RefCell<FocusPool<String>>,
-    pub name_input: Entity<TextInput>,
-    pub accent_input: Entity<TextInput>,
-    pub program_input: Entity<TextInput>,
-    pub config_dir_input: Entity<TextInput>,
-    pub args_input: Entity<TextInput>,
-    pub new_env_key_input: Entity<TextInput>,
-    pub new_env_val_input: Entity<TextInput>,
-    pub new_env_secret_input: Entity<TextInput>,
-    pub edit_secret_input: Entity<TextInput>,
-    pub new_model_id_input: Entity<TextInput>,
-    pub new_model_name_input: Entity<TextInput>,
-    pub wiz_name_input: Entity<TextInput>,
-    pub wiz_id_input: Entity<TextInput>,
-    pub wiz_accent_input: Entity<TextInput>,
-    pub wiz_program_input: Entity<TextInput>,
-    pub wiz_config_dir_input: Entity<TextInput>,
-    pub wiz_args_input: Entity<TextInput>,
-    pub wiz_new_env_key_input: Entity<TextInput>,
-    pub wiz_new_env_val_input: Entity<TextInput>,
-    pub wiz_new_env_secret_input: Entity<TextInput>,
+    pub(crate) name_input: Entity<TextInput>,
+    pub(crate) accent_input: Entity<TextInput>,
+    pub(crate) program_input: Entity<TextInput>,
+    pub(crate) config_dir_input: Entity<TextInput>,
+    pub(crate) args_input: Entity<TextInput>,
+    pub(crate) new_env_key_input: Entity<TextInput>,
+    pub(crate) new_env_val_input: Entity<TextInput>,
+    pub(crate) new_env_secret_input: Entity<TextInput>,
+    pub(crate) edit_secret_input: Entity<TextInput>,
+    pub(crate) new_model_id_input: Entity<TextInput>,
+    pub(crate) new_model_name_input: Entity<TextInput>,
+    pub(crate) wiz_name_input: Entity<TextInput>,
+    pub(crate) wiz_id_input: Entity<TextInput>,
+    pub(crate) wiz_accent_input: Entity<TextInput>,
+    pub(crate) wiz_program_input: Entity<TextInput>,
+    pub(crate) wiz_config_dir_input: Entity<TextInput>,
+    pub(crate) wiz_args_input: Entity<TextInput>,
+    pub(crate) wiz_new_env_key_input: Entity<TextInput>,
+    pub(crate) wiz_new_env_val_input: Entity<TextInput>,
+    pub(crate) wiz_new_env_secret_input: Entity<TextInput>,
     did_initial_probe: bool,
     _subscriptions: Vec<Subscription>,
 }
 
-fn make_input(
-    placeholder: &str,
-    max_len: usize,
-    mono: bool,
-    palette: UiPalette,
-    cx: &mut Context<LeverSettingsView>,
-) -> Entity<TextInput> {
-    cx.new(|cx| {
-        let mut input = TextInput::new(placeholder, max_len, cx)
-            .with_submit_cancel_keys(false)
-            .with_inner_height(30.0)
-            .with_inner_padding(8.0);
-        input.set_monospace(mono);
-        input.set_palette(palette);
-        input
-    })
-}
-
-fn make_masked_input(
-    placeholder: &str,
-    max_len: usize,
-    palette: UiPalette,
-    cx: &mut Context<LeverSettingsView>,
-) -> Entity<TextInput> {
-    cx.new(|cx| {
-        let mut input = TextInput::new_masked(placeholder, max_len, cx)
-            .with_submit_cancel_keys(false)
-            .with_inner_height(30.0)
-            .with_inner_padding(8.0);
-        input.set_palette(palette);
-        input
-    })
-}
-
-fn format_args(args: &[String]) -> String {
-    format_shell_args(args)
-}
-
-fn parse_args(raw: &str) -> Vec<String> {
-    parse_shell_args(raw)
-}
-
 impl LeverSettingsView {
-    pub fn new(
+    pub(crate) fn new(
         initial_state: LeverSettingsState,
         backend: Arc<dyn LeverBackend>,
         live_rx: Option<async_channel::Receiver<LiveEvent>>,
@@ -138,7 +100,7 @@ impl LeverSettingsView {
 
         let name_input = make_input("Harness name", 80, false, palette, cx);
         let accent_input = make_input("#49D7E8", 16, true, palette, cx);
-        let program_input = make_input("/usr/local/bin/opencode", 512, true, palette, cx);
+        let program_input = make_input(DEFAULT_OPENCODE_PROGRAM, 512, true, palette, cx);
         let config_dir_input = make_input("Default folder", 512, true, palette, cx);
         let args_input = make_input("e.g. acp", 512, true, palette, cx);
         let new_env_key_input = make_input("VARIABLE_NAME", 128, true, palette, cx);
@@ -151,8 +113,14 @@ impl LeverSettingsView {
         let wiz_name_input = make_input("e.g. Claude Work", 80, false, palette, cx);
         let wiz_id_input = make_input("e.g. claude-work", 64, true, palette, cx);
         let wiz_accent_input = make_input("#49D7E8", 16, true, palette, cx);
-        let wiz_program_input = make_input("/usr/local/bin/opencode", 512, true, palette, cx);
-        let wiz_config_dir_input = make_input("~/.config/crowbaros/harnesses/work", 512, true, palette, cx);
+        let wiz_program_input = make_input(DEFAULT_OPENCODE_PROGRAM, 512, true, palette, cx);
+        let wiz_config_dir_input = make_input(
+            &format!("~/{}/harnesses/work", crowbar_fs::PERSON_CONFIG_DIR),
+            512,
+            true,
+            palette,
+            cx,
+        );
         let wiz_args_input = make_input("e.g. acp", 512, true, palette, cx);
         let wiz_new_env_key_input = make_input("VARIABLE_NAME", 128, true, palette, cx);
         let wiz_new_env_val_input = make_input("Value", 512, true, palette, cx);
@@ -346,7 +314,7 @@ impl LeverSettingsView {
         view
     }
 
-    pub fn toggle_dropdown(&mut self, which: Dropdown) {
+    pub(crate) fn toggle_dropdown(&mut self, which: Dropdown) {
         if self.open_dropdown == Some(which) {
             self.open_dropdown = None;
         } else {
@@ -354,24 +322,7 @@ impl LeverSettingsView {
         }
     }
 
-    pub fn clear_edit_secret_input(&mut self, cx: &mut Context<Self>) {
-        self.edit_secret_input.update(cx, |i, cx| {
-            drop(crowbar_ipc::protocol::SecretValue::new(i.take_text(cx)));
-        });
-    }
-
-    pub fn clear_secret_inputs(&mut self, cx: &mut Context<Self>) {
-        self.new_env_secret_input.update(cx, |i, cx| {
-            drop(crowbar_ipc::protocol::SecretValue::new(i.take_text(cx)));
-        });
-        self.clear_edit_secret_input(cx);
-        self.wiz_new_env_secret_input.update(cx, |i, cx| {
-            drop(crowbar_ipc::protocol::SecretValue::new(i.take_text(cx)));
-        });
-        self.editing_secret_var = None;
-    }
-
-    pub fn open_add_wizard(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_add_wizard(&mut self, cx: &mut Context<Self>) {
         if self.state.request_start_add_wizard() {
             self.open_dropdown = None;
             self.color_picker_open = false;
@@ -384,413 +335,17 @@ impl LeverSettingsView {
         }
     }
 
-    fn all_inputs(&self) -> [&Entity<TextInput>; 20] {
-        [
-            &self.name_input,
-            &self.accent_input,
-            &self.program_input,
-            &self.config_dir_input,
-            &self.args_input,
-            &self.new_env_key_input,
-            &self.new_env_val_input,
-            &self.new_env_secret_input,
-            &self.edit_secret_input,
-            &self.new_model_id_input,
-            &self.new_model_name_input,
-            &self.wiz_name_input,
-            &self.wiz_id_input,
-            &self.wiz_accent_input,
-            &self.wiz_program_input,
-            &self.wiz_config_dir_input,
-            &self.wiz_args_input,
-            &self.wiz_new_env_key_input,
-            &self.wiz_new_env_val_input,
-            &self.wiz_new_env_secret_input,
-        ]
-    }
-
-    fn sync_input_palettes(&self, cx: &mut Context<Self>) {
-        let p = self.palette;
-        for input in self.all_inputs() {
-            input.update(cx, |i, cx| {
-                i.set_palette(p);
-                cx.notify();
-            });
-        }
-    }
-
-    fn sync_input_disabled(&self, cx: &mut Context<Self>) {
-        let disabled = !self.state.connected;
-        for input in self.all_inputs() {
-            input.update(cx, |i, cx| {
-                i.set_disabled(disabled);
-                cx.notify();
-            });
-        }
-    }
-
-    pub fn focus_for(&self, key: &str, cx: &mut Context<Self>) -> FocusHandle {
+    pub(crate) fn focus_for(&self, key: &str, cx: &mut Context<Self>) -> FocusHandle {
         self.focus_pool.borrow_mut().handle(key.to_string(), cx)
     }
 
-    pub fn action_cb<F>(&self, cx: &Context<Self>, f: F) -> impl Fn(&mut Window, &mut gpui::App) + 'static
+    pub(crate) fn action_cb<F>(&self, cx: &Context<Self>, f: F) -> impl Fn(&mut Window, &mut gpui::App) + 'static
     where
         F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     {
         let entity = cx.entity().downgrade();
         move |w, cx| {
             let _ = entity.update(cx, |this, cx| f(this, w, cx));
-        }
-    }
-
-    pub fn spawn_preload_selected_models(&self, cx: &mut Context<Self>) {
-        let Some(id) = self.state.selected_models_fetch_target() else {
-            return;
-        };
-        let backend = Arc::clone(&self.backend);
-        cx.spawn(async move |this, cx| {
-            let id_bg = id.clone();
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.models(&id_bg, false, true) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.state.apply_models_result(&id, res, false);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub fn spawn_preload_threads_data(&self, cx: &mut Context<Self>) {
-        let Some((id, model)) = self.state.threads_fetch_target() else {
-            return;
-        };
-        let backend = Arc::clone(&self.backend);
-        cx.spawn(async move |this, cx| {
-            let id_bg = id.clone();
-            let model_bg = model.clone();
-            let (offer_res, efforts_res) = cx
-                .background_executor()
-                .spawn(async move {
-                    let offer = backend.models(&id_bg, false, true);
-                    let efforts = model_bg.as_deref().map(|m| backend.efforts(&id_bg, m));
-                    (offer, efforts)
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.state.apply_models_result(&id, offer_res, false);
-                if let (Some(m), Some(eff)) = (model, efforts_res) {
-                    this.state.apply_efforts_result(&id, &m, eff);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Loads the Models the Titles group lists for its chosen instance.
-    pub fn spawn_preload_title_models(&self, cx: &mut Context<Self>) {
-        let Some(id) = self.state.titles_fetch_target() else {
-            return;
-        };
-        let backend = Arc::clone(&self.backend);
-        cx.spawn(async move |this, cx| {
-            let id_bg = id.clone();
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.models(&id_bg, false, true) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.state.apply_models_result(&id, res, false);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Loads everything the Threads page lists: the new-thread instance's
-    /// Models and efforts, and the title instance's Models when it is another
-    /// instance.
-    pub fn spawn_preload_threads_page(&self, cx: &mut Context<Self>) {
-        self.spawn_preload_threads_data(cx);
-        let threads_target = self.state.threads_fetch_target().map(|(id, _)| id);
-        if self.state.titles_fetch_target() != threads_target {
-            self.spawn_preload_title_models(cx);
-        }
-    }
-
-    pub fn spawn_fetch_efforts(&self, inst: String, model: String, cx: &mut Context<Self>) {
-        let backend = Arc::clone(&self.backend);
-        cx.spawn(async move |this, cx| {
-            let inst_bg = inst.clone();
-            let model_bg = model.clone();
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.efforts(&inst_bg, &model_bg) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.state.apply_efforts_result(&inst, &model, res);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub fn spawn_refresh_models(&mut self, id: String, notify_on_ok: bool, cx: &mut Context<Self>) {
-        if !self.state.connected {
-            return;
-        }
-        self.state.refusal_error = None;
-        let backend = Arc::clone(&self.backend);
-        cx.spawn(async move |this, cx| {
-            let id_bg = id.clone();
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.models(&id_bg, true, true) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.state.apply_models_result(&id, res, notify_on_ok);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Asks Lever to look again at every instance.
-    pub fn spawn_check_again(&mut self, silent: bool, cx: &mut Context<Self>) {
-        let Some(start_seq) = self.state.begin_look(silent) else {
-            return;
-        };
-        cx.notify();
-        let backend = Arc::clone(&self.backend);
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.check_instances(None) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(diff) = this.state.apply_check_result(start_seq, res, silent) {
-                    if diff.selected_offer_stale {
-                        this.spawn_preload_selected_models(cx);
-                    }
-                    if diff.draft_changed {
-                        this.sync_detail_inputs(cx);
-                    }
-                }
-                if this.state.take_queued_look() {
-                    this.spawn_check_again(true, cx);
-                }
-                this.sync_input_disabled(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub fn spawn_sign_in(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some((inst_id, name)) = self.state.prepare_sign_in(&id) else {
-            cx.notify();
-            return;
-        };
-        let backend = Arc::clone(&self.backend);
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.launch_sign_in(&inst_id) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.state.apply_sign_in_result(&name, res);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Install: asks `vendor-apps show` where the recipe downloads from, so
-    /// that the confirm can say.
-    pub fn spawn_request_install(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(recipe) = self.state.request_install(&id) else {
-            cx.notify();
-            return;
-        };
-        cx.notify();
-        let backend = Arc::clone(&self.backend);
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { backend.vendor_app(&recipe) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.state.apply_install_details(&id, res);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Runs the confirmed install on a thread of its own, since a download
-    /// takes minutes, and shows its output as it comes. A finished install
-    /// switches the instance on and asks Lever to look at it again.
-    pub fn spawn_install(&mut self, cx: &mut Context<Self>) {
-        let Some(run) = self.state.install.clone() else {
-            return;
-        };
-        enum Progress {
-            Output(String),
-            Done(Result<(), BackendError>),
-        }
-        let (tx, rx) = async_channel::unbounded();
-        let backend = Arc::clone(&self.backend);
-        let recipe = run.recipe.clone();
-        let spawned = std::thread::Builder::new()
-            .name("lever-settings-install".into())
-            .spawn(move || {
-                let res = backend.install_vendor_app(&recipe, &mut |chunk| {
-                    let _ = tx.send_blocking(Progress::Output(chunk.to_string()));
-                });
-                let _ = tx.send_blocking(Progress::Done(res));
-            });
-        if let Err(err) = spawned {
-            let res = Err(BackendError::Transport(format!("Could not start the install: {err}")));
-            self.state.apply_install_result(res, self.backend.as_ref());
-            cx.notify();
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            let mut ended = None;
-            while let Ok(progress) = rx.recv().await {
-                match progress {
-                    Progress::Output(chunk) => {
-                        let _ = this.update(cx, |this, cx| {
-                            this.state.apply_install_output(&chunk);
-                            cx.notify();
-                        });
-                    }
-                    Progress::Done(res) => {
-                        ended = Some(res);
-                        break;
-                    }
-                }
-            }
-            let res = ended.unwrap_or_else(|| {
-                Err(BackendError::Transport(
-                    "The install stopped without saying how it ended.".into(),
-                ))
-            });
-            let _ = this.update(cx, |this, cx| {
-                // Re-check all instances because another may point to the newly installed binary.
-                if this.state.apply_install_result(res, this.backend.as_ref()) {
-                    this.spawn_check_again(true, cx);
-                }
-                this.sync_input_disabled(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub fn sync_detail_inputs(&self, cx: &mut Context<Self>) {
-        if let Some(d) = self.state.draft.as_ref() {
-            let name = d.name.clone();
-            let accent = d.accent.clone();
-            let program = d.program.clone();
-            let config_dir = d.config_dir.clone();
-            let args = format_args(&d.args);
-            self.name_input.update(cx, |i, cx| {
-                if i.text() != name {
-                    i.set_text(name, cx);
-                }
-            });
-            self.accent_input.update(cx, |i, cx| {
-                if i.text() != accent {
-                    i.set_text(accent, cx);
-                }
-            });
-            self.program_input.update(cx, |i, cx| {
-                if i.text() != program {
-                    i.set_text(program, cx);
-                }
-            });
-            self.config_dir_input.update(cx, |i, cx| {
-                if i.text() != config_dir {
-                    i.set_text(config_dir, cx);
-                }
-            });
-            self.args_input.update(cx, |i, cx| {
-                if i.text() != args {
-                    i.set_text(args, cx);
-                }
-            });
-        }
-    }
-
-    pub fn pull_detail_inputs(&mut self, cx: &mut Context<Self>) {
-        let name = self.name_input.read(cx).text().to_string();
-        let accent = self.accent_input.read(cx).text().to_string();
-        let program = self.program_input.read(cx).text().to_string();
-        let config_dir = self.config_dir_input.read(cx).text().to_string();
-        let args = parse_args(self.args_input.read(cx).text());
-        if let Some(d) = self.state.draft.as_mut() {
-            d.name = name;
-            d.accent = accent;
-            d.program = program;
-            d.config_dir = config_dir;
-            d.args = args;
-        }
-    }
-
-    pub fn sync_wizard_inputs(&self, cx: &mut Context<Self>) {
-        if let Some(w) = self.state.add_wizard.as_ref() {
-            let name = w.name.clone();
-            let id = w.id.clone();
-            let accent = w.accent.clone();
-            let program = w.program.clone();
-            let config_dir = w.config_dir.clone();
-            let args = format_args(&w.args);
-            self.wiz_name_input.update(cx, |i, cx| {
-                if i.text() != name {
-                    i.set_text(name, cx);
-                }
-            });
-            self.wiz_id_input.update(cx, |i, cx| {
-                if i.text() != id {
-                    i.set_text(id, cx);
-                }
-            });
-            self.wiz_accent_input.update(cx, |i, cx| {
-                if i.text() != accent {
-                    i.set_text(accent, cx);
-                }
-            });
-            self.wiz_program_input.update(cx, |i, cx| {
-                if i.text() != program {
-                    i.set_text(program, cx);
-                }
-            });
-            self.wiz_config_dir_input.update(cx, |i, cx| {
-                if i.text() != config_dir {
-                    i.set_text(config_dir, cx);
-                }
-            });
-            self.wiz_args_input.update(cx, |i, cx| {
-                if i.text() != args {
-                    i.set_text(args, cx);
-                }
-            });
-        }
-    }
-
-    pub fn pull_wizard_inputs(&mut self, cx: &mut Context<Self>) {
-        let accent = self.wiz_accent_input.read(cx).text().to_string();
-        let program = self.wiz_program_input.read(cx).text().to_string();
-        let config_dir = self.wiz_config_dir_input.read(cx).text().to_string();
-        let args = parse_args(self.wiz_args_input.read(cx).text());
-        if let Some(w) = self.state.add_wizard.as_mut() {
-            w.accent = accent;
-            w.program = program;
-            w.config_dir = config_dir;
-            w.args = args;
         }
     }
 
@@ -950,9 +505,7 @@ impl LeverSettingsView {
                         "Dismiss",
                         false,
                         true,
-                        &dismiss_focus,
-                        dismiss_focused,
-                        palette,
+                        WidgetCtx::new(&dismiss_focus, dismiss_focused, palette),
                         self.action_cb(cx, |this, _, cx| {
                             this.state.refusal_error = None;
                             cx.notify();
@@ -1063,9 +616,7 @@ impl LeverSettingsView {
                                 cancel_label,
                                 false,
                                 true,
-                                &cancel_focus,
-                                cancel_focused,
-                                palette,
+                                WidgetCtx::new(&cancel_focus, cancel_focused, palette),
                                 self.action_cb(cx, |this, _, cx| {
                                     this.state.cancel_confirm();
                                     cx.notify();
@@ -1077,9 +628,7 @@ impl LeverSettingsView {
                                 !danger,
                                 danger,
                                 is_local_discard || self.state.connected,
-                                &accept_focus,
-                                accept_focused,
-                                palette,
+                                WidgetCtx::new(&accept_focus, accept_focused, palette),
                                 self.action_cb(cx, move |this, w, cx| {
                                     if this.state.execute_confirm(this.backend.as_ref()) {
                                         if is_unsaved_close {
@@ -1181,9 +730,7 @@ impl Render for LeverSettingsView {
                 "Close Lever Settings",
                 false,
                 true,
-                &close_focus,
-                close_focused,
-                palette,
+                WidgetCtx::new(&close_focus, close_focused, palette),
                 self.action_cb(cx, |this, w, cx| this.on_quit(&Quit, w, cx)),
             ));
 
@@ -1235,7 +782,7 @@ impl Render for LeverSettingsView {
                             .child(page_content)
                     }),
             )
-            .when_some(self.render_error_band(palette, window, cx), |d, band| d.child(band))
-            .when_some(self.render_bottom_bar(palette, window, cx), |d, bar| d.child(bar))
+            .when_some(self.render_error_band(palette, window, cx), gpui::ParentElement::child)
+            .when_some(self.render_bottom_bar(palette, window, cx), gpui::ParentElement::child)
     }
 }

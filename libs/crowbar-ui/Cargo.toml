@@ -13,13 +13,15 @@ gpui-component = ["dep:gpui-component"]
 test-support = ["gpui/test-support"]
 
 [dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["wayland"] }
+gpui = { workspace = true }
+crowbar-protocol = { path = "../crowbar-protocol" }
 crowbar-theme = { path = "../crowbar-theme" }
+image = { workspace = true }
 unicode-segmentation = "1"
-gpui-component = { version = "=0.12.0", optional = true }
+gpui-component = { workspace = true, optional = true }
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

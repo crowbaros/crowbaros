@@ -6,13 +6,14 @@ use crate::backend::{BackendError, LeverBackend};
 use crate::drawer_place::DrawerPlace;
 use crate::state::{AddHarnessWizard, AddStep, LeverSettingsState, PageId};
 use crowbar_actions::vendor_apps::VendorAppDetails;
-use crowbar_ipc::protocol::{
-    AddedModel, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
-    InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer, SecretValue, StatusInfo, TitleModel,
+use crowbar_protocol::lever::{
+    AddedModel, DEFAULT_OPENCODE_PROGRAM, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
+    InstanceModelsConfig, InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer, SecretValue,
+    StatusInfo, TitleModel,
 };
 use std::collections::BTreeMap;
 
-pub const SCENES: &[&str] = &[
+pub(crate) const SCENES: &[&str] = &[
     "harnesses",
     "sensitive-set",
     "sensitive-locked",
@@ -29,7 +30,7 @@ pub const SCENES: &[&str] = &[
     "installed",
 ];
 
-pub struct GalleryBackend;
+pub(crate) struct GalleryBackend;
 
 impl LeverBackend for GalleryBackend {
     fn status(&self) -> Result<StatusInfo, BackendError> {
@@ -174,7 +175,7 @@ impl LeverBackend for GalleryBackend {
 }
 
 /// What `vendor-apps show` says of the Claude Code recipe CrowbarOS ships.
-pub fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
+pub(crate) fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
     VendorAppDetails {
         name: recipe.to_string(),
         description: "Claude Code, Anthropic's coding agent for the terminal".into(),
@@ -183,7 +184,10 @@ pub fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
         needs_root: false,
         source: "shipped".into(),
         replaces_shipped: false,
-        recipe_path: Some(format!("/usr/share/crowbaros/recipes/{recipe}.toml")),
+        recipe_path: Some(format!(
+            "{}/{recipe}.toml",
+            crowbar_actions::vendor_apps::recipe::SHIPPED_RECIPES_DIR
+        )),
         toml: None,
         origin: Some("https://downloads.claude.ai/claude-code-releases".into()),
         installed: false,
@@ -210,7 +214,7 @@ fn sample_snapshot() -> InstancesSnapshot {
                     name: "OpenCode".into(),
                     accent: "#49D7E8".into(),
                     enabled: true,
-                    program: "/usr/local/bin/opencode".into(),
+                    program: DEFAULT_OPENCODE_PROGRAM.into(),
                     config_dir: None,
                     args: vec!["acp".into()],
                     env: BTreeMap::new(),
@@ -270,8 +274,8 @@ fn sample_snapshot() -> InstancesSnapshot {
                     name: "Work".into(),
                     accent: "#5EC287".into(),
                     enabled: true,
-                    program: "/usr/local/bin/opencode".into(),
-                    config_dir: Some("~/.config/crowbaros/harnesses/opencode-work".into()),
+                    program: DEFAULT_OPENCODE_PROGRAM.into(),
+                    config_dir: Some(format!("~/{}/harnesses/opencode-work", crowbar_fs::PERSON_CONFIG_DIR)),
                     args: vec!["acp".into()],
                     env: work_env,
                     sensitive_env: vec![],
@@ -301,7 +305,11 @@ fn sample_snapshot() -> InstancesSnapshot {
             effort: Some("medium".into()),
         },
         titles: TitleModel::default(),
-        settings_path: Some("/home/crowbar/.config/crowbaros/lever.json".into()),
+        settings_path: Some(format!(
+            "/home/crowbar/{}/{}",
+            crowbar_fs::PERSON_CONFIG_DIR,
+            crowbar_protocol::lever::SETTINGS_FILE_NAME
+        )),
         settings_error: None,
     }
 }
@@ -411,7 +419,7 @@ fn sample_efforts() -> Vec<EffortInfo> {
     ]
 }
 
-pub fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String> {
+pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String> {
     let backend = GalleryBackend;
     match scene {
         "harnesses" => {

@@ -6,7 +6,9 @@ mod agent;
 mod agent_workspaces;
 mod appearance;
 mod calendar;
+mod capture;
 mod catalog;
+mod channel;
 mod chrome;
 mod clipboard_picker;
 mod composer;
@@ -14,21 +16,30 @@ mod compositor;
 mod control_server;
 mod dock;
 mod drawer;
+mod drawer_place;
 mod events;
+#[cfg(feature = "gallery")]
+mod gallery;
+mod icons;
 mod launcher;
 mod launcher_client;
 mod lock;
 mod markdown;
+mod model;
+mod notification_cards;
 mod notifications;
 mod picker_history;
 mod quick_settings;
+mod quick_status;
+mod quick_timer;
 mod screenshot;
-mod slash;
 mod symbols;
+mod theme;
+mod theme_catalog;
 mod ui;
 mod unlock;
+mod wallpaper;
 
-use futures::StreamExt;
 use gpui::{layer_shell::Anchor, layer_shell::*, *};
 use std::{
     sync::{Arc, Mutex},
@@ -39,13 +50,12 @@ use agent::{AgentController, AgentIntent, AgentViewSnapshot};
 use compositor::CompositorClient;
 use events::Event;
 use launcher_client::LauncherClient;
-use ui::{
-    ActivePopover, Assets, BAR_HEIGHT, ClockDisplay, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, Model, close_active_popover, layer,
-};
+use model::{Model, ModelInit, close_active_popover};
+use ui::{Assets, BAR_HEIGHT, ClockDisplay, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, layer};
 use unlock::UnlockClient;
 
 fn sync_drawer_palette(model: &Entity<Model>, cx: &mut App) {
-    if let Some(w) = model.read(cx).agent_window {
+    if let Some(w) = drawer::agent_window(model.read(cx)) {
         let _ = w.update(cx, |view, _, cx| view.sync_palette(cx));
     }
 }
@@ -63,7 +73,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 refresh = true;
             }
             Event::Wallpaper(wallpaper) => {
-                let image = wallpaper.map(appearance::CustomWallpaper::into_render_image);
+                let image = wallpaper.and_then(wallpaper::CustomWallpaper::into_render_image);
                 log::info!("SHELL wallpaper={}", if image.is_some() { "custom" } else { "builtin" });
                 let old = model.update(cx, |m, _| std::mem::replace(&mut m.wallpaper, image));
                 if let Some(old) = old {
@@ -72,7 +82,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 refresh = true;
             }
             Event::ClipboardChanged => {
-                if let Some(ActivePopover::Picker(w)) = model.read(cx).active_popover {
+                if let Some(w) = model.read(cx).popover::<clipboard_picker::Picker>() {
                     let _ = w.update(cx, |view, w, cx| view.load(false, w, cx));
                 }
             }
@@ -85,7 +95,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::MediaKey(key) => quick_settings::handle_media_key(model, key, cx),
             Event::QuickStatus(status) => {
                 model.update(cx, |m, _| m.quick_status = status);
-                if let Some(ActivePopover::QuickSettings(w)) = model.read(cx).active_popover {
+                if let Some(w) = model.read(cx).popover::<quick_settings::QuickSettingsPopover>() {
                     let _ = w.update(cx, |_, _, cx| cx.notify());
                 }
             }
@@ -102,7 +112,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 let lock_changes = lock::lock_screen_changes(&s, model.read(cx).lock.is_some());
                 let effects = model.update(cx, |m, _| {
                     m.snapshot = s.clone();
-                    chrome::reconcile_dock(m);
+                    model::reconcile_dock(m);
                     let displays = m.displays.clone();
                     m.agent
                         .handle_intent(AgentIntent::DesktopSnapshot { snapshot: s, displays })
@@ -237,10 +247,10 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
-            Event::Notification(number, message) => notifications::receive(model, number, message, cx),
-            Event::NotificationsEnded => notifications::connection_ended(model, cx),
+            Event::Notification(number, message) => notification_cards::receive(model, number, message, cx),
+            Event::NotificationsEnded => notification_cards::connection_ended(model, cx),
             Event::Unlock(result) => {
-                if let Some(w) = model.read(cx).lock {
+                if let Some(w) = model.read(cx).lock.and_then(|w| w.downcast::<lock::LockScreen>()) {
                     let _ = w.update(cx, |v, _, cx| v.answered(result, cx));
                 }
             }
@@ -266,13 +276,13 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Apps(catalog) => {
                 let gone = model.update(cx, |m, _| {
                     m.apps = catalog.apps;
-                    chrome::reconcile_dock(m);
-                    ui::next_icons(&mut m.icons, catalog.icons)
+                    model::reconcile_dock(m);
+                    icons::next_icons(&mut m.icons, catalog.icons)
                 });
                 for image in gone {
                     cx.drop_image(image, None);
                 }
-                if let Some(ActivePopover::Launcher(w)) = model.read(cx).active_popover {
+                if let Some(w) = model.read(cx).popover::<launcher::Launcher>() {
                     let apps = model.read(cx).apps.clone();
                     let _ = w.update(cx, |v, _, cx| v.set_apps(apps, cx));
                 }
@@ -282,7 +292,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 if result.is_err() {
                     model.update(cx, |m, _| m.dock_launching.clear());
                 }
-                if let Some(ActivePopover::Launcher(w)) = model.read(cx).active_popover {
+                if let Some(w) = model.read(cx).popover::<launcher::Launcher>() {
                     match result {
                         Ok(()) => close_active_popover(model, cx),
                         Err(error) => {
@@ -295,7 +305,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     }
                 } else if let Err(error) = result {
                     launcher::toggle(model.clone(), cx);
-                    if let Some(ActivePopover::Launcher(w)) = model.read(cx).active_popover {
+                    if let Some(w) = model.read(cx).popover::<launcher::Launcher>() {
                         let _ = w.update(cx, |v, _, cx| {
                             v.error = Some(error);
                             cx.notify();
@@ -305,7 +315,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
         }
     }
-    notifications::follow_agent(model, cx);
+    notification_cards::follow_agent(model, cx);
     refresh
 }
 
@@ -318,7 +328,7 @@ fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
     let (refresh, appearance_changed, timer_changed, calendar_handle) = model.update(cx, |m, _| {
         let mut refresh = false;
         let mut appearance_changed = false;
-        if !m.dock_launching.is_empty() && chrome::reconcile_dock(m) {
+        if !m.dock_launching.is_empty() && model::reconcile_dock(m) {
             refresh = true;
         }
         if m.clock != now.bar || m.lock_time != now.lock_time || m.lock_date != now.lock_date {
@@ -340,10 +350,7 @@ fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
             appearance_changed = true;
         }
         let timer_changed = m.timer.tick_one_second();
-        let calendar_handle = match m.active_popover {
-            Some(ActivePopover::Calendar(w)) => Some(w),
-            _ => None,
-        };
+        let calendar_handle = m.popover::<calendar::CalendarPopover>();
         (refresh, appearance_changed, timer_changed, calendar_handle)
     });
     if appearance_changed {
@@ -353,43 +360,46 @@ fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
         let _ = w.update(cx, |_, _, cx| cx.notify());
     }
     drawer::spawn_sync_external_drawer_place(model, cx);
-    notifications::follow_agent(model, cx);
+    notification_cards::follow_agent(model, cx);
     refresh
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> std::process::ExitCode {
+    if let Err(error) = run() {
+        eprintln!("crowbaros-shell: {error:#}");
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+fn run() -> anyhow::Result<()> {
     env_logger::init();
     match std::env::args().nth(1).as_deref() {
         Some("--version") => {
             println!("crowbaros-shell {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        Some("--list-apps") => {
-            println!("{}", serde_json::to_string_pretty(&catalog::discover())?);
-            return Ok(());
-        }
         Some("--launcher") => return control_server::send("launcher"),
         Some("--quit") => return control_server::send("quit"),
-        Some("--start-session") => return control_server::start_session(),
         #[cfg(feature = "gallery")]
-        Some("--drawer-gallery") => return drawer::gallery::run(std::env::args().skip(2).collect()),
+        Some("--drawer-gallery") => return gallery::run(std::env::args().skip(2).collect()),
         #[cfg(feature = "gallery")]
-        Some("--bar-gallery") => return drawer::gallery::run_bar(std::env::args().skip(2).collect()),
+        Some("--bar-gallery") => return gallery::run_bar(std::env::args().skip(2).collect()),
         Some(_) => {
-            anyhow::bail!("Use --version, --list-apps, --launcher, --quit or --start-session")
+            anyhow::bail!("Use --version, --launcher or --quit")
         }
         None => {}
     }
 
     let (tx, rx) = events::channel();
-    let compositor = CompositorClient::connect(tx.clone());
+    let compositor = CompositorClient::connect(tx.carrying());
     let launcher_client = LauncherClient::from_env();
     let unlock_client = UnlockClient::from_env();
 
-    appearance::watch_wallpaper(tx.clone(), launcher_client.clone());
-    appearance::watch_themes(tx.clone(), compositor.clone(), launcher_client.clone());
+    wallpaper::watch(tx.carrying(), launcher_client.clone());
+    theme_catalog::watch(tx.carrying(), compositor.clone(), launcher_client.clone());
 
-    let agent_tx = agent::start_from_env(tx.clone());
+    let agent_tx = agent::start_from_env(tx.carrying());
     let agent_configured = agent_tx.is_some();
     let agent_controller = AgentController::new(agent_configured);
     let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
@@ -399,7 +409,7 @@ fn main() -> anyhow::Result<()> {
 
     let _lock = control_server::server(tx.clone(), compositor.clone(), agent_view.clone())?;
     control_server::start_display_bridge(compositor.clone(), launcher_client.clone());
-    let notify_link = notifications::start_from_env(tx.clone());
+    let notify_link = notifications::start_from_env(tx.carrying());
 
     let watcher = tx.clone();
     let watcher_compositor = compositor.clone();
@@ -419,6 +429,10 @@ fn main() -> anyhow::Result<()> {
                 Ok(snapshot) => snapshot,
                 Err(e) if watcher_compositor.closed() => {
                     log::error!("SHELL exits: the compositor's control channel is closed: {e}");
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "compositor watcher thread exits the shell when Fulcrum closes"
+                    )]
                     std::process::exit(1);
                 }
                 Err(_) => compositor::Snapshot::default(),
@@ -445,7 +459,7 @@ fn main() -> anyhow::Result<()> {
 
     if let Err(e) = compositor.wait_for_a_display() {
         log::error!("SHELL exits: the compositor's control channel is closed: {e}");
-        std::process::exit(1);
+        anyhow::bail!("The compositor's control channel is closed: {e}");
     }
 
     gpui_platform::application().with_assets(Assets).run(move |cx| {
@@ -454,7 +468,7 @@ fn main() -> anyhow::Result<()> {
         composer::bind(cx);
         ui::bind_keys(cx);
 
-        let preferences = launcher_client.appearance().unwrap_or_default();
+        let preferences = launcher_client.appearance().unwrap_or_else(theme::before_any_is_read);
         log::info!(
             "SHELL appearance theme={:?} wallpaper={:?}",
             preferences.theme,
@@ -462,9 +476,9 @@ fn main() -> anyhow::Result<()> {
         );
 
         let model = cx.new(|_| {
-            Model::new(
+            Model::new(ModelInit {
                 preferences,
-                agent_controller,
+                agent: agent_controller,
                 agent_tx,
                 agent_view,
                 tx,
@@ -472,17 +486,23 @@ fn main() -> anyhow::Result<()> {
                 launcher_client,
                 unlock_client,
                 notify_link,
-            )
+                agent_surface_moved: notification_cards::follow_agent,
+                person: lock::person_label(),
+            })
         });
 
         model.update(cx, |m, _| {
-            m.drawer_place_keeper = drawer::PlaceKeeper::for_shell(&m.launcher_client);
+            m.drawer_place_keeper = drawer_place::Keeper::for_shell(&m.launcher_client);
             m.drawer_place = m.drawer_place_keeper.read();
             m.dock_keeper = dock::Keeper::for_shell(&m.launcher_client);
             m.dock = dock::Dock::with_pins(m.dock_keeper.read());
-            chrome::reconcile_dock(m);
+            model::reconcile_dock(m);
         });
 
+        #[expect(
+            clippy::expect_used,
+            reason = "startup layer window creation cannot recover on failure"
+        )]
         cx.open_window(
             layer(
                 "wallpaper",
@@ -497,6 +517,10 @@ fn main() -> anyhow::Result<()> {
         )
         .expect("Wallpaper layer");
 
+        #[expect(
+            clippy::expect_used,
+            reason = "startup layer window creation cannot recover on failure"
+        )]
         cx.open_window(
             layer(
                 "bar",
@@ -512,6 +536,10 @@ fn main() -> anyhow::Result<()> {
         .expect("Bar layer");
 
         let dock_width = chrome::dock_layer_width(model.read(cx).dock.slots.len(), None);
+        #[expect(
+            clippy::expect_used,
+            reason = "startup layer window creation cannot recover on failure"
+        )]
         cx.open_window(
             layer(
                 "dock",
@@ -534,12 +562,11 @@ fn main() -> anyhow::Result<()> {
         .expect("Dock layer");
 
         // The person's entries, which only Base's launcher service can read.
-        catalog::refresh(model.read(cx).launcher_client.clone(), model.read(cx).tx.clone());
+        catalog::refresh(model.read(cx).launcher_client.clone(), model.read(cx).tx.carrying());
 
         let events_model = model.clone();
         cx.spawn(async move |cx| {
-            let mut rx = rx;
-            while let Some(first) = rx.next().await {
+            while let Ok(first) = rx.recv().await {
                 let mut waiting = vec![first];
                 while let Ok(e) = rx.try_recv() {
                     waiting.push(e);

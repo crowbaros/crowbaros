@@ -21,30 +21,30 @@ const MAX_SEARCH_HITS: usize = 1000;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Debug)]
-pub struct PdfDocument {
+pub(crate) struct PdfDocument {
     snapshot: NamedTempFile,
     pages: usize,
 }
 
 #[derive(Debug)]
-pub struct RenderedPage {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
+pub(crate) struct RenderedPage {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) rgba: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SearchHit {
+pub(crate) struct SearchHit {
     /// Zero-based page index.
-    pub page: usize,
+    pub(crate) page: usize,
     /// UTF-8 byte offset in this page's extracted text.
-    pub offset: usize,
-    pub excerpt: String,
+    pub(crate) offset: usize,
+    pub(crate) excerpt: String,
 }
 
 /// MIME launchers may pass a PDF with no suffix. Sniff only a bounded header
 /// from a regular descriptor; a named pipe must never make opening a file wait.
-pub fn has_pdf_header(path: &Path) -> bool {
+pub(crate) fn has_pdf_header(path: &Path) -> bool {
     let Ok(header) = crowbar_fs::read_regular_prefix(path, 1024) else {
         return false;
     };
@@ -52,7 +52,7 @@ pub fn has_pdf_header(path: &Path) -> bool {
 }
 
 impl PdfDocument {
-    pub fn open(path: &Path) -> Result<Self, String> {
+    pub(crate) fn open(path: &Path) -> Result<Self, String> {
         let (input, _) = crowbar_fs::open_regular_nonblock(path, Some(MAX_PDF_BYTES)).map_err(|e| match e {
             crowbar_fs::ReadError::NotRegularFile | crowbar_fs::ReadError::TooLarge { .. } => {
                 "Choose a regular PDF file up to 64 MiB.".into()
@@ -77,12 +77,12 @@ impl PdfDocument {
         Ok(Self { snapshot, pages })
     }
 
-    pub fn page_count(&self) -> usize {
+    pub(crate) fn page_count(&self) -> usize {
         self.pages
     }
 
     /// Media-box size in PDF points, with the page's rotation applied.
-    pub fn page_size(&self, index: usize) -> Result<(f32, f32), String> {
+    pub(crate) fn page_size(&self, index: usize) -> Result<(f32, f32), String> {
         let page = page_number(index, self.pages)?;
         let output = run_poppler(
             "pdfinfo",
@@ -101,7 +101,7 @@ impl PdfDocument {
     /// Render only one page. `width` is the desired pixel width; very tall or
     /// wide pages are reduced to fit a 4096-by-4096 pixel box. No raster cache
     /// is retained here, so the UI can bound the pages it keeps alive.
-    pub fn render_page(&self, index: usize, width: u32) -> Result<RenderedPage, String> {
+    pub(crate) fn render_page(&self, index: usize, width: u32) -> Result<RenderedPage, String> {
         let page = page_number(index, self.pages)?;
         let (page_width, page_height) = self.page_size(index)?;
         let desired_edge = f64::from(width.clamp(1, MAX_EDGE)) * f64::from(page_width.max(page_height) / page_width);
@@ -149,7 +149,7 @@ impl PdfDocument {
         })
     }
 
-    pub fn page_text(&self, index: usize) -> Result<String, String> {
+    pub(crate) fn page_text(&self, index: usize) -> Result<String, String> {
         let page = page_number(index, self.pages)?;
         let bytes = run_poppler(
             "pdftotext",
@@ -172,7 +172,7 @@ impl PdfDocument {
 
     /// A malformed neighboring page must not discard readable pages in a
     /// viewport batch. Keep each failure attached to its own page.
-    pub fn render_pages(&self, pages: &[usize], width: u32) -> Vec<(usize, Result<RenderedPage, String>)> {
+    pub(crate) fn render_pages(&self, pages: &[usize], width: u32) -> Vec<(usize, Result<RenderedPage, String>)> {
         pages
             .iter()
             .map(|&page| (page, self.render_page(page, width)))
@@ -181,7 +181,7 @@ impl PdfDocument {
 
     /// Case-insensitive search, returning at most 1000 matches in page order.
     /// Text extraction is limited to 16 MiB and one bounded Poppler invocation.
-    pub fn search(&self, query: &str) -> Result<Vec<SearchHit>, String> {
+    pub(crate) fn search(&self, query: &str) -> Result<Vec<SearchHit>, String> {
         if query.trim().is_empty() {
             return Ok(Vec::new());
         }
@@ -300,6 +300,10 @@ fn search_pages(text: &str, query: &str, page_count: usize) -> Vec<SearchHit> {
     hits
 }
 
+#[expect(
+    unsafe_code,
+    reason = "the limits on the poppler child are set in a pre_exec hook, which is unsafe by signature"
+)]
 fn run_poppler(program: &str, args: &[OsString], output_limit: u64) -> Result<Vec<u8>, String> {
     let mut output = NamedTempFile::new().map_err(io_error)?;
     let stdout = output.reopen().map_err(io_error)?;
@@ -425,10 +429,10 @@ mod tests {
         assert!(!has_pdf_header(dir.path()));
         assert!(PdfDocument::open(dir.path()).is_err());
         let fifo = dir.path().join("fifo.pdf");
-        let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
-        // SAFETY: name is a valid, terminated local pathname; no borrowed
-        // memory is retained by mkfifo.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::from_raw_mode(0o600)),
+            Ok(())
+        );
         assert!(!has_pdf_header(&fifo));
         assert!(PdfDocument::open(&fifo).is_err());
         let mut file = NamedTempFile::new().unwrap();

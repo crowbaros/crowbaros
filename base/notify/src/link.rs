@@ -6,7 +6,8 @@
 //! is no history.
 
 use crowbar_ipc::frames::{FramedStream, VERSION_1};
-use crowbar_ipc::notifications::{CloseReason, MAX_FRAME, ToService, ToShell};
+use crowbar_protocol::notifications::{CloseReason, MAX_FRAME, ToService, ToShell};
+use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync
 use std::time::{Duration, Instant};
 
 /// The most notifications waiting to be written to the shell.
-pub const QUEUE: usize = 16;
+const QUEUE: usize = 16;
 /// How long a handshake, or a write, may take.
 const DEADLINE: Duration = Duration::from_secs(2);
 /// The first and the longest pause between tries to reach the shell.
@@ -24,11 +25,11 @@ const LAST_RETRY: Duration = Duration::from_secs(5);
 
 /// Called when a notification goes away: the shell said so, or it never
 /// reached the shell.
-pub type OnClosed = Arc<dyn Fn(u32, CloseReason) + Send + Sync>;
+pub(crate) type OnClosed = Arc<dyn Fn(u32, CloseReason) + Send + Sync>;
 
 /// The service's end of the link.
 #[derive(Clone)]
-pub struct Link {
+pub(crate) struct Link {
     queue: SyncSender<ToShell>,
     connected: Arc<AtomicBool>,
     on_closed: OnClosed,
@@ -36,7 +37,7 @@ pub struct Link {
 
 impl Link {
     /// Starts the link to the shell's socket at `path` on a thread of its own.
-    pub fn start(path: PathBuf, on_closed: OnClosed) -> Self {
+    pub(crate) fn start(path: PathBuf, on_closed: OnClosed) -> io::Result<Self> {
         let (queue, waiting) = sync_channel(QUEUE);
         let connected = Arc::new(AtomicBool::new(false));
         let link = Self {
@@ -46,16 +47,15 @@ impl Link {
         };
         std::thread::Builder::new()
             .name("shell-link".into())
-            .spawn(move || run(&path, &waiting, &connected, &on_closed))
-            .expect("the shell link's thread");
-        link
+            .spawn(move || run(&path, &waiting, &connected, &on_closed))?;
+        Ok(link)
     }
 
     /// Waits until the shell is connected, for at most `limit`, and returns
     /// whether it is. The bus holds an app's first call until the service
     /// takes its name, so a service that waits here before taking it passes
     /// that first notification on rather than dropping it.
-    pub fn wait_connected(&self, limit: Duration) -> bool {
+    pub(crate) fn wait_connected(&self, limit: Duration) -> bool {
         let deadline = Instant::now() + limit;
         while !self.connected.load(Ordering::Acquire) {
             if Instant::now() >= deadline {
@@ -68,7 +68,7 @@ impl Link {
 
     /// Passes a message to the shell. A notification that cannot go, as the
     /// shell is not connected or too many wait, is closed at once.
-    pub fn send(&self, message: ToShell) {
+    pub(crate) fn send(&self, message: ToShell) {
         if !self.connected.load(Ordering::Acquire) {
             closed_unsent(&message, &self.on_closed);
             return;
@@ -96,7 +96,7 @@ fn drop_waiting(waiting: &Receiver<ToShell>, on_closed: &OnClosed) {
 }
 
 /// The pause before the next try, after `last`.
-pub fn next_retry(last: Duration) -> Duration {
+fn next_retry(last: Duration) -> Duration {
     (last * 2).clamp(FIRST_RETRY, LAST_RETRY)
 }
 
@@ -179,7 +179,7 @@ fn serve(stream: UnixStream, waiting: &Receiver<ToShell>, on_closed: &OnClosed) 
 mod tests {
     use super::*;
     use crowbar_ipc::frames::{read_frame, read_frame_bytes, states_version, write_frame};
-    use crowbar_ipc::notifications::Urgency;
+    use crowbar_protocol::notifications::Urgency;
     use serde_json::json;
     use std::os::unix::net::UnixListener;
     use std::sync::Mutex;
@@ -236,7 +236,7 @@ mod tests {
     #[test]
     fn with_no_shell_a_notification_is_dropped_and_closed() {
         let (on_closed, seen) = recorder();
-        let link = Link::start(temp_sock("absent"), on_closed);
+        let link = Link::start(temp_sock("absent"), on_closed).unwrap();
         link.send(show(3));
         link.send(ToShell::Close { id: 3 });
         assert_eq!(*seen.lock().unwrap(), [(3, CloseReason::Undefined)]);
@@ -254,7 +254,7 @@ mod tests {
             read_frame::<ToShell>(&mut peer, MAX_FRAME).unwrap()
         });
         let (on_closed, seen) = recorder();
-        let link = Link::start(path.clone(), on_closed);
+        let link = Link::start(path.clone(), on_closed).unwrap();
         assert!(link.wait_connected(Duration::from_secs(5)));
         link.send(show(1));
         assert_eq!(shell.join().unwrap(), show(1));
@@ -265,7 +265,7 @@ mod tests {
     #[test]
     fn with_no_shell_waiting_for_it_ends_at_its_limit() {
         let (on_closed, _) = recorder();
-        let link = Link::start(temp_sock("never"), on_closed);
+        let link = Link::start(temp_sock("never"), on_closed).unwrap();
         let started = Instant::now();
         assert!(!link.wait_connected(Duration::from_millis(300)));
         assert!(started.elapsed() >= Duration::from_millis(300));
@@ -275,7 +275,7 @@ mod tests {
     fn the_link_states_its_version_sends_frames_hears_closes_and_comes_back() {
         let path = temp_sock("shell");
         let (on_closed, seen) = recorder();
-        let link = Link::start(path.clone(), on_closed);
+        let link = Link::start(path.clone(), on_closed).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         for round in 0..2u32 {
             let _ = std::fs::remove_file(&path);
@@ -314,7 +314,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
         let (on_closed, seen) = recorder();
-        let link = Link::start(path.clone(), on_closed);
+        let link = Link::start(path.clone(), on_closed).unwrap();
         let (mut peer, _) = listener.accept().unwrap();
         let _ = read_frame_bytes(&mut peer, 64).unwrap();
         write_frame(&mut peer, &json!({ "version": VERSION_1 })).unwrap();
@@ -337,7 +337,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
         let (on_closed, _) = recorder();
-        let link = Link::start(path.clone(), on_closed);
+        let link = Link::start(path.clone(), on_closed).unwrap();
         let (mut peer, _) = listener.accept().unwrap();
         let _ = read_frame_bytes(&mut peer, 64).unwrap();
         write_frame(&mut peer, &json!({ "version": 2 })).unwrap();

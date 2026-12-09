@@ -1,0 +1,712 @@
+// SPDX-License-Identifier: MIT
+
+use super::serde_helpers::{default_true, deserialize_lenient_vec, is_false};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+/// Lever's canonical mode IDs and their human-readable names.
+pub const CANONICAL_MODES: [(&str, &str); 5] = [
+    ("ask-first", "Ask first"),
+    ("accept-edits", "Accept edits"),
+    ("auto", "Auto"),
+    ("plan", "Plan"),
+    ("full-access", "Full access"),
+];
+
+/// Returns the canonical human-readable name for a built-in mode ID, if known.
+pub fn canonical_mode_name(id: &str) -> Option<&'static str> {
+    CANONICAL_MODES
+        .iter()
+        .find(|(mode_id, _)| *mode_id == id)
+        .map(|(_, name)| *name)
+}
+
+/// Resolves a mode's display name: first from Lever's offered mode list, then
+/// from [`canonical_mode_name`], falling back to the raw ID.
+pub fn mode_name(id: &str, modes: &[ModeInfo]) -> String {
+    if let Some(mode) = modes.iter().find(|m| m.id == id && !m.name.trim().is_empty()) {
+        return mode.name.clone();
+    }
+    canonical_mode_name(id).unwrap_or(id).to_string()
+}
+
+/// Clamps a steered-message byte offset `at` within `whole` (already rendered
+/// up to `from`), ensuring it never moves backwards or splits a UTF-8 code point.
+pub fn steer_offset(whole: &str, from: usize, at: usize) -> usize {
+    let clamped = at.min(whole.len());
+    if clamped >= from && whole.is_char_boundary(clamped) {
+        clamped
+    } else {
+        from
+    }
+}
+
+/// The file in the person's CrowbarOS settings folder that holds Lever's
+/// harness instances and what a new thread starts with.
+pub const SETTINGS_FILE_NAME: &str = "lever.json";
+
+/// Fixed instance ID for the built-in OpenCode harness (ADR 0062).
+pub const OPENCODE_INSTANCE_ID: &str = "opencode";
+/// Fixed instance ID for the built-in Claude Code harness (ADR 0062).
+pub const CLAUDE_CODE_INSTANCE_ID: &str = "claude-code";
+
+/// The program an OpenCode instance starts unless the person names another:
+/// where Base installs the OpenCode it ships.
+pub const DEFAULT_OPENCODE_PROGRAM: &str = "/usr/local/bin/opencode";
+
+/// The environment variable OpenCode reads for the folder its settings are
+/// in.
+pub const OPENCODE_CONFIG_DIR_ENV: &str = "OPENCODE_CONFIG_DIR";
+
+/// The environment variable Claude Code reads for the folder its settings
+/// and sign-in are in.
+pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
+
+/// The program a Claude Code instance starts unless the person names
+/// another: where the `claude-code` recipe links it, under the person's home.
+pub const DEFAULT_CLAUDE_CODE_PROGRAM: &str = "~/.local/bin/claude";
+
+/// Built-in and custom harness kinds Lever recognizes (ADR 0062).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HarnessKind {
+    #[serde(rename = "opencode")]
+    OpenCode,
+    ClaudeCode,
+    Acp,
+}
+
+impl HarnessKind {
+    /// Every harness kind Lever recognizes, in built-in display order.
+    pub const ALL: [Self; 3] = [Self::OpenCode, Self::ClaudeCode, Self::Acp];
+
+    /// Parses a harness kind from its canonical wire/CLI word (`"opencode"`,
+    /// `"claude-code"`, or `"acp"`).
+    pub fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "opencode" => Some(Self::OpenCode),
+            "claude-code" => Some(Self::ClaudeCode),
+            "acp" => Some(Self::Acp),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenCode => "opencode",
+            Self::ClaudeCode => "claude-code",
+            Self::Acp => "acp",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::OpenCode => "OpenCode",
+            Self::ClaudeCode => "Claude Code",
+            Self::Acp => "Agent Client Protocol",
+        }
+    }
+
+    /// Short uppercase monogram shown when no graphical mark is drawn for this kind.
+    pub const fn monogram(self) -> &'static str {
+        match self {
+            Self::OpenCode => "OC",
+            Self::ClaudeCode => "CC",
+            Self::Acp => "ACP",
+        }
+    }
+
+    /// Default `#RRGGBB` accent colour for instances of this kind.
+    pub const fn default_accent(self) -> &'static str {
+        match self {
+            Self::OpenCode => "#49D7E8",
+            Self::ClaudeCode => "#D97757",
+            Self::Acp => "#6D8191",
+        }
+    }
+
+    /// The program an instance of this kind starts unless the person names
+    /// another. An Agent Client Protocol command is the person's own, so
+    /// that kind has none.
+    pub const fn default_program(self) -> Option<&'static str> {
+        match self {
+            Self::OpenCode => Some(DEFAULT_OPENCODE_PROGRAM),
+            Self::ClaudeCode => Some(DEFAULT_CLAUDE_CODE_PROGRAM),
+            Self::Acp => None,
+        }
+    }
+
+    /// Default launch arguments used when an instance's `args` list is empty.
+    pub const fn default_args(self) -> &'static [&'static str] {
+        match self {
+            Self::OpenCode => &["acp"],
+            Self::ClaudeCode | Self::Acp => &[],
+        }
+    }
+
+    /// Whether added (non-built-in) instances of this kind get an isolated
+    /// default configuration folder under the person's CrowbarOS config directory.
+    pub const fn isolates_added_config_dir(self) -> bool {
+        match self {
+            Self::OpenCode | Self::ClaudeCode => true,
+            Self::Acp => false,
+        }
+    }
+
+    /// Default isolated configuration folder path
+    /// (`~/<person_config_dir>/harnesses/<instance_id>`) for an added instance
+    /// of this kind, or `None` when the kind does not isolate added instances
+    /// or `instance_id` is empty.
+    pub fn isolated_config_dir(self, person_config_dir: &str, instance_id: &str) -> Option<String> {
+        if self.isolates_added_config_dir() && !instance_id.is_empty() {
+            Some(format!("~/{person_config_dir}/harnesses/{instance_id}"))
+        } else {
+            None
+        }
+    }
+
+    /// Whether instances of this kind offer free hosted Models.
+    pub const fn supports_free_hosted_models(self) -> bool {
+        match self {
+            Self::OpenCode => true,
+            Self::ClaudeCode | Self::Acp => false,
+        }
+    }
+
+    /// Whether instances of this kind track sign-in state rather than starting `Ready`.
+    pub const fn tracks_signin(self) -> bool {
+        match self {
+            Self::OpenCode | Self::ClaudeCode => true,
+            Self::Acp => false,
+        }
+    }
+
+    /// Whether Lever knows a small Model of this kind to prefer when writing
+    /// thread titles.
+    pub const fn has_small_title_model(self) -> bool {
+        match self {
+            Self::ClaudeCode => true,
+            Self::OpenCode | Self::Acp => false,
+        }
+    }
+
+    /// The vendor-app recipe that installs this kind's default program, if
+    /// CrowbarOS ships one.
+    pub const fn install_recipe(self) -> Option<&'static str> {
+        match self {
+            Self::ClaudeCode => Some("claude-code"),
+            Self::OpenCode | Self::Acp => None,
+        }
+    }
+}
+
+/// Readiness state of a configured harness instance (ADR 0062).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InstanceState {
+    Off,
+    NotInstalled,
+    NotSignedIn,
+    SignedIn,
+    /// An enabled, installed Agent Client Protocol command (which has no
+    /// sign-in state of its own).
+    Ready,
+    Locked,
+    UnsupportedVersion,
+}
+
+impl InstanceState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::NotInstalled => "not-installed",
+            Self::NotSignedIn => "not-signed-in",
+            Self::SignedIn => "signed-in",
+            Self::Ready => "ready",
+            Self::Locked => "locked",
+            Self::UnsupportedVersion => "unsupported-version",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::NotInstalled => "not installed",
+            Self::NotSignedIn => "not signed in",
+            Self::SignedIn => "signed in",
+            Self::Ready => "ready",
+            Self::Locked => "locked",
+            Self::UnsupportedVersion => "unsupported version",
+        }
+    }
+}
+
+/// A Model added manually to a harness instance's list in Lever's settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddedModel {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
+}
+
+/// Per-instance Model list customizations stored in Lever's settings file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceModelsConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starred: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<AddedModel>,
+}
+
+impl InstanceModelsConfig {
+    pub fn is_empty(&self) -> bool {
+        self.hidden.is_empty() && self.starred.is_empty() && self.order.is_empty() && self.added.is_empty()
+    }
+}
+
+/// One configured harness instance as stored in `~/.config/crowbaros/lever.json`
+/// and exchanged over Lever's wire protocol (ADR 0062).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessInstanceConfig {
+    pub id: String,
+    pub kind: HarnessKind,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub accent: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub program: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// Names of environment variables whose values live in the keyring rather
+    /// than the settings file (ADR 0062).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sensitive_env: Vec<String>,
+    /// Whether OpenCode's free hosted Models are enabled for this instance.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub free_hosted_models: bool,
+    #[serde(default, skip_serializing_if = "InstanceModelsConfig::is_empty")]
+    pub models: InstanceModelsConfig,
+    /// Optional on-disk store paths watched for sessions started outside Lever
+    /// (for generic ACP commands and tests).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watch_paths: Vec<String>,
+}
+
+/// Whether `id` may name a harness instance: 1 to 64 ASCII letters, digits,
+/// `-` or `_`, the first a letter or a digit.
+pub fn is_valid_instance_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+pub(super) fn expand_tilde_from(raw: &str, home: Option<&OsStr>) -> PathBuf {
+    let trimmed = raw.trim();
+    if let Some(home) = home.filter(|v| !v.is_empty()) {
+        if trimmed == "~" {
+            return PathBuf::from(home);
+        }
+        if let Some(rest) = trimmed.strip_prefix("~/") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+/// Expands a leading `~` or `~/` in `raw` against `$HOME`, after trimming
+/// surrounding whitespace. Any other path, and every path while `$HOME` is
+/// unset or empty, is returned as trimmed.
+pub fn expand_tilde(raw: &str) -> PathBuf {
+    expand_tilde_from(raw, std::env::var_os("HOME").as_deref())
+}
+
+impl HarnessInstanceConfig {
+    /// The environment variables this instance's harness starts with, for
+    /// the harness itself and for its sign-in alike: the instance's own
+    /// `env`, in name order, followed by what its `config_dir` adds.
+    ///
+    /// `config_dir` is trimmed and expanded with [`expand_tilde`]; unset or
+    /// blank, it adds nothing.
+    ///
+    /// - An OpenCode instance whose directory differs from
+    ///   `default_opencode_config_dir` gets `OPENCODE_CONFIG_DIR` set to the
+    ///   directory, and `XDG_DATA_HOME`, `XDG_STATE_HOME`, and
+    ///   `XDG_CACHE_HOME` set to its `data`, `state`, and `cache`
+    ///   subdirectories. OpenCode 2.4.x keeps its settings in the first, its
+    ///   sign-in and session database under the second, its background
+    ///   server's state under the third, and its caches under the fourth, so
+    ///   the four together keep one instance's sign-in and sessions apart
+    ///   from another's. An instance at the default directory gets none of
+    ///   them. `default_opencode_config_dir` is where OpenCode looks when
+    ///   nothing tells it otherwise, as the caller resolves it; `None` means
+    ///   the caller knows no default, so every directory counts as custom.
+    /// - A Claude Code instance gets `CLAUDE_CONFIG_DIR` set to the directory.
+    /// - An Agent Client Protocol command gets nothing from `config_dir`.
+    ///
+    /// A variable the instance names in `env` is never replaced. Values kept
+    /// in the keyring (`sensitive_env`) are not part of the result.
+    pub fn effective_env(&self, default_opencode_config_dir: Option<&Path>) -> Vec<(String, String)> {
+        self.effective_env_from(std::env::var_os("HOME").as_deref(), default_opencode_config_dir)
+    }
+
+    pub(super) fn effective_env_from(
+        &self,
+        home: Option<&OsStr>,
+        default_opencode_config_dir: Option<&Path>,
+    ) -> Vec<(String, String)> {
+        let mut env: Vec<(String, String)> = self.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let Some(raw_dir) = self.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            return env;
+        };
+        let dir = expand_tilde_from(raw_dir, home);
+        let derived: Vec<(&str, PathBuf)> = match self.kind {
+            HarnessKind::OpenCode if default_opencode_config_dir == Some(dir.as_path()) => Vec::new(),
+            HarnessKind::OpenCode => vec![
+                (OPENCODE_CONFIG_DIR_ENV, dir.clone()),
+                ("XDG_DATA_HOME", dir.join("data")),
+                ("XDG_STATE_HOME", dir.join("state")),
+                ("XDG_CACHE_HOME", dir.join("cache")),
+            ],
+            HarnessKind::ClaudeCode => vec![(CLAUDE_CONFIG_DIR_ENV, dir)],
+            HarnessKind::Acp => Vec::new(),
+        };
+        for (key, value) in derived {
+            if !self.env.contains_key(key) {
+                env.push((key.to_string(), value.to_string_lossy().into_owned()));
+            }
+        }
+        env
+    }
+}
+
+/// A secret string on the person socket whose `Debug` output is always
+/// redacted and whose backing bytes are wiped on drop.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SecretValue(String);
+
+impl SecretValue {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for SecretValue {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl From<&str> for SecretValue {
+    fn from(value: &str) -> Self {
+        Self(value.to_string())
+    }
+}
+
+impl std::fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("\"[redacted]\"")
+    }
+}
+
+impl Drop for SecretValue {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        crowbar_ipc::secret::wipe(&mut bytes);
+    }
+}
+
+/// One harness instance together with its probed state, version, and sign-in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessInstanceStatus {
+    #[serde(flatten)]
+    pub config: HarnessInstanceConfig,
+    #[serde(default)]
+    pub builtin: bool,
+    /// Whether the instance's program was found at the last look. An
+    /// instance that is off still says so, so that Lever Settings can offer
+    /// to install it.
+    #[serde(default = "default_true")]
+    pub installed: bool,
+    pub state: InstanceState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_in_as: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_detail: Option<String>,
+    /// Names of `sensitive_env` variables whose values are currently present
+    /// in the keyring (person socket only; never values). Empty while locked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sensitive_env_set: Vec<String>,
+    /// Whether the keyring is currently locked or unavailable for this
+    /// instance's sensitive environment variables (person socket only).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub keyring_locked: bool,
+}
+
+/// The mode IDs a new thread can start in: the values [`NewThreadStart::mode`]
+/// may hold.
+pub const STARTING_MODES: [&str; 2] = ["ask-first", "full-access"];
+
+/// Configured starting harness instance, Model, effort, and mode for new threads.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewThreadStart {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+impl NewThreadStart {
+    pub fn is_empty(&self) -> bool {
+        self.instance.is_none() && self.model.is_none() && self.effort.is_none() && self.mode.is_none()
+    }
+}
+
+/// Last harness instance, Model, and effort picked by the person, persisted by
+/// Lever across restarts (ADR 0062).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastPick {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+impl LastPick {
+    pub fn is_empty(&self) -> bool {
+        self.instance.is_none() && self.model.is_none() && self.effort.is_none()
+    }
+}
+
+/// The harness instance and Model that write a thread's title (ADR 0065).
+/// With no instance, the thread's own harness writes it; with no Model, that
+/// harness's small Model where Lever knows one, and the thread's otherwise.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TitleModel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+impl TitleModel {
+    pub fn is_empty(&self) -> bool {
+        self.instance.is_none() && self.model.is_none()
+    }
+}
+
+/// Full harness-instance snapshot carried by `instances` replies and events.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstancesSnapshot {
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub instances: Vec<HarnessInstanceStatus>,
+    #[serde(default)]
+    pub new_thread: NewThreadStart,
+    #[serde(default)]
+    pub last_pick: LastPick,
+    /// Which harness instance and Model write a thread's title.
+    #[serde(default, skip_serializing_if = "TitleModel::is_empty")]
+    pub titles: TitleModel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_error: Option<String>,
+}
+
+/// A harness entry reported in Lever's `status` reply.
+///
+/// Serializes as `{ "id": ..., "name": ..., ... }`; also accepts a bare string
+/// name or an object omitting `id` when deserializing for compatibility with
+/// older fixtures.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HarnessInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<HarnessKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<InstanceState>,
+}
+
+impl<'de> Deserialize<'de> for HarnessInfo {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Name(String),
+            Obj {
+                #[serde(default)]
+                id: String,
+                name: String,
+                #[serde(default)]
+                kind: Option<HarnessKind>,
+                #[serde(default)]
+                accent: Option<String>,
+                #[serde(default)]
+                state: Option<InstanceState>,
+            },
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Name(name) => Ok(Self {
+                id: String::new(),
+                name,
+                kind: None,
+                accent: None,
+                state: None,
+            }),
+            Raw::Obj {
+                id,
+                name,
+                kind,
+                accent,
+                state,
+            } => Ok(Self {
+                id,
+                name,
+                kind,
+                accent,
+                state,
+            }),
+        }
+    }
+}
+
+/// Lever's `status` reply payload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusInfo {
+    #[serde(rename = "version")]
+    pub lever_version: String,
+    #[serde(default)]
+    pub harness_started: bool,
+    #[serde(default)]
+    pub harnesses: Vec<HarnessInfo>,
+    #[serde(default)]
+    pub free_hosted_models: bool,
+    #[serde(default = "default_true")]
+    pub models_chosen: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "NewThreadStart::is_empty")]
+    pub new_thread: NewThreadStart,
+    #[serde(default, skip_serializing_if = "LastPick::is_empty")]
+    pub last_pick: LastPick,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_error: Option<String>,
+}
+
+/// A mode Lever offers for the harness.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModeInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// A Model the harness offers, with the provider it has it from.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub starred: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub added: bool,
+}
+
+impl ModelInfo {
+    /// The name shown to the person: the Model's name, or its ID when empty.
+    pub fn label(&self) -> &str {
+        if self.name.trim().is_empty() {
+            &self.id
+        } else {
+            &self.name
+        }
+    }
+}
+
+/// One effort level of a Model.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffortInfo {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+impl EffortInfo {
+    /// Human-readable label, falling back to `id` when `name` is blank.
+    pub fn label(&self) -> &str {
+        if self.name.trim().is_empty() {
+            &self.id
+        } else {
+            &self.name
+        }
+    }
+}
+
+/// A slash command offered by the harness.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandInfo {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
+}
+
+/// What Lever says the harness offers in a `models` reply or event.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default = "default_true")]
+    pub supported: bool,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub models: Vec<ModelInfo>,
+    #[serde(rename = "default", default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub free_hosted_models: bool,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub modes: Vec<ModeInfo>,
+    #[serde(default)]
+    pub steering: bool,
+}

@@ -15,7 +15,7 @@
 //! The password is held only in a [`Secret`], zeroed when dropped, and is
 //! never written to the log, sent to Fulcrum or Lever, or put in a reply.
 
-use crate::unlock;
+use crate::crypt;
 use crowbar_ipc::root_helper::PASSWORD_TRIES;
 use crowbar_ipc::secret::Secret;
 use std::sync::Mutex;
@@ -23,17 +23,17 @@ use std::time::Duration;
 
 /// The wait after a wrong password, before the next is checked: as
 /// `crowbar-unlock` and `pam_unix` wait.
-pub const WRONG_PAUSE: Duration = Duration::from_secs(2);
+pub(crate) const WRONG_PAUSE: Duration = Duration::from_secs(2);
 
 /// How long the person has to type their password, as `sudo` gives.
-pub const PASSWORD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+pub(crate) const PASSWORD_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// Held while one password is checked, and through the pause after a wrong
 /// one: one check at a time on the whole machine.
 static ONE_CHECK: Mutex<()> = Mutex::new(());
 
 /// What a caller sent when asked for the password.
-pub enum Taken {
+pub(crate) enum Taken {
     Password(Secret),
     /// It hung up: a cancel.
     Gone,
@@ -45,7 +45,7 @@ pub enum Taken {
 
 /// How taking the person's password for one act ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PasswordWord {
+pub(crate) enum PasswordWord {
     /// A password matched: the act may run.
     Right,
     /// [`PASSWORD_TRIES`] passwords were wrong.
@@ -61,16 +61,16 @@ pub enum PasswordWord {
 /// How taking the person's password ended, and how many wrong ones came
 /// first, so the log shows guessing however the caller left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Taking {
-    pub word: PasswordWord,
-    pub wrong: u32,
+pub(crate) struct Taking {
+    pub(crate) word: PasswordWord,
+    pub(crate) wrong: u32,
 }
 
 impl Taking {
     /// The audit log's outcome for it, with the wrong passwords counted:
     /// `refused:wrong_password`, or one such as
     /// `cancelled:caller_disconnected_at_password:wrong=2`.
-    pub fn outcome(&self, ran_ok: bool) -> String {
+    pub(crate) fn outcome(&self, ran_ok: bool) -> String {
         let base = match self.word {
             PasswordWord::Right if ran_ok => "ok:password",
             PasswordWord::Right => return String::new(),
@@ -91,7 +91,11 @@ impl Taking {
 /// (with whether the last one was wrong), checks each with `matches`, and
 /// pauses with `pause` after a wrong one, holding [`ONE_CHECK`] through each
 /// check and its pause.
-pub fn take_word(take: &mut dyn FnMut(bool) -> Taken, matches: &dyn Fn(&[u8]) -> bool, pause: &dyn Fn()) -> Taking {
+pub(crate) fn take_word(
+    take: &mut dyn FnMut(bool) -> Taken,
+    matches: &dyn Fn(&[u8]) -> bool,
+    pause: &dyn Fn(),
+) -> Taking {
     let mut wrong = 0;
     for tried in 0..PASSWORD_TRIES {
         let password = match take(tried > 0) {
@@ -115,7 +119,7 @@ pub fn take_word(take: &mut dyn FnMut(bool) -> Taken, matches: &dyn Fn(&[u8]) ->
                 };
             }
         };
-        let _one = ONE_CHECK.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = ONE_CHECK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if matches(password.as_bytes()) {
             return Taking {
                 word: PasswordWord::Right,
@@ -134,14 +138,13 @@ pub fn take_word(take: &mut dyn FnMut(bool) -> Taken, matches: &dyn Fn(&[u8]) ->
 
 /// Whether `password` is the password `/etc/shadow`'s contents hold for
 /// `account`, checked with libcrypt as the unlock helper checks it.
-pub fn matches_shadow(shadow: &[u8], account: &str, password: &[u8]) -> bool {
-    unlock::password_matches(password, unlock::shadow_hash(shadow, account).as_deref())
+pub(crate) fn matches_shadow(shadow: &[u8], account: &str, password: &[u8]) -> bool {
+    crypt::password_matches(password, crypt::shadow_hash(shadow, account).as_deref())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypt;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;

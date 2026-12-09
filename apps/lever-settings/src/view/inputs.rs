@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use crate::state::{format_shell_args, parse_shell_args};
+
+pub(super) fn make_input(
+    placeholder: &str,
+    max_len: usize,
+    mono: bool,
+    palette: UiPalette,
+    cx: &mut Context<LeverSettingsView>,
+) -> Entity<TextInput> {
+    cx.new(|cx| {
+        let mut input = TextInput::new(placeholder, max_len, cx)
+            .with_submit_cancel_keys(false)
+            .with_inner_height(30.0)
+            .with_inner_padding(8.0);
+        input.set_monospace(mono);
+        input.set_palette(palette);
+        input
+    })
+}
+
+pub(super) fn make_masked_input(
+    placeholder: &str,
+    max_len: usize,
+    palette: UiPalette,
+    cx: &mut Context<LeverSettingsView>,
+) -> Entity<TextInput> {
+    cx.new(|cx| {
+        let mut input = TextInput::new_masked(placeholder, max_len, cx)
+            .with_submit_cancel_keys(false)
+            .with_inner_height(30.0)
+            .with_inner_padding(8.0);
+        input.set_palette(palette);
+        input
+    })
+}
+
+fn format_args(args: &[String]) -> String {
+    format_shell_args(args)
+}
+
+fn parse_args(raw: &str) -> Vec<String> {
+    parse_shell_args(raw)
+}
+
+impl LeverSettingsView {
+    pub(crate) fn clear_edit_secret_input(&mut self, cx: &mut Context<Self>) {
+        self.edit_secret_input.update(cx, |i, cx| {
+            drop(crowbar_protocol::lever::SecretValue::new(i.take_text(cx)));
+        });
+    }
+
+    pub(crate) fn clear_secret_inputs(&mut self, cx: &mut Context<Self>) {
+        self.new_env_secret_input.update(cx, |i, cx| {
+            drop(crowbar_protocol::lever::SecretValue::new(i.take_text(cx)));
+        });
+        self.clear_edit_secret_input(cx);
+        self.wiz_new_env_secret_input.update(cx, |i, cx| {
+            drop(crowbar_protocol::lever::SecretValue::new(i.take_text(cx)));
+        });
+        self.editing_secret_var = None;
+    }
+
+    fn all_inputs(&self) -> [&Entity<TextInput>; 20] {
+        [
+            &self.name_input,
+            &self.accent_input,
+            &self.program_input,
+            &self.config_dir_input,
+            &self.args_input,
+            &self.new_env_key_input,
+            &self.new_env_val_input,
+            &self.new_env_secret_input,
+            &self.edit_secret_input,
+            &self.new_model_id_input,
+            &self.new_model_name_input,
+            &self.wiz_name_input,
+            &self.wiz_id_input,
+            &self.wiz_accent_input,
+            &self.wiz_program_input,
+            &self.wiz_config_dir_input,
+            &self.wiz_args_input,
+            &self.wiz_new_env_key_input,
+            &self.wiz_new_env_val_input,
+            &self.wiz_new_env_secret_input,
+        ]
+    }
+
+    pub(super) fn sync_input_palettes(&self, cx: &mut Context<Self>) {
+        let p = self.palette;
+        for input in self.all_inputs() {
+            input.update(cx, |i, cx| {
+                i.set_palette(p);
+                cx.notify();
+            });
+        }
+    }
+
+    pub(super) fn sync_input_disabled(&self, cx: &mut Context<Self>) {
+        let disabled = !self.state.connected;
+        for input in self.all_inputs() {
+            input.update(cx, |i, cx| {
+                i.set_disabled(disabled);
+                cx.notify();
+            });
+        }
+    }
+
+    pub(crate) fn sync_detail_inputs(&self, cx: &mut Context<Self>) {
+        if let Some(d) = self.state.draft.as_ref() {
+            let name = d.name.clone();
+            let accent = d.accent.clone();
+            let program = d.program.clone();
+            let config_dir = d.config_dir.clone();
+            let args = format_args(&d.args);
+            self.name_input.update(cx, |i, cx| {
+                if i.text() != name {
+                    i.set_text(name, cx);
+                }
+            });
+            self.accent_input.update(cx, |i, cx| {
+                if i.text() != accent {
+                    i.set_text(accent, cx);
+                }
+            });
+            self.program_input.update(cx, |i, cx| {
+                if i.text() != program {
+                    i.set_text(program, cx);
+                }
+            });
+            self.config_dir_input.update(cx, |i, cx| {
+                if i.text() != config_dir {
+                    i.set_text(config_dir, cx);
+                }
+            });
+            self.args_input.update(cx, |i, cx| {
+                if i.text() != args {
+                    i.set_text(args, cx);
+                }
+            });
+        }
+    }
+
+    pub(crate) fn pull_detail_inputs(&mut self, cx: &mut Context<Self>) {
+        let name = self.name_input.read(cx).text().to_string();
+        let accent = self.accent_input.read(cx).text().to_string();
+        let program = self.program_input.read(cx).text().to_string();
+        let config_dir = self.config_dir_input.read(cx).text().to_string();
+        let args = parse_args(self.args_input.read(cx).text());
+        if let Some(d) = self.state.draft.as_mut() {
+            d.name = name;
+            d.accent = accent;
+            d.program = program;
+            d.config_dir = config_dir;
+            d.args = args;
+        }
+    }
+
+    pub(crate) fn sync_wizard_inputs(&self, cx: &mut Context<Self>) {
+        if let Some(w) = self.state.add_wizard.as_ref() {
+            let name = w.name.clone();
+            let id = w.id.clone();
+            let accent = w.accent.clone();
+            let program = w.program.clone();
+            let config_dir = w.config_dir.clone();
+            let args = format_args(&w.args);
+            self.wiz_name_input.update(cx, |i, cx| {
+                if i.text() != name {
+                    i.set_text(name, cx);
+                }
+            });
+            self.wiz_id_input.update(cx, |i, cx| {
+                if i.text() != id {
+                    i.set_text(id, cx);
+                }
+            });
+            self.wiz_accent_input.update(cx, |i, cx| {
+                if i.text() != accent {
+                    i.set_text(accent, cx);
+                }
+            });
+            self.wiz_program_input.update(cx, |i, cx| {
+                if i.text() != program {
+                    i.set_text(program, cx);
+                }
+            });
+            self.wiz_config_dir_input.update(cx, |i, cx| {
+                if i.text() != config_dir {
+                    i.set_text(config_dir, cx);
+                }
+            });
+            self.wiz_args_input.update(cx, |i, cx| {
+                if i.text() != args {
+                    i.set_text(args, cx);
+                }
+            });
+        }
+    }
+
+    pub(crate) fn pull_wizard_inputs(&mut self, cx: &mut Context<Self>) {
+        let accent = self.wiz_accent_input.read(cx).text().to_string();
+        let program = self.wiz_program_input.read(cx).text().to_string();
+        let config_dir = self.wiz_config_dir_input.read(cx).text().to_string();
+        let args = parse_args(self.wiz_args_input.read(cx).text());
+        if let Some(w) = self.state.add_wizard.as_mut() {
+            w.accent = accent;
+            w.program = program;
+            w.config_dir = config_dir;
+            w.args = args;
+        }
+    }
+}

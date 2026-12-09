@@ -8,7 +8,7 @@
 //! `zxdg_importer_v2` and makes the window it names the parent of one of its
 //! own toplevels. That parent is the same as one `xdg_toplevel.set_parent`
 //! gives: the child opens over its parent and stays above it (see
-//! `windows.rs`).
+//! `mapping.rs`).
 //!
 //! A handle that is unknown, or whose window or export has gone, does
 //! nothing: its import is told it is destroyed, and the parent it gave is
@@ -16,7 +16,7 @@
 //! hold [`crate::limits::CLIENT_EXPORTS`] exports. The table offers both
 //! globals to every client (ADR 0032).
 
-use std::{borrow::Cow, collections::HashMap};
+use std::borrow::Cow;
 
 use fulcrum_wire::protocol::{
     wayland::wl_display,
@@ -25,68 +25,18 @@ use fulcrum_wire::protocol::{
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    surface::SurfaceId,
+    client::{ObjectKind, ProtocolError},
+    model::{
+        ids::{ClientId, ExportId, ImportId, SurfaceId},
+        xdg_foreign::{Export, Import},
+    },
 };
 
 /// The `zxdg_exporter_v2` and `zxdg_importer_v2` version Fulcrum offers.
-pub const XDG_FOREIGN_VERSION: u32 = 1;
+pub(crate) const XDG_FOREIGN_VERSION: u32 = 1;
 
 /// Random bytes in a handle: 128 bits, written as hex.
 const HANDLE_BYTES: usize = 16;
-
-pub(crate) type ExportId = u64;
-pub(crate) type ImportId = u64;
-
-/// One exported toplevel.
-struct Export {
-    client: ClientId,
-    surface: SurfaceId,
-    handle: String,
-}
-
-/// One import of a handle.
-struct Import {
-    client: ClientId,
-    object: u32,
-    /// The export it names, while that export lasts.
-    export: Option<ExportId>,
-}
-
-#[derive(Default)]
-pub(crate) struct Foreign {
-    exports: HashMap<ExportId, Export>,
-    handles: HashMap<String, ExportId>,
-    imports: HashMap<ImportId, Import>,
-    /// For each toplevel whose parent an import gave, the imports that
-    /// still hold that parent. A parent set or changed any other way is
-    /// held by no import, and the toplevel is not here.
-    given: HashMap<SurfaceId, Vec<ImportId>>,
-}
-
-impl Foreign {
-    /// The window an import names, while its export lasts.
-    fn parent_given_by(&self, import: &Import) -> Option<SurfaceId> {
-        import
-            .export
-            .and_then(|export| self.exports.get(&export))
-            .map(|export| export.surface)
-    }
-
-    /// A toplevel's parent was set or changed by something other than an
-    /// import: no import holds it any longer.
-    pub(crate) fn parent_changed(&mut self, child: SurfaceId) {
-        self.given.remove(&child);
-    }
-
-    /// How many exports a client holds.
-    pub(crate) fn exports_held(&self, client_id: ClientId) -> usize {
-        self.exports
-            .values()
-            .filter(|export| export.client == client_id)
-            .count()
-    }
-}
 
 impl State {
     pub(crate) fn exporter_request(
@@ -98,9 +48,7 @@ impl State {
         let zxdg_exporter_v2::Request::ExportToplevel { id, surface } = request else {
             return Ok(());
         };
-        let surface_id = self
-            .surface_of(client_id, surface)
-            .expect("the dispatch checked the argument's interface");
+        let surface_id = self.checked_surface(client_id, surface);
         if !self.is_toplevel(surface_id) {
             return Err(ProtocolError {
                 object,
@@ -115,7 +63,7 @@ impl State {
         })?;
         let handle = self.new_handle()?;
         let export = self.next_resource();
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(
             id,
             Cow::Borrowed(zxdg_exported_v2::NAME),
@@ -166,7 +114,7 @@ impl State {
         };
         let import = self.next_resource();
         let export = self.foreign.handles.get(&handle).copied();
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(
             id,
             Cow::Borrowed(zxdg_imported_v2::NAME),
@@ -199,9 +147,7 @@ impl State {
             self.forget_import(import);
             return Ok(());
         };
-        let child = self
-            .surface_of(client_id, surface)
-            .expect("the dispatch checked the argument's interface");
+        let child = self.checked_surface(client_id, surface);
         if !self.is_toplevel(child) {
             return Err(ProtocolError {
                 object,
@@ -223,7 +169,7 @@ impl State {
             crate::log::debug!("xdg-foreign: surface {child} would be its own ancestor; parent not set");
             return Ok(());
         }
-        let Some(xdg) = self.xdg.get_mut(&child) else {
+        let Some(xdg) = self.find_xdg_mut(child) else {
             return Ok(());
         };
         let had = xdg.toplevel.parent.replace(parent);
@@ -254,11 +200,13 @@ impl State {
             .map(|(id, _)| *id)
             .collect();
         for id in imports {
-            let import = self.foreign.imports.get_mut(&id).expect("listed above");
+            let Some(import) = self.foreign.imports.get_mut(&id) else {
+                continue;
+            };
             import.export = None;
             let (client, object) = (import.client, import.object);
             self.take_back_parents(id);
-            if let Some(client) = self.clients.get_mut(&client) {
+            if let Some(client) = self.client_mut(client) {
                 client.send(object, zxdg_imported_v2::Event::Destroyed);
             }
         }
@@ -304,7 +252,7 @@ impl State {
             !holders.is_empty()
         });
         for child in released {
-            if let Some(xdg) = self.xdg.get_mut(&child) {
+            if let Some(xdg) = self.find_xdg_mut(child) {
                 xdg.toplevel.parent = None;
             }
         }
@@ -312,6 +260,7 @@ impl State {
 
     /// How many exports and imports the compositor holds, and how many
     /// parents the imports hold.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn foreign_counts(&self) -> (usize, usize, usize) {
         let children = self.foreign.given.values().map(Vec::len).sum();

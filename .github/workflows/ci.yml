@@ -66,13 +66,13 @@ jobs:
 
       - name: Lab scripts compile and pass their tests
         run: |
-          python3 -m py_compile base/*.py base/host/*.py lab/void/*.py lab/void/scenarios/*.py .github/workflows/*.py apps/shell/packaging/*.py
+          python3 -m py_compile base/*.py base/host/*.py lab/void/*.py lab/void/scenarios/*.py .github/workflows/*.py third_party/gpui/packaging/*.py
           sh -n base/host/build.sh
           sh -n base/host/image.sh
           sh -n base/host/rootfs.sh
           sh -n base/host/root-fits.sh
           sh -n base/checks/opencode_stub_check.sh
-          sh -n base/checks/crowbar_install_check.sh
+          sh -n base/checks/vendor_apps_check.sh
           sh -n base/checks/appimage_check.sh
           sh -n base/checks/keyring_check.sh
           sh -n base/checks/lever_sensitive_env_check.sh
@@ -98,7 +98,70 @@ jobs:
           python3 -m unittest discover -s base -p "test_*.py"
           python3 -m unittest discover -s lab/void -p "test_*.py"
           python3 -m unittest discover -s .github/workflows -p "test_*.py"
-          python3 -m unittest discover -s apps/shell/packaging -p "test_*.py"
+          python3 -m unittest discover -s third_party/gpui/packaging -p "test_*.py"
+
+  guardrails:
+    name: Guardrails
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        id: rustc
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup default stable
+          echo "key=$(rustc -Vv | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Cargo cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cache/crowbaros/gpui
+          key: ci-rust-${{ hashFiles('Cargo.lock') }}-${{ steps.rustc.outputs.key }}
+          restore-keys: |
+            ci-rust-${{ hashFiles('Cargo.lock') }}-
+            ci-rust-
+
+      - name: Prepare GPUI
+        run: python3 third_party/gpui/packaging/prepare-gpui.py
+
+      - name: Install guardrail tools
+        run: |
+          tools="$RUNNER_TEMP/bin"
+          mkdir -p "$tools"
+          deny_url="https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz"
+          deny_sha="f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+          machete_url="https://github.com/bnjbvr/cargo-machete/releases/download/v0.10.1/cargo-machete-v0.10.1-x86_64-unknown-linux-musl.tar.gz"
+          machete_sha="785d381985140ffa172246d82089adeb7f2eb9c774d961c48f77a4494023afb5"
+
+          curl -fsSL "$deny_url" -o "$RUNNER_TEMP/cargo-deny.tar.gz"
+          echo "$deny_sha  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C "$tools" --strip-components=1 cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny
+
+          curl -fsSL "$machete_url" -o "$RUNNER_TEMP/cargo-machete.tar.gz"
+          echo "$machete_sha  $RUNNER_TEMP/cargo-machete.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cargo-machete.tar.gz" -C "$tools" --strip-components=1 cargo-machete-v0.10.1-x86_64-unknown-linux-musl/cargo-machete
+
+          echo "$tools" >> "$GITHUB_PATH"
+
+      - name: Check formatting, bans, unused deps, and layering
+        run: |
+          cargo fmt --all --check
+          (cd compositor && cargo fmt --all --check)
+          cargo deny check
+          cargo deny --manifest-path compositor/Cargo.toml --config compositor/deny.toml check
+          cargo machete
+          cargo machete compositor
+          cargo test --locked -p xtask
 
   # Non-GPUI crates; bus tests start dbus-daemon only when CROWBAR_HOST_BUS_TESTS=1.
   rust:
@@ -109,7 +172,7 @@ jobs:
     timeout-minutes: 20
     env:
       CROWBAR_HOST_BUS_TESTS: "1"
-      RUST_PACKAGES_ALL: "crowbar-actions crowbar-agent crowbar-calc crowbar-fs crowbar-helpers crowbar-ipc crowbar-lever crowbar-notify crowbar-portal crowbar-theme"
+      RUST_PACKAGES_ALL: "crowbar-actions crowbar-agent crowbar-calc crowbar-cli crowbar-fs crowbar-helpers crowbar-ipc crowbar-launcher crowbar-lever crowbar-notify crowbar-person crowbar-portal crowbar-protocol crowbar-theme crowbar-vendor-apps xtask"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -137,16 +200,16 @@ jobs:
             ci-rust-${{ hashFiles('Cargo.lock') }}-
             ci-rust-
 
-      # Root Cargo.toml patches gpui-pre to apps/shell/gpui-source, which Cargo requires on disk for any workspace build.
+      # Root Cargo.toml patches gpui-pre to third_party/gpui/gpui-source, which Cargo requires on disk for any workspace build.
       - name: Prepare GPUI
-        run: python3 apps/shell/packaging/prepare-gpui.py
+        run: python3 third_party/gpui/packaging/prepare-gpui.py
 
       - name: Align file times with cached build
         run: |
           old=@946684800
           if [ ! -d target ]; then
             git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
-            find apps/shell/gpui-source -exec touch -h -d "$old" {} +
+            find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
             exit 0
           fi
           built=$(cat target/.ci-built-sha 2>/dev/null || true)
@@ -158,7 +221,7 @@ jobs:
           changed=$(mktemp)
           git diff -z --name-only --no-renames "$built" HEAD > "$changed"
           git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
-          find apps/shell/gpui-source -exec touch -h -d "$old" {} +
+          find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
           xargs -0 -r touch -h -c -- < "$changed"
           echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
 
@@ -178,6 +241,9 @@ jobs:
           for p in $pkgs; do args="$args -p $p"; done
           # shellcheck disable=SC2086
           cargo clippy --locked --all-targets --all-features $args -- -D warnings
+          # What ships: the libraries and programs alone, with no feature a test turns on.
+          # shellcheck disable=SC2086
+          cargo clippy --locked $args -- -D warnings
 
       - name: Test
         env:
@@ -189,15 +255,6 @@ jobs:
           if [ "$EVENT" != pull_request ] && [ "$CACHE_HIT" != true ]; then
             pkgs="$RUST_PACKAGES_ALL"
           fi
-          # crowbar-agent's integration tests invoke the crowbar-lever binaries.
-          case " $pkgs " in
-            *" crowbar-agent "*)
-              case " $pkgs " in
-                *" crowbar-lever "*) ;;
-                *) cargo build --locked --bins -p crowbar-lever ;;
-              esac
-              ;;
-          esac
           args=""
           for p in $pkgs; do args="$args -p $p"; done
           # shellcheck disable=SC2086
@@ -257,20 +314,20 @@ jobs:
             ~/.cargo/git
             ~/.cache/crowbaros/gpui
             target
-          key: ci-interface-${{ hashFiles('Cargo.lock', 'apps/shell/patches/*', 'apps/shell/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}
+          key: ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-${{ steps.rustc.outputs.key }}
           restore-keys: |
-            ci-interface-${{ hashFiles('Cargo.lock', 'apps/shell/patches/*', 'apps/shell/packaging/prepare-gpui.py') }}-
+            ci-interface-${{ hashFiles('Cargo.lock', 'third_party/gpui/patches/*', 'third_party/gpui/packaging/prepare-gpui.py') }}-
             ci-interface-
 
       - name: Prepare GPUI
-        run: python3 apps/shell/packaging/prepare-gpui.py
+        run: python3 third_party/gpui/packaging/prepare-gpui.py
 
       - name: Align file times with cached build
         run: |
           old=@946684800
           if [ ! -d target ]; then
             git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
-            find apps/shell/gpui-source -exec touch -h -d "$old" {} +
+            find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
             exit 0
           fi
           built=$(cat target/.ci-built-sha 2>/dev/null || true)
@@ -282,8 +339,8 @@ jobs:
           changed=$(mktemp)
           git diff -z --name-only --no-renames "$built" HEAD > "$changed"
           git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
-          if ! grep -qzE '^apps/shell/(packaging|patches)/' "$changed"; then
-            find apps/shell/gpui-source -exec touch -h -d "$old" {} +
+          if ! grep -qzE '^third_party/gpui/(packaging|patches)/' "$changed"; then
+            find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
           fi
           xargs -0 -r touch -h -c -- < "$changed"
           echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
@@ -295,6 +352,9 @@ jobs:
           for p in $INTERFACE_PACKAGES_ALL; do args="$args -p $p"; done
           # shellcheck disable=SC2086
           cargo clippy --locked --all-targets --all-features $args -- -D warnings
+          # What ships: the libraries and programs alone, with no feature a test turns on.
+          # shellcheck disable=SC2086
+          cargo clippy --locked $args -- -D warnings
 
       - name: Test
         run: |
@@ -302,6 +362,23 @@ jobs:
           for p in $INTERFACE_PACKAGES_ALL; do args="$args -p $p"; done
           # shellcheck disable=SC2086
           cargo test --locked --all-features $args
+
+      # Four apps document a build with no GPUI for testing their logic alone; run it so it cannot rot.
+      - name: Test the apps that build without GPUI
+        env:
+          AFFECTED: ${{ needs.changes.outputs.interface_packages }}
+          HEADLESS_PACKAGES: "crowbaros-calc crowbaros-monitor crowbaros-software crowbaros-theme-studio"
+        run: |
+          args=""
+          for p in $HEADLESS_PACKAGES; do
+            case " $AFFECTED " in *" $p "*) args="$args -p $p" ;; esac
+          done
+          if [ -n "$args" ]; then
+            # shellcheck disable=SC2086
+            cargo clippy --locked --no-default-features --all-targets $args -- -D warnings
+            # shellcheck disable=SC2086
+            cargo test --locked --no-default-features $args
+          fi
 
       - name: Record cache revision
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
@@ -429,11 +506,11 @@ jobs:
           export LC_ALL=C
           changed=$(mktemp)
           git diff -z --name-only --no-renames "$built" HEAD > "$changed"
-          python3 apps/shell/packaging/prepare-gpui.py
+          python3 third_party/gpui/packaging/prepare-gpui.py
           old=@946684800
           git ls-files -z | xargs -0 -r touch -h -c -d "$old" --
-          if ! grep -qzE '^apps/shell/(packaging|patches)/' "$changed"; then
-            find apps/shell/gpui-source -exec touch -h -d "$old" {} +
+          if ! grep -qzE '^third_party/gpui/(packaging|patches)/' "$changed"; then
+            find third_party/gpui/gpui-source -exec touch -h -d "$old" {} +
           fi
           xargs -0 -r touch -h -c -- < "$changed"
           echo "Files changed since $built: $(tr -cd '\0' < "$changed" | wc -c)"
@@ -512,7 +589,7 @@ jobs:
   gate:
     name: CI passed
     if: always()
-    needs: [changes, check, rust, shell, compositor, boot]
+    needs: [changes, check, guardrails, rust, shell, compositor, boot]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

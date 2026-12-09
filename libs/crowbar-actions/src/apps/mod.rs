@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT
+//! Application catalog and launching OS actions (`apps list`, `apps start`,
+//! ADR 0049, ADR 0050).
+//!
+//! Reads startable `.desktop` entries from the person's own applications
+//! directory (`~/.local/share/applications`, where Base's launcher service
+//! reads them for the shell) and the system's (`$XDG_DATA_DIRS`, defaulting to
+//! `/usr/local/share:/usr/share`) using the same XDG precedence, masking,
+//! visibility, locale, and `TryExec` rules as the shell's launcher.
+//!
+//! `apps start` starts an application by its desktop entry ID (#612):
+//!
+//! - **Called by a thread**, it starts the app as the thread's own: `gio
+//!   launch` on the thread's Wayland socket, in the thread's control group,
+//!   so its windows open in the thread's Agent's workspace and never take the
+//!   person's keyboard (ADR 0053).
+//! - **Called by a thread with `for: "person"`**, or **called by the person**,
+//!   it starts the person's app through Base's launcher service
+//!   (`crowbar-launcher`), on the person's workspace and outside any thread's
+//!   control group.
+//!
+//! Before a thread starts any app, it tells Fulcrum on its own socket
+//! (`starting_app`), so that a window of the person's apps that opens while
+//! the person types never takes their keyboard (ADR 0057). That covers a
+//! person's app the thread started for them, and an app that hands a
+//! thread's start to a copy of it the person already runs.
+
+mod catalog;
+mod desktop_entry;
+mod launch;
+#[cfg(test)]
+mod tests;
+mod types;
+mod uri;
+
+pub use crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;
+
+pub use catalog::{
+    PERSONAL_APPLICATIONS, PERSONAL_BIN, PERSONAL_ICONS, current_locale, discover_personal_and_system,
+    discover_system_in, list, list_in, merge_entries, personal_application_dir, personal_application_dir_in,
+    read_personal_entries_in, read_personal_entry_names, read_personal_entry_text, system_application_dirs,
+};
+pub use desktop_entry::{
+    HICOLOR_PNG_SIZES, MAX_DESKTOP_ENTRY_BYTES, is_executable, main_group_pairs, parse_desktop_entry,
+    parse_desktop_entry_with, try_exec_runs, try_exec_runs_with_lstat, validate_args_for_desktop_file,
+};
+#[cfg(test)]
+pub(crate) use launch::start_with;
+pub use launch::{
+    APPS_LOG, ENV_LAUNCH_SOCKET, LaunchEnd, MAX_START_ARG_BYTES, MAX_START_ARGS, default_launcher_socket_path,
+    launch_desktop_at, read_launch_diagnostic, start, start_as, wait_for_launch,
+};
+pub use types::{
+    AppInfo, AppList, AppStartResult, AppsListArgs, AppsStartArgs, Caller, DesktopEntry, Launch, StartFor,
+};
+pub use uri::{is_valid_uri, looks_like_cli_link};

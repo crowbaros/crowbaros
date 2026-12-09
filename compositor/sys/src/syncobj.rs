@@ -110,7 +110,7 @@ impl Timeline {
 
     /// A timeline with no syncobj behind it, for tests of who holds a
     /// timeline on a machine with no DRM device. Every call on it fails.
-    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn unbacked(device: Rc<OwnedFd>) -> Timeline {
         Timeline { device, handle: 0 }
     }
@@ -201,7 +201,7 @@ impl Drop for Timeline {
 }
 
 /// Makes a timeline syncobj and exports it, as a client does, for tests.
-#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn create_exported(device: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     #[repr(C)]
     #[derive(Default)]

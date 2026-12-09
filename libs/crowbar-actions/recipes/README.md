@@ -1,14 +1,18 @@
-# Vendor apps and recipes (`crowbar vendor-apps` / `crowbar-install`)
+# Vendor apps and recipes (`crowbar vendor-apps`)
 
 `crowbar vendor-apps` installs a vendor app, one that Void's repositories do
 not carry, from its vendor's own release
 ([ADR 0040](../../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md),
-[ADR 0065](../../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md)).
-The engine lives in [`libs/crowbar-actions`](../README.md), exposed as OS
+[ADR 0065](../../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md),
+[ADR 0070](../../../docs/adr/0070-the-crowbar-command-is-the-one-way-to-install-a-vendor-app-from-a-terminal.md)).
+The engine lives in [`libs/crowbar-vendor-apps`](../../crowbar-vendor-apps/README.md),
+and the actions' arguments, answers, and recipe model in
+[`libs/crowbar-actions`](../README.md). They are exposed as OS
 actions through `crowbar vendor-apps ...` (so Lever generates tools for it from
 `crowbar describe` with no per-action code, and Software lists and installs
-vendor apps beside Void's packages), with `/usr/local/bin/crowbar-install`
-kept as a thin CLI face on the same actions.
+vendor apps beside Void's packages). `crowbar vendor-apps` is the one command
+that installs a vendor app at a terminal or over SSH, for the person and the
+Agent alike.
 
 What a recipe does as the person runs as the person and puts nothing outside
 the person's home. When a recipe declares a `[root]` section (Void system
@@ -23,12 +27,6 @@ crowbar vendor-apps install claude-code      # carry out a recipe (runs [root] b
 crowbar vendor-apps update [codex]           # update installed apps that do not update themselves
 crowbar vendor-apps remove codex             # remove the app (runs recorded [root].remove behind one ask if any)
 crowbar vendor-apps save --json --input -    # validate and write a custom recipe to ~/.config/crowbaros/recipes/
-
-# Thin CLI face (same engine, kept for terminal/SSH workflows):
-crowbar-install codex
-crowbar-install --list
-crowbar-install --update [codex]
-crowbar-install --remove codex
 ```
 
 ## What it does
@@ -60,10 +58,12 @@ crowbar-install --remove codex
   shell's launcher lists, with the app's own icon, through the launcher
   service's `launcher_entries` request (#459). See
   [An AppImage](#an-appimage) and [A Debian package](#a-debian-package).
-- **List.** Each installed app, and the version the app itself prints, from
-  the command its recipe names. An AppImage's is the `X-AppImage-Version` its
-  launcher entry gives, read from the AppImage as it is now. The command keeps no count of versions,
-  since an app that updates itself would make it wrong.
+- **List.** Every recipe, CrowbarOS's and the person's own, with whether its
+  app is installed, and for an installed app the version the app itself
+  prints, from the command its recipe names. An AppImage's is the
+  `X-AppImage-Version` its launcher entry gives, read from the AppImage as it
+  is now. The command keeps no count of versions, since an app that updates
+  itself would make it wrong.
 - **Update.** For each installed app that does not update itself, it reads
   the latest release and compares the version number in its tag with the one
   the app reports. Where they differ, the release is installed as above. An
@@ -103,7 +103,7 @@ the place of a shipped one of the same name, and the command says so. A
 key the command does not know, or one a recipe must have and lacks, is
 refused, and the message names it.
 
-CrowbarOS ships five. [`recipes/codex.toml`](recipes/codex.toml) takes the
+CrowbarOS ships five. [`recipes/codex.toml`](codex.toml) takes the
 package Codex's own installer takes, from its release on GitHub, not the
 bare program beside it: the program looks for what it needs, such as its
 `rg` and its sandbox, around itself, and without them only `--version` and
@@ -130,7 +130,7 @@ source = "github-digest"
 codex = "bin/codex"
 ```
 
-[`recipes/claude-code.toml`](recipes/claude-code.toml) takes one program,
+[`recipes/claude-code.toml`](claude-code.toml) takes one program,
 compressed with zstd, from Anthropic's own site, checks it against a field
 of the manifest beside it, and hands over to the program's own install
 step, which places it and from then on updates it:
@@ -173,15 +173,15 @@ pgp = "{version}/manifest.zst.json.sig"
 on ([ADR 0036](../../../docs/adr/0036-lever-drives-the-harnesses-a-person-has-and-crowbaros-builds-none.md)).
 CrowbarOS ships only this recipe, and the recipe downloads Claude Code from
 Anthropic, on the person's machine, when the person runs
-`crowbar-install claude-code`.
+`crowbar vendor-apps install claude-code`.
 
-[`recipes/t3-code.toml`](recipes/t3-code.toml) takes an AppImage from a
+[`recipes/t3-code.toml`](t3-code.toml) takes an AppImage from a
 release on GitHub and puts it in the launcher; see
 [An AppImage](#an-appimage).
-[`recipes/google-chrome.toml`](recipes/google-chrome.toml) takes a Debian
+[`recipes/google-chrome.toml`](google-chrome.toml) takes a Debian
 package from Google's apt repository; see
 [A Debian package](#a-debian-package).
-[`recipes/antigravity-cli.toml`](recipes/antigravity-cli.toml) takes the
+[`recipes/antigravity-cli.toml`](antigravity-cli.toml) takes the
 Antigravity CLI, `agy`, from the tarball Google's release manifest names;
 see [Release manifests](#release-manifests).
 
@@ -238,9 +238,9 @@ what the step makes.
   even what the step overwrote comes back. What it made that `creates`
   does not list, such as the app's settings, stays.
 - The step runs in a process group of its own. At its time limit, or when
-  crowbar-install is stopped with Ctrl-C, a hang-up, or `SIGTERM`, the step
+  the command is stopped with Ctrl-C, a hang-up, or `SIGTERM`, the step
   and every process it started are stopped. The step dies with
-  crowbar-install however that ends, even by `SIGKILL`. Every process it
+  the command however that ends, even by `SIGKILL`. Every process it
   starts carries `CROWBAR_INSTALL_STEP`, set to the install's journal id,
   and the journal also keeps its process group and when its leader
   started; the next run stops any such process still running before it
@@ -249,8 +249,8 @@ what the step makes.
   left running, even in a session of its own, is stopped first. A process
   that will not stop within ten seconds, the step itself at its time limit
   too, is named, nothing is put back yet, and the journal is kept for the
-  next run: crowbar-install never waits on it without end. A hang-up, Ctrl-C, or
-  `SIGTERM` that crowbar-install was started to ignore, as `nohup` makes a
+  next run: the command never waits on it without end. A hang-up, Ctrl-C, or
+  `SIGTERM` that the command was started to ignore, as `nohup` makes a
   hang-up, stays ignored while the step runs.
 - A run that is stopped while its step runs, or after it and before the
   record, is put right by the next run, from the journal: what the step
@@ -370,7 +370,7 @@ small JSON file, a release manifest, that names the latest release:
 `origin.manifests` names the folder that holds them, and `assets` names
 each machine's manifest in it. The file's address comes from the manifest,
 not from the recipe, because it holds a build number the version does not
-give. [`recipes/antigravity-cli.toml`](recipes/antigravity-cli.toml):
+give. [`recipes/antigravity-cli.toml`](antigravity-cli.toml):
 
 ```toml
 description = "Antigravity CLI, Google's coding agent for the terminal"
@@ -606,7 +606,9 @@ A person or Lever can create or update a recipe in
 
 ## Build and test
 
-From `libs/crowbar-actions/`:
+From `libs/crowbar-vendor-apps/` for the engine, from
+`libs/crowbar-actions/cli/` for the `crowbar` command and the tests that
+install with it, and from `libs/crowbar-actions/` for the recipe model:
 
 ```sh
 cargo fmt --check
@@ -614,13 +616,14 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
 ```
 
-The tests serve a stand-in for Codex's and T3 Code's releases on GitHub,
-for Claude Code's own site, and for Google's apt repository, on the
-loopback address, from a thread of
-their own, and run the command in a home of their own with a clean
-environment. They download nothing from a vendor. They put a stand-in
-`xbps-query` first on `PATH`, and point the shipped recipes' folder
-elsewhere with `CROWBAR_INSTALL_SHIPPED_RECIPES`, which nothing else sets.
+The command's tests serve a stand-in for Codex's and T3 Code's releases on
+GitHub, for Claude Code's own site, and for Google's apt repository, on the
+loopback address, from a thread of their own, and run `crowbar vendor-apps`
+in a home of their own with a clean environment
+([`cli/README.md`](../cli/README.md)). They download nothing from a vendor.
+They put a stand-in `xbps-query` first on `PATH`, and point the shipped
+recipes' folder elsewhere with `CROWBAR_INSTALL_SHIPPED_RECIPES`, which
+nothing else sets.
 The AppImages they install are small ones the tests build: 64 bytes of ELF
 header with the AppImage's mark, then a squashfs written with
 [backhand](https://crates.io/crates/backhand), the same crate the command

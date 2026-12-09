@@ -81,15 +81,15 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
     })
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let action = match parse_cli(&args) {
-        Ok(CliAction::ExitOk) => return,
+        Ok(CliAction::ExitOk) => return std::process::ExitCode::SUCCESS,
         Ok(action) => action,
         Err(err) => {
             eprintln!("Lever Settings: {err}");
-            std::process::exit(2);
+            return std::process::ExitCode::from(2);
         }
     };
 
@@ -100,7 +100,7 @@ fn main() {
         gallery,
     } = action
     else {
-        return;
+        return std::process::ExitCode::SUCCESS;
     };
 
     #[cfg(feature = "gallery")]
@@ -113,7 +113,7 @@ fn main() {
             Ok(s) => s,
             Err(err) => {
                 eprintln!("Lever Settings: {err}");
-                std::process::exit(2);
+                return std::process::ExitCode::from(2);
             }
         };
         (state, Arc::new(gallery::GalleryBackend), None)
@@ -136,6 +136,7 @@ fn main() {
                 KeyBinding::new("ctrl-q", Quit, Some("LeverSettings")),
             ]);
             let bounds = Bounds::centered(None, size(px(980.), px(720.)), cx);
+            #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -166,6 +167,7 @@ fn main() {
             .expect("Wayland window must open");
             cx.activate(true);
         });
+    std::process::ExitCode::SUCCESS
 }
 
 fn live_setup(
@@ -210,5 +212,22 @@ mod tests {
 
         let c = parse_cli(&["--page".into(), "bogus".into()]);
         assert!(c.is_err());
+    }
+
+    #[test]
+    fn the_window_and_the_desktop_entry_have_the_app_id_fulcrum_knows_lever_settings_by() {
+        let known: std::collections::BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../compositor/tests/fixtures/app-ids/app-ids.json"
+        )))
+        .unwrap();
+        assert_eq!(APP_ID, known["lever-settings"]);
+
+        let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("packaging/{APP_ID}.desktop"));
+        let entry = std::fs::read_to_string(&entry).unwrap_or_else(|error| panic!("{}: {error}", entry.display()));
+        assert!(
+            entry.lines().any(|line| line == format!("StartupWMClass={APP_ID}")),
+            "{entry}"
+        );
     }
 }

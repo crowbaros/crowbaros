@@ -28,7 +28,8 @@ pub mod atspi_state {
     pub const INDETERMINATE: u32 = 32;
     pub const REQUIRED: u32 = 33;
     pub const INVALID_ENTRY: u32 = 36;
-    pub const CHECKABLE: u32 = 41;
+    #[cfg(test)]
+    pub(crate) const CHECKABLE: u32 = 41;
     pub const READ_ONLY: u32 = 43;
 }
 
@@ -65,6 +66,7 @@ impl AtspiStates {
     }
 
     /// For tests: these AT-SPI states, by bit.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn of(bits: &[u32]) -> Self {
         Self(bits.iter().fold(0, |all, bit| all | (1u64 << bit)))
     }
@@ -352,7 +354,7 @@ mod tests {
 
     #[test]
     fn acts_are_what_the_bus_names_for_each_toolkit() {
-        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let names = |n: &[&str]| n.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(actions(&names(&["click"]), true, false), action::CLICK);
         assert_eq!(
             actions(&names(&["activate"]), true, true),

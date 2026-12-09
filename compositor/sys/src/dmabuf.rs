@@ -88,7 +88,10 @@ const DMA_BUF_MAGIC: i64 = 0x444d_4142;
 /// Whether a descriptor is a dma-buf.
 pub fn is_dmabuf(fd: BorrowedFd<'_>) -> bool {
     // `f_type` is narrower on some 32-bit targets.
-    #[allow(clippy::unnecessary_cast)]
+    #[expect(
+        clippy::unnecessary_cast,
+        reason = "statfs::f_type is narrower than i64 on 32-bit targets"
+    )]
     rustix::fs::fstatfs(fd).is_ok_and(|stat| stat.f_type as i64 == DMA_BUF_MAGIC)
 }
 
@@ -102,7 +105,7 @@ fn sync(fd: BorrowedFd<'_>, flags: u64) -> io::Result<()> {
         // kernel only reads.
         let result = unsafe { ioctl(fd, Setter::<{ opcode::write::<Sync>(b'b', 0) }, _>::new(Sync { flags })) };
         match result {
-            Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => continue,
+            Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => {}
             result => return Ok(result?),
         }
     }

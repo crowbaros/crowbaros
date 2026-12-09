@@ -21,10 +21,10 @@ use fulcrum_wire::{
 };
 
 const BTN_LEFT: u32 = 0x110;
-const DRAG_MIME: &str = "text/plain;charset=utf-8";
+pub(super) const DRAG_MIME: &str = "text/plain;charset=utf-8";
 
 /// The data device manager and a data device for the seat.
-fn data_device(client: &mut Client) -> (u32, u32) {
+pub(super) fn data_device(client: &mut Client) -> (u32, u32) {
     data_device_version(client, 3)
 }
 
@@ -44,7 +44,7 @@ fn data_device_version(client: &mut Client, version: u32) -> (u32, u32) {
     (manager, device.0)
 }
 
-fn source(client: &mut Client, manager: u32, mime_types: &[&str]) -> u32 {
+pub(super) fn source(client: &mut Client, manager: u32, mime_types: &[&str]) -> u32 {
     let source = client.new_id(wl_data_source::NAME);
     client
         .request(
@@ -65,7 +65,7 @@ fn source(client: &mut Client, manager: u32, mime_types: &[&str]) -> u32 {
     source.0
 }
 
-fn set_selection(client: &mut Client, device: u32, source: Option<u32>) {
+pub(super) fn set_selection(client: &mut Client, device: u32, source: Option<u32>) {
     client
         .request(
             device,
@@ -907,7 +907,7 @@ fn clipboard_history_is_bounded_text_and_lock_cancels_a_pending_source() {
     );
     drop(send);
     assert_eq!(history(&mut shell), r#"{"reply":"clipboard_history","items":[]}"#);
-    compositor.with(|s| s.unlock());
+    compositor.with(crowbar_compositor::State::unlock);
     assert_eq!(history(&mut shell), r#"{"reply":"clipboard_history","items":[]}"#);
     copy(&mut app, &[0xff, 0xfe]);
     app.roundtrip().unwrap();

@@ -19,7 +19,7 @@ const CAME: &str = "A wait you set came";
 fn start_lever(dir: &Path, script: &Path, report: &Path) -> RunningLever {
     let extra: Vec<String> = vec![
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "OpenCode".into(),
         "--harness-arg".into(),

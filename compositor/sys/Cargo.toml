@@ -10,5 +10,8 @@ description = "Fulcrum's bindings to the kernel and the C libraries it links. Th
 rustix = { workspace = true, features = ["mm", "fs", "event"] }
 libc = "0.2"
 
+[features]
+test-support = []
+
 [lints]
 workspace = true

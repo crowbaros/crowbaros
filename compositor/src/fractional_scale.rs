@@ -11,12 +11,12 @@ use fulcrum_wire::protocol::fractional_scale_v1::{wp_fractional_scale_manager_v1
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    surface::SurfaceId,
+    client::{ObjectKind, ProtocolError},
+    model::ids::{ClientId, SurfaceId},
 };
 
 /// The `wp_fractional_scale_manager_v1` version Fulcrum offers.
-pub const FRACTIONAL_SCALE_VERSION: u32 = 1;
+pub(crate) const FRACTIONAL_SCALE_VERSION: u32 = 1;
 
 impl State {
     pub(crate) fn fractional_scale_manager_request(
@@ -28,9 +28,7 @@ impl State {
         let wp_fractional_scale_manager_v1::Request::GetFractionalScale { id, surface } = request else {
             return Ok(());
         };
-        let surface_id = self
-            .surface_of(client_id, surface)
-            .expect("the dispatch checked the argument's interface");
+        let surface_id = self.checked_surface(client_id, surface);
         if self.surfaces[&surface_id].fractional_scale.is_some() {
             return Err(ProtocolError {
                 object,
@@ -39,7 +37,7 @@ impl State {
             });
         }
         let scale = self.preferred_scale(surface_id);
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(
             id,
             Cow::Borrowed(wp_fractional_scale_v1::NAME),
@@ -48,7 +46,7 @@ impl State {
             ObjectKind::FractionalScale(surface_id),
         )?;
         client.send(id.0, wp_fractional_scale_v1::Event::PreferredScale { scale });
-        if let Some(surface) = self.surfaces.get_mut(&surface_id) {
+        if let Some(surface) = self.find_surface_mut(surface_id) {
             surface.fractional_scale = Some(id.0);
             surface.fractional_sent = scale;
         }
@@ -60,13 +58,13 @@ impl State {
     pub(crate) fn preferred_scale(&self, surface: SurfaceId) -> u32 {
         let root = self.root_of(surface);
         let root = self.toplevel_of(root).unwrap_or(root);
-        let entered = self.surfaces.get(&root).map_or(&[][..], |surface| &surface.entered[..]);
-        self.outputs
+        let entered = self.surface(root).map_or(&[][..], |surface| &surface.entered[..]);
+        self.outputs()
             .iter()
             .filter(|output| entered.contains(&output.number))
             .map(|output| output.scale_120)
             .max()
-            .unwrap_or(crate::output::SCALE_ONE)
+            .unwrap_or(crate::model::output::SCALE_ONE)
     }
 
     /// Tells each surface with a fractional scale object its preferred scale,
@@ -80,7 +78,7 @@ impl State {
             .collect();
         for id in surfaces {
             let scale = self.preferred_scale(id);
-            let Some(surface) = self.surfaces.get_mut(&id) else {
+            let Some(surface) = self.find_surface_mut(id) else {
                 continue;
             };
             let (Some(object), client_id) = (surface.fractional_scale, surface.client) else {
@@ -90,7 +88,7 @@ impl State {
                 continue;
             }
             surface.fractional_sent = scale;
-            if let Some(client) = self.clients.get_mut(&client_id) {
+            if let Some(client) = self.client_mut(client_id) {
                 client.send(object, wp_fractional_scale_v1::Event::PreferredScale { scale });
             }
         }
@@ -98,7 +96,7 @@ impl State {
 
     /// A surface's fractional scale object is destroyed: another may be made.
     pub(crate) fn forget_fractional_scale(&mut self, surface: SurfaceId) {
-        if let Some(surface) = self.surfaces.get_mut(&surface) {
+        if let Some(surface) = self.find_surface_mut(surface) {
             surface.fractional_scale = None;
         }
     }

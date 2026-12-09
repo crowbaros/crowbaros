@@ -7,18 +7,18 @@ use std::{fs, os::unix::fs::MetadataExt, process::Command};
 use crowbar_actions::{ActionError, ErrorKind};
 
 #[derive(Deserialize)]
-pub struct Volume {
-    pub target: String,
-    pub fstype: String,
-    pub fsroot: String,
-    pub size: Option<u64>,
-    pub avail: Option<u64>,
+pub(crate) struct Volume {
+    pub(crate) target: String,
+    pub(crate) fstype: String,
+    pub(crate) fsroot: String,
+    pub(crate) size: Option<u64>,
+    pub(crate) avail: Option<u64>,
     #[serde(rename = "fs-options")]
     options: Option<String>,
 }
 
 impl Volume {
-    pub fn subvolume_id(&self) -> Option<u64> {
+    pub(crate) fn subvolume_id(&self) -> Option<u64> {
         self.options
             .as_deref()?
             .split(',')
@@ -31,9 +31,9 @@ struct MountTable {
     filesystems: Vec<Volume>,
 }
 
-pub use crowbar_actions::snapshots::SnapshotInventory as Inventory;
+pub(crate) use crowbar_actions::snapshots::SnapshotInventory as Inventory;
 
-pub use crowbar_ipc::root_helper::is_valid_snapshot_label as valid_label;
+pub(crate) use crowbar_ipc::root_helper::is_valid_snapshot_label as valid_label;
 
 fn inventory() -> Result<Inventory, String> {
     inventory_with(crowbar_actions::snapshots::list)
@@ -55,7 +55,7 @@ fn inventory_with(list: impl FnOnce() -> Result<Inventory, crowbar_actions::Acti
 }
 
 #[derive(Clone, Copy)]
-pub enum Action {
+pub(crate) enum Action {
     Create,
     Rollback,
 }
@@ -63,7 +63,7 @@ pub enum Action {
 impl Action {
     /// Makes or restores the snapshot through Base's root helper, which waits
     /// for the person's yes at Fulcrum's ask: no terminal and no password.
-    pub fn execute(self, name: &str) -> Result<(), String> {
+    pub(crate) fn execute(self, name: &str) -> Result<(), String> {
         self.execute_with(name, |action, name| {
             match action {
                 Self::Create => crowbar_actions::snapshots::create(name),
@@ -88,7 +88,7 @@ impl Action {
     }
 
     /// What the page says while Fulcrum's ask waits for the person.
-    pub fn waiting(self, name: &str) -> String {
+    pub(crate) fn waiting(self, name: &str) -> String {
         match self {
             Self::Create => format!("Answer the ask to create '{name}'."),
             Self::Rollback => format!("Answer the ask to restore '{name}' at the next boot."),
@@ -96,18 +96,18 @@ impl Action {
     }
 }
 
-pub struct StorageReport {
-    pub inventory: Result<Inventory, String>,
-    pub volumes: Vec<Volume>,
-    pub shared_home: Option<bool>,
+pub(crate) struct StorageReport {
+    pub(crate) inventory: Result<Inventory, String>,
+    pub(crate) volumes: Vec<Volume>,
+    pub(crate) shared_home: Option<bool>,
 }
 
 impl StorageReport {
-    pub fn root(&self) -> Option<&Volume> {
+    pub(crate) fn root(&self) -> Option<&Volume> {
         self.volumes.iter().find(|volume| volume.target == "/")
     }
 
-    pub fn snapshot_status(&self) -> &'static str {
+    pub(crate) fn snapshot_status(&self) -> &'static str {
         match self.root().map(|volume| volume.fstype.as_str()) {
             Some("btrfs") => match self.shared_home {
                 Some(true) => {
@@ -123,7 +123,7 @@ impl StorageReport {
     }
 }
 
-pub fn collect() -> Result<StorageReport, String> {
+pub(crate) fn collect() -> Result<StorageReport, String> {
     let result = Command::new("findmnt")
         .args([
             "--real",
@@ -141,7 +141,9 @@ pub fn collect() -> Result<StorageReport, String> {
     let mut mounts: MountTable = serde_json::from_slice(&result.stdout)
         .map_err(|_| "Could not read the mount information returned by findmnt.")?;
     // The helper mounts a private second view of the same device here.
-    mounts.filesystems.retain(|v| v.target != "/run/crowbar-storage/top");
+    mounts
+        .filesystems
+        .retain(|v| v.target != crowbar_actions::snapshots::STORAGE_TOP);
     // Btrfs gives each subvolume a distinct st_dev even without a separate mount entry.
     let shared_home = fs::metadata("/")
         .and_then(|root| fs::metadata("/home").map(|home| root.dev() == home.dev()))

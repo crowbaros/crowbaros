@@ -63,12 +63,12 @@ demand.
 ## Build and run on Void
 
 Files uses the shell's copy of GPUI, `gpui-pre` 0.3.15 with our patches
-(`apps/shell/gpui-source`, [patches](../shell/patches/README.md)), and the
-bundled `Manrope` and `IBM Plex Mono` fonts in `apps/shell/fonts/`. From this
+(`third_party/gpui/gpui-source`, [patches](../../third_party/gpui/patches/README.md)), and the
+bundled `Manrope` and `IBM Plex Mono` fonts in `libs/crowbar-ui/fonts/`. From this
 directory:
 
 ```sh
-python3 ../shell/packaging/prepare-gpui.py
+python3 ../../third_party/gpui/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --release --locked
 ../../target/release/crowbaros-files --version
@@ -110,9 +110,10 @@ Pass an optional path or `file://` URI to open directly at that location:
 
 ## Licensing
 
-Files' source is MIT ([LICENSE](LICENSE)). `src/input.rs` adapts GPUI 0.2.2's
-input example and keeps its Apache-2.0 terms
-([licenses/GPUI-APACHE-2.0](licenses/GPUI-APACHE-2.0)). Files uses the shell's
-Manrope and IBM Plex Mono fonts, which keep their OFL notices in
-[`apps/shell/fonts/`](../shell/fonts/). Its icons are original
+Files' source is MIT ([LICENSE](LICENSE)). Its text field is `crowbar-ui`'s
+`TextInput` ([`libs/crowbar-ui/src/text_input/`](../../libs/crowbar-ui/src/text_input/mod.rs)),
+which adapts GPUI 0.2.2's input example and keeps its Apache-2.0 terms
+([licenses/GPUI-APACHE-2.0](licenses/GPUI-APACHE-2.0)). Files uses the
+Manrope and IBM Plex Mono fonts `crowbar-ui` embeds, which keep their OFL notices in
+[`libs/crowbar-ui/fonts/`](../../libs/crowbar-ui/fonts/). Its icons are original
 ([assets/README.md](assets/README.md)).

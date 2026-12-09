@@ -11,20 +11,29 @@
 use crate::error::ActionError;
 use crate::fulcrum::{FulcrumBridge, FulcrumError, SocketFulcrumBridge};
 use crate::root_helper;
+pub use crate::settings_model::power::{
+    LOCK_AFTER_MAX_SECS, POWER_SCHEMA_VERSION, PowerSettings, SUSPEND_AFTER_MAX_SECS, validate_lock_after_secs,
+    validate_suspend_after_secs,
+};
+use crate::settings_store::{self, StoreSpec};
+use crowbar_ipc::root_helper::RootAct;
+pub use crowbar_ipc::root_helper::{PowerAct, PowerActResult};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-/// Schema version of `$XDG_CONFIG_HOME/crowbaros/power.json`.
-pub const POWER_SCHEMA_VERSION: u32 = 1;
+/// Name of the saved power settings file in `$XDG_CONFIG_HOME/crowbaros`.
+pub const POWER_FILE_NAME: &str = "power.json";
 
-const MAX_POWER_BYTES: u64 = 64 * 1024;
-
-/// Validation bounds aligned with Fulcrum's `configure_power` handler.
-pub const LOCK_AFTER_MAX_SECS: u32 = 7200;
-pub const SUSPEND_AFTER_MAX_SECS: u32 = 14400;
+const POWER_SPEC: StoreSpec = StoreSpec {
+    title: "Power settings",
+    noun: "power settings",
+    temp_prefix: "power",
+    max_bytes: 64 * 1024,
+    expected_schema: POWER_SCHEMA_VERSION,
+    write_denied_hint: None,
+    save_failed_hint: None,
+    lock_conflict_msg: "Another power settings save is in progress. Try again.",
+};
 
 /// Common idle lock timeout presets surfaced in Studio Settings.
 pub const LOCK_TIMEOUTS: [(u32, &str); 6] = [
@@ -44,58 +53,6 @@ pub const SUSPEND_TIMEOUTS: [(u32, &str); 5] = [
     (3600, "1 hour"),
     (7200, "2 hours"),
 ];
-
-/// Strict schema-1 on-disk model for `$XDG_CONFIG_HOME/crowbaros/power.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PowerSettings {
-    pub schema_version: u32,
-    pub lock_after_secs: u32,
-    pub suspend_after_secs: u32,
-}
-
-impl Default for PowerSettings {
-    fn default() -> Self {
-        Self {
-            schema_version: POWER_SCHEMA_VERSION,
-            lock_after_secs: 300,
-            suspend_after_secs: 0,
-        }
-    }
-}
-
-impl PowerSettings {
-    /// Validates every field against Fulcrum's accepted bounds.
-    pub fn validate(&self) -> Result<(), ActionError> {
-        if self.schema_version != POWER_SCHEMA_VERSION {
-            return Err(ActionError::invalid_input(format!(
-                "Unsupported power schema {} (expected {}).",
-                self.schema_version, POWER_SCHEMA_VERSION
-            )));
-        }
-        validate_lock_after_secs(self.lock_after_secs)?;
-        validate_suspend_after_secs(self.suspend_after_secs)?;
-        Ok(())
-    }
-}
-
-pub fn validate_lock_after_secs(secs: u32) -> Result<(), ActionError> {
-    if secs > LOCK_AFTER_MAX_SECS {
-        return Err(ActionError::invalid_input(format!(
-            "Invalid lock_after_secs {secs}: must be between 0 and {LOCK_AFTER_MAX_SECS} seconds (0 disables automatic lock)."
-        )));
-    }
-    Ok(())
-}
-
-pub fn validate_suspend_after_secs(secs: u32) -> Result<(), ActionError> {
-    if secs > SUSPEND_AFTER_MAX_SECS {
-        return Err(ActionError::invalid_input(format!(
-            "Invalid suspend_after_secs {secs}: must be between 0 and {SUSPEND_AFTER_MAX_SECS} seconds (0 disables automatic suspend)."
-        )));
-    }
-    Ok(())
-}
 
 /// Human-readable label for a power/lock idle timeout in seconds.
 pub fn format_timeout(secs: u32) -> String {
@@ -149,14 +106,6 @@ impl Power {
 #[serde(deny_unknown_fields)]
 pub struct PowerGetArgs {}
 
-fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: serde::Deserializer<'de>,
-{
-    T::deserialize(deserializer).map(Some)
-}
-
 /// Typed arguments for `power set`. At least one field must be specified.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -164,13 +113,13 @@ pub struct PowerSetArgs {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_some"
+        deserialize_with = "settings_store::deserialize_some"
     )]
     pub lock_after_secs: Option<u32>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_some"
+        deserialize_with = "settings_store::deserialize_some"
     )]
     pub suspend_after_secs: Option<u32>,
 }
@@ -206,10 +155,8 @@ impl PowerPaths {
     /// Resolve paths for the current person's account (`$XDG_CONFIG_HOME/crowbaros`,
     /// falling back to `$HOME/.config/crowbaros`).
     pub fn for_user() -> Result<Self, ActionError> {
-        let xdg_config_dir = crowbar_fs::xdg_config_dir()
-            .map_err(|_| ActionError::unavailable("Cannot find your configuration directory."))?;
         Ok(Self {
-            config_dir: xdg_config_dir.join("crowbaros"),
+            config_dir: settings_store::user_crowbar_config_dir()?,
         })
     }
 
@@ -223,7 +170,7 @@ impl PowerPaths {
     }
 
     pub fn power_path(&self) -> PathBuf {
-        self.config_dir.join("power.json")
+        self.config_dir.join(POWER_FILE_NAME)
     }
 
     pub fn lock_path(&self) -> PathBuf {
@@ -234,37 +181,12 @@ impl PowerPaths {
 /// Load the raw schema-1 `power.json` settings, returning `Ok(None)` when the
 /// file does not exist yet.
 pub fn load_saved(paths: &PowerPaths) -> Result<Option<PowerSettings>, ActionError> {
-    let path = paths.power_path();
-    let bytes = match crowbar_fs::read_regular_bounded(&path, MAX_POWER_BYTES) {
-        Ok(bytes) => bytes,
-        Err(crowbar_fs::ReadError::NotFound(_)) => return Ok(None),
-        Err(crowbar_fs::ReadError::TooLarge { .. }) => {
-            return Err(ActionError::corrupt_state(
-                "Power settings exceed the 64 KiB limit; file left unchanged.",
-            ));
-        }
-        Err(crowbar_fs::ReadError::Io(source)) if source.kind() == std::io::ErrorKind::PermissionDenied => {
-            return Err(ActionError::permission_denied(format!(
-                "Cannot read power settings: {source}"
-            )));
-        }
-        Err(e) => return Err(ActionError::io(format!("Cannot read power settings: {e}"))),
-    };
-    let parsed: PowerSettings = serde_json::from_slice(&bytes)
-        .map_err(|e| ActionError::corrupt_state(format!("Power settings are invalid; file left unchanged: {e}")))?;
-    if parsed.schema_version != POWER_SCHEMA_VERSION {
-        return Err(ActionError::corrupt_state(format!(
-            "Power settings use schema {}. This version supports schema {}; file left unchanged.",
-            parsed.schema_version, POWER_SCHEMA_VERSION
-        )));
-    }
-    parsed.validate().map_err(|e| {
-        ActionError::corrupt_state(format!(
-            "Power settings contain an out-of-range value; file left unchanged: {}",
-            e.message
-        ))
-    })?;
-    Ok(Some(parsed))
+    settings_store::load_bounded_json(
+        &POWER_SPEC,
+        &paths.power_path(),
+        |parsed: &PowerSettings| parsed.schema_version,
+        PowerSettings::validate,
+    )
 }
 
 /// Read current power settings (`power get`), querying Fulcrum's settings bridge
@@ -291,32 +213,6 @@ pub fn set(paths: &PowerPaths, args: &PowerSetArgs) -> Result<Power, ActionError
     set_with(paths, args, &SocketFulcrumBridge::from_env())
 }
 
-fn write_error(config_dir: &Path, error: std::io::Error) -> ActionError {
-    let folder = config_dir.display();
-    if error.kind() == std::io::ErrorKind::PermissionDenied {
-        ActionError::permission_denied(format!("Cannot write power settings in {folder}: {error}"))
-    } else {
-        ActionError::io(format!("Cannot save power settings in {folder}: {error}"))
-    }
-}
-
-fn acquire_lock(lock: &fs::File) -> Result<(), ActionError> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-    loop {
-        match lock.try_lock() {
-            Ok(()) => return Ok(()),
-            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(15));
-            }
-            Err(_) => {
-                return Err(ActionError::conflict(
-                    "Another power settings save is in progress. Try again.",
-                ));
-            }
-        }
-    }
-}
-
 /// Apply a partial power settings change (`power set`) with an explicit
 /// [`FulcrumBridge`].
 ///
@@ -329,17 +225,7 @@ pub fn set_with(paths: &PowerPaths, args: &PowerSetArgs, bridge: &dyn FulcrumBri
 
     let parent = paths.config_dir();
     let power_path = paths.power_path();
-    crowbar_fs::ensure_dir(parent, 0o700).map_err(|e| write_error(parent, e))?;
-
-    let lock = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(paths.lock_path())
-        .map_err(|e| write_error(parent, e))?;
-    acquire_lock(&lock)?;
+    let _lock = settings_store::open_and_acquire_lock(&POWER_SPEC, parent, &paths.lock_path())?;
 
     let saved = load_saved(paths)?;
     let previous_live = match bridge.load_power_config() {
@@ -358,74 +244,37 @@ pub fn set_with(paths: &PowerPaths, args: &PowerSetArgs, bridge: &dyn FulcrumBri
     next.schema_version = POWER_SCHEMA_VERSION;
     next.validate()?;
 
-    let (temp, mut file) =
-        crowbar_fs::create_private_temp(parent, "power", 0o600).map_err(|e| write_error(parent, e))?;
-    let commit = (|| -> Result<bool, ActionError> {
-        let bytes = serde_json::to_vec_pretty(&next).map_err(|e| ActionError::internal(e.to_string()))?;
-        file.write_all(&bytes)
-            .and_then(|_| file.write_all(b"\n"))
-            .and_then(|_| file.sync_all())
-            .map_err(|e| write_error(parent, e))?;
-        drop(file);
-
-        let live = match bridge.configure_power(&next) {
-            Ok(()) => true,
-            Err(FulcrumError::NotConfigured(_)) => false,
-            Err(err) => return Err(err.into_action_error()),
-        };
-
-        if let Err(e) = fs::rename(&temp, &power_path) {
+    let live = settings_store::commit_staged_json(
+        &POWER_SPEC,
+        parent,
+        &power_path,
+        &next,
+        || match bridge.configure_power(&next) {
+            Ok(()) => Ok(true),
+            Err(FulcrumError::NotConfigured(_)) => Ok(false),
+            Err(err) => Err(err.into_action_error()),
+        },
+        |live, e| {
             if live && let Some(prev) = &previous_live {
-                return Err(ActionError::io(match bridge.configure_power(prev) {
+                return ActionError::io(match bridge.configure_power(prev) {
                     Ok(()) => format!("Could not save power settings; live power timers were restored: {e}"),
                     Err(rb) => format!(
                         "Could not save power settings ({e}); live power timers could not be restored ({}).",
                         rb.message()
                     ),
-                }));
+                });
             }
-            return Err(write_error(parent, e));
-        }
-        let _ = crowbar_fs::sync_parent_dir(&power_path);
-        Ok(live)
-    })();
-    let _ = fs::remove_file(temp);
-    let live = commit?;
+            settings_store::write_error(&POWER_SPEC, parent, e)
+        },
+    )?;
 
     Ok(Power::from_settings(&next, live))
-}
-
-/// One of the machine's power acts, each carried out as root behind the ask.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PowerAct {
-    Restart,
-    Off,
-    Sleep,
-}
-
-impl PowerAct {
-    /// The act's word in its action name: `power restart`, `power off`, `power sleep`.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Restart => "restart",
-            Self::Off => "off",
-            Self::Sleep => "sleep",
-        }
-    }
 }
 
 /// Empty arguments object for `power restart`, `power off`, and `power sleep`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PowerActArgs {}
-
-/// Answer after a power act's command ran as root.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PowerActResult {
-    pub action: String,
-    pub exit_code: i32,
-}
 
 /// Restarts, powers off, or sleeps the machine through Base's root helper,
 /// behind Fulcrum's ask. Returns once the person has answered and the act's
@@ -436,7 +285,7 @@ pub fn run_act(act: PowerAct) -> Result<PowerActResult, ActionError> {
 
 /// Same as [`run_act`] targeting an explicit root helper socket path.
 pub fn run_act_at(socket: &Path, act: PowerAct) -> Result<PowerActResult, ActionError> {
-    let value = root_helper::run_action_streaming(socket, "power", act.name(), serde_json::json!({}), |_, _| {})?;
+    let value = root_helper::run_acts_streaming(socket, &[RootAct::power(act)], |_, _| {})?;
     serde_json::from_value(value).map_err(|e| {
         ActionError::corrupt_state(format!("Unreadable power {} result from root helper: {e}", act.name()))
     })
@@ -522,6 +371,7 @@ mod tests {
     }
     use crate::error::ErrorKind;
     use crate::input::InputSettings;
+    use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};

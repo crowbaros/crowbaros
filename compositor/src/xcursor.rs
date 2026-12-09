@@ -19,10 +19,13 @@ use std::{
     rc::Rc,
 };
 
-use crate::{
-    backend::{POINTER_COLOUR, POINTER_SIZE},
-    image::Image,
-};
+use crate::image::Image;
+
+/// The side of the square drawn where the pointer is, when no client has
+/// set an image for it (see `cursor.rs`).
+pub const POINTER_SIZE: i32 = 12;
+/// The fallback pointer square colour: CrowbarOS Nullkeel Frost (`#D8E5EC`).
+pub const POINTER_COLOUR: u32 = 0xffd8_e5ec;
 
 /// The largest cursor file read.
 const MAX_FILE: u64 = 16 * 1024 * 1024;
@@ -299,6 +302,7 @@ fn read(path: &Path) -> Option<Vec<u8>> {
 
 /// An XCursor file of one image per nominal size: each image of one colour,
 /// `size` square, with its hotspot at the middle. For the tests.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn file_for_tests(images: &[(u32, u32)]) -> Vec<u8> {
     let mut bytes = Vec::new();

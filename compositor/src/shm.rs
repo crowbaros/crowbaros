@@ -9,19 +9,20 @@
 //! A dma-buf the GPU imported is not copied: the surface shows it where it
 //! is, and the compositor releases it once other content replaces it.
 
-use std::{borrow::Cow, rc::Rc};
+use std::borrow::Cow;
 
-use fulcrum_sys::{
-    gles::{Target, Texture},
-    shm::BufferFile,
-};
+use fulcrum_sys::{gles::Target, shm::BufferFile};
 use fulcrum_wire::protocol::wayland::{wl_buffer, wl_shm, wl_shm_pool};
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     image::{Image, format},
-    surface::{Content, GpuContent},
+    model::{
+        ids::{BufferId, ClientId, PoolId},
+        shm::{Buffer, CaptureBufferKind, Pool, Source},
+        surface::{Content, GpuContent},
+    },
 };
 
 /// The largest pool, in bytes. The declared size can exceed the pixels in
@@ -29,100 +30,10 @@ use crate::{
 /// offset.
 pub const MAX_POOL_SIZE: usize = 1024 * 1024 * 1024;
 
-pub(crate) type PoolId = u64;
-pub(crate) type BufferId = u64;
-
-pub(crate) struct Pool {
-    /// Its client, whose budget of shared memory it counts against.
-    pub client: ClientId,
-    file: BufferFile,
-    /// Buffers made from it that still exist. A pool the client destroyed
-    /// lives until its last buffer goes.
-    buffers: usize,
-    object_alive: bool,
-}
-
-/// Where a buffer's pixels are.
-pub(crate) enum Source {
-    /// A region of a shared-memory pool.
-    Pool(PoolId),
-    /// A dma-buf of its own that the CPU copies (see `dmabuf.rs`).
-    Dmabuf { file: BufferFile },
-    /// A dma-buf the GPU imported, which it draws from where it is, and (when
-    /// used as an `ext-image-copy-capture-v1` target) draws straight into with
-    /// no CPU readback.
-    Gpu {
-        texture: Rc<Texture>,
-        fourcc: u32,
-        modifier: u64,
-        capture_target: Option<Target>,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CaptureBufferKind {
-    Shm,
-    Dmabuf,
-}
-
-pub(crate) struct Buffer {
-    pub client: ClientId,
-    pub object: u32,
-    pub source: Source,
-    offset: usize,
-    width: i32,
-    height: i32,
-    stride: i32,
-    format: u32,
-    /// How many surfaces' contents show it, uncopied. It is released when
-    /// none does.
-    held: usize,
-}
-
-impl Pool {
-    /// Its declared size in bytes.
-    pub fn size(&self) -> usize {
-        self.file.len()
-    }
-}
-
-impl Buffer {
-    pub fn new(
-        client: ClientId,
-        object: u32,
-        source: Source,
-        offset: usize,
-        size: (i32, i32),
-        stride: i32,
-        format: u32,
-    ) -> Buffer {
-        Buffer {
-            client,
-            object,
-            source,
-            offset,
-            width: size.0,
-            height: size.1,
-            stride,
-            format,
-            held: 0,
-        }
-    }
-
-    pub fn size(&self) -> (i32, i32) {
-        (self.width, self.height)
-    }
-}
-
 impl State {
-    pub(crate) fn next_resource(&mut self) -> u64 {
-        self.next_resource += 1;
-        self.next_resource
-    }
-
     /// A client bound `wl_shm`: tells it the formats.
     pub(crate) fn shm_bound(&mut self, client_id: ClientId, object: u32) {
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             for format in [format::ARGB8888, format::XRGB8888] {
                 client.send(object, wl_shm::Event::Format { format });
             }
@@ -153,7 +64,7 @@ impl State {
         let file = BufferFile::new(fd, size)
             .map_err(|error| fail(wl_shm::error::INVALID_FD, format!("could not open the pool: {error}")))?;
         let pool = self.next_resource();
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(
             id,
             Cow::Borrowed(wl_shm_pool::NAME),
@@ -216,7 +127,7 @@ impl State {
                     message: format!("no buffer: {over}"),
                 })?;
                 let buffer = self.next_resource();
-                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                let client = self.dispatching_client(client_id);
                 client.create(
                     id,
                     Cow::Borrowed(wl_buffer::NAME),
@@ -257,10 +168,9 @@ impl State {
                         format!("the pool cannot grow: {over}"),
                     )
                 })?;
-                let pool = self
-                    .pools
-                    .get_mut(&pool_id)
-                    .expect("the pool exists while its object does");
+                let Some(pool) = self.pools.get_mut(&pool_id) else {
+                    return Ok(());
+                };
                 if size < pool.size() {
                     return Err(fail(wl_shm::error::INVALID_STRIDE, "shrinking pool invalid".into()));
                 }
@@ -309,12 +219,27 @@ impl State {
     /// [`State::let_go`]. A pool whose file the client truncated is a
     /// protocol error on the buffer.
     pub(crate) fn take_content(&mut self, buffer_id: BufferId) -> Result<Content, ProtocolError> {
-        let buffer = self.buffers.get_mut(&buffer_id).expect("a committed buffer exists");
+        let Some(buffer) = self.buffers.get_mut(&buffer_id) else {
+            return Err(ProtocolError {
+                object: 1,
+                code: fulcrum_wire::protocol::wayland::wl_display::error::INVALID_OBJECT,
+                message: "committed buffer does not exist".into(),
+            });
+        };
         let (client_id, object) = (buffer.client, buffer.object);
         let (offset, width, height, stride, format) =
             (buffer.offset, buffer.width, buffer.height, buffer.stride, buffer.format);
         let file = match &mut buffer.source {
-            Source::Pool(pool) => &self.pools.get(pool).expect("a buffer's pool lives as long as it").file,
+            Source::Pool(pool) => match self.pools.get(pool) {
+                Some(pool) => &pool.file,
+                None => {
+                    return Err(ProtocolError {
+                        object,
+                        code: fulcrum_wire::protocol::wayland::wl_display::error::INVALID_OBJECT,
+                        message: "buffer pool no longer exists".into(),
+                    });
+                }
+            },
             Source::Dmabuf { file } => file,
             Source::Gpu { texture, .. } => {
                 buffer.held += 1;
@@ -337,7 +262,7 @@ impl State {
         for pixel in &mut image.pixels {
             *pixel = u32::from_le(*pixel) | alpha;
         }
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.send(object, wl_buffer::Event::Release);
         }
         Ok(Content::Copied(image))
@@ -355,10 +280,11 @@ impl State {
             return;
         };
         buffer.held = buffer.held.saturating_sub(1);
-        if buffer.held == 0
-            && let Some(client) = self.clients.get_mut(&buffer.client)
+        let (held, client_id, object) = (buffer.held, buffer.client, buffer.object);
+        if held == 0
+            && let Some(client) = self.client_mut(client_id)
         {
-            client.send(buffer.object, wl_buffer::Event::Release);
+            client.send(object, wl_buffer::Event::Release);
         }
     }
 

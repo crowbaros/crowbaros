@@ -1,0 +1,529 @@
+// SPDX-License-Identifier: MIT
+//! The root helper's typed OS actions, as both ends of its socket read and
+//! write them: each action's name, the arguments it takes, and what the root
+//! helper answers for it.
+//!
+//! A caller makes its request with one of [`RootAct`]'s constructors, and the
+//! root helper finds the action with [`RootAction::named`] and reads its
+//! arguments by the same keys. The root helper serializes its answer into
+//! the `result` of [`super::RootReply::Ok`], and the caller reads the same
+//! type back. Each answer declares its fields in the order they go on the
+//! wire.
+
+use super::RootAct;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// The package names of `software install` and `software remove`: an array
+/// of strings.
+pub const ARG_PACKAGES: &str = "packages";
+
+/// Whether `software install` syncs XBPS's repository index first: a
+/// boolean. Left out, the root helper syncs when an index is missing.
+pub const ARG_SYNC: &str = "sync";
+
+/// The snapshot's label for `snapshots create` and `snapshots restore`: a
+/// string.
+pub const ARG_LABEL: &str = "label";
+
+/// The service's name for `services start`, `services stop`, and `services
+/// restart`: a string.
+pub const ARG_NAME: &str = "name";
+
+/// One of the machine's power acts, each carried out as root behind the ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerAct {
+    Restart,
+    Off,
+    Sleep,
+}
+
+impl PowerAct {
+    /// The act's word in its action name: `power restart`, `power off`, `power sleep`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Restart => "restart",
+            Self::Off => "off",
+            Self::Sleep => "sleep",
+        }
+    }
+
+    /// The program the root helper runs for the act, with no arguments.
+    pub const fn program(self) -> &'static str {
+        match self {
+            Self::Restart => "/usr/bin/reboot",
+            Self::Off => "/usr/bin/poweroff",
+            Self::Sleep => "/usr/bin/zzz",
+        }
+    }
+}
+
+/// One of the three acts on a service, each carried out as root behind the ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ServiceAct {
+    Start,
+    Stop,
+    Restart,
+}
+
+impl ServiceAct {
+    /// The act's word in its action name: `services start`, and so on.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Stop => "stop",
+            Self::Restart => "restart",
+        }
+    }
+
+    /// The act whose word is `name`, or `None` when it is none of the three.
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Start, Self::Stop, Self::Restart]
+            .into_iter()
+            .find(|act| act.name() == name)
+    }
+}
+
+/// A typed OS action the root helper knows, by its two-word name
+/// (`<thing> <act>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootAction {
+    SoftwareInstall,
+    SoftwareRemove,
+    SoftwareUpdate,
+    Power(PowerAct),
+    SnapshotsList,
+    SnapshotsCreate,
+    SnapshotsRestore,
+    Service(ServiceAct),
+}
+
+impl RootAction {
+    /// Every action the root helper knows.
+    pub const ALL: [Self; 12] = [
+        Self::SoftwareInstall,
+        Self::SoftwareRemove,
+        Self::SoftwareUpdate,
+        Self::Power(PowerAct::Restart),
+        Self::Power(PowerAct::Off),
+        Self::Power(PowerAct::Sleep),
+        Self::SnapshotsList,
+        Self::SnapshotsCreate,
+        Self::SnapshotsRestore,
+        Self::Service(ServiceAct::Start),
+        Self::Service(ServiceAct::Stop),
+        Self::Service(ServiceAct::Restart),
+    ];
+
+    /// The first word of the action's name: what it acts on.
+    pub const fn thing(self) -> &'static str {
+        match self {
+            Self::SoftwareInstall | Self::SoftwareRemove | Self::SoftwareUpdate => "software",
+            Self::Power(_) => "power",
+            Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
+            Self::Service(_) => "services",
+        }
+    }
+
+    /// The second word of the action's name: what it does.
+    pub const fn act(self) -> &'static str {
+        match self {
+            Self::SoftwareInstall => "install",
+            Self::SoftwareRemove => "remove",
+            Self::SoftwareUpdate => "update",
+            Self::Power(act) => act.name(),
+            Self::SnapshotsList => "list",
+            Self::SnapshotsCreate => "create",
+            Self::SnapshotsRestore => "restore",
+            Self::Service(act) => act.name(),
+        }
+    }
+
+    /// The action named `<thing> <act>`, or `None` when the root helper
+    /// knows none by that name.
+    pub fn named(thing: &str, act: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|action| action.thing() == thing && action.act() == act)
+    }
+
+    fn with(self, args: Map<String, Value>) -> RootAct {
+        RootAct::Action {
+            thing: self.thing().to_string(),
+            act: self.act().to_string(),
+            args: Value::Object(args),
+        }
+    }
+}
+
+fn one_argument(key: &str, value: Value) -> Map<String, Value> {
+    let mut args = Map::new();
+    args.insert(key.to_string(), value);
+    args
+}
+
+impl RootAct {
+    /// `software install` of `packages`. With `sync` left out, the root
+    /// helper syncs XBPS's repository index when one is missing.
+    pub fn software_install(packages: &[String], sync: Option<bool>) -> Self {
+        let mut args = one_argument(ARG_PACKAGES, Value::from(packages));
+        if let Some(sync) = sync {
+            args.insert(ARG_SYNC.to_string(), Value::Bool(sync));
+        }
+        RootAction::SoftwareInstall.with(args)
+    }
+
+    /// `software remove` of `packages`.
+    pub fn software_remove(packages: &[String]) -> Self {
+        RootAction::SoftwareRemove.with(one_argument(ARG_PACKAGES, Value::from(packages)))
+    }
+
+    /// `software update`, which takes no arguments.
+    pub fn software_update() -> Self {
+        RootAction::SoftwareUpdate.with(Map::new())
+    }
+
+    /// `power restart`, `power off`, or `power sleep`, which take no arguments.
+    pub fn power(act: PowerAct) -> Self {
+        RootAction::Power(act).with(Map::new())
+    }
+
+    /// `snapshots list`, which takes no arguments.
+    pub fn snapshots_list() -> Self {
+        RootAction::SnapshotsList.with(Map::new())
+    }
+
+    /// `snapshots create` of a snapshot named `label`.
+    pub fn snapshots_create(label: &str) -> Self {
+        RootAction::SnapshotsCreate.with(one_argument(ARG_LABEL, Value::from(label)))
+    }
+
+    /// `snapshots restore` of the snapshot named `label`.
+    pub fn snapshots_restore(label: &str) -> Self {
+        RootAction::SnapshotsRestore.with(one_argument(ARG_LABEL, Value::from(label)))
+    }
+
+    /// `services start`, `services stop`, or `services restart` of the
+    /// service named `name`.
+    pub fn service(act: ServiceAct, name: &str) -> Self {
+        RootAction::Service(act).with(one_argument(ARG_NAME, Value::from(name)))
+    }
+}
+
+/// One read-only Btrfs system snapshot reported by Base's root helper.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub label: String,
+    pub created: String,
+    pub exclusive_bytes: Option<u64>,
+}
+
+/// System snapshot inventory and any rollback staged for the next boot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotInventory {
+    pub snapshots: Vec<Snapshot>,
+    pub pending: Option<String>,
+}
+
+/// Answer after a snapshot was made, or staged to restore at the next boot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotChange {
+    pub action: String,
+    pub label: String,
+}
+
+/// Answer after `sv` brought the service to its new state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceActResult {
+    pub action: String,
+    pub service: String,
+    pub exit_code: i32,
+}
+
+/// Answer after a power act's command ran as root.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PowerActResult {
+    pub action: String,
+    pub exit_code: i32,
+}
+
+/// Result returned after a Void package transaction succeeds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SoftwareResult {
+    pub action: String,
+    #[serde(default)]
+    pub packages: Vec<String>,
+    pub exit_code: i32,
+}
+
+/// What the root helper writes after `software update`, which names no
+/// package: a [`SoftwareResult`] with no `packages` at all. A caller reads it
+/// as a [`SoftwareResult`], whose `packages` are then empty.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SoftwareUpdateResult {
+    pub action: String,
+    pub exit_code: i32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::root_helper::RootRequest;
+
+    fn request(act: RootAct) -> String {
+        serde_json::to_string(&RootRequest::Act { act, thread_id: None }).unwrap()
+    }
+
+    #[test]
+    fn each_request_is_written_as_callers_have_always_sent_it() {
+        let ripgrep = ["ripgrep".to_string()];
+        for (act, written) in [
+            (
+                RootAct::software_install(&ripgrep, None),
+                r#"{"op":"act","act":{"kind":"action","thing":"software","act":"install","args":{"packages":["ripgrep"]}}}"#,
+            ),
+            (
+                RootAct::software_install(&ripgrep, Some(false)),
+                r#"{"op":"act","act":{"kind":"action","thing":"software","act":"install","args":{"packages":["ripgrep"],"sync":false}}}"#,
+            ),
+            (
+                RootAct::software_remove(&["tree".to_string(), "jq".to_string()]),
+                r#"{"op":"act","act":{"kind":"action","thing":"software","act":"remove","args":{"packages":["tree","jq"]}}}"#,
+            ),
+            (
+                RootAct::software_update(),
+                r#"{"op":"act","act":{"kind":"action","thing":"software","act":"update","args":{}}}"#,
+            ),
+            (
+                RootAct::power(PowerAct::Restart),
+                r#"{"op":"act","act":{"kind":"action","thing":"power","act":"restart","args":{}}}"#,
+            ),
+            (
+                RootAct::power(PowerAct::Off),
+                r#"{"op":"act","act":{"kind":"action","thing":"power","act":"off","args":{}}}"#,
+            ),
+            (
+                RootAct::power(PowerAct::Sleep),
+                r#"{"op":"act","act":{"kind":"action","thing":"power","act":"sleep","args":{}}}"#,
+            ),
+            (
+                RootAct::snapshots_list(),
+                r#"{"op":"act","act":{"kind":"action","thing":"snapshots","act":"list","args":{}}}"#,
+            ),
+            (
+                RootAct::snapshots_create("before-update"),
+                r#"{"op":"act","act":{"kind":"action","thing":"snapshots","act":"create","args":{"label":"before-update"}}}"#,
+            ),
+            (
+                RootAct::snapshots_restore("before-update"),
+                r#"{"op":"act","act":{"kind":"action","thing":"snapshots","act":"restore","args":{"label":"before-update"}}}"#,
+            ),
+            (
+                RootAct::service(ServiceAct::Start, "sshd"),
+                r#"{"op":"act","act":{"kind":"action","thing":"services","act":"start","args":{"name":"sshd"}}}"#,
+            ),
+            (
+                RootAct::service(ServiceAct::Stop, "sshd"),
+                r#"{"op":"act","act":{"kind":"action","thing":"services","act":"stop","args":{"name":"sshd"}}}"#,
+            ),
+            (
+                RootAct::service(ServiceAct::Restart, "sshd"),
+                r#"{"op":"act","act":{"kind":"action","thing":"services","act":"restart","args":{"name":"sshd"}}}"#,
+            ),
+        ] {
+            assert_eq!(request(act), written);
+        }
+    }
+
+    #[test]
+    fn every_action_is_found_by_its_own_name_and_no_other() {
+        let names: Vec<String> = RootAction::ALL
+            .iter()
+            .map(|action| format!("{} {}", action.thing(), action.act()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "software install",
+                "software remove",
+                "software update",
+                "power restart",
+                "power off",
+                "power sleep",
+                "snapshots list",
+                "snapshots create",
+                "snapshots restore",
+                "services start",
+                "services stop",
+                "services restart",
+            ]
+        );
+        for action in RootAction::ALL {
+            assert_eq!(RootAction::named(action.thing(), action.act()), Some(action));
+        }
+        for (thing, act) in [
+            ("software", "search"),
+            ("power", "start"),
+            ("services", "list"),
+            ("snapshots", "delete"),
+            ("Software", "install"),
+            ("software", "install "),
+            ("", ""),
+        ] {
+            assert_eq!(RootAction::named(thing, act), None, "{thing} {act}");
+        }
+        for act in [ServiceAct::Start, ServiceAct::Stop, ServiceAct::Restart] {
+            assert_eq!(ServiceAct::named(act.name()), Some(act));
+        }
+        assert_eq!(ServiceAct::named("reload"), None);
+    }
+
+    #[test]
+    fn a_snapshot_inventory_is_written_as_the_root_helper_sends_it() {
+        let inventory = SnapshotInventory {
+            snapshots: vec![
+                Snapshot {
+                    label: "before-update".into(),
+                    created: "2026-12-04 12:00:00 +0000".into(),
+                    exclusive_bytes: Some(1024),
+                },
+                Snapshot {
+                    label: "initial".into(),
+                    created: "2026-12-01 09:00:00 +0000".into(),
+                    exclusive_bytes: None,
+                },
+            ],
+            pending: Some("before-update".into()),
+        };
+        let written = concat!(
+            r#"{"snapshots":["#,
+            r#"{"label":"before-update","created":"2026-12-04 12:00:00 +0000","exclusive_bytes":1024},"#,
+            r#"{"label":"initial","created":"2026-12-01 09:00:00 +0000","exclusive_bytes":null}"#,
+            r#"],"pending":"before-update"}"#,
+        );
+        assert_eq!(serde_json::to_string(&inventory).unwrap(), written);
+        assert_eq!(serde_json::from_str::<SnapshotInventory>(written).unwrap(), inventory);
+
+        let nothing_staged = SnapshotInventory {
+            snapshots: vec![Snapshot {
+                label: "before-upgrade".into(),
+                created: "2026-12-04 10:00:00 +0000".into(),
+                exclusive_bytes: Some(4096),
+            }],
+            pending: None,
+        };
+        let written = concat!(
+            r#"{"snapshots":["#,
+            r#"{"label":"before-upgrade","created":"2026-12-04 10:00:00 +0000","exclusive_bytes":4096}"#,
+            r#"],"pending":null}"#,
+        );
+        assert_eq!(serde_json::to_string(&nothing_staged).unwrap(), written);
+        assert_eq!(
+            serde_json::from_str::<SnapshotInventory>(written).unwrap(),
+            nothing_staged
+        );
+        assert_eq!(
+            serde_json::to_string(&SnapshotInventory {
+                snapshots: Vec::new(),
+                pending: None
+            })
+            .unwrap(),
+            r#"{"snapshots":[],"pending":null}"#
+        );
+    }
+
+    #[test]
+    fn a_snapshot_change_is_written_as_the_root_helper_sends_it() {
+        for action in ["create", "restore"] {
+            let change = SnapshotChange {
+                action: action.into(),
+                label: "before-update".into(),
+            };
+            let written = format!(r#"{{"action":"{action}","label":"before-update"}}"#);
+            assert_eq!(serde_json::to_string(&change).unwrap(), written);
+            assert_eq!(serde_json::from_str::<SnapshotChange>(&written).unwrap(), change);
+        }
+        assert!(
+            serde_json::from_str::<SnapshotChange>(r#"{"action":"create","label":"before-update","exit_code":0}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_service_acts_answer_is_written_as_the_root_helper_sends_it() {
+        for action in ["start", "stop", "restart"] {
+            let result = ServiceActResult {
+                action: action.into(),
+                service: "sshd".into(),
+                exit_code: 0,
+            };
+            let written = format!(r#"{{"action":"{action}","service":"sshd","exit_code":0}}"#);
+            assert_eq!(serde_json::to_string(&result).unwrap(), written);
+            assert_eq!(serde_json::from_str::<ServiceActResult>(&written).unwrap(), result);
+        }
+        assert!(
+            serde_json::from_str::<ServiceActResult>(r#"{"action":"stop","service":"sshd","exit_code":0,"pid":9}"#)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_power_acts_answer_is_written_as_the_root_helper_sends_it() {
+        for action in ["restart", "off", "sleep"] {
+            let result = PowerActResult {
+                action: action.into(),
+                exit_code: 0,
+            };
+            let written = format!(r#"{{"action":"{action}","exit_code":0}}"#);
+            assert_eq!(serde_json::to_string(&result).unwrap(), written);
+            assert_eq!(serde_json::from_str::<PowerActResult>(&written).unwrap(), result);
+        }
+        assert!(serde_json::from_str::<PowerActResult>(r#"{"action":"off","exit_code":0,"packages":[]}"#).is_err());
+    }
+
+    #[test]
+    fn a_package_transactions_answer_is_written_as_the_root_helper_sends_it() {
+        for (action, packages, written) in [
+            (
+                "install",
+                vec!["ripgrep".to_string()],
+                r#"{"action":"install","packages":["ripgrep"],"exit_code":0}"#,
+            ),
+            (
+                "remove",
+                vec!["tree".to_string(), "jq".to_string()],
+                r#"{"action":"remove","packages":["tree","jq"],"exit_code":0}"#,
+            ),
+        ] {
+            let result = SoftwareResult {
+                action: action.into(),
+                packages,
+                exit_code: 0,
+            };
+            assert_eq!(serde_json::to_string(&result).unwrap(), written);
+            assert_eq!(serde_json::from_str::<SoftwareResult>(written).unwrap(), result);
+        }
+    }
+
+    #[test]
+    fn an_updates_answer_names_no_packages_and_reads_as_a_package_transactions() {
+        let written = r#"{"action":"update","exit_code":0}"#;
+        let update = SoftwareUpdateResult {
+            action: "update".into(),
+            exit_code: 0,
+        };
+        assert_eq!(serde_json::to_string(&update).unwrap(), written);
+        assert_eq!(serde_json::from_str::<SoftwareUpdateResult>(written).unwrap(), update);
+        assert_eq!(
+            serde_json::from_str::<SoftwareResult>(written).unwrap(),
+            SoftwareResult {
+                action: "update".into(),
+                packages: Vec::new(),
+                exit_code: 0,
+            }
+        );
+    }
+}

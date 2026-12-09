@@ -7,11 +7,14 @@
 //! definition for the `crowbar` server, and supplies read-only vs. mutating
 //! metadata for OpenCode's `ask-first` permission rules.
 
+use crate::cgroup;
 use crate::log::{Event, Log};
 use crate::mcp;
+pub(crate) use crate::mcp::ActionPermission;
 use crate::sys::{SpawnHarnessError, WorkerChild};
-use crate::watcher::{StoreWatcher, WatchSpec};
-use serde::Deserialize;
+use crate::watcher::StoreWatcher;
+use crowbar_fs::dir_watcher::Target;
+use crowbar_protocol::describe::{CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::{Read, Write};
@@ -22,41 +25,31 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// Environment variable overriding the `crowbar` command path (useful for tests).
-pub const ENV_CROWBAR_BIN: &str = "CROWBAR_BIN";
+pub(crate) use crowbar_ipc::root_helper::ENV_THREAD_ID;
 
-/// Environment variable carrying the calling Lever thread ID to `crowbar`
-/// (and to each thread's harness process) so the root helper (ADR 0054) can
-/// attribute acts to that thread alongside its control group.
-pub const ENV_THREAD_ID: &str = "CROWBAR_THREAD_ID";
+/// Environment variable overriding the `crowbar` command path (useful for tests).
+pub(crate) const ENV_CROWBAR_BIN: &str = "CROWBAR_BIN";
 
 /// Environment variable naming a Wayland socket. Lever sets it to the
 /// thread's own Fulcrum socket for each thread's `crowbar` call, so an action
 /// that reaches Fulcrum, such as one on windows, does so as that thread.
-pub const ENV_WAYLAND_DISPLAY: &str = "WAYLAND_DISPLAY";
+pub(crate) const ENV_WAYLAND_DISPLAY: &str = "WAYLAND_DISPLAY";
 
 /// Default installed location of `crowbar` on Base.
-pub const DEFAULT_CROWBAR_BIN: &str = "/usr/local/bin/crowbar";
+pub(crate) const DEFAULT_CROWBAR_BIN: &str = "/usr/local/bin/crowbar";
 
-const EXPECTED_SCHEMA_VERSION: u32 = 1;
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(4);
-/// Wait cap for one non-root OS action.
+/// Wait cap for one non-root OS action, aligned with [`IN_TURN_ROOT_WAIT`].
 const INVOKE_TIMEOUT: Duration = Duration::from_secs(170);
-const _: () = assert!(INVOKE_TIMEOUT.as_secs() == crate::service::IN_TURN_ROOT_WAIT.as_secs());
+/// How long a thread's root action waits within its turn before parking.
+pub(crate) const IN_TURN_ROOT_WAIT: Duration = Duration::from_secs(170);
+const _: () = assert!(INVOKE_TIMEOUT.as_secs() == IN_TURN_ROOT_WAIT.as_secs());
 const _: () = assert!(INVOKE_TIMEOUT.as_secs() < crate::mcp::BRIDGE_LONG_CALL_TIMEOUT.as_secs());
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
-/// Permission metadata for one OS action discovered from `crowbar describe`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ActionPermission {
-    pub tool_name: String,
-    pub mutates: bool,
-    pub needs_root: bool,
-}
-
 /// One OS action discovered from `crowbar describe`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ActionTool {
+pub(crate) struct ActionTool {
     pub tool_name: String,
     pub thing: String,
     pub act: String,
@@ -70,7 +63,7 @@ pub struct ActionTool {
 
 impl ActionTool {
     /// Renders this OS action as an MCP `tools/list` entry.
-    pub fn to_mcp_tool_json(&self) -> Value {
+    pub(crate) fn to_mcp_tool_json(&self) -> Value {
         let description = if self.description.is_empty() {
             self.summary.as_str()
         } else {
@@ -90,27 +83,6 @@ impl ActionTool {
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct RawCatalog {
-    schema_version: u32,
-    actions: Vec<RawAction>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawAction {
-    thing: String,
-    act: String,
-    #[serde(default)]
-    summary: String,
-    #[serde(default)]
-    description: String,
-    mutates: bool,
-    needs_root: bool,
-    input_schema: Value,
-    #[serde(default)]
-    output_schema: Value,
-}
-
 fn is_valid_word(word: &str) -> bool {
     !word.is_empty()
         && word.len() <= 64
@@ -121,12 +93,13 @@ fn is_valid_word(word: &str) -> bool {
 }
 
 /// Parses and validates the JSON output of `crowbar describe`.
-pub fn parse_description(bytes: &[u8]) -> Result<Vec<ActionTool>, String> {
-    let raw: RawCatalog = serde_json::from_slice(bytes).map_err(|e| format!("Invalid crowbar describe JSON: {e}"))?;
-    if raw.schema_version != EXPECTED_SCHEMA_VERSION {
+pub(crate) fn parse_description(bytes: &[u8]) -> Result<Vec<ActionTool>, String> {
+    let raw: CatalogDescription =
+        serde_json::from_slice(bytes).map_err(|e| format!("Invalid crowbar describe JSON: {e}"))?;
+    if raw.schema_version != DESCRIPTION_SCHEMA_VERSION {
         return Err(format!(
             "Unsupported crowbar describe schema version {} (expected {}).",
-            raw.schema_version, EXPECTED_SCHEMA_VERSION
+            raw.schema_version, DESCRIPTION_SCHEMA_VERSION
         ));
     }
 
@@ -139,7 +112,7 @@ pub fn parse_description(bytes: &[u8]) -> Result<Vec<ActionTool>, String> {
                 action.thing, action.act
             ));
         }
-        let tool_name = format!("{}_{}", action.thing.replace('-', "_"), action.act.replace('-', "_"));
+        let tool_name = crowbar_protocol::lever::action_tool_name(&action.thing, &action.act);
         if mcp::is_builtin_tool(&tool_name) {
             return Err(format!("OS action '{tool_name}' collides with a built-in Lever tool."));
         }
@@ -193,7 +166,7 @@ fn binary_fingerprint(path: &Path) -> Option<BinaryFingerprint> {
 /// Resolves the `crowbar` executable path from `CROWBAR_BIN`, `/usr/local/bin/crowbar`,
 /// or `PATH`. Returns `None` when `CROWBAR_BIN` is explicitly set to an empty string
 /// (allowing tests to disable OS action discovery).
-pub fn resolve_crowbar_bin() -> Option<PathBuf> {
+pub(crate) fn resolve_crowbar_bin() -> Option<PathBuf> {
     if let Some(val) = std::env::var_os(ENV_CROWBAR_BIN) {
         if val.is_empty() {
             return None;
@@ -220,48 +193,38 @@ pub fn resolve_crowbar_bin() -> Option<PathBuf> {
 /// Lever's orphan reaper and harness process-tree tracking never interfere with
 /// it), setting [`ENV_THREAD_ID`] and placing the child in `cgroup_dir` when
 /// invoked for a thread, setting [`ENV_WAYLAND_DISPLAY`] to `wayland_display`
+#[derive(Default, Clone, Copy)]
+pub(crate) struct ActionRunContext<'a> {
+    pub(crate) thread_id: Option<&'a str>,
+    pub(crate) cgroup_dir: Option<&'a Path>,
+    pub(crate) wayland_display: Option<&'a Path>,
+    pub(crate) cancel: Option<&'a AtomicBool>,
+}
+
 /// (and removing Lever's own otherwise), and collecting bounded stdout and
 /// stderr within `timeout`.
-#[allow(clippy::too_many_arguments)]
 fn run_bounded(
     program: &Path,
     args: &[&str],
     stdin_bytes: Option<&[u8]>,
-    thread_id: Option<&str>,
-    cgroup_dir: Option<&Path>,
-    wayland_display: Option<&Path>,
     log: Option<&mut Log>,
     timeout: Duration,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
-    run_bounded_cancellable(
-        program,
-        args,
-        stdin_bytes,
-        thread_id,
-        cgroup_dir,
-        wayland_display,
-        log,
-        timeout,
-        None,
-    )
+    run_bounded_cancellable(program, args, stdin_bytes, ActionRunContext::default(), log, timeout)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_bounded_cancellable(
     program: &Path,
     args: &[&str],
     stdin_bytes: Option<&[u8]>,
-    thread_id: Option<&str>,
-    cgroup_dir: Option<&Path>,
-    wayland_display: Option<&Path>,
+    ctx: ActionRunContext<'_>,
     mut log: Option<&mut Log>,
     timeout: Duration,
-    cancel: Option<&AtomicBool>,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
     let build_cmd = || {
         let mut cmd = Command::new(program);
         cmd.args(args);
-        set_child_env(&mut cmd, thread_id, wayland_display);
+        set_child_env(&mut cmd, ctx.thread_id, ctx.wayland_display);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         if stdin_bytes.is_some() {
             cmd.stdin(Stdio::piped());
@@ -273,13 +236,18 @@ fn run_bounded_cancellable(
 
     let mut worker = {
         let mut attempt = 0;
-        let mut active_cgroup = cgroup_dir;
+        let mut active_cgroup = ctx.cgroup_dir;
         loop {
-            match WorkerChild::spawn_in_cgroup(build_cmd(), active_cgroup) {
+            let spawned = active_cgroup
+                .map(cgroup::open_procs_for_exec)
+                .transpose()
+                .map_err(SpawnHarnessError::Cgroup)
+                .and_then(|cgroup_procs| WorkerChild::spawn_in_cgroup(build_cmd(), cgroup_procs));
+            match spawned {
                 Ok(child) => break child,
                 Err(SpawnHarnessError::Cgroup(err)) => {
                     if let (Some(log), Some(dir)) = (log.as_deref_mut(), active_cgroup) {
-                        let who = thread_id.unwrap_or("unknown");
+                        let who = ctx.thread_id.unwrap_or("unknown");
                         let _ = log.write(
                             Event::Error,
                             &format!(
@@ -336,7 +304,7 @@ fn run_bounded_cancellable(
                 break status;
             }
             Ok(None) => {
-                if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                if ctx.cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                     cleanup(worker, stdin_thread, out_thread, err_thread);
                     return Err("The crowbar command was cancelled.".to_string());
                 }
@@ -407,7 +375,7 @@ fn read_bounded_pipe(pipe: Option<impl Read>, limit: usize) -> (Vec<u8>, bool) {
 }
 
 /// Discovered OS actions and `inotify` watcher on the `crowbar` binary.
-pub struct ActionCatalog {
+pub(crate) struct ActionCatalog {
     binary: Option<PathBuf>,
     tools: Vec<ActionTool>,
     watcher: Option<StoreWatcher>,
@@ -418,14 +386,17 @@ impl ActionCatalog {
     /// Creates an [`ActionCatalog`] for `binary` (or [`resolve_crowbar_bin`] when
     /// `None`), immediately running `crowbar describe` if the binary is present
     /// and arming an `inotify` watch on its directory.
-    pub fn new(binary: Option<PathBuf>) -> Self {
+    pub(crate) fn new(binary: Option<PathBuf>) -> Self {
         let binary = binary.or_else(resolve_crowbar_bin);
         let watcher = binary.as_ref().and_then(|path| {
             let parent = path.parent()?.to_path_buf();
             let name = path.file_name()?.to_str()?.to_string();
-            StoreWatcher::new(vec![WatchSpec::files(parent, vec![name])])
-                .ok()
-                .flatten()
+            StoreWatcher::new(vec![Target {
+                dir: parent,
+                filenames: vec![name],
+            }])
+            .ok()
+            .flatten()
         });
         let mut catalog = Self {
             binary,
@@ -437,42 +408,31 @@ impl ActionCatalog {
         catalog
     }
 
-    /// Creates an empty catalog with no binary or watcher (for tests).
-    #[cfg(test)]
-    pub fn empty() -> Self {
-        Self {
-            binary: None,
-            tools: Vec::new(),
-            watcher: None,
-            last_fingerprint: None,
-        }
-    }
-
-    pub fn binary(&self) -> Option<&Path> {
+    pub(crate) fn binary(&self) -> Option<&Path> {
         self.binary.as_deref()
     }
 
-    pub fn watcher_fd(&self) -> Option<RawFd> {
+    pub(crate) fn watcher_fd(&self) -> Option<RawFd> {
         self.watcher.as_ref().map(StoreWatcher::fd)
     }
 
-    pub fn tools(&self) -> &[ActionTool] {
+    pub(crate) fn tools(&self) -> &[ActionTool] {
         &self.tools
     }
 
-    pub fn get(&self, tool_name: &str) -> Option<&ActionTool> {
+    pub(crate) fn get(&self, tool_name: &str) -> Option<&ActionTool> {
         self.tools.iter().find(|t| t.tool_name == tool_name)
     }
 
     /// MCP `tools/list` JSON definitions for every discovered OS action.
-    pub fn mcp_tool_definitions(&self) -> Vec<Value> {
+    pub(crate) fn mcp_tool_definitions(&self) -> Vec<Value> {
         self.tools.iter().map(ActionTool::to_mcp_tool_json).collect()
     }
 
     /// Permission metadata (`mutates`, `needs_root`) for every discovered OS
     /// action, used by harness config builders such as OpenCode's `ask-first`
     /// rules.
-    pub fn permission_specs(&self) -> Vec<ActionPermission> {
+    pub(crate) fn permission_specs(&self) -> Vec<ActionPermission> {
         self.tools
             .iter()
             .map(|t| ActionPermission {
@@ -485,7 +445,7 @@ impl ActionCatalog {
 
     /// Drains the `inotify` watcher and reloads `crowbar describe` when the
     /// binary changed. Returns `Ok(true)` if the catalog of tools changed.
-    pub fn on_watcher_readable(&mut self) -> Result<bool, String> {
+    pub(crate) fn on_watcher_readable(&mut self) -> Result<bool, String> {
         let woke = self.watcher.as_mut().is_some_and(StoreWatcher::drain_changed);
         if !woke {
             return Ok(false);
@@ -495,7 +455,7 @@ impl ActionCatalog {
 
     /// Re-checks the binary fingerprint and runs `crowbar describe` if the binary
     /// appeared, changed, or disappeared. Returns `Ok(true)` if `self.tools` changed.
-    pub fn refresh(&mut self) -> Result<bool, String> {
+    pub(crate) fn refresh(&mut self) -> Result<bool, String> {
         let Some(bin) = self.binary.as_ref() else {
             return Ok(false);
         };
@@ -510,7 +470,7 @@ impl ActionCatalog {
             return Ok(changed);
         }
 
-        let (code, stdout, stderr) = run_bounded(bin, &["describe"], None, None, None, None, None, DESCRIBE_TIMEOUT)?;
+        let (code, stdout, stderr) = run_bounded(bin, &["describe"], None, None, DESCRIBE_TIMEOUT)?;
         if code != 0 {
             let err_text = String::from_utf8_lossy(&stderr).trim().to_string();
             return Err(format!("crowbar describe exited with status {code}: {err_text}"));
@@ -530,7 +490,7 @@ impl ActionCatalog {
     /// Fulcrum does so as that thread. With no socket, the child has no
     /// `WAYLAND_DISPLAY`, and an action that needs one reports it unavailable.
     #[cfg(test)]
-    pub fn invoke(
+    pub(crate) fn invoke(
         &self,
         action: &ActionTool,
         arguments: &Value,
@@ -546,29 +506,27 @@ impl ActionCatalog {
             bin,
             action,
             arguments,
-            thread_id,
-            cgroup_dir,
-            wayland_display,
+            ActionRunContext {
+                thread_id: Some(thread_id),
+                cgroup_dir,
+                wayland_display,
+                cancel: None,
+            },
             log,
-            None,
         )
     }
 }
 
 /// Invokes one discovered OS action using an explicit `crowbar` binary path,
 /// suitable for running off Lever's main event loop with cancellation support.
-#[allow(clippy::too_many_arguments)]
-pub fn invoke_binary(
+pub(crate) fn invoke_binary(
     bin: &Path,
     action: &ActionTool,
     arguments: &Value,
-    thread_id: &str,
-    cgroup_dir: Option<&Path>,
-    wayland_display: Option<&Path>,
+    ctx: ActionRunContext<'_>,
     log: Option<&mut Log>,
-    cancel: Option<&AtomicBool>,
 ) -> (bool, String) {
-    if thread_id.is_empty() {
+    if ctx.thread_id.unwrap_or_default().is_empty() {
         return (false, "Missing calling thread ID for action invocation.".to_string());
     }
     let payload = match arguments {
@@ -584,12 +542,9 @@ pub fn invoke_binary(
         bin,
         &[&action.thing, &action.act, "--json", "--input", "-"],
         Some(&bytes),
-        Some(thread_id),
-        cgroup_dir,
-        wayland_display,
+        ctx,
         log,
         INVOKE_TIMEOUT,
-        cancel,
     ) {
         Ok((0, stdout, _)) => {
             let text = String::from_utf8_lossy(&stdout).trim().to_string();
@@ -1043,9 +998,6 @@ printf '{{"thread":"%s","wayland":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${{
             &["-c", "sleep 5"],
             Some(&large_stdin),
             None,
-            None,
-            None,
-            None,
             Duration::from_millis(150),
         )
         .unwrap_err();
@@ -1058,9 +1010,6 @@ printf '{{"thread":"%s","wayland":"%s"}}\n' "${{CROWBAR_THREAD_ID:-UNSET}}" "${{
         let err = run_bounded(
             Path::new("/bin/sh"),
             &["-c", "dd if=/dev/zero bs=1024 count=300 2>/dev/null | tr '\\0' 'a'"],
-            None,
-            None,
-            None,
             None,
             None,
             Duration::from_secs(3),

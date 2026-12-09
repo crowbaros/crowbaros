@@ -11,7 +11,7 @@ use std::ops::Range;
 
 /// A part of an answer that stands apart from the parts beside it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Block {
+pub(crate) enum Block {
     Paragraph(Line),
     Heading {
         level: u8,
@@ -31,35 +31,35 @@ pub enum Block {
 
 /// One item of a list: how deep it is, what marks it, and what it says.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Item {
-    pub depth: usize,
-    pub marker: String,
-    pub line: Line,
+pub(crate) struct Item {
+    pub(crate) depth: usize,
+    pub(crate) marker: String,
+    pub(crate) line: Line,
 }
 
 /// Text with its marks taken out, and how each part of it is to look.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Line {
-    pub text: String,
+pub(crate) struct Line {
+    pub(crate) text: String,
     /// The parts that are not plain, in order, none over another.
-    pub spans: Vec<Span>,
+    pub(crate) spans: Vec<Span>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Span {
-    pub range: Range<usize>,
-    pub look: Look,
+pub(crate) struct Span {
+    pub(crate) range: Range<usize>,
+    pub(crate) look: Look,
 }
 
 /// How a part of a line looks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Look {
-    pub strong: bool,
-    pub emphasis: bool,
-    pub strike: bool,
-    pub code: bool,
+pub(crate) struct Look {
+    pub(crate) strong: bool,
+    pub(crate) emphasis: bool,
+    pub(crate) strike: bool,
+    pub(crate) code: bool,
     /// Where a link goes.
-    pub link: Option<String>,
+    pub(crate) link: Option<String>,
 }
 
 impl Look {
@@ -90,7 +90,7 @@ impl Line {
 
 /// Reads one line's worth of words: `**strong**`, `*emphasis*`, `~~struck~~`,
 /// `` `code` ``, `[a link](where)`, and a bare `https://` address.
-pub fn line(source: &str) -> Line {
+pub(crate) fn line(source: &str) -> Line {
     let mut out = Line::default();
     inline(source, &Look::default(), &mut out);
     out
@@ -283,7 +283,7 @@ fn heading(line: &str) -> Option<(u8, &str)> {
 }
 
 /// Reads an answer into its blocks.
-pub fn blocks(source: &str) -> Vec<Block> {
+pub(crate) fn blocks(source: &str) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut paragraph: Vec<&str> = Vec::new();
     let mut lines = source.lines().peekable();

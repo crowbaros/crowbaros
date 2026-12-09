@@ -1,0 +1,84 @@
+//! What follows a harness process that is gone, whether Lever ended it or it
+//! ended on its own: what its thread had on the way is withdrawn, what the
+//! harness had yet to take waits again, and its subagents and its turn end.
+
+use super::wire::Effects;
+use super::{HarnessKey, Service};
+use crate::log::Log;
+
+impl Service {
+    /// Ends a harness with every process under it, and what was under way
+    /// with it.
+    pub(super) fn kill_harness_slot(&mut self, key: &HarnessKey, why: &str, log: &mut Log) -> Effects {
+        let instance_id = self.kill_slot(key, why, log);
+        self.after_harness_gone_for(key, instance_id.as_deref(), "The harness was stopped.", log)
+    }
+
+    /// Ends every process of a thread, and what was under way with its
+    /// harness when it had one.
+    pub(super) fn end_thread_processes(&mut self, thread_id: &str, reason: &str, log: &mut Log) -> Effects {
+        match self.end_thread_slot(thread_id, reason, log) {
+            Some(instance_id) => self.after_harness_gone_for(
+                &HarnessKey::Thread(thread_id.to_string()),
+                Some(&instance_id),
+                reason,
+                log,
+            ),
+            None => Effects::default(),
+        }
+    }
+
+    /// A harness exited on its own: what is left under it ends, and so does
+    /// what was under way with it.
+    pub(super) fn on_harness_exited_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
+        let instance_id = self.reap_exited_slot(key, log);
+        self.after_harness_gone_for(key, instance_id.as_deref(), "The harness exited unexpectedly.", log)
+    }
+
+    fn after_harness_gone_for(
+        &mut self,
+        key: &HarnessKey,
+        instance_id: Option<&str>,
+        why: &str,
+        log: &mut Log,
+    ) -> Effects {
+        let mut replies = self.forget_gone_slot(key, instance_id, why);
+        let Some(tid) = key.thread_id() else {
+            return Effects {
+                broadcasts: Vec::new(),
+                replies,
+            };
+        };
+
+        let mut broadcasts = self.withdraw_requests(|w| w.thread_id == tid, log);
+        broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == tid, why));
+        self.cancel_terminal_reads(|r| r.thread_id == tid, why, true);
+        broadcasts.extend(self.cancel_waits(|t, _, _| t == tid, why, true));
+        self.cancel_thread_captures(tid, why);
+        replies.extend(self.drain_peer_replies());
+
+        let untaken = self.queue_untaken_of(tid, log);
+        replies.extend(untaken.replies);
+        broadcasts.extend(untaken.broadcasts);
+
+        broadcasts.extend(self.interrupt_thread(tid, log));
+
+        Effects { broadcasts, replies }
+    }
+
+    /// A thread's harness did not end a turn it was asked to stop. The turn
+    /// ends as stopped, and that thread's harness ends with every process in
+    /// its group, leaving other threads running.
+    pub(super) fn force_stop(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Effects {
+        let mut effects = Effects {
+            broadcasts: self.end_turn_as_stopped(thread_id, turn, log),
+            replies: Vec::new(),
+        };
+        effects.extend(self.kill_harness_slot(
+            &HarnessKey::Thread(thread_id.to_string()),
+            "it did not stop a turn when asked",
+            log,
+        ));
+        effects
+    }
+}

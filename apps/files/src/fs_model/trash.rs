@@ -4,22 +4,14 @@
 use super::browse::build_entry;
 use super::entry::Entry;
 use super::ops::{file_name_of, is_ancestor, is_real_folder, move_into, remove_original};
-use super::paths::{decode_percent_path, encode_percent_path, trash_root};
+use super::paths::{decode_percent_path, encode_percent_path, trash_root, trashinfo_name};
 use chrono::{DateTime, Local};
 use std::{
-    ffi::{OsStr, OsString},
-    fs,
-    io::{self, Write},
+    fs, io,
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     time::SystemTime,
 };
-
-pub(super) fn trashinfo_name(name: &OsStr) -> OsString {
-    let mut info = name.to_os_string();
-    info.push(".trashinfo");
-    info
-}
 
 /// Reads the original location from a `.trashinfo` file. A relative path is relative to the
 /// folder that holds the Trash, as the FreeDesktop Trash specification says.
@@ -37,7 +29,7 @@ fn parse_trashinfo_path(info_path: &Path, trash: &Path) -> Option<PathBuf> {
     None
 }
 
-pub fn read_trash() -> Vec<Entry> {
+pub(crate) fn read_trash() -> Vec<Entry> {
     let root = trash_root();
     let files_dir = root.join("files");
     let info_dir = root.join("info");
@@ -57,7 +49,7 @@ pub fn read_trash() -> Vec<Entry> {
     entries
 }
 
-pub fn move_to_trash_in(src: &Path, trash: &Path) -> Result<PathBuf, String> {
+pub(crate) fn move_to_trash_in(src: &Path, trash: &Path) -> Result<PathBuf, String> {
     let files_dir = trash.join("files");
     let info_dir = trash.join("info");
     fs::create_dir_all(&files_dir).map_err(|e| format!("Cannot create Trash/files: {e}"))?;
@@ -83,7 +75,7 @@ pub fn move_to_trash_in(src: &Path, trash: &Path) -> Result<PathBuf, String> {
         &files_dir,
         name,
         // Reserve each name with its .trashinfo first, atomically, as the Trash specification asks.
-        |dst| write_new(&info_for(dst)?, info_body.as_bytes(), |file, body| file.write_all(body)),
+        |dst| write_new(&info_for(dst)?, info_body.as_bytes(), std::io::Write::write_all),
         |dst| {
             if let Ok(info) = info_for(dst) {
                 let _ = fs::remove_file(info);
@@ -117,11 +109,11 @@ fn write_new(path: &Path, body: &[u8], write: impl FnOnce(&mut fs::File, &[u8]) 
     })
 }
 
-pub fn move_to_trash(src: &Path) -> Result<PathBuf, String> {
+pub(crate) fn move_to_trash(src: &Path) -> Result<PathBuf, String> {
     move_to_trash_in(src, &trash_root())
 }
 
-pub fn restore_from_trash_in(trash_file: &Path, trash: &Path) -> Result<PathBuf, String> {
+pub(crate) fn restore_from_trash_in(trash_file: &Path, trash: &Path) -> Result<PathBuf, String> {
     let name = file_name_of(trash_file)?;
     let info_path = trash.join("info").join(trashinfo_name(name));
     let original = parse_trashinfo_path(&info_path, trash)
@@ -145,7 +137,7 @@ pub fn restore_from_trash_in(trash_file: &Path, trash: &Path) -> Result<PathBuf,
     Ok(dst)
 }
 
-pub fn restore_from_trash(trash_file: &Path) -> Result<PathBuf, String> {
+pub(crate) fn restore_from_trash(trash_file: &Path) -> Result<PathBuf, String> {
     restore_from_trash_in(trash_file, &trash_root())
 }
 
@@ -156,7 +148,11 @@ mod tests {
         ops::copy_entry,
         test_support::{count_entries, permissions_apply, temp_dir},
     };
-    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+    use std::{
+        ffi::OsStr,
+        io::Write,
+        os::unix::{ffi::OsStrExt, fs::PermissionsExt},
+    };
 
     #[test]
     fn trash_and_restore_round_trip() {
@@ -288,7 +284,7 @@ mod tests {
         });
         assert!(failed.is_err());
         assert!(!info.exists());
-        write_new(&info, b"[Trash Info]", |file, body| file.write_all(body)).unwrap();
+        write_new(&info, b"[Trash Info]", std::io::Write::write_all).unwrap();
         assert_eq!(fs::read_to_string(&info).unwrap(), "[Trash Info]");
 
         let _ = fs::remove_dir_all(&root);

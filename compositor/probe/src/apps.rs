@@ -39,7 +39,7 @@ use fulcrum_wire::{
 use crate::{Client, Error, Event, PATIENCE, Toplevel};
 
 /// The MIME types the apps offer and look for, the first preferred.
-pub const TEXT_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
+const TEXT_TYPES: [&str; 2] = ["text/plain;charset=utf-8", "text/plain"];
 
 /// The size a window asks for if the compositor leaves it the choice.
 const FALLBACK_SIZE: (i32, i32) = (640, 480);
@@ -314,7 +314,7 @@ impl App {
                         .request(old, zwp_primary_selection_offer_v1::Request::Destroy)?;
                 }
             }
-            ("wl_data_source", "send", mut args) | ("zwp_primary_selection_source_v1", "send", mut args) => {
+            ("wl_data_source" | "zwp_primary_selection_source_v1", "send", mut args) => {
                 if let Some(Arg::Fd(fd)) = args.pop() {
                     // A reader that went away is no harm to this app.
                     let _ = std::fs::File::from(fd).write_all(self.role.text().as_bytes());

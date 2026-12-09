@@ -18,7 +18,6 @@
 
 use std::{
     borrow::Cow,
-    collections::HashMap,
     os::fd::{AsFd, OwnedFd},
     rc::Rc,
 };
@@ -30,42 +29,21 @@ use fulcrum_wire::protocol::linux_drm_syncobj_v1::{
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     event_loop::Token,
-    globals::GlobalKind,
     log,
-    shm::Source,
-    surface::{Pending, SurfaceId},
+    model::{
+        explicit_sync::Held,
+        globals::GlobalKind,
+        ids::{ClientId, SurfaceId, TimelineId},
+        shm::Source,
+        surface::Pending,
+        timeline::Point,
+    },
 };
 
 /// The `wp_linux_drm_syncobj_manager_v1` version Fulcrum offers.
-pub const EXPLICIT_SYNC_VERSION: u32 = 1;
-
-pub(crate) type TimelineId = u64;
-
-/// A point of a timeline.
-#[derive(Clone, Debug)]
-pub(crate) struct Point {
-    pub timeline: Rc<Timeline>,
-    pub point: u64,
-}
-
-/// A commit held until its acquire point is signalled.
-pub(crate) struct Held {
-    pub state: Pending,
-    /// Readable once the acquire point is signalled.
-    pub event: OwnedFd,
-}
-
-#[derive(Default)]
-pub(crate) struct ExplicitSync {
-    /// The DRM device the timelines are imported on. Each timeline shares
-    /// this descriptor, so importing one takes no descriptor.
-    device: Option<Rc<OwnedFd>>,
-    pub timelines: HashMap<TimelineId, Rc<Timeline>>,
-    next: TimelineId,
-    pub held: HashMap<SurfaceId, Held>,
-}
+pub(crate) const EXPLICIT_SYNC_VERSION: u32 = 1;
 
 impl State {
     /// Offers explicit sync on a DRM device, if the device has timeline
@@ -93,16 +71,14 @@ impl State {
         match request {
             wp_linux_drm_syncobj_manager_v1::Request::Destroy => {}
             wp_linux_drm_syncobj_manager_v1::Request::GetSurface { id, surface } => {
-                let surface_id = self
-                    .surface_of(client_id, surface)
-                    .expect("the dispatch checked the argument's interface");
-                if self.surfaces[&surface_id].syncobj.is_some() {
+                let surface_id = self.checked_surface(client_id, surface);
+                if self.live_surface(surface_id).syncobj.is_some() {
                     return Err(fail(
                         wp_linux_drm_syncobj_manager_v1::error::SURFACE_EXISTS,
                         format!("wl_surface#{} already has a syncobj surface", surface.0),
                     ));
                 }
-                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                let client = self.dispatching_client(client_id);
                 client.create(
                     id,
                     Cow::Borrowed(wp_linux_drm_syncobj_surface_v1::NAME),
@@ -110,7 +86,7 @@ impl State {
                     1,
                     ObjectKind::SyncobjSurface(surface_id),
                 )?;
-                if let Some(state) = self.surfaces.get_mut(&surface_id) {
+                if let Some(state) = self.find_surface_mut(surface_id) {
                     state.syncobj = Some(id.0);
                 }
             }
@@ -129,7 +105,7 @@ impl State {
                 })?;
                 self.explicit_sync.next += 1;
                 let timeline_id = self.explicit_sync.next;
-                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                let client = self.dispatching_client(client_id);
                 client.create(
                     id,
                     Cow::Borrowed(wp_linux_drm_syncobj_timeline_v1::NAME),
@@ -153,7 +129,7 @@ impl State {
         let fail = |code, message: String| ProtocolError { object, code, message };
         let (timeline, point_hi, point_lo, acquire) = match request {
             wp_linux_drm_syncobj_surface_v1::Request::Destroy => {
-                if let Some(surface) = self.surfaces.get_mut(&surface_id) {
+                if let Some(surface) = self.find_surface_mut(surface_id) {
                     surface.syncobj = None;
                 }
                 return Ok(());
@@ -169,19 +145,17 @@ impl State {
                 point_lo,
             } => (timeline, point_hi, point_lo, false),
         };
-        let timeline = match self
-            .clients
-            .get(&client_id)
+        let Some(timeline) = self
+            .client(client_id)
             .and_then(|client| client.objects.get(&timeline.0))
-        {
-            Some(found) => match found.kind {
+            .and_then(|found| match found.kind {
                 ObjectKind::SyncobjTimeline(id) => self.explicit_sync.timelines.get(&id).cloned(),
                 _ => None,
-            },
-            None => None,
-        }
-        .expect("the dispatch checked the argument's interface");
-        let Some(surface) = self.surfaces.get_mut(&surface_id) else {
+            })
+        else {
+            unreachable!("the dispatch checked the argument's interface");
+        };
+        let Some(surface) = self.find_surface_mut(surface_id) else {
             return Err(fail(
                 wp_linux_drm_syncobj_surface_v1::error::NO_SURFACE,
                 "the surface was destroyed".into(),
@@ -207,6 +181,7 @@ impl State {
     }
 
     /// How many timelines clients hold objects for.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn timelines_held(&self) -> usize {
         self.explicit_sync.timelines.len()
@@ -215,7 +190,7 @@ impl State {
     /// Checks a commit's points, as the protocol says, on a surface with a
     /// syncobj surface.
     pub(crate) fn check_points(&self, id: SurfaceId, state: &Pending) -> Result<(), ProtocolError> {
-        let Some(object) = self.surfaces.get(&id).and_then(|surface| surface.syncobj) else {
+        let Some(object) = self.surface(id).and_then(|surface| surface.syncobj) else {
             return Ok(());
         };
         let fail = |code, message: &str| ProtocolError {
@@ -265,13 +240,13 @@ impl State {
     }
 
     /// Holds a commit whose acquire point is not signalled yet, or one that
-    /// must wait behind a held commit. False if it may be applied now.
-    pub(crate) fn hold_commit(&mut self, id: SurfaceId, state: Pending) -> Result<Option<Pending>, ProtocolError> {
+    /// must wait behind a held commit. `None` if it was held.
+    pub(crate) fn hold_commit(&mut self, id: SurfaceId, state: Pending) -> Option<Pending> {
         let held = self.explicit_sync.held.remove(&id);
         let replaces = held.is_some();
         let state = match held {
             Some(held) => {
-                self.event_loop.remove(held.event.as_fd());
+                self.unwatch(held.event.as_fd());
                 state.over(held.state)
             }
             None => state,
@@ -281,41 +256,25 @@ impl State {
             (signalled < acquire.point).then(|| acquire.clone())
         });
         let Some(acquire) = waiting else {
-            return Ok(Some(state));
+            return Some(state);
         };
         // Only charge the fd reserve for new waits; fall back to immediate commit if exhausted.
         if !replaces
-            && let Some(client) = self.surfaces.get(&id).map(|surface| surface.client)
+            && let Some(client) = self.surface(id).map(|surface| surface.client)
             && self.may_hold_descriptor(client).is_err()
         {
-            return Ok(Some(state));
+            return Some(state);
         }
         match acquire.timeline.eventfd(acquire.point) {
             Ok(event) => {
-                if self.event_loop.add(event.as_fd(), Token::Held(id), false).is_err() {
-                    return Ok(Some(state));
+                if self.watch_as(event.as_fd(), Token::Held(id), false).is_err() {
+                    return Some(state);
                 }
                 self.explicit_sync.held.insert(id, Held { state, event });
-                Ok(None)
+                None
             }
             // Fall back to implicit-sync immediate commit when the kernel lacks the eventfd ioctl.
-            Err(_) => Ok(Some(state)),
-        }
-    }
-
-    /// A held commit's acquire point was signalled: it is applied now.
-    pub(crate) fn release_held(&mut self, id: SurfaceId) {
-        let Some(held) = self.explicit_sync.held.remove(&id) else {
-            return;
-        };
-        self.event_loop.remove(held.event.as_fd());
-        let Some(client) = self.surfaces.get(&id).map(|surface| surface.client) else {
-            return;
-        };
-        if let Err(error) = self.apply_commit(id, held.state)
-            && let Some(client) = self.clients.get_mut(&client)
-        {
-            client.post_error(error);
+            Err(_) => Some(state),
         }
     }
 
@@ -332,7 +291,7 @@ impl State {
     /// done with.
     pub(crate) fn forget_held(&mut self, id: SurfaceId) {
         if let Some(mut held) = self.explicit_sync.held.remove(&id) {
-            self.event_loop.remove(held.event.as_fd());
+            self.unwatch(held.event.as_fd());
             State::signal_release(held.state.release.take());
         }
     }

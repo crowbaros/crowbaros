@@ -6,59 +6,139 @@
 //! - [`dialect`]: `AcpDialect` seam isolating OpenCode-specific ACP extensions
 //!   from generic ACP v1 harnesses
 //! - [`responses`]: per-RPC response handlers
+//! - [`sessions`]: what the harness keeps of its sessions, and the requests
+//!   that open and close one
 //! - [`updates`]: incoming notifications, permission requests, subagent routing,
 //!   and ID redaction
 //! - [`history`]: `session/load` history replay accumulator
-//! - [`format`]: model/mode/effort parsing, request diff rendering, redaction
+//! - [`format`]: model/mode/effort parsing and request details
 //! - [`discovery`]: one-shot ACP `session/list` discovery
 
 mod dialect;
 mod discovery;
-pub(crate) mod format;
+mod format;
 mod history;
 mod responses;
+mod sessions;
 mod transport;
 mod updates;
 
 #[cfg(test)]
 mod tests;
 
-pub use discovery::{AcpSessionDiscoverer, discoverer_for_harness, discoverer_for_harness_with_keyring};
+pub(crate) use dialect::{AcpDialect, ChildUpdateBody, ChildUpdateEnvelope, GenericAcpDialect};
+pub(crate) use discovery::AcpSessionDiscoverer;
 
+#[cfg(test)]
+pub(crate) mod testing {
+    pub(crate) use super::format::{extract_model_catalog, extract_modes};
+    pub(crate) use super::history::HistoryBuilder;
+}
+
+use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
-    EffortSelector, ExternalSession, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent, HarnessFactory,
-    HarnessLaunchOptions, HarnessSpawnError,
+    EffortSelector, ExternalSession, FirstTitleTiming, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent,
+    HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
 };
+use crate::keyring::Keyring;
 use crate::mcp::McpServerSpec;
 use crate::version::LEVER_VERSION;
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
-    AGENT_METHOD_NAMES, CancelNotification, ClientCapabilities, CloseSessionRequest, DeleteSessionRequest,
-    Implementation, InitializeRequest, ListSessionsRequest, LoadSessionRequest, NewSessionRequest, PromptRequest,
-    RequestId, RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigId,
-    SessionConfigOption, SessionId, SetSessionConfigOptionRequest, SubagentCapabilities,
+    AGENT_METHOD_NAMES, CLIENT_METHOD_NAMES, CancelNotification, ClientCapabilities, CloseSessionRequest,
+    DeleteSessionRequest, Error as AcpError, Implementation, InitializeRequest, ListSessionsRequest,
+    LoadSessionRequest, NewSessionRequest, PROTOCOL_LEVEL_METHOD_NAMES, PromptRequest, RequestId,
+    RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigId, SessionId,
+    SetSessionConfigOptionRequest, SubagentCapabilities,
 };
-use dialect::{AcpDialect, dialect_for_config};
-use format::{ModeSelector, extract_effort, extract_modes, model_option, prompt_blocks, to_acp_mcp_servers};
+use crowbar_fs::dir_watcher::Target;
+use crowbar_protocol::lever::HarnessKind;
+use format::{prompt_blocks, to_acp_mcp_servers};
 use history::HistoryBuilder;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::path::PathBuf;
+use std::sync::Arc;
 use transport::AcpTransport;
 
-/// Factory that spawns [`AcpHarness`] instances behind the [`HarnessFactory`] port.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct AcpHarnessFactory;
+fn detect_acp_signin(_env: &[(String, String)], _sensitive_env_set: &[String]) -> Option<Option<String>> {
+    None
+}
 
-impl HarnessFactory for AcpHarnessFactory {
-    fn spawn(
-        &mut self,
-        config: &HarnessConfig,
-        options: HarnessLaunchOptions,
-    ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
-        Ok(Box::new(AcpHarness::spawn_with_options(config, options)?))
+fn spawn_acp(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dyn Harness>, HarnessSpawnError> {
+    Ok(Box::new(AcpHarness::spawn_with_dialect(
+        config,
+        options,
+        Box::new(GenericAcpDialect),
+    )?))
+}
+
+/// Description of the generic Agent Client Protocol harness kind.
+pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
+    default_accent: HarnessKind::Acp.default_accent(),
+    default_args: HarnessKind::Acp.default_args(),
+    builtin_id: None,
+    builtin_instance: None,
+    isolates_added_config_dir: HarnessKind::Acp.isolates_added_config_dir(),
+    supports_free_hosted_models: HarnessKind::Acp.supports_free_hosted_models(),
+    tracks_signin: HarnessKind::Acp.tracks_signin(),
+    live_models_imply_signin: false,
+    min_version: None,
+    probe_version_with_args: false,
+    version_probe_scrub_inherited_env: &[],
+    version_probe_keep_configured_env: &[],
+    signin_env_vars: &[],
+    detect_local_signin: detect_acp_signin,
+    probe_account: None,
+    small_title_model: None,
+    first_title_timing: FirstTitleTiming::OnFirstTurnDoneIfUntitled,
+    spawn: spawn_acp,
+    sweep_at_start: None,
+};
+
+const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::Acp.has_small_title_model());
+
+pub(crate) fn make_discoverer(
+    config: &HarnessConfig,
+    specs: Vec<Target>,
+    dialect: Box<dyn AcpDialect>,
+    keyring: Option<&Arc<dyn Keyring>>,
+    sensitive_env: &[String],
+) -> AcpSessionDiscoverer {
+    match keyring {
+        Some(kr) if !sensitive_env.is_empty() => {
+            AcpSessionDiscoverer::with_keyring(config.clone(), specs, dialect, Arc::clone(kr), sensitive_env.to_vec())
+        }
+        _ => AcpSessionDiscoverer::new(config.clone(), specs, dialect),
     }
+}
+
+pub(crate) fn discoverer(
+    config: &HarnessConfig,
+    keyring: Option<Arc<dyn Keyring>>,
+    sensitive_env: Vec<String>,
+) -> Option<Box<dyn SessionDiscoverer>> {
+    let explicit_watch = watch_specs_from_paths(&config.watch_paths);
+    if !explicit_watch.is_empty() {
+        return Some(Box::new(make_discoverer(
+            config,
+            explicit_watch,
+            Box::new(GenericAcpDialect),
+            keyring.as_ref(),
+            &sensitive_env,
+        )));
+    }
+    None
+}
+
+pub(super) struct LoadSessionContext {
+    pub(super) thread_id: String,
+    pub(super) turn: u64,
+    pub(super) session_id: String,
+    pub(super) cwd: String,
+    pub(super) mcp_servers: Vec<McpServerSpec>,
+    pub(super) epoch: u64,
 }
 
 pub(super) enum PendingRpc {
@@ -75,14 +155,7 @@ pub(super) enum PendingRpc {
         afresh: bool,
         epoch: u64,
     },
-    LoadSession {
-        thread_id: String,
-        turn: u64,
-        session_id: String,
-        cwd: String,
-        mcp_servers: Vec<McpServerSpec>,
-        epoch: u64,
-    },
+    LoadSession(LoadSessionContext),
     /// Loads an externally-started session via `session/load` and captures its
     /// replayed updates into a [`SessionHistory`](crate::harness::SessionHistory).
     LoadHistory {
@@ -152,7 +225,7 @@ struct Permission {
 }
 
 /// Live ACP v1 harness adapter.
-pub struct AcpHarness {
+pub(crate) struct AcpHarness {
     transport: AcpTransport,
     dialect: Box<dyn AcpDialect>,
     initialized: bool,
@@ -245,32 +318,9 @@ pub struct AcpHarness {
 }
 
 impl AcpHarness {
-    /// Spawns the configured ACP harness child using the dialect selected for `config`.
-    pub fn spawn(config: &HarnessConfig, free_hosted_models: bool) -> Result<Self, String> {
-        Self::spawn_with_options(
-            config,
-            HarnessLaunchOptions {
-                free_hosted_models,
-                mcp_server: None,
-                thread_id: None,
-                cgroup_dir: None,
-                wayland_display: None,
-                unsaved: false,
-            },
-        )
-        .map_err(|e| e.to_string())
-    }
-
-    /// Spawns the configured ACP harness child with explicit [`HarnessLaunchOptions`].
-    pub fn spawn_with_options(
-        config: &HarnessConfig,
-        options: HarnessLaunchOptions,
-    ) -> Result<Self, HarnessSpawnError> {
-        let dialect = dialect_for_config(config);
-        Self::spawn_with_dialect(config, options, dialect)
-    }
-
-    fn spawn_with_dialect(
+    /// Spawns the configured ACP harness child with explicit
+    /// [`HarnessLaunchOptions`], speaking the `dialect` it is handed.
+    pub(crate) fn spawn_with_dialect(
         config: &HarnessConfig,
         options: HarnessLaunchOptions,
         dialect: Box<dyn AcpDialect>,
@@ -364,172 +414,77 @@ impl AcpHarness {
 
         let id = harness.transport.send_request(AGENT_METHOD_NAMES.initialize, &init);
         harness.pending.insert(id, PendingRpc::Initialize);
-        let _ = harness.transport.on_writable();
+        let _ = harness.transport.process.on_writable();
         Ok(harness)
     }
 
-    fn current_session_gen(&self, thread_id: &str) -> u64 {
-        self.session_gen.get(thread_id).copied().unwrap_or(0)
-    }
+    /// Routes one message from the harness: a request to answer, a
+    /// notification, or the response to a request of Lever's own.
+    fn handle_message(&mut self, value: Value, events: &mut Vec<HarnessEvent>) {
+        let has_method = value.get("method").and_then(Value::as_str).is_some();
+        // A notification that carries `"id": null` is still a notification.
+        let has_id = value.get("id").is_some_and(|id| !id.is_null());
 
-    fn remember_probe_session(&mut self, session_id: String) {
-        if self.probe_sessions.iter().any(|s| s == &session_id) {
+        if has_method && has_id {
+            if let Ok(id) = serde_json::from_value::<RequestId>(value["id"].clone()) {
+                let method = value.get("method").and_then(Value::as_str).unwrap_or("");
+                if method == CLIENT_METHOD_NAMES.session_request_permission {
+                    self.handle_permission_request(id, value.get("params"), events);
+                } else {
+                    self.transport.send_error_response(id, AcpError::method_not_found());
+                }
+                let _ = self.transport.process.on_writable();
+            }
             return;
         }
-        const MAX_PROBE_SESSIONS: usize = 16;
-        if self.probe_sessions.len() >= MAX_PROBE_SESSIONS {
-            self.probe_sessions.pop_front();
-        }
-        self.new_probe_sessions.push(session_id.clone());
-        self.probe_sessions.push_back(session_id);
-    }
 
-    fn close_probe(&mut self, session_id: SessionId) {
-        if session_id.0.is_empty() {
+        if has_method {
+            let method = value.get("method").and_then(Value::as_str);
+            if method == Some(PROTOCOL_LEVEL_METHOD_NAMES.cancel_request) {
+                self.handle_cancel_request(value.get("params"), events);
+            } else if method.is_some() && method == self.dialect.child_update_notification_method() {
+                self.handle_child_update_notification(value.get("params"), events);
+            } else {
+                self.handle_notification(&value, events);
+            }
             return;
         }
-        self.remember_probe_session(session_id.0.as_ref().to_string());
-        if self.supports_close_session {
-            let close = CloseSessionRequest::new(session_id);
-            let id = self.transport.send_request(AGENT_METHOD_NAMES.session_close, &close);
-            self.pending.insert(id, PendingRpc::CloseProbe);
-            let _ = self.transport.on_writable();
+
+        if has_id {
+            self.handle_response(value, events);
         }
-    }
-
-    fn take_effort(&mut self, session_id: &str, options: &[SessionConfigOption]) {
-        match extract_effort(options) {
-            Some((selector, config_id)) => {
-                self.session_efforts.insert(session_id.to_string(), selector);
-                self.session_effort_config_ids.insert(session_id.to_string(), config_id);
-            }
-            None if model_option(options).is_some() => {
-                self.session_efforts.remove(session_id);
-                self.session_effort_config_ids.remove(session_id);
-            }
-            None => {}
-        }
-    }
-
-    fn take_modes(&mut self, session_id: &str, options: Option<&[SessionConfigOption]>) -> Option<ModeSelector> {
-        let selector = options.and_then(|opts| extract_modes(opts, self.dialect.as_ref()))?;
-        self.mode_config_id = Some(selector.config_id.clone());
-        match &selector.current {
-            Some(mode) => {
-                self.session_modes.insert(session_id.to_string(), mode.clone());
-            }
-            None => {
-                self.session_modes.remove(session_id);
-            }
-        }
-        Some(selector)
-    }
-
-    fn loading_thread(&self, session_id: &str) -> Option<String> {
-        self.pending.values().find_map(|pending| match pending {
-            PendingRpc::LoadSession {
-                thread_id,
-                session_id: loading,
-                epoch,
-                ..
-            } if loading == session_id && *epoch == self.current_session_gen(thread_id) => Some(thread_id.clone()),
-            _ => None,
-        })
-    }
-
-    fn thread_loading(&self, thread_id: &str) -> bool {
-        let cur = self.current_session_gen(thread_id);
-        self.pending.values().any(|pending| {
-            matches!(
-                pending,
-                PendingRpc::LoadSession { thread_id: loading, epoch, .. }
-                    if loading == thread_id && *epoch == cur
-            )
-        })
-    }
-
-    fn request_new_session(
-        &mut self,
-        thread_id: &str,
-        turn: u64,
-        cwd: &str,
-        afresh: bool,
-        mcp_servers: &[McpServerSpec],
-        epoch: u64,
-    ) {
-        let req = NewSessionRequest::new(PathBuf::from(cwd))
-            .mcp_servers(to_acp_mcp_servers(mcp_servers, self.dialect.as_ref()));
-        let id = self.transport.send_request(AGENT_METHOD_NAMES.session_new, &req);
-        self.pending.insert(
-            id,
-            PendingRpc::NewSession {
-                thread_id: thread_id.to_string(),
-                turn,
-                afresh,
-                epoch,
-            },
-        );
-        let _ = self.transport.on_writable();
-    }
-
-    fn bind_session(&mut self, thread_id: &str, session_id: &str) -> bool {
-        if self.loading_sessions.contains(session_id)
-            || self.history_loads.contains_key(session_id)
-            || self
-                .session_to_thread
-                .get(session_id)
-                .is_some_and(|owner| owner != thread_id)
-            || self.child_to_thread.contains_key(session_id)
-        {
-            return false;
-        }
-        if let Some(old) = self
-            .thread_to_session
-            .insert(thread_id.to_string(), session_id.to_string())
-            && old != session_id
-        {
-            self.session_to_thread.remove(&old);
-            self.session_models.remove(&old);
-            self.session_modes.remove(&old);
-            self.session_efforts.remove(&old);
-            self.session_effort_config_ids.remove(&old);
-        }
-        self.retired_root_to_thread.remove(session_id);
-        self.session_to_thread
-            .insert(session_id.to_string(), thread_id.to_string());
-        true
     }
 }
 
 impl Harness for AcpHarness {
     fn pid(&self) -> Option<u32> {
-        Some(self.transport.pid())
+        Some(self.transport.process.pid())
     }
 
     fn start_time(&self) -> Option<u64> {
-        Some(self.transport.started())
+        Some(self.transport.process.started())
     }
 
     fn stdout_fd(&self) -> Option<RawFd> {
-        Some(self.transport.stdout_fd())
+        Some(self.transport.process.stdout_fd())
     }
 
     fn stdin_fd(&self) -> Option<RawFd> {
-        self.transport.stdin_fd()
+        self.transport.process.stdin_fd()
     }
 
     fn wants_write(&self) -> bool {
-        self.transport.wants_write()
+        self.transport.process.wants_write()
     }
 
     fn on_writable(&mut self) -> bool {
-        self.transport.on_writable()
+        self.transport.process.on_writable()
     }
 
     fn on_readable(&mut self) -> Vec<HarnessEvent> {
         let mut events = Vec::new();
         let mut messages = Vec::new();
-        let exited = self.transport.read_messages(|msg| messages.push(msg));
+        let exited = self.transport.process.read_messages(|msg| messages.push(msg));
         for msg in messages {
             self.handle_message(msg, &mut events);
         }
@@ -540,19 +495,19 @@ impl Harness for AcpHarness {
     }
 
     fn fault(&self) -> Option<&'static str> {
-        self.transport.fault()
+        self.transport.process.fault()
     }
 
     fn has_exited(&mut self) -> bool {
-        self.transport.has_exited()
+        self.transport.process.has_exited()
     }
 
     fn kill_tree(self: Box<Self>, keep_pids: &[u32]) {
-        self.transport.kill_tree(keep_pids);
+        self.transport.process.kill_tree(keep_pids);
     }
 
     fn stop(self: Box<Self>) {
-        self.transport.stop();
+        self.transport.process.stop();
     }
 
     fn is_initialized(&self) -> bool {
@@ -634,7 +589,7 @@ impl Harness for AcpHarness {
                 let close = CloseSessionRequest::new(SessionId::new(sid));
                 let id = self.transport.send_request(AGENT_METHOD_NAMES.session_close, &close);
                 self.pending.insert(id, PendingRpc::CloseProbe);
-                let _ = self.transport.on_writable();
+                let _ = self.transport.process.on_writable();
             }
         }
     }
@@ -684,7 +639,7 @@ impl Harness for AcpHarness {
                 session_id: session_id.into(),
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
         true
     }
 
@@ -704,14 +659,12 @@ impl Harness for AcpHarness {
                     turn: waiting_turn,
                     epoch,
                     ..
-                }
-                | PendingRpc::LoadSession {
-                    thread_id: waiting,
-                    turn: waiting_turn,
-                    epoch,
-                    ..
                 } if waiting == thread_id && *epoch == cur_epoch => {
                     *waiting_turn = turn;
+                    return;
+                }
+                PendingRpc::LoadSession(ctx) if ctx.thread_id == thread_id && ctx.epoch == cur_epoch => {
+                    ctx.turn = turn;
                     return;
                 }
                 _ => {}
@@ -736,16 +689,16 @@ impl Harness for AcpHarness {
         let id = self.transport.send_request(AGENT_METHOD_NAMES.session_load, &req);
         self.pending.insert(
             id,
-            PendingRpc::LoadSession {
+            PendingRpc::LoadSession(LoadSessionContext {
                 thread_id: thread_id.to_string(),
                 turn,
                 session_id: sid.to_string(),
                 cwd: cwd.to_string(),
                 mcp_servers: mcp_servers.to_vec(),
                 epoch: cur_epoch,
-            },
+            }),
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn load_session_history(
@@ -778,7 +731,7 @@ impl Harness for AcpHarness {
                 session_id: session_id.to_string(),
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
         true
     }
 
@@ -804,7 +757,7 @@ impl Harness for AcpHarness {
                 turn,
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn steer(
@@ -834,7 +787,7 @@ impl Harness for AcpHarness {
                 steer,
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn cancel_session(&mut self, session_id: &str) {
@@ -844,7 +797,7 @@ impl Harness for AcpHarness {
         let cancel = CancelNotification::new(SessionId::new(session_id.to_string()));
         self.transport
             .send_notification(AGENT_METHOD_NAMES.session_cancel, &cancel);
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn answer_permission(&mut self, handle: u64, answer: Option<&str>) -> bool {
@@ -865,7 +818,7 @@ impl Harness for AcpHarness {
         };
         self.transport
             .send_result_response(permission.rpc_id, RequestPermissionResponse::new(outcome));
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
         true
     }
 
@@ -881,7 +834,7 @@ impl Harness for AcpHarness {
         let req = NewSessionRequest::new(PathBuf::from(cwd));
         let id = self.transport.send_request(AGENT_METHOD_NAMES.session_new, &req);
         self.pending.insert(id, PendingRpc::ProbeModels);
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn probe_efforts(&mut self, cwd: &str, model: &str) {
@@ -896,7 +849,7 @@ impl Harness for AcpHarness {
                 model: model.to_string(),
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn take_new_probe_sessions(&mut self) -> Vec<String> {
@@ -922,7 +875,7 @@ impl Harness for AcpHarness {
                 model: model.to_string(),
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn set_session_mode(&mut self, thread_id: &str, turn: Option<u64>, session_id: &str, mode: &str) {
@@ -945,7 +898,7 @@ impl Harness for AcpHarness {
                 mode: mode.to_string(),
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn set_session_effort(&mut self, thread_id: &str, turn: u64, session_id: &str, effort: &str) {
@@ -971,7 +924,7 @@ impl Harness for AcpHarness {
                 effort: effort.to_string(),
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
     }
 
     fn is_listing_sessions(&self) -> bool {
@@ -1002,7 +955,7 @@ impl Harness for AcpHarness {
                 prev_cursor: None,
             },
         );
-        let _ = self.transport.on_writable();
+        let _ = self.transport.process.on_writable();
         true
     }
 

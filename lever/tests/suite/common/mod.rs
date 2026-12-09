@@ -1,50 +1,82 @@
 //! Shared subprocess and harness helpers for Lever integration tests.
-#![allow(dead_code)]
 
-pub mod fake_fulcrum;
-pub mod fake_harness;
-pub mod fake_root_helper;
+pub(crate) mod fake_fulcrum;
+#[expect(
+    dead_code,
+    reason = "the root helper these tests stand in says yes to every ask; the answers it can also give are for tests/in_process"
+)]
+#[path = "../../shared/fake_root_helper.rs"]
+pub(crate) mod fake_root_helper;
+#[path = "../../shared/four_kind_crowbar.rs"]
+pub(crate) mod four_kind_crowbar;
+#[path = "../../shared/sources.rs"]
+mod sources;
+#[path = "../../shared/temp_dir.rs"]
+mod temp_dir;
+
+pub(crate) use temp_dir::TempDir;
 
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime};
 
-pub const BIN: &str = env!("CARGO_BIN_EXE_crowbar-lever");
+pub(crate) const BIN: &str = env!("CARGO_BIN_EXE_crowbar-lever");
 
-pub const STUB_BIN: &str = env!("CARGO_BIN_EXE_crowbar-stub-harness");
-
-pub const MAX_FRAME: usize = 4 * 1024 * 1024;
-
-pub struct TempDir(pub PathBuf);
-
-impl TempDir {
-    pub fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let base = std::env::temp_dir();
-        let root = if base.as_os_str().len() > 48 {
-            PathBuf::from("/tmp")
-        } else {
-            base
-        };
-        let path = root.join(format!("cl-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
+pub(crate) fn stub_bin() -> &'static str {
+    static BUILT: OnceLock<String> = OnceLock::new();
+    BUILT.get_or_init(|| built_example("crowbar-stub-harness"))
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+pub(crate) fn stub_claude_bin() -> &'static str {
+    static BUILT: OnceLock<String> = OnceLock::new();
+    BUILT.get_or_init(|| built_example("crowbar-stub-claude"))
 }
 
-pub struct RunningLever {
+const BUILD_EXAMPLES: &str = "cargo build --locked -p crowbar-lever --examples";
+
+fn built_example(name: &str) -> String {
+    let built = Path::new(BIN)
+        .parent()
+        .expect("crowbar-lever lives in target/<profile>")
+        .join("examples")
+        .join(name);
+    let built_at = std::fs::metadata(&built)
+        .and_then(|file| file.modified())
+        .unwrap_or_else(|err| panic!("{} is missing ({err}): run `{BUILD_EXAMPLES}`", built.display()));
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let changed_at = [examples.join(name), examples.join(format!("{name}.rs"))]
+        .iter()
+        .filter_map(|source| newest_change(source))
+        .max()
+        .unwrap_or_else(|| panic!("{} holds no source for the example {name}", examples.display()));
+    assert!(
+        changed_at <= built_at,
+        "{} is older than its source under {}: run `{BUILD_EXAMPLES}`",
+        built.display(),
+        examples.display()
+    );
+    built.to_str().expect("the target directory's path is UTF-8").to_owned()
+}
+
+fn newest_change(source: &Path) -> Option<SystemTime> {
+    let file = std::fs::metadata(source).ok()?;
+    if !file.is_dir() {
+        return file.modified().ok();
+    }
+    std::fs::read_dir(source)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| newest_change(&entry.path()))
+        .max()
+}
+
+pub(crate) const MAX_FRAME: usize = 4 * 1024 * 1024;
+
+pub(crate) struct RunningLever {
     pub child: Option<Child>,
     pub state: PathBuf,
     pub surface: PathBuf,
@@ -52,14 +84,20 @@ pub struct RunningLever {
 }
 
 impl RunningLever {
-    pub fn start(dir: &Path, shell_uid: u32, person_uid: u32) -> Self {
+    pub(crate) fn start(dir: &Path, shell_uid: u32, person_uid: u32) -> Self {
         Self::start_with_extra(dir, shell_uid, person_uid, &[])
     }
 
-    pub fn start_with_stub(dir: &Path, uid: u32, script: &Path, log: Option<&Path>, idle_ms: Option<u64>) -> Self {
+    pub(crate) fn start_with_stub(
+        dir: &Path,
+        uid: u32,
+        script: &Path,
+        log: Option<&Path>,
+        idle_ms: Option<u64>,
+    ) -> Self {
         let mut extra: Vec<String> = vec![
             "--harness".into(),
-            STUB_BIN.into(),
+            stub_bin().into(),
             "--harness-name".into(),
             "Stub".into(),
             "--harness-arg".into(),
@@ -80,11 +118,17 @@ impl RunningLever {
         Self::start_with_extra(dir, uid, uid, &extra)
     }
 
-    pub fn start_with_extra(dir: &Path, shell_uid: u32, person_uid: u32, extra: &[String]) -> Self {
+    pub(crate) fn start_with_extra(dir: &Path, shell_uid: u32, person_uid: u32, extra: &[String]) -> Self {
         Self::start_with_env(dir, shell_uid, person_uid, extra, &[])
     }
 
-    pub fn start_with_env(dir: &Path, shell_uid: u32, person_uid: u32, extra: &[String], env: &[(&str, &str)]) -> Self {
+    pub(crate) fn start_with_env(
+        dir: &Path,
+        shell_uid: u32,
+        person_uid: u32,
+        extra: &[String],
+        env: &[(&str, &str)],
+    ) -> Self {
         let mut has_settings_flag = false;
         let mut filtered_extra = Vec::new();
         let mut harness_program: Option<String> = None;
@@ -194,7 +238,13 @@ impl RunningLever {
 
     /// Starts Lever without translating legacy `--harness` flags (used by
     /// tests that pass `--settings` directly or omit it for fresh-install defaults).
-    pub fn start_raw(dir: &Path, shell_uid: u32, person_uid: u32, extra: &[String], env: &[(&str, &str)]) -> Self {
+    pub(crate) fn start_raw(
+        dir: &Path,
+        shell_uid: u32,
+        person_uid: u32,
+        extra: &[String],
+        env: &[(&str, &str)],
+    ) -> Self {
         let state = dir.join("state");
         let surface_dir = dir.join("surface-dir");
         let person_dir = dir.join("person-dir");
@@ -250,7 +300,7 @@ impl RunningLever {
         running
     }
 
-    pub fn wait_for_sockets(&mut self) {
+    pub(crate) fn wait_for_sockets(&mut self) {
         let start_marker = format!("start: process {},", self.pid());
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
@@ -277,28 +327,28 @@ impl RunningLever {
         panic!("timed out waiting for Lever sockets");
     }
 
-    pub fn pid(&self) -> u32 {
+    pub(crate) fn pid(&self) -> u32 {
         self.child.as_ref().unwrap().id()
     }
 
-    pub fn signal(&self, sig: libc::c_int) {
+    pub(crate) fn signal(&self, sig: libc::c_int) {
         let pid = self.pid() as libc::pid_t;
         // SAFETY: sending a signal to our own child process.
         assert_eq!(unsafe { libc::kill(pid, sig) }, 0);
     }
 
-    pub fn wait(&mut self) -> std::process::ExitStatus {
+    pub(crate) fn wait(&mut self) -> std::process::ExitStatus {
         self.child.take().unwrap().wait().unwrap()
     }
 
-    pub fn kill_and_wait(&mut self) {
+    pub(crate) fn kill_and_wait(&mut self) {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
     }
 
-    pub fn log_text(&self) -> String {
+    pub(crate) fn log_text(&self) -> String {
         std::fs::read_to_string(self.state.join("lever.log")).unwrap_or_default()
     }
 }
@@ -309,12 +359,12 @@ impl Drop for RunningLever {
     }
 }
 
-pub fn my_uid() -> u32 {
+pub(crate) fn my_uid() -> u32 {
     // SAFETY: getuid cannot fail.
     unsafe { libc::getuid() }
 }
 
-pub fn encode_frame(msg: &Value) -> Vec<u8> {
+pub(crate) fn encode_frame(msg: &Value) -> Vec<u8> {
     let body = serde_json::to_vec(msg).unwrap();
     let mut out = Vec::with_capacity(4 + body.len());
     out.extend_from_slice(&(body.len() as u32).to_be_bytes());
@@ -322,28 +372,16 @@ pub fn encode_frame(msg: &Value) -> Vec<u8> {
     out
 }
 
-pub fn write_frame(stream: &mut UnixStream, msg: &Value) -> io::Result<()> {
+pub(crate) fn write_frame(stream: &mut UnixStream, msg: &Value) -> io::Result<()> {
     stream.write_all(&encode_frame(msg))
 }
 
-/// Reads a raw JSON frame without asserting Lever server-message conformance
-/// (used by mock peer servers such as the fake Fulcrum listener).
-pub fn read_raw_frame(stream: &mut UnixStream) -> io::Result<Value> {
-    let mut header = [0u8; 4];
-    stream.read_exact(&mut header)?;
-    let len = u32::from_be_bytes(header) as usize;
-    assert!(len <= MAX_FRAME, "unexpectedly large frame: {len}");
-    let mut body = vec![0u8; len];
-    stream.read_exact(&mut body)?;
-    Ok(serde_json::from_slice(&body).unwrap())
-}
-
-pub fn read_frame(stream: &mut UnixStream) -> io::Result<Value> {
+pub(crate) fn read_frame(stream: &mut UnixStream) -> io::Result<Value> {
     read_frame_up_to(stream, MAX_FRAME)
 }
 
-fn assert_lenient_lists_preserved(raw: &Value, parsed: &crowbar_ipc::protocol::ServerMessage) {
-    use crowbar_ipc::protocol::{Event, Offer, Reply, ServerMessage};
+fn assert_lenient_lists_preserved(raw: &Value, parsed: &crowbar_protocol::lever::ServerMessage) {
+    use crowbar_protocol::lever::{Event, Offer, Reply, ServerMessage};
 
     fn array_len(val: &Value, key: &str) -> usize {
         val.get(key).and_then(Value::as_array).map_or(0, Vec::len)
@@ -442,7 +480,7 @@ fn assert_lenient_lists_preserved(raw: &Value, parsed: &crowbar_ipc::protocol::S
     }
 }
 
-pub fn read_frame_up_to(stream: &mut UnixStream, limit: usize) -> io::Result<Value> {
+pub(crate) fn read_frame_up_to(stream: &mut UnixStream, limit: usize) -> io::Result<Value> {
     let mut header = [0u8; 4];
     stream.read_exact(&mut header)?;
     let len = u32::from_be_bytes(header) as usize;
@@ -451,8 +489,8 @@ pub fn read_frame_up_to(stream: &mut UnixStream, limit: usize) -> io::Result<Val
     stream.read_exact(&mut body)?;
     let value: Value = serde_json::from_slice(&body).unwrap();
     if !crowbar_ipc::frames::states_version(&body, crowbar_ipc::frames::VERSION_1) {
-        let parsed = crowbar_ipc::protocol::ServerMessage::try_from_value(&value)
-            .unwrap_or_else(|err| panic!("Lever emitted frame outside crowbar_ipc::protocol: {err}: {value}"));
+        let parsed = crowbar_protocol::lever::ServerMessage::try_from_value(&value)
+            .unwrap_or_else(|err| panic!("Lever emitted frame outside crowbar_protocol::lever: {err}: {value}"));
         assert!(
             !parsed.is_unknown(),
             "Lever emitted unrecognized protocol variant: {value}"
@@ -462,14 +500,14 @@ pub fn read_frame_up_to(stream: &mut UnixStream, limit: usize) -> io::Result<Val
     Ok(value)
 }
 
-pub fn connect(path: &Path) -> UnixStream {
+pub(crate) fn connect(path: &Path) -> UnixStream {
     let stream = UnixStream::connect(path).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
     stream
 }
 
-pub fn handshake(path: &Path) -> UnixStream {
+pub(crate) fn handshake(path: &Path) -> UnixStream {
     let mut stream = connect(path);
     write_frame(&mut stream, &json!({ "version": 1 })).unwrap();
     let reply = read_frame(&mut stream).unwrap();
@@ -481,7 +519,7 @@ pub fn handshake(path: &Path) -> UnixStream {
 /// stall, and returns how many bytes went out. A write that takes part of a
 /// request is carried on from where it stopped, so what the peer sent is
 /// always whole requests and the start of one more.
-pub fn send_until_stalled(peer: &mut UnixStream, request: &[u8]) -> usize {
+pub(crate) fn send_until_stalled(peer: &mut UnixStream, request: &[u8]) -> usize {
     peer.set_write_timeout(Some(Duration::from_millis(500))).unwrap();
     let chunk: Vec<u8> = request.iter().copied().cycle().take(request.len() * 2048).collect();
     let mut sent = 0;
@@ -498,7 +536,7 @@ pub fn send_until_stalled(peer: &mut UnixStream, request: &[u8]) -> usize {
     }
 }
 
-pub fn assert_closed_without_reply(mut stream: UnixStream) {
+pub(crate) fn assert_closed_without_reply(mut stream: UnixStream) {
     let mut buf = [0u8; 64];
     match stream.read(&mut buf) {
         Ok(0) => {}
@@ -507,14 +545,14 @@ pub fn assert_closed_without_reply(mut stream: UnixStream) {
     }
 }
 
-pub fn write_script(dir: &Path, script: &Value) -> PathBuf {
+pub(crate) fn write_script(dir: &Path, script: &Value) -> PathBuf {
     let path = dir.join("script.json");
     std::fs::write(&path, serde_json::to_string(script).unwrap()).unwrap();
     path
 }
 
 /// Reads frames until one is what is looked for, and returns it.
-pub fn read_until(peer: &mut UnixStream, mut found: impl FnMut(&Value) -> bool) -> Value {
+pub(crate) fn read_until(peer: &mut UnixStream, mut found: impl FnMut(&Value) -> bool) -> Value {
     loop {
         let frame = read_frame(peer).unwrap();
         if found(&frame) {
@@ -524,7 +562,7 @@ pub fn read_until(peer: &mut UnixStream, mut found: impl FnMut(&Value) -> bool) 
 }
 
 /// Sends a message, to a thread or to begin one, and returns the thread and the turn.
-pub fn send(peer: &mut UnixStream, thread: Option<&str>, text: &str) -> (String, u64) {
+pub(crate) fn send(peer: &mut UnixStream, thread: Option<&str>, text: &str) -> (String, u64) {
     write_frame(
         peer,
         &json!({ "op": "send", "thread": thread, "text": text, "cwd": "/tmp" }),
@@ -539,7 +577,7 @@ pub fn send(peer: &mut UnixStream, thread: Option<&str>, text: &str) -> (String,
 }
 
 /// Reads a turn's events to its end, and returns them with the end last.
-pub fn turn_events(peer: &mut UnixStream, thread: &str, turn: u64) -> Vec<Value> {
+pub(crate) fn turn_events(peer: &mut UnixStream, thread: &str, turn: u64) -> Vec<Value> {
     let mut events = Vec::new();
     loop {
         let frame = read_frame(peer).unwrap();
@@ -556,7 +594,7 @@ pub fn turn_events(peer: &mut UnixStream, thread: &str, turn: u64) -> Vec<Value>
     }
 }
 
-pub fn text_of(events: &[Value]) -> String {
+pub(crate) fn text_of(events: &[Value]) -> String {
     events
         .iter()
         .filter(|event| event["event"] == "text")
@@ -564,12 +602,12 @@ pub fn text_of(events: &[Value]) -> String {
         .collect()
 }
 
-pub fn resume(peer: &mut UnixStream, thread: &str) -> Value {
+pub(crate) fn resume(peer: &mut UnixStream, thread: &str) -> Value {
     write_frame(peer, &json!({ "op": "resume", "thread": thread })).unwrap();
     read_until(peer, |frame| frame.get("reply").is_some())
 }
 
-pub fn wait_until(what: &str, mut met: impl FnMut() -> bool) {
+pub(crate) fn wait_until(what: &str, mut met: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !met() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -579,21 +617,14 @@ pub fn wait_until(what: &str, mut met: impl FnMut() -> bool) {
 
 /// Has `thread`'s harness end at once so the next turn on `thread` starts a
 /// new harness process.
-pub fn end_thread_harness(peer: &mut UnixStream, thread: &str) {
+pub(crate) fn end_thread_harness(peer: &mut UnixStream, thread: &str) {
     let (_, turn) = send(peer, Some(thread), "restart the harness");
     let events = turn_events(peer, thread, turn);
     assert_eq!(events.last().unwrap()["event"], "interrupted", "{events:?}");
 }
 
-/// Has a new thread's harness end at once.
-pub fn end_the_harness(peer: &mut UnixStream) {
-    let (thread, turn) = send(peer, None, "restart the harness");
-    let events = turn_events(peer, &thread, turn);
-    assert_eq!(events.last().unwrap()["event"], "interrupted");
-}
-
 /// Has the database refuse a kind of write until the trigger is dropped.
-pub fn refuse_writes(db: &rusqlite::Connection, what: &str) {
+pub(crate) fn refuse_writes(db: &rusqlite::Connection, what: &str) {
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     db.execute_batch(&format!(
         "CREATE TRIGGER refused BEFORE {what} BEGIN SELECT RAISE(ABORT, 'refused by the test'); END"
@@ -602,10 +633,10 @@ pub fn refuse_writes(db: &rusqlite::Connection, what: &str) {
 }
 
 /// Lever's arguments for the stub harness with `script`, its log, and more.
-pub fn stub_args(script: &Path, log: &Path, more: &[&str]) -> Vec<String> {
+pub(crate) fn stub_args(script: &Path, log: &Path, more: &[&str]) -> Vec<String> {
     let mut args: Vec<String> = [
         "--harness",
-        STUB_BIN,
+        stub_bin(),
         "--harness-name",
         "OpenCode",
         "--harness-arg",
@@ -619,19 +650,19 @@ pub fn stub_args(script: &Path, log: &Path, more: &[&str]) -> Vec<String> {
     ]
     .map(str::to_string)
     .to_vec();
-    args.extend(more.iter().map(|s| s.to_string()));
+    args.extend(more.iter().map(std::string::ToString::to_string));
     args
 }
 
 /// Sends `op` and reads frames until its reply, which it returns.
-pub fn ask_lever(peer: &mut UnixStream, op: Value) -> Value {
+pub(crate) fn ask_lever(peer: &mut UnixStream, op: Value) -> Value {
     write_frame(peer, &op).unwrap();
     read_until(peer, |f| f.get("reply").is_some())
 }
 
 /// The answers the stub harness gave Lever's requests, in its log: the
 /// option each chose, or `cancelled`.
-pub fn stub_heard(log: &Path) -> Vec<String> {
+pub(crate) fn stub_heard(log: &Path) -> Vec<String> {
     std::fs::read_to_string(log)
         .unwrap_or_default()
         .lines()
@@ -648,7 +679,7 @@ pub fn stub_heard(log: &Path) -> Vec<String> {
 }
 
 /// The modes Lever set on the stub's sessions, in its log, as the harness's values.
-pub fn stub_modes_set(log: &Path) -> Vec<String> {
+pub(crate) fn stub_modes_set(log: &Path) -> Vec<String> {
     std::fs::read_to_string(log)
         .unwrap_or_default()
         .lines()
@@ -658,7 +689,7 @@ pub fn stub_modes_set(log: &Path) -> Vec<String> {
         .collect()
 }
 
-pub fn ask_script(dir: &Path) -> PathBuf {
+pub(crate) fn ask_script(dir: &Path) -> PathBuf {
     write_script(
         dir,
         &json!({
@@ -690,7 +721,7 @@ pub fn ask_script(dir: &Path) -> PathBuf {
 }
 
 /// Whether a process runs, and is not a zombie.
-pub fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .ok()
         .and_then(|stat| stat.rfind(')').map(|at| stat[at + 1..].trim_start().starts_with('Z')))
@@ -699,7 +730,7 @@ pub fn alive(pid: u32) -> bool {
 
 /// What the stub harness was asked to set of `config` on its sessions, in its
 /// log, in order.
-pub fn stub_config_set(log: &Path, config: &str) -> Vec<String> {
+pub(crate) fn stub_config_set(log: &Path, config: &str) -> Vec<String> {
     std::fs::read_to_string(log)
         .unwrap_or_default()
         .lines()
@@ -710,7 +741,7 @@ pub fn stub_config_set(log: &Path, config: &str) -> Vec<String> {
 }
 
 /// The prompts the stub harness was sent, in its log, each as one text.
-pub fn stub_prompts(log: &Path) -> Vec<String> {
+pub(crate) fn stub_prompts(log: &Path) -> Vec<String> {
     std::fs::read_to_string(log)
         .unwrap_or_default()
         .lines()
@@ -729,10 +760,10 @@ pub fn stub_prompts(log: &Path) -> Vec<String> {
 }
 
 /// Lever's arguments for the stub harness with `script`, and `more`.
-pub fn stub_extra(script: &Path, more: &[&str]) -> Vec<String> {
+pub(crate) fn stub_extra(script: &Path, more: &[&str]) -> Vec<String> {
     let mut extra: Vec<String> = [
         "--harness",
-        STUB_BIN,
+        stub_bin(),
         "--harness-name",
         "Stub",
         "--harness-arg",
@@ -742,12 +773,12 @@ pub fn stub_extra(script: &Path, more: &[&str]) -> Vec<String> {
     ]
     .map(str::to_string)
     .to_vec();
-    extra.extend(more.iter().map(|s| s.to_string()));
+    extra.extend(more.iter().map(std::string::ToString::to_string));
     extra
 }
 
 /// The harness's JSON-RPC traffic as the stub logged what it was sent.
-pub fn rpc_sent(log: &Path) -> Vec<Value> {
+pub(crate) fn rpc_sent(log: &Path) -> Vec<Value> {
     std::fs::read_to_string(log)
         .unwrap_or_default()
         .lines()
@@ -807,4 +838,26 @@ fn lever_subprocesses_isolate_host_opencode_and_keyring_env() {
         }
     }
     assert!(checked >= 4, "expected at least 4 Lever spawn sites, found {checked}");
+}
+
+#[test]
+fn no_test_here_runs_code_of_levers_that_waits_for_this_programs_children() {
+    let library = concat!("crowbar_", "lever");
+    let waits_for_none = ["::keyring::", "::probe::", "::settings::", "::sys::ProcEvent"];
+    let sources = sources::rust_sources(&["tests/suite", "tests/shared"]);
+    assert!(sources.len() >= 4, "found {} source files", sources.len());
+    for (path, source) in sources {
+        for (at, _) in source.match_indices(library) {
+            let named = &source[at + library.len()..];
+            assert!(
+                waits_for_none.iter().any(|part| named.starts_with(part)),
+                "{} names {library}{}: Lever's service, run in a test program, waits for every ended child of that \
+                 program and so takes the Lever another test here started and is about to wait for. A test that runs \
+                 Lever's own code is one of tests/in_process; if what is named waits for no child but its own, add \
+                 it to this test's list.",
+                path.display(),
+                named.lines().next().unwrap_or_default(),
+            );
+        }
+    }
 }

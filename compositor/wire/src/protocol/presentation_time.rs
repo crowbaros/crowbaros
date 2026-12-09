@@ -3,7 +3,7 @@
 
 //! The `presentation_time` protocol.
 
-#![allow(unused_imports, clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception)]
+#![allow(unused_imports, clippy::large_enum_variant, clippy::match_single_binding, clippy::module_inception, reason = "generated Wayland protocol bindings")]
 
 use crate::codec::{ArgInfo, ArgKind, ArgReader, ArgWriter, DecodeError, DynamicNewId, Encode, Fixed, InterfaceInfo, MessageInfo, NewId, ObjectId};
 use std::os::fd::OwnedFd;
@@ -66,7 +66,7 @@ pub mod wp_presentation {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -112,7 +112,7 @@ pub mod wp_presentation {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 
@@ -158,7 +158,7 @@ pub mod wp_presentation_feedback {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Request::encode(self, out)
+            Request::encode(self, out);
         }
     }
 
@@ -238,7 +238,7 @@ pub mod wp_presentation_feedback {
         }
 
         fn encode(self, out: &mut ArgWriter) {
-            Event::encode(self, out)
+            Event::encode(self, out);
         }
     }
 

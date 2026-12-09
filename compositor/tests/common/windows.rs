@@ -1,6 +1,6 @@
 //! A real client of `crowbar_windows_v1` (ADR 0057), on the person's actions
 //! socket or on a thread's socket, as the `crowbar` command is.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "not all integration binaries use every helper")]
 
 use std::{
     path::Path,
@@ -22,7 +22,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One window, as a list gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ListedWindow {
+pub(crate) struct ListedWindow {
     pub id: String,
     pub app_id: String,
     pub title: String,
@@ -33,21 +33,21 @@ pub struct ListedWindow {
 
 /// What a list answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Listed {
+pub(crate) enum Listed {
     Windows { workspace: u32, windows: Vec<ListedWindow> },
     Refused { reason: u32, message: String },
 }
 
 /// What an action answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Answer {
+pub(crate) enum Answer {
     Done,
     Refused { reason: u32, message: String },
 }
 
 impl Answer {
     /// The refusal's reason by name, or `done`.
-    pub fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         use crowbar_windows_op_v1::reason;
         match self {
             Answer::Done => "done",
@@ -62,14 +62,14 @@ impl Answer {
     }
 }
 
-pub struct WindowsClient {
+pub(crate) struct WindowsClient {
     raw: RawWayland,
     windows: u32,
 }
 
 impl WindowsClient {
     /// Connects, and binds `crowbar_windows_v1`.
-    pub fn connect(path: &Path) -> Result<Self, WireFailure> {
+    pub(crate) fn connect(path: &Path) -> Result<Self, WireFailure> {
         let mut raw = RawWayland::connect(path)?;
         Self::sync(&mut raw)?;
         let windows = raw.bind_global(crowbar_windows_v1::NAME, crowbar_windows_v1::VERSION)?;
@@ -77,10 +77,10 @@ impl WindowsClient {
     }
 
     /// The globals a client of `path` is offered.
-    pub fn globals_at(path: &Path) -> Result<Vec<String>, WireFailure> {
+    pub(crate) fn globals_at(path: &Path) -> Result<Vec<String>, WireFailure> {
         let mut raw = RawWayland::connect(path)?;
         Self::sync(&mut raw)?;
-        Ok(raw.globals.iter().map(|global| global.interface.clone()).collect())
+        Ok(raw.globals().iter().map(|global| global.interface.clone()).collect())
     }
 
     fn sync(raw: &mut RawWayland) -> Result<(), WireFailure> {
@@ -102,7 +102,7 @@ impl WindowsClient {
         }
     }
 
-    pub fn list(&mut self) -> Result<Listed, WireFailure> {
+    pub(crate) fn list(&mut self) -> Result<Listed, WireFailure> {
         let id = self.raw.alloc_id();
         self.raw
             .send(self.windows, crowbar_windows_v1::Request::List { id: NewId(id) })?;
@@ -168,7 +168,7 @@ impl WindowsClient {
         }
     }
 
-    pub fn show_workspace(&mut self, workspace: u32) -> Result<Answer, WireFailure> {
+    pub(crate) fn show_workspace(&mut self, workspace: u32) -> Result<Answer, WireFailure> {
         let id = self.raw.alloc_id();
         self.raw.send(
             self.windows,
@@ -180,7 +180,7 @@ impl WindowsClient {
         self.answer(id)
     }
 
-    pub fn move_window(&mut self, window: &str, workspace: u32) -> Result<Answer, WireFailure> {
+    pub(crate) fn move_window(&mut self, window: &str, workspace: u32) -> Result<Answer, WireFailure> {
         let id = self.raw.alloc_id();
         self.raw.send(
             self.windows,
@@ -193,7 +193,7 @@ impl WindowsClient {
         self.answer(id)
     }
 
-    pub fn focus_window(&mut self, window: &str) -> Result<Answer, WireFailure> {
+    pub(crate) fn focus_window(&mut self, window: &str) -> Result<Answer, WireFailure> {
         let id = self.raw.alloc_id();
         self.raw.send(
             self.windows,
@@ -205,7 +205,7 @@ impl WindowsClient {
         self.answer(id)
     }
 
-    pub fn close_window(&mut self, window: &str) -> Result<Answer, WireFailure> {
+    pub(crate) fn close_window(&mut self, window: &str) -> Result<Answer, WireFailure> {
         let id = self.raw.alloc_id();
         self.raw.send(
             self.windows,
@@ -218,7 +218,7 @@ impl WindowsClient {
     }
 
     /// Says a thread is about to start an app (version 2).
-    pub fn starting_app(&mut self) -> Result<Answer, WireFailure> {
+    pub(crate) fn starting_app(&mut self) -> Result<Answer, WireFailure> {
         let id = self.raw.alloc_id();
         self.raw
             .send(self.windows, crowbar_windows_v1::Request::StartingApp { id: NewId(id) })?;

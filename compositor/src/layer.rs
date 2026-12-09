@@ -19,54 +19,21 @@ use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::{zwlr_layer_shell_v1, z
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     geometry::Rect,
-    surface::{Role, SurfaceId},
+    model::{
+        ids::{ClientId, SurfaceId},
+        layer::{LayerSurface, Placement},
+        surface::Role,
+    },
 };
 
 /// The `zwlr_layer_shell_v1` version Fulcrum offers.
-pub const LAYER_SHELL_VERSION: u32 = 4;
+pub(crate) const LAYER_SHELL_VERSION: u32 = 4;
+
+pub(crate) const CAPTURE_NAMESPACE: &str = "crowbaros-capture";
 
 use zwlr_layer_surface_v1::anchor as edge;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Placement {
-    size: (u32, u32),
-    anchor: u32,
-    exclusive_zone: i32,
-    /// Top, right, bottom, left.
-    margin: (i32, i32, i32, i32),
-    keyboard: u32,
-    layer: u32,
-}
-
-pub(crate) struct LayerSurface {
-    pub surface: SurfaceId,
-    pub client: ClientId,
-    pub object: u32,
-    pub output: u64,
-    pub namespace: String,
-    pending: Placement,
-    current: Placement,
-    /// Where it is on the desktop, from the last arrangement.
-    pub rect: Rect,
-    sent: Vec<u32>,
-    configured: bool,
-    initial_commit: bool,
-    pub mapped: bool,
-}
-
-impl LayerSurface {
-    /// Whether it takes the keyboard when clicked.
-    pub fn takes_keys(&self) -> bool {
-        self.current.keyboard != zwlr_layer_surface_v1::keyboard_interactivity::NONE
-    }
-
-    /// Which of the four layers it is in.
-    pub fn layer(&self) -> u32 {
-        self.current.layer
-    }
-}
 
 impl State {
     pub(crate) fn layer_shell_request(
@@ -93,10 +60,7 @@ impl State {
                 format!("unknown layer {layer}"),
             ));
         }
-        let surface_id = match self.clients[&client_id].objects[&surface.0].kind {
-            ObjectKind::Surface(surface) => surface,
-            _ => unreachable!("the dispatch checked the argument's interface"),
-        };
+        let surface_id = self.checked_surface(client_id, surface);
         if self.surfaces[&surface_id].role != Role::None {
             return Err(fail(
                 zwlr_layer_shell_v1::error::ROLE,
@@ -110,21 +74,21 @@ impl State {
             ));
         }
         let output = match output {
-            Some(output) => match self.clients[&client_id].objects[&output.0].kind {
+            Some(output) => match self.connected_client(client_id).objects[&output.0].kind {
                 ObjectKind::Output(number) => number,
                 _ => unreachable!("the dispatch checked the argument's interface"),
             },
             // Default `None` output to the summon/first output; close immediately if none exist.
-            None if namespace == "crowbaros-capture" => self
+            None if namespace == CAPTURE_NAMESPACE => self
                 .screenshot_output
                 .take()
-                .filter(|number| self.outputs.iter().any(|output| output.number == *number))
+                .filter(|number| self.outputs().iter().any(|output| output.number == *number))
                 .unwrap_or(0),
             None if namespace == crate::agent::AGENT_NAMESPACE => self.output_for_agent_surface().unwrap_or(0),
             None if namespace == crate::agent::MARK_NAMESPACE => self.output_for_mark_overlay().unwrap_or(0),
-            None => self.outputs.first().map_or(0, |output| output.number),
+            None => self.outputs().first().map_or(0, |output| output.number),
         };
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(
             id,
             Cow::Borrowed(zwlr_layer_surface_v1::NAME),
@@ -132,7 +96,9 @@ impl State {
             version,
             ObjectKind::Layer(surface_id),
         )?;
-        self.surfaces.get_mut(&surface_id).expect("exists").role = Role::Layer;
+        if let Some(surface) = self.find_surface_mut(surface_id) {
+            surface.role = Role::Layer;
+        }
         let placement = Placement {
             layer,
             ..Default::default()
@@ -161,32 +127,6 @@ impl State {
         self.layers.iter_mut().find(|layer| layer.surface == surface)
     }
 
-    pub(crate) fn layer_of(&self, surface: SurfaceId) -> Option<&LayerSurface> {
-        self.layers.iter().find(|layer| layer.surface == surface)
-    }
-
-    /// Layers that still have a client and an output to receive input on.
-    pub(crate) fn mapped_layers(&self) -> impl Iterator<Item = &LayerSurface> {
-        self.layers.iter().filter(|layer| {
-            layer.mapped
-                && self.clients.contains_key(&layer.client)
-                && self.outputs.iter().any(|output| output.number == layer.output)
-        })
-    }
-
-    /// The topmost exclusive layer above the windows. Later layers of the
-    /// same kind are drawn above earlier ones and also take precedence here.
-    pub(crate) fn exclusive_layer_keyboard_focus(&self) -> Option<SurfaceId> {
-        self.mapped_layers()
-            .filter(|layer| {
-                layer.layer() >= zwlr_layer_shell_v1::layer::TOP
-                    && layer.current.keyboard == zwlr_layer_surface_v1::keyboard_interactivity::EXCLUSIVE
-                    && !self.is_lock_screen(layer.surface)
-            })
-            .max_by_key(|layer| layer.layer())
-            .map(|layer| layer.surface)
-    }
-
     pub(crate) fn layer_surface_request(
         &mut self,
         object: u32,
@@ -205,7 +145,7 @@ impl State {
         }
         if let Request::GetPopup { popup } = request {
             let client = self.layer_of(surface).map(|layer| layer.client);
-            let popup_surface = client.and_then(|client| match self.clients[&client].objects[&popup.0].kind {
+            let popup_surface = client.and_then(|client| match self.connected_client(client).objects[&popup.0].kind {
                 ObjectKind::Popup(popup) => Some(popup),
                 _ => None,
             });
@@ -271,8 +211,7 @@ impl State {
     /// the output is arranged again, and the first commit is configured.
     pub(crate) fn layer_committed(&mut self, surface: SurfaceId) -> Result<(), ProtocolError> {
         let has_buffer = self
-            .surfaces
-            .get(&surface)
+            .surface(surface)
             .is_some_and(|surface| surface.current.content.is_some());
         let Some(layer) = self.layer_mut(surface) else {
             return Ok(());
@@ -332,8 +271,8 @@ impl State {
             self.drop_focus_from(surface);
             self.shares_agent_surface_check();
         } else if focus_changed {
-            if !takes_keys && self.seat.desktop_keyboard_focus == Some(surface) {
-                self.seat.desktop_keyboard_focus = None;
+            if !takes_keys && self.desktop_keyboard_focus() == Some(surface) {
+                self.forget_desktop_keyboard_focus();
             }
             self.refresh_keyboard_focus();
         }
@@ -387,7 +326,7 @@ impl State {
         };
         layer.sent.push(serial);
         let (client, object, rect) = (layer.client, layer.object, layer.rect);
-        if let Some(client) = self.clients.get_mut(&client) {
+        if let Some(client) = self.client_mut(client) {
             client.send(
                 object,
                 zwlr_layer_surface_v1::Event::Configure {
@@ -403,10 +342,10 @@ impl State {
     /// area.
     pub(crate) fn arrange(&mut self, output: u64) {
         let Some(full) = self
-            .outputs
+            .outputs()
             .iter()
             .find(|candidate| candidate.number == output)
-            .map(|o| o.rect())
+            .map(crate::model::output::Output::rect)
         else {
             return;
         };
@@ -428,26 +367,10 @@ impl State {
         self.usable.insert(output, usable);
         self.refit_windows(output);
         self.agent_workspaces_outputs_changed();
-        let windows: Vec<SurfaceId> = self.windows.iter().map(|window| window.surface).collect();
+        let windows: Vec<SurfaceId> = self.window_stack().iter().map(|window| window.surface).collect();
         for surface in windows {
             self.update_outputs_of(surface);
         }
-    }
-
-    /// The desktop rectangle a mapped layer surface covers.
-    pub(crate) fn layer_rect(&self, surface: SurfaceId) -> Option<Rect> {
-        self.layer_of(surface)
-            .filter(|layer| layer.mapped)
-            .map(|layer| layer.rect)
-    }
-
-    /// Every mapped layer surface.
-    pub(crate) fn layer_surfaces(&self) -> Vec<SurfaceId> {
-        self.layers
-            .iter()
-            .filter(|layer| layer.mapped)
-            .map(|layer| layer.surface)
-            .collect()
     }
 
     /// A layer surface is gone, or its client is.
@@ -457,7 +380,7 @@ impl State {
         };
         let layer = self.layers.remove(index);
         self.drag_surface_unmapped(surface);
-        if let Some(surface) = self.surfaces.get_mut(&surface)
+        if let Some(surface) = self.find_surface_mut(surface)
             && surface.role == Role::Layer
         {
             surface.role = Role::None;
@@ -477,7 +400,7 @@ impl State {
         };
         layer.mapped = false;
         let (client, object) = (layer.client, layer.object);
-        if let Some(client) = self.clients.get_mut(&client) {
+        if let Some(client) = self.client_mut(client) {
             client.send(object, zwlr_layer_surface_v1::Event::Closed);
         }
         self.drag_surface_unmapped(surface);
@@ -485,19 +408,8 @@ impl State {
         self.shares_agent_surface_check();
     }
 
-    /// The part of an output that the shell's layers have not reserved, on
-    /// the desktop.
-    pub fn usable_area(&self, output: u64) -> Rect {
-        if let Some(area) = self.usable.get(&output) {
-            return *area;
-        }
-        self.outputs
-            .iter()
-            .find(|candidate| candidate.number == output)
-            .map_or(Rect::default(), |output| output.rect())
-    }
-
     /// Each layer surface's namespace and place, in the order they were made.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn layer_rects_by_namespace(&self) -> Vec<(String, Rect)> {
         self.layers
             .iter()
@@ -572,7 +484,31 @@ fn reserve(usable: Rect, placement: &Placement) -> Rect {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+    use crate::{
+        agent::{AGENT_NAMESPACE, MARK_NAMESPACE},
+        json::{Value, parse_object},
+        lock::LOCK_NAMESPACE,
+    };
+
+    #[test]
+    fn the_layers_fulcrum_knows_by_name_are_the_four_written_once() {
+        let written = parse_object(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/shell-layers/namespaces.json"
+        )))
+        .unwrap();
+        let known = [
+            ("agent", AGENT_NAMESPACE),
+            ("mark", MARK_NAMESPACE),
+            ("lock", LOCK_NAMESPACE),
+            ("capture", CAPTURE_NAMESPACE),
+        ]
+        .map(|(surface, namespace)| (surface.to_string(), Value::String(namespace.to_string())));
+        assert_eq!(written, BTreeMap::from(known));
+    }
 
     fn placement(size: (u32, u32), anchor: u32, zone: i32) -> Placement {
         Placement {

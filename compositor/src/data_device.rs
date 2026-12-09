@@ -7,10 +7,10 @@
 //! and when the selection changes. A drag can drop on any client. The
 //! person's act moves the data.
 
-use std::{borrow::Cow, collections::HashMap};
+use std::borrow::Cow;
 
 use fulcrum_wire::{
-    NewId, ObjectId,
+    NewId,
     protocol::wayland::{wl_data_device, wl_data_device_manager, wl_data_source},
 };
 
@@ -18,13 +18,17 @@ use fulcrum_wire::protocol::wayland::wl_data_offer;
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    drag::{Drag, DragOffer, DragStart},
+    client::{ObjectKind, ProtocolError},
+    drag::{DragStart, EVERY_ACTION},
+    model::{
+        data_device::DataSource,
+        drag::{AgentDrag, Drag, DragOffer},
+        ids::{ClientId, OfferId, SourceId},
+        surface::Role,
+    },
 };
 
-/// Offers one client may hold at once. Past them it is offered nothing more
-/// until it destroys some: a client that never does holds only its own.
-pub const CLIENT_OFFERS: usize = 256;
+pub use crate::model::data_device::CLIENT_OFFERS;
 
 /// The `wl_data_device_manager` version Fulcrum offers.
 pub const DATA_DEVICE_MANAGER_VERSION: u32 = 3;
@@ -32,47 +36,6 @@ pub const DATA_DEVICE_MANAGER_VERSION: u32 = 3;
 pub const SOURCE_MIME_TYPES: usize = 64;
 /// Bytes of MIME types one client's sources may hold in all.
 pub const CLIENT_MIME_BYTES: usize = 64 * 1024;
-
-pub(crate) const EVERY_ACTION: u32 = wl_data_device_manager::dnd_action::COPY
-    | wl_data_device_manager::dnd_action::MOVE
-    | wl_data_device_manager::dnd_action::ASK;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct SourceId(pub u64);
-
-#[derive(Debug)]
-pub(crate) struct DataSource {
-    pub client: ClientId,
-    pub object: u32,
-    pub version: u32,
-    pub mime_types: Vec<String>,
-    pub actions: Option<u32>,
-    /// It was given to a selection or a drag, and may not be given again.
-    pub used: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct OfferId(pub u64);
-
-/// An offer belongs to a single destination.
-#[derive(Debug)]
-pub(crate) struct Offer {
-    pub client: ClientId,
-    pub version: u32,
-    pub source: SourceId,
-    pub drag: Option<DragOffer>,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct DataDevices {
-    pub sources: HashMap<SourceId, DataSource>,
-    next_source: u64,
-    /// The selection: the source a client set last.
-    pub selection: Option<SourceId>,
-    pub offers: HashMap<OfferId, Offer>,
-    next_offer: u64,
-    pub drag: Option<Drag>,
-}
 
 impl State {
     pub(crate) fn data_device_manager_request(
@@ -83,8 +46,7 @@ impl State {
     ) -> Result<(), ProtocolError> {
         match request {
             wl_data_device_manager::Request::CreateDataSource { id } => {
-                self.data.next_source += 1;
-                let source = SourceId(self.data.next_source);
+                let source = self.data.allocate_source_id();
                 self.create_data_object(
                     client_id,
                     id,
@@ -92,7 +54,7 @@ impl State {
                     version,
                     ObjectKind::DataSource(source),
                 )?;
-                self.data.sources.insert(
+                self.data.insert_source(
                     source,
                     DataSource {
                         client: client_id,
@@ -108,13 +70,11 @@ impl State {
                 self.create_data_object(client_id, id, wl_data_device::NAME, version, ObjectKind::DataDevice)?;
                 // Deliver matching selection on creation without exposing human clipboard while an agent holds selection or wire focus.
                 if let Some(agent_thread) = self.agent_selection_holder_for_client(client_id) {
-                    let src = self.agent_input.threads.get(&agent_thread).and_then(|t| t.clipboard);
+                    let src = self.agent_thread(&agent_thread).and_then(|t| t.clipboard);
                     self.offer_specific_source_on(client_id, id.0, src);
                 } else if self.keyboard_client() == Some(client_id) {
                     self.offer_selection_on(client_id, id.0);
-                    self.agent_input
-                        .client_selection_holder
-                        .insert(client_id, crate::agent_input::FocusHolder::Human);
+                    self.person_holds_selection_for(client_id);
                 }
             }
             // A destructor, from a version Fulcrum does not offer.
@@ -132,7 +92,7 @@ impl State {
         kind: ObjectKind,
     ) -> Result<(), ProtocolError> {
         let info = fulcrum_wire::protocol::interface(interface);
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(id, Cow::Borrowed(interface), info, version, kind)
     }
 
@@ -147,13 +107,10 @@ impl State {
         match request {
             wl_data_source::Request::Offer { mime_type } => {
                 let held = self.mime_bytes_held(client_id) + self.primary_mime_bytes_held(client_id);
-                let Some(data) = self.data.sources.get_mut(&source) else {
-                    return Ok(());
-                };
-                if data.mime_types.contains(&mime_type) {
-                    return Ok(());
-                }
-                if data.mime_types.len() >= SOURCE_MIME_TYPES || held + mime_type.len() > CLIENT_MIME_BYTES {
+                if !self
+                    .data
+                    .offer_mime_type(source, mime_type, SOURCE_MIME_TYPES, held, CLIENT_MIME_BYTES)
+                {
                     return Err(ProtocolError {
                         object: 1,
                         code: fulcrum_wire::protocol::wayland::wl_display::error::NO_MEMORY,
@@ -163,11 +120,10 @@ impl State {
                         ),
                     });
                 }
-                data.mime_types.push(mime_type);
             }
             wl_data_source::Request::Destroy => self.forget_source(source),
             wl_data_source::Request::SetActions { dnd_actions } => {
-                let Some(data) = self.data.sources.get_mut(&source) else {
+                let Some(data) = self.data.source(source) else {
                     return Ok(());
                 };
                 if dnd_actions & !EVERY_ACTION != 0 {
@@ -188,7 +144,7 @@ impl State {
                         "the actions of a source are set before it is used".into(),
                     ));
                 }
-                data.actions = Some(dnd_actions);
+                self.data.set_source_actions(source, dnd_actions);
             }
         }
         Ok(())
@@ -205,8 +161,9 @@ impl State {
                 let new = match source {
                     Some(source) => {
                         let source = self.use_source(client_id, object, source)?;
-                        let data = &self.data.sources[&source];
-                        if data.actions.is_some() {
+                        if let Some(data) = self.data.source(source)
+                            && data.actions.is_some()
+                        {
                             return Err(ProtocolError {
                                 object: data.object,
                                 code: wl_data_source::error::INVALID_SOURCE,
@@ -217,7 +174,7 @@ impl State {
                     }
                     None => None,
                 };
-                if !self.clients.contains_key(&client_id) {
+                if !self.client(client_id).is_some() {
                     if let Some(new) = new {
                         self.cancel_source(new);
                     }
@@ -227,7 +184,7 @@ impl State {
                     self.set_agent_clipboard(&thread, new);
                     return Ok(());
                 }
-                let old = std::mem::replace(&mut self.data.selection, new);
+                let old = self.data.replace_selection(new);
                 if let Some(old) = old.filter(|old| Some(*old) != new) {
                     self.cancel_source(old);
                 }
@@ -256,89 +213,19 @@ impl State {
         Ok(())
     }
 
-    /// The source an argument names, marked as used.
-    pub(crate) fn use_source(
-        &mut self,
-        client_id: ClientId,
-        device: u32,
-        object: ObjectId,
-    ) -> Result<SourceId, ProtocolError> {
-        let source = match self
-            .clients
-            .get(&client_id)
-            .and_then(|client| client.objects.get(&object.0))
-        {
-            Some(found) => match found.kind {
-                ObjectKind::DataSource(source) => source,
-                _ => unreachable!("the dispatch checked the argument's interface"),
-            },
-            None => unreachable!("the dispatch checked the argument exists"),
-        };
-        let data = self
-            .data
-            .sources
-            .get_mut(&source)
-            .expect("a source object has its source");
-        if data.used {
-            return Err(ProtocolError {
-                object: device,
-                code: wl_data_device::error::USED_SOURCE,
-                message: format!("wl_data_source#{} was already used", object.0),
-            });
-        }
-        data.used = true;
-        Ok(source)
-    }
-
-    /// Tells a source's client it is no longer the selection, or that its
-    /// drag is over.
-    pub(crate) fn cancel_source(&mut self, source: SourceId) {
-        self.send_source(source, 1, wl_data_source::Event::Cancelled);
-    }
-
-    pub(crate) fn send_source(&mut self, source: SourceId, since: u32, event: wl_data_source::Event) {
-        let Some(data) = self.data.sources.get(&source) else {
-            return;
-        };
-        if data.version >= since
-            && let Some(client) = self.clients.get_mut(&data.client)
-        {
-            client.send(data.object, event);
-        }
-    }
-
     /// Lets go of a source, when it is destroyed or its client is gone. If
     /// it was the selection there is none, and the client with the keyboard
     /// hears so.
     pub(crate) fn forget_source(&mut self, source: SourceId) {
-        if self.data.sources.remove(&source).is_none() {
+        if self.data.remove_source(source).is_none() {
             return;
         }
         self.drag_source_destroyed(source);
         self.forget_agent_clipboard_source(source);
-        if self.data.selection == Some(source) {
-            self.data.selection = None;
+        if self.data.clear_selection_if(source) {
             self.cancel_clipboard_capture();
             self.offer_selection_to_keyboard();
         }
-    }
-
-    /// The bytes of MIME types a client's data sources hold.
-    pub(crate) fn mime_bytes_held(&self, client_id: ClientId) -> usize {
-        self.data
-            .sources
-            .values()
-            .filter(|source| source.client == client_id)
-            .flat_map(|source| source.mime_types.iter().map(String::len))
-            .sum()
-    }
-
-    /// The client whose surface has the keyboard.
-    pub(crate) fn keyboard_client(&self) -> Option<ClientId> {
-        self.seat
-            .keyboard_focus
-            .and_then(|focus| self.surfaces.get(&focus))
-            .map(|surface| surface.client)
     }
 
     /// The selection changed: the client with the keyboard, if one has it
@@ -348,105 +235,8 @@ impl State {
             && self.agent_selection_holder_for_client(client_id).is_none()
         {
             self.offer_selection(client_id);
-            self.agent_input
-                .client_selection_holder
-                .insert(client_id, crate::agent_input::FocusHolder::Human);
+            self.person_holds_selection_for(client_id);
         }
-    }
-
-    /// Offers a client the person's selection, or none, on each of its data
-    /// devices: as it gains the keyboard, and when the selection changes
-    /// while it holds it.
-    pub(crate) fn offer_selection(&mut self, client_id: ClientId) {
-        let source = self
-            .data
-            .selection
-            .filter(|source| self.data.sources.contains_key(source));
-        self.offer_source_to_client(client_id, source);
-    }
-
-    /// Offers `source` (or `None` to clear the selection offer) on each of
-    /// `client_id`'s data devices.
-    pub(crate) fn offer_source_to_client(&mut self, client_id: ClientId, source: Option<SourceId>) {
-        let source = source.filter(|source| self.data.sources.contains_key(source));
-        let devices: Vec<u32> = self.clients.get(&client_id).map_or(Vec::new(), |client| {
-            client
-                .objects
-                .iter()
-                .filter(|(_, object)| matches!(object.kind, ObjectKind::DataDevice))
-                .map(|(id, _)| *id)
-                .collect()
-        });
-        for device in devices {
-            self.offer_specific_source_on(client_id, device, source);
-        }
-    }
-
-    fn offer_selection_on(&mut self, client_id: ClientId, device: u32) {
-        let source = self
-            .data
-            .selection
-            .filter(|source| self.data.sources.contains_key(source));
-        self.offer_specific_source_on(client_id, device, source);
-    }
-
-    fn offer_specific_source_on(&mut self, client_id: ClientId, device: u32, source: Option<SourceId>) {
-        let offer = source.and_then(|source| self.make_offer(client_id, device, source, None));
-        if let Some(client) = self.clients.get_mut(&client_id) {
-            client.send(
-                device,
-                wl_data_device::Event::Selection {
-                    id: offer.map(|(_, object)| ObjectId(object)),
-                },
-            );
-        }
-    }
-
-    /// A new offer of a source, introduced on a data device with the MIME
-    /// types the source offers.
-    pub(crate) fn make_offer(
-        &mut self,
-        client_id: ClientId,
-        device: u32,
-        source: SourceId,
-        drag: Option<DragOffer>,
-    ) -> Option<(OfferId, u32)> {
-        let held = self
-            .data
-            .offers
-            .values()
-            .filter(|offer| offer.client == client_id)
-            .count();
-        if held >= CLIENT_OFFERS {
-            return None;
-        }
-        let mime_types = self.data.sources.get(&source)?.mime_types.clone();
-        let client = self.clients.get_mut(&client_id)?;
-        let version = client.objects.get(&device)?.version;
-        self.data.next_offer += 1;
-        let offer = OfferId(self.data.next_offer);
-        let id = client
-            .create_server_object(
-                Cow::Borrowed(wl_data_offer::NAME),
-                Some(&wl_data_offer::INFO),
-                version,
-                ObjectKind::DataOffer(offer),
-            )
-            .ok()?;
-        client.send(device, wl_data_device::Event::DataOffer { id: NewId(id) });
-        for mime_type in mime_types {
-            client.send(id, wl_data_offer::Event::Offer { mime_type });
-        }
-        self.data.offers.insert(
-            offer,
-            Offer {
-                client: client_id,
-                version,
-                source,
-                drag,
-            },
-        );
-        Some((offer, id))
     }
 
     pub(crate) fn data_offer_request(
@@ -458,7 +248,7 @@ impl State {
         match request {
             wl_data_offer::Request::Receive { mime_type, fd } => {
                 // Drop `fd` without error when the offer is gone so the reader sees EOF.
-                let Some(offer) = self.data.offers.get(&offer) else {
+                let Some(offer) = self.data.offer(offer) else {
                     return Ok(());
                 };
                 if offer.drag.as_ref().is_some_and(DragOffer::finished) {
@@ -471,7 +261,7 @@ impl State {
                 if offer.drag.as_ref().is_some_and(|drag| !drag.can_receive()) {
                     return Ok(());
                 }
-                let Some(data) = self.data.sources.get(&offer.source) else {
+                let Some(data) = self.data.source(offer.source) else {
                     return Ok(());
                 };
                 if !data.mime_types.contains(&mime_type) {
@@ -484,7 +274,7 @@ impl State {
                     code: fulcrum_wire::protocol::wayland::wl_display::error::NO_MEMORY,
                     message: format!("no paste: {over}"),
                 })?;
-                if let Some(client) = self.clients.get_mut(&client_id) {
+                if let Some(client) = self.client_mut(client_id) {
                     client.send(source_object, wl_data_source::Event::Send { mime_type, fd });
                 }
             }
@@ -503,8 +293,87 @@ impl State {
 
     /// Lets go of an offer, when it is destroyed or its client is gone.
     pub(crate) fn forget_offer(&mut self, offer: OfferId) {
-        if let Some(removed) = self.data.offers.remove(&offer) {
+        if let Some(removed) = self.data.remove_offer(offer) {
             self.drag_offer_destroyed(removed);
         }
+    }
+
+    fn start_drag(&mut self, client: ClientId, device: u32, request: DragStart) -> Result<(), ProtocolError> {
+        let origin = self.checked_surface(client, request.origin);
+        let icon = request.icon.map(|icon| self.checked_surface(client, icon));
+        if let Some(icon) = icon
+            && !matches!(self.live_surface(icon).role, Role::None | Role::DragIcon)
+        {
+            return Err(ProtocolError {
+                object: device,
+                code: wl_data_device::error::ROLE,
+                message: "the drag icon already has another role".into(),
+            });
+        }
+        let source = request
+            .source
+            .map(|id| self.use_source(client, device, id))
+            .transpose()?;
+        let starts_human = self.client(client).is_some()
+            && !self.locked()
+            && !self.data.is_dragging()
+            && self.grab.is_none()
+            && self.has_drag_press(origin, request.serial);
+        if starts_human {
+            if let Some(icon) = icon {
+                self.assign_drag_icon(icon);
+            }
+            self.leave_pointer_focus();
+            self.data.start_drag(Drag {
+                client,
+                origin,
+                source,
+                icon,
+                target: None,
+            });
+            self.refresh_pointer_focus();
+            self.queue_redraw_all();
+            return Ok(());
+        }
+        let agent_match =
+            if self.client(client).is_some() && !self.locked() && !self.data.is_dragging() && self.grab.is_none() {
+                let root = self.root_of(origin);
+                let toplevel = self.toplevel_of(root).unwrap_or(root);
+                self.agent_input
+                    .find_drag_start_thread(origin, request.serial, toplevel)
+                    .map(|thread| (thread, toplevel))
+            } else {
+                None
+            };
+        if let Some((thread, window)) = agent_match {
+            if let Some(icon) = icon {
+                self.assign_drag_icon(icon);
+            }
+            self.leave_client_pointer(client);
+            self.agent_input.start_thread_drag(
+                &thread,
+                AgentDrag {
+                    client,
+                    origin,
+                    window,
+                    source,
+                    icon,
+                    target: None,
+                },
+            );
+            let pos = self.agent_input.thread(&thread).and_then(|st| st.pointer_pos);
+            if let Some(local) = pos {
+                let time = self.start_time.elapsed().as_millis() as u32;
+                self.agent_drag_motion(&thread, time, local);
+            }
+            if self.window_is_shown(window) {
+                self.queue_redraw_all();
+            }
+            return Ok(());
+        }
+        if let Some(source) = source {
+            self.send_source(source, 3, wl_data_source::Event::Cancelled);
+        }
+        Ok(())
     }
 }

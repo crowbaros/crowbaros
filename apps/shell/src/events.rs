@@ -1,23 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! The shell-wide event bus: wakes GPUI only when an event arrives.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MediaKey {
-    VolumeUp,
-    VolumeDown,
-    VolumeMute,
-    MicMute,
-    BrightnessUp,
-    BrightnessDown,
-}
-
 #[derive(Clone, Debug)]
-pub enum Event {
-    Wallpaper(Option<crate::appearance::CustomWallpaper>),
-    Themes(crate::appearance::ThemeCatalog),
+pub(crate) enum Event {
+    Wallpaper(Option<crate::wallpaper::CustomWallpaper>),
+    Themes(crate::theme::ThemeCatalog),
     Toggle,
     Screenshot,
-    Picker(crate::clipboard_picker::Kind),
+    Picker(crate::compositor::Kind),
     ClipboardChanged,
     /// The person made the summon gesture.
     Summon(crate::compositor::Summon),
@@ -27,12 +17,12 @@ pub enum Event {
     /// asks for the drawer to be put away.
     PutAgentAway,
     /// A hardware volume, mute, or brightness key was pressed.
-    MediaKey(MediaKey),
+    MediaKey(crate::compositor::MediaKey),
     /// Updated Quick Settings hardware status from the launcher service.
-    QuickStatus(crate::quick_settings::QuickStatus),
+    QuickStatus(crate::quick_status::QuickStatus),
     /// A transient OSD update triggered by a hardware key or Quick Settings.
     Osd {
-        kind: crate::quick_settings::OsdKind,
+        kind: crate::quick_status::OsdKind,
         percent: u32,
         muted: bool,
     },
@@ -75,36 +65,99 @@ pub enum Event {
     ShareGrantFailed {
         thread: Option<String>,
         request: Option<String>,
-        kind: Option<String>,
+        kind: Option<crate::compositor::ShareKind>,
         target: Option<String>,
         message: String,
     },
     /// A message from the person's notification service, and which
     /// connection of it sent it.
-    Notification(u64, crowbar_ipc::notifications::ToShell),
+    Notification(u64, crowbar_protocol::notifications::ToShell),
     /// The notification service went, or another took its place.
     NotificationsEnded,
 }
 
 /// The shell's events, from any thread to the interface. Sending one wakes
 /// the interface at once: it does not look for them on a timer.
-#[derive(Clone)]
-pub struct Sender(futures::channel::mpsc::UnboundedSender<Event>);
+pub(crate) type Sender = crate::channel::Sender<Event>;
 
 /// Where the interface takes the shell's events.
-pub type Receiver = futures::channel::mpsc::UnboundedReceiver<Event>;
+pub(crate) type Receiver = crate::channel::Receiver<Event>;
 
-impl Sender {
-    /// Sends an event. An error once the interface has gone.
-    pub fn send(&self, event: Event) -> Result<(), Box<Event>> {
-        self.0
-            .unbounded_send(event)
-            .map_err(|error| Box::new(error.into_inner()))
+/// A new channel for the shell's events.
+pub(crate) fn channel() -> (Sender, Receiver) {
+    crate::channel::channel()
+}
+
+impl From<crate::compositor::Event> for Event {
+    fn from(event: crate::compositor::Event) -> Self {
+        use crate::compositor::Event as Told;
+        match event {
+            Told::Toggle => Event::Toggle,
+            Told::Screenshot => Event::Screenshot,
+            Told::Picker(kind) => Event::Picker(kind),
+            Told::ClipboardChanged => Event::ClipboardChanged,
+            Told::Summon(summon) => Event::Summon(summon),
+            Told::StopAgent => Event::StopAgent,
+            Told::PutAgentAway => Event::PutAgentAway,
+            Told::MediaKey(key) => Event::MediaKey(key),
+            Told::Lock(locked) => Event::Lock(locked),
+            Told::Snapshot(snapshot) => Event::Snapshot(snapshot),
+            Told::Displays(displays) => Event::Displays(displays),
+            Told::SharesChanged(shares) => Event::SharesChanged(shares),
+            Told::AsksWaiting(threads) => Event::AsksWaiting(threads),
+            Told::RootState(root) => Event::RootState(root),
+            Told::ShareTake(take) => Event::ShareTake(take),
+        }
     }
 }
 
-/// A new channel for the shell's events.
-pub fn channel() -> (Sender, Receiver) {
-    let (tx, rx) = futures::channel::mpsc::unbounded();
-    (Sender(tx), rx)
+impl From<crate::launcher_client::Event> for Event {
+    fn from(event: crate::launcher_client::Event) -> Self {
+        use crate::launcher_client::Event as Launched;
+        match event {
+            Launched::Launch(result) => Event::Launch(result),
+            Launched::AgentLaunch(result) => Event::AgentLaunch(result),
+            Launched::SettingsLaunch(result) => Event::SettingsLaunch(result),
+        }
+    }
+}
+
+impl From<crate::notifications::Event> for Event {
+    fn from(event: crate::notifications::Event) -> Self {
+        use crate::notifications::Event as Told;
+        match event {
+            Told::Notification(number, message) => Event::Notification(number, message),
+            Told::NotificationsEnded => Event::NotificationsEnded,
+        }
+    }
+}
+
+impl From<crate::unlock::Answer> for Event {
+    fn from(answer: crate::unlock::Answer) -> Self {
+        Event::Unlock(answer.0)
+    }
+}
+
+impl From<crate::catalog::Catalog> for Event {
+    fn from(catalog: crate::catalog::Catalog) -> Self {
+        Event::Apps(catalog)
+    }
+}
+
+impl From<Option<crate::wallpaper::CustomWallpaper>> for Event {
+    fn from(wallpaper: Option<crate::wallpaper::CustomWallpaper>) -> Self {
+        Event::Wallpaper(wallpaper)
+    }
+}
+
+impl From<crate::theme::ThemeCatalog> for Event {
+    fn from(catalog: crate::theme::ThemeCatalog) -> Self {
+        Event::Themes(catalog)
+    }
+}
+
+impl From<crate::agent::AgentEvent> for Event {
+    fn from(event: crate::agent::AgentEvent) -> Self {
+        Event::Agent(Box::new(event))
+    }
 }

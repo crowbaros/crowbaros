@@ -1,0 +1,36 @@
+[package]
+name = "crowbar-cli"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "The crowbar command, the face of CrowbarOS's OS actions at a terminal. Part of Base."
+
+[[bin]]
+name = "crowbar"
+path = "src/main.rs"
+
+[dependencies]
+crowbar-actions = { path = ".." }
+crowbar-ipc = { path = "../../crowbar-ipc" }
+crowbar-vendor-apps = { path = "../../crowbar-vendor-apps" }
+libc = { workspace = true }
+rustix = { workspace = true, features = ["event", "pipe", "termios"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+backhand = { workspace = true }
+crowbar-ipc = { path = "../../crowbar-ipc", features = ["test-support"] }
+flate2 = { workspace = true }
+fulcrum-wire = { path = "../../../compositor/wire" }
+liblzma = { workspace = true }
+rustix = { workspace = true, features = ["pty"] }
+ruzstd = { workspace = true }
+sha2 = { workspace = true }
+tar = { workspace = true }
+
+[features]
+test-support = ["crowbar-vendor-apps/test-support"]
+
+[lints]
+workspace = true

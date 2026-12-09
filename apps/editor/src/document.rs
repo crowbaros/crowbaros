@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
-pub fn read(path: &Path) -> io::Result<String> {
+pub(crate) fn read(path: &Path) -> io::Result<String> {
     let bytes = crowbar_fs::read_regular_bounded(path, MAX_BYTES).map_err(|err| match err {
         crowbar_fs::ReadError::NotRegularFile => io::Error::other("Choose a regular file"),
         crowbar_fs::ReadError::TooLarge { .. } => io::Error::other("Choose a regular file up to 32 MiB"),
@@ -19,35 +18,18 @@ pub fn read(path: &Path) -> io::Result<String> {
     String::from_utf8(bytes).map_err(|_| io::Error::other("Expected UTF-8 text"))
 }
 
-pub fn save(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn save(path: &Path, text: &str) -> io::Result<()> {
     if text.len() as u64 > MAX_BYTES || text.contains('\0') {
         return Err(io::Error::other("Save UTF-8 text up to 32 MiB without NUL bytes"));
     }
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let permissions = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => Some(meta.permissions()),
-        Ok(_) => return Err(io::Error::other("Save to a regular file")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-    };
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    temporary.write_all(text.as_bytes())?;
-    if let Some(mode) = permissions {
-        temporary.as_file().set_permissions(mode)?;
-    }
-    temporary.as_file().sync_all()?;
-    temporary.persist(path)?;
-    File::open(parent)?.sync_all()
+    crowbar_fs::write_atomic_preserving_mode(path, text.as_bytes(), crowbar_fs::WriteOptions::private())
 }
 
-pub fn cli_paths(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::path::PathBuf> {
+pub(crate) fn cli_paths(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::path::PathBuf> {
     args.map(std::path::PathBuf::from).collect()
 }
 
-pub fn language(path: Option<&Path>) -> &'static str {
+pub(crate) fn language(path: Option<&Path>) -> &'static str {
     match path.and_then(Path::extension).and_then(|ext| ext.to_str()) {
         Some("md" | "markdown") => "markdown",
         Some("json") => "json",
@@ -61,7 +43,7 @@ pub fn language(path: Option<&Path>) -> &'static str {
 }
 
 /// Return a match in the UTF-16 coordinates used by the native input handler.
-pub fn next_match(text: &str, query: &str, cursor: usize) -> Option<std::ops::Range<usize>> {
+pub(crate) fn next_match(text: &str, query: &str, cursor: usize) -> Option<std::ops::Range<usize>> {
     if query.is_empty() {
         return None;
     }
@@ -76,6 +58,7 @@ pub fn next_match(text: &str, query: &str, cursor: usize) -> Option<std::ops::Ra
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::{self, File};
     use std::io::Read;
 
     #[test]

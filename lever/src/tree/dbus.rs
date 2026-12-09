@@ -19,6 +19,7 @@ use std::{
     time::Duration,
 };
 
+use crowbar_protocol::buses::{ACCESSIBILITY_BUS, ACCESSIBILITY_BUS_PATH};
 use zbus::{
     MatchRule,
     blocking::{Connection, MessageIterator, connection::Builder},
@@ -65,9 +66,9 @@ pub fn connect(changes: Sender<Command>) -> Result<DbusBus, String> {
     let session = Connection::session().map_err(|e| format!("the session bus: {e}"))?;
     let reply = session
         .call_method(
-            Some("org.a11y.Bus"),
-            "/org/a11y/bus",
-            Some("org.a11y.Bus"),
+            Some(ACCESSIBILITY_BUS),
+            ACCESSIBILITY_BUS_PATH,
+            Some(ACCESSIBILITY_BUS),
             "GetAddress",
             &(),
         )
@@ -111,7 +112,7 @@ pub fn connect(changes: Sender<Command>) -> Result<DbusBus, String> {
         .spawn(move || {
             for message in iterator {
                 let Ok(message) = message else { break };
-                let Some(sender) = message.header().sender().map(|s| s.to_string()) else {
+                let Some(sender) = message.header().sender().map(std::string::ToString::to_string) else {
                     continue;
                 };
                 if changes.send(Command::Changed(sender)).is_err() {

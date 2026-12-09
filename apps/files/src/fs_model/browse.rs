@@ -67,7 +67,7 @@ pub(super) fn build_entry(path: PathBuf, show_hidden_for_count: bool) -> Option<
     })
 }
 
-pub fn read_directory(
+pub(crate) fn read_directory(
     dir: &Path,
     show_hidden: bool,
     sort_field: SortField,
@@ -76,7 +76,7 @@ pub fn read_directory(
     read_directory_cancellable(dir, show_hidden, sort_field, sort_order, &AtomicBool::new(false))
 }
 
-pub fn read_directory_cancellable(
+pub(crate) fn read_directory_cancellable(
     dir: &Path,
     show_hidden: bool,
     sort_field: SortField,
@@ -100,7 +100,7 @@ pub fn read_directory_cancellable(
     Ok(entries)
 }
 
-pub fn format_folder_preview(items: &[Entry]) -> String {
+pub(crate) fn format_folder_preview(items: &[Entry]) -> String {
     if items.is_empty() {
         "Empty folder".to_string()
     } else {
@@ -119,7 +119,7 @@ pub fn format_folder_preview(items: &[Entry]) -> String {
     }
 }
 
-pub fn home_folders(home: &Path) -> Vec<SidebarEntry> {
+pub(crate) fn home_folders(home: &Path) -> Vec<SidebarEntry> {
     let Ok(rd) = fs::read_dir(home) else {
         return Vec::new();
     };
@@ -143,7 +143,7 @@ pub fn home_folders(home: &Path) -> Vec<SidebarEntry> {
     dirs
 }
 
-pub fn drives() -> Vec<SidebarEntry> {
+pub(crate) fn drives() -> Vec<SidebarEntry> {
     let mut out = vec![SidebarEntry {
         label: "System".into(),
         icon: "drive",
@@ -172,7 +172,7 @@ pub fn drives() -> Vec<SidebarEntry> {
     out
 }
 
-pub fn read_recents_cancellable(home: &Path, max_items: usize, cancel: &AtomicBool) -> Vec<Entry> {
+pub(crate) fn read_recents_cancellable(home: &Path, max_items: usize, cancel: &AtomicBool) -> Vec<Entry> {
     let mut found = Vec::new();
     let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::new();
     queue.push_back((home.to_path_buf(), 0));
@@ -214,11 +214,11 @@ pub fn read_recents_cancellable(home: &Path, max_items: usize, cancel: &AtomicBo
 }
 
 #[cfg(test)]
-pub fn search_below(root: &Path, query: &str, show_hidden: bool, max_results: usize) -> Vec<Entry> {
+pub(crate) fn search_below(root: &Path, query: &str, show_hidden: bool, max_results: usize) -> Vec<Entry> {
     search_below_cancellable(root, query, show_hidden, max_results, &AtomicBool::new(false))
 }
 
-pub fn search_below_cancellable(
+pub(crate) fn search_below_cancellable(
     root: &Path,
     query: &str,
     show_hidden: bool,

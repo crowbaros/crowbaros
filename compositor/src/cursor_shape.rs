@@ -13,12 +13,12 @@ use fulcrum_wire::protocol::cursor_shape_v1::{wp_cursor_shape_device_v1, wp_curs
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    cursor::Cursor,
+    client::{ObjectKind, ProtocolError},
+    model::{cursor::Cursor, ids::ClientId},
 };
 
 /// The `wp_cursor_shape_manager_v1` version Fulcrum offers.
-pub const CURSOR_SHAPE_VERSION: u32 = 2;
+pub(crate) const CURSOR_SHAPE_VERSION: u32 = 2;
 
 /// The last shape of each version: version 2 added `dnd_ask` and
 /// `all_resize`.
@@ -43,7 +43,7 @@ impl State {
             wp_cursor_shape_manager_v1::Request::GetPointer {
                 cursor_shape_device, ..
             } => {
-                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                let client = self.dispatching_client(client_id);
                 client.create(
                     cursor_shape_device,
                     Cow::Borrowed(wp_cursor_shape_device_v1::NAME),
@@ -82,7 +82,7 @@ impl State {
             return Ok(());
         }
         self.cursor_theme.load(shape);
-        self.seat.cursor = Some(Cursor::Shape(shape));
+        self.set_client_cursor(Some(Cursor::Shape(shape)));
         self.queue_redraw_all();
         Ok(())
     }
@@ -91,6 +91,7 @@ impl State {
 impl State {
     /// Draws cursors with a theme: `name`, looked for on `path`, at `size`.
     /// With none, every shape is the compositor's own pointer.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn use_cursor_theme(&mut self, path: Vec<std::path::PathBuf>, name: &str, size: u32) {
         self.set_cursor_theme(crate::xcursor::CursorTheme::new(path, name, size));
     }

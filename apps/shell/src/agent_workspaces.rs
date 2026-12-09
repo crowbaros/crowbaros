@@ -13,26 +13,31 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
     agent::types::ThreadSummary,
-    compositor::{AGENT_WORKSPACE, ActiveWindowUse, Adapter, Snapshot},
-    ui::{ActivePopover, BAR_HEIGHT, Close, Model, clear_active_popover_if, close_active_popover, layer},
+    compositor::{AGENT_WORKSPACE, ActiveWindowUse, Request, Snapshot},
+    model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
+    ui::{BAR_HEIGHT, Close, layer},
 };
 
 /// One thread's chip in the bar.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AgentChip {
-    pub thread: String,
+pub(crate) struct AgentChip {
+    pub(crate) thread: String,
     /// The thread's title, or its ID where the shell has no title for it.
-    pub title: String,
+    pub(crate) title: String,
     /// The person is looking at this thread's Agent's workspace.
-    pub visiting: bool,
+    pub(crate) visiting: bool,
     /// The Agent's pointer is at work in one of this thread's windows.
-    pub using: bool,
+    pub(crate) using: bool,
 }
 
 /// A chip for each thread that has a window anywhere, and for the thread
 /// whose Agent's workspace the person is looking at even if it has none, in
 /// the order of the threads' IDs so a chip stays where it is.
-pub fn agent_chips(snapshot: &Snapshot, threads: &[ThreadSummary], active_uses: &[ActiveWindowUse]) -> Vec<AgentChip> {
+pub(crate) fn agent_chips(
+    snapshot: &Snapshot,
+    threads: &[ThreadSummary],
+    active_uses: &[ActiveWindowUse],
+) -> Vec<AgentChip> {
     let mut ids: Vec<&str> = snapshot
         .clients
         .iter()
@@ -59,13 +64,13 @@ pub fn agent_chips(snapshot: &Snapshot, threads: &[ThreadSummary], active_uses: 
 
 /// Whether the numbered chip for `id` shows as the workspace in view: it is
 /// the person's workspace and they are not looking at an Agent's workspace.
-pub fn numbered_chip_selected(snapshot: &Snapshot, id: i32) -> bool {
+pub(crate) fn numbered_chip_selected(snapshot: &Snapshot, id: i32) -> bool {
     snapshot.workspace == id && snapshot.visiting.is_none()
 }
 
 /// Whether a thread has a window anywhere, so the person can go to its
 /// Agent's workspace.
-pub fn thread_has_windows(snapshot: &Snapshot, thread: &str) -> bool {
+pub(crate) fn thread_has_windows(snapshot: &Snapshot, thread: &str) -> bool {
     snapshot
         .clients
         .iter()
@@ -74,7 +79,7 @@ pub fn thread_has_windows(snapshot: &Snapshot, thread: &str) -> bool {
 
 /// What an entry of a chip's menu does with its window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WindowAction {
+pub(crate) enum WindowAction {
     /// Brings a window from the Agent's workspace to the person's.
     BringHere,
     /// Sends a window on one of the person's workspaces back to the thread's
@@ -83,7 +88,7 @@ pub enum WindowAction {
 }
 
 impl WindowAction {
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             WindowAction::BringHere => "Bring here",
             WindowAction::SendBack => "Send back",
@@ -93,17 +98,17 @@ impl WindowAction {
 
 /// One of a thread's windows, as its chip's menu lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MenuEntry {
-    pub window: String,
-    pub label: String,
+pub(crate) struct MenuEntry {
+    pub(crate) window: String,
+    pub(crate) label: String,
     /// The person's workspace it is on, or none while it is in the Agent's
     /// workspace.
-    pub on: Option<i32>,
-    pub action: WindowAction,
+    pub(crate) on: Option<i32>,
+    pub(crate) action: WindowAction,
 }
 
 /// A thread's windows, wherever they are.
-pub fn menu_entries(snapshot: &Snapshot, thread: &str) -> Vec<MenuEntry> {
+pub(crate) fn menu_entries(snapshot: &Snapshot, thread: &str) -> Vec<MenuEntry> {
     snapshot
         .clients
         .iter()
@@ -130,30 +135,10 @@ pub fn menu_entries(snapshot: &Snapshot, thread: &str) -> Vec<MenuEntry> {
         .collect()
 }
 
-/// A request to the compositor for an Agent's workspace.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Request {
-    Show { thread: String },
-    Move { window: String, workspace: i32 },
-    Return { window: String },
-    FocusWorkspace(i32),
-}
-
-impl Request {
-    pub fn send(&self, adapter: &dyn Adapter) -> anyhow::Result<()> {
-        match self {
-            Request::Show { thread } => adapter.show_agent_workspace(thread),
-            Request::Move { window, workspace } => adapter.move_window(window, *workspace),
-            Request::Return { window } => adapter.return_window(window),
-            Request::FocusWorkspace(id) => adapter.focus_workspace(*id),
-        }
-    }
-}
-
 /// What a menu entry asks, in order. Bringing a window here moves it to the
 /// person's workspace, and, while the person is looking at an Agent's
 /// workspace, shows their own workspace so they see it arrive.
-pub fn requests_for(entry: &MenuEntry, snapshot: &Snapshot) -> Vec<Request> {
+pub(crate) fn requests_for(entry: &MenuEntry, snapshot: &Snapshot) -> Vec<Request> {
     match entry.action {
         WindowAction::BringHere => {
             let mut requests = vec![Request::Move {
@@ -172,9 +157,9 @@ pub fn requests_for(entry: &MenuEntry, snapshot: &Snapshot) -> Vec<Request> {
 }
 
 /// The thread's title, shown while the pointer rests on its chip.
-pub struct ChipTip {
-    pub label: SharedString,
-    pub palette: crate::appearance::Palette,
+pub(crate) struct ChipTip {
+    pub(crate) label: SharedString,
+    pub(crate) palette: crate::theme::Palette,
 }
 
 impl Render for ChipTip {
@@ -197,7 +182,7 @@ impl Render for ChipTip {
 }
 
 /// The menu of one thread's windows, opened from its chip.
-pub struct WindowMenu {
+pub(crate) struct WindowMenu {
     model: Entity<Model>,
     focus: FocusHandle,
     thread: String,
@@ -205,9 +190,9 @@ pub struct WindowMenu {
     left: f32,
 }
 
-impl WindowMenu {
-    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::WindowMenu(_)), cx);
+impl Popover for WindowMenu {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         window.remove_window();
         cx.refresh_windows();
     }
@@ -219,7 +204,7 @@ impl Render for WindowMenu {
         let p = m.palette();
         let snapshot = m.snapshot.clone();
         let entries = menu_entries(&snapshot, &self.thread);
-        let title = agent_chips(&snapshot, &m.agent.state().threads, &m.agent.state().active_uses)
+        let title = agent_chips(&snapshot, m.agent.state().threads(), m.agent.state().active_uses())
             .into_iter()
             .find(|chip| chip.thread == self.thread)
             .map_or_else(|| self.thread.clone(), |chip| chip.title);
@@ -312,10 +297,10 @@ impl Render for WindowMenu {
 
 /// Opens the menu of `thread`'s windows under its chip, at `left` from the
 /// bar's left, or closes the one that is open.
-pub fn toggle_menu(model: Entity<Model>, thread: String, left: f32, cx: &mut App) {
+pub(crate) fn toggle_menu(model: Entity<Model>, thread: String, left: f32, cx: &mut App) {
     let open = model.read(cx).active_popover;
     close_active_popover(&model, cx);
-    if matches!(open, Some(ActivePopover::WindowMenu(_))) {
+    if open.is_some_and(ActivePopover::is::<WindowMenu>) {
         return;
     }
     let model2 = model.clone();
@@ -342,7 +327,7 @@ pub fn toggle_menu(model: Entity<Model>, thread: String, left: f32, cx: &mut App
     );
     match result {
         Ok(w) => {
-            model.update(cx, |m, _| m.active_popover = Some(ActivePopover::WindowMenu(w)));
+            model.update(cx, |m, _| m.active_popover = Some(ActivePopover::new(w)));
             cx.refresh_windows();
         }
         Err(e) => log::error!("Opening the Agent's window menu: {e}"),

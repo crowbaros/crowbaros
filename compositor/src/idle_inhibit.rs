@@ -8,27 +8,21 @@
 //! [`State::idle_inhibited`] then. The table offers it to every client
 //! (ADR 0032).
 
-use std::{borrow::Cow, collections::HashMap};
+use std::borrow::Cow;
 
 use fulcrum_wire::protocol::idle_inhibit_unstable_v1::{zwp_idle_inhibit_manager_v1, zwp_idle_inhibitor_v1};
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    scene::Element,
-    surface::SurfaceId,
+    client::{ObjectKind, ProtocolError},
+    model::{
+        ids::{ClientId, InhibitorId, SurfaceId},
+        scene::Element,
+    },
 };
 
 /// The `zwp_idle_inhibit_manager_v1` version Fulcrum offers.
-pub const IDLE_INHIBIT_VERSION: u32 = 1;
-
-pub(crate) type InhibitorId = u64;
-
-/// Each inhibitor, and the surface it is for.
-#[derive(Default)]
-pub(crate) struct IdleInhibitors {
-    surfaces: HashMap<InhibitorId, SurfaceId>,
-}
+pub(crate) const IDLE_INHIBIT_VERSION: u32 = 1;
 
 impl State {
     pub(crate) fn idle_inhibit_manager_request(
@@ -39,11 +33,9 @@ impl State {
         let zwp_idle_inhibit_manager_v1::Request::CreateInhibitor { id, surface } = request else {
             return Ok(());
         };
-        let surface_id = self
-            .surface_of(client_id, surface)
-            .expect("the dispatch checked the argument's interface");
+        let surface_id = self.checked_surface(client_id, surface);
         let inhibitor = self.next_resource();
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(
             id,
             Cow::Borrowed(zwp_idle_inhibitor_v1::NAME),
@@ -67,7 +59,7 @@ impl State {
         if inhibiting.is_empty() {
             return Vec::new();
         }
-        self.outputs
+        self.outputs()
             .iter()
             .filter(|output| {
                 self.scene(output.number).is_some_and(|scene| {
@@ -86,6 +78,7 @@ impl State {
     }
 
     /// How many inhibitors the compositor holds, shown or not.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn idle_inhibitor_count(&self) -> usize {
         self.idle_inhibitors.surfaces.len()

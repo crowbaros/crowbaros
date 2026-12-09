@@ -7,14 +7,17 @@ at a terminal, at a console, over SSH, and to Lever's tool server
 ## Decisions settled by the first slice (#552)
 
 Future slices (the remaining Studio Settings pages, apps/windows/workspaces,
-`crowbar-install`, `crowbar-snapshots`, services, and system acts) follow these
+vendor apps, `crowbar-snapshots`, services, and system acts) follow these
 conventions:
 
-1. **Crate location and packaging.** The library and CLI live together in
-   `libs/crowbar-actions/`:
-   - Library target: `crowbar_actions`, linked directly by CrowbarOS apps
-     (such as `apps/studio-settings`).
-   - Binary target: `crowbar`, installed by Base at `/usr/local/bin/crowbar`.
+1. **Crate location and packaging.** The library is `libs/crowbar-actions/`,
+   and the command is the crate inside it, [`cli/`](cli/README.md):
+   - Library: `crowbar_actions` (package `crowbar-actions`), linked directly
+     by CrowbarOS apps (such as `apps/studio-settings`). It builds no binary.
+   - Command: `crowbar` (package `crowbar-cli`, in `cli/`), installed by Base
+     at `/usr/local/bin/crowbar`. It links this library and the vendor-app
+     engine, [`crowbar-vendor-apps`](../crowbar-vendor-apps/README.md), and
+     hands that engine to dispatch.
    - Zero heavyweight CLI dependencies: arguments and JSON schemas are defined
      in plain Rust alongside each action's typed structs.
 2. **Action names.** Every action has a two-word lowercase name:
@@ -186,6 +189,11 @@ conventions:
    }
    ```
 
+   - The document's types, `CatalogDescription` and `ActionDescriptor`, and
+     `DESCRIPTION_SCHEMA_VERSION` are defined once, in
+     `crowbar_protocol::describe`. This crate builds and prints them and offers
+     them again under its own paths. Lever, which does not link this crate,
+     reads the same types.
    - `input_schema` and `output_schema` are standard JSON Schema objects so
      Lever hands `input_schema` directly to MCP `tools/list` without per-action
      code.
@@ -252,8 +260,10 @@ instead, as `sudo` does ([ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-
 It sends a `password` reply with the exact act, and the caller answers with one
 password frame.
 
-- The `crowbar` command calls `root_helper::take_password_at_terminal()` as it
-  starts, and answers at its controlling terminal (`terminal.rs`): it opens
+- The `crowbar` command hands `root_helper::set_password_source` its terminal
+  as it starts, and answers at its controlling terminal (`cli/src/terminal.rs`;
+  with no source set, an act that needs a password is refused as needing a
+  terminal): it opens
   `/dev/tty`, so piped output still asks there, and holds it quiet (echo,
   line editing, and keyboard signals off) for the whole exchange. Before
   each prompt it drops what was typed ahead and shows the act, then reads
@@ -332,7 +342,7 @@ sees the rule before it calls.
 
 ## Software
 
-`software search` and `software show` ([`src/software.rs`](src/software.rs))
+`software search` and `software show` ([`src/software/`](src/software/mod.rs))
 spawn `/usr/bin/xbps-query` (`CROWBAR_XBPS_QUERY` for tests) as a child process
 of the caller as the person, with no root and no ask:
 
@@ -363,7 +373,7 @@ of the caller as the person, with no root and no ask:
 
 ## Apps
 
-`apps start` ([`src/apps.rs`](src/apps.rs), #612) starts a desktop entry for
+`apps start` ([`src/apps/`](src/apps/mod.rs), #612) starts a desktop entry for
 whoever calls it, and its `for` input says whose app it is:
 
 - **A thread's own app, by default.** When `CROWBAR_THREAD_ID` is non-empty,
@@ -410,7 +420,7 @@ own for this reason ([ADR 0061](../../docs/adr/0061-a-threads-chromium-has-a-pro
 ## Windows and workspaces
 
 `windows list`, `workspaces show`, `windows move`, `windows focus`, and
-`windows close` ([`src/windows.rs`](src/windows.rs)) each make one request on
+`windows close` ([`src/windows/`](src/windows/mod.rs)) each make one request on
 Fulcrum's private Wayland protocol
 [`crowbar_windows_v1`](../../compositor/protocols/crowbar-windows-v1.xml),
 with a small blocking client on `fulcrum-wire` that connects, reads the
@@ -476,19 +486,34 @@ actions socket with code of its own.
 Vendor app recipes ([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md),
 [ADR 0042](../../docs/adr/0042-crowbar-install-takes-a-deb-from-its-vendors-apt-repository.md),
 [ADR 0065](../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md),
-[ADR 0068](../../docs/adr/0068-a-recipe-may-take-a-release-from-its-vendors-release-manifests-checked-by-their-sha-512.md))
-live in `src/vendor_apps/`, with CrowbarOS's five shipped recipes in
+[ADR 0068](../../docs/adr/0068-a-recipe-may-take-a-release-from-its-vendors-release-manifests-checked-by-their-sha-512.md),
+[ADR 0070](../../docs/adr/0070-the-crowbar-command-is-the-one-way-to-install-a-vendor-app-from-a-terminal.md))
+are in two crates. This one holds what makes a vendor app an action, in
+`src/vendor_apps/`: the six actions' arguments and answers, the recipe model
+and its checks (`recipe/`), and `VendorAppsPort`, the port the actions are
+carried out through. The engine that finds a release, downloads and checks
+it, unpacks it, and keeps its record is
+[`crowbar-vendor-apps`](../crowbar-vendor-apps/README.md), which depends on
+this crate and implements the port. This crate does not depend on the engine,
+so a program that links the actions and installs nothing links no HTTP client
+and no archive reader. CrowbarOS's five shipped recipes are in
 [`recipes/`](recipes/) (`antigravity-cli.toml`, `claude-code.toml`,
 `codex.toml`, `google-chrome.toml`, and `t3-code.toml`, installed to
 `/usr/share/crowbaros/recipes/`). See
 [`recipes/README.md`](recipes/README.md) for the complete recipe key reference,
 format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 
-- **The `crowbar-install` command stays as a thin CLI face** on
-  `crowbar_actions::vendor_apps` (`src/bin/crowbar_install.rs`, installed by
-  Base at `/usr/local/bin/crowbar-install`), keeping existing terminal/SSH
-  workflows and lab checks (`crowbar-install <name>`, `--list`, `--update`,
-  `--remove`) working without duplicating any logic.
+- **Dispatch reaches the engine through a port.** `DispatchContext` carries
+  `vendor_apps: &dyn VendorAppsPort` beside its `fulcrum` and `windows`
+  ports, and the six `vendor-apps` arms call it. The `crowbar` command hands
+  it `crowbar_vendor_apps::Engine`.
+- **`crowbar vendor-apps` is the one command at a terminal.** The person
+  installs, lists, updates, and removes a vendor app at a terminal or over
+  SSH with `crowbar vendor-apps install <name>`, `list`, `update [<name>...]`,
+  and `remove <name>`, the same actions the Agent calls, and Base's boot check
+  and the lab's checks install with them too. Run as the system's root, each
+  refuses: nothing a vendor ships is installed as root. Off the desktop, a
+  recipe's root acts take the person's password at the terminal.
 - **Creating recipes from Lever or the CLI.** `vendor-apps save` publishes the
   complete recipe schema through `crowbar describe` so Lever and any Model can
   author and validate a new recipe (`recipe` object or raw `toml`, with
@@ -506,13 +531,18 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   nothing downloads and nothing runs. Expanded `root.remove` commands are
   recorded in `.crowbar-install.json` and run behind one ask before removal.
 - **Software parity.** Packages (`apps/software`) lists, inspects, installs,
-  updates, and removes vendor apps directly through `crowbar_actions::vendor_apps`.
+  updates, and removes vendor apps in its own process through
+  `crowbar_vendor_apps`, with the answers' types from
+  `crowbar_actions::vendor_apps`.
 
-## Parity test (extending for new pages and apps)
+## Parity rules (extending for new pages and apps)
 
-[`tests/parity.rs`](tests/parity.rs) enforces [ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)
-across Studio Settings (`apps/studio-settings`), Software (`apps/software`),
-Monitor (`apps/monitor`), and the shell (`apps/shell`): no covered surface may
+The parity rules in [`xtask/src/parity.rs`](../../xtask/src/parity.rs)
+enforce [ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)
+across every app and Base's launcher: the `src` directory of each `apps/*`
+member of the root workspace, read from the root `Cargo.toml`, and
+`base/launcher/src`. A new app is scanned from the day it joins the
+workspace. No covered surface may
 write a setting file or run a system command with code of its own where an
 action exists. Monitor lists and changes services only through
 `crowbar_actions::services`, and no surface reads Base's service report, runs
@@ -521,27 +551,46 @@ installs, removes, and updates Void packages only through
 `crowbar_actions::software`, never spawning a terminal, `sudo`, or its own
 repository `xbps-query` calls.
 
-One table — `COVERED_SURFACES` in [`tests/parity.rs`](tests/parity.rs) — lists
-every covered page or app and the actions that own it. `every_action_id_is_covered_by_a_parity_rule`
-fails if any variant in `ActionId::ALL` has no entry in `COVERED_SURFACES`.
+One table, `COVERED_SURFACES` in `xtask/src/parity.rs`, lists every covered
+page or app and the actions that own it. A rule names its actions as the
+variants of `ActionId`, each by its name in a string, as
+`actions: &["PowerGet", "PowerSet"]`. The check reads the variants from this
+crate's source, where `src/describe/mod.rs` declares the enum, and fails
+when a variant has no rule in `COVERED_SURFACES` or a rule names an action
+that is no variant. `xtask` links no crate of the desktop, so the rules read
+this crate and never build it.
 
 When a later slice moves another page or app onto `crowbar-actions` (displays,
 default apps, sound, network, Bluetooth, apps, windows/workspaces, services,
 or software):
 
-1. Add the new `ActionId` variants to `src/describe.rs`, `src/dispatch.rs`, and
-   `src/main.rs`.
-2. Append one `ParityRule` entry to `COVERED_SURFACES` in `tests/parity.rs`:
+1. Add the new `ActionId` variants to `src/describe/` and `src/dispatch/`,
+   and their flags and help to `cli/src/`.
+2. Append one `ParityRule` entry to `COVERED_SURFACES` in
+   `xtask/src/parity.rs`:
    - `surface`: the page or app name;
-   - `actions`: the new `ActionId` slice;
-   - `required_calls`: the production source file(s) and `crowbar_actions::...`
-     call/watcher token(s) that must remain present;
-   - `forbidden_writes`: `(scan_paths, forbidden_tokens)` pairs naming the
+   - `actions`: the names of the new `ActionId` variants;
+   - `required_calls`: the production source file(s) and the function(s) each
+     must call, each by its full path. The call meets it, or the function
+     handed to the one that calls it; a `use` of it alone does not;
+   - `forbidden_writes`: `(scan, forbidden_tokens)` pairs naming the
      setting filenames, lockfiles, bridge op names, or external commands that
-     must not appear in production Rust code (`#[cfg(test)]` modules and
-     comments are stripped automatically);
-   - `forbidden_files`: any deleted legacy module paths that must not return.
-3. Run `cargo test --locked --test parity` in `libs/crowbar-actions/`.
+     must not appear in production Rust code (test code and comments are not
+     read), with `Scan::EveryDesktopSurface` for every app and the launcher
+     or `Scan::Only` for named paths;
+   - `forbidden_files`: any deleted legacy module paths that must not return;
+   - `only_options`: a file that still runs a command itself, and the only
+     command-line options its production source may spell.
+3. Run `cargo test --locked -p xtask` from the repository root. CI's
+   `Guardrails` job runs it on every change to code.
+
+A bypass that stays for now is an entry in `EXCEPTIONS`, beside the rules,
+which names the app, the rule it trips, the file, the token, and what the
+file does with code of its own. Viewer saves the image the person is viewing
+as the custom wallpaper with a writer of its own, and Studio Settings'
+Default Apps page reads desktop entries with a reader of its own. The check
+fails when an exception no longer matches anything, so a bypass that is
+fixed takes its exception with it.
 
 ## Appearance files and reduced motion
 
@@ -560,11 +609,23 @@ appearance files under `$XDG_CONFIG_HOME/crowbaros` (or `~/.config/crowbaros`):
 - `wallpaper.raw`: removed only when a built-in `wallpaper` is explicitly set;
   preserved when only `theme`, `studio`, or `reduced_motion` changes.
 
+`appearance set` names only the three built-in themes and wallpapers. Two
+library functions in `crowbar_actions::appearance` take what it cannot say,
+and neither is a named action:
+
+- `apply_theme(paths, id, background)` applies any theme in the person's
+  catalog, a built-in one or one of their own, with one of its backgrounds or,
+  with none named, the one it already shows or its first.
+- `cycle_background(paths)` moves the active theme on to its next background.
+
+Both write the files above, and publish the background's pixels as
+`wallpaper.rgba`, or remove that file when the theme has no background. They
+leave `studio` and `reduced_motion` as they are, and do not take
+`appearance.lock`. Base's launcher calls them for the shell's theme switcher.
+
 Fulcrum has no window or workspace animations and exposes no reduced-motion
-IPC. The `crowbar` command uses `NoAnimations` so it works identically on the
-desktop, at a console, and over SSH; Studio Settings passes its `Session`
-adapter so legacy non-CrowbarOS development sessions keep working while Base
-uses `NoAnimations`.
+IPC. The `crowbar` command and Studio Settings both use `NoAnimations`, so a
+save works identically on the desktop, at a console, and over SSH.
 
 ## Build and test
 
@@ -573,3 +634,7 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
+
+The tests that run the `crowbar` command are in [`cli/`](cli/README.md), the
+tests that install a vendor app with it among them. The installer's unit
+tests are in [`crowbar-vendor-apps`](../crowbar-vendor-apps/README.md).

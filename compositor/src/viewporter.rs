@@ -3,7 +3,7 @@
 //! drawing again.
 //!
 //! The crop and the size are double-buffered surface state, applied by the
-//! next commit (see `surface.rs`), where a crop outside the buffer is an
+//! next commit (see `surface/commit.rs`), where a crop outside the buffer is an
 //! error.
 
 use std::borrow::Cow;
@@ -15,12 +15,15 @@ use fulcrum_wire::{
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    surface::{Crop, SurfaceId},
+    client::{ObjectKind, ProtocolError},
+    model::{
+        ids::{ClientId, SurfaceId},
+        surface::Crop,
+    },
 };
 
 /// The `wp_viewporter` version Fulcrum offers.
-pub const VIEWPORTER_VERSION: u32 = 1;
+pub(crate) const VIEWPORTER_VERSION: u32 = 1;
 
 impl State {
     pub(crate) fn viewporter_request(
@@ -32,17 +35,15 @@ impl State {
         let wp_viewporter::Request::GetViewport { id, surface } = request else {
             return Ok(());
         };
-        let surface_id = self
-            .surface_of(client_id, surface)
-            .expect("the dispatch checked the argument's interface");
-        if self.surfaces[&surface_id].viewport.is_some() {
+        let surface_id = self.checked_surface(client_id, surface);
+        if self.live_surface(surface_id).viewport.is_some() {
             return Err(ProtocolError {
                 object,
                 code: wp_viewporter::error::VIEWPORT_EXISTS,
                 message: format!("wl_surface#{} already has a viewport", surface.0),
             });
         }
-        let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+        let client = self.dispatching_client(client_id);
         client.create(
             id,
             Cow::Borrowed(wp_viewport::NAME),
@@ -50,7 +51,7 @@ impl State {
             1,
             ObjectKind::Viewport(surface_id),
         )?;
-        if let Some(surface) = self.surfaces.get_mut(&surface_id) {
+        if let Some(surface) = self.find_surface_mut(surface_id) {
             surface.viewport = Some(id.0);
         }
         Ok(())
@@ -63,7 +64,7 @@ impl State {
         request: wp_viewport::Request,
     ) -> Result<(), ProtocolError> {
         let fail = |code, message: String| ProtocolError { object, code, message };
-        let Some(surface) = self.surfaces.get_mut(&surface_id) else {
+        let Some(surface) = self.find_surface_mut(surface_id) else {
             if matches!(request, wp_viewport::Request::Destroy) {
                 return Ok(());
             }

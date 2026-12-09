@@ -715,11 +715,10 @@ fn pointer_only_clipboard_isolation_human_pointer_restore_and_refused_drag_no_ow
     let win_id = snap
         .split(r#""id":""#)
         .skip(1)
-        .filter_map(|rest| {
+        .find_map(|rest| {
             let id = rest.split('"').next()?;
             rest.contains("TargetApp").then(|| id.to_string())
         })
-        .next()
         .expect("TargetApp window id");
 
     let bad_drag = agent.ask(&format!(
@@ -869,11 +868,10 @@ fn clipboard_isolation_across_pointer_keyboard_interleaving_and_op_validation() 
     let win_id = snap
         .split(r#""id":""#)
         .skip(1)
-        .filter_map(|rest| {
+        .find_map(|rest| {
             let id = rest.split('"').next()?;
             rest.contains("TargetTerm").then(|| id.to_string())
         })
-        .next()
         .expect("TargetTerm window id");
 
     let bad_wait = agent.ask(&format!(
@@ -1092,11 +1090,10 @@ fn revoke_share_cancels_unowned_input_wait_and_exclusive_layer_click_never_expos
     let win_id = snap
         .split(r#""id":""#)
         .skip(1)
-        .filter_map(|rest| {
+        .find_map(|rest| {
             let id = rest.split('"').next()?;
             rest.contains("WaitTarget").then(|| id.to_string())
         })
-        .next()
         .expect("WaitTarget window id");
     let target_chunk = snap.split(&format!(r#""id":"{win_id}""#)).nth(1).unwrap();
     let rect_chunk = target_chunk.split(r#""rect":{"x":"#).nth(1).unwrap();

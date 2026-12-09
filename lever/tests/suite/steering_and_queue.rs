@@ -2,22 +2,10 @@
 
 use crate::common;
 
-#[allow(unused_imports)]
 use common::*;
-#[allow(unused_imports)]
 use serde_json::{Value, json};
-#[allow(unused_imports)]
-use std::io::{self, Read, Write};
-#[allow(unused_imports)]
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-#[allow(unused_imports)]
 use std::os::unix::net::UnixStream;
-#[allow(unused_imports)]
-use std::path::{Path, PathBuf};
-#[allow(unused_imports)]
-use std::process::{Child, Command, Stdio};
-#[allow(unused_imports)]
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 #[test]
 fn a_message_sent_while_a_turn_works_is_steered_into_it_where_the_harness_can() {

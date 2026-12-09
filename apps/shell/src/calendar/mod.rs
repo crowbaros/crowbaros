@@ -1,30 +1,30 @@
 // SPDX-License-Identifier: MIT
-//! Month calendar grid math, quick timer, and co-located bar clock popover view.
+//! Month calendar grid math and co-located bar clock popover view.
 
-pub mod view;
+pub(crate) mod view;
 
-pub use view::{CalendarPopover, toggle};
+pub(crate) use view::{CalendarPopover, toggle};
 
 use chrono::{Datelike, Local, NaiveDate};
 
-pub const WEEKDAY_HEADERS: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
-pub const TIMER_PRESETS_SECS: [u32; 4] = [60, 300, 600, 1500];
+pub(crate) const WEEKDAY_HEADERS: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+pub(crate) const TIMER_PRESETS_SECS: [u32; 4] = [60, 300, 600, 1500];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CalendarCell {
-    pub day: u32,
-    pub in_month: bool,
-    pub is_today: bool,
+pub(crate) struct CalendarCell {
+    pub(crate) day: u32,
+    pub(crate) in_month: bool,
+    pub(crate) is_today: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CalendarMonth {
-    pub year: i32,
-    pub month: u32,
+pub(crate) struct CalendarMonth {
+    pub(crate) year: i32,
+    pub(crate) month: u32,
 }
 
 impl CalendarMonth {
-    pub fn current() -> Self {
+    pub(crate) fn current() -> Self {
         let today = Local::now().date_naive();
         Self {
             year: today.year(),
@@ -32,7 +32,7 @@ impl CalendarMonth {
         }
     }
 
-    pub fn prev(self) -> Self {
+    pub(crate) fn prev(self) -> Self {
         if self.month <= 1 {
             Self {
                 year: self.year - 1,
@@ -46,7 +46,7 @@ impl CalendarMonth {
         }
     }
 
-    pub fn next(self) -> Self {
+    pub(crate) fn next(self) -> Self {
         if self.month >= 12 {
             Self {
                 year: self.year + 1,
@@ -60,7 +60,7 @@ impl CalendarMonth {
         }
     }
 
-    pub fn title(self) -> String {
+    pub(crate) fn title(self) -> String {
         let name = match self.month {
             1 => "January",
             2 => "February",
@@ -80,17 +80,23 @@ impl CalendarMonth {
     }
 }
 
-pub fn days_in_month(year: i32, month: u32) -> u32 {
+pub(crate) fn days_in_month(year: i32, month: u32) -> u32 {
     let (next_year, next_month) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
-    let first = NaiveDate::from_ymd_opt(year, month, 1).expect("valid year/month");
-    let next = NaiveDate::from_ymd_opt(next_year, next_month, 1).expect("valid next month");
+    let (Some(first), Some(next)) = (
+        NaiveDate::from_ymd_opt(year, month, 1),
+        NaiveDate::from_ymd_opt(next_year, next_month, 1),
+    ) else {
+        return 0;
+    };
     (next - first).num_days() as u32
 }
 
 /// Builds a 42-cell (6×7) Sunday-first month calendar grid, filling leading
 /// days from the previous month and trailing days from the next month.
-pub fn month_grid(year: i32, month: u32, today: NaiveDate) -> Vec<CalendarCell> {
-    let first = NaiveDate::from_ymd_opt(year, month, 1).expect("valid year/month");
+pub(crate) fn month_grid(year: i32, month: u32, today: NaiveDate) -> Vec<CalendarCell> {
+    let Some(first) = NaiveDate::from_ymd_opt(year, month, 1) else {
+        return Vec::new();
+    };
     let leading = first.weekday().num_days_from_sunday() as usize;
     let total_days = days_in_month(year, month);
     let prev = CalendarMonth { year, month }.prev();
@@ -128,73 +134,6 @@ pub fn month_grid(year: i32, month: u32, today: NaiveDate) -> Vec<CalendarCell> 
     cells
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct QuickTimer {
-    pub preset_secs: u32,
-    pub remaining_secs: u32,
-    pub running: bool,
-    pub finished: bool,
-}
-
-impl Default for QuickTimer {
-    fn default() -> Self {
-        Self::with_preset(300)
-    }
-}
-
-impl QuickTimer {
-    pub fn with_preset(secs: u32) -> Self {
-        Self {
-            preset_secs: secs,
-            remaining_secs: secs,
-            running: false,
-            finished: false,
-        }
-    }
-
-    pub fn select_preset(&mut self, secs: u32) {
-        self.preset_secs = secs;
-        self.remaining_secs = secs;
-        self.running = false;
-        self.finished = false;
-    }
-
-    pub fn toggle(&mut self) {
-        if self.remaining_secs == 0 {
-            self.remaining_secs = self.preset_secs;
-            self.finished = false;
-        }
-        self.running = !self.running;
-    }
-
-    pub fn reset(&mut self) {
-        self.remaining_secs = self.preset_secs;
-        self.running = false;
-        self.finished = false;
-    }
-
-    pub fn tick_one_second(&mut self) -> bool {
-        if !self.running {
-            return false;
-        }
-        if self.remaining_secs > 1 {
-            self.remaining_secs -= 1;
-            true
-        } else {
-            self.remaining_secs = 0;
-            self.running = false;
-            self.finished = true;
-            true
-        }
-    }
-
-    pub fn formatted(&self) -> String {
-        let mins = self.remaining_secs / 60;
-        let secs = self.remaining_secs % 60;
-        format!("{mins:02}:{secs:02}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,23 +163,5 @@ mod tests {
         assert!(today_cells[0].in_month);
         assert!(!grid[30].in_month);
         assert_eq!(grid[30].day, 1);
-    }
-
-    #[test]
-    fn quick_timer_counts_down_and_stops_at_zero() {
-        let mut timer = QuickTimer::with_preset(2);
-        assert_eq!(timer.formatted(), "00:02");
-        assert!(!timer.tick_one_second());
-        timer.toggle();
-        assert!(timer.tick_one_second());
-        assert_eq!(timer.formatted(), "00:01");
-        assert!(timer.tick_one_second());
-        assert_eq!(timer.formatted(), "00:00");
-        assert!(!timer.running);
-        assert!(timer.finished);
-        assert!(!timer.tick_one_second());
-        timer.reset();
-        assert_eq!(timer.formatted(), "00:02");
-        assert!(!timer.finished);
     }
 }

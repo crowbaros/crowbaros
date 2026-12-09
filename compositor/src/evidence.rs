@@ -20,16 +20,16 @@
 
 use std::time::{Duration, Instant};
 
-use crate::{State, control::window_id, log, surface::SurfaceId};
+use crate::{
+    State, log,
+    model::{
+        evidence::WorkspacesChanged,
+        ids::{SurfaceId, window_id},
+    },
+};
 
 /// The least time between two reports.
-pub const EVERY: Duration = Duration::from_secs(5);
-
-/// The last change to the workspaces, and the layers that drew since.
-pub(crate) struct WorkspacesChanged {
-    at: Instant,
-    drawn: Vec<(String, Duration)>,
-}
+pub(crate) const EVERY: Duration = Duration::from_secs(5);
 
 impl State {
     /// A window's or a layer surface's root committed.
@@ -37,8 +37,8 @@ impl State {
         let root = self.root_of(surface);
         let label = if let Some(layer) = self.layer_of(root) {
             format!("layer {}", layer.namespace)
-        } else if self.windows.iter().any(|window| window.surface == root) {
-            let app_id = self.xdg.get(&root).map_or("", |xdg| xdg.toplevel.app_id.as_str());
+        } else if self.window_stack().iter().any(|window| window.surface == root) {
+            let app_id = self.xdg_surface(root).map_or("", |xdg| xdg.toplevel.app_id.as_str());
             format!("window {} {app_id}", window_id(root))
         } else {
             return;
@@ -49,7 +49,7 @@ impl State {
             && self
                 .surfaces
                 .get(&root)
-                .is_some_and(|surface| surface.damaged_by_last_commit())
+                .is_some_and(crate::model::surface::Surface::damaged_by_last_commit)
         {
             let after = changed.at.elapsed();
             log::info!(
@@ -72,6 +72,7 @@ impl State {
 
     /// The layers that drew since the workspaces last changed, and how long
     /// after the change each did.
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn drawn_since_workspaces_changed(&self) -> Vec<(String, Duration)> {
         self.workspaces_changed
@@ -97,6 +98,10 @@ impl State {
             .iter()
             .map(|(label, count)| format!("{label}: {count}"))
             .collect();
-        format!("commits so far: {} frames={}", counts.join(", "), self.frames_drawn)
+        format!(
+            "commits so far: {} frames={}",
+            counts.join(", "),
+            self.redraws.frames_drawn()
+        )
     }
 }

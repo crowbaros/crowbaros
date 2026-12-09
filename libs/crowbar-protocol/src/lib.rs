@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: MIT
+//! The desktop's wire contracts for CrowbarOS: what each service and its
+//! clients say to one another, defined once so both ends share it.
+//!
+//! - [`buses`]: the names on the person's buses that more than one program
+//!   spells.
+//! - [`describe`]: the action catalog `crowbar describe` prints and Lever
+//!   reads, and its schema version (ADR 0049).
+//! - [`launcher`]: the wire contract of Base's launcher service: its sockets,
+//!   the requests each reads, the replies it writes, and the limits both ends
+//!   hold to.
+//! - [`lever`]: strongly typed Lever wire contract and desktop context types.
+//! - [`notifications`]: the link between the notification service and the
+//!   shell, and the bounds both ends hold its text to.
+//! - [`service_report`]: the file Base publishes `sv status` of its services
+//!   to, and what its readers hold in common.
+//! - [`settings_bridge`]: the six requests that carry display, input, and
+//!   power settings to Fulcrum through the shell, and their replies, held to
+//!   Fulcrum's contract files.
+//!
+//! The transport these travel over, and the root helper's own contract, are
+//! `crowbar-ipc`. The root helper links that crate and never this one.
+
+#![forbid(unsafe_code)]
+
+pub mod buses;
+pub mod describe;
+pub mod launcher;
+pub mod lever;
+pub mod notifications;
+pub mod service_report;
+pub mod settings_bridge;

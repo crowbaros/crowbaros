@@ -9,11 +9,11 @@ threads, and the Agent's surface ([ADR 0062](../../docs/adr/0062-the-person-sets
 Use the dependencies and compositor command in the
 [Void development guide](../../docs/development/local-vms.md). Lever Settings
 builds with the shell's copy of GPUI, `gpui-pre` 0.3.15 with our patches
-([patches](../shell/patches/README.md)), and needs Rust 1.100. From this
+([patches](../../third_party/gpui/patches/README.md)), and needs Rust 1.100. From this
 directory:
 
 ```sh
-python3 ../shell/packaging/prepare-gpui.py
+python3 ../../third_party/gpui/packaging/prepare-gpui.py
 cargo build --release --locked
 cargo test --release --locked --all-features
 ../../target/release/crowbaros-lever-settings --version
@@ -75,7 +75,11 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
 - **General**: switches the Agent's surface between docked drawer and popped-out
   window, adjusts drawer width (`~/.config/crowbaros/drawer.json`, live-synced
   with the shell without restarting either), and shows Lever's version and
-  settings file path.
+  settings file path. Lever Settings reads that file and never writes it: it
+  asks Base's launcher service, the file's one writer, to save the place
+  (`save_drawer_place` on the person's launcher socket), as the shell does on
+  its own socket. When the launcher cannot be reached or refuses, the window
+  says so and keeps showing the place that is saved.
 
 Changes made in the window show in Lever's settings file right away, and changes
 made to the file or via `crowbar-agent` show in the open window through Lever's

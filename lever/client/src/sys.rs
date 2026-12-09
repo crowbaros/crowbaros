@@ -6,12 +6,6 @@ use std::io::{Error, Result};
 use std::os::fd::RawFd;
 use std::sync::atomic::{AtomicI32, Ordering};
 
-/// The user ID the client runs as.
-pub fn uid() -> u32 {
-    // SAFETY: `getuid` takes nothing and cannot fail.
-    unsafe { libc::getuid() }
-}
-
 /// Where the handler below writes a byte for each Ctrl-C.
 static INTERRUPTS: AtomicI32 = AtomicI32::new(-1);
 
@@ -35,7 +29,7 @@ extern "C" fn interrupted(_signal: libc::c_int) {
 /// From here on Ctrl-C (SIGINT) does not end the client: each one makes the
 /// descriptor this gives readable, with one byte. No other signal is
 /// touched, so a hangup or a kill ends the client as it would any program.
-pub fn interrupts() -> Result<RawFd> {
+pub(crate) fn interrupts() -> Result<RawFd> {
     let mut ends = [0 as RawFd; 2];
     // SAFETY: `ends` is two descriptors long, as `pipe2` writes.
     if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
@@ -57,7 +51,7 @@ pub fn interrupts() -> Result<RawFd> {
 
 /// Waits until one of these descriptors can be read, or has closed, and
 /// says which, in their order.
-pub fn readable(descriptors: &[RawFd]) -> Result<Vec<bool>> {
+pub(crate) fn readable(descriptors: &[RawFd]) -> Result<Vec<bool>> {
     let mut polled: Vec<libc::pollfd> = descriptors
         .iter()
         .map(|&fd| libc::pollfd {
@@ -82,7 +76,7 @@ pub fn readable(descriptors: &[RawFd]) -> Result<Vec<bool>> {
 /// How many bytes wait to be read on a descriptor, with none of them read,
 /// or nothing where the kernel cannot say. A descriptor that is readable
 /// with no byte waiting is at its end.
-pub fn waiting(descriptor: RawFd) -> Option<usize> {
+pub(crate) fn waiting(descriptor: RawFd) -> Option<usize> {
     let mut count: libc::c_int = 0;
     // SAFETY: FIONREAD writes one `int`, which `count` is.
     let asked = unsafe { libc::ioctl(descriptor, libc::FIONREAD, &mut count) };
@@ -92,7 +86,7 @@ pub fn waiting(descriptor: RawFd) -> Option<usize> {
 /// Reads what waits on a descriptor, up to `into`'s length, with no buffer
 /// between: what `readable` says of the descriptor stays true of it. Zero
 /// bytes is its end.
-pub fn read(descriptor: RawFd, into: &mut [u8]) -> Result<usize> {
+pub(crate) fn read(descriptor: RawFd, into: &mut [u8]) -> Result<usize> {
     loop {
         // SAFETY: `into` is `into.len()` bytes long.
         let count = unsafe { libc::read(descriptor, into.as_mut_ptr().cast(), into.len()) };

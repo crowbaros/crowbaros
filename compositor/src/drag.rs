@@ -4,15 +4,27 @@
 
 use fulcrum_wire::{
     Fixed, ObjectId,
-    protocol::wayland::{wl_data_device, wl_data_device_manager::dnd_action, wl_data_offer, wl_data_source},
+    protocol::wayland::{
+        wl_data_device,
+        wl_data_device_manager::{self, dnd_action},
+        wl_data_offer, wl_data_source,
+    },
 };
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
-    data_device::{EVERY_ACTION, Offer, OfferId, SourceId},
-    surface::{Role, SurfaceId},
+    client::{ObjectKind, ProtocolError},
+    model::{
+        data_device::{DragAcceptResult, DragFinishResult, Offer},
+        drag::{DragOffer, Phase, Target},
+        ids::{ClientId, OfferId, SourceId, SurfaceId},
+        surface::Role,
+    },
 };
+
+pub(crate) const EVERY_ACTION: u32 = wl_data_device_manager::dnd_action::COPY
+    | wl_data_device_manager::dnd_action::MOVE
+    | wl_data_device_manager::dnd_action::ASK;
 
 pub(crate) struct DragStart {
     pub source: Option<ObjectId>,
@@ -21,173 +33,16 @@ pub(crate) struct DragStart {
     pub serial: u32,
 }
 
-#[derive(Debug)]
-pub(crate) struct Drag {
-    client: ClientId,
-    origin: SurfaceId,
-    source: Option<SourceId>,
-    icon: Option<SurfaceId>,
-    target: Option<Target>,
-}
-
-/// Active `wl_data_device` drag owned by an Agent thread, completely separate
-/// from the person's seat drag (`self.data.drag`) and scoped to one authorized
-/// target window (ADR 0046).
-#[derive(Debug)]
-pub(crate) struct AgentDrag {
-    pub(crate) client: ClientId,
-    pub(crate) origin: SurfaceId,
-    pub(crate) window: SurfaceId,
-    pub(crate) source: Option<SourceId>,
-    pub(crate) icon: Option<SurfaceId>,
-    target: Option<Target>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Target {
-    surface: SurfaceId,
-    client: ClientId,
-    device: u32,
-    offer: Option<OfferId>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
-    Hover,
-    Left,
-    Dropped,
-    Ask,
-    Finished,
-}
-
-#[derive(Debug)]
-pub(crate) struct DragOffer {
-    phase: Phase,
-    accepted: bool,
-    action: u32,
-}
-
-impl DragOffer {
-    pub(crate) fn can_receive(&self) -> bool {
-        matches!(self.phase, Phase::Hover | Phase::Dropped | Phase::Ask)
-    }
-
-    pub(crate) fn finished(&self) -> bool {
-        self.phase == Phase::Finished
-    }
-}
-
 impl State {
-    pub(crate) fn start_drag(
-        &mut self,
-        client: ClientId,
-        device: u32,
-        request: DragStart,
-    ) -> Result<(), ProtocolError> {
-        let origin = self
-            .surface_of(client, request.origin)
-            .expect("the origin is a surface");
-        let icon = request
-            .icon
-            .map(|icon| self.surface_of(client, icon).expect("the icon is a surface"));
-        if let Some(icon) = icon
-            && !matches!(self.surfaces[&icon].role, Role::None | Role::DragIcon)
-        {
-            return Err(ProtocolError {
-                object: device,
-                code: wl_data_device::error::ROLE,
-                message: "the drag icon already has another role".into(),
-            });
-        }
-        let source = request
-            .source
-            .map(|id| self.use_source(client, device, id))
-            .transpose()?;
-        let starts_human = self.clients.contains_key(&client)
-            && !self.locked()
-            && self.data.drag.is_none()
-            && self.grab.is_none()
-            && self.has_drag_press(origin, request.serial);
-        if starts_human {
-            if let Some(icon) = icon {
-                self.assign_drag_icon(icon);
-            }
-            self.leave_pointer_focus();
-            self.data.drag = Some(Drag {
-                client,
-                origin,
-                source,
-                icon,
-                target: None,
-            });
-            self.refresh_pointer_focus();
-            self.queue_redraw_all();
-            return Ok(());
-        }
-        let agent_match = if self.clients.contains_key(&client)
-            && !self.locked()
-            && self.data.drag.is_none()
-            && self.grab.is_none()
-        {
-            let root = self.root_of(origin);
-            let toplevel = self.toplevel_of(root).unwrap_or(root);
-            self.agent_input
-                .threads
-                .iter()
-                .find(|(thread, st)| {
-                    st.active_drag.is_none()
-                        && st.drag_press == Some((origin, request.serial))
-                        && self.agent_input.window_owner.get(&toplevel) == Some(*thread)
-                })
-                .map(|(thread, _)| (thread.clone(), toplevel))
-        } else {
-            None
-        };
-        if let Some((thread, window)) = agent_match {
-            if let Some(icon) = icon {
-                self.assign_drag_icon(icon);
-            }
-            self.leave_client_pointer(client);
-            if let Some(st) = self.agent_input.threads.get_mut(&thread) {
-                st.drag_press = None;
-                st.active_drag = Some(AgentDrag {
-                    client,
-                    origin,
-                    window,
-                    source,
-                    icon,
-                    target: None,
-                });
-            }
-            let pos = self.agent_input.threads.get(&thread).and_then(|st| st.pointer_pos);
-            if let Some(local) = pos {
-                let time = self.start_time.elapsed().as_millis() as u32;
-                self.agent_drag_motion(&thread, time, local);
-            }
-            if self.window_is_shown(window) {
-                self.queue_redraw_all();
-            }
-            return Ok(());
-        }
-        if let Some(source) = source {
-            self.send_source(source, 3, wl_data_source::Event::Cancelled);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn drag_icon(&self) -> Option<SurfaceId> {
-        self.data.drag.as_ref()?.icon
-    }
-
     pub(crate) fn drag_client(&self) -> Option<ClientId> {
-        self.data.drag.as_ref().map(|drag| drag.client)
+        self.data.drag_client()
     }
 
     pub(crate) fn drag_motion(&mut self, time: u32) {
-        let Some(drag) = self.data.drag.as_ref() else {
+        let Some(drag) = self.data.drag() else {
             return;
         };
-        let (x, y) = self.pointer;
+        let (x, y) = self.pointer_at();
         let hit = self
             .surface_under(x, y)
             .filter(|(surface, _)| {
@@ -197,9 +52,7 @@ impl State {
             .map(|(surface, (ox, oy))| (surface, (x - ox, y - oy)));
         let (old, source) = (drag.target, drag.source);
         let target = self.step_drag_target(old, hit, source, time);
-        if let Some(drag) = self.data.drag.as_mut() {
-            drag.target = target;
-        }
+        self.data.set_drag_target(target);
     }
 
     fn enter_drag_target(
@@ -208,11 +61,10 @@ impl State {
         (x, y): (f64, f64),
         source: Option<SourceId>,
     ) -> Option<Target> {
-        let surface_state = self.surfaces.get(&surface)?;
+        let surface_state = self.surface(surface)?;
         let (client, object) = (surface_state.client, surface_state.object);
         let (&device, data_device) = self
-            .clients
-            .get(&client)?
+            .client(client)?
             .objects
             .iter()
             .filter(|(_, object)| matches!(object.kind, ObjectKind::DataDevice))
@@ -232,7 +84,7 @@ impl State {
                 }),
             )?;
             if version >= 3 {
-                self.clients.get_mut(&client)?.send(
+                self.client_mut(client)?.send(
                     object,
                     wl_data_offer::Event::SourceActions {
                         source_actions: actions,
@@ -266,15 +118,14 @@ impl State {
     }
 
     fn send_drag_device(&mut self, target: Target, event: wl_data_device::Event) {
-        if let Some(client) = self.clients.get_mut(&target.client) {
+        if let Some(client) = self.client_mut(target.client) {
             client.send(target.device, event);
         }
     }
 
     fn source_actions(&self, source: SourceId) -> Option<u32> {
         self.data
-            .sources
-            .get(&source)
+            .source(source)
             .map(|data| data.actions.unwrap_or(dnd_action::COPY))
     }
 
@@ -282,11 +133,7 @@ impl State {
         if notify {
             self.send_drag_device(target, wl_data_device::Event::Leave);
         }
-        if let Some(offer) = target.offer.and_then(|id| self.data.offers.get_mut(&id))
-            && let Some(drag) = offer.drag.as_mut()
-        {
-            drag.phase = Phase::Left;
-            let (source, selected) = (offer.source, drag.action);
+        if let Some((source, selected)) = target.offer.and_then(|id| self.data.leave_drag_offer(id)) {
             self.send_source(source, 1, wl_data_source::Event::Target { mime_type: None });
             if selected != 0 {
                 self.send_source(source, 3, wl_data_source::Event::Action { dnd_action: 0 });
@@ -295,7 +142,7 @@ impl State {
     }
 
     pub(crate) fn drop_drag(&mut self) {
-        let Some(drag) = self.data.drag.take() else {
+        let Some(drag) = self.data.take_drag() else {
             return;
         };
         self.finish_taken_drag(drag.source, drag.target);
@@ -304,7 +151,7 @@ impl State {
     }
 
     pub(crate) fn cancel_drag(&mut self) {
-        if let Some(drag) = self.data.drag.take() {
+        if let Some(drag) = self.data.take_drag() {
             self.cancel_drag_parts(drag.source, drag.target);
             self.reset_cursor();
             self.queue_redraw_all();
@@ -316,21 +163,7 @@ impl State {
             if source.is_none() {
                 return true;
             }
-            let Some(offer) = target.offer.and_then(|id| self.data.offers.get_mut(&id)) else {
-                return false;
-            };
-            let Some(offer_drag) = offer.drag.as_mut() else {
-                return false;
-            };
-            if offer_drag.action == 0 || (offer.version >= 3 && !offer_drag.accepted) {
-                return false;
-            }
-            offer_drag.phase = if offer_drag.action == dnd_action::ASK {
-                Phase::Ask
-            } else {
-                Phase::Dropped
-            };
-            true
+            target.offer.is_some_and(|id| self.data.drop_drag_offer(id))
         });
         if let Some(target) = drop {
             self.send_drag_device(target, wl_data_device::Event::Drop);
@@ -378,107 +211,56 @@ impl State {
     }
 
     pub(crate) fn drag_source_destroyed(&mut self, source: SourceId) {
-        if self.data.drag.as_ref().is_some_and(|drag| drag.source == Some(source)) {
+        if self.data.drag_uses_source(source) {
             self.cancel_drag();
         }
-        let agent_threads: Vec<String> = self
+        let agent_threads = self
             .agent_input
-            .threads
-            .iter()
-            .filter(|(_, st)| st.active_drag.as_ref().is_some_and(|d| d.source == Some(source)))
-            .map(|(t, _)| t.clone())
-            .collect();
+            .threads_where(|_, st| st.active_drag.as_ref().is_some_and(|d| d.source == Some(source)));
         for thread in agent_threads {
             self.cancel_agent_drag(&thread);
         }
     }
 
     pub(crate) fn drag_device_released(&mut self, client: ClientId, device: u32) {
-        if let Some(drag) = self.data.drag.as_mut()
-            && let Some(target) = drag
-                .target
-                .filter(|target| target.client == client && target.device == device)
-        {
-            drag.target = None;
+        if let Some(target) = self.data.take_drag_target_for_device(client, device) {
             self.leave_drag_target(target, false);
         }
-        let agent_targets: Vec<Target> = self
-            .agent_input
-            .threads
-            .values_mut()
-            .filter_map(|st| {
-                let drag = st.active_drag.as_mut()?;
-                let target = drag
-                    .target
-                    .filter(|target| target.client == client && target.device == device)?;
-                drag.target = None;
-                Some(target)
-            })
-            .collect();
-        for target in agent_targets {
+        for target in self.agent_input.take_thread_drag_targets_for_device(client, device) {
             self.leave_drag_target(target, false);
         }
     }
 
     pub(crate) fn drag_surface_unmapped(&mut self, surface: SurfaceId) {
         if self
-            .seat
-            .drag_press
+            .drag_press()
             .is_some_and(|(origin, _)| self.in_drag_subtree(origin, surface))
         {
-            self.seat.drag_press = None;
+            self.forget_drag_press();
         }
-        let clear_press_threads: Vec<String> = self
-            .agent_input
-            .threads
-            .iter()
-            .filter(|(_, st)| {
-                st.drag_press
-                    .is_some_and(|(origin, _)| self.in_drag_subtree(origin, surface))
-            })
-            .map(|(t, _)| t.clone())
-            .collect();
+        let clear_press_threads = self.agent_input.threads_where(|_, st| {
+            st.drag_press
+                .is_some_and(|(origin, _)| self.in_drag_subtree(origin, surface))
+        });
         for thread in clear_press_threads {
-            if let Some(st) = self.agent_input.threads.get_mut(&thread) {
-                st.drag_press = None;
-            }
+            self.agent_input.set_thread_drag_press(&thread, None);
         }
-        let agent_cancel: Vec<String> = self
-            .agent_input
-            .threads
-            .iter()
-            .filter(|(_, st)| {
-                st.active_drag
-                    .as_ref()
-                    .is_some_and(|d| self.in_drag_subtree(d.origin, surface) || d.window == surface)
-            })
-            .map(|(t, _)| t.clone())
-            .collect();
+        let agent_cancel = self.agent_input.threads_where(|_, st| {
+            st.active_drag
+                .as_ref()
+                .is_some_and(|d| self.in_drag_subtree(d.origin, surface) || d.window == surface)
+        });
         for thread in agent_cancel {
             self.cancel_agent_drag(&thread);
         }
-        let agent_leave: Vec<(String, Target)> = self
+        let agent_leave = self
             .agent_input
-            .threads
-            .iter()
-            .filter_map(|(t, st)| {
-                let target = st.active_drag.as_ref()?.target?;
-                self.in_drag_subtree(target.surface, surface)
-                    .then(|| (t.clone(), target))
-            })
-            .collect();
+            .active_drag_targets_where(|target_surface| self.in_drag_subtree(target_surface, surface));
         for (thread, target) in agent_leave {
-            if let Some(drag) = self
-                .agent_input
-                .threads
-                .get_mut(&thread)
-                .and_then(|st| st.active_drag.as_mut())
-            {
-                drag.target = None;
-            }
+            self.agent_input.set_thread_drag_target(&thread, None);
             self.leave_drag_target(target, true);
         }
-        let Some(drag) = self.data.drag.as_ref() else {
+        let Some(drag) = self.data.drag() else {
             return;
         };
         if self.in_drag_subtree(drag.origin, surface) {
@@ -486,7 +268,7 @@ impl State {
         } else if let Some(target) = drag.target
             && self.in_drag_subtree(target.surface, surface)
         {
-            self.data.drag.as_mut().expect("a drag is active").target = None;
+            self.data.set_drag_target(None);
             self.leave_drag_target(target, true);
         }
     }
@@ -496,7 +278,7 @@ impl State {
             if member == root {
                 return true;
             }
-            let Some(parent) = self.surfaces.get(&member).and_then(|surface| surface.parent) else {
+            let Some(parent) = self.surface(member).and_then(|surface| surface.parent) else {
                 break;
             };
             member = parent;
@@ -506,26 +288,10 @@ impl State {
 
     pub(crate) fn drag_surface_destroyed(&mut self, surface: SurfaceId) {
         self.drag_surface_unmapped(surface);
-        if let Some(drag) = self.data.drag.as_mut()
-            && drag.icon == Some(surface)
-        {
-            drag.icon = None;
+        if self.data.clear_drag_icon_if(surface) {
             self.queue_redraw_all();
         }
-        let icon_windows: Vec<SurfaceId> = self
-            .agent_input
-            .threads
-            .values_mut()
-            .filter_map(|st| {
-                let drag = st.active_drag.as_mut()?;
-                if drag.icon == Some(surface) {
-                    drag.icon = None;
-                    Some(drag.window)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let icon_windows = self.agent_input.clear_thread_drag_icons_if(surface);
         let mut visible_icon_cleared = false;
         let mut hidden_workspaces = Vec::new();
         for window in icon_windows {
@@ -550,15 +316,14 @@ impl State {
     pub(crate) fn agent_drag_motion(&mut self, thread: &str, time: u32, local: (i32, i32)) {
         let Some((window, drag_client, source, old)) = self
             .agent_input
-            .threads
-            .get(thread)
+            .thread(thread)
             .and_then(|st| st.active_drag.as_ref())
             .map(|d| (d.window, d.client, d.source, d.target))
         else {
             return;
         };
         let Some(rect) = self
-            .windows
+            .window_stack()
             .iter()
             .find(|w| w.surface == window)
             .map(|w| self.window_rect(w))
@@ -567,30 +332,17 @@ impl State {
         };
         let (hit_surface, _hit_origin, (sx, sy)) = self.hit_window_local(window, rect, local);
         let hit_allowed = self
-            .surfaces
-            .get(&hit_surface)
+            .surface(hit_surface)
             .is_some_and(|s| source.is_some() || s.client == drag_client);
         let hit = hit_allowed.then_some((hit_surface, (sx, sy)));
         let target = self.step_drag_target(old, hit, source, time);
-        if let Some(drag) = self
-            .agent_input
-            .threads
-            .get_mut(thread)
-            .and_then(|st| st.active_drag.as_mut())
-        {
-            drag.target = target;
-        }
+        self.agent_input.set_thread_drag_target(thread, target);
     }
 
     /// Completes an active per-thread Agent drag on button release without
     /// touching the person's seat or clipboard.
     pub(crate) fn drop_agent_drag(&mut self, thread: &str) {
-        let Some(drag) = self
-            .agent_input
-            .threads
-            .get_mut(thread)
-            .and_then(|st| st.active_drag.take())
-        else {
+        let Some(drag) = self.agent_input.take_thread_drag(thread) else {
             return;
         };
         self.finish_taken_drag(drag.source, drag.target);
@@ -601,12 +353,7 @@ impl State {
 
     /// Cancels an active per-thread Agent drag without touching the human seat.
     pub(crate) fn cancel_agent_drag(&mut self, thread: &str) {
-        let Some(drag) = self
-            .agent_input
-            .threads
-            .get_mut(thread)
-            .and_then(|st| st.active_drag.take())
-        else {
+        let Some(drag) = self.agent_input.take_thread_drag(thread) else {
             return;
         };
         self.cancel_drag_parts(drag.source, drag.target);
@@ -616,30 +363,18 @@ impl State {
     }
 
     pub(crate) fn drag_accept(&mut self, object: u32, id: OfferId, mime: Option<String>) -> Result<(), ProtocolError> {
-        let Some(offer) = self.data.offers.get_mut(&id) else {
-            return Ok(());
-        };
-        let Some(drag) = offer.drag.as_mut() else {
-            return Ok(());
-        };
-        if drag.phase == Phase::Finished {
-            return Err(fail(
+        match self.data.accept_drag_offer(id, mime) {
+            DragAcceptResult::Ignored => Ok(()),
+            DragAcceptResult::Finished => Err(fail(
                 object,
                 wl_data_offer::error::INVALID_OFFER,
                 "the drop has finished",
-            ));
+            )),
+            DragAcceptResult::Accepted { source, mime_type } => {
+                self.send_source(source, 1, wl_data_source::Event::Target { mime_type });
+                Ok(())
+            }
         }
-        if !matches!(drag.phase, Phase::Hover | Phase::Ask) {
-            return Ok(());
-        }
-        let source = offer.source;
-        let Some(data) = self.data.sources.get(&source) else {
-            return Ok(());
-        };
-        let mime_type = mime.filter(|mime| data.mime_types.contains(mime));
-        drag.accepted = mime_type.is_some();
-        self.send_source(source, 1, wl_data_source::Event::Target { mime_type });
-        Ok(())
     }
 
     pub(crate) fn drag_actions(
@@ -649,7 +384,7 @@ impl State {
         actions: u32,
         preferred: u32,
     ) -> Result<(), ProtocolError> {
-        let Some(offer) = self.data.offers.get(&id) else {
+        let Some(offer) = self.data.offer(id) else {
             return Ok(());
         };
         let Some(drag) = offer.drag.as_ref() else {
@@ -703,14 +438,9 @@ impl State {
             }
             Phase::Left | Phase::Dropped => return Ok(()),
         };
-        self.data
-            .offers
-            .get_mut(&id)
-            .and_then(|offer| offer.drag.as_mut())
-            .expect("the drag offer is live")
-            .action = action;
+        self.data.set_drag_offer_action(id, action);
         if phase == Phase::Hover && action != previous {
-            if let Some(client) = self.clients.get_mut(&client) {
+            if let Some(client) = self.client_mut(client) {
                 client.send(object, wl_data_offer::Event::Action { dnd_action: action });
             }
             self.send_source(source, 3, wl_data_source::Event::Action { dnd_action: action });
@@ -719,27 +449,25 @@ impl State {
     }
 
     pub(crate) fn drag_finish(&mut self, object: u32, id: OfferId) -> Result<(), ProtocolError> {
-        let Some(offer) = self.data.offers.get_mut(&id) else {
-            return Ok(());
-        };
-        let Some(drag) = offer.drag.as_mut().filter(|drag| {
-            matches!(drag.phase, Phase::Dropped | Phase::Ask)
-                && drag.accepted
-                && matches!(drag.action, dnd_action::COPY | dnd_action::MOVE)
-        }) else {
-            return Err(fail(
+        match self.data.finish_drag_offer(id) {
+            DragFinishResult::Missing => Ok(()),
+            DragFinishResult::Invalid => Err(fail(
                 object,
                 wl_data_offer::error::INVALID_FINISH,
                 "finish needs an accepted drop and a final action",
-            ));
-        };
-        let (resolved_ask, action, source) = (drag.phase == Phase::Ask, drag.action, offer.source);
-        drag.phase = Phase::Finished;
-        if resolved_ask {
-            self.send_source(source, 3, wl_data_source::Event::Action { dnd_action: action });
+            )),
+            DragFinishResult::Finished {
+                resolved_ask,
+                action,
+                source,
+            } => {
+                if resolved_ask {
+                    self.send_source(source, 3, wl_data_source::Event::Action { dnd_action: action });
+                }
+                self.send_source(source, 3, wl_data_source::Event::DndFinished);
+                Ok(())
+            }
         }
-        self.send_source(source, 3, wl_data_source::Event::DndFinished);
-        Ok(())
     }
 
     pub(crate) fn drag_offer_destroyed(&mut self, offer: Offer) {
@@ -748,7 +476,7 @@ impl State {
         };
         match drag.phase {
             Phase::Dropped if offer.version < 3 => {
-                self.send_source(offer.source, 3, wl_data_source::Event::DndFinished)
+                self.send_source(offer.source, 3, wl_data_source::Event::DndFinished);
             }
             Phase::Dropped | Phase::Ask => self.send_source(offer.source, 3, wl_data_source::Event::Cancelled),
             Phase::Hover if drag.accepted || drag.action != 0 => {
@@ -757,6 +485,17 @@ impl State {
             }
             _ => {}
         }
+    }
+
+    /// Assigns the drag icon role and starts this drag at the pointer hotspot.
+    pub(crate) fn assign_drag_icon(&mut self, id: SurfaceId) -> bool {
+        let surface = self.surface_mut(id);
+        if !matches!(surface.role, Role::None | Role::DragIcon) {
+            return false;
+        }
+        surface.role = Role::DragIcon;
+        surface.current.drag_offset = (0, 0);
+        true
     }
 }
 

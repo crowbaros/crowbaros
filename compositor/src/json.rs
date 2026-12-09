@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Value {
+pub(crate) enum Value {
     String(String),
     Number(i64),
     Bool(bool),
@@ -15,7 +15,7 @@ pub enum Value {
 }
 
 /// Reads one flat object.
-pub fn parse_object(text: &str) -> Result<BTreeMap<String, Value>, String> {
+pub(crate) fn parse_object(text: &str) -> Result<BTreeMap<String, Value>, String> {
     let mut reader = Reader {
         bytes: text.as_bytes(),
         at: 0,
@@ -39,7 +39,7 @@ pub fn parse_object(text: &str) -> Result<BTreeMap<String, Value>, String> {
             }
             reader.space();
             match reader.next() {
-                Some(b',') => continue,
+                Some(b',') => {}
                 Some(b'}') => break,
                 _ => return Err("expected , or }".into()),
             }
@@ -166,7 +166,7 @@ impl Reader<'_> {
 }
 
 /// A string as JSON, quoted and escaped.
-pub fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for character in text.chars() {

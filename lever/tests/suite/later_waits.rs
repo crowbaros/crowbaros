@@ -22,7 +22,7 @@ fn now_secs() -> i64 {
 fn start_lever(dir: &Path, script: &Path, fulcrum: Option<&Path>) -> RunningLever {
     let mut extra: Vec<String> = vec![
         "--harness".into(),
-        STUB_BIN.into(),
+        stub_bin().into(),
         "--harness-name".into(),
         "OpenCode".into(),
         "--harness-arg".into(),

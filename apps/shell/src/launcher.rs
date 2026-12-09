@@ -6,20 +6,19 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
     catalog::{self, AppEntry},
-    ui::{
-        ActivePopover, Close, Model, Next, Open, Previous, app_icon, clear_active_popover_if, close_active_popover,
-        icon, layer, palette_keycap,
-    },
+    icons::app_icon,
+    model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover, pin_app, unpin_app},
+    ui::{Close, Next, Open, Previous, icon, layer, palette_keycap},
 };
 
-pub struct Launcher {
+pub(crate) struct Launcher {
     model: Entity<Model>,
     input: Entity<TextInput>,
     apps: Vec<AppEntry>,
     query: String,
     selected: usize,
-    pub error: Option<String>,
-    pub busy: bool,
+    pub(crate) error: Option<String>,
+    pub(crate) busy: bool,
     /// The app whose menu is open, and where in the launcher it opened.
     menu: Option<(String, Point<Pixels>)>,
     _subscription: Subscription,
@@ -38,6 +37,13 @@ fn with_screenshot(mut apps: Vec<AppEntry>) -> Vec<AppEntry> {
     apps
 }
 
+impl Popover for Launcher {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
+        window.remove_window();
+    }
+}
+
 impl Launcher {
     fn results(&self) -> Vec<AppEntry> {
         if crowbar_calc::launcher_expression(&self.query) {
@@ -50,18 +56,13 @@ impl Launcher {
     }
 
     /// Lists the apps read again, keeping the selection in range.
-    pub fn set_apps(&mut self, apps: Vec<AppEntry>, cx: &mut Context<Self>) {
+    pub(crate) fn set_apps(&mut self, apps: Vec<AppEntry>, cx: &mut Context<Self>) {
         let apps = with_screenshot(apps);
         if apps != self.apps {
             self.apps = apps;
             self.selected = self.selected.min(self.results().len().saturating_sub(1));
             cx.notify();
         }
-    }
-
-    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        clear_active_popover_if(&self.model, |p| matches!(p, ActivePopover::Launcher(_)), cx);
-        window.remove_window();
     }
 
     /// Closes the open app's menu, if one is. True if one was.
@@ -108,7 +109,7 @@ impl Launcher {
             } else {
                 let compositor = m.compositor.clone();
                 let launcher_client = m.launcher_client.clone();
-                let tx = m.tx.clone();
+                let tx = m.tx.carrying();
                 self.busy = true;
                 self.error = None;
                 launcher_client.launch(app.path.clone(), compositor, tx);
@@ -156,14 +157,14 @@ impl Render for Launcher {
             .on_action(cx.listener(|this, _: &Open, w, cx| this.open(w, cx)))
             .on_action(cx.listener(|this, _: &Close, w, cx| {
                 if !this.close_menu(cx) {
-                    this.close(w, cx)
+                    this.close(w, cx);
                 }
             }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, w, cx| {
                     if !this.close_menu(cx) {
-                        this.close(w, cx)
+                        this.close(w, cx);
                     }
                 }),
             )
@@ -183,7 +184,7 @@ impl Render for Launcher {
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             this.close_menu(cx);
-                            cx.stop_propagation()
+                            cx.stop_propagation();
                         }),
                     )
                     .child(
@@ -349,7 +350,7 @@ impl Render for Launcher {
                                             }))
                                             .on_click(cx.listener(move |this, _, w, cx| {
                                                 this.selected = index;
-                                                this.open(w, cx)
+                                                this.open(w, cx);
                                             }))
                                             .when_some(menu_id, |d, id| {
                                                 d.on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -482,7 +483,7 @@ impl Render for Launcher {
 /// Whether an entry is an app the dock can keep: not one of the launcher's
 /// own actions, and named as the launcher service keeps a pin.
 fn pinnable(app: &AppEntry) -> bool {
-    crate::dock::is_desktop_id(&app.id)
+    crowbar_protocol::launcher::is_dock_pin_id(&app.id)
 }
 
 impl Launcher {
@@ -492,7 +493,7 @@ impl Launcher {
         at: Point<Pixels>,
         pinned: bool,
         can_pin: bool,
-        p: crate::appearance::Palette,
+        p: crate::theme::Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let label = if pinned { "Remove from Dock" } else { "Keep in Dock" };
@@ -527,9 +528,9 @@ impl Launcher {
                         log::info!("SHELL launcher {label} app={id}");
                         this.menu = None;
                         if pinned {
-                            crate::chrome::unpin_app(&this.model, &id, cx);
+                            unpin_app(&this.model, &id, cx);
                         } else {
-                            crate::chrome::pin_app(&this.model, &id, cx);
+                            pin_app(&this.model, &id, cx);
                         }
                         cx.notify();
                     })),
@@ -537,8 +538,8 @@ impl Launcher {
     }
 }
 
-pub fn toggle(model: Entity<Model>, cx: &mut App) {
-    if model.read(cx).is_launcher_open() {
+pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
+    if model.read(cx).popover::<Launcher>().is_some() {
         log::info!("SHELL launcher open=false");
         close_active_popover(&model, cx);
         return;
@@ -548,7 +549,7 @@ pub fn toggle(model: Entity<Model>, cx: &mut App) {
     // Open immediately with cached entries while refreshing asynchronously.
     let (apps, client, tx) = {
         let m = model.read(cx);
-        (m.apps.clone(), m.launcher_client.clone(), m.tx.clone())
+        (m.apps.clone(), m.launcher_client.clone(), m.tx.carrying())
     };
     catalog::refresh(client, tx);
     let model2 = model.clone();
@@ -600,7 +601,7 @@ pub fn toggle(model: Entity<Model>, cx: &mut App) {
     );
     match result {
         Ok(w) => model.update(cx, |m, _| {
-            m.active_popover = Some(ActivePopover::Launcher(w));
+            m.active_popover = Some(ActivePopover::new(w));
         }),
         Err(e) => log::error!("Opening launcher: {e}"),
     }

@@ -1,0 +1,994 @@
+//! Waits that outlast their turn, and schedules (ADR 0052, ADR 0058, #592).
+//!
+//! A thread sets one with the `set_wait` tool. When its event comes, the
+//! thread's next turn starts and is told which event it was. A schedule is a
+//! wait on the clock, once or again and again. Lever keeps each wait in the
+//! thread's record, through a restart of Lever or the machine.
+//!
+//! - **Bounds.** A thread has at most [`MAX_WAITS_PER_THREAD`] waits, and the
+//!   machine [`MAX_WAITS`]. A wait starts at most one turn in
+//!   `MIN_TURN_GAP_SECS` and `MAX_TURNS_PER_HOUR` in an hour. One that
+//!   would start more is held (`too-often`), and the record says so. A
+//!   schedule is bounded where it is set: it comes no more often than every
+//!   `MIN_EVERY_SECS`, and its times stay on their grid.
+//! - **A Stop holds every wait** of the threads it stops (`stop`), until the
+//!   person's next message to that thread. A message from inside a thread's
+//!   control group lifts no hold. A held wait starts no turn, and what came
+//!   while it was held starts none later: a wait for once whose time passed,
+//!   or whose process ended, while it was held stays listed as `passed`,
+//!   and starts nothing, until the person or the Agent ends it. A sender that
+//!   is not the process that connected any more lifts nothing either.
+//! - **The person sees every wait.** The `waits` op lists them, with a `wait`
+//!   event on each change, and `end-wait` ends one.
+
+mod schedule;
+
+pub(super) use schedule::LaterWaits;
+use schedule::{
+    CLOCK_LOOK, FILES_RETRY, HELD_FOR_TOO_OFTEN, HELD_PASSED, Live, MAX_WAITS, MAX_WAITS_PER_THREAD, On, START_RETRY,
+    WAITS_SUBSCRIPTION, WATCHER_RETRY, comes_too_often, file_what, format_utc, next_after, parse_on, parse_set_wait,
+    state_of, wait_event, wait_wire,
+};
+
+use super::Service;
+use super::machine_events::{format_machine_event_json, project_path};
+use super::waits::{EventMatcher, format_process_event_json, format_window_event_json};
+use super::wire::{
+    Broadcast, EventFrame, ReplyFrame, RequestOutcome, error_outcome, mcp_result, ok_reply, store_failed, unix_now,
+};
+use crate::log::Log;
+use crate::store::WaitRecord;
+use crate::sys::{self, PidFd, ProcessExitStatus};
+use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply, TurnOrigin, WaitMessage, WaitWire};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+/// A wait that came and is taken from the record, with the message that
+/// starts its thread's turn.
+pub(super) struct LaterTurn {
+    id: String,
+    record: WaitRecord,
+    text: String,
+    ends: bool,
+    updated: Option<WaitRecord>,
+}
+
+impl LaterTurn {
+    pub(super) fn thread_id(&self) -> &str {
+        &self.record.thread_id
+    }
+
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+impl Service {
+    /// Reads the waits from the record once, after Lever starts.
+    pub(super) fn load_later_waits(&mut self, log: &mut Log) {
+        if self.later.loaded {
+            return;
+        }
+        self.later.loaded = true;
+        let waits = match self.store.waits(None) {
+            Ok(waits) => waits,
+            Err(err) => {
+                store_failed(log, &err);
+                return;
+            }
+        };
+        for record in waits {
+            self.watch_later_wait(&record);
+            if record.pending.is_some() {
+                self.later.pending.insert(record.id.clone());
+            }
+        }
+        // Restore stopped threads so a Stop outlasts restarts until the person's next message.
+        match self.store.waits_stopped_threads() {
+            Ok(threads) => self.later.stopped.extend(threads),
+            Err(err) => store_failed(log, &err),
+        }
+    }
+
+    /// A Stop holds the waits of the thread it stops, or of every thread
+    /// (ADR 0058).
+    pub(super) fn hold_waits_for_stop(&mut self, thread_id: Option<&str>, log: &mut Log) -> Vec<Broadcast> {
+        self.load_later_waits(log);
+        self.later.hold_for_stop(&self.store, thread_id, log)
+    }
+
+    fn watch_later_wait(&mut self, record: &WaitRecord) {
+        let Some(on) = parse_on(record) else {
+            return;
+        };
+        let pidfd = match &on {
+            On::Process { pid, start_time, .. } => {
+                // Reject recycled PIDs whose start_time changed while Lever was not running.
+                if start_time.is_some() && sys::start_time(*pid) != *start_time {
+                    None
+                } else {
+                    PidFd::open(*pid).ok()
+                }
+            }
+            _ => None,
+        };
+        let file = match &on {
+            On::Event(EventMatcher::FileChanged { path }) => Some(path.clone()),
+            _ => None,
+        };
+        self.later.live.insert(
+            record.id.clone(),
+            Live {
+                thread_id: record.thread_id.clone(),
+                on,
+                seen_seq: self.waits.current_seq(),
+                pidfd,
+                came: false,
+                unsaved: None,
+                started_turn: None,
+            },
+        );
+        // Re-watch file waits on startup (changes while Lever was stopped are unknown).
+        if let Some(path) = file
+            && !self.waits.has_file_scope(&record.id)
+            && self
+                .add_file_scope(&record.id, &record.thread_id, path.as_deref())
+                .is_err()
+        {
+            self.later.files_tried.insert(record.id.clone(), Instant::now());
+        }
+    }
+
+    /// Reads what changed in the projects before a harness is heard, and
+    /// marks it as taken by each file wait whose turn still works: the
+    /// turn's last write and its end can come in one wake, and the write is
+    /// the turn's own.
+    pub(super) fn mark_own_turn_changes(&mut self) {
+        if self.later.live.values().all(|l| l.started_turn.is_none()) {
+            return;
+        }
+        // Drain unboundedly so a turn's whole burst of writes is marked as its own.
+        self.drain_machine_sources_fully();
+        let seq = self.waits.current_seq();
+        let working = self.recorded().working_turn_numbers();
+        for live in self.later.live.values_mut() {
+            if matches!(live.on, On::Event(EventMatcher::FileChanged { .. }))
+                && live.started_turn.is_some()
+                && working.get(&live.thread_id).copied() == live.started_turn
+            {
+                live.seen_seq = live.seen_seq.max(seq);
+            }
+        }
+    }
+
+    /// Watches the files of each wait on one whose folders are not watched,
+    /// as after a restart when its folder was not there, and reads what
+    /// Base and the projects say changed.
+    fn watch_later_machine(&mut self) {
+        // Retry lost scopes immediately and drop retry state for ended waits.
+        let lost = self.waits.take_lost_file_scopes();
+        for owner in &lost {
+            self.later.files_tried.remove(owner);
+        }
+        let live = &self.later.live;
+        self.later.files_tried.retain(|id, _| live.contains_key(id));
+        let due: Vec<(String, String, Option<String>)> = self
+            .later
+            .live
+            .iter()
+            .filter_map(|(id, live)| match &live.on {
+                On::Event(EventMatcher::FileChanged { path }) if !self.waits.has_file_scope(id) => {
+                    Some((id.clone(), live.thread_id.clone(), path.clone()))
+                }
+                _ => None,
+            })
+            .filter(|(id, _, _)| {
+                self.later
+                    .files_tried
+                    .get(id)
+                    .is_none_or(|at| at.elapsed() >= FILES_RETRY)
+            })
+            .collect();
+        for (id, thread_id, path) in due {
+            if self.add_file_scope(&id, &thread_id, path.as_deref()).is_err() {
+                self.later.files_tried.insert(id.clone(), Instant::now());
+            } else {
+                self.later.files_tried.remove(&id);
+                // Advance seen_seq only on initial watch so a re-watched lost folder keeps its removal event.
+                let seq = self.waits.current_seq();
+                if !lost.contains(&id)
+                    && let Some(live) = self.later.live.get_mut(&id)
+                {
+                    live.seen_seq = live.seen_seq.max(seq);
+                }
+            }
+        }
+        self.sync_machine_sources();
+        self.drain_machine_sources();
+    }
+
+    /// How long until a wait on the clock comes, a turn a wait could not
+    /// start is tried again, or Lever tries again to watch a thread's windows.
+    pub(super) fn later_next_timeout(&self) -> Option<Duration> {
+        // Lever's first wake reads them, before it first polls.
+        if !self.later.loaded {
+            return None;
+        }
+        let now = unix_now();
+        let mut earliest: Option<Duration> = None;
+        let mut take = |d: Duration| earliest = Some(earliest.map_or(d, |e: Duration| e.min(d)));
+        for (id, live) in &self.later.live {
+            if let On::Time { .. } = live.on
+                && !self.later.stopped.contains(&live.thread_id)
+                && !self.later.pending.contains(id)
+                && let Ok(Some(record)) = self.store.wait(id)
+                && record.held.is_none()
+                && let Some(next) = record.next_at
+            {
+                // Re-check at least every minute in case the system clock jumps forward.
+                take(Duration::from_secs((next - now).max(0) as u64).min(CLOCK_LOOK));
+            }
+            if let On::Event(m) = &live.on
+                && m.is_window()
+                && !self.waits.has_thread_watcher(&live.thread_id)
+            {
+                let since = self
+                    .later
+                    .watcher_tried
+                    .get(&live.thread_id)
+                    .map_or(WATCHER_RETRY, Instant::elapsed);
+                take(WATCHER_RETRY.saturating_sub(since));
+            }
+        }
+        for (id, live) in &self.later.live {
+            if let On::Event(EventMatcher::FileChanged { .. }) = live.on
+                && !self.waits.has_file_scope(id)
+            {
+                let since = self.later.files_tried.get(id).map_or(FILES_RETRY, Instant::elapsed);
+                take(FILES_RETRY.saturating_sub(since));
+            }
+        }
+        if self.later.live.values().any(|live| live.unsaved.is_some()) {
+            take(START_RETRY);
+        }
+        // Only waits in start_retry need a timer; other pending waits wake when their thread frees.
+        for id in &self.later.pending {
+            if let Some(at) = self.later.start_retry.get(id) {
+                take(at.saturating_duration_since(Instant::now()));
+            }
+        }
+        earliest
+    }
+
+    /// Looks at what every wait waits on, and keeps the event of each that
+    /// came. Gives what to tell who watches, and the waits whose turns are
+    /// to start, in the order they are tried.
+    pub(super) fn look_at_later_waits(&mut self, log: &mut Log) -> (Vec<Broadcast>, Vec<String>) {
+        self.load_later_waits(log);
+        if self.later.live.is_empty() {
+            self.sync_machine_sources();
+            return (Vec::new(), Vec::new());
+        }
+        let mut broadcasts = Vec::new();
+        self.watch_later_windows();
+        self.watch_later_machine();
+        let now = unix_now();
+        let ids: Vec<String> = self.later.live.keys().cloned().collect();
+        for id in ids {
+            let Some(event) = self.later_wait_came(&id, now) else {
+                continue;
+            };
+            broadcasts.extend(self.later_wait_has_event(&id, event, log));
+        }
+        let mut due: Vec<String> = self.later.pending.iter().cloned().collect();
+        due.sort();
+        (broadcasts, due)
+    }
+
+    /// Keeps a context watcher for each thread with a wait on a window.
+    fn watch_later_windows(&mut self) {
+        let threads: HashSet<String> = self
+            .later
+            .live
+            .values()
+            .filter(|live| matches!(&live.on, On::Event(m) if m.is_window()))
+            .map(|live| live.thread_id.clone())
+            .collect();
+        for tid in threads {
+            if self.waits.has_thread_watcher(&tid) {
+                continue;
+            }
+            if self
+                .later
+                .watcher_tried
+                .get(&tid)
+                .is_some_and(|at| at.elapsed() < WATCHER_RETRY)
+            {
+                continue;
+            }
+            self.later.watcher_tried.insert(tid.clone(), Instant::now());
+            if self.ensure_thread_context_watcher(&tid).is_ok() {
+                // Advance seen_seq to skip events emitted before the thread's watcher existed.
+                let seq = self.waits.current_seq();
+                for live in self
+                    .later
+                    .live
+                    .values_mut()
+                    .filter(|l| l.thread_id == tid && matches!(&l.on, On::Event(m) if m.is_window()))
+                {
+                    live.seen_seq = live.seen_seq.max(seq);
+                }
+            }
+        }
+        self.drain_thread_watchers();
+    }
+
+    /// The event a wait's thread is to be told of, when it came.
+    fn later_wait_came(&mut self, id: &str, now: i64) -> Option<Value> {
+        if let Some(event) = self.later.live.get_mut(id).and_then(|live| live.unsaved.take()) {
+            return Some(event);
+        }
+        let pending = self.later.pending.contains(id);
+        let live = self.later.live.get(id)?;
+        match &live.on {
+            On::Event(matcher) if matcher.is_machine() => {
+                let own_turn_works = matches!(matcher, EventMatcher::FileChanged { .. })
+                    && live.started_turn.is_some()
+                    && self.recorded().working_turn_number(&live.thread_id) == live.started_turn;
+                let events: Vec<(u64, Value)> = self
+                    .waits
+                    .machine_events_after(&live.thread_id, live.seen_seq)
+                    .into_iter()
+                    .map(|ev| {
+                        let payload = matcher
+                            .matches_machine_event(&ev.event)
+                            .then(|| format_machine_event_json(&ev.event));
+                        (ev.seq, payload.unwrap_or(Value::Null))
+                    })
+                    .collect();
+                let last = events.last().map(|(seq, _)| *seq);
+                // Still advance seen_seq while skipping matches during pending/own-turn work so those events are dropped.
+                let found = (!pending && !own_turn_works)
+                    .then(|| events.into_iter().find(|(_, p)| !p.is_null()).map(|(_, p)| p))
+                    .flatten();
+                if let (Some(last), Some(live)) = (last, self.later.live.get_mut(id)) {
+                    live.seen_seq = last;
+                }
+                found
+            }
+            On::Event(matcher) => {
+                let events = self.waits.window_events_after(&live.thread_id, live.seen_seq);
+                let last = events.last().map(|(seq, _)| *seq);
+                // Still advance seen_seq while skipping matches during pending work so those events are dropped.
+                let found = (!pending)
+                    .then(|| {
+                        events
+                            .iter()
+                            .find(|(_, ev)| matcher.matches_window_event(ev))
+                            .map(|(_, ev)| format_window_event_json(ev))
+                    })
+                    .flatten();
+                if let (Some(last), Some(live)) = (last, self.later.live.get_mut(id)) {
+                    live.seen_seq = last;
+                }
+                found
+            }
+            On::Process {
+                pid,
+                start_time,
+                command,
+            } => {
+                if live.came || pending {
+                    return None;
+                }
+                let (pid, start_time, command) = (*pid, *start_time, command.clone());
+                let tid = live.thread_id.clone();
+                let event = match &live.pidfd {
+                    Some(pidfd) if !pidfd.has_exited() => return None,
+                    Some(pidfd) => {
+                        let status = pidfd.read_exit_status();
+                        match self.waits.seen_exit(&tid, pid, start_time) {
+                            Some(ev) => format_process_event_json(&ev),
+                            None => format_process_event_json(&super::waits::SequencedProcessEvent {
+                                seq: 0,
+                                pid,
+                                start_time,
+                                command,
+                                status: status.unwrap_or(ProcessExitStatus {
+                                    exit_code: None,
+                                    signal: None,
+                                }),
+                            }),
+                        }
+                    }
+                    None => json!({
+                        "matched": true,
+                        "event": "process_exited",
+                        "process": { "pid": pid, "command": command, "exit_code": null, "signal": null },
+                        "note": "It ended while Lever was not running, so how it ended is not known.",
+                    }),
+                };
+                if let Some(live) = self.later.live.get_mut(id) {
+                    live.came = true;
+                }
+                Some(event)
+            }
+            On::Time { .. } => {
+                if pending {
+                    return None;
+                }
+                let record = self.store.wait(id).ok().flatten()?;
+                let next = record.next_at?;
+                (next <= now).then(|| json!({ "matched": true, "event": "time", "at": next, "time": format_utc(next) }))
+            }
+        }
+    }
+
+    /// A wait's event came: a held wait lets it go; one whose thread works
+    /// keeps it for when the thread is free.
+    fn later_wait_has_event(&mut self, id: &str, event: Value, log: &mut Log) -> Vec<Broadcast> {
+        let record = match self.store.wait(id) {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                self.later.live.remove(id);
+                return Vec::new();
+            }
+            Err(err) => {
+                store_failed(log, &err);
+                return Vec::new();
+            }
+        };
+        if record.held.is_some() || self.later.stopped.contains(&record.thread_id) {
+            // Held/stopped waits drop events, except repeating schedules still advance next_at.
+            if let (Some(On::Time { every: Some(every) }), Some(at)) =
+                (self.later.live.get(id).map(|l| &l.on), record.next_at)
+            {
+                let next = next_after(at, *every, unix_now());
+                if let Err(err) = self.record().wait_comes_next(id, Some(next)) {
+                    store_failed(log, &err);
+                }
+            }
+            return Vec::new();
+        }
+        if record.pending.is_some() {
+            return Vec::new();
+        }
+        if let Err(err) = self.store.set_wait_pending(id, Some(&event.to_string())) {
+            store_failed(log, &err);
+            if let Some(live) = self.later.live.get_mut(id) {
+                live.unsaved = Some(event);
+            }
+            return Vec::new();
+        }
+        self.later.pending.insert(id.to_string());
+        match self.store.wait(id) {
+            Ok(Some(record)) => vec![wait_event(&record, state_of(&record), None)],
+            _ => Vec::new(),
+        }
+    }
+
+    fn thread_free_for_wait(&self, thread_id: &str) -> bool {
+        !self.thread_busy(thread_id)
+            && !self.recorded().holds_work(thread_id)
+            && !self.loading_history(thread_id)
+            // Yield to any user message awaiting an async capture.
+            && !self.captures.has_work_for_thread(thread_id)
+    }
+
+    /// Takes from the record a wait whose event came, when its thread is
+    /// free for the turn and no wait began one on it in this pass. Gives
+    /// the message that starts the turn, or none when the wait starts no
+    /// turn now.
+    pub(super) fn take_later_turn(
+        &mut self,
+        id: &str,
+        started_threads: &HashSet<String>,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) -> Option<LaterTurn> {
+        if self.later.start_retry.get(id).is_some_and(|at| Instant::now() < *at) {
+            return None;
+        }
+        let record = match self.store.wait(id) {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                self.later.pending.remove(id);
+                return None;
+            }
+            Err(err) => {
+                store_failed(log, &err);
+                return None;
+            }
+        };
+        let Some(event) = record.pending.clone() else {
+            self.later.pending.remove(id);
+            return None;
+        };
+        if record.held.is_some() || self.later.stopped.contains(&record.thread_id) {
+            self.later.pending.remove(id);
+            return None;
+        }
+        // End waits for archived threads (e.g. archived while Lever was stopped) instead of starting a turn.
+        match self.recorded().archived(&record.thread_id) {
+            Ok(true) => {
+                broadcasts.extend(self.end_thread_waits(&record.thread_id, log));
+                return None;
+            }
+            Ok(false) => {}
+            // On store read error, leave the wait intact and drop only from pending.
+            Err(err) => {
+                store_failed(log, &err);
+                self.later.pending.remove(id);
+                return None;
+            }
+        }
+        // Serialize one wait turn per thread and drop timer retry since freeing the thread wakes Lever.
+        if started_threads.contains(&record.thread_id) || !self.thread_free_for_wait(&record.thread_id) {
+            self.later.start_retry.remove(id);
+            return None;
+        }
+        let now = unix_now();
+        let fired: Vec<i64> = record.fired.iter().copied().filter(|t| *t > now - 3600).collect();
+        if comes_too_often(&record.kind, &fired, now) {
+            self.later.pending.remove(id);
+            match self.record().wait_held(id, HELD_FOR_TOO_OFTEN, now) {
+                Ok(Some(held)) => broadcasts.push(wait_event(&held, "held", None)),
+                Ok(None) => {}
+                Err(err) => store_failed(log, &err),
+            }
+            let _ = log.write(
+                crate::log::Event::Harness,
+                &format!("held wait {id} of {}: it came too often", record.thread_id),
+            );
+            return None;
+        }
+        let ends = !record.repeat;
+        let text = format!(
+            "[A wait you set came: {}.]\n{}\n{}",
+            record.what,
+            event,
+            if ends {
+                format!("The wait {id} has ended.")
+            } else {
+                format!("The wait {id} waits again. End it with end_wait when it is no longer needed.")
+            }
+        );
+        let mut fired = fired;
+        fired.push(now);
+        let next_at = match (self.later.live.get(id).map(|l| &l.on), record.next_at) {
+            (Some(On::Time { every: Some(every) }), Some(at)) => Some(next_after(at, *every, now)),
+            _ => None,
+        };
+        // Mark the wait consumed in SQLite before starting the turn so a crash never double-fires; restore on failure.
+        let taken = if ends {
+            self.record().wait_ended(id).map(|_| None)
+        } else {
+            self.store.note_wait_started_turn(id, &fired, next_at)
+        };
+        let updated = match taken {
+            Ok(updated) => updated,
+            Err(err) => {
+                store_failed(log, &err);
+                self.later
+                    .start_retry
+                    .insert(id.to_string(), Instant::now() + START_RETRY);
+                return None;
+            }
+        };
+        Some(LaterTurn {
+            id: id.to_string(),
+            record,
+            text,
+            ends,
+            updated,
+        })
+    }
+
+    /// The message of a wait that came was sent: the turn it began is
+    /// noted as the wait's, or the wait is put back in the record to be
+    /// tried again. Gives the thread a turn began on.
+    pub(super) fn later_turn_sent(
+        &mut self,
+        start: LaterTurn,
+        outcome: RequestOutcome,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) -> Option<String> {
+        let LaterTurn {
+            id,
+            record,
+            ends,
+            updated,
+            ..
+        } = start;
+        let Some(turn) = outcome.reply.as_ref().and_then(ReplyFrame::sent_turn) else {
+            let restored = if ends {
+                self.record().wait_kept(&record)
+            } else {
+                self.store.restore_wait(&record)
+            };
+            if let Err(err) = restored {
+                store_failed(log, &err);
+            }
+            self.later.start_retry.insert(id.clone(), Instant::now() + START_RETRY);
+            broadcasts.extend(outcome.broadcasts);
+            return None;
+        };
+        let thread_id = record.thread_id.clone();
+        if let Some(live) = self.later.live.get_mut(&id) {
+            live.started_turn = Some(turn);
+        }
+        self.later.pending.remove(&id);
+        self.later.start_retry.remove(&id);
+        if let Err(err) = self.store.mark_turn_from_wait(&record.thread_id, turn) {
+            store_failed(log, &err);
+        }
+        for b in outcome.broadcasts {
+            broadcasts.push(match b.message {
+                EventFrame::Event(WireEvent::Message {
+                    thread,
+                    turn: of_turn,
+                    text,
+                    context,
+                    ..
+                }) if of_turn == turn && thread == record.thread_id => Broadcast {
+                    thread_id: b.thread_id,
+                    message: EventFrame::WaitMessage(WaitMessage {
+                        thread,
+                        turn,
+                        text,
+                        context,
+                        origin: TurnOrigin::Wait,
+                        wait: id.clone(),
+                    }),
+                },
+                message => Broadcast {
+                    thread_id: b.thread_id,
+                    message,
+                },
+            });
+        }
+        if ends {
+            self.later.live.remove(&id);
+            broadcasts.push(wait_event(
+                &WaitRecord {
+                    turns: record.turns + 1,
+                    pending: None,
+                    ..record
+                },
+                "ended",
+                Some("came"),
+            ));
+        } else if let Some(updated) = updated {
+            broadcasts.push(wait_event(&updated, "waiting", None));
+        }
+        Some(thread_id)
+    }
+
+    /// `set_wait`: keeps a wait that outlasts the turn.
+    pub(super) fn handle_mcp_set_wait(&mut self, thread_id: &str, arguments: &Value, log: &mut Log) -> RequestOutcome {
+        self.load_later_waits(log);
+        let fail = |text: String| RequestOutcome {
+            reply: Some(mcp_result(false, text, None)),
+            subscribe: None,
+            broadcasts: Vec::new(),
+        };
+        if self.later.stopped.contains(thread_id) || self.recorded().stop_stands(thread_id) {
+            return fail("The person stopped this thread. No wait is set until their next message.".to_string());
+        }
+        let now = unix_now();
+        let new = match parse_set_wait(arguments, now) {
+            Ok(new) => new,
+            Err(msg) => return fail(msg),
+        };
+        let all = match self.store.waits(None) {
+            Ok(all) => all,
+            Err(err) => return fail(format!("Lever could not read the waits: {err}")),
+        };
+        if all.iter().filter(|w| w.thread_id == thread_id).count() >= MAX_WAITS_PER_THREAD {
+            return fail(format!(
+                "This thread has {MAX_WAITS_PER_THREAD} waits, the most it may have. End one with end_wait first."
+            ));
+        }
+        if all.len() >= MAX_WAITS {
+            return fail(format!("The machine has {MAX_WAITS} waits, the most it may have."));
+        }
+        let mut spec = new.spec;
+        let mut what = new.what;
+        let mut on = new.on;
+        if let On::Process { pid, .. } = on {
+            let (harness_pid, others) = self.thread_harness_identity(thread_id);
+            if !self.cgroups.pid_belongs_to_thread(thread_id, pid, harness_pid, &others) {
+                return fail(format!("Process {pid} is not running in this thread's control group."));
+            }
+            // Capture start_time to distinguish this process from later PID reuse.
+            let Some(start_time) = sys::start_time(pid) else {
+                return fail(format!(
+                    "Lever could not read when process {pid} started. It may have ended already."
+                ));
+            };
+            let start_time = Some(start_time);
+            let command = sys::process_command(pid);
+            if let Some(cmd) = &command {
+                what = format!("Process {pid} ({cmd}) ends");
+            }
+            spec = json!({ "pid": pid, "start_time": start_time, "command": command });
+            on = On::Process {
+                pid,
+                start_time,
+                command,
+            };
+        }
+        let id = format!("w-{}", sys::random_hex(6));
+        match &on {
+            On::Event(m) if m.is_window() => {
+                if let Err(msg) = self.ensure_thread_context_watcher(thread_id) {
+                    return fail(msg);
+                }
+            }
+            On::Event(m) if m.is_service() => {
+                if let Err(msg) = self.waits.ensure_services_report() {
+                    return fail(msg);
+                }
+            }
+            On::Event(EventMatcher::FileChanged { path }) => {
+                let rel = match self
+                    .thread_project_root(thread_id)
+                    .and_then(|root| project_path(&root, path.as_deref()))
+                {
+                    Ok(rel) => rel,
+                    Err(msg) => return fail(msg),
+                };
+                if let Err(msg) = self.add_file_scope(&id, thread_id, rel.as_deref()) {
+                    return fail(msg);
+                }
+                what = file_what(rel.as_deref());
+                spec = json!({ "path": rel });
+                on = On::Event(EventMatcher::FileChanged { path: rel });
+            }
+            _ => {}
+        }
+        let record = WaitRecord {
+            id,
+            thread_id: thread_id.to_string(),
+            kind: new.kind.to_string(),
+            spec: spec.to_string(),
+            what,
+            repeat: new.repeat,
+            held: None,
+            held_at: None,
+            lifted_at: None,
+            next_at: new.next_at,
+            pending: None,
+            fired: Vec::new(),
+            turns: 0,
+            created_at: now,
+        };
+        if let Err(err) = self.record().wait_kept(&record) {
+            store_failed(log, &err);
+            return fail(format!("Lever could not keep the wait: {err}"));
+        }
+        self.watch_later_wait(&record);
+        if let On::Process { .. } = on
+            && self.later.live.get(&record.id).is_some_and(|l| l.pidfd.is_none())
+        {
+            let _ = self.record().wait_ended(&record.id);
+            self.later.live.remove(&record.id);
+            return fail("Lever could not watch that process. It may have ended already.".to_string());
+        }
+        let mut reply = serde_json::to_value(wait_wire(&record)).unwrap_or_default();
+        reply["note"] = json!(if record.repeat {
+            "Your thread's next turn starts each time it comes. End it with end_wait."
+        } else {
+            "Your thread's next turn starts when it comes, and the wait ends."
+        });
+        RequestOutcome {
+            reply: Some(mcp_result(true, reply.to_string(), None)),
+            subscribe: None,
+            broadcasts: vec![wait_event(&record, "waiting", None)],
+        }
+    }
+
+    /// `list_waits`: the calling thread's waits.
+    pub(super) fn handle_mcp_list_waits(&mut self, thread_id: &str, log: &mut Log) -> RequestOutcome {
+        self.load_later_waits(log);
+        let reply = match self.store.waits(Some(thread_id)) {
+            Ok(waits) => {
+                let list: Vec<WaitWire> = waits.iter().map(wait_wire).collect();
+                mcp_result(true, json!({ "waits": list }).to_string(), None)
+            }
+            Err(err) => mcp_result(false, format!("Lever could not read the waits: {err}"), None),
+        };
+        RequestOutcome {
+            reply: Some(reply),
+            subscribe: None,
+            broadcasts: Vec::new(),
+        }
+    }
+
+    /// `end_wait`: ends one of the calling thread's waits.
+    pub(super) fn handle_mcp_end_wait(&mut self, thread_id: &str, arguments: &Value, log: &mut Log) -> RequestOutcome {
+        self.load_later_waits(log);
+        let Some(id) = arguments.get("wait").and_then(Value::as_str) else {
+            return RequestOutcome {
+                reply: Some(mcp_result(
+                    false,
+                    "end_wait needs 'wait', the wait's ID.".to_string(),
+                    None,
+                )),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            };
+        };
+        match self.store.wait(id) {
+            Ok(Some(record)) if record.thread_id == thread_id => match self.end_later_wait(record, "ended", log) {
+                Ok(broadcasts) => RequestOutcome {
+                    reply: Some(mcp_result(true, format!("The wait {id} has ended."), None)),
+                    subscribe: None,
+                    broadcasts,
+                },
+                Err(err) => RequestOutcome {
+                    reply: Some(mcp_result(false, format!("Lever could not end the wait: {err}"), None)),
+                    subscribe: None,
+                    broadcasts: Vec::new(),
+                },
+            },
+            Ok(_) => RequestOutcome {
+                reply: Some(mcp_result(false, format!("This thread has no wait {id}."), None)),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            },
+            Err(err) => RequestOutcome {
+                reply: Some(mcp_result(false, format!("Lever could not read the wait: {err}"), None)),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            },
+        }
+    }
+
+    /// Ends a wait: the record first, and Lever stops watching it only once
+    /// the record has let it go.
+    fn end_later_wait(&mut self, record: WaitRecord, why: &str, log: &mut Log) -> Result<Vec<Broadcast>, String> {
+        let ended = self
+            .record()
+            .wait_ended(&record.id)
+            .inspect_err(|err| store_failed(log, err))?;
+        self.later.live.remove(&record.id);
+        self.later.pending.remove(&record.id);
+        self.later.start_retry.remove(&record.id);
+        Ok(if ended {
+            vec![wait_event(&record, "ended", Some(why))]
+        } else {
+            Vec::new()
+        })
+    }
+
+    /// `waits`: every wait, or one thread's. With `watch`, the peer is told of
+    /// each change after.
+    pub(super) fn handle_waits(&mut self, thread: Option<&str>, watch: bool, log: &mut Log) -> RequestOutcome {
+        self.load_later_waits(log);
+        match self.store.waits(thread) {
+            Ok(waits) => {
+                let list: Vec<WaitWire> = waits.iter().map(wait_wire).collect();
+                RequestOutcome {
+                    reply: Some(WireReply::Waits { waits: list }.into()),
+                    subscribe: watch.then(|| WAITS_SUBSCRIPTION.to_string()),
+                    broadcasts: Vec::new(),
+                }
+            }
+            Err(err) => error_outcome(ErrorCode::StorageError, &err),
+        }
+    }
+
+    /// `end-wait`: the person ends a wait.
+    pub(super) fn handle_end_wait(&mut self, id: &str, log: &mut Log) -> RequestOutcome {
+        self.load_later_waits(log);
+        match self.store.wait(id) {
+            Ok(Some(record)) => match self.end_later_wait(record, "ended", log) {
+                Ok(broadcasts) => RequestOutcome {
+                    reply: Some(ok_reply()),
+                    subscribe: None,
+                    broadcasts,
+                },
+                Err(err) => error_outcome(ErrorCode::StorageError, &err),
+            },
+            Ok(None) => error_outcome(ErrorCode::NoWait, &format!("There is no wait {id}.")),
+            Err(err) => error_outcome(ErrorCode::StorageError, &err),
+        }
+    }
+
+    /// The person's next message to a thread lifts the hold on its waits.
+    /// A wait for once whose time passed, or whose process ended, while it
+    /// was held stays held as `passed`: what came then starts no turn.
+    pub(super) fn lift_waits(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        self.load_later_waits(log);
+        self.later.stopped.remove(thread_id);
+        if let Err(err) = self.store.set_waits_stopped(Some(thread_id), false) {
+            store_failed(log, &err);
+        }
+        let now = unix_now();
+        let held = match self.store.waits(Some(thread_id)) {
+            Ok(waits) => waits.into_iter().filter(|w| w.held.is_some()).collect::<Vec<_>>(),
+            Err(err) => {
+                store_failed(log, &err);
+                return Vec::new();
+            }
+        };
+        if held.is_empty() {
+            return Vec::new();
+        }
+        let mut broadcasts = Vec::new();
+        // Mark already-passed waits as HELD_PASSED before lifting so a crash mid-lift cannot fire them.
+        for record in &held {
+            let on = self.later.live.get(&record.id).map(|l| &l.on);
+            let gone = match on {
+                Some(On::Time { every: None }) => record.next_at.is_none_or(|at| at <= now),
+                Some(On::Process { .. }) => self
+                    .later
+                    .live
+                    .get(&record.id)
+                    .is_none_or(|l| l.came || l.pidfd.as_ref().is_none_or(PidFd::has_exited)),
+                _ => false,
+            };
+            if gone {
+                if record.held.as_deref() != Some(HELD_PASSED) {
+                    match self.record().wait_held(&record.id, HELD_PASSED, now) {
+                        Ok(Some(passed)) => broadcasts.push(wait_event(&passed, "held", None)),
+                        Ok(None) => {}
+                        Err(err) => store_failed(log, &err),
+                    }
+                }
+                continue;
+            }
+            if let (Some(On::Time { every: Some(every) }), Some(at)) = (on, record.next_at)
+                && at <= now
+            {
+                let next = next_after(at, *every, now);
+                if let Err(err) = self.record().wait_comes_next(&record.id, Some(next)) {
+                    store_failed(log, &err);
+                }
+            }
+        }
+        // Drain events emitted while held before advancing seen_seq so held waits ignore them.
+        self.drain_thread_watchers();
+        self.drain_machine_sources_fully();
+        let seq = self.waits.current_seq();
+        let lifted = match self.store.lift_waits(thread_id, now) {
+            Ok(lifted) => lifted,
+            Err(err) => {
+                store_failed(log, &err);
+                return broadcasts;
+            }
+        };
+        for record in lifted {
+            if let Some(live) = self.later.live.get_mut(&record.id) {
+                live.seen_seq = live.seen_seq.max(seq);
+            }
+            broadcasts.push(wait_event(&record, "waiting", None));
+        }
+        broadcasts
+    }
+
+    /// Ends the waits of a thread that is archived or deleted.
+    pub(super) fn end_thread_waits(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        self.load_later_waits(log);
+        self.later.stopped.remove(thread_id);
+        self.later.watcher_tried.remove(thread_id);
+        match self.store.delete_thread_waits(thread_id) {
+            Ok(ended) => ended
+                .into_iter()
+                .map(|record| {
+                    self.later.live.remove(&record.id);
+                    self.later.pending.remove(&record.id);
+                    self.later.start_retry.remove(&record.id);
+                    wait_event(&record, "ended", Some("thread"))
+                })
+                .collect(),
+            Err(err) => {
+                store_failed(log, &err);
+                Vec::new()
+            }
+        }
+    }
+}

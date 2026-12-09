@@ -1,0 +1,11 @@
+PipeWire 'pipewire-0' [1.6.10, user@host, cookie:1]
+Audio
+ ├─ Devices:
+ │  
+ ├─ Sinks:
+ │  
+ ├─ Sources:
+ │  
+ ├─ Filters:
+ │  
+ └─ Streams:

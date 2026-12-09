@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pub mod transactions;
-use std::{collections::HashSet, process::Command};
+use crowbar_actions::software::{self, InventoryPackage, InventoryQuery, PackageState};
+use std::process::Output;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Filter {
@@ -36,57 +37,60 @@ impl Package {
     }
 }
 
-fn parse_inventory(list: &str, manual: &str) -> Result<Vec<Package>, String> {
-    let manual: HashSet<_> = manual.split_whitespace().collect();
-    let mut packages = Vec::new();
-    for line in list.lines().map(str::trim).filter(|s| !s.is_empty()) {
-        let (status, rest) = line
-            .split_once(char::is_whitespace)
-            .ok_or("Missing XBPS package identifier")?;
-        let rest = rest.trim_start();
-        let (id, description) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-        let (name, version) = id
-            .rsplit_once('-')
-            .filter(|(n, v)| !n.is_empty() && !v.is_empty())
-            .ok_or("Invalid XBPS package identifier")?;
-        let description = description.trim_start();
-        let state = match status {
-            "ii" => "Installed",
-            "uu" => "Unconfigured",
-            "hr" => "Half-removed",
-            "??" => "Unknown state",
-            _ => return Err(format!("Unexpected XBPS package state {status}")),
-        };
-        packages.push(Package {
-            name: name.into(),
-            version: version.into(),
-            description: description.into(),
-            state,
-            manual: manual.contains(id),
-            search_text: format!("{id} {description}").to_lowercase(),
-        });
+impl From<InventoryPackage> for Package {
+    fn from(row: InventoryPackage) -> Self {
+        let search_text = format!("{}-{} {}", row.name, row.version, row.description).to_lowercase();
+        Self {
+            name: row.name,
+            version: row.version,
+            description: row.description,
+            state: match row.state {
+                PackageState::Installed => "Installed",
+                PackageState::Unconfigured => "Unconfigured",
+                PackageState::HalfRemoved => "Half-removed",
+                PackageState::Unknown => "Unknown state",
+            },
+            manual: row.manual,
+            search_text,
+        }
     }
-    Ok(packages)
 }
 
-fn query(flag: &str) -> Result<String, String> {
-    let out = Command::new("xbps-query")
-        .arg(flag)
-        .env("LC_ALL", "C")
-        .output()
-        .map_err(|e| format!("Could not run xbps-query {flag}: {e}"))?;
+fn parse_inventory(list: &str, manual: &str) -> Result<Vec<Package>, String> {
+    software::parse_inventory(list, manual)
+        .map(|rows| rows.into_iter().map(Package::from).collect())
+        .map_err(|e| e.message)
+}
+
+fn could_not_run(query: InventoryQuery, e: &std::io::Error) -> String {
+    format!("Could not run {query}: {e}")
+}
+
+fn query_failed(query: InventoryQuery, out: &Output) -> String {
+    format!(
+        "{query} failed ({}). {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr).trim()
+    )
+}
+
+fn invalid_text(query: InventoryQuery) -> String {
+    format!("{query} returned invalid text")
+}
+
+fn answer(query: InventoryQuery) -> Result<String, String> {
+    let out = query.command().output().map_err(|e| could_not_run(query, &e))?;
     if !out.status.success() {
-        return Err(format!(
-            "xbps-query {flag} failed ({}). {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
+        return Err(query_failed(query, &out));
     }
-    String::from_utf8(out.stdout).map_err(|_| format!("xbps-query {flag} returned invalid text"))
+    String::from_utf8(out.stdout).map_err(|_| invalid_text(query))
 }
 
 pub fn installed() -> Result<Vec<Package>, String> {
-    parse_inventory(&query("-l")?, &query("-m")?)
+    parse_inventory(
+        &answer(InventoryQuery::Installed)?,
+        &answer(InventoryQuery::InstalledByHand)?,
+    )
 }
 
 #[cfg(test)]
@@ -111,6 +115,59 @@ mod tests {
         assert_eq!(
             [rows[0].state, rows[1].state, rows[2].state, rows[3].state],
             ["Installed", "Unconfigured", "Half-removed", "Unknown state"]
+        );
+    }
+
+    #[test]
+    fn the_inventory_is_asked_of_xbps_query_from_the_path_in_the_c_locale() {
+        for (query, flag) in [
+            (InventoryQuery::Installed, "-l"),
+            (InventoryQuery::InstalledByHand, "-m"),
+        ] {
+            let command = query.command();
+            assert_eq!(command.get_program(), "xbps-query");
+            assert_eq!(command.get_args().collect::<Vec<_>>(), [flag]);
+            assert_eq!(
+                command.get_envs().collect::<Vec<_>>(),
+                [(std::ffi::OsStr::new("LC_ALL"), Some(std::ffi::OsStr::new("C")))]
+            );
+        }
+    }
+
+    #[test]
+    fn a_query_that_fails_is_told_to_the_person_in_these_words() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+
+        let ended = |status: i32, stderr: &[u8]| Output {
+            status: ExitStatus::from_raw(status),
+            stdout: Vec::new(),
+            stderr: stderr.to_vec(),
+        };
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(
+            could_not_run(InventoryQuery::Installed, &missing),
+            "Could not run xbps-query -l: entity not found"
+        );
+        assert_eq!(
+            could_not_run(InventoryQuery::InstalledByHand, &std::io::Error::other("no room")),
+            "Could not run xbps-query -m: no room"
+        );
+        assert_eq!(
+            query_failed(InventoryQuery::Installed, &ended(1 << 8, b"  ERROR: pkgdb is locked\n")),
+            "xbps-query -l failed (exit status: 1). ERROR: pkgdb is locked"
+        );
+        assert_eq!(
+            query_failed(InventoryQuery::InstalledByHand, &ended(9, b"")),
+            "xbps-query -m failed (signal: 9 (SIGKILL)). "
+        );
+        assert_eq!(
+            invalid_text(InventoryQuery::Installed),
+            "xbps-query -l returned invalid text"
+        );
+        assert_eq!(
+            invalid_text(InventoryQuery::InstalledByHand),
+            "xbps-query -m returned invalid text"
         );
     }
 

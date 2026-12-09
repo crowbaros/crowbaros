@@ -17,6 +17,27 @@
 //! answers with one password frame ([`password_frame`]), which carries the
 //! password as hex so that no JSON escaping, and no parser's scratch copy,
 //! ever holds it.
+//!
+//! Each typed OS action has one definition here that both ends use: its name
+//! ([`RootAction`]), the request for it (the constructors of [`RootAct`]),
+//! the keys of its arguments, and the type of its answer. A no at Fulcrum's
+//! ask has one too: [`AskRefusal`] is what the root helper writes, and
+//! [`ask_refusal`] is how a caller reads it.
+//!
+//! A caller's end of the socket has one definition too: [`Exchange`] makes
+//! the handshake, sends one request, and reads the replies one at a time.
+//! What a caller does with each reply, and how long it waits, is its own.
+
+mod actions;
+mod ask;
+mod exchange;
+
+pub use actions::{
+    ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, PowerAct, PowerActResult, RootAction, ServiceAct, ServiceActResult,
+    Snapshot, SnapshotChange, SnapshotInventory, SoftwareResult, SoftwareUpdateResult,
+};
+pub use ask::{AskRefusal, ask_refusal};
+pub use exchange::{BeginError, Exchange};
 
 use crate::frames;
 use crate::secret::Secret;
@@ -30,11 +51,19 @@ pub const DEFAULT_SOCKET_PATH: &str = "/run/crowbar-root-helper/socket";
 /// Optional environment variable overriding [`DEFAULT_SOCKET_PATH`] (for tests).
 pub const ENV_SOCKET_PATH: &str = "CROWBAR_ROOT_HELPER_SOCKET";
 
+/// Environment variable naming the thread a call is made for. Lever sets it
+/// to the thread's ID on each thread's `crowbar` call and harness process, and
+/// a caller that finds it non-empty sends its value as the `thread_id` of its
+/// [`RootRequest`], so the root helper attributes the act to that thread.
+pub const ENV_THREAD_ID: &str = "CROWBAR_THREAD_ID";
+
+/// Where Base's snapshot helper mounts the whole of the person's storage, a
+/// second view of the device the system is on, to reach the snapshot store.
+/// A reader of the mounted volumes leaves it out.
+pub const STORAGE_TOP: &str = "/run/crowbar-storage/top";
+
 /// Default Unix socket path where Fulcrum listens for root helper asks (ADR 0054).
 pub const DEFAULT_FULCRUM_ASK_SOCKET: &str = "/run/crowbar-trusted/root-helper/compositor";
-
-/// Optional environment variable overriding [`DEFAULT_FULCRUM_ASK_SOCKET`] (for tests).
-pub const ENV_FULCRUM_ASK_SOCKET: &str = "CROWBAR_FULCRUM_ASK_SOCKET";
 
 /// Wire protocol version spoken on the root helper's socket.
 pub const PROTOCOL_VERSION: u32 = frames::VERSION_1;
@@ -45,6 +74,18 @@ pub const MAX_REQUEST_FRAME: usize = 256 * 1024;
 /// Maximum reply frame accepted by clients (4 MiB).
 pub const MAX_REPLY_FRAME: usize = frames::DEFAULT_MAX_FRAME;
 
+/// Most packages one `software install` or `software remove` act names.
+pub const MAX_PACKAGES_PER_ACT: usize = 64;
+
+/// Most acts in one batch, which the person answers with one yes.
+pub const MAX_BATCH_ACTS: usize = 32;
+
+/// Most arguments in one explicit root command, the program included.
+pub const MAX_COMMAND_ARGS: usize = 256;
+
+/// Most bytes in one argument or working directory of an explicit root command.
+pub const MAX_COMMAND_ARG_BYTES: usize = 4096;
+
 /// Resolves the root helper socket path from [`ENV_SOCKET_PATH`] (when set and
 /// non-empty) or [`DEFAULT_SOCKET_PATH`].
 pub fn resolve_socket_path() -> PathBuf {
@@ -54,18 +95,6 @@ pub fn resolve_socket_path() -> PathBuf {
         return PathBuf::from(path);
     }
     PathBuf::from(DEFAULT_SOCKET_PATH)
-}
-
-/// Resolves Fulcrum's root-helper ask socket path from
-/// [`ENV_FULCRUM_ASK_SOCKET`] (when set and non-empty) or
-/// [`DEFAULT_FULCRUM_ASK_SOCKET`].
-pub fn resolve_fulcrum_ask_socket_path() -> PathBuf {
-    if let Some(path) = std::env::var_os(ENV_FULCRUM_ASK_SOCKET)
-        && !path.is_empty()
-    {
-        return PathBuf::from(path);
-    }
-    PathBuf::from(DEFAULT_FULCRUM_ASK_SOCKET)
 }
 
 /// Validates a Void XBPS package name or `<name>-<version>` operand so option
@@ -159,7 +188,7 @@ pub fn kept_up_service(name: &str) -> Option<&'static str> {
 /// up may be started, never stopped or restarted.
 pub fn service_act_refusal(act: &str, name: &str) -> Option<String> {
     let what = kept_up_service(name)?;
-    matches!(act, "stop" | "restart").then(|| {
+    matches!(ServiceAct::named(act), Some(ServiceAct::Stop | ServiceAct::Restart)).then(|| {
         format!("Base keeps '{name}' up: it is {what}. It may be started from here, never stopped or restarted.")
     })
 }
@@ -778,5 +807,128 @@ mod tests {
         ] {
             assert!(!is_valid_snapshot_label(bad), "{bad:?} should be rejected");
         }
+    }
+
+    macro_rules! ask_contract {
+        ($message:literal) => {
+            (
+                concat!($message, ".json"),
+                include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../compositor/tests/fixtures/root-helper-ask/",
+                    $message,
+                    ".json"
+                )),
+            )
+        };
+    }
+
+    #[test]
+    fn fulcrum_ask_requests_and_replies_are_those_of_fulcrums_ask_contract() {
+        const PERSONS_ASK: &str = "rh-4242-1";
+        const THREADS_ASK: &str = "rh-4242-2";
+        const PERSONS_ACT: &str = "action: software install\npackages: tree\ncommand: /usr/bin/xbps-install -y -- tree";
+        const THREADS_ACT: &str =
+            "action: software install\npackages: ripgrep\ncommand: /usr/bin/xbps-install -y -- ripgrep";
+        let thread = CallerIdentity::Thread {
+            thread_id: "t-0123456789ab".into(),
+        };
+        let answer = |id: &str, decision, reason: Option<&str>, act: &str| FulcrumAskReply::Ask {
+            id: id.into(),
+            decision,
+            reason: reason.map(str::to_string),
+            act: act.into(),
+        };
+        let mut read = std::collections::BTreeSet::new();
+
+        for ((file, written), request) in [
+            (
+                ask_contract!("ask.person.request"),
+                FulcrumAskRequest::ask_for(PERSONS_ASK.into(), &CallerIdentity::Person, PERSONS_ACT.into()),
+            ),
+            (
+                ask_contract!("ask.thread.request"),
+                FulcrumAskRequest::ask_for(THREADS_ASK.into(), &thread, THREADS_ACT.into()),
+            ),
+            (
+                ask_contract!("cancel.request"),
+                FulcrumAskRequest::Cancel { id: PERSONS_ASK.into() },
+            ),
+        ] {
+            assert_eq!(
+                serde_json::to_value(&request).unwrap(),
+                serde_json::from_str::<Value>(written).unwrap(),
+                "{file}"
+            );
+            read.insert(file);
+        }
+
+        let (refusal, refused) = ask_contract!("error.reply");
+        let refused_because = serde_json::from_str::<Value>(refused).unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        for ((file, written), reply) in [
+            (
+                ask_contract!("ask.yes.reply"),
+                answer(PERSONS_ASK, FulcrumAskDecision::Yes, None, PERSONS_ACT),
+            ),
+            (
+                ask_contract!("ask.no.refused.reply"),
+                answer(PERSONS_ASK, FulcrumAskDecision::No, Some("refused"), PERSONS_ACT),
+            ),
+            (
+                ask_contract!("ask.no.stopped.reply"),
+                answer(THREADS_ASK, FulcrumAskDecision::No, Some("stopped"), THREADS_ACT),
+            ),
+            (
+                ask_contract!("ask.no.no-trusted-fonts.reply"),
+                answer(
+                    PERSONS_ASK,
+                    FulcrumAskDecision::No,
+                    Some("no-trusted-fonts"),
+                    PERSONS_ACT,
+                ),
+            ),
+            (
+                ask_contract!("ask.yes.yolo-mode.reply"),
+                answer(PERSONS_ASK, FulcrumAskDecision::Yes, Some("yolo-mode"), PERSONS_ACT),
+            ),
+            (
+                ask_contract!("ask.yes.root-allowance.reply"),
+                answer(
+                    THREADS_ASK,
+                    FulcrumAskDecision::Yes,
+                    Some("root-allowance"),
+                    THREADS_ACT,
+                ),
+            ),
+            (ask_contract!("cancel.reply"), FulcrumAskReply::Ok),
+            (
+                (refusal, refused),
+                FulcrumAskReply::Error {
+                    message: refused_because,
+                },
+            ),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<FulcrumAskReply>(written).unwrap(),
+                reply,
+                "{file}"
+            );
+            read.insert(file);
+        }
+
+        let unread: Vec<String> = std::fs::read_dir(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../compositor/tests/fixtures/root-helper-ask/"
+        ))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|file| file != "README.md" && !read.contains(file.as_str()))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+        assert_eq!(unread, ["update.reply.json", "update.request.json"]);
     }
 }

@@ -2,17 +2,18 @@
 //! settling, retry backoff, and on-demand history import for unopened
 //! discovered threads.
 
-use super::wire::{Broadcast, Effects, PeerReply, error_json, initial_title, store_failed, unix_now};
+use super::decode::SendRequest;
+use super::instances::InstanceCoordinator;
+use super::wire::{Effects, PeerReply, ReplyFrame, ThreadChange, error_reply, store_failed, thread_updated, unix_now};
 use super::{HarnessKey, Service};
-use crate::acp;
 use crate::discovery::{self, DiscoveryRunner, DiscoverySchedule, KnownSessions, PassEnd, SessionDiscoverer};
-use crate::harness::{ExternalSession, ModelCatalog, SessionHistory};
+use crate::factory;
+use crate::harness::ExternalSession;
 use crate::log::{Event, Log};
 use crate::settings;
 use crate::sys;
 use crate::watcher::StoreWatcher;
-use crowbar_ipc::protocol::HarnessInstanceConfig;
-use serde_json::{Value, json};
+use crowbar_protocol::lever::{ErrorCode, HarnessInstanceConfig};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::time::{Duration, Instant};
@@ -38,7 +39,7 @@ pub(super) struct PendingSend {
     pub(super) peer_id: u64,
     pub(super) is_person: bool,
     pub(super) thread_id: String,
-    pub(super) value: Value,
+    pub(super) request: SendRequest,
     pub(super) stopped: bool,
     pub(super) from_thread: bool,
 }
@@ -126,10 +127,10 @@ pub(super) struct DiscoveryCoordinator {
     live_list_timeout: Duration,
     /// Discovered threads whose history load is queued or in flight:
     /// `thread_id -> (harness_session_id, cwd)`.
-    pub(super) loading_history: HashMap<String, (String, String)>,
+    loading_history: HashMap<String, (String, String)>,
     dispatched_history: HashSet<String>,
-    pub(super) pending_resumes: Vec<(u64, String)>,
-    pub(super) pending_sends: Vec<PendingSend>,
+    pending_resumes: Vec<(u64, String)>,
+    pending_sends: Vec<PendingSend>,
 }
 
 impl DiscoveryCoordinator {
@@ -145,6 +146,7 @@ impl DiscoveryCoordinator {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn new_single(
         instance_id: Option<String>,
         discoverer: Option<Box<dyn SessionDiscoverer>>,
@@ -197,6 +199,67 @@ impl DiscoveryCoordinator {
         self.pending_resumes.retain(|(id, _)| *id != peer_id);
     }
 
+    /// The thread of each message kept until its thread's history is read.
+    pub(super) fn pending_send_thread_ids(&self) -> impl Iterator<Item = String> + '_ {
+        self.pending_sends.iter().map(|s| s.thread_id.clone())
+    }
+
+    /// Keeps a peer's resume of a thread until the thread's history is read.
+    pub(super) fn hold_resume(&mut self, peer_id: u64, thread_id: &str) {
+        self.pending_resumes.push((peer_id, thread_id.to_string()));
+    }
+
+    /// Takes the peers whose resume of a thread waited for its history, in
+    /// the order they asked.
+    pub(super) fn take_resumes_waiting_on(&mut self, thread_id: &str) -> Vec<u64> {
+        let mut waiting = Vec::new();
+        let mut remaining_resumes = Vec::new();
+        for (peer_id, tid) in std::mem::take(&mut self.pending_resumes) {
+            if tid == thread_id {
+                waiting.push(peer_id);
+            } else {
+                remaining_resumes.push((peer_id, tid));
+            }
+        }
+        self.pending_resumes = remaining_resumes;
+        waiting
+    }
+
+    /// Keeps a message until its thread's history is read.
+    pub(super) fn hold_send(
+        &mut self,
+        peer_id: u64,
+        is_person: bool,
+        thread_id: &str,
+        request: SendRequest,
+        from_thread: bool,
+    ) {
+        self.pending_sends.push(PendingSend {
+            peer_id,
+            is_person,
+            thread_id: thread_id.to_string(),
+            request,
+            stopped: false,
+            from_thread,
+        });
+    }
+
+    /// Takes the messages that waited for a thread's history, in the order
+    /// they were sent.
+    pub(super) fn take_sends_waiting_on(&mut self, thread_id: &str) -> Vec<PendingSend> {
+        let mut remaining_sends = Vec::new();
+        let mut ready_sends = Vec::new();
+        for item in std::mem::take(&mut self.pending_sends) {
+            if item.thread_id == thread_id {
+                ready_sends.push(item);
+            } else {
+                remaining_sends.push(item);
+            }
+        }
+        self.pending_sends = remaining_sends;
+        ready_sends
+    }
+
     pub(super) fn next_wait(&self, now: Instant) -> Option<Duration> {
         self.by_instance
             .values()
@@ -216,7 +279,7 @@ impl DiscoveryCoordinator {
             if tid == thread_id {
                 replies.push(PeerReply {
                     peer_id,
-                    message: error_json("harness-error", message),
+                    message: error_reply(ErrorCode::HarnessError, message),
                     subscribe: None,
                 });
             } else {
@@ -229,7 +292,7 @@ impl DiscoveryCoordinator {
             if item.thread_id == thread_id {
                 replies.push(PeerReply {
                     peer_id: item.peer_id,
-                    message: error_json("harness-error", message),
+                    message: error_reply(ErrorCode::HarnessError, message),
                     subscribe: None,
                 });
             } else {
@@ -257,24 +320,52 @@ impl DiscoveryCoordinator {
     }
 }
 
-impl Service {
+impl DiscoveryCoordinator {
+    /// A harness that was asked for its sessions is gone: the pass that
+    /// waited on it ends failed, and the scan is asked for again.
+    pub(super) fn lose_live_list_for(&mut self, key: &HarnessKey) {
+        let Some(id) = self.live_list_owner_instance(key) else {
+            return;
+        };
+        let Some(d) = self.by_instance.get_mut(&id) else {
+            return;
+        };
+        d.live_list_asked = None;
+        let lost = d.live_list_owner.take().is_some();
+        let rescan = std::mem::take(&mut d.live_list_rescan_wanted);
+        if lost || rescan {
+            self.pass_finished(&id, true, PassEnd::Failed);
+        }
+    }
+
+    /// Ends a discovery pass of an instance, and asks for another when
+    /// `rescan`.
+    pub(super) fn pass_finished(&mut self, instance_id: &str, rescan: bool, end: PassEnd) {
+        let Some(d) = self.by_instance.get_mut(instance_id) else {
+            return;
+        };
+        let now = Instant::now();
+        d.schedule.pass_finished(now, end);
+        if rescan {
+            d.schedule.request(now + d.debounce);
+        }
+    }
+
     /// Reconciles per-instance discovery watchers/runners against the current
     /// settings file.
-    pub(super) fn reconcile_discovery(&mut self) {
-        let instances: Vec<HarnessInstanceConfig> = self
-            .instances
-            .settings
+    pub(super) fn reconcile(&mut self, instances: &InstanceCoordinator) {
+        let enabled: Vec<HarnessInstanceConfig> = instances
             .settings()
             .instances
             .iter()
             .filter(|i| i.enabled)
             .cloned()
             .collect();
-        let active_ids: HashSet<String> = instances.iter().map(|i| i.id.clone()).collect();
-        self.discovery.by_instance.retain(|id, _| active_ids.contains(id));
+        let active_ids: HashSet<String> = enabled.iter().map(|i| i.id.clone()).collect();
+        self.by_instance.retain(|id, _| active_ids.contains(id));
 
-        for inst in instances {
-            let keep_existing = self.discovery.by_instance.get(&inst.id).is_some_and(|existing| {
+        for inst in enabled {
+            let keep_existing = self.by_instance.get(&inst.id).is_some_and(|existing| {
                 existing
                     .config
                     .as_ref()
@@ -284,22 +375,30 @@ impl Service {
                 continue;
             }
             let hcfg = settings::to_harness_config(&inst);
-            let disc = acp::discoverer_for_harness_with_keyring(
-                &hcfg,
-                std::sync::Arc::clone(&self.instances.keyring),
-                inst.sensitive_env.clone(),
-            );
+            let disc =
+                factory::discoverer_for_harness_with_keyring(&hcfg, instances.keyring(), inst.sensitive_env.clone());
             if disc.is_some() {
-                self.discovery.by_instance.insert(
-                    inst.id.clone(),
-                    InstanceDiscovery::new(Some(inst), disc, self.discovery.debounce),
-                );
+                self.by_instance
+                    .insert(inst.id.clone(), InstanceDiscovery::new(Some(inst), disc, self.debounce));
             } else {
-                self.discovery.by_instance.remove(&inst.id);
+                self.by_instance.remove(&inst.id);
             }
         }
     }
 
+    /// Resumes any discovery scan that was skipped while `instance_id`'s
+    /// keyring secrets were locked.
+    pub(super) fn resume_deferred_for(&mut self, instance_id: &str) {
+        if let Some(d) = self.by_instance.get_mut(instance_id)
+            && d.deferred_until_unlock
+        {
+            d.deferred_until_unlock = false;
+            d.schedule.request_followup(Instant::now());
+        }
+    }
+}
+
+impl Service {
     /// Sets how long a running harness has to answer a `session/list`.
     pub fn set_live_list_timeout(&mut self, timeout: Duration) {
         self.discovery.live_list_timeout = timeout;
@@ -324,13 +423,9 @@ impl Service {
     }
 
     /// Single-instance convenience accessor kept for in-process tests.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn watcher_fd(&self) -> Option<RawFd> {
         self.watcher_fds().into_iter().next().map(|(_, fd)| fd)
-    }
-
-    /// Single-instance convenience accessor kept for in-process tests.
-    pub fn discovery_fd(&self) -> Option<RawFd> {
-        self.discovery_fds().into_iter().next().map(|(_, fd)| fd)
     }
 
     /// Drains `inotify` events from `instance_id`'s watched store.
@@ -345,14 +440,6 @@ impl Service {
             }
             let busy = disc.busy();
             disc.schedule.store_changed(now, busy);
-        }
-    }
-
-    /// Drains `inotify` events across all watched stores (convenience for tests).
-    pub fn on_store_changed(&mut self) {
-        let ids: Vec<String> = self.discovery.by_instance.keys().cloned().collect();
-        for id in ids {
-            self.on_store_changed_for(&id);
         }
     }
 
@@ -397,49 +484,20 @@ impl Service {
                 .by_instance
                 .get_mut(&id)
                 .and_then(|d| d.live_list_owner.take());
-            if let Some(owner) = owner
-                && let Some(slot) = self.harnesses.get_mut(&owner)
-            {
-                slot.harness.abandon_list_sessions();
-                slot.live_list_unanswered = true;
+            if let Some(owner) = owner {
+                self.harnesses.abandon_list_sessions(&owner);
             }
             let _ = log.write(Event::Error, "the harness did not answer a session listing");
             if let Some(d) = self.discovery.by_instance.get_mut(&id) {
                 d.live_list_asked = None;
                 d.live_list_rescan_wanted = false;
             }
-            self.discovery_pass_finished(&id, true, PassEnd::Failed);
-        }
-    }
-
-    pub(super) fn lose_live_list_for(&mut self, key: &HarnessKey) {
-        let Some(id) = self.discovery.live_list_owner_instance(key) else {
-            return;
-        };
-        let Some(d) = self.discovery.by_instance.get_mut(&id) else {
-            return;
-        };
-        d.live_list_asked = None;
-        let lost = d.live_list_owner.take().is_some();
-        let rescan = std::mem::take(&mut d.live_list_rescan_wanted);
-        if lost || rescan {
-            self.discovery_pass_finished(&id, true, PassEnd::Failed);
-        }
-    }
-
-    fn discovery_pass_finished(&mut self, instance_id: &str, rescan: bool, end: PassEnd) {
-        let Some(d) = self.discovery.by_instance.get_mut(instance_id) else {
-            return;
-        };
-        let now = Instant::now();
-        d.schedule.pass_finished(now, end);
-        if rescan {
-            d.schedule.request(now + d.debounce);
+            self.discovery.pass_finished(&id, true, PassEnd::Failed);
         }
     }
 
     /// Collects completed background discovery for `instance_id`.
-    pub fn on_discovery_ready_for(&mut self, instance_id: &str, log: &mut Log) -> Effects {
+    pub(super) fn discovery_ready_for(&mut self, instance_id: &str, log: &mut Log) -> Effects {
         self.on_store_changed_for(instance_id);
         let Some((outcome, rescan)) = self
             .discovery
@@ -450,12 +508,9 @@ impl Service {
         else {
             return Effects::default();
         };
-        let (found, fingerprint) = match outcome {
-            Ok(done) => done,
-            Err(_) => {
-                self.listing_failed(instance_id, rescan, log);
-                return Effects::default();
-            }
+        let Ok((found, fingerprint)) = outcome else {
+            self.listing_failed(instance_id, rescan, log);
+            return Effects::default();
         };
         if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
             d.export_retry_pending = found.retry_at.is_some();
@@ -477,7 +532,7 @@ impl Service {
         }
         let settled = !applied.read_failed && (applied.settled || (!found.quiet.is_empty() && !quiet_failed));
         let more = found.more && !write_failed && !applied.read_failed;
-        self.discovery_pass_finished(
+        self.discovery.pass_finished(
             instance_id,
             rescan || more,
             PassEnd::Listed {
@@ -490,11 +545,12 @@ impl Service {
     }
 
     /// Collects completed background discovery across all instances (convenience for tests).
-    pub fn on_discovery_ready(&mut self, log: &mut Log) -> Effects {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn discovery_ready(&mut self, log: &mut Log) -> Effects {
         let ids: Vec<String> = self.discovery.by_instance.keys().cloned().collect();
         let mut effects = Effects::default();
         for id in ids {
-            effects.extend(self.on_discovery_ready_for(&id, log));
+            effects.extend(self.discovery_ready_for(&id, log));
         }
         effects
     }
@@ -516,14 +572,10 @@ impl Service {
         }
     }
 
-    /// Resumes any discovery scan that was skipped while `instance_id`'s
-    /// keyring secrets were locked.
-    pub(super) fn resume_deferred_discovery_for(&mut self, instance_id: &str) {
-        if let Some(d) = self.discovery.by_instance.get_mut(instance_id)
-            && d.deferred_until_unlock
-        {
-            d.deferred_until_unlock = false;
-            d.schedule.request_followup(Instant::now());
+    /// Starts the discovery of each instance whose next pass is due.
+    pub(super) fn trigger_due_discovery(&mut self, log: &mut Log) {
+        for inst_id in self.discovery.take_due_instances(Instant::now()) {
+            self.trigger_discovery_for(&inst_id, log);
         }
     }
 
@@ -553,29 +605,10 @@ impl Service {
             d.live_list_rescan_wanted = true;
             return;
         }
-        let probe_key = HarnessKey::Probe(instance_id.to_string());
-        let candidate = self
-            .harnesses
-            .iter()
-            .find(|(k, s)| {
-                **k == probe_key
-                    && !s.env_stale
-                    && s.harness.capabilities().supports_list_sessions
-                    && !s.live_list_unanswered
-            })
-            .or_else(|| {
-                self.harnesses.iter().find(|(_, s)| {
-                    s.instance_id == instance_id
-                        && !s.env_stale
-                        && s.harness.capabilities().supports_list_sessions
-                        && !s.live_list_unanswered
-                })
-            })
-            .map(|(k, _)| k.clone());
-        if let Some(key) = candidate
-            && let Some(slot) = self.harnesses.get_mut(&key)
+        if let Some(key) = self.harnesses.live_list_candidate(instance_id)
+            && let Some(harness) = self.harnesses.harness_mut(&key)
         {
-            if slot.harness.is_listing_sessions() {
+            if harness.is_listing_sessions() {
                 if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
                     d.live_list_rescan_wanted = true;
                 }
@@ -583,7 +616,7 @@ impl Service {
                 if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
                     d.live_list_rescan_wanted = false;
                 }
-                if slot.harness.list_sessions()
+                if harness.list_sessions()
                     && let Some(d) = self.discovery.by_instance.get_mut(instance_id)
                 {
                     d.live_list_owner = Some(key);
@@ -631,12 +664,9 @@ impl Service {
         } else {
             false
         };
-        let sessions = match result {
-            Ok(sessions) => sessions,
-            Err(_) => {
-                self.listing_failed(&instance_id, rescan, log);
-                return Effects::default();
-            }
+        let Ok(sessions) = result else {
+            self.listing_failed(&instance_id, rescan, log);
+            return Effects::default();
         };
         let needs_classify = self
             .discovery
@@ -646,7 +676,7 @@ impl Service {
             .is_some_and(DiscoveryRunner::needs_classification);
         if needs_classify {
             let Some(known) = self.known_sessions_for_discovery(&instance_id, log) else {
-                self.discovery_pass_finished(&instance_id, rescan, PassEnd::Failed);
+                self.discovery.pass_finished(&instance_id, rescan, PassEnd::Failed);
                 return Effects::default();
             };
             let has_unseen = sessions.iter().any(|s| known.unseen(s));
@@ -672,7 +702,7 @@ impl Service {
         if !applied.read_failed {
             self.discovery_writes_done(&instance_id, applied.write_failed);
         }
-        self.discovery_pass_finished(
+        self.discovery.pass_finished(
             &instance_id,
             rescan,
             PassEnd::Listed {
@@ -682,6 +712,18 @@ impl Service {
             },
         );
         applied.effects
+    }
+
+    /// Keeps a harness session that is Lever's own and no thread's, as one
+    /// of a title's run or of a probe, so that discovery makes no thread of
+    /// it.
+    pub(super) fn ignore_session(&mut self, instance_id: &str, session_id: &str, reason: &str, log: &mut Log) {
+        if let Err(err) = self
+            .store
+            .remember_ignored_session(instance_id, session_id, reason, unix_now())
+        {
+            store_failed(log, &err);
+        }
     }
 
     fn known_sessions_for_discovery(&mut self, instance_id: &str, log: &mut Log) -> Option<KnownSessions> {
@@ -699,10 +741,8 @@ impl Service {
         if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
             d.read_retry = DISCOVERY_READ_RETRY;
         }
-        for slot in self.harnesses.values().filter(|s| s.instance_id == instance_id) {
-            for sid in slot.harness.own_session_ids() {
-                owned.insert(sid);
-            }
+        for sid in self.harnesses.own_session_ids_of(instance_id) {
+            owned.insert(sid);
         }
         for cid in self.harness_children_for_instance(instance_id) {
             ignored.insert(cid);
@@ -711,7 +751,7 @@ impl Service {
     }
 
     fn listing_failed(&mut self, instance_id: &str, rescan: bool, log: &mut Log) {
-        self.discovery_pass_finished(instance_id, rescan, PassEnd::Failed);
+        self.discovery.pass_finished(instance_id, rescan, PassEnd::Failed);
         let _ = log.write(Event::Error, "could not list external harness sessions");
         if let Some(d) = self.discovery.by_instance.get_mut(instance_id)
             && (d.export_retry_pending || d.write_retry_pending)
@@ -754,12 +794,7 @@ impl Service {
                 };
             }
         };
-        let live_own: HashSet<String> = self
-            .harnesses
-            .values()
-            .filter(|s| s.instance_id == instance_id)
-            .flat_map(|s| s.harness.own_session_ids())
-            .collect();
+        let live_own: HashSet<String> = self.harnesses.own_session_ids_of(instance_id).collect();
         let harness_name = self.instance_config(instance_id).map(|c| c.name.clone());
         let default_mode = self.default_mode();
         let now = unix_now();
@@ -801,14 +836,13 @@ impl Service {
                         {
                             Ok(true) => {
                                 let title = session.title.as_deref().unwrap_or(&cur_title);
-                                broadcasts.push(Broadcast {
-                                    thread_id: tid.clone(),
-                                    message: json!({
-                                        "event": "thread-updated",
-                                        "thread": tid,
-                                        "title": title,
-                                    }),
-                                });
+                                broadcasts.push(thread_updated(
+                                    &tid,
+                                    ThreadChange {
+                                        title: Some(title.to_string()),
+                                        ..ThreadChange::default()
+                                    },
+                                ));
                             }
                             Ok(false) => {}
                             Err(err) => store_failed(log, &err),
@@ -838,15 +872,14 @@ impl Service {
                     ) {
                         Ok(()) => {
                             settled = true;
-                            broadcasts.push(Broadcast {
-                                thread_id: tid.clone(),
-                                message: json!({
-                                    "event": "thread-updated",
-                                    "thread": tid,
-                                    "title": title,
-                                    "instance": instance_id,
-                                }),
-                            });
+                            broadcasts.push(thread_updated(
+                                &tid,
+                                ThreadChange {
+                                    title: Some(title.to_string()),
+                                    instance: Some(instance_id.to_string()),
+                                    ..ThreadChange::default()
+                                },
+                            ));
                         }
                         Err(err) => {
                             store_failed(log, &err);
@@ -877,56 +910,58 @@ impl Service {
         session_id: &str,
         cwd: &str,
         log: &mut Log,
-    ) -> Result<(), (String, String)> {
+    ) -> Result<(), (ErrorCode, String)> {
         let meta = self
-            .store
-            .thread_meta(thread_id)
-            .map_err(|e| ("storage-error".to_string(), e))?
-            .ok_or_else(|| ("no-thread".to_string(), format!("There is no thread {thread_id}.")))?;
+            .recorded()
+            .meta(thread_id)
+            .map_err(|e| (ErrorCode::StorageError, e))?
+            .ok_or_else(|| (ErrorCode::NoThread, format!("There is no thread {thread_id}.")))?;
         let Some(instance_id) = self.resolve_thread_instance(&meta) else {
-            return Err(("no-harness".to_string(), "No harness is available.".to_string()));
+            return Err((ErrorCode::NoHarness, "No harness is available.".to_string()));
         };
         if let Err(outcome) = self.resolve_runnable_instance(&instance_id, true, meta.harness_name.as_deref()) {
             let code = outcome
                 .reply
                 .as_ref()
-                .and_then(|r| r["code"].as_str())
-                .unwrap_or("no-harness")
-                .to_string();
+                .and_then(ReplyFrame::refusal_code)
+                .cloned()
+                .unwrap_or(ErrorCode::NoHarness);
             let msg = outcome
                 .reply
                 .as_ref()
-                .and_then(|r| r["message"].as_str())
+                .and_then(ReplyFrame::refusal_message)
                 .unwrap_or("The thread's harness is not available.")
                 .to_string();
             return Err((code, msg));
         }
-        if self.turns.deleting(thread_id) {
-            return Err(("working".to_string(), "This thread is being deleted.".to_string()));
+        if self.recorded().being_deleted(thread_id) {
+            return Err((ErrorCode::Working, "This thread is being deleted.".to_string()));
         }
         if self.any_free_models_stale_for(&instance_id) {
             return Err((
-                "working".to_string(),
+                ErrorCode::Working,
                 "Lever is restarting the harness after its settings changed; try again when active turns finish."
                     .to_string(),
             ));
         }
         let key = HarnessKey::Thread(thread_id.to_string());
         if let Err(err) = self.ensure_harness(key.clone(), &instance_id, log) {
-            return Err(("harness-error".to_string(), err));
+            return Err((ErrorCode::HarnessError, err));
         }
         self.clear_idle_since(&key);
         self.discovery
             .loading_history
             .entry(thread_id.to_string())
             .or_insert_with(|| (session_id.to_string(), cwd.to_string()));
-        if self.thread_harness(thread_id).is_some_and(|h| h.is_initialized())
+        if self
+            .thread_harness(thread_id)
+            .is_some_and(crate::harness::Harness::is_initialized)
             && !self.discovery.dispatched_history.contains(thread_id)
         {
             if self.session_owned_or_loading_elsewhere(&instance_id, thread_id, session_id) {
                 self.discovery.loading_history.remove(thread_id);
                 return Err((
-                    "harness-error".to_string(),
+                    ErrorCode::HarnessError,
                     "The harness does not support loading session history.".to_string(),
                 ));
             }
@@ -937,7 +972,7 @@ impl Service {
             if !loaded {
                 self.discovery.loading_history.remove(thread_id);
                 return Err((
-                    "harness-error".to_string(),
+                    ErrorCode::HarnessError,
                     "The harness does not support loading session history.".to_string(),
                 ));
             }
@@ -971,157 +1006,28 @@ impl Service {
         }
     }
 
-    pub(super) fn finish_history_loaded(
-        &mut self,
-        thread_id: &str,
-        history: SessionHistory,
-        catalog: Option<ModelCatalog>,
-        log: &mut Log,
-    ) -> Effects {
-        self.discovery.loading_history.remove(thread_id);
-        self.discovery.dispatched_history.remove(thread_id);
-        let mut effects = Effects::default();
-        if let Some(cat) = catalog
-            && let Some(instance_id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
-        {
-            self.apply_model_catalog(&instance_id, cat, false, log, &mut effects);
-        }
-        let fallback_title = history
-            .turns
-            .first()
-            .map(|t| initial_title(&t.message))
-            .filter(|s| !s.is_empty());
-        let chosen_effort = self
-            .store
-            .thread_meta(thread_id)
-            .ok()
-            .flatten()
-            .and_then(|meta| meta.effort);
-        if let Err(err) = self
-            .store
-            .import_thread_history(thread_id, &history, fallback_title.as_deref(), unix_now())
-        {
-            store_failed(log, &err);
-            if let Some(h) = self.thread_harness_mut(thread_id) {
-                h.forget_session(thread_id);
-            }
-            effects.extend(self.fail_history_waiters(thread_id, "storage-error", &err));
-            return effects;
-        }
-        if chosen_effort.is_none() {
-            effects.broadcasts.extend(self.mirror_effort(thread_id, log));
-        } else {
-            self.note_session_efforts(thread_id);
-        }
-
-        let resumed_outcome = self.resume_from_store(thread_id);
-        let resumed_reply = resumed_outcome
-            .reply
-            .unwrap_or_else(|| error_json("storage-error", "Could not read imported thread."));
-        let is_resumed = resumed_reply.get("reply").and_then(Value::as_str) == Some("resumed");
-
-        if is_resumed {
-            let mut upd = json!({
-                "event": "thread-updated",
-                "thread": thread_id,
-                "title": resumed_reply["title"],
-            });
-            if let Some(model) = resumed_reply.get("model").and_then(Value::as_str) {
-                upd["model"] = json!(model);
-            }
-            effects.broadcasts.push(Broadcast {
-                thread_id: thread_id.to_string(),
-                message: upd,
-            });
-        }
-
-        let mut remaining_resumes = Vec::new();
-        for (peer_id, tid) in std::mem::take(&mut self.discovery.pending_resumes) {
-            if tid == thread_id {
-                effects.replies.push(PeerReply {
-                    peer_id,
-                    message: resumed_reply.clone(),
-                    subscribe: is_resumed.then(|| thread_id.to_string()),
-                });
-            } else {
-                remaining_resumes.push((peer_id, tid));
-            }
-        }
-        self.discovery.pending_resumes = remaining_resumes;
-
-        let mut remaining_sends = Vec::new();
-        let mut ready_sends = Vec::new();
-        for item in std::mem::take(&mut self.discovery.pending_sends) {
-            if item.thread_id == thread_id {
-                ready_sends.push(item);
-            } else {
-                remaining_sends.push(item);
-            }
-        }
-        self.discovery.pending_sends = remaining_sends;
-        for item in ready_sends {
-            if item.stopped {
-                effects.replies.push(PeerReply {
-                    peer_id: item.peer_id,
-                    message: error_json(
-                        "working",
-                        "The thread was stopped before this message was sent. Send it again.",
-                    ),
-                    subscribe: None,
-                });
-                continue;
-            }
-            let mut outcome = self.send_message(item.peer_id, item.is_person, &item.value, false, log);
-            if !item.from_thread {
-                outcome = self.lift_holds_on_message(outcome, log);
-            }
-            effects.broadcasts.extend(outcome.broadcasts);
-            if let Some(reply) = outcome.reply {
-                effects.replies.push(PeerReply {
-                    peer_id: item.peer_id,
-                    message: reply,
-                    subscribe: outcome.subscribe,
-                });
-            }
-        }
-
-        effects
-    }
-
     pub(super) fn fail_history_load(&mut self, thread_id: &str, message: &str) -> Effects {
         self.discovery.loading_history.remove(thread_id);
         self.discovery.dispatched_history.remove(thread_id);
-        self.fail_history_waiters(thread_id, "harness-error", message)
+        self.fail_history_waiters(thread_id, ErrorCode::HarnessError, message)
     }
 
-    fn fail_history_waiters(&mut self, thread_id: &str, code: &str, message: &str) -> Effects {
+    pub(super) fn fail_history_waiters(&mut self, thread_id: &str, code: ErrorCode, message: &str) -> Effects {
         let mut replies = Vec::new();
-        let mut remaining_resumes = Vec::new();
-        for (peer_id, tid) in std::mem::take(&mut self.discovery.pending_resumes) {
-            if tid == thread_id {
-                replies.push(PeerReply {
-                    peer_id,
-                    message: error_json(code, message),
-                    subscribe: None,
-                });
-            } else {
-                remaining_resumes.push((peer_id, tid));
-            }
+        for peer_id in self.discovery.take_resumes_waiting_on(thread_id) {
+            replies.push(PeerReply {
+                peer_id,
+                message: error_reply(code.clone(), message),
+                subscribe: None,
+            });
         }
-        self.discovery.pending_resumes = remaining_resumes;
-        let mut remaining_sends = Vec::new();
-        for item in std::mem::take(&mut self.discovery.pending_sends) {
-            if item.thread_id == thread_id {
-                replies.push(PeerReply {
-                    peer_id: item.peer_id,
-                    message: error_json(code, message),
-                    subscribe: None,
-                });
-            } else {
-                remaining_sends.push(item);
-            }
+        for item in self.discovery.take_sends_waiting_on(thread_id) {
+            replies.push(PeerReply {
+                peer_id: item.peer_id,
+                message: error_reply(code.clone(), message),
+                subscribe: None,
+            });
         }
-        self.discovery.pending_sends = remaining_sends;
         Effects {
             broadcasts: Vec::new(),
             replies,

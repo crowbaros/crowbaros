@@ -5,60 +5,25 @@
 //! version, and who is signed in where the harness exposes it, without ever
 //! blocking Lever's `poll(2)` loop or leaving a harness process running.
 
+use crate::factory;
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringStatus, LockedKeyring};
-use crate::opencode;
 use crate::settings;
-use crowbar_ipc::protocol::{HarnessInstanceConfig, HarnessKind, InstanceState};
-use rusqlite::{Connection, OpenFlags};
+use crate::sys::WakePipe;
+pub use crate::version::parse_semver;
+use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState, expand_tilde};
 use std::collections::HashMap;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::RawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Oldest OpenCode version Lever supports.
-pub const MIN_OPENCODE_VERSION: (u64, u64, u64) = (2, 0, 0);
-/// Oldest Claude Code version Lever supports (`2.1.49` effort levels, `2.1.111`
-/// `auto` mode without opt-in flag & `xhigh`, `<=2.1.144` `apply_flag_settings`,
-/// `2.1.211` `forwardSubagentText`, `2.1.285` background subagent `can_use_tool`
-/// stdio routing).
-pub const MIN_CLAUDE_CODE_VERSION: (u64, u64, u64) = (2, 1, 285);
 /// Maximum time a `--version` check may run before Lever terminates it.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
 /// Maximum bytes read from a `--version` probe.
 const MAX_VERSION_BYTES: usize = 4096;
-
-/// Provider API key environment variables recognized by OpenCode.
-const OPENCODE_API_KEY_VARS: &[&str] = &[
-    "OPENCODE_API_KEY",
-    "OPENAI_API_KEY",
-    "ANTHROPIC_API_KEY",
-    "OPENROUTER_API_KEY",
-    "GEMINI_API_KEY",
-    "GOOGLE_GENERATIVE_AI_API_KEY",
-    "XAI_API_KEY",
-    "MISTRAL_API_KEY",
-    "GROQ_API_KEY",
-    "DEEPSEEK_API_KEY",
-    "AZURE_OPENAI_API_KEY",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_BEARER_TOKEN_BEDROCK",
-];
-
-/// Environment variables that sign Claude Code in on their own: an API key,
-/// a bearer token for a gateway, or a long-lived token from `claude
-/// setup-token`. Lever's account probe runs without the instance's sensitive
-/// values, so one of these set in the keyring counts as a sign-in.
-const CLAUDE_CODE_SIGNIN_VARS: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"];
-
-fn claude_code_signin_var_set(sensitive_env_set: &[String]) -> bool {
-    sensitive_env_set
-        .iter()
-        .any(|k| CLAUDE_CODE_SIGNIN_VARS.contains(&k.as_str()))
-}
 
 /// Outcome of probing one harness instance.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,29 +167,21 @@ pub(crate) fn detect_local_signin(
     sensitive_env_set: &[String],
 ) -> Option<Option<String>> {
     let env = settings::effective_env(instance);
-    match instance.kind {
-        HarnessKind::OpenCode => detect_opencode_signin(&env, sensitive_env_set),
-        HarnessKind::ClaudeCode => detect_claude_code_signin(&env, sensitive_env_set),
-        HarnessKind::Acp => None,
-    }
+    (factory::describe(instance.kind).detect_local_signin)(&env, sensitive_env_set)
 }
 
 /// Returns whether an instance's set sensitive environment variables satisfy
 /// its provider API key check without spawning any subprocesses.
 pub(crate) fn sensitive_env_implies_signin(kind: HarnessKind, sensitive_env_set: &[String]) -> bool {
-    match kind {
-        HarnessKind::OpenCode => sensitive_env_set
-            .iter()
-            .any(|k| OPENCODE_API_KEY_VARS.contains(&k.as_str())),
-        HarnessKind::ClaudeCode => claude_code_signin_var_set(sensitive_env_set),
-        HarnessKind::Acp => false,
-    }
+    let vars = factory::describe(kind).signin_env_vars;
+    sensitive_env_set.iter().any(|k| vars.contains(&k.as_str()))
 }
 
 fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_version: bool) -> ProbeResult {
+    let spec = factory::describe(instance.kind);
     let env = settings::effective_env(instance);
     let program_path = resolve_executable(&instance.program, &env);
-    let should_probe_version = run_version && (instance.kind != HarnessKind::Acp || instance.args.is_empty());
+    let should_probe_version = run_version && (spec.probe_version_with_args || instance.args.is_empty());
     let KeyringProbe {
         sensitive_env_set,
         keyring_locked,
@@ -305,8 +262,8 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
         };
     }
 
-    match instance.kind {
-        HarnessKind::Acp => ProbeResult {
+    if !spec.tracks_signin {
+        return ProbeResult {
             installed: true,
             state: InstanceState::Ready,
             version,
@@ -315,131 +272,102 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
             sensitive_env_set,
             keyring_locked: false,
             keyring_probed,
-        },
-        HarnessKind::OpenCode => match detect_opencode_signin(&env, &sensitive_env_set) {
-            Some(who) => ProbeResult {
+        };
+    }
+
+    if run_version
+        && let Some(probe_account) = spec.probe_account
+        && let Some(probe) = probe_account(&program_path, &instance.args, &env, Duration::from_secs(8))
+    {
+        let effective_version = version.clone().or(probe.version);
+        if let Some(ref ver_str) = effective_version
+            && let Some(min) = spec.min_version
+            && let Some(parsed) = parse_semver(ver_str)
+            && parsed < min
+        {
+            return ProbeResult {
+                installed: true,
+                state: InstanceState::UnsupportedVersion,
+                version: Some(ver_str.clone()),
+                signed_in_as: None,
+                state_detail: Some(format!(
+                    "Version {ver_str} is older than Lever supports (requires {}.{}.{} or newer).",
+                    min.0, min.1, min.2
+                )),
+                sensitive_env_set,
+                keyring_locked: false,
+                keyring_probed,
+            };
+        }
+        if probe.authenticated {
+            return ProbeResult {
                 installed: true,
                 state: InstanceState::SignedIn,
-                version,
-                signed_in_as: who,
+                version: effective_version,
+                signed_in_as: probe.signed_in_as,
                 state_detail: None,
                 sensitive_env_set,
                 keyring_locked: false,
                 keyring_probed,
-            },
-            None => ProbeResult {
+            };
+        }
+        if sensitive_env_implies_signin(instance.kind, &sensitive_env_set) {
+            return ProbeResult {
                 installed: true,
-                state: InstanceState::NotSignedIn,
-                version,
+                state: InstanceState::SignedIn,
+                version: effective_version,
                 signed_in_as: None,
                 state_detail: None,
                 sensitive_env_set,
                 keyring_locked: false,
                 keyring_probed,
-            },
-        },
-        HarnessKind::ClaudeCode => {
-            if run_version
-                && let Some(probe) = crate::claude::probe::probe_claude_account(
-                    &program_path,
-                    &instance.args,
-                    &env,
-                    Duration::from_secs(8),
-                )
-            {
-                let effective_version = version.clone().or(probe.version);
-                if let Some(ref ver_str) = effective_version
-                    && let Some(parsed) = parse_semver(ver_str)
-                    && parsed < MIN_CLAUDE_CODE_VERSION
-                {
-                    return ProbeResult {
-                        installed: true,
-                        state: InstanceState::UnsupportedVersion,
-                        version: Some(ver_str.clone()),
-                        signed_in_as: None,
-                        state_detail: Some(format!(
-                            "Version {ver_str} is older than Lever supports (requires {}.{}.{} or newer).",
-                            MIN_CLAUDE_CODE_VERSION.0, MIN_CLAUDE_CODE_VERSION.1, MIN_CLAUDE_CODE_VERSION.2
-                        )),
-                        sensitive_env_set,
-                        keyring_locked: false,
-                        keyring_probed,
-                    };
-                }
-                if probe.authenticated {
-                    return ProbeResult {
-                        installed: true,
-                        state: InstanceState::SignedIn,
-                        version: effective_version,
-                        signed_in_as: probe.signed_in_as,
-                        state_detail: None,
-                        sensitive_env_set,
-                        keyring_locked: false,
-                        keyring_probed,
-                    };
-                }
-                if claude_code_signin_var_set(&sensitive_env_set) {
-                    return ProbeResult {
-                        installed: true,
-                        state: InstanceState::SignedIn,
-                        version: effective_version,
-                        signed_in_as: None,
-                        state_detail: None,
-                        sensitive_env_set,
-                        keyring_locked: false,
-                        keyring_probed,
-                    };
-                }
-                return ProbeResult {
-                    installed: true,
-                    state: InstanceState::NotSignedIn,
-                    version: effective_version,
-                    signed_in_as: None,
-                    state_detail: None,
-                    sensitive_env_set,
-                    keyring_locked: false,
-                    keyring_probed,
-                };
-            }
-            match detect_claude_code_signin(&env, &sensitive_env_set) {
-                Some(who) => ProbeResult {
-                    installed: true,
-                    state: InstanceState::SignedIn,
-                    version,
-                    signed_in_as: who,
-                    state_detail: None,
-                    sensitive_env_set,
-                    keyring_locked: false,
-                    keyring_probed,
-                },
-                None => ProbeResult {
-                    installed: true,
-                    state: InstanceState::NotSignedIn,
-                    version,
-                    signed_in_as: None,
-                    state_detail: None,
-                    sensitive_env_set,
-                    keyring_locked: false,
-                    keyring_probed,
-                },
-            }
+            };
         }
+        return ProbeResult {
+            installed: true,
+            state: InstanceState::NotSignedIn,
+            version: effective_version,
+            signed_in_as: None,
+            state_detail: None,
+            sensitive_env_set,
+            keyring_locked: false,
+            keyring_probed,
+        };
+    }
+
+    match (spec.detect_local_signin)(&env, &sensitive_env_set) {
+        Some(who) => ProbeResult {
+            installed: true,
+            state: InstanceState::SignedIn,
+            version,
+            signed_in_as: who,
+            state_detail: None,
+            sensitive_env_set,
+            keyring_locked: false,
+            keyring_probed,
+        },
+        None => ProbeResult {
+            installed: true,
+            state: InstanceState::NotSignedIn,
+            version,
+            signed_in_as: None,
+            state_detail: None,
+            sensitive_env_set,
+            keyring_locked: false,
+            keyring_probed,
+        },
     }
 }
 
 /// Minimum supported `(major, minor, patch)` version for known harness kinds.
 pub fn min_supported_version(kind: HarnessKind) -> Option<(u64, u64, u64)> {
-    match kind {
-        HarnessKind::OpenCode => Some(MIN_OPENCODE_VERSION),
-        HarnessKind::ClaudeCode => Some(MIN_CLAUDE_CODE_VERSION),
-        HarnessKind::Acp => None,
-    }
+    factory::describe(kind).min_version
 }
 
 /// Resolves `program` (expanding `~/` or searching `PATH`) and returns its
 /// path if it exists as an executable regular file.
 pub fn resolve_executable(program: &str, env: &[(String, String)]) -> Option<PathBuf> {
-    let expanded = settings::expand_tilde(program);
+    let expanded = expand_tilde(program);
     if expanded.components().count() > 1 || expanded.is_absolute() {
         return is_executable_file(&expanded).then_some(expanded);
     }
@@ -467,9 +395,9 @@ fn is_executable_file(path: &Path) -> bool {
 /// Runs `<program> --version` with a short timeout, scrubbing internal MCP and
 /// parent harness environment variables, and parses a clean version string.
 fn probe_program_version(kind: HarnessKind, program: &Path, env: &[(String, String)]) -> Option<String> {
-    use crate::claude::transport::SCRUBBED_CLAUDE_ENV;
     use crate::mcp;
 
+    let spec = factory::describe(kind);
     let mut worker = {
         let mut attempts = 0;
         loop {
@@ -487,18 +415,15 @@ fn probe_program_version(kind: HarnessKind, program: &Path, env: &[(String, Stri
             ] {
                 cmd.env_remove(key);
             }
-            if kind == HarnessKind::ClaudeCode {
-                for key in SCRUBBED_CLAUDE_ENV {
-                    cmd.env_remove(key);
-                }
+            for key in spec.version_probe_scrub_inherited_env {
+                cmd.env_remove(key);
             }
             for (k, v) in env {
                 if matches!(
                     k.as_str(),
                     mcp::ENV_MCP_SOCKET | mcp::ENV_MCP_AUTH | mcp::ENV_MCP_SESSION | mcp::ENV_MCP_META_SESSION_KEY
-                ) || (kind == HarnessKind::ClaudeCode
-                    && k != "CLAUDE_CONFIG_DIR"
-                    && SCRUBBED_CLAUDE_ENV.contains(&k.as_str()))
+                ) || (!spec.version_probe_keep_configured_env.contains(&k.as_str())
+                    && spec.version_probe_scrub_inherited_env.contains(&k.as_str()))
                 {
                     continue;
                 }
@@ -561,144 +486,6 @@ pub fn extract_version_string(output: &str) -> Option<String> {
     (!truncated.is_empty()).then_some(truncated)
 }
 
-/// Parses a `MAJOR.MINOR[.PATCH]` prefix from a version string.
-pub fn parse_semver(s: &str) -> Option<(u64, u64, u64)> {
-    let s = s.trim();
-    let s = s.strip_prefix('v').or_else(|| s.strip_prefix('V')).unwrap_or(s);
-    let core = s.split(['-', '+']).next().unwrap_or(s);
-    let mut parts = core.split('.');
-    let major: u64 = parts.next()?.parse().ok()?;
-    let minor: u64 = parts.next()?.parse().ok()?;
-    let patch: u64 = match parts.next() {
-        Some(p) => p.parse().ok()?,
-        None => 0,
-    };
-    Some((major, minor, patch))
-}
-
-/// Checks whether an OpenCode instance has any configured sign-in or provider
-/// without starting OpenCode or creating its database.
-///
-/// Returns `Some(signed_in_as)` when signed in / configured, or `None` when
-/// not signed in.
-fn detect_opencode_signin(env: &[(String, String)], sensitive_env_set: &[String]) -> Option<Option<String>> {
-    if let Some(db_path) = opencode::database_path(env)
-        && db_path.is_file()
-        && let Ok(conn) = Connection::open_with_flags(
-            &db_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-    {
-        // Try reading account email/name first (OpenCode 2.4.x).
-        if let Ok(mut stmt) = conn.prepare("SELECT email FROM account WHERE email IS NOT NULL AND email <> '' LIMIT 1")
-            && let Ok(email) = stmt.query_row([], |r| r.get::<_, String>(0))
-        {
-            return Some(Some(email));
-        }
-        for table in ["credential", "account"] {
-            let query = format!("SELECT 1 FROM {table} LIMIT 1");
-            if let Ok(mut stmt) = conn.prepare(&query)
-                && stmt.query_row([], |r| r.get::<_, i64>(0)).is_ok()
-            {
-                return Some(None);
-            }
-        }
-    }
-
-    if let Some(data_dir) = opencode::data_dir(env) {
-        let auth_json = data_dir.join("auth.json");
-        if let Ok(raw) = std::fs::read_to_string(&auth_json)
-            && let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&raw)
-            && !map.is_empty()
-        {
-            return Some(None);
-        }
-    }
-
-    let docs = opencode::person_settings(env, None);
-    for doc in &docs {
-        if let Some(serde_json::Value::Object(providers)) = doc.get("provider")
-            && !providers.is_empty()
-        {
-            return Some(None);
-        }
-    }
-
-    for &key in OPENCODE_API_KEY_VARS {
-        if sensitive_env_set.iter().any(|k| k == key) {
-            return Some(None);
-        }
-        let found = env
-            .iter()
-            .rev()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| !v.trim().is_empty())
-            .unwrap_or_else(|| std::env::var(key).is_ok_and(|v| !v.trim().is_empty()));
-        if found {
-            return Some(None);
-        }
-    }
-
-    None
-}
-
-/// Lightweight filesystem check for Claude Code sign-in used for quick startup
-/// probes or when `<program>` cannot run the `initialize` probe directly.
-fn detect_claude_code_signin(env: &[(String, String)], sensitive_env_set: &[String]) -> Option<Option<String>> {
-    let explicit_config_dir = env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "CLAUDE_CONFIG_DIR")
-        .map(|(_, v)| PathBuf::from(v))
-        .filter(|p| !p.as_os_str().is_empty());
-    let home_dir = env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "HOME")
-        .map(|(_, v)| PathBuf::from(v))
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
-
-    let email = {
-        let state_json = explicit_config_dir
-            .as_ref()
-            .map(|d| d.join(".claude.json"))
-            .or_else(|| home_dir.as_ref().map(|h| h.join(".claude.json")));
-        state_json
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .and_then(|v| {
-                v.get("oauthAccount")
-                    .and_then(|a| a.get("emailAddress").or_else(|| a.get("email")))
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(crate::claude::format::sanitize_account_label)
-            })
-    };
-
-    let has_signin_var = claude_code_signin_var_set(sensitive_env_set)
-        || CLAUDE_CODE_SIGNIN_VARS.iter().any(|key| {
-            env.iter()
-                .rev()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| !v.trim().is_empty())
-                .unwrap_or_else(|| std::env::var(key).is_ok_and(|v| !v.trim().is_empty()))
-        });
-    if has_signin_var {
-        return Some(email);
-    }
-
-    let creds_dir = explicit_config_dir.or_else(|| home_dir.map(|h| h.join(".claude")));
-    if let Some(dir) = creds_dir {
-        let creds = dir.join(".credentials.json");
-        if let Ok(raw) = std::fs::read_to_string(&creds)
-            && let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&raw)
-            && !map.is_empty()
-        {
-            return Some(email);
-        }
-    }
-    None
-}
-
 /// Payload of a completed background probe batch.
 #[derive(Debug)]
 pub enum ProbeBatchResults {
@@ -725,8 +512,7 @@ enum ProbeMode {
 /// `poll(2)` loop over a self-pipe.
 pub struct ProbeRunner {
     prober: Arc<dyn InstanceProber>,
-    read_fd: OwnedFd,
-    write_fd: Arc<OwnedFd>,
+    wake: WakePipe,
     pending: Arc<Mutex<Option<ProbeBatch>>>,
     next_gen: u64,
     in_flight_gen: Option<u64>,
@@ -735,18 +521,10 @@ pub struct ProbeRunner {
 
 impl ProbeRunner {
     pub fn new(prober: Box<dyn InstanceProber>) -> io::Result<Self> {
-        let mut fds = [0 as RawFd; 2];
-        // SAFETY: `fds` is a valid two-element array for `pipe2`.
-        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `pipe2` returned two owned descriptors.
-        let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-        let write_fd = Arc::new(unsafe { OwnedFd::from_raw_fd(fds[1]) });
+        let wake = WakePipe::new()?;
         Ok(Self {
             prober: Arc::from(prober),
-            read_fd,
-            write_fd,
+            wake,
             pending: Arc::new(Mutex::new(None)),
             next_gen: 0,
             in_flight_gen: None,
@@ -755,7 +533,7 @@ impl ProbeRunner {
     }
 
     pub fn fd(&self) -> RawFd {
-        self.read_fd.as_raw_fd()
+        self.wake.fd()
     }
 
     pub fn in_flight(&self) -> bool {
@@ -808,7 +586,7 @@ impl ProbeRunner {
         self.in_flight_gen = Some(generation);
         let prober = Arc::clone(&self.prober);
         let pending = Arc::clone(&self.pending);
-        let write_fd = Arc::clone(&self.write_fd);
+        let wake = self.wake.sender();
         let spawned = std::thread::Builder::new()
             .name("lever-probe".to_string())
             .spawn(move || {
@@ -835,11 +613,7 @@ impl ProbeRunner {
                 if let Ok(mut guard) = pending.lock() {
                     *guard = Some(ProbeBatch { generation, results });
                 }
-                let byte = 1u8;
-                // SAFETY: writing one byte to an owned non-blocking pipe descriptor.
-                unsafe {
-                    let _ = libc::write(write_fd.as_raw_fd(), (&raw const byte).cast(), 1);
-                }
+                wake.wake();
             });
         if spawned.is_err() {
             // Notify poll loop on spawn failure so waiting callers are never stranded.
@@ -852,25 +626,14 @@ impl ProbeRunner {
                     },
                 });
             }
-            let byte = 1u8;
-            // SAFETY: writing one byte to an owned non-blocking pipe descriptor.
-            unsafe {
-                let _ = libc::write(self.write_fd.as_raw_fd(), (&raw const byte).cast(), 1);
-            }
+            self.wake.sender().wake();
         }
     }
 
     /// Drains the wake pipe, returns any completed batch, and starts a queued
     /// follow-up probe if one arrived while this batch ran.
     pub fn take_result(&mut self) -> Option<ProbeBatch> {
-        let mut buf = [0u8; 64];
-        loop {
-            // SAFETY: draining an owned non-blocking pipe descriptor.
-            let n = unsafe { libc::read(self.read_fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
-            if n <= 0 {
-                break;
-            }
-        }
+        self.wake.drain();
         let batch = self.pending.lock().ok().and_then(|mut g| g.take())?;
         self.in_flight_gen = None;
         if let Some((next_mode, next_instances)) = self.queued.take() {
@@ -892,11 +655,13 @@ mod tests {
         assert_eq!(extract_version_string("v1.9.0-beta.1"), Some("1.9.0-beta.1".into()));
         assert_eq!(parse_semver("2.4.5"), Some((2, 4, 5)));
         assert_eq!(parse_semver("1.9.0-beta.1"), Some((1, 9, 0)));
-        assert!(parse_semver("1.9.0").unwrap() < MIN_OPENCODE_VERSION);
-        assert!(parse_semver("2.4.1").unwrap() >= MIN_OPENCODE_VERSION);
-        assert!(parse_semver("2.1.284").unwrap() < MIN_CLAUDE_CODE_VERSION);
-        assert!(parse_semver("2.1.285").unwrap() >= MIN_CLAUDE_CODE_VERSION);
-        assert!(parse_semver("2.1.337").unwrap() >= MIN_CLAUDE_CODE_VERSION);
+        let min_opencode = min_supported_version(HarnessKind::OpenCode).unwrap();
+        let min_claude = min_supported_version(HarnessKind::ClaudeCode).unwrap();
+        assert!(parse_semver("1.9.0").unwrap() < min_opencode);
+        assert!(parse_semver("2.4.1").unwrap() >= min_opencode);
+        assert!(parse_semver("2.1.284").unwrap() < min_claude);
+        assert!(parse_semver("2.1.285").unwrap() >= min_claude);
+        assert!(parse_semver("2.1.337").unwrap() >= min_claude);
     }
 
     #[test]

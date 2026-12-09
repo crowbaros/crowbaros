@@ -9,9 +9,9 @@ use std::collections::HashMap;
 
 use crate::{
     State,
-    backend::{Backend, Drawn},
-    damage::DamageTracker,
     image::Image,
+    model::damage::DamageTracker,
+    state::{Backend, Drawn},
 };
 
 #[derive(Default)]

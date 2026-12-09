@@ -6,15 +6,81 @@
 use crate::log::{Event, Log};
 use crate::version::PROTOCOL_VERSION;
 use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME, FrameDecoder};
-use serde_json::{Value, json};
+use crowbar_protocol::lever as wire;
+use serde::Serialize;
+use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 
+/// A reply as Lever sends it: one the contract's [`wire::Reply`] names, or
+/// one of the replies that say more or less than it can.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum ReplyFrame {
+    Reply(Box<wire::Reply>),
+    StoppedAll(wire::StoppedAll),
+    TerminalTextTaken(wire::TerminalTextTaken),
+    UnnamedThreadRefused(wire::UnnamedThreadRefused),
+}
+
+impl From<wire::Reply> for ReplyFrame {
+    fn from(reply: wire::Reply) -> Self {
+        Self::Reply(Box::new(reply))
+    }
+}
+
+impl From<wire::StoppedAll> for ReplyFrame {
+    fn from(reply: wire::StoppedAll) -> Self {
+        Self::StoppedAll(reply)
+    }
+}
+
+impl From<wire::TerminalTextTaken> for ReplyFrame {
+    fn from(reply: wire::TerminalTextTaken) -> Self {
+        Self::TerminalTextTaken(reply)
+    }
+}
+
+/// An event as Lever sends it: one the contract's [`wire::Event`] names, or
+/// the `message` of a turn a wait started.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum EventFrame {
+    Event(wire::Event),
+    WaitMessage(wire::WaitMessage),
+}
+
+impl From<wire::Event> for EventFrame {
+    fn from(event: wire::Event) -> Self {
+        Self::Event(event)
+    }
+}
+
+/// One broadcast event targeted at peers subscribed to `thread_id`.
+pub struct Broadcast {
+    pub thread_id: String,
+    pub message: EventFrame,
+}
+
+/// One deferred reply targeted at a specific peer connection.
+pub struct PeerReply {
+    pub peer_id: u64,
+    pub message: ReplyFrame,
+    pub subscribe: Option<String>,
+}
+
+/// Outbound messages produced by harness activity or timers.
+#[derive(Default)]
+pub struct Effects {
+    pub broadcasts: Vec<Broadcast>,
+    pub replies: Vec<PeerReply>,
+}
+
 /// Result of handling one decoded client request on a [`Peer`].
 pub struct DispatchResult<B> {
-    pub reply: Option<Value>,
+    pub reply: Option<ReplyFrame>,
     pub subscribe: Option<String>,
     pub broadcasts: Vec<B>,
 }
@@ -166,7 +232,7 @@ impl Peer {
 
     /// Delivers a deferred reply from the harness to this peer and lets any
     /// further buffered requests proceed on the next pass.
-    pub fn deliver_reply(&mut self, msg: &Value, subscribe: Option<String>) {
+    pub fn deliver_reply(&mut self, msg: &ReplyFrame, subscribe: Option<String>) {
         self.waiting_reply = false;
         if let Some(thread_id) = subscribe {
             self.subscriptions.insert(thread_id);
@@ -189,29 +255,34 @@ impl Peer {
         self.handshaked && !self.closing && !self.lost && self.subscriptions.contains(thread_id)
     }
 
-    pub fn queue(&mut self, msg: &Value) {
-        if !self.closing {
-            let frame = frames::encode_frame(msg);
-            self.queued += frame.len() as u64;
-            self.write_buf.extend_from_slice(&frame);
+    fn queue<T: Serialize>(&mut self, msg: &T) -> Option<usize> {
+        if self.closing {
+            return None;
         }
+        self.queue_frame(&frames::encode_frame(msg))
+    }
+
+    fn queue_frame(&mut self, frame: &[u8]) -> Option<usize> {
+        if self.closing {
+            return None;
+        }
+        self.queued += frame.len() as u64;
+        self.write_buf.extend_from_slice(frame);
+        Some(frame.len())
     }
 
     /// Queues an event of a thread this peer watches.
-    pub fn queue_event(&mut self, msg: &Value) {
-        if !self.closing {
-            let frame = frames::encode_frame(msg);
-            self.queued += frame.len() as u64;
+    pub fn queue_event(&mut self, msg: &EventFrame) {
+        if let Some(length) = self.queue(msg) {
             while self
                 .longest_events
                 .back()
-                .is_some_and(|(length, _)| *length <= frame.len())
+                .is_some_and(|(longest, _)| *longest <= length)
             {
                 self.longest_events.pop_back();
             }
-            self.longest_events.push_back((frame.len(), self.queued));
-            self.events_waiting += frame.len();
-            self.write_buf.extend_from_slice(&frame);
+            self.longest_events.push_back((length, self.queued));
+            self.events_waiting += length;
         }
     }
 
@@ -307,7 +378,7 @@ impl Peer {
             match self.stream.read(&mut buf) {
                 Ok(n) => break n,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return (self.on_writable(), Vec::new()),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => {
                     if !self.closed_logged {
                         self.closed_logged = true;
@@ -397,7 +468,7 @@ impl Peer {
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(_) => return false,
             }
         }
@@ -425,7 +496,7 @@ impl Peer {
                 Event::Connection,
                 &format!("{} stated version {PROTOCOL_VERSION}", self.channel.peer),
             );
-            self.queue(&json!({ "version": PROTOCOL_VERSION }));
+            self.queue_frame(&frames::version_frame(frames::VERSION_1));
             return;
         }
 
@@ -440,7 +511,9 @@ impl Peer {
             self.subscriptions.insert(thread_id);
         }
         match outcome.reply {
-            Some(reply) => self.queue(&reply),
+            Some(reply) => {
+                self.queue(&reply);
+            }
             None => self.waiting_reply = true,
         }
         broadcasts.extend(outcome.broadcasts);
@@ -450,11 +523,12 @@ impl Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::path::PathBuf;
 
     struct FakeDispatcher {
         seen: Vec<Value>,
-        reply_payload: Value,
+        reply_payload: ReplyFrame,
     }
 
     impl RequestDispatcher for FakeDispatcher {
@@ -502,7 +576,7 @@ mod tests {
         let mut peer = Peer::new(1, server, test_channel());
         let mut dispatcher = FakeDispatcher {
             seen: Vec::new(),
-            reply_payload: json!({ "reply": "ok" }),
+            reply_payload: wire::Reply::Ok.into(),
         };
         let (mut log, dir) = test_log("handshake");
 
@@ -544,7 +618,11 @@ mod tests {
             "peer should pause reads once WAITING_MARK is reached"
         );
 
-        let event = json!({ "event": "text", "thread": "t-1", "turn": 1, "text": "y".repeat(WAITING_MARK) });
+        let event = EventFrame::from(wire::Event::Text {
+            thread: "t-1".to_string(),
+            turn: 1,
+            text: "y".repeat(WAITING_MARK),
+        });
         for _ in 0..6 {
             peer.queue_event(&event);
         }

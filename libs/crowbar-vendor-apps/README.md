@@ -1,0 +1,80 @@
+# crowbar-vendor-apps
+
+The vendor-app installer engine
+([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md),
+[ADR 0042](../../docs/adr/0042-crowbar-install-takes-a-deb-from-its-vendors-apt-repository.md),
+[ADR 0065](../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md),
+[ADR 0068](../../docs/adr/0068-a-recipe-may-take-a-release-from-its-vendors-release-manifests-checked-by-their-sha-512.md),
+[ADR 0070](../../docs/adr/0070-the-crowbar-command-is-the-one-way-to-install-a-vendor-app-from-a-terminal.md)).
+It installs a vendor app, one that Void's repositories do not carry, from its
+vendor's own release, as the person and never as root.
+
+[`crowbar-actions`](../crowbar-actions/README.md) holds what makes a vendor
+app an action: the six `vendor-apps` actions' arguments and answers, the
+recipe model, and the port, `VendorAppsPort`, that dispatch calls. This crate
+carries the actions out. It depends on `crowbar-actions`, and
+`crowbar-actions` does not depend on it, so the HTTP client and the archive
+readers here are linked only by the programs that install.
+[`recipes/README.md`](../crowbar-actions/recipes/README.md) has every recipe
+key, the format, origin, and checksum rules, and what happens to an install
+that is stopped partway.
+
+## What is here
+
+| Module | What it does |
+| --- | --- |
+| `origin/` | Finds the release to take: on GitHub, on a vendor's own site, in a vendor's apt repository, or from a vendor's release manifests |
+| `fetch.rs`, `digest.rs` | Downloads over HTTPS with `ureq`, takes the SHA-256 and SHA-512 of what it downloads, and holds them beside the checksum a file must have |
+| `checksum/` | Finds the checksum the release publishes and compares it |
+| `format/` | Makes the app's folder from the download: a tarball, one bare program, a Debian package's files, or an AppImage kept whole |
+| `step.rs`, `exec.rs` | Runs a recipe's install step as a process group of its own, and stops what it leaves running |
+| `sys.rs` | The crate's only `unsafe` code: the hook that ties a step's life to the command's, and the handlers of the signals that stop the command while a step runs |
+| `journal/`, `store.rs` | The record of each install in the person's home, the lock, and putting right an install that was stopped partway |
+| `launcher.rs`, `desktop_entry.rs` | The app's launcher entry and icons |
+| `beneath.rs` | File operations that never follow a link out of the folder they are given |
+| `version.rs`, `machine.rs`, `void.rs` | What version an app reports, which libc the machine has, and whether Void carries a name |
+| `install/` | Install, list, show, save, update, and remove, built from the rest |
+
+## Who calls it
+
+- The `crowbar` command ([`crowbar-actions/cli`](../crowbar-actions/cli/README.md))
+  hands `Engine`, this crate's implementation of `VendorAppsPort`, to
+  dispatch, so `crowbar vendor-apps ...` and Lever's tools reach it. It is
+  how a person installs a vendor app at a terminal or over SSH, and how
+  Base's boot check and the lab's checks do.
+- Packages (`apps/software`) and Lever Settings (`apps/lever-settings`)
+  install in their own process, through `list`, `show`, `install`,
+  `install_at`, `update_at`, and `remove_at`.
+
+The crate is a library alone: it has no program of its own.
+
+The shell, Monitor, Studio Settings, Base's launcher, the root helper, and
+Lever do not depend on this crate. `xtask` refuses a dependency on it from
+`crowbar-actions`, Base, or Lever, and `deny.toml` allows `ureq`, `backhand`,
+`liblzma`, and `ruzstd` here alone ([the architecture](../../docs/architecture.md)).
+
+## Build and test
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo test --locked --all-features
+```
+
+The tests here are unit tests. The tests that install from a stand-in for
+each origin run the `crowbar` command, and are kept with it in
+[`crowbar-actions/cli/tests/suite`](../crowbar-actions/cli/README.md).
+
+### The `test-support` feature
+
+The feature is off by default, and Base builds every program without it. With
+it, every program that links this crate ends at once, as a kill would, at the
+point the environment variable `CROWBAR_INSTALL_TEST_STOP_AT` names. There is
+one point, `before-record`, just before an install's record is written. A
+build without the feature never reads that variable.
+
+Five of the `crowbar` command's tests use it to prove that the next run puts
+right an install that died there. The command has a feature of the same name
+that turns this one on, off by default too, and those tests are compiled only
+with it, which `--all-features` turns on. No crate's manifest may turn either
+on by default.

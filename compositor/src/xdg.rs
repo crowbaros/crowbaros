@@ -21,109 +21,19 @@ use fulcrum_wire::{
 
 use crate::{
     State,
-    client::{ClientId, ObjectKind, ProtocolError},
+    client::{ObjectKind, ProtocolError},
     geometry::Rect,
-    surface::{Role, SurfaceId},
+    model::{
+        ids::{ClientId, PositionerId, SurfaceId},
+        surface::Role,
+        xdg::{Positioner, ToplevelRequests, XdgRole, XdgSurface},
+    },
 };
 
 /// The `xdg_wm_base` version Fulcrum offers.
-pub const XDG_WM_BASE_VERSION: u32 = 6;
-
-pub(crate) type PositionerId = u64;
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Positioner {
-    size: Option<(i32, i32)>,
-    anchor_rect: Option<Rect>,
-    anchor: u32,
-    gravity: u32,
-    offset: (i32, i32),
-}
-
-impl Positioner {
-    /// Where a popup goes, relative to its parent's window geometry: the
-    /// anchor point on the anchor rectangle, then the popup laid out from
-    /// it in the gravity's direction, then the offset.
-    fn place(&self) -> Option<Rect> {
-        let (width, height) = self.size?;
-        let anchor = self.anchor_rect?;
-        use xdg_positioner::{anchor as a, gravity as g};
-        let x = match self.anchor {
-            a::LEFT | a::TOP_LEFT | a::BOTTOM_LEFT => anchor.x,
-            a::RIGHT | a::TOP_RIGHT | a::BOTTOM_RIGHT => anchor.x + anchor.width,
-            _ => anchor.x + anchor.width / 2,
-        };
-        let y = match self.anchor {
-            a::TOP | a::TOP_LEFT | a::TOP_RIGHT => anchor.y,
-            a::BOTTOM | a::BOTTOM_LEFT | a::BOTTOM_RIGHT => anchor.y + anchor.height,
-            _ => anchor.y + anchor.height / 2,
-        };
-        let x = match self.gravity {
-            g::LEFT | g::TOP_LEFT | g::BOTTOM_LEFT => x - width,
-            g::RIGHT | g::TOP_RIGHT | g::BOTTOM_RIGHT => x,
-            _ => x - width / 2,
-        };
-        let y = match self.gravity {
-            g::TOP | g::TOP_LEFT | g::TOP_RIGHT => y - height,
-            g::BOTTOM | g::BOTTOM_LEFT | g::BOTTOM_RIGHT => y,
-            _ => y - height / 2,
-        };
-        Some(Rect::new(x + self.offset.0, y + self.offset.1, width, height))
-    }
-}
-
-/// The role an `xdg_surface` was given.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum XdgRole {
-    None,
-    Toplevel {
-        object: u32,
-    },
-    /// `parent` is the parent's surface; `at` is relative to the parent's
-    /// window geometry.
-    Popup {
-        object: u32,
-        parent: Option<SurfaceId>,
-        at: Rect,
-    },
-}
-
-/// What a toplevel asked for.
-#[derive(Clone, Debug, Default)]
-pub struct ToplevelRequests {
-    pub title: String,
-    pub app_id: String,
-    pub parent: Option<SurfaceId>,
-    pub min_size: (i32, i32),
-    pub max_size: (i32, i32),
-    pub maximized: bool,
-    pub fullscreen: bool,
-}
-
-pub(crate) struct XdgSurface {
-    pub client: ClientId,
-    pub object: u32,
-    /// The `xdg_wm_base` it was made from.
-    pub wm_base: u32,
-    pub role: XdgRole,
-    pub toplevel: ToplevelRequests,
-    pending_geometry: Option<Rect>,
-    pub geometry: Option<Rect>,
-    /// Serials sent and not yet acknowledged.
-    sent: Vec<u32>,
-    /// The client acknowledged a configure since its first commit.
-    configured: bool,
-    /// The first commit, with no buffer, has happened.
-    initial_commit: bool,
-    pub mapped: bool,
-}
+pub(crate) const XDG_WM_BASE_VERSION: u32 = 6;
 
 impl State {
-    pub(crate) fn next_serial(&mut self) -> u32 {
-        self.serial_counter = self.serial_counter.wrapping_add(1).max(1);
-        self.serial_counter
-    }
-
     pub(crate) fn wm_base_request(
         &mut self,
         client_id: ClientId,
@@ -149,7 +59,7 @@ impl State {
             xdg_wm_base::Request::CreatePositioner { id } => {
                 self.next_resource += 1;
                 let positioner = self.next_resource;
-                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                let client = self.dispatching_client(client_id);
                 client.create(
                     id,
                     Cow::Borrowed(xdg_positioner::NAME),
@@ -163,7 +73,7 @@ impl State {
             xdg_wm_base::Request::GetXdgSurface { id, surface } => {
                 let surface_id = self.surface_object(client_id, surface);
                 let target = &self.surfaces[&surface_id];
-                if target.role != Role::None || self.xdg.contains_key(&surface_id) {
+                if target.role != Role::None || self.xdg_surface(surface_id).is_some() {
                     return Err(fail(
                         xdg_wm_base::error::ROLE,
                         format!("wl_surface#{} already has a role", surface.0),
@@ -175,7 +85,7 @@ impl State {
                         format!("wl_surface#{} already has a buffer", surface.0),
                     ));
                 }
-                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                let client = self.dispatching_client(client_id);
                 client.create(
                     id,
                     Cow::Borrowed(xdg_surface::NAME),
@@ -223,14 +133,15 @@ impl State {
             code: xdg_positioner::error::INVALID_INPUT,
             message: message.to_string(),
         };
-        let state = self
-            .positioners
-            .get_mut(&positioner)
-            .expect("a positioner lives as long as its object");
+        if matches!(request, xdg_positioner::Request::Destroy) {
+            self.positioners.remove(&positioner);
+            return Ok(());
+        }
+        let Some(state) = self.positioners.get_mut(&positioner) else {
+            return Ok(());
+        };
         match request {
-            xdg_positioner::Request::Destroy => {
-                self.positioners.remove(&positioner);
-            }
+            xdg_positioner::Request::Destroy => return Ok(()),
             xdg_positioner::Request::SetSize { width, height } => {
                 if width <= 0 || height <= 0 {
                     return Err(fail("a positioner's size must be positive"));
@@ -275,7 +186,7 @@ impl State {
         let fail = |code, message: String| ProtocolError { object, code, message };
         match request {
             xdg_surface::Request::Destroy => {
-                if self.xdg.get(&surface).is_some_and(|xdg| xdg.role != XdgRole::None) {
+                if self.xdg_surface(surface).is_some_and(|xdg| xdg.role != XdgRole::None) {
                     return Err(fail(
                         xdg_surface::error::DEFUNCT_ROLE_OBJECT,
                         "xdg_surface destroyed before its role object".into(),
@@ -286,7 +197,7 @@ impl State {
             }
             xdg_surface::Request::GetToplevel { id } => {
                 self.give_role(surface, object)?;
-                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                let client = self.dispatching_client(client_id);
                 client.create(
                     id,
                     Cow::Borrowed(xdg_toplevel::NAME),
@@ -294,8 +205,8 @@ impl State {
                     version,
                     ObjectKind::Toplevel(surface),
                 )?;
-                self.surfaces.get_mut(&surface).expect("exists").role = Role::Toplevel;
-                self.xdg.get_mut(&surface).expect("exists").role = XdgRole::Toplevel { object: id.0 };
+                self.surface_mut(surface).role = Role::Toplevel;
+                self.xdg_mut(surface).role = XdgRole::Toplevel { object: id.0 };
                 Ok(())
             }
             xdg_surface::Request::GetPopup { id, parent, positioner } => {
@@ -318,7 +229,7 @@ impl State {
                         message: "a popup's positioner needs a size and an anchor rectangle".into(),
                     });
                 };
-                let client = self.clients.get_mut(&client_id).expect("the client is dispatching");
+                let client = self.dispatching_client(client_id);
                 client.create(
                     id,
                     Cow::Borrowed(xdg_popup::NAME),
@@ -326,8 +237,8 @@ impl State {
                     version,
                     ObjectKind::Popup(surface),
                 )?;
-                self.surfaces.get_mut(&surface).expect("exists").role = Role::Popup;
-                self.xdg.get_mut(&surface).expect("exists").role = XdgRole::Popup {
+                self.surface_mut(surface).role = Role::Popup;
+                self.xdg_mut(surface).role = XdgRole::Popup {
                     object: id.0,
                     parent,
                     at,
@@ -342,11 +253,11 @@ impl State {
                         "a window geometry's size must be positive".into(),
                     ));
                 }
-                self.xdg.get_mut(&surface).expect("exists").pending_geometry = Some(Rect::new(x, y, width, height));
+                self.xdg_mut(surface).pending_geometry = Some(Rect::new(x, y, width, height));
                 Ok(())
             }
             xdg_surface::Request::AckConfigure { serial } => {
-                let xdg = self.xdg.get_mut(&surface).expect("exists");
+                let xdg = self.xdg_mut(surface);
                 let Some(at) = xdg.sent.iter().position(|sent| *sent == serial) else {
                     return Err(fail(
                         xdg_surface::error::INVALID_SERIAL,
@@ -361,7 +272,7 @@ impl State {
     }
 
     fn give_role(&mut self, surface: SurfaceId, object: u32) -> Result<(), ProtocolError> {
-        let xdg = self.xdg.get(&surface).expect("exists");
+        let xdg = self.xdg_mut(surface);
         if xdg.role != XdgRole::None {
             return Err(ProtocolError {
                 object,
@@ -395,7 +306,7 @@ impl State {
             xdg_toplevel::Request::Destroy => {
                 self.forget_foreign_toplevel(surface);
                 self.unmap_xdg(surface);
-                if let Some(xdg) = self.xdg.get_mut(&surface) {
+                if let Some(xdg) = self.find_xdg_mut(surface) {
                     xdg.role = XdgRole::None;
                 }
             }
@@ -442,25 +353,25 @@ impl State {
             }
             xdg_toplevel::Request::SetMaximized => {
                 self.xdg_mut(surface).toplevel.maximized = true;
-                if self.mode_of(surface) != crate::modes::Mode::Fullscreen {
-                    self.set_mode(surface, crate::modes::Mode::Maximized);
+                if self.mode_of(surface) != crate::model::modes::Mode::Fullscreen {
+                    self.set_mode(surface, crate::model::modes::Mode::Maximized);
                 }
             }
             xdg_toplevel::Request::UnsetMaximized => {
                 self.xdg_mut(surface).toplevel.maximized = false;
-                if self.mode_of(surface) == crate::modes::Mode::Maximized {
-                    self.set_mode(surface, crate::modes::Mode::Floating);
+                if self.mode_of(surface) == crate::model::modes::Mode::Maximized {
+                    self.set_mode(surface, crate::model::modes::Mode::Floating);
                 }
             }
             // Ignore client-requested output; fullscreen on the window's current output.
             xdg_toplevel::Request::SetFullscreen { .. } => {
                 self.xdg_mut(surface).toplevel.fullscreen = true;
-                self.set_mode(surface, crate::modes::Mode::Fullscreen);
+                self.set_mode(surface, crate::model::modes::Mode::Fullscreen);
             }
             xdg_toplevel::Request::UnsetFullscreen => {
                 self.xdg_mut(surface).toplevel.fullscreen = false;
-                if self.mode_of(surface) == crate::modes::Mode::Fullscreen {
-                    self.set_mode(surface, crate::modes::Mode::Floating);
+                if self.mode_of(surface) == crate::model::modes::Mode::Fullscreen {
+                    self.set_mode(surface, crate::model::modes::Mode::Floating);
                 }
             }
             xdg_toplevel::Request::Resize { edges, .. } if edges > xdg_toplevel::resize_edge::BOTTOM_RIGHT => {
@@ -482,39 +393,13 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn is_toplevel(&self, surface: SurfaceId) -> bool {
-        matches!(
-            self.xdg.get(&surface).map(|xdg| xdg.role),
-            Some(XdgRole::Toplevel { .. })
-        )
-    }
-
-    /// The chain of a toplevel's parents, from the toplevel up. Parents
-    /// never form a loop; the bound only keeps a mistake from hanging the
-    /// compositor.
-    fn lineage(&self, surface: SurfaceId) -> impl Iterator<Item = SurfaceId> + '_ {
-        std::iter::successors(Some(surface), |at| self.xdg.get(at).and_then(|xdg| xdg.toplevel.parent))
-            .take(self.xdg.len() + 1)
-    }
-
-    /// Whether `ancestor` is `surface` or one of its parents.
-    pub(crate) fn is_ancestor_or_self(&self, ancestor: SurfaceId, surface: SurfaceId) -> bool {
-        self.lineage(surface).any(|at| at == ancestor)
-    }
-
     /// Whether the windows from `parent` up its parents to `surface`, the
     /// loop that making `parent` the parent of `surface` would close, are
     /// all the client's own. Windows above `surface` are not in the loop.
     fn loop_all_of(&self, client_id: ClientId, parent: SurfaceId, surface: SurfaceId) -> bool {
         self.lineage(parent)
             .take_while(|at| *at != surface)
-            .all(|at| self.xdg.get(&at).is_none_or(|xdg| xdg.client == client_id))
-    }
-
-    fn xdg_mut(&mut self, surface: SurfaceId) -> &mut XdgSurface {
-        self.xdg
-            .get_mut(&surface)
-            .expect("an xdg surface lives as long as its objects")
+            .all(|at| self.xdg_surface(at).is_none_or(|xdg| xdg.client == client_id))
     }
 
     pub(crate) fn popup_request(
@@ -526,7 +411,7 @@ impl State {
         match request {
             xdg_popup::Request::Destroy => {
                 let has_children = self.popups.iter().any(|popup| {
-                    matches!(self.xdg.get(popup).map(|xdg| xdg.role), Some(XdgRole::Popup { parent: Some(parent), .. }) if parent == surface)
+                    matches!(self.xdg_surface(*popup).map(|xdg| xdg.role), Some(XdgRole::Popup { parent: Some(parent), .. }) if parent == surface)
                 });
                 if has_children {
                     return Err(ProtocolError {
@@ -537,7 +422,7 @@ impl State {
                 }
                 self.unmap_xdg(surface);
                 self.popups.retain(|popup| *popup != surface);
-                if let Some(xdg) = self.xdg.get_mut(&surface) {
+                if let Some(xdg) = self.find_xdg_mut(surface) {
                     xdg.role = XdgRole::None;
                 }
             }
@@ -549,14 +434,14 @@ impl State {
                     _ => None,
                 };
                 if let Some(at) = placed
-                    && let Some(xdg) = self.xdg.get_mut(&surface)
+                    && let Some(xdg) = self.find_xdg_mut(surface)
                     && let XdgRole::Popup { at: current, .. } = &mut xdg.role
                 {
                     *current = at;
                     let (popup_object, xdg_object) = (Self::popup_object(xdg), xdg.object);
                     let serial = self.next_serial();
                     self.xdg_mut(surface).sent.push(serial);
-                    if let Some(client) = self.clients.get_mut(&client) {
+                    if let Some(client) = self.client_mut(client) {
                         client.send(popup_object, xdg_popup::Event::Repositioned { token });
                         client.send(
                             popup_object,
@@ -585,7 +470,7 @@ impl State {
     /// After a commit on a surface with an `xdg_surface`: the first commit
     /// asks for a configure, and a commit after the configure maps or unmaps.
     pub(crate) fn xdg_committed(&mut self, surface: SurfaceId) -> Result<(), ProtocolError> {
-        let Some(xdg) = self.xdg.get_mut(&surface) else {
+        let Some(xdg) = self.find_xdg_mut(surface) else {
             return Ok(());
         };
         let object = xdg.object;
@@ -600,7 +485,7 @@ impl State {
             xdg.geometry = Some(geometry);
         }
         let has_buffer = self.surfaces[&surface].current.content.is_some();
-        let xdg = self.xdg.get_mut(&surface).expect("exists");
+        let xdg = self.xdg_mut(surface);
         if !xdg.initial_commit {
             if has_buffer {
                 return Err(ProtocolError {
@@ -639,123 +524,6 @@ impl State {
         Ok(())
     }
 
-    /// Sends a configure for the surface's role, then its serial.
-    pub(crate) fn configure(&mut self, surface: SurfaceId) {
-        let serial = self.next_serial();
-        let activated = self.keyboard_focus_surface() == Some(surface);
-        let size = if matches!(
-            self.xdg.get(&surface).map(|xdg| xdg.role),
-            Some(XdgRole::Toplevel { .. })
-        ) {
-            self.configure_size(surface)
-        } else {
-            (0, 0)
-        };
-        let mode = self.mode_of(surface);
-        let resizing = self.resizing(surface);
-        let pending_mode = {
-            let requests = &self.xdg[&surface].toplevel;
-            match mode {
-                crate::modes::Mode::Floating if !self.windows.iter().any(|w| w.surface == surface) => {
-                    if requests.fullscreen {
-                        crate::modes::Mode::Fullscreen
-                    } else if requests.maximized {
-                        crate::modes::Mode::Maximized
-                    } else {
-                        mode
-                    }
-                }
-                _ => mode,
-            }
-        };
-        let bounds = if matches!(
-            self.xdg.get(&surface).map(|xdg| xdg.role),
-            Some(XdgRole::Toplevel { .. })
-        ) {
-            self.configure_bounds(surface, pending_mode)
-        } else {
-            (0, 0)
-        };
-        let xdg = self.xdg_mut(surface);
-        xdg.sent.push(serial);
-        let (client, object, role) = (xdg.client, xdg.object, xdg.role);
-        let Some(client) = self.clients.get_mut(&client) else {
-            return;
-        };
-        match role {
-            XdgRole::Toplevel { object: toplevel } => {
-                let version = client.objects.get(&toplevel).map_or(1, |object| object.version);
-                let mut states = Vec::new();
-                let mut state = |value: u32| states.extend_from_slice(&value.to_ne_bytes());
-                use crate::modes::Mode;
-                use xdg_toplevel::state;
-                match pending_mode {
-                    Mode::Floating => {}
-                    Mode::Maximized => state(state::MAXIMIZED),
-                    Mode::Fullscreen => state(state::FULLSCREEN),
-                    // The tiled states came with version 2.
-                    Mode::Left | Mode::Right if version >= 2 => {
-                        let side = if pending_mode == Mode::Left {
-                            state::TILED_LEFT
-                        } else {
-                            state::TILED_RIGHT
-                        };
-                        for value in [side, state::TILED_TOP, state::TILED_BOTTOM] {
-                            state(value);
-                        }
-                    }
-                    Mode::Left | Mode::Right => state(state::MAXIMIZED),
-                }
-                if activated {
-                    state(state::ACTIVATED);
-                }
-                if resizing {
-                    state(state::RESIZING);
-                }
-                if version >= 4 {
-                    client.send(
-                        toplevel,
-                        xdg_toplevel::Event::ConfigureBounds {
-                            width: bounds.0,
-                            height: bounds.1,
-                        },
-                    );
-                }
-                if version >= 5 {
-                    let capabilities: Vec<u8> = [
-                        xdg_toplevel::wm_capabilities::MAXIMIZE,
-                        xdg_toplevel::wm_capabilities::FULLSCREEN,
-                    ]
-                    .iter()
-                    .flat_map(|capability| capability.to_ne_bytes())
-                    .collect();
-                    client.send(toplevel, xdg_toplevel::Event::WmCapabilities { capabilities });
-                }
-                client.send(
-                    toplevel,
-                    xdg_toplevel::Event::Configure {
-                        width: size.0,
-                        height: size.1,
-                        states,
-                    },
-                );
-            }
-            XdgRole::Popup { object: popup, at, .. } => {
-                client.send(
-                    popup,
-                    xdg_popup::Event::Configure {
-                        x: at.x,
-                        y: at.y,
-                        width: at.width,
-                        height: at.height,
-                    },
-                );
-            }
-            XdgRole::None => {}
-        }
-        client.send(object, xdg_surface::Event::Configure { serial });
-    }
-
     /// The xdg surfaces of a client that is gone, or a surface destroyed:
     /// their windows and popups go, and child popups are told they are done.
     pub(crate) fn forget_xdg(&mut self, surface: SurfaceId) {
@@ -768,7 +536,7 @@ impl State {
 
     /// A layer surface takes a popup made with no parent as its own.
     pub(crate) fn adopt_popup(&mut self, popup: SurfaceId, layer: SurfaceId) {
-        if let Some(xdg) = self.xdg.get_mut(&popup)
+        if let Some(xdg) = self.find_xdg_mut(popup)
             && let XdgRole::Popup { parent, .. } = &mut xdg.role
             && parent.is_none()
         {
@@ -783,14 +551,14 @@ impl State {
             .iter()
             .copied()
             .filter(|popup| {
-                matches!(self.xdg.get(popup).map(|xdg| xdg.role),
+                matches!(self.xdg_surface(*popup).map(|xdg| xdg.role),
                     Some(XdgRole::Popup { parent: Some(parent), .. }) if parent == parent_surface)
             })
             .collect();
         for child in children {
             let xdg = &self.xdg[&child];
             let (client, object) = (xdg.client, Self::popup_object(xdg));
-            if let Some(client) = self.clients.get_mut(&client) {
+            if let Some(client) = self.client_mut(client) {
                 client.send(object, xdg_popup::Event::PopupDone);
             }
             self.unmap_xdg(child);
@@ -799,7 +567,7 @@ impl State {
 
     /// Asks a toplevel to close via `xdg_toplevel.close`.
     pub(crate) fn close_toplevel(&mut self, surface: SurfaceId) {
-        let Some(xdg) = self.xdg.get(&surface) else {
+        let Some(xdg) = self.xdg_surface(surface) else {
             return;
         };
         let XdgRole::Toplevel { object } = xdg.role else {
@@ -807,17 +575,18 @@ impl State {
         };
         let client_id = xdg.client;
         crate::log::debug!("window close requested surface={surface}");
-        if let Some(client) = self.clients.get_mut(&client_id) {
+        if let Some(client) = self.client_mut(client_id) {
             client.send(object, xdg_toplevel::Event::Close);
         }
     }
 
     /// What each window is, bottom to top: for the tests, and for the shell
     /// once it can ask.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn window_requests(&self) -> Vec<ToplevelRequests> {
-        self.windows
+        self.window_stack()
             .iter()
-            .filter_map(|window| self.xdg.get(&window.surface))
+            .filter_map(|window| self.xdg_surface(window.surface))
             .map(|xdg| xdg.toplevel.clone())
             .collect()
     }

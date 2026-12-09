@@ -40,7 +40,6 @@ impl Library {
 macro_rules! functions {
     ($(#[$meta:meta])* $table:ident { $( fn $name:ident($($arg:ident: $ty:ty),* $(,)?) $(-> $ret:ty)?; )* }) => {
         $(#[$meta])*
-        #[allow(non_snake_case)]
         pub(crate) struct $table {
             $( pub $name: unsafe extern "C" fn($($ty),*) $(-> $ret)?, )*
         }
@@ -48,24 +47,24 @@ macro_rules! functions {
         impl $table {
             /// Looks up every function. Fails with the name of the first
             /// that is missing.
-            #[allow(non_snake_case)]
             pub(crate) fn load(lookup: impl Fn(&std::ffi::CStr) -> *mut std::ffi::c_void) -> Result<Self, &'static str> {
-                $(
-                    let $name = {
-                        const NAME: &str = concat!(stringify!($name), "\0");
-                        let name = std::ffi::CStr::from_bytes_with_nul(NAME.as_bytes()).expect("a NUL-terminated name");
-                        let address = lookup(name);
-                        if address.is_null() {
-                            return Err(stringify!($name));
-                        }
-                        // Safety: the symbol of this name has this C signature,
-                        // as its header declares.
-                        unsafe {
-                            std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn($($ty),*) $(-> $ret)?>(address)
-                        }
-                    };
-                )*
-                Ok($table { $( $name, )* })
+                Ok($table {
+                    $(
+                        $name: {
+                            const NAME: &str = concat!(stringify!($name), "\0");
+                            let name = std::ffi::CStr::from_bytes_with_nul(NAME.as_bytes()).expect("a NUL-terminated name");
+                            let address = lookup(name);
+                            if address.is_null() {
+                                return Err(stringify!($name));
+                            }
+                            // Safety: the symbol of this name has this C signature,
+                            // as its header declares.
+                            unsafe {
+                                std::mem::transmute::<*mut std::ffi::c_void, unsafe extern "C" fn($($ty),*) $(-> $ret)?>(address)
+                            }
+                        },
+                    )*
+                })
             }
         }
     };

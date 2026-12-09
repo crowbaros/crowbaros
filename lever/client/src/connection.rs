@@ -1,38 +1,21 @@
 //! One connection to Lever's person socket, and everything the client waits on
 //! at once: Lever, the person's typing, and Ctrl-C.
 //!
-//! Uses `crowbar-ipc` for 4-byte big-endian JSON framing, version-1 handshakes,
-//! and Lever's typed wire protocol.
+//! Uses `crowbar-ipc` for 4-byte big-endian JSON framing and version-1
+//! handshakes, and `crowbar-protocol` for Lever's typed wire protocol.
 
 use crate::sys;
-use crowbar_ipc::frames::{FrameDecoder, LARGE_MAX_FRAME, VERSION_1, encode_frame, states_version};
-use crowbar_ipc::protocol::{ClientRequest, Event, Reply, ServerMessage};
-use serde_json::json;
+use crowbar_ipc::frames::{FrameDecoder, LARGE_MAX_FRAME, VERSION_1, encode_frame, states_version, version_frame};
+use crowbar_protocol::lever::{
+    ClientRequest, Event, Reply, RequestState, ServerMessage, default_person_socket_path, read_reply,
+};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
 
-/// Where Lever listens for the person: in their runtime directory, which is
-/// `/run/user/<user ID>` where nothing says otherwise, as on a console or over
-/// SSH.
-pub fn socket_path() -> PathBuf {
-    let runtime = match std::env::var_os("XDG_RUNTIME_DIR") {
-        Some(runtime) if !runtime.is_empty() => PathBuf::from(runtime),
-        _ => PathBuf::from(format!("/run/user/{}", sys::uid())),
-    };
-    runtime.join("crowbar-lever/person")
-}
-
-/// Text from outside the client, as a terminal may be given it. A Model is
-/// not trusted, and what it says reaches the person's terminal, where a
-/// control character could move the cursor, write over what was said
-/// before, or set the clipboard. Each one is shown as its picture, `␛` for
-/// escape, and does nothing. Line ends and tabs stay, and a carriage return
-/// is dropped.
-pub fn plain(text: &str) -> Cow<'_, str> {
+pub(crate) fn plain(text: &str) -> Cow<'_, str> {
     let stays = |character: char| !character.is_control() || character == '\n' || character == '\t';
     if text.chars().all(stays) {
         return Cow::Borrowed(text);
@@ -52,7 +35,7 @@ pub fn plain(text: &str) -> Cow<'_, str> {
 
 /// What `next` does with the person's typing while it waits.
 #[derive(Clone, Copy, PartialEq)]
-pub enum Typing {
+pub(crate) enum Typing {
     /// It waits in the terminal, unread.
     Waits,
     /// A line of it is what is waited for.
@@ -65,7 +48,7 @@ pub enum Typing {
 }
 
 /// What the client waited for, and got.
-pub enum Happening {
+pub(crate) enum Happening {
     /// A reply or broadcast event from Lever.
     Server(Box<ServerMessage>),
     /// A line the person typed, without its end.
@@ -76,7 +59,7 @@ pub enum Happening {
     Interrupt,
 }
 
-pub struct Connection {
+pub(crate) struct Connection {
     stream: UnixStream,
     decoder: FrameDecoder,
     /// Events that came while a reply was waited for.
@@ -106,7 +89,7 @@ pub struct Connection {
 }
 
 /// Why there is no connection to Lever.
-pub enum Unconnected {
+pub(crate) enum Unconnected {
     /// In words for the person.
     Why(String),
     /// The person pressed Ctrl-C while Lever was waited for.
@@ -116,8 +99,8 @@ pub enum Unconnected {
 impl Connection {
     /// Connects to Lever and states the version. An error says why not, in
     /// words for the person.
-    pub fn connect() -> std::result::Result<Connection, Unconnected> {
-        let path = socket_path();
+    pub(crate) fn connect() -> std::result::Result<Connection, Unconnected> {
+        let path = default_person_socket_path();
         let stream = UnixStream::connect(&path).map_err(|error| {
             Unconnected::Why(format!(
                 "Lever is not running: nothing answers at {} ({error}).",
@@ -127,11 +110,7 @@ impl Connection {
         let interrupts =
             sys::interrupts().map_err(|error| Unconnected::Why(format!("Could not listen for Ctrl-C: {error}.")))?;
         let mut connection = Connection::over(stream, interrupts);
-        let answered = connection
-            .stream
-            .write_all(&encode_frame(&json!({ "version": VERSION_1 })))
-            .and_then(|()| connection.next_raw_frame());
-        match answered {
+        match connection.exchange_versions() {
             Ok(answer) if states_version(&answer, VERSION_1) => Ok(connection),
             Err(error) if error.kind() == ErrorKind::Interrupted => Err(Unconnected::Interrupted),
             _ => Err(Unconnected::Why(format!(
@@ -139,6 +118,14 @@ impl Connection {
                 path.display()
             ))),
         }
+    }
+
+    /// States the version, and gives Lever's first frame, which is to state
+    /// the same one.
+    fn exchange_versions(&mut self) -> Result<Vec<u8>> {
+        self.stream
+            .write_all(&version_frame(VERSION_1))
+            .and_then(|()| self.next_raw_frame())
     }
 
     fn over(stream: UnixStream, interrupts: RawFd) -> Connection {
@@ -213,29 +200,29 @@ impl Connection {
     /// for `next`, in their order. So are the replies to requests `send` did
     /// not wait for, which are not this one's. Unrecognized broadcast events
     /// are skipped so forward-compatible additions do not terminate the session.
-    pub fn request(&mut self, request: &ClientRequest) -> Result<Reply> {
+    pub(crate) fn request(&mut self, request: &ClientRequest) -> Result<Reply> {
         self.write_request(request)?;
         loop {
-            match self.message()? {
-                ServerMessage::Event(Event::Unknown) => continue,
-                ServerMessage::Event(event) => {
-                    if !self.withdrawn_by_stop(&event) {
-                        self.events.push_back(ServerMessage::Event(event));
-                    }
-                }
-                ServerMessage::Reply(_) if self.owed > 0 => {
-                    self.owed -= 1;
-                    self.replied();
-                }
-                ServerMessage::Reply(reply) => return Ok(reply),
+            let reply = read_reply(self, Connection::message, Connection::keep)?;
+            if self.owed == 0 {
+                return Ok(reply);
             }
+            self.owed -= 1;
+            self.replied();
         }
+    }
+
+    fn keep(&mut self, event: Event) -> Result<()> {
+        if event != Event::Unknown && !self.withdrawn_by_stop(&event) {
+            self.events.push_back(ServerMessage::Event(event));
+        }
+        Ok(())
     }
 
     /// Sends Stop for one turn of a thread. Until Lever replies to it, a
     /// request of that turn that waits is one it withdraws, and is not
     /// given: Lever sent it before it took the Stop.
-    pub fn stop(&mut self, thread: &str, turn: u64) -> Result<()> {
+    pub(crate) fn stop(&mut self, thread: &str, turn: u64) -> Result<()> {
         self.send(&ClientRequest::Stop {
             thread: thread.to_string(),
             turn: Some(turn),
@@ -257,11 +244,11 @@ impl Connection {
         let Event::Request { thread, turn, request } = event else {
             return false;
         };
-        if request.state != "waiting" {
+        if request.state != RequestState::Waiting {
             // Drop from set_aside on any end, but suppress only withdrawals (other terminals' answers still show).
             let before = self.set_aside.len();
             self.set_aside.retain(|r| r != &request.id);
-            return self.set_aside.len() < before && request.state == "withdrawn";
+            return self.set_aside.len() < before && request.state == RequestState::Withdrawn;
         }
         let withdrawn = self
             .stopping
@@ -276,7 +263,7 @@ impl Connection {
     /// Sends a request whose reply is not waited for here: `next` gives it
     /// as a server message, so nothing is missed while it comes. If `next` is
     /// not asked before the next `request`, that drops it.
-    pub fn send(&mut self, request: &ClientRequest) -> Result<()> {
+    pub(crate) fn send(&mut self, request: &ClientRequest) -> Result<()> {
         self.write_request(request)?;
         self.owed += 1;
         Ok(())
@@ -284,7 +271,7 @@ impl Connection {
 
     /// Waits for the next thing to happen: a server message, Ctrl-C, or, as
     /// `typing` has it, a line from the person or the end of their typing.
-    pub fn next(&mut self, typing: Typing) -> Result<Happening> {
+    pub(crate) fn next(&mut self, typing: Typing) -> Result<Happening> {
         // Re-check stdin when a line is wanted; Ctrl-C may have dropped earlier type-ahead.
         if typing == Typing::Wanted {
             self.typed_ahead = false;
@@ -294,14 +281,14 @@ impl Connection {
                 return Ok(Happening::Server(Box::new(event)));
             }
             if let Some(message) = self.take_decoded()? {
-                match &message {
-                    ServerMessage::Reply(_) => {
+                match message.as_event() {
+                    None => {
                         self.owed = self.owed.saturating_sub(1);
                         self.replied();
                     }
-                    ServerMessage::Event(Event::Unknown) => continue,
-                    ServerMessage::Event(event) if self.withdrawn_by_stop(event) => continue,
-                    ServerMessage::Event(_) => {}
+                    Some(Event::Unknown) => continue,
+                    Some(event) if self.withdrawn_by_stop(event) => continue,
+                    Some(_) => {}
                 }
                 return Ok(Happening::Server(Box::new(message)));
             }
@@ -365,6 +352,7 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn against(requests: usize, replies: &'static [&'static str]) -> (Connection, [UnixStream; 2]) {
         against_then(requests, replies, false)
@@ -393,6 +381,30 @@ mod tests {
             let _ = theirs.read(&mut length);
         });
         (Connection::over(ours, quiet.as_raw_fd()), [quiet, kept])
+    }
+
+    #[test]
+    fn the_client_states_the_version_first_as_one_frame_and_gives_levers_answer() {
+        const STATED: &[u8] = b"\0\0\0\x0d{\"version\":1}";
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let (quiet, _kept) = UnixStream::pair().unwrap();
+        let lever = std::thread::spawn(move || {
+            let mut stated = [0u8; STATED.len()];
+            theirs.read_exact(&mut stated).unwrap();
+            theirs.write_all(STATED).unwrap();
+            theirs.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut more = Vec::new();
+            theirs.read_to_end(&mut more).unwrap();
+            (stated, more)
+        });
+        let mut connection = Connection::over(ours, quiet.as_raw_fd());
+        let answer = connection.exchange_versions().unwrap();
+        assert_eq!(answer, br#"{"version":1}"#);
+        assert!(states_version(&answer, VERSION_1));
+        drop(connection);
+        let (stated, more) = lever.join().unwrap();
+        assert_eq!(stated, STATED);
+        assert_eq!(more, b"");
     }
 
     #[test]
@@ -642,5 +654,157 @@ mod tests {
         assert_eq!(sys::waiting(lever.input), Some(6));
         assert!(matches!(lever.next(Typing::Wanted).unwrap(), Happening::Line(line) if line == "hello"));
         let _theirs = delayed.join().unwrap();
+    }
+
+    fn given(lever: &mut Connection) -> Vec<String> {
+        let mut given = Vec::new();
+        while let Some(message) = lever.events.pop_front() {
+            given.push(serde_json::to_string(&message).unwrap());
+        }
+        given
+    }
+
+    const A_MESSAGE: &str = r#"{"event":"message","thread":"t-1","turn":2,"text":"hi"}"#;
+    const A_TURNS_END: &str = r#"{"event":"done","thread":"t-1","turn":2}"#;
+
+    #[test]
+    fn a_request_keeps_the_events_before_its_reply_in_their_order_and_gives_the_first_reply() {
+        let (mut lever, _quiet) = against(
+            1,
+            &[
+                A_MESSAGE,
+                r#"{"event":"some-later-event","extra":true}"#,
+                A_TURNS_END,
+                r#"{"reply":"sent","thread":"t-1","turn":2}"#,
+                r#"{"reply":"ok"}"#,
+            ],
+        );
+        assert_eq!(
+            lever.request(&ClientRequest::Status).unwrap(),
+            Reply::Sent {
+                thread: "t-1".into(),
+                turn: 2,
+            }
+        );
+        assert_eq!(given(&mut lever), [A_MESSAGE, A_TURNS_END]);
+        assert_eq!(lever.owed, 0);
+    }
+
+    #[test]
+    fn a_refusal_and_a_reply_of_a_later_lever_are_each_the_reply_to_a_request() {
+        let (mut lever, _quiet) = against(
+            1,
+            &[
+                A_MESSAGE,
+                r#"{"reply":"error","code":"no-thread","message":"No.","thread":"t-9"}"#,
+            ],
+        );
+        assert_eq!(
+            lever.request(&ClientRequest::Status).unwrap(),
+            Reply::Error {
+                code: "no-thread".into(),
+                message: "No.".into(),
+                request: None,
+                thread: Some("t-9".into()),
+            }
+        );
+        assert_eq!(given(&mut lever), [A_MESSAGE]);
+
+        let (mut lever, _quiet) = against(1, &[r#"{"reply":"some-later-reply","extra":true}"#]);
+        assert_eq!(lever.request(&ClientRequest::Status).unwrap(), Reply::Unknown);
+    }
+
+    #[test]
+    fn a_request_whose_reply_does_not_come_fails_and_keeps_the_events_that_came() {
+        let (mut lever, _quiet) = against_then(1, &[A_MESSAGE], true);
+        let error = lever.request(&ClientRequest::Status).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnexpectedEof);
+        assert_eq!(error.to_string(), "Lever closed the connection");
+        assert_eq!(given(&mut lever), [A_MESSAGE]);
+
+        let (mut lever, _quiet) = against(1, &[A_MESSAGE, "not json", r#"{"reply":"ok"}"#]);
+        let error = lever.request(&ClientRequest::Status).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "expected ident at line 1 column 2");
+        assert_eq!(given(&mut lever), [A_MESSAGE]);
+
+        let (mut lever, _quiet) = against(1, &[r#"{"neither":1}"#, r#"{"reply":"ok"}"#]);
+        let error = lever.request(&ClientRequest::Status).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(
+            error.to_string(),
+            "expected a Lever message with a \"reply\" or \"event\" field"
+        );
+
+        let (mut lever, _quiet) = against(1, &[r#"{"event":"done","thread":"t-1","turn":"two"}"#]);
+        let error = lever.request(&ClientRequest::Status).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "invalid type: string \"two\", expected u64");
+
+        let (mut lever, _quiet) = against(1, &[]);
+        let too_long = u32::try_from(LARGE_MAX_FRAME + 1).unwrap();
+        lever
+            .decoder
+            .push(&encode_frame(&json!({ "event": "done", "thread": "t-1", "turn": 2 })));
+        lever.decoder.push(&too_long.to_be_bytes());
+        let error = lever.request(&ClientRequest::Status).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "Lever sent a frame too long to read");
+        assert_eq!(given(&mut lever), [A_TURNS_END]);
+    }
+
+    #[test]
+    fn ctrl_c_ends_the_wait_for_a_reply_unless_the_reply_has_already_come() {
+        let (mut lever, [_quiet, mut pressed]) = against(1, &[]);
+        pressed.write_all(b"c").unwrap();
+        lever
+            .decoder
+            .push(&encode_frame(&json!({ "event": "done", "thread": "t-1", "turn": 2 })));
+        let error = lever.request(&ClientRequest::Status).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Interrupted);
+        assert_eq!(error.to_string(), "Ctrl-C");
+        assert_eq!(given(&mut lever), [A_TURNS_END]);
+
+        lever.decoder.push(&encode_frame(&json!({ "reply": "ok" })));
+        assert_eq!(lever.request(&ClientRequest::Status).unwrap(), Reply::Ok);
+    }
+
+    #[test]
+    fn a_request_passes_over_the_replies_still_owed_and_what_a_stop_withdraws() {
+        let (mut lever, _quiet) = against(
+            3,
+            &[
+                r#"{"event":"request","thread":"t-1","turn":1,"request":"r-1","state":"waiting"}"#,
+                r#"{"event":"request","thread":"t-1","turn":2,"request":"r-2","state":"waiting"}"#,
+                r#"{"reply":"error","code":"no-thread","message":"No."}"#,
+                r#"{"event":"request","thread":"t-1","turn":1,"request":"r-1","state":"withdrawn"}"#,
+                r#"{"event":"request","thread":"t-1","turn":1,"request":"r-3","state":"waiting"}"#,
+                r#"{"reply":"ok"}"#,
+                r#"{"event":"request","thread":"t-1","turn":1,"request":"r-4","state":"waiting"}"#,
+                r#"{"reply":"sent","thread":"t-1","turn":3}"#,
+            ],
+        );
+        lever.send(&ClientRequest::Status).unwrap();
+        lever.stop("t-1", 1).unwrap();
+        assert_eq!(lever.owed, 2);
+        assert_eq!(
+            lever.request(&ClientRequest::Status).unwrap(),
+            Reply::Sent {
+                thread: "t-1".into(),
+                turn: 3,
+            }
+        );
+        assert_eq!(lever.owed, 0);
+        assert!(lever.stopping.is_empty());
+        assert_eq!(lever.set_aside, ["r-3"]);
+        let kept: Vec<String> = lever
+            .events
+            .drain(..)
+            .map(|message| match message {
+                ServerMessage::Event(Event::Request { request, .. }) => request.id,
+                other => panic!("unexpected server message: {other:?}"),
+            })
+            .collect();
+        assert_eq!(kept, ["r-2", "r-4"]);
     }
 }

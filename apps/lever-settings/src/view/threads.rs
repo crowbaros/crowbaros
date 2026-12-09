@@ -5,11 +5,11 @@
 
 use crate::state::{LeverSettingsState, STARTING_MODES};
 use crate::view::widgets::{
-    disconnected_notice, dropdown_box, dropdown_wrap, hairline, select_option, select_trigger, settings_group,
-    settings_row,
+    WidgetCtx, disconnected_notice, dropdown_box, dropdown_wrap, hairline, select_option, select_trigger,
+    settings_group, settings_row,
 };
 use crate::view::{Dropdown, LeverSettingsView};
-use crowbar_ipc::protocol::{HarnessKind, InstanceState};
+use crowbar_protocol::lever::InstanceState;
 use crowbar_ui::{TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 
@@ -17,7 +17,7 @@ const TITLES_OWN_HARNESS: &str = "The thread's own harness";
 const TITLES_SUPPORTING: &str = "The harness and Model that write a thread's title: a new thread's first title where \
                                  its harness writes none, and any thread's when you pick Regenerate title.";
 
-pub fn render_threads(
+pub(crate) fn render_threads(
     view: &LeverSettingsView,
     state: &LeverSettingsState,
     palette: UiPalette,
@@ -110,9 +110,7 @@ pub fn render_threads(
             harness_label,
             open == Some(Dropdown::ThreadsHarness),
             enabled,
-            &harness_focus,
-            harness_focused,
-            palette,
+            WidgetCtx::new(&harness_focus, harness_focused, palette),
             view.action_cb(cx, |this, _, cx| {
                 this.toggle_dropdown(Dropdown::ThreadsHarness);
                 cx.notify();
@@ -128,9 +126,7 @@ pub fn render_threads(
             "threads-harness-opt-last",
             "Last picked",
             chosen_instance.is_none(),
-            &last_focus,
-            last_focused,
-            palette,
+            WidgetCtx::new(&last_focus, last_focused, palette),
             view.action_cb(cx, |this, _, cx| {
                 this.open_dropdown = None;
                 this.state.set_new_thread_instance(None, this.backend.as_ref());
@@ -148,9 +144,7 @@ pub fn render_threads(
                 opt_id,
                 inst.config.name.clone(),
                 active,
-                &opt_focus,
-                opt_focused,
-                palette,
+                WidgetCtx::new(&opt_focus, opt_focused, palette),
                 view.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
                     if this
@@ -182,9 +176,7 @@ pub fn render_threads(
             model_label,
             open == Some(Dropdown::ThreadsModel),
             model_enabled,
-            &model_focus,
-            model_focused,
-            palette,
+            WidgetCtx::new(&model_focus, model_focused, palette),
             view.action_cb(cx, |this, _, cx| {
                 this.toggle_dropdown(Dropdown::ThreadsModel);
                 cx.notify();
@@ -200,9 +192,7 @@ pub fn render_threads(
             "threads-model-opt-last",
             "Last picked",
             chosen_model.is_none(),
-            &last_focus,
-            last_focused,
-            palette,
+            WidgetCtx::new(&last_focus, last_focused, palette),
             view.action_cb(cx, |this, _, cx| {
                 this.open_dropdown = None;
                 this.state.set_new_thread_model(None, this.backend.as_ref());
@@ -225,9 +215,7 @@ pub fn render_threads(
                 opt_id,
                 label,
                 active,
-                &opt_focus,
-                opt_focused,
-                palette,
+                WidgetCtx::new(&opt_focus, opt_focused, palette),
                 view.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
                     if this
@@ -262,9 +250,7 @@ pub fn render_threads(
             effort_label,
             open == Some(Dropdown::ThreadsEffort),
             effort_enabled,
-            &effort_focus,
-            effort_focused,
-            palette,
+            WidgetCtx::new(&effort_focus, effort_focused, palette),
             view.action_cb(cx, |this, _, cx| {
                 this.toggle_dropdown(Dropdown::ThreadsEffort);
                 cx.notify();
@@ -280,9 +266,7 @@ pub fn render_threads(
             "threads-effort-opt-default",
             "Default",
             chosen_effort.is_none(),
-            &def_focus,
-            def_focused,
-            palette,
+            WidgetCtx::new(&def_focus, def_focused, palette),
             view.action_cb(cx, |this, _, cx| {
                 this.open_dropdown = None;
                 this.state.set_new_thread_effort(None, this.backend.as_ref());
@@ -300,9 +284,7 @@ pub fn render_threads(
                 opt_id,
                 level.name.clone(),
                 active,
-                &opt_focus,
-                opt_focused,
-                palette,
+                WidgetCtx::new(&opt_focus, opt_focused, palette),
                 view.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
                     this.state
@@ -331,9 +313,7 @@ pub fn render_threads(
             mode_label,
             open == Some(Dropdown::ThreadsMode),
             enabled,
-            &mode_focus,
-            mode_focused,
-            palette,
+            WidgetCtx::new(&mode_focus, mode_focused, palette),
             view.action_cb(cx, |this, _, cx| {
                 this.toggle_dropdown(Dropdown::ThreadsMode);
                 cx.notify();
@@ -353,9 +333,7 @@ pub fn render_threads(
                 opt_id,
                 *label,
                 effective_mode == *mode_id,
-                &opt_focus,
-                opt_focused,
-                palette,
+                WidgetCtx::new(&opt_focus, opt_focused, palette),
                 view.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
                     this.state
@@ -376,10 +354,10 @@ pub fn render_threads(
         .map(|i| i.config.name.clone())
         .unwrap_or_else(|| TITLES_OWN_HARNESS.into());
 
-    // Lever picks a small Model for Claude Code and the harness default for others.
-    let title_default_model_label = match title_instance.map(|i| i.config.kind) {
-        Some(HarnessKind::ClaudeCode) => "Its small Model",
-        _ => "Its default Model",
+    let title_default_model_label = if title_instance.is_some_and(|i| i.config.kind.has_small_title_model()) {
+        "Its small Model"
+    } else {
+        "Its default Model"
     };
 
     let title_models: Vec<_> = title_instance_id
@@ -430,9 +408,7 @@ pub fn render_threads(
             title_harness_label,
             open == Some(Dropdown::TitlesHarness),
             enabled,
-            &title_harness_focus,
-            title_harness_focused,
-            palette,
+            WidgetCtx::new(&title_harness_focus, title_harness_focused, palette),
             view.action_cb(cx, |this, _, cx| {
                 this.toggle_dropdown(Dropdown::TitlesHarness);
                 cx.notify();
@@ -448,9 +424,7 @@ pub fn render_threads(
             "titles-harness-opt-own",
             TITLES_OWN_HARNESS,
             title_instance_id.is_none(),
-            &own_focus,
-            own_focused,
-            palette,
+            WidgetCtx::new(&own_focus, own_focused, palette),
             view.action_cb(cx, |this, _, cx| {
                 this.open_dropdown = None;
                 this.state.set_titles_instance(None, this.backend.as_ref());
@@ -473,9 +447,7 @@ pub fn render_threads(
                 opt_id,
                 inst.config.name.clone(),
                 active,
-                &opt_focus,
-                opt_focused,
-                palette,
+                WidgetCtx::new(&opt_focus, opt_focused, palette),
                 view.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
                     if this
@@ -507,9 +479,7 @@ pub fn render_threads(
             title_model_label,
             open == Some(Dropdown::TitlesModel),
             title_model_enabled,
-            &title_model_focus,
-            title_model_focused,
-            palette,
+            WidgetCtx::new(&title_model_focus, title_model_focused, palette),
             view.action_cb(cx, |this, _, cx| {
                 this.toggle_dropdown(Dropdown::TitlesModel);
                 cx.notify();
@@ -525,9 +495,7 @@ pub fn render_threads(
             "titles-model-opt-default",
             title_default_model_label,
             title_model.is_none(),
-            &default_focus,
-            default_focused,
-            palette,
+            WidgetCtx::new(&default_focus, default_focused, palette),
             view.action_cb(cx, |this, _, cx| {
                 this.open_dropdown = None;
                 this.state.set_titles_model(None, this.backend.as_ref());
@@ -550,9 +518,7 @@ pub fn render_threads(
                 opt_id,
                 label,
                 active,
-                &opt_focus,
-                opt_focused,
-                palette,
+                WidgetCtx::new(&opt_focus, opt_focused, palette),
                 view.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
                     this.state

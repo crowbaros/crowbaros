@@ -1,0 +1,221 @@
+use super::*;
+use std::collections::HashSet;
+
+#[test]
+fn a_field_marked_write_only_is_secret_and_no_other_is() {
+    let mut with_secret = descriptor_for(ActionId::AppsStart);
+    with_secret.input_schema = json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "passphrase": { "type": "string", "writeOnly": true },
+            "hidden": { "type": "boolean", "writeOnly": false }
+        }
+    });
+    assert_eq!(with_secret.secret_inputs(), vec!["passphrase"]);
+    assert!(descriptor_for(ActionId::AppsStart).secret_inputs().is_empty());
+}
+
+#[test]
+fn the_whole_catalog_reads_back_as_it_was_printed() {
+    let catalog = describe();
+    let printed = serde_json::to_string_pretty(&catalog).unwrap();
+    let read: CatalogDescription = serde_json::from_str(&printed).unwrap();
+    assert_eq!(read, catalog);
+    assert_eq!(serde_json::to_string_pretty(&read).unwrap(), printed);
+}
+
+#[test]
+fn every_action_id_is_described_with_valid_two_word_name_and_schemas() {
+    let src = include_str!("mod.rs");
+    let body = src
+        .split_once(concat!("pub enum ", "ActionId {"))
+        .and_then(|(_, rest)| rest.split_once('}'))
+        .expect("ActionId enum body")
+        .0;
+    let variant_count: usize = body
+        .lines()
+        .map(|l| l.split("//").next().unwrap_or("").trim())
+        .filter(|l| !l.is_empty())
+        .flat_map(|l| l.split(','))
+        .filter(|v| !v.trim().is_empty())
+        .count();
+    assert_eq!(
+        variant_count,
+        ActionId::COUNT,
+        "every ActionId variant must be in ActionId::COUNT/ALL"
+    );
+
+    assert_eq!(
+        ActionId::ALL.len(),
+        ActionId::COUNT,
+        "ActionId::ALL length must match ActionId::COUNT"
+    );
+    for (expected_idx, id) in ActionId::ALL.iter().copied().enumerate() {
+        assert_eq!(
+            id.index(),
+            expected_idx,
+            "ActionId::ALL[{expected_idx}] has mismatched index {}",
+            id.index()
+        );
+    }
+
+    let catalog = describe();
+    assert_eq!(catalog.schema_version, DESCRIPTION_SCHEMA_VERSION);
+    assert_eq!(catalog.actions.len(), ActionId::ALL.len());
+
+    let mut seen = HashSet::new();
+    for id in ActionId::ALL {
+        let desc = catalog
+            .actions
+            .iter()
+            .find(|a| a.thing == id.thing() && a.act == id.act())
+            .unwrap_or_else(|| panic!("Action {} {} missing from describe()", id.thing(), id.act()));
+        assert!(
+            seen.insert((desc.thing.clone(), desc.act.clone())),
+            "Duplicate action {} {}",
+            desc.thing,
+            desc.act
+        );
+        assert!(!desc.thing.is_empty() && !desc.thing.contains(' '));
+        assert!(!desc.act.is_empty() && !desc.act.contains(' '));
+        assert!(!desc.summary.is_empty());
+        assert!(!desc.description.is_empty());
+        assert_eq!(desc.input_schema["type"], "object");
+        assert_eq!(desc.output_schema["type"], "object");
+        assert_eq!(ActionId::from_parts(&desc.thing, &desc.act), Some(*id));
+    }
+}
+
+#[test]
+fn appearance_and_snapshots_metadata_flags_read_vs_write_and_root() {
+    let get = descriptor_for(ActionId::AppearanceGet);
+    assert!(!get.mutates);
+    assert!(!get.needs_root);
+
+    let set = descriptor_for(ActionId::AppearanceSet);
+    assert!(set.mutates);
+    assert!(!set.needs_root);
+
+    let apps_list = descriptor_for(ActionId::AppsList);
+    assert!(!apps_list.mutates);
+    assert!(!apps_list.needs_root);
+
+    let apps_start = descriptor_for(ActionId::AppsStart);
+    assert!(apps_start.mutates);
+    assert!(!apps_start.needs_root);
+
+    let input_get = descriptor_for(ActionId::InputGet);
+    assert!(!input_get.mutates);
+    assert!(!input_get.needs_root);
+
+    let input_set = descriptor_for(ActionId::InputSet);
+    assert!(input_set.mutates);
+    assert!(!input_set.needs_root);
+
+    let power_get = descriptor_for(ActionId::PowerGet);
+    assert!(!power_get.mutates);
+    assert!(!power_get.needs_root);
+
+    let power_set = descriptor_for(ActionId::PowerSet);
+    assert!(power_set.mutates);
+    assert!(!power_set.needs_root);
+
+    let list = descriptor_for(ActionId::SnapshotsList);
+    assert!(!list.mutates);
+    assert!(list.needs_root);
+
+    for id in [ActionId::SoftwareSearch, ActionId::SoftwareShow] {
+        let desc = descriptor_for(id);
+        assert!(!desc.mutates, "{id:?}");
+        assert!(!desc.needs_root, "{id:?}");
+        assert_eq!(desc.input_schema["additionalProperties"], false, "{id:?}");
+        assert_eq!(desc.output_schema["additionalProperties"], false, "{id:?}");
+    }
+    assert_eq!(
+        descriptor_for(ActionId::SoftwareSearch).input_schema["required"],
+        json!(["query"])
+    );
+    assert_eq!(
+        descriptor_for(ActionId::SoftwareShow).input_schema["required"],
+        json!(["package"])
+    );
+
+    for id in [
+        ActionId::SoftwareInstall,
+        ActionId::SoftwareRemove,
+        ActionId::SoftwareUpdate,
+        ActionId::PowerRestart,
+        ActionId::PowerOff,
+        ActionId::PowerSleep,
+        ActionId::SnapshotsCreate,
+        ActionId::SnapshotsRestore,
+    ] {
+        let desc = descriptor_for(id);
+        assert!(desc.mutates);
+        assert!(desc.needs_root);
+    }
+
+    for id in [ActionId::ServicesList, ActionId::ServicesShow] {
+        let desc = descriptor_for(id);
+        assert!(!desc.mutates, "{id:?}");
+        assert!(!desc.needs_root, "{id:?}");
+    }
+    for id in [
+        ActionId::ServicesStart,
+        ActionId::ServicesStop,
+        ActionId::ServicesRestart,
+    ] {
+        let desc = descriptor_for(id);
+        assert!(desc.mutates, "{id:?}");
+        assert!(desc.needs_root, "{id:?}");
+        assert!(desc.description.contains("crowbar-compositor"), "{id:?}");
+        assert_eq!(desc.input_schema["required"], json!(["name"]), "{id:?}");
+    }
+
+    let windows_list = descriptor_for(ActionId::WindowsList);
+    assert!(!windows_list.mutates);
+    assert!(!windows_list.needs_root);
+    for id in [
+        ActionId::WorkspacesShow,
+        ActionId::WindowsMove,
+        ActionId::WindowsFocus,
+        ActionId::WindowsClose,
+    ] {
+        let desc = descriptor_for(id);
+        assert!(desc.mutates, "{id:?}");
+        assert!(!desc.needs_root, "{id:?}");
+        assert_eq!(desc.input_schema["additionalProperties"], false, "{id:?}");
+    }
+}
+
+#[test]
+fn the_actions_on_windows_have_their_names() {
+    let names: Vec<(&str, &str)> = [
+        ActionId::WindowsList,
+        ActionId::WorkspacesShow,
+        ActionId::WindowsMove,
+        ActionId::WindowsFocus,
+        ActionId::WindowsClose,
+    ]
+    .iter()
+    .map(|id| (id.thing(), id.act()))
+    .collect();
+    assert_eq!(
+        names,
+        [
+            ("windows", "list"),
+            ("workspaces", "show"),
+            ("windows", "move"),
+            ("windows", "focus"),
+            ("windows", "close"),
+        ]
+    );
+    let list = descriptor_for(ActionId::WindowsList);
+    assert!(list.description.contains("never gives what a window holds"));
+    let item = &list.output_schema["properties"]["windows"]["items"]["required"];
+    assert_eq!(
+        item,
+        &json!(["id", "app_id", "title", "workspace", "display", "focused"])
+    );
+}

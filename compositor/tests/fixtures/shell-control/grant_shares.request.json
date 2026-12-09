@@ -1,0 +1,14 @@
+{
+  "op": "grant_shares",
+  "thread": "t-0123456789ab",
+  "clipboard_scope": "once",
+  "clipboard_token": "tok:t-0123456789ab:clip",
+  "visual_kind": "display",
+  "visual_target": "DP-1",
+  "visual_scope": "once",
+  "visual_token": "tok:t-0123456789ab:vis",
+  "use_kind": "use_display",
+  "use_target": "DP-1",
+  "use_scope": "once",
+  "use_token": "tok:t-0123456789ab:use"
+}

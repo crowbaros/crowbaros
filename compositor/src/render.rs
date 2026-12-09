@@ -11,33 +11,18 @@
 
 use std::{collections::HashMap, io, rc::Rc};
 
-use fulcrum_sys::gles::{Gles, Target, Texture};
+use fulcrum_sys::gles::{Gles, Target};
 
+pub use crate::model::render::Renderer;
 use crate::{
     State,
-    damage::DamageTracker,
     geometry::Rect,
     image::Image,
-    scene::{Element, Scene},
-    surface::{Content, SurfaceId},
-    xcursor::CursorImage,
+    model::{
+        scene::{Element, Scene},
+        surface::Content,
+    },
 };
-
-pub struct Renderer {
-    gles: Gles,
-    /// Each surface's texture of copied pixels, with the content serial and
-    /// the count of the surface's commits it was uploaded at.
-    textures: HashMap<SurfaceId, (u64, u64, Texture)>,
-    /// Each cursor shape's texture, with the image it was uploaded from.
-    cursors: HashMap<u32, (Rc<CursorImage>, Texture)>,
-    /// Cached GPU texture for the compositor-drawn Agent's pointer, keyed by
-    /// its accent colour.
-    agent_pointer: Option<(u32, Texture)>,
-    /// Cached 1x1 premultiplied scrim texture for trusted ask overlays.
-    ask_scrim: Option<(u32, Texture)>,
-    /// Cached GPU texture for the currently rendered trusted ask card.
-    ask_card: Option<(u64, Texture)>,
-}
 
 impl Renderer {
     pub fn new(gles: Gles) -> Renderer {
@@ -59,15 +44,14 @@ impl Renderer {
     fn prepare(&mut self, state: &State, scene: &Scene) {
         self.textures.retain(|surface, _| {
             state
-                .surfaces
-                .get(surface)
+                .surface(*surface)
                 .is_some_and(|surface| matches!(surface.current.content, Some(Content::Copied(_))))
         });
         for element in &scene.elements {
             let Element::Cursor { shape, .. } = element else {
                 continue;
             };
-            let Some(image) = state.cursor_theme.image(*shape) else {
+            let Some(image) = state.cursor_image(*shape) else {
                 continue;
             };
             if self
@@ -139,7 +123,7 @@ impl Renderer {
             let Element::Surface { surface: id, .. } = element else {
                 continue;
             };
-            let Some(surface) = state.surfaces.get(id) else {
+            let Some(surface) = state.surface(*id) else {
                 continue;
             };
             let Some(Content::Copied(image)) = &surface.current.content else {
@@ -190,7 +174,7 @@ impl Renderer {
                         if !rect.overlaps(clip) {
                             continue;
                         }
-                        let Some(surface) = state.surfaces.get(id) else {
+                        let Some(surface) = state.surface(*id) else {
                             continue;
                         };
                         let texture = match &surface.current.content {
@@ -307,13 +291,15 @@ impl Renderer {
 /// An output the GLES renderer draws into one target of its own, frame
 /// after frame, only where it changed. For the tests, which hold each frame
 /// beside one drawn whole.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 #[derive(Default)]
 pub struct OffscreenOutput {
     target: Option<Target>,
-    tracker: DamageTracker,
+    tracker: crate::model::damage::DamageTracker,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl OffscreenOutput {
     /// Draws the output's next frame where it changed, and reads it back
     /// with the damage that was drawn.
@@ -323,10 +309,11 @@ impl OffscreenOutput {
             .target
             .as_ref()
             .is_some_and(|target| (target.width, target.height) == scene.size);
-        if !fits {
-            self.target = Some(renderer.gles.offscreen(scene.size.0, scene.size.1)?);
-        }
-        let target = self.target.as_ref().expect("made above");
+        let target = match self.target.take().filter(|_| fits) {
+            Some(target) => target,
+            None => renderer.gles.offscreen(scene.size.0, scene.size.1)?,
+        };
+        let target = self.target.insert(target);
         let damage = self.tracker.damage(state, &scene, if fits { 1 } else { 0 });
         renderer.draw(state, &scene, target, &damage);
         Ok((renderer.read(target), damage))
@@ -336,6 +323,7 @@ impl OffscreenOutput {
 /// Draws an output with the pointer, as a backend that draws the pointer
 /// does, with the GLES renderer into a target of its own, and reads it back.
 /// For the tests.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn render_output_with_cursor_offscreen(state: &State, output: u64, renderer: &mut Renderer) -> io::Result<Image> {
     let scene = state
@@ -347,6 +335,7 @@ pub fn render_output_with_cursor_offscreen(state: &State, output: u64, renderer:
 /// Draws an output with the GLES renderer into a target of its own and
 /// reads it back. For the tests, which hold the CPU renderer's frame beside
 /// it.
+#[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn render_output_offscreen(state: &State, output: u64, renderer: &mut Renderer) -> io::Result<Image> {
     let scene = state.scene(output).ok_or_else(|| io::Error::other("no such output"))?;

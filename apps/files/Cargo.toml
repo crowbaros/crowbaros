@@ -8,25 +8,28 @@ publish = false
 description = "CrowbarOS Files — quiet, keyboard-first file manager"
 
 [dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.15", default-features = false, features = ["wayland"] }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", default-features = false, features = ["wayland"] }
+gpui = { workspace = true }
+gpui_platform = { workspace = true }
 crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-theme = { path = "../../libs/crowbar-theme" }
 crowbar-ui = { path = "../../libs/crowbar-ui" }
-chrono = "0.4"
-flate2 = "1"
-rustix = { version = "1", features = ["fs"] }
-tar = { version = "0.4", default-features = false }
-tempfile = "3"
+chrono = { workspace = true }
+flate2 = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
+tar = { workspace = true }
+tempfile = { workspace = true }
 zip = { version = "3", default-features = false, features = ["deflate-flate2"] }
 zstd = { version = "0.13", default-features = false }
-env_logger = "0.11"
-log = "0.4"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-libc = "0.2"
+env_logger = { workspace = true }
+log = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+libc = { workspace = true }
 # GPUI's own image crate, to read an image's size from its header before anything decodes it.
-image = { version = "=0.25.10", default-features = false }
+image = { workspace = true }
+
+[dev-dependencies]
+rustix = { workspace = true, features = ["process"] }
 
 [lints]
 workspace = true

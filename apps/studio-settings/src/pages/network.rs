@@ -6,7 +6,7 @@ use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::network::{LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiState, WifiStation};
 use crate::pages::SettingsPage;
-use crate::pages::common::{message_card, page_button, page_header, tab_focus, toggled, unavailable_card};
+use crate::pages::common::{PageHeader, message_card, page_button, page_header, tab_focus, toggled, unavailable_card};
 use crate::theme::Palette;
 use crowbar_ui::{
     FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, TextInput, TextInputEvent,
@@ -15,29 +15,29 @@ use crowbar_ui::{
 use gpui::{Context, Div, Entity, FocusHandle, Focusable, FontWeight, Subscription, Window, div, prelude::*, px, rgb};
 use std::sync::Arc;
 
-pub const MAX_WIFI_PASSPHRASE: usize = 63;
+pub(crate) const MAX_WIFI_PASSPHRASE: usize = 63;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WifiPrompt {
-    pub network_path: String,
-    pub ssid: String,
+pub(crate) struct WifiPrompt {
+    pub(crate) network_path: String,
+    pub(crate) ssid: String,
 }
 
 /// Pure, GPUI-independent state machine for the Network page.
-pub struct NetworkState {
-    pub async_state: AsyncState<NetworkSnapshot>,
-    pub wifi_prompt: Option<WifiPrompt>,
+pub(crate) struct NetworkState {
+    pub(crate) async_state: AsyncState<NetworkSnapshot>,
+    pub(crate) wifi_prompt: Option<WifiPrompt>,
 }
 
 impl NetworkState {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             async_state: AsyncState::new(),
             wifi_prompt: None,
         }
     }
 
-    pub fn open_prompt(&mut self, network_path: String, ssid: String) -> bool {
+    pub(crate) fn open_prompt(&mut self, network_path: String, ssid: String) -> bool {
         if self.async_state.is_in_flight() {
             return false;
         }
@@ -46,27 +46,27 @@ impl NetworkState {
         true
     }
 
-    pub fn clear_prompt(&mut self) -> bool {
+    pub(crate) fn clear_prompt(&mut self) -> bool {
         self.wifi_prompt.take().is_some()
     }
 
-    pub fn can_submit_passphrase(&self, is_empty: bool, is_composing: bool) -> bool {
+    pub(crate) fn can_submit_passphrase(&self, is_empty: bool, is_composing: bool) -> bool {
         self.wifi_prompt.is_some() && !self.async_state.is_in_flight() && !is_empty && !is_composing
     }
 
-    pub fn begin_refresh(&mut self) -> bool {
+    pub(crate) fn begin_refresh(&mut self) -> bool {
         self.async_state.begin_refresh()
     }
 
-    pub fn finish_refresh(&mut self, snapshot: NetworkSnapshot) {
+    pub(crate) fn finish_refresh(&mut self, snapshot: NetworkSnapshot) {
         self.async_state.finish_ready(snapshot);
     }
 
-    pub fn begin_mutation(&mut self, pending_status: impl Into<String>) -> bool {
+    pub(crate) fn begin_mutation(&mut self, pending_status: impl Into<String>) -> bool {
         self.async_state.begin_mutation(pending_status)
     }
 
-    pub fn finish_mutation(
+    pub(crate) fn finish_mutation(
         &mut self,
         result: Result<NetworkSnapshot, NetworkError>,
         done_status: impl Into<String>,
@@ -85,7 +85,7 @@ impl NetworkState {
         }
     }
 
-    pub fn footer_status(&self) -> String {
+    pub(crate) fn footer_status(&self) -> String {
         if !self.async_state.status.is_empty() {
             self.async_state.status.clone()
         } else if self.async_state.is_loading() {
@@ -116,8 +116,16 @@ impl NetworkState {
     }
 }
 
-pub struct NetworkPage {
-    pub state: NetworkState,
+struct NetworkMutation {
+    pending_status: String,
+    done_status: String,
+    fail_status: &'static str,
+    ok_event: &'static str,
+    fail_event: &'static str,
+}
+
+pub(crate) struct NetworkPage {
+    pub(crate) state: NetworkState,
     backend: Arc<dyn NetworkBackend>,
     refresh_focus: FocusHandle,
     scan_focus: FocusHandle,
@@ -134,7 +142,7 @@ fn run_network_mutation(
 }
 
 impl NetworkPage {
-    pub fn new(backend: Arc<dyn NetworkBackend>, window: &mut Window, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(backend: Arc<dyn NetworkBackend>, window: &mut Window, cx: &mut Context<Settings>) -> Self {
         let passphrase_input = cx.new(|cx| {
             TextInput::new_masked("Type passphrase…", MAX_WIFI_PASSPHRASE, cx).with_aria_label("Wi-Fi passphrase")
         });
@@ -213,25 +221,19 @@ impl NetworkPage {
         let Some(prompt) = self.state.wifi_prompt.clone() else {
             return;
         };
-        let secret = self.passphrase_input.update(cx, |input, cx| input.take_text(cx));
+        let secret = self.passphrase_input.update(cx, crowbar_ui::TextInput::take_text);
         self.connect_wifi_network(prompt.network_path, prompt.ssid, Some(secret), window, cx);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn mutate_network(
         &mut self,
-        pending_status: impl Into<String>,
-        done_status: impl Into<String>,
-        fail_status: &'static str,
-        ok_event: &'static str,
-        fail_event: &'static str,
+        meta: NetworkMutation,
         action: impl FnOnce(&dyn NetworkBackend) -> Result<(), NetworkError> + Send + 'static,
         cx: &mut Context<Settings>,
     ) {
-        if !self.state.begin_mutation(pending_status) {
+        if !self.state.begin_mutation(meta.pending_status) {
             return;
         }
-        let done_status = done_status.into();
         let backend = Arc::clone(&self.backend);
         cx.notify();
         let task = cx
@@ -244,10 +246,10 @@ impl NetworkPage {
                     .pages
                     .network
                     .state
-                    .finish_mutation(result, done_status, fail_status)
+                    .finish_mutation(result, meta.done_status, meta.fail_status)
                 {
-                    Ok(()) => log::info!("STUDIO event={ok_event}"),
-                    Err(msg) => log::warn!("STUDIO event={fail_event} {msg}"),
+                    Ok(()) => log::info!("STUDIO event={}", meta.ok_event),
+                    Err(msg) => log::warn!("STUDIO event={} {msg}", meta.fail_event),
                 }
                 cx.notify();
             });
@@ -257,11 +259,13 @@ impl NetworkPage {
 
     fn trigger_wifi_scan(&mut self, device_path: String, cx: &mut Context<Settings>) {
         self.mutate_network(
-            "Scanning for Wi-Fi networks…",
-            "Wi-Fi scan updated.",
-            "Wi-Fi scan failed.",
-            "wifi-scanned",
-            "wifi-scan-failed",
+            NetworkMutation {
+                pending_status: "Scanning for Wi-Fi networks…".into(),
+                done_status: "Wi-Fi scan updated.".into(),
+                fail_status: "Wi-Fi scan failed.",
+                ok_event: "wifi-scanned",
+                fail_event: "wifi-scan-failed",
+            },
             move |backend| backend.scan(&device_path),
             cx,
         );
@@ -280,11 +284,13 @@ impl NetworkPage {
         }
         self.clear_prompt(window, cx);
         self.mutate_network(
-            format!("Connecting to {ssid}…"),
-            format!("Connected to {ssid}."),
-            "Wi-Fi connection failed.",
-            "wifi-connected",
-            "wifi-connect-failed",
+            NetworkMutation {
+                pending_status: format!("Connecting to {ssid}…"),
+                done_status: format!("Connected to {ssid}."),
+                fail_status: "Wi-Fi connection failed.",
+                ok_event: "wifi-connected",
+                fail_event: "wifi-connect-failed",
+            },
             move |backend| backend.connect(&network_path, passphrase),
             cx,
         );
@@ -292,11 +298,13 @@ impl NetworkPage {
 
     fn disconnect_wifi_station(&mut self, device_path: String, cx: &mut Context<Settings>) {
         self.mutate_network(
-            "Disconnecting Wi-Fi…",
-            "Wi-Fi disconnected.",
-            "Could not disconnect Wi-Fi.",
-            "wifi-disconnected",
-            "wifi-disconnect-failed",
+            NetworkMutation {
+                pending_status: "Disconnecting Wi-Fi…".into(),
+                done_status: "Wi-Fi disconnected.".into(),
+                fail_status: "Could not disconnect Wi-Fi.",
+                ok_event: "wifi-disconnected",
+                fail_event: "wifi-disconnect-failed",
+            },
             move |backend| backend.disconnect(&device_path),
             cx,
         );
@@ -304,11 +312,13 @@ impl NetworkPage {
 
     fn forget_wifi_network(&mut self, known_path: String, ssid: String, cx: &mut Context<Settings>) {
         self.mutate_network(
-            format!("Forgetting {ssid}…"),
-            format!("Forgot {ssid}."),
-            "Could not forget network.",
-            "wifi-forgotten",
-            "wifi-forget-failed",
+            NetworkMutation {
+                pending_status: format!("Forgetting {ssid}…"),
+                done_status: format!("Forgot {ssid}."),
+                fail_status: "Could not forget network.",
+                ok_event: "wifi-forgotten",
+                fail_event: "wifi-forget-failed",
+            },
             move |backend| backend.forget(&known_path),
             cx,
         );
@@ -667,19 +677,21 @@ impl SettingsPage for NetworkPage {
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let mut page = div().flex().flex_col().gap_5().child(page_header(
-            "Network",
-            "Wired Ethernet and Wi-Fi connections through iwd.",
-            "network-refresh",
-            &self.refresh_focus,
-            self.state.async_state.is_loading(),
-            self.state.async_state.busy,
-            None,
-            p,
+            PageHeader {
+                title: "Network",
+                subtitle: "Wired Ethernet and Wi-Fi connections through iwd.",
+                refresh_id: "network-refresh",
+                refresh_focus: &self.refresh_focus,
+                loading: self.state.async_state.is_loading(),
+                disabled: self.state.async_state.busy,
+                status_badge: None,
+                p,
+            },
             window,
+            cx,
             |this, _, cx| {
                 this.pages.network.refresh(cx);
             },
-            cx,
         ));
 
         if self.state.async_state.is_initial_loading() {

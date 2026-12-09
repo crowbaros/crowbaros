@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+
+impl LeverSettingsView {
+    pub(crate) fn spawn_preload_selected_models(&self, cx: &mut Context<Self>) {
+        let Some(id) = self.state.selected_models_fetch_target() else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let id_bg = id.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.models(&id_bg, false, true) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.state.apply_models_result(&id, res, false);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn spawn_preload_threads_data(&self, cx: &mut Context<Self>) {
+        let Some((id, model)) = self.state.threads_fetch_target() else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let id_bg = id.clone();
+            let model_bg = model.clone();
+            let (offer_res, efforts_res) = cx
+                .background_executor()
+                .spawn(async move {
+                    let offer = backend.models(&id_bg, false, true);
+                    let efforts = model_bg.as_deref().map(|m| backend.efforts(&id_bg, m));
+                    (offer, efforts)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.state.apply_models_result(&id, offer_res, false);
+                if let (Some(m), Some(eff)) = (model, efforts_res) {
+                    this.state.apply_efforts_result(&id, &m, eff);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Loads the Models the Titles group lists for its chosen instance.
+    pub(crate) fn spawn_preload_title_models(&self, cx: &mut Context<Self>) {
+        let Some(id) = self.state.titles_fetch_target() else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let id_bg = id.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.models(&id_bg, false, true) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.state.apply_models_result(&id, res, false);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Loads everything the Threads page lists: the new-thread instance's
+    /// Models and efforts, and the title instance's Models when it is another
+    /// instance.
+    pub(crate) fn spawn_preload_threads_page(&self, cx: &mut Context<Self>) {
+        self.spawn_preload_threads_data(cx);
+        let threads_target = self.state.threads_fetch_target().map(|(id, _)| id);
+        if self.state.titles_fetch_target() != threads_target {
+            self.spawn_preload_title_models(cx);
+        }
+    }
+
+    pub(crate) fn spawn_fetch_efforts(&self, inst: String, model: String, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let inst_bg = inst.clone();
+            let model_bg = model.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.efforts(&inst_bg, &model_bg) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.state.apply_efforts_result(&inst, &model, res);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn spawn_refresh_models(&mut self, id: String, notify_on_ok: bool, cx: &mut Context<Self>) {
+        if !self.state.connected {
+            return;
+        }
+        self.state.refusal_error = None;
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let id_bg = id.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.models(&id_bg, true, true) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.state.apply_models_result(&id, res, notify_on_ok);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Asks Lever to look again at every instance.
+    pub(crate) fn spawn_check_again(&mut self, silent: bool, cx: &mut Context<Self>) {
+        let Some(start_seq) = self.state.begin_look(silent) else {
+            return;
+        };
+        cx.notify();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.check_instances(None) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(diff) = this.state.apply_check_result(start_seq, res, silent) {
+                    if diff.selected_offer_stale {
+                        this.spawn_preload_selected_models(cx);
+                    }
+                    if diff.draft_changed {
+                        this.sync_detail_inputs(cx);
+                    }
+                }
+                if this.state.take_queued_look() {
+                    this.spawn_check_again(true, cx);
+                }
+                this.sync_input_disabled(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn spawn_sign_in(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some((inst_id, name)) = self.state.prepare_sign_in(&id) else {
+            cx.notify();
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.launch_sign_in(&inst_id) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.state.apply_sign_in_result(&name, res);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Install: asks `vendor-apps show` where the recipe downloads from, so
+    /// that the confirm can say.
+    pub(crate) fn spawn_request_install(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(recipe) = self.state.request_install(&id) else {
+            cx.notify();
+            return;
+        };
+        cx.notify();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { backend.vendor_app(&recipe) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.state.apply_install_details(&id, res);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Runs the confirmed install on a thread of its own, since a download
+    /// takes minutes, and shows its output as it comes. A finished install
+    /// switches the instance on and asks Lever to look at it again.
+    pub(crate) fn spawn_install(&mut self, cx: &mut Context<Self>) {
+        let Some(run) = self.state.install.clone() else {
+            return;
+        };
+        enum Progress {
+            Output(String),
+            Done(Result<(), BackendError>),
+        }
+        let (tx, rx) = async_channel::unbounded();
+        let backend = Arc::clone(&self.backend);
+        let recipe = run.recipe.clone();
+        let spawned = std::thread::Builder::new()
+            .name("lever-settings-install".into())
+            .spawn(move || {
+                let res = backend.install_vendor_app(&recipe, &mut |chunk| {
+                    let _ = tx.send_blocking(Progress::Output(chunk.to_string()));
+                });
+                let _ = tx.send_blocking(Progress::Done(res));
+            });
+        if let Err(err) = spawned {
+            let res = Err(BackendError::Transport(format!("Could not start the install: {err}")));
+            self.state.apply_install_result(res, self.backend.as_ref());
+            cx.notify();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let mut ended = None;
+            while let Ok(progress) = rx.recv().await {
+                match progress {
+                    Progress::Output(chunk) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.state.apply_install_output(&chunk);
+                            cx.notify();
+                        });
+                    }
+                    Progress::Done(res) => {
+                        ended = Some(res);
+                        break;
+                    }
+                }
+            }
+            let res = ended.unwrap_or_else(|| {
+                Err(BackendError::Transport(
+                    "The install stopped without saying how it ended.".into(),
+                ))
+            });
+            let _ = this.update(cx, |this, cx| {
+                // Re-check all instances because another may point to the newly installed binary.
+                if this.state.apply_install_result(res, this.backend.as_ref()) {
+                    this.spawn_check_again(true, cx);
+                }
+                this.sync_input_disabled(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}

@@ -29,17 +29,19 @@ GLOBAL_FILES = {
     b"Cargo.toml",
     b"Cargo.lock",
     b"rustfmt.toml",
+    b"clippy.toml",
     b".github/workflows/ci.yml",
     b".github/workflows/classify.py",
 }
-GPUI_PATCH_PREFIXES = (b"apps/shell/patches/", b"apps/shell/packaging/")
+GPUI_PATCH_PREFIXES = (b"third_party/gpui/patches/", b"third_party/gpui/packaging/")
 LAB_SCRIPT_PREFIXES = (
     b"base/checks/",
     b"base/desktop/",
     b"base/host/",
     b"base/system/",
     b"lab/void/",
-    b"apps/shell/packaging/",
+    b"third_party/gpui/packaging/",
+    b"third_party/gpui/patches/",
     b".github/workflows/",
 )
 LAB_SCRIPT_EXACT = {b"base/config.json"}
@@ -59,13 +61,63 @@ BOOT_ROOT_EXACT = {
 SAFE_LOG_RE = re.compile(rb"[^A-Za-z0-9._/-]")
 
 
-# Surfaces scanned by libs/crowbar-actions/tests/suite/parity.rs must trigger crowbar-actions without its unrelated dependents.
-PARITY_SCANNED_APPS = (
-    "crowbaros-monitor",
-    "crowbaros-shell",
-    "crowbaros-software",
-    "crowbaros-studio-settings",
-)
+CONTRACTS = b"compositor/tests/fixtures/"
+CONTRACT_READERS = {
+    b"compositor/tests/fixtures/app-ids/": ("crowbaros-lever-settings", "crowbaros-shell"),
+    b"compositor/tests/fixtures/ctrl-alt-del/": ("crowbar-helpers",),
+    b"compositor/tests/fixtures/frames/": ("crowbar-ipc",),
+    b"compositor/tests/fixtures/root-helper-ask/": ("crowbar-helpers", "crowbar-ipc"),
+    b"compositor/tests/fixtures/settings-bridge/": ("crowbar-actions", "crowbar-protocol", "crowbaros-shell"),
+    b"compositor/tests/fixtures/shell-control/": ("crowbaros-shell",),
+    b"compositor/tests/fixtures/shell-layers/": ("crowbaros-shell",),
+    b"compositor/tests/fixtures/thread-cgroup/": ("crowbar-ipc",),
+    b"compositor/tests/fixtures/tree-limits/": ("crowbar-lever",),
+    b"compositor/tests/fixtures/unlock-authority/": ("crowbar-helpers",),
+}
+
+
+# Files outside a crate's own directory that the crate's sources embed with include_str! or include_bytes!.
+EMBEDDED_READERS = {
+    b"base/desktop/monitor-status-run": ("crowbar-protocol",),
+    b"base/system/04-crowbar-snapshots.sh": ("crowbar-helpers",),
+}
+
+# Directories outside a crate's own directory that the crate's tests read at run time.
+TEST_READ_PREFIXES = {
+    b"base/desktop/themes/": ("crowbar-theme",),
+}
+
+# Documents a crate's tests read: a change to one is a change to what those tests check.
+DOCS_TESTS_READ = {
+    b"lever/README.md": ("crowbar-lever",),
+}
+
+# Rust sources a Python unit test under base/ or lab/void/ reads, itself or through the script it tests, to hold a value stated in several places together.
+SCRIPT_TEST_SOURCES = {
+    b"apps/shell/src/control_server.rs",
+    b"apps/shell/src/notifications/link.rs",
+    b"apps/shell/src/unlock.rs",
+    b"base/helpers/src/ctrl_alt_del.rs",
+    b"base/helpers/src/root_helper/mod.rs",
+    b"base/helpers/src/shell_connect.rs",
+    b"base/helpers/src/unlock.rs",
+    b"base/launcher/src/accessibility_bus.rs",
+    b"base/notify/src/main.rs",
+    b"base/person/src/account.rs",
+    b"base/person/src/app_environment.rs",
+    b"compositor/src/ask/mod.rs",
+    b"compositor/src/policy.rs",
+    b"libs/crowbar-actions/src/windows/door.rs",
+    b"libs/crowbar-ipc/src/root_helper.rs",
+    b"libs/crowbar-ipc/src/settings_bridge.rs",
+    b"libs/crowbar-protocol/src/launcher.rs",
+    b"libs/crowbar-protocol/src/lever/desktop.rs",
+    b"libs/crowbar-protocol/src/notifications.rs",
+    b"libs/crowbar-theme/src/builtin.rs",
+}
+
+# Base's image carries the stub model for its boot check, though the file lives with the lab's scripts.
+BOOT_CHECK_INPUTS = (b"lab/void/stub_model.py",)
 
 
 def sanitize(path_bytes):
@@ -81,22 +133,31 @@ def is_doc(path_bytes):
     )
 
 
+def is_program_by_its_place(path_bytes):
+    """Whether Cargo takes this file as a program with no manifest naming
+    it. Base's Python tests list every program Cargo builds."""
+    return b"/src/bin/" in path_bytes
+
+
 def load_workspace_graph(repo_root):
     """Read root Cargo.toml and member Cargo.tomls to map paths, deps, and GPUI usage."""
     root_manifest = repo_root / "Cargo.toml"
     if not root_manifest.exists():
-        return {}, {}, set(), set()
+        return {}, {}, set()
 
     workspace = tomllib.loads(root_manifest.read_text()).get("workspace", {})
     members = workspace.get("members", [])
+    shared_deps = workspace.get("dependencies", {})
 
     dir_to_pkg = {}
     pkg_to_dir = {}
     raw_manifests = {}
-    for member in members:
-        manifest_path = repo_root / member / "Cargo.toml"
+    member_dirs = sorted({path for member in members for path in repo_root.glob(member)})
+    for member_dir in member_dirs:
+        manifest_path = member_dir / "Cargo.toml"
         if not manifest_path.exists():
             continue
+        member = member_dir.relative_to(repo_root).as_posix()
         data = tomllib.loads(manifest_path.read_text())
         pkg = data.get("package", {}).get("name")
         if not pkg:
@@ -112,12 +173,18 @@ def load_workspace_graph(repo_root):
 
     for pkg, data in raw_manifests.items():
         all_deps = {}
-        for section in ("dependencies", "dev-dependencies", "build-dependencies"):
-            all_deps.update(data.get(section, {}))
+        tables = [data, *(t for t in data.get("target", {}).values() if isinstance(t, dict))]
+        for table in tables:
+            for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                all_deps.update(table.get(section, {}))
         for dep_key, spec in all_deps.items():
+            if isinstance(spec, dict) and spec.get("workspace"):
+                spec = shared_deps.get(dep_key, spec)
             dep_name = spec.get("package", dep_key) if isinstance(spec, dict) else dep_key
             if dep_name in ("gpui-pre", "gpui-pre-platform", "gpui-pre-linux", "gpui-pre-wgpu"):
                 direct_gpui.add(pkg)
+            if dep_name == pkg:
+                continue
             if dep_name in rev_deps:
                 rev_deps[dep_name].add(pkg)
             elif isinstance(spec, dict) and "path" in spec:
@@ -131,10 +198,6 @@ def load_workspace_graph(repo_root):
                 elif rel == "compositor/wire":
                     rev_deps["fulcrum-wire"].add(pkg)
 
-    # crowbar-agent integration tests spawn crowbar-lever and crowbar-stub-harness binaries.
-    if "crowbar-lever" in rev_deps and "crowbar-agent" in rev_deps:
-        rev_deps["crowbar-lever"].add("crowbar-agent")
-
     gpui_pkgs = set()
     queue = deque(direct_gpui)
     while queue:
@@ -146,8 +209,7 @@ def load_workspace_graph(repo_root):
             if dependent not in gpui_pkgs:
                 queue.append(dependent)
 
-    boot_pkgs = set(pkg_to_dir)
-    return dir_to_pkg, rev_deps, gpui_pkgs, boot_pkgs
+    return dir_to_pkg, rev_deps, gpui_pkgs
 
 
 def transitive_dependents(seeds, rev_deps):
@@ -193,7 +255,7 @@ def changed_files(repo_root, env):
 
 
 def classify(repo_root, env):
-    dir_to_pkg, rev_deps, gpui_pkgs, _ = load_workspace_graph(repo_root)
+    dir_to_pkg, rev_deps, gpui_pkgs = load_workspace_graph(repo_root)
     all_pkgs = set(dir_to_pkg.values())
     non_gpui_all = sorted(all_pkgs - gpui_pkgs)
     gpui_all = sorted(gpui_pkgs)
@@ -219,15 +281,22 @@ def classify(repo_root, env):
     lab_scripts = False
     compositor = False
     boot = False
-    parity_touched = False
+    contract_readers = set()
     seed_pkgs = set()
     logs = []
 
     for f in paths:
         if is_doc(f):
+            readers = all_pkgs.intersection(DOCS_TESTS_READ.get(f, ()))
+            if readers:
+                logs.append(f"read by tests: {sanitize(f)}")
+                code = True
+                seed_pkgs.update(readers)
             continue
         logs.append(f"code: {sanitize(f)}")
         code = True
+        if f in SCRIPT_TEST_SOURCES:
+            lab_scripts = True
 
         matched = False
 
@@ -240,11 +309,37 @@ def classify(repo_root, env):
         if f in BOOT_ROOT_EXACT:
             boot = True
 
+        if f in (b"rustfmt.toml", b"clippy.toml", b"compositor/deny.toml", b"compositor/clippy.toml"):
+            if f in (b"rustfmt.toml", b"clippy.toml") and "xtask" in all_pkgs:
+                seed_pkgs.add("xtask")
+            compositor = True
+            matched = True
+
+        if f == b"deny.toml":
+            if "xtask" in all_pkgs:
+                seed_pkgs.add("xtask")
+            matched = True
+
+        if f == b"Cargo.toml" or f.endswith(b"/Cargo.toml"):
+            if "xtask" in all_pkgs:
+                seed_pkgs.add("xtask")
+            lab_scripts = True
+
+        if is_program_by_its_place(f):
+            lab_scripts = True
+
         if f == b".github/workflows/compositor.yml" or f.startswith(b"compositor/"):
             compositor = True
             boot = True
-            if f.startswith(b"compositor/wire/") or f.startswith(b"compositor/protocols/"):
+            if f.startswith((b"compositor/wire/", b"compositor/protocols/")) or f == b"compositor/Cargo.toml":
                 seed_pkgs.add("fulcrum-wire")
+            known_contract = False
+            for contract, readers in CONTRACT_READERS.items():
+                if f.startswith(contract):
+                    contract_readers.update(readers)
+                    known_contract = True
+            if f.startswith(CONTRACTS) and not known_contract:
+                lab_scripts = True
             matched = True
 
         if any(f.startswith(prefix) for prefix in GPUI_PATCH_PREFIXES):
@@ -267,14 +362,19 @@ def classify(repo_root, env):
             boot = True
             matched = True
 
+        if f in BOOT_CHECK_INPUTS:
+            boot = True
+
+        seed_pkgs.update(all_pkgs.intersection(EMBEDDED_READERS.get(f, ())))
+        for prefix, readers in TEST_READ_PREFIXES.items():
+            if f.startswith(prefix):
+                seed_pkgs.update(all_pkgs.intersection(readers))
+
         for prefix, pkg in member_prefixes:
             if f.startswith(prefix):
                 seed_pkgs.add(pkg)
-                if pkg in PARITY_SCANNED_APPS and not any(
-                    f.startswith(p) for p in GPUI_PATCH_PREFIXES
-                ):
-                    parity_touched = True
-                boot = True
+                if pkg != "xtask":
+                    boot = True
                 matched = True
                 break
 
@@ -284,8 +384,7 @@ def classify(repo_root, env):
             seed_pkgs |= all_pkgs
 
     affected = transitive_dependents(seed_pkgs, rev_deps)
-    if parity_touched and "crowbar-actions" in all_pkgs:
-        affected.add("crowbar-actions")
+    affected |= all_pkgs.intersection(contract_readers)
     rust_pkgs = sorted(affected - gpui_pkgs)
     iface_pkgs = sorted(affected & gpui_pkgs)
 

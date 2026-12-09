@@ -6,9 +6,9 @@ use std::fs::{self, File};
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-pub const MAX_PIXELS: u64 = 40_000_000;
-pub const MAX_SIDE: u32 = 16_384;
-pub const MAX_FILE_BYTES: u64 = 64 << 20;
+pub(crate) const MAX_PIXELS: u64 = 40_000_000;
+pub(crate) const MAX_SIDE: u32 = 16_384;
+pub(crate) const MAX_FILE_BYTES: u64 = 64 << 20;
 const HEADER_BYTES: u64 = 256 << 10;
 const MAX_SVG_BYTES: u64 = 4 << 20;
 const MAX_DECODE_BYTES: u64 = 160 << 20;
@@ -19,12 +19,12 @@ const MAX_SVG_SEGMENTS: usize = 200_000;
 const MAX_SVG_DEPTH: usize = 128;
 
 #[derive(Debug)]
-pub struct LoadedImage {
-    pub width: u32,
-    pub height: u32,
+pub(crate) struct LoadedImage {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
     /// Straight-alpha RGBA8 pixels, with the file's EXIF orientation applied.
-    pub rgba: Vec<u8>,
-    pub metadata: Vec<(String, String)>,
+    pub(crate) rgba: Vec<u8>,
+    pub(crate) metadata: Vec<(String, String)>,
 }
 
 /// Open first and then inspect the descriptor, so replacing a regular path with
@@ -39,7 +39,7 @@ fn open_regular(path: &Path) -> Result<File, String> {
         })
 }
 
-pub fn check_dimensions(width: u32, height: u32) -> Result<(), String> {
+pub(crate) fn check_dimensions(width: u32, height: u32) -> Result<(), String> {
     if width == 0
         || height == 0
         || width > MAX_SIDE
@@ -60,31 +60,40 @@ fn limits() -> image::Limits {
     limits
 }
 
-fn reader(bytes: &[u8]) -> Result<ImageReader<Cursor<&[u8]>>, String> {
+struct BoundedReader<'a> {
+    reader: ImageReader<Cursor<&'a [u8]>>,
+    format: ImageFormat,
+}
+
+fn reader(bytes: &[u8]) -> Result<BoundedReader<'_>, String> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| format!("Cannot read image header: {e}"))?;
-    if !matches!(
-        reader.format(),
-        Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Bmp | ImageFormat::Tiff)
-    ) {
-        return Err("Supported images are PNG, JPEG, WebP, BMP, TIFF, and SVG.".into());
-    }
+    let format = reader
+        .format()
+        .filter(|f| {
+            matches!(
+                f,
+                ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Bmp | ImageFormat::Tiff
+            )
+        })
+        .ok_or_else(|| "Supported images are PNG, JPEG, WebP, BMP, TIFF, and SVG.".to_string())?;
     reader.limits(limits());
-    Ok(reader)
+    Ok(BoundedReader { reader, format })
 }
 
 /// Inspect at most 256 KiB; this function never decodes a pixel buffer.
-pub fn header_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
+pub(crate) fn header_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
     let head = &bytes[..bytes.len().min(HEADER_BYTES as usize)];
     let dimensions = reader(head)?
+        .reader
         .into_dimensions()
         .map_err(|e| format!("Cannot safely read image dimensions from its header: {e}"))?;
     check_dimensions(dimensions.0, dimensions.1)?;
     Ok(dimensions)
 }
 
-pub fn load_image(path: &Path) -> Result<LoadedImage, String> {
+pub(crate) fn load_image(path: &Path) -> Result<LoadedImage, String> {
     let mut file = open_regular(path)?;
     if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg")) {
         let mut bytes = Vec::new();
@@ -111,8 +120,7 @@ pub fn load_image(path: &Path) -> Result<LoadedImage, String> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err("This image exceeds the 64 MiB file limit.".into());
     }
-    let reader = reader(&bytes)?;
-    let format = reader.format().expect("reader() permits only known formats");
+    let BoundedReader { reader, format } = reader(&bytes)?;
     let mut decoder = reader.into_decoder().map_err(|e| format!("Cannot decode image: {e}"))?;
     // Re-validate full bytes and bit depth in case the file changed after the header read.
     check_dimensions(decoder.dimensions().0, decoder.dimensions().1)?;
@@ -196,7 +204,7 @@ fn load_svg(bytes: &[u8]) -> Result<LoadedImage, String> {
     };
     options
         .fontdb_mut()
-        .load_font_data(include_bytes!("../../../libs/crowbar-ui/fonts/Manrope-Regular.ttf").to_vec());
+        .load_font_data(crowbar_ui::MANROPE_REGULAR_TTF.to_vec());
     options.font_family = "Manrope".into();
     let text = std::str::from_utf8(bytes).map_err(|_| "SVG must be UTF-8 text.")?;
     if text.contains("<!DOCTYPE") {
@@ -286,7 +294,7 @@ fn validate_svg_render_tree(tree: &resvg::usvg::Tree) -> Result<(), String> {
     Ok(())
 }
 
-pub fn is_image_path(path: &Path) -> bool {
+pub(crate) fn is_image_path(path: &Path) -> bool {
     path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
         matches!(
             ext.to_ascii_lowercase().as_str(),
@@ -296,7 +304,7 @@ pub fn is_image_path(path: &Path) -> bool {
 }
 
 /// Deterministic filesystem-name order, preserving paths that are not UTF-8.
-pub fn sibling_images(path: &Path) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn sibling_images(path: &Path) -> Result<Vec<PathBuf>, String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -318,9 +326,9 @@ pub fn sibling_images(path: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ViewState {
-    pub zoom: f32,
-    pub quarter_turns: u8,
+pub(crate) struct ViewState {
+    pub(crate) zoom: f32,
+    pub(crate) quarter_turns: u8,
 }
 
 impl Default for ViewState {
@@ -333,21 +341,21 @@ impl Default for ViewState {
 }
 
 impl ViewState {
-    pub fn actual_size(&mut self) {
+    pub(crate) fn actual_size(&mut self) {
         self.zoom = 1.0;
     }
 
-    pub fn zoom_by(&mut self, factor: f32) {
+    pub(crate) fn zoom_by(&mut self, factor: f32) {
         if factor.is_finite() && factor > 0.0 {
             self.zoom = (self.zoom * factor).clamp(0.01, 16.0);
         }
     }
 
-    pub fn rotate_clockwise(&mut self) {
+    pub(crate) fn rotate_clockwise(&mut self) {
         self.quarter_turns = (self.quarter_turns + 1) % 4;
     }
 
-    pub fn displayed_dimensions(&self, image: (u32, u32)) -> (f32, f32) {
+    pub(crate) fn displayed_dimensions(&self, image: (u32, u32)) -> (f32, f32) {
         let (width, height) = if self.quarter_turns.is_multiple_of(2) {
             image
         } else {
@@ -356,7 +364,7 @@ impl ViewState {
         (width as f32 * self.zoom, height as f32 * self.zoom)
     }
 
-    pub fn fit(&mut self, image: (u32, u32), viewport: (f32, f32)) {
+    pub(crate) fn fit(&mut self, image: (u32, u32), viewport: (f32, f32)) {
         if image.0 == 0
             || image.1 == 0
             || !viewport.0.is_finite()
@@ -376,7 +384,6 @@ impl ViewState {
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
 
     #[test]
@@ -418,9 +425,10 @@ mod tests {
         symlink("/dev/zero", &link).unwrap();
         assert!(load_image(&link).unwrap_err().contains("regular files"));
         let fifo = dir.path().join("pipe.png");
-        let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
-        // SAFETY: CString provides a live NUL-terminated filename.
-        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::from_raw_mode(0o600)),
+            Ok(())
+        );
         assert!(load_image(&fifo).unwrap_err().contains("regular files"));
     }
 

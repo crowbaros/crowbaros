@@ -1,0 +1,237 @@
+use fulcrum_wire::protocol::wayland::wl_keyboard;
+
+use crate::{
+    State,
+    model::{human_holds::HumanInput, shares::InputSource},
+    seat::{
+        ALT, CTRL, ENTER, KEY_0, KEY_1, KEY_9, KEY_DOWN, KEY_ESC, KEY_F, KEY_L, KEY_LEFT, KEY_PRINT, KEY_RIGHT, KEY_S,
+        KEY_SPACE, KEY_UP, KEY_W, MODIFIERS, SHIFT, SUPER, media_key_event,
+    },
+};
+
+impl State {
+    /// Every key from every backend enters here: the evdev code, whether it
+    /// went down, and the time in milliseconds.
+    ///
+    /// Every chord with Super belongs to the compositor and is never sent to
+    /// a client (ADR 0020): a key pressed while Super is held is taken here,
+    /// with its release. Super is the physical key, whatever the keymap
+    /// says.
+    pub fn handle_key(&mut self, key: u32, pressed: bool, time: u32) {
+        self.handle_key_from(InputSource::Human, key, pressed, time);
+    }
+
+    /// Like [`State::handle_key`], tagging whether the event came from a real
+    /// human input device or synthetic Agent input (ADR 0044).
+    pub fn handle_key_from(&mut self, source: InputSource, key: u32, pressed: bool, time: u32) {
+        if source == InputSource::Human {
+            self.input_seen();
+            // Record human key release before any early return below can drop it.
+            if !pressed {
+                self.note_human_release(HumanInput::Key(key));
+                self.note_person_key_up(key);
+            }
+        }
+        // Track solitary Super press/release to trigger the shell launcher.
+        if SUPER.contains(&key) {
+            if pressed {
+                self.seat.super_pressed();
+            } else if self.seat.take_super_alone() && !self.locked() && !self.ask_takes_keyboard() {
+                self.control_event("launcher");
+            }
+        } else if pressed {
+            self.seat.clear_super_alone();
+        }
+        if !pressed && self.seat.release_withheld_key(key) {
+            return;
+        }
+        // Trusted asks capture all real human keyboard input exclusively without leaking keys underneath (ADR 0054).
+        let held = |keys: &[u32; 2]| self.seat.any_key_held(keys);
+        // Let Super chords through over a thread ask so the human can dismiss or switch away from the Agent surface.
+        let thread_ask_lets_super = self.ask_is_threads() && held(&SUPER) && !MODIFIERS.contains(&key);
+        if self.ask_takes_keyboard() && !thread_ask_lets_super {
+            if source != InputSource::Human {
+                return;
+            }
+            if !pressed {
+                // Process key releases during an ask in seat/keymap state so keys do not stick afterward.
+                self.seat.release_held_key_during_ask(key);
+                return;
+            }
+            if pressed && ENTER.contains(&key) && held(&CTRL) && held(&ALT) {
+                self.seat.withhold_key(key);
+                self.ask_try_confirm();
+                return;
+            }
+            let super_held = held(&SUPER);
+            if pressed && super_held && key == KEY_L {
+                self.seat.withhold_key(key);
+                self.lock("key");
+                return;
+            }
+            if pressed && super_held && key == KEY_ESC {
+                self.seat.withhold_key(key);
+                self.trigger_global_stop_from_key();
+                return;
+            }
+            if pressed && key == KEY_ESC && !super_held {
+                self.seat.withhold_key(key);
+                self.ask_refuse();
+                return;
+            }
+            if pressed && !super_held && !held(&CTRL) && !held(&ALT) && self.ask_handle_scroll_key(key) {
+                self.seat.withhold_key(key);
+                return;
+            }
+            if MODIFIERS.contains(&key) {
+                self.seat.press_modifier_during_ask(key);
+                return;
+            }
+            self.seat.withhold_key(key);
+            return;
+        }
+        if pressed && (key == KEY_PRINT || (key == KEY_S && held(&SUPER) && held(&SHIFT))) {
+            if self.seat.withhold_key(key) && source == InputSource::Human && !self.locked() {
+                self.control_event("screenshot");
+            }
+            return;
+        }
+        // Swallow Ctrl+Alt+Enter even without an ask so it never leaks to clients or prematurely confirms a thread ask.
+        if pressed && ENTER.contains(&key) && held(&CTRL) && held(&ALT) {
+            self.seat.withhold_key(key);
+            return;
+        }
+        // Intercept hardware media and brightness keys for the shell OSD without leaking to focused clients.
+        if pressed && let Some(event) = media_key_event(key) {
+            self.seat.withhold_key(key);
+            if !self.locked() {
+                self.control_event(event);
+            }
+            return;
+        }
+        let super_held = self.seat.any_key_held(&SUPER);
+        if pressed && super_held && !MODIFIERS.contains(&key) {
+            self.seat.withhold_key(key);
+            // While locked, the chord is taken and does nothing.
+            if !self.locked() {
+                let shift = self.seat.any_key_held(&SHIFT);
+                self.compositor_key(key, shift);
+            }
+            return;
+        }
+        let changed = self.seat.update_key(key, pressed);
+        let is_modifier = MODIFIERS.contains(&key);
+        let Some(focus) = self.seat.keyboard_focus() else {
+            self.note_seat_input(source, None, pressed, is_modifier);
+            return;
+        };
+        if source == InputSource::Human {
+            if pressed && !SUPER.contains(&key) && !super_held {
+                self.note_human_window_press(focus, Some(HumanInput::Key(key)));
+                // Record keys delivered to a window or shell layer as typing (ADR 0057).
+                self.note_person_typed(key);
+            }
+            self.ensure_human_keyboard_focus(focus);
+        }
+        self.note_seat_input(source, Some(focus), pressed, is_modifier);
+        let Some(client_id) = self.surface(focus).map(|surface| surface.client) else {
+            return;
+        };
+        let serial = self.next_serial();
+        if source == InputSource::Human {
+            self.record_human_serial(serial);
+        }
+        let modifiers = self.seat.modifiers();
+        let state = if pressed {
+            wl_keyboard::key_state::PRESSED
+        } else {
+            wl_keyboard::key_state::RELEASED
+        };
+        for keyboard in self.objects_of(client_id, true) {
+            if let Some(client) = self.client_mut(client_id) {
+                client.send(
+                    keyboard,
+                    wl_keyboard::Event::Key {
+                        serial,
+                        time,
+                        key,
+                        state,
+                    },
+                );
+                if changed {
+                    client.send(
+                        keyboard,
+                        wl_keyboard::Event::Modifiers {
+                            serial,
+                            mods_depressed: modifiers.depressed,
+                            mods_latched: modifiers.latched,
+                            mods_locked: modifiers.locked,
+                            group: modifiers.group,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    pub(crate) fn close_focused_window(&mut self) {
+        if let Some(window) = self.focused_window() {
+            self.close_toplevel(window);
+        }
+    }
+
+    /// A chord with Super: one of the compositor's keys.
+    ///
+    /// | Chord | What it does |
+    /// | --- | --- |
+    /// | Super+1 to Super+9 | Shows that workspace |
+    /// | Super+Shift+1 to Super+Shift+9 | Moves the window with the keyboard there |
+    /// | Super+W, with or without another modifier | Asks the window with the keyboard to close |
+    /// | Super+Up | Maximizes the window with the keyboard, or restores it |
+    /// | Super+F | Makes it fullscreen, or restores it |
+    /// | Super+Left, Super+Right | Snaps it to that half, or restores it |
+    /// | Super+Down | Restores it |
+    /// | Super+L | Locks the desktop |
+    /// | Super+V | Toggles the shell clipboard history |
+    /// | Super+. | Toggles the shell character picker |
+    /// | Super+Space | The summon gesture: tells the shell (see `agent.rs`) |
+    /// | Super+Escape | Stops all Agent input across every window and tells the shell (`stop_agent`) |
+    ///
+    /// Super tapped alone, pressed and let go with nothing else between,
+    /// asks the shell for its launcher (see `handle_key`). Every other chord
+    /// with Super is taken and does nothing yet.
+    pub(crate) fn compositor_key(&mut self, key: u32, shift: bool) {
+        use crate::model::modes::Mode;
+        match key {
+            KEY_ESC => return self.trigger_global_stop_from_key(),
+            KEY_L => return self.lock("key"),
+            KEY_SPACE => return self.summon(),
+            KEY_W => return self.close_focused_window(),
+            47 => return self.control_event("clipboard"),  // Super+V
+            52 => return self.control_event("characters"), // Super+.
+            KEY_UP => return self.toggle_mode(Mode::Maximized),
+            KEY_F => return self.toggle_mode(Mode::Fullscreen),
+            KEY_LEFT => return self.toggle_mode(Mode::Left),
+            KEY_RIGHT => return self.toggle_mode(Mode::Right),
+            KEY_DOWN => return self.toggle_mode(Mode::Floating),
+            _ => {}
+        }
+        if key == KEY_0 {
+            if shift && let Some(window) = self.focused_window() {
+                let _ = self.return_window(window);
+            }
+            return;
+        }
+        if !(KEY_1..=KEY_9).contains(&key) {
+            return;
+        }
+        let workspace = key - KEY_1 + 1;
+        if !shift {
+            self.show_workspace(workspace);
+            return;
+        }
+        if let Some(window) = self.focused_window() {
+            self.move_to_workspace(window, workspace);
+        }
+    }
+}

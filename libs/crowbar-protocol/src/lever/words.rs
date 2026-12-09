@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: MIT
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
+
+macro_rules! wire_word {
+    (
+        $(#[$meta:meta])*
+        $name:ident { $( $(#[$variant_meta:meta])* $variant:ident => $word:literal ),+ $(,)? }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+        pub enum $name {
+            $( $(#[$variant_meta])* $variant, )+
+            /// A word this build does not know, kept as it came. Read a word
+            /// with `From`, which never puts a known word here.
+            Other(String),
+        }
+
+        impl $name {
+            /// Every word this build knows, in the order they are declared.
+            pub const KNOWN: &'static [Self] = &[ $( Self::$variant, )+ ];
+
+            /// The word as it is on the wire.
+            pub fn as_str(&self) -> &str {
+                match self {
+                    $( Self::$variant => $word, )+
+                    Self::Other(word) => word,
+                }
+            }
+        }
+
+        impl From<&str> for $name {
+            fn from(word: &str) -> Self {
+                match word {
+                    $( $word => Self::$variant, )+
+                    _ => Self::Other(word.to_string()),
+                }
+            }
+        }
+
+        impl From<String> for $name {
+            fn from(word: String) -> Self {
+                match word.as_str() {
+                    $( $word => Self::$variant, )+
+                    _ => Self::Other(word),
+                }
+            }
+        }
+
+        impl From<$name> for String {
+            fn from(word: $name) -> Self {
+                match word {
+                    $name::Other(word) => word,
+                    known => known.as_str().to_string(),
+                }
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(self.as_str())
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                String::deserialize(deserializer).map(Self::from)
+            }
+        }
+    };
+}
+
+wire_word! {
+    /// Why Lever refused a request: the `code` of an `error` or
+    /// `thread-refused` reply.
+    ErrorCode {
+        AlreadyExists => "already-exists",
+        Cancelled => "cancelled",
+        /// What a refusal that names no code is read as.
+        Error => "error",
+        HarnessError => "harness-error",
+        InstanceOff => "instance-off",
+        InstanceRemoved => "instance-removed",
+        InvalidAnswer => "invalid-answer",
+        InvalidEffort => "invalid-effort",
+        InvalidMode => "invalid-mode",
+        InvalidModel => "invalid-model",
+        InvalidRequest => "invalid-request",
+        KeyringError => "keyring-error",
+        Locked => "locked",
+        NeedsHistory => "needs-history",
+        NoHarness => "no-harness",
+        NoInstance => "no-instance",
+        NoModel => "no-model",
+        NoQueued => "no-queued",
+        NoRequest => "no-request",
+        NoThread => "no-thread",
+        NoWait => "no-wait",
+        NotInstalled => "not-installed",
+        NotShared => "not-shared",
+        ProjectError => "project-error",
+        Refused => "refused",
+        SettingsError => "settings-error",
+        ShareFailed => "share-failed",
+        StorageError => "storage-error",
+        SubagentAsks => "subagent-asks",
+        Unauthorized => "unauthorized",
+        Unsupported => "unsupported",
+        UnsupportedVersion => "unsupported-version",
+        Working => "working",
+    }
+}
+
+wire_word! {
+    /// What began a turn that the person's own message did not: the `origin`
+    /// of a turn and of its `message` event. A turn the person began has none.
+    TurnOrigin {
+        /// The harness began the turn itself, as when a subagent's report
+        /// wakes its thread.
+        Harness => "harness",
+        /// A wait the thread set came (ADR 0052).
+        Wait => "wait",
+    }
+}
+
+wire_word! {
+    /// Where a turn is: the `state` of a turn in a `resumed` reply.
+    TurnState {
+        Working => "working",
+        Done => "done",
+        Failed => "failed",
+        /// The person stopped it.
+        Stopped => "stopped",
+        /// Lever or its harness went away while it worked.
+        Interrupted => "interrupted",
+    }
+}
+
+wire_word! {
+    /// Where an act is: the `state` of an act in a turn, in a subagent, and
+    /// of an `act` or `subagent-act` event.
+    ActState {
+        Pending => "pending",
+        Working => "working",
+        Done => "done",
+        Failed => "failed",
+    }
+}
+
+wire_word! {
+    /// Where a request is: the `state` of a request in a turn and of a
+    /// `request` event.
+    RequestState {
+        /// It waits for the person.
+        Waiting => "waiting",
+        Answered => "answered",
+        /// The harness took it back, or its turn ended.
+        Withdrawn => "withdrawn",
+    }
+}
+
+wire_word! {
+    /// Where a share request is: the `state` of a share request in a turn
+    /// and of a `share-request` event.
+    ShareRequestState {
+        /// It waits for the person.
+        Waiting => "waiting",
+        Answered => "answered",
+        /// Lever took it back before the person answered.
+        Withdrawn => "withdrawn",
+    }
+}
+
+wire_word! {
+    /// Where a message sent while a turn worked is: the `state` of a queued
+    /// message in a turn and of a `queued` event.
+    QueuedState {
+        /// It waits behind the turn.
+        Queued => "queued",
+        /// The harness was asked to take it into the turn, and has yet to
+        /// answer.
+        Steering => "steering",
+        /// Lever is beginning its turn.
+        Going => "going",
+        /// A Stop dropped it.
+        Dropped => "dropped",
+        /// It went as a turn of its own.
+        Sent => "sent",
+        /// The person took it back.
+        Removed => "removed",
+    }
+}
+
+wire_word! {
+    /// Where a subagent is: the `state` of a subagent in a turn and of a
+    /// `subagent` event.
+    SubagentState {
+        Working => "working",
+        Done => "done",
+        Failed => "failed",
+        /// The person stopped its thread.
+        Stopped => "stopped",
+        /// Lever or its harness went away while it worked.
+        Interrupted => "interrupted",
+    }
+}
+
+wire_word! {
+    /// Where a thread is, in the thread list: `working` while a turn or a
+    /// subagent of it works, and otherwise where its newest turn is.
+    ThreadState {
+        /// The thread has no turn yet.
+        Idle => "idle",
+        Working => "working",
+        Done => "done",
+        Failed => "failed",
+        Stopped => "stopped",
+        Interrupted => "interrupted",
+    }
+}
+
+impl From<&TurnState> for ThreadState {
+    fn from(state: &TurnState) -> Self {
+        Self::from(state.as_str())
+    }
+}

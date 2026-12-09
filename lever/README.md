@@ -21,22 +21,59 @@ and stops after at most 30 seconds idle.
 
 This workspace also holds:
 
-- `crowbar-stub-harness` (`src/bin/stub_harness.rs`): a scripted ACP v1 stub
-  harness in Rust for Lever's and `crowbar-agent`'s tests.
-- `crowbar-stub-claude` (`src/bin/stub_claude.rs`): a scripted Claude Code
-  `stream-json` stdio stub binary for `lever`'s Claude Code integration tests
-  (`tests/claude_code.rs`).
+- `crowbar-stub-harness` (`examples/crowbar-stub-harness/`): a scripted ACP v1
+  stub harness in Rust for Lever's and `crowbar-agent`'s tests.
+- `crowbar-stub-claude` (`examples/crowbar-stub-claude.rs`): a scripted Claude
+  Code `stream-json` stdio stub for `lever`'s Claude Code integration tests
+  (`tests/suite/claude_code.rs`).
+- `crowbar-tree-driver` (`src/bin/tree_driver/`): Lever's tree bridge alone,
+  for the lab's compositor check. Only an image built with the lab account
+  holds it.
 - [`client/`](client/README.md) (`crowbar-agent`): the person's terminal client
   of Lever's person socket.
 
 ## Build and test
 
-From this directory (builds and tests both `crowbar-lever` and `crowbar-agent`):
+From this directory (builds and tests `crowbar-lever`, and the terminal client as a program against it; the client's own unit tests are `cargo test -p crowbar-agent`):
 
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+```
+
+The integration tests are three programs under `tests/`:
+
+- `tests/suite/` (`--test suite`) starts `crowbar-lever` and the stubs as
+  processes and speaks to Lever over its sockets. No test there runs code of
+  Lever's library that waits for the test program's children.
+- `tests/in_process/` (`--test in_process`) runs Lever's `Service` in the
+  test's own process, against fake harnesses and a real database. That
+  service waits for every ended child of its process that it did not start,
+  so no test there starts a process of its own.
+- `tests/terminal_client.rs` (`--test terminal_client`) runs the terminal
+  client against `crowbar-lever` and `crowbar-stub-harness` over a real
+  person socket.
+
+Each of the first two has a test that holds it to its rule, so a test that
+starts a process is one of `tests/suite/` and a test that runs Lever's own
+service is one of `tests/in_process/`. `tests/shared/` holds what both use:
+the stand-in root helper, the `crowbar` command with one action of each
+kind, and the temporary folder.
+
+What only the tests use of Lever's library is behind its `test-support`
+feature. The tests turn it on through the package's dev-dependency on itself,
+and Base builds Lever without it.
+
+The two stubs and `terminal-client` are Cargo examples of this package, so no
+build of Lever's programs makes them. `cargo test` builds them into
+`target/<profile>/examples/`, where the tests start them. A run of one test
+target alone (`cargo test --test suite`) does not rebuild them, and a test
+that finds one older than its source stops and names this command, which
+rebuilds all three:
+
+```sh
+cargo build --locked -p crowbar-lever --examples
 ```
 
 ## Invocation
@@ -85,11 +122,20 @@ Harness instances are never passed on Lever's command line.
   Claude Code (`id: "claude-code"`, `kind: "claude-code"`,
   `~/.local/bin/claude`, listed and off). Built-in instances can be edited,
   switched off, or reset to defaults, and can never be removed.
-- **Kinds.** Lever currently runs `opencode` (OpenCode over ACP with its
-  config/discovery extensions), `claude-code` (Claude Code over its native
-  `stream-json` stdio protocol in [`src/claude/`](src/claude/mod.rs),
+- **Kinds.** Lever runs `opencode` (OpenCode over ACP with its
+  config/discovery extensions, in [`src/opencode/`](src/opencode/mod.rs)),
+  `claude-code` (Claude Code over its native `stream-json` stdio protocol in
+  [`src/claude/`](src/claude/mod.rs),
   [ADR 0064](../docs/adr/0064-lever-drives-claude-code-through-the-json-it-speaks.md)),
-  and `acp` (any generic ACP v1 command).
+  and `acp` (any generic ACP v1 command, in [`src/acp/`](src/acp/mod.rs)).
+  Each adapter owns a `HARNESS_SPEC` (`HarnessKindSpec` in
+  [`src/harness.rs`](src/harness.rs)) describing its defaults, sign-in and
+  version probes, title timing, startup sweep, and spawner;
+  [`src/factory.rs`](src/factory.rs) maps a `HarnessKind` (carried on
+  `HarnessConfig`) to its description and discoverer in one `match`
+  (`describe`, `ALL_HARNESS_SPECS`), while Lever's core asks that description
+  and names no kind or adapter module. Adding a kind takes an adapter module
+  with its `HARNESS_SPEC` and registering it in `src/factory.rs`.
 - **Multiple instances and OpenCode isolation.** Several instances — including
   several of the same kind — run concurrently. For an OpenCode instance given
   its own `config_dir`, Lever sets `OPENCODE_CONFIG_DIR=<config_dir>` along
@@ -195,9 +241,9 @@ share one pinned control group layout in [`libs/crowbar-ipc`](../libs/crowbar-ip
   (`.probe-<pid>`). Every valid thread ID round-trips losslessly through
   `/proc/<pid>/cgroup`.
 - **Shared parser**: callers outside Lever (such as the root helper) use
-  `crowbar_ipc::cgroup::thread_id_from_proc_cgroup` or
-  `crowbar_ipc::cgroup::thread_id_for_pid` (and their `*_under` variants for
-  tests running under a custom delegated subtree). The parser reads only the
+  `crowbar_ipc::cgroup::thread_id_from_proc_cgroup_under` or
+  `crowbar_ipc::cgroup::thread_id_for_pid_under`, each given the cgroup
+  subtree to look under (Lever's own, or a test's delegated one). The parser reads only the
   unified cgroup v2 (`0::`) line, returns `Some(thread_id)` for a process in
   `/crowbar-lever/threads/<thread_id>` or any safe nested subgroup under it, and
   returns `None` for `/crowbar-lever/lever`, any process outside Lever's
@@ -1137,13 +1183,16 @@ accessibility bus that Base keeps beside the session bus (#530).
   record keeps the share's metadata (`text/plain;tree;controls=N`) and none
   of the controls' text: any `<shared-…>` block in a tool's output is left
   out of the record, whatever the harness titled the call.
-- **`crowbar-lever tree-driver <fulcrum-agent-socket> <listen-socket>`** runs
-  the bridge alone, for the lab's compositor check, holding Lever's connection
-  to Fulcrum, and reads a window's tree when asked (`socket THREAD`,
-  `read THREAD WINDOW`, `context`, one JSON line each). Fulcrum takes one
-  connection of Lever's at a time, so it runs only where Lever's service does
-  not. Lever's own tests read no accessibility bus: the bridge is tested
-  against a fake bus, and the bus itself in the guest.
+- **`crowbar-tree-driver <fulcrum-agent-socket> <listen-socket>`**
+  (`src/bin/tree_driver/`) runs the bridge alone, for the lab's compositor
+  check, holding Lever's connection to Fulcrum, and reads a window's tree when
+  asked (`socket THREAD`, `read THREAD WINDOW`, `context`, one JSON line
+  each). It is a program of its own, which Base installs only in an image
+  built with the lab account: `crowbar-lever` has no such command, and a
+  person's image has no tree driver. Fulcrum takes one connection of Lever's
+  at a time, so it runs only where Lever's service does not. Lever's own tests
+  read no accessibility bus: the bridge is tested against a fake bus, and the
+  bus itself in the guest.
 
 ## Channels and framing
 

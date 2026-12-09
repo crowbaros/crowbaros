@@ -1,17 +1,19 @@
 //! Real Wayland clients for Lever's manager socket (`crowbar_agent_manager_v1`)
 //! and per-thread capture sockets (`ext_foreign_toplevel_list_v1`,
 //! `ext_image_capture_source_v1`, `ext_image_copy_capture_v1`).
-#![allow(dead_code)]
+#![allow(dead_code, reason = "not all integration binaries use every helper")]
 
 use std::{
     collections::BTreeMap,
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::fd::OwnedFd,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
+pub(crate) use fulcrum_wire::client::Global;
 use fulcrum_wire::{
-    ArgReader, ArgWriter, Connection, ConnectionError, DynamicNewId, Encode, Incoming, NewId, ObjectId,
+    ArgReader, ConnectionError, Encode, Incoming, NewId, ObjectId,
+    client::{self, Connect, DISPLAY_ID, Received, SendError, Session},
     protocol::{
         crowbar_agent_v1::{
             crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_tree_bridge_v1,
@@ -25,27 +27,20 @@ use fulcrum_wire::{
         ext_image_copy_capture_v1::{
             ext_image_copy_capture_frame_v1, ext_image_copy_capture_manager_v1, ext_image_copy_capture_session_v1,
         },
-        wayland::{wl_buffer, wl_callback, wl_display, wl_output, wl_registry, wl_shm, wl_shm_pool},
+        wayland::{wl_buffer, wl_callback, wl_display, wl_output, wl_shm, wl_shm_pool},
     },
 };
 use rustix::{
-    event::{PollFd, PollFlags, Timespec, poll},
     fs::{MemfdFlags, ftruncate, memfd_create},
     io::pread,
 };
 
-const DISPLAY_ID: u32 = 1;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[derive(Debug, Clone)]
-pub struct Global {
-    pub name: u32,
-    pub interface: String,
-    pub version: u32,
-}
+const FLUSH_SLICE: Duration = Duration::from_millis(50);
+const READ_SLICE: Duration = Duration::from_millis(25);
 
 #[derive(Debug)]
-pub enum WireFailure {
+pub(crate) enum WireFailure {
     Connection(ConnectionError),
     ProtocolError { object_id: u32, code: u32, message: String },
     Timeout(&'static str),
@@ -58,169 +53,102 @@ impl From<ConnectionError> for WireFailure {
     }
 }
 
+fn unsent(error: SendError) -> WireFailure {
+    match error {
+        SendError::TooLong(error) => panic!("encode wayland message: {error:?}"),
+        SendError::Connection(error) => WireFailure::Connection(error),
+    }
+}
+
 /// Low-level Wayland client connection using `fulcrum-wire`.
-pub struct RawWayland {
-    conn: Connection,
-    next_id: u32,
-    registry_id: u32,
-    pub globals: Vec<Global>,
+pub(crate) struct RawWayland {
+    session: Session,
 }
 
 impl RawWayland {
-    pub fn connect(path: &Path) -> Result<Self, WireFailure> {
-        let stream = UnixStream::connect(path).map_err(|e| WireFailure::Connection(ConnectionError::Io(e)))?;
-        let conn = Connection::new(stream).map_err(|e| WireFailure::Connection(ConnectionError::Io(e)))?;
-        let mut raw = Self {
-            conn,
-            next_id: 2,
-            registry_id: 0,
-            globals: Vec::new(),
-        };
-        let registry_id = raw.alloc_id();
-        raw.registry_id = registry_id;
-        raw.send(
-            DISPLAY_ID,
-            wl_display::Request::GetRegistry {
-                registry: NewId(registry_id),
-            },
-        )?;
+    pub(crate) fn connect(path: &Path) -> Result<Self, WireFailure> {
+        let stream =
+            client::connect(path, Connect::Blocking).map_err(|e| WireFailure::Connection(ConnectionError::Io(e)))?;
+        let session = Session::new(stream).map_err(|e| WireFailure::Connection(ConnectionError::Io(e)))?;
+        let mut raw = Self { session };
+        raw.session.get_registry().map_err(unsent)?;
+        raw.flush_blocking()?;
         Ok(raw)
     }
 
-    pub fn alloc_id(&mut self) -> u32 {
-        let id = self.next_id;
-        self.next_id += 1;
-        id
+    pub(crate) fn alloc_id(&mut self) -> u32 {
+        self.session.alloc_id()
     }
 
-    pub fn send(&mut self, object_id: u32, message: impl Encode) -> Result<(), WireFailure> {
-        let mut writer = ArgWriter::default();
-        let opcode = message.opcode();
-        message.encode(&mut writer);
-        let (bytes, fds) = writer.finish(object_id, opcode).expect("encode wayland message");
-        self.conn.queue(bytes, fds)?;
+    pub(crate) fn globals(&self) -> &[Global] {
+        self.session.globals()
+    }
+
+    pub(crate) fn send(&mut self, object_id: u32, message: impl Encode) -> Result<(), WireFailure> {
+        self.session.queue(object_id, message).map_err(unsent)?;
         self.flush_blocking()
     }
 
-    pub fn flush_blocking(&mut self) -> Result<(), WireFailure> {
-        let deadline = Instant::now() + DEFAULT_TIMEOUT;
-        while !self.conn.flush()? {
-            let now = Instant::now();
-            if now >= deadline {
-                return Err(WireFailure::Timeout("flush"));
-            }
-            let wait = (deadline - now).min(Duration::from_millis(50));
-            let mut fds = [PollFd::new(self.conn.stream(), PollFlags::OUT)];
-            let ts = Timespec {
-                tv_sec: wait.as_secs() as i64,
-                tv_nsec: wait.subsec_nanos() as i64,
-            };
-            let _ = poll(&mut fds, Some(&ts));
+    pub(crate) fn flush_blocking(&mut self) -> Result<(), WireFailure> {
+        if self
+            .session
+            .flush_before(Instant::now() + DEFAULT_TIMEOUT, FLUSH_SLICE)?
+        {
+            Ok(())
+        } else {
+            Err(WireFailure::Timeout("flush"))
         }
-        Ok(())
     }
 
-    pub fn next_event(&mut self, timeout: Duration) -> Result<Option<Incoming>, WireFailure> {
+    pub(crate) fn next_event(&mut self, timeout: Duration) -> Result<Option<Incoming>, WireFailure> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(msg) = self.conn.next_message().map_err(ConnectionError::Decode)? {
-                if msg.header.object == DISPLAY_ID {
-                    let mut reader = ArgReader::new(&msg.body, self.conn.fds());
-                    if let Ok(event) = wl_display::Event::decode(msg.header.opcode, &mut reader) {
-                        match event {
-                            wl_display::Event::Error {
-                                object_id,
-                                code,
-                                message,
-                            } => {
-                                return Err(WireFailure::ProtocolError {
-                                    object_id: object_id.0,
-                                    code,
-                                    message,
-                                });
-                            }
-                            wl_display::Event::DeleteId { .. } => continue,
-                        }
-                    }
-                }
-                if msg.header.object == self.registry_id {
-                    let mut reader = ArgReader::new(&msg.body, self.conn.fds());
-                    if let Ok(event) = wl_registry::Event::decode(msg.header.opcode, &mut reader) {
-                        match event {
-                            wl_registry::Event::Global {
-                                name,
-                                interface,
-                                version,
-                            } => {
-                                self.globals.push(Global {
-                                    name,
-                                    interface,
-                                    version,
-                                });
-                            }
-                            wl_registry::Event::GlobalRemove { name } => {
-                                self.globals.retain(|g| g.name != name);
-                            }
-                        }
-                        continue;
-                    }
-                }
-                return Ok(Some(msg));
-            }
-            if self.conn.fill()? > 0 {
-                continue;
-            }
-            let now = Instant::now();
-            if now >= deadline {
+            let Some(msg) = self.session.next_before(deadline, READ_SLICE)? else {
                 return Ok(None);
-            }
-            let wait = (deadline - now).min(Duration::from_millis(25));
-            let mut fds = [PollFd::new(self.conn.stream(), PollFlags::IN)];
-            let ts = Timespec {
-                tv_sec: wait.as_secs() as i64,
-                tv_nsec: wait.subsec_nanos() as i64,
             };
-            let _ = poll(&mut fds, Some(&ts));
+            match self.session.sort(msg) {
+                Received::Error(error) => {
+                    return Err(WireFailure::ProtocolError {
+                        object_id: error.object,
+                        code: error.code,
+                        message: error.message,
+                    });
+                }
+                Received::Handled => {}
+                Received::Unreadable(msg, _) | Received::Event(msg) => return Ok(Some(msg)),
+            }
         }
     }
 
-    pub fn bind_global(&mut self, interface: &'static str, max_version: u32) -> Result<u32, WireFailure> {
+    pub(crate) fn bind_global(&mut self, interface: &'static str, max_version: u32) -> Result<u32, WireFailure> {
         let global = self
-            .globals
-            .iter()
-            .find(|g| g.interface == interface)
-            .cloned()
+            .session
+            .global(interface)
             .ok_or(WireFailure::MissingGlobal(interface))?;
-        let id = self.alloc_id();
-        let version = global.version.min(max_version);
-        self.send(
-            self.registry_id,
-            wl_registry::Request::Bind {
-                name: global.name,
-                id: DynamicNewId {
-                    interface: global.interface,
-                    version,
-                    id,
-                },
-            },
-        )?;
+        let (name, version) = (global.name, global.version.min(max_version));
+        self.bind(name, interface, version)
+    }
+
+    fn bind(&mut self, name: u32, interface: &'static str, version: u32) -> Result<u32, WireFailure> {
+        let id = self.session.bind(name, interface, version).map_err(unsent)?;
+        self.flush_blocking()?;
         Ok(id)
     }
 
-    pub fn fds(&mut self) -> &mut std::collections::VecDeque<OwnedFd> {
-        self.conn.fds()
+    pub(crate) fn fds(&mut self) -> &mut std::collections::VecDeque<OwnedFd> {
+        self.session.fds()
     }
 }
 
 /// Handle for a per-thread socket created on Lever's Wayland manager connection.
 #[derive(Debug, Clone)]
-pub struct ThreadSocket {
+pub(crate) struct ThreadSocket {
     pub object_id: u32,
     pub path: PathBuf,
 }
 
 /// Lever's manager connection on `--agent-wayland-socket`.
-pub struct LeverWayland {
+pub(crate) struct LeverWayland {
     raw: RawWayland,
     manager_id: u32,
     context_id: Option<u32>,
@@ -233,7 +161,7 @@ pub struct LeverWayland {
 }
 
 impl LeverWayland {
-    pub fn connect(path: &Path) -> Result<Self, WireFailure> {
+    pub(crate) fn connect(path: &Path) -> Result<Self, WireFailure> {
         let mut raw = RawWayland::connect(path)?;
         let sync_id = raw.alloc_id();
         raw.send(
@@ -289,7 +217,7 @@ impl LeverWayland {
                     surface: (surface_width, surface_height),
                 }),
                 Ok(crowbar_agent_tree_bridge_v1::Event::Unwatch { window_id }) => {
-                    self.bridge_events.push(BridgeEvent::Unwatch { window_id })
+                    self.bridge_events.push(BridgeEvent::Unwatch { window_id });
                 }
                 Err(_) => {}
             }
@@ -298,10 +226,10 @@ impl LeverWayland {
         if let Some(slot) = self.updates.get_mut(&msg.header.object) {
             match crowbar_agent_tree_update_v1::Event::decode(msg.header.opcode, &mut reader) {
                 Ok(crowbar_agent_tree_update_v1::Event::Applied { nodes }) => {
-                    *slot = Some(UpdateOutcome::Applied(nodes))
+                    *slot = Some(UpdateOutcome::Applied(nodes));
                 }
                 Ok(crowbar_agent_tree_update_v1::Event::Refused { reason, message }) => {
-                    *slot = Some(UpdateOutcome::Refused(reason, message))
+                    *slot = Some(UpdateOutcome::Refused(reason, message));
                 }
                 Err(_) => {}
             }
@@ -311,14 +239,14 @@ impl LeverWayland {
     }
 
     /// Binds `crowbar_agent_tree_bridge_v1`, as Lever's bridge does.
-    pub fn bind_tree_bridge(&mut self) -> Result<(), WireFailure> {
+    pub(crate) fn bind_tree_bridge(&mut self) -> Result<(), WireFailure> {
         let id = self.raw.bind_global(crowbar_agent_tree_bridge_v1::NAME, 1)?;
         self.bridge_id = Some(id);
         self.roundtrip()
     }
 
     /// Destroys the tree bridge.
-    pub fn unbind_tree_bridge(&mut self) -> Result<(), WireFailure> {
+    pub(crate) fn unbind_tree_bridge(&mut self) -> Result<(), WireFailure> {
         if let Some(id) = self.bridge_id.take() {
             self.raw.send(id, crowbar_agent_tree_bridge_v1::Request::Destroy)?;
         }
@@ -326,13 +254,13 @@ impl LeverWayland {
     }
 
     /// What Fulcrum has told the bridge since this was last asked.
-    pub fn take_bridge_events(&mut self) -> Result<Vec<super::trees::BridgeEvent>, WireFailure> {
+    pub(crate) fn take_bridge_events(&mut self) -> Result<Vec<super::trees::BridgeEvent>, WireFailure> {
         self.roundtrip()?;
         Ok(std::mem::take(&mut self.bridge_events))
     }
 
     /// Gives Fulcrum one change to `window_id`'s tree, and its answer.
-    pub fn give_tree(
+    pub(crate) fn give_tree(
         &mut self,
         window_id: &str,
         nodes: &[super::trees::TreeNode],
@@ -343,7 +271,7 @@ impl LeverWayland {
     }
 
     /// As `give_tree`, with the change marked as the whole tree when `replace`.
-    pub fn give_tree_with(
+    pub(crate) fn give_tree_with(
         &mut self,
         window_id: &str,
         nodes: &[super::trees::TreeNode],
@@ -391,7 +319,11 @@ impl LeverWayland {
 
     /// Starts a change to `window_id`'s tree and leaves it open, as a send
     /// that did not go whole does.
-    pub fn abandon_tree_update(&mut self, window_id: &str, node: &super::trees::TreeNode) -> Result<u32, WireFailure> {
+    pub(crate) fn abandon_tree_update(
+        &mut self,
+        window_id: &str,
+        node: &super::trees::TreeNode,
+    ) -> Result<u32, WireFailure> {
         let bridge = self
             .bridge_id
             .ok_or(WireFailure::MissingGlobal("tree bridge not bound"))?;
@@ -409,7 +341,7 @@ impl LeverWayland {
     }
 
     /// Commits a change left open, and gives Fulcrum's answer.
-    pub fn commit_tree_update(&mut self, id: u32) -> Result<super::trees::UpdateOutcome, WireFailure> {
+    pub(crate) fn commit_tree_update(&mut self, id: u32) -> Result<super::trees::UpdateOutcome, WireFailure> {
         self.updates.insert(id, None);
         self.raw
             .send(id, crowbar_agent_tree_update_v1::Request::Commit { focus: 0 })?;
@@ -421,7 +353,7 @@ impl LeverWayland {
     }
 
     /// Tells Fulcrum no tree can be read for `window_id`.
-    pub fn tree_unavailable(&mut self, window_id: &str, message: &str) -> Result<(), WireFailure> {
+    pub(crate) fn tree_unavailable(&mut self, window_id: &str, message: &str) -> Result<(), WireFailure> {
         let bridge = self
             .bridge_id
             .ok_or(WireFailure::MissingGlobal("tree bridge not bound"))?;
@@ -435,7 +367,7 @@ impl LeverWayland {
         self.roundtrip()
     }
 
-    pub fn desktop_context(&mut self) -> Result<&super::agent_ops::ContextState, WireFailure> {
+    pub(crate) fn desktop_context(&mut self) -> Result<&super::agent_ops::ContextState, WireFailure> {
         if let Some(ctx_id) = self.context_id {
             self.raw.send(ctx_id, crowbar_agent_context_v1::Request::Refresh)?;
         } else {
@@ -446,13 +378,16 @@ impl LeverWayland {
         Ok(&self.context)
     }
 
-    pub fn globals(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.raw.globals.iter().map(|g| g.interface.clone()).collect();
+    pub(crate) fn globals(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.raw.globals().iter().map(|g| g.interface.clone()).collect();
         names.sort();
         names
     }
 
-    pub fn create_thread_socket(&mut self, thread_id: &str) -> Result<ThreadSocket, Result<String, WireFailure>> {
+    pub(crate) fn create_thread_socket(
+        &mut self,
+        thread_id: &str,
+    ) -> Result<ThreadSocket, Result<String, WireFailure>> {
         let obj_id = self.raw.alloc_id();
         self.raw
             .send(
@@ -501,13 +436,13 @@ impl LeverWayland {
         }
     }
 
-    pub fn destroy_thread_socket(&mut self, socket: &ThreadSocket) -> Result<(), WireFailure> {
+    pub(crate) fn destroy_thread_socket(&mut self, socket: &ThreadSocket) -> Result<(), WireFailure> {
         self.raw
             .send(socket.object_id, crowbar_thread_socket_v1::Request::Destroy)?;
         self.roundtrip()
     }
 
-    pub fn end_turn(&mut self, thread_id: &str) -> Result<(), WireFailure> {
+    pub(crate) fn end_turn(&mut self, thread_id: &str) -> Result<(), WireFailure> {
         self.raw.send(
             self.manager_id,
             crowbar_agent_manager_v1::Request::EndTurn {
@@ -517,7 +452,7 @@ impl LeverWayland {
         self.roundtrip()
     }
 
-    pub fn revoke_thread_shares(&mut self, thread_id: &str) -> Result<(), WireFailure> {
+    pub(crate) fn revoke_thread_shares(&mut self, thread_id: &str) -> Result<(), WireFailure> {
         self.raw.send(
             self.manager_id,
             crowbar_agent_manager_v1::Request::RevokeThreadShares {
@@ -527,7 +462,7 @@ impl LeverWayland {
         self.roundtrip()
     }
 
-    pub fn roundtrip(&mut self) -> Result<(), WireFailure> {
+    pub(crate) fn roundtrip(&mut self) -> Result<(), WireFailure> {
         let sync_id = self.raw.alloc_id();
         self.raw.send(
             DISPLAY_ID,
@@ -568,7 +503,7 @@ impl LeverWayland {
 }
 
 #[derive(Debug, Clone)]
-pub struct ToplevelInfo {
+pub(crate) struct ToplevelInfo {
     pub object_id: u32,
     pub identifier: Option<String>,
     pub title: Option<String>,
@@ -578,7 +513,7 @@ pub struct ToplevelInfo {
 }
 
 #[derive(Debug)]
-pub struct CapturedFrame {
+pub(crate) struct CapturedFrame {
     pub width: u32,
     pub height: u32,
     pub format: u32,
@@ -591,7 +526,7 @@ pub struct CapturedFrame {
 
 impl CapturedFrame {
     /// Returns `[r, g, b, a]` at `(x, y)`.
-    pub fn pixel_rgba(&self, x: u32, y: u32) -> [u8; 4] {
+    pub(crate) fn pixel_rgba(&self, x: u32, y: u32) -> [u8; 4] {
         let stride = self.width as usize * 4;
         let offset = y as usize * stride + x as usize * 4;
         let b = self.pixels[offset];
@@ -607,7 +542,7 @@ impl CapturedFrame {
 }
 
 #[derive(Debug)]
-pub enum CaptureFailure {
+pub(crate) enum CaptureFailure {
     Wire(WireFailure),
     NotListed,
     OutputNotFound,
@@ -622,7 +557,7 @@ impl From<WireFailure> for CaptureFailure {
 }
 
 #[derive(Debug)]
-pub struct OpenCaptureSession {
+pub(crate) struct OpenCaptureSession {
     pub source_id: u32,
     pub session_id: u32,
     pub width: u32,
@@ -634,7 +569,7 @@ pub struct OpenCaptureSession {
 }
 
 /// A capture client connected to one thread's Wayland socket.
-pub struct ThreadWayland {
+pub(crate) struct ThreadWayland {
     pub raw: RawWayland,
     pub shm_id: u32,
     pub toplevel_list_id: u32,
@@ -647,7 +582,7 @@ pub struct ThreadWayland {
 }
 
 impl ThreadWayland {
-    pub fn connect(path: &Path) -> Result<Self, WireFailure> {
+    pub(crate) fn connect(path: &Path) -> Result<Self, WireFailure> {
         let mut raw = RawWayland::connect(path)?;
         let sync_id = raw.alloc_id();
         raw.send(
@@ -671,25 +606,14 @@ impl ThreadWayland {
         let capture_mgr_id = raw.bind_global(ext_image_copy_capture_manager_v1::NAME, 1)?;
 
         let output_globals: Vec<Global> = raw
-            .globals
+            .globals()
             .iter()
             .filter(|g| g.interface == wl_output::NAME)
             .cloned()
             .collect();
         let mut outputs = BTreeMap::new();
         for g in output_globals {
-            let id = raw.alloc_id();
-            raw.send(
-                raw.registry_id,
-                wl_registry::Request::Bind {
-                    name: g.name,
-                    id: DynamicNewId {
-                        interface: g.interface,
-                        version: g.version.min(4),
-                        id,
-                    },
-                },
-            )?;
+            let id = raw.bind(g.name, wl_output::NAME, g.version.min(4))?;
             outputs.insert(id, String::new());
         }
 
@@ -708,34 +632,23 @@ impl ThreadWayland {
         Ok(client)
     }
 
-    pub fn globals(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.raw.globals.iter().map(|g| g.interface.clone()).collect();
+    pub(crate) fn globals(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.raw.globals().iter().map(|g| g.interface.clone()).collect();
         names.sort();
         names
     }
 
-    pub fn bind_new_outputs(&mut self) -> Result<(), WireFailure> {
+    pub(crate) fn bind_new_outputs(&mut self) -> Result<(), WireFailure> {
         let output_globals: Vec<Global> = self
             .raw
-            .globals
+            .globals()
             .iter()
             .filter(|g| g.interface == wl_output::NAME)
             .cloned()
             .collect();
         if output_globals.len() > self.outputs.len() {
             for g in output_globals.into_iter().skip(self.outputs.len()) {
-                let id = self.raw.alloc_id();
-                self.raw.send(
-                    self.raw.registry_id,
-                    wl_registry::Request::Bind {
-                        name: g.name,
-                        id: DynamicNewId {
-                            interface: g.interface,
-                            version: g.version.min(4),
-                            id,
-                        },
-                    },
-                )?;
+                let id = self.raw.bind(g.name, wl_output::NAME, g.version.min(4))?;
                 self.outputs.insert(id, String::new());
             }
             self.roundtrip()?;
@@ -743,7 +656,7 @@ impl ThreadWayland {
         Ok(())
     }
 
-    pub fn handle_shared_event(&mut self, msg: &Incoming) -> bool {
+    pub(crate) fn handle_shared_event(&mut self, msg: &Incoming) -> bool {
         let obj = msg.header.object;
         if self.outputs.contains_key(&obj) {
             let mut reader = ArgReader::new(&msg.body, self.raw.fds());
@@ -802,7 +715,7 @@ impl ThreadWayland {
         false
     }
 
-    pub fn roundtrip(&mut self) -> Result<(), WireFailure> {
+    pub(crate) fn roundtrip(&mut self) -> Result<(), WireFailure> {
         let sync_id = self.raw.alloc_id();
         self.raw.send(
             DISPLAY_ID,
@@ -828,7 +741,7 @@ impl ThreadWayland {
         }
     }
 
-    pub fn visible_window_ids(&mut self) -> Result<Vec<String>, WireFailure> {
+    pub(crate) fn visible_window_ids(&mut self) -> Result<Vec<String>, WireFailure> {
         self.roundtrip()?;
         let mut ids: Vec<String> = self
             .toplevels
@@ -840,17 +753,17 @@ impl ThreadWayland {
         Ok(ids)
     }
 
-    pub fn toplevel_by_id(&self, window_id: &str) -> Option<&ToplevelInfo> {
+    pub(crate) fn toplevel_by_id(&self, window_id: &str) -> Option<&ToplevelInfo> {
         self.toplevels
             .values()
             .find(|t| !t.closed && t.identifier.as_deref() == Some(window_id))
     }
 
-    pub fn open_window_session(&mut self, window_id: &str) -> Result<OpenCaptureSession, CaptureFailure> {
+    pub(crate) fn open_window_session(&mut self, window_id: &str) -> Result<OpenCaptureSession, CaptureFailure> {
         self.open_window_session_with_options(window_id, 0)
     }
 
-    pub fn open_window_session_with_options(
+    pub(crate) fn open_window_session_with_options(
         &mut self,
         window_id: &str,
         options: u32,
@@ -870,7 +783,7 @@ impl ThreadWayland {
         self.open_session_for_source(source_id, options)
     }
 
-    pub fn open_display_session(&mut self, output_name: &str) -> Result<OpenCaptureSession, CaptureFailure> {
+    pub(crate) fn open_display_session(&mut self, output_name: &str) -> Result<OpenCaptureSession, CaptureFailure> {
         self.roundtrip()?;
         self.bind_new_outputs()?;
         let Some((&output_id, _)) = self.outputs.iter().find(|(_, name)| name.as_str() == output_name) else {
@@ -887,7 +800,7 @@ impl ThreadWayland {
         self.open_session_for_source(source_id, 0)
     }
 
-    pub fn open_session_for_source(
+    pub(crate) fn open_session_for_source(
         &mut self,
         source_id: u32,
         options: u32,
@@ -958,7 +871,7 @@ impl ThreadWayland {
         }
     }
 
-    pub fn take_frame_format(
+    pub(crate) fn take_frame_format(
         &mut self,
         session: &mut OpenCaptureSession,
         format: u32,
@@ -1096,7 +1009,7 @@ impl ThreadWayland {
         result
     }
 
-    pub fn take_frame(&mut self, session: &mut OpenCaptureSession) -> Result<CapturedFrame, CaptureFailure> {
+    pub(crate) fn take_frame(&mut self, session: &mut OpenCaptureSession) -> Result<CapturedFrame, CaptureFailure> {
         let format = if session.shm_formats.contains(&wl_shm::format::ARGB8888) {
             wl_shm::format::ARGB8888
         } else {
@@ -1105,7 +1018,7 @@ impl ThreadWayland {
         self.take_frame_format(session, format)
     }
 
-    pub fn close_session(&mut self, session: &OpenCaptureSession) -> Result<(), WireFailure> {
+    pub(crate) fn close_session(&mut self, session: &OpenCaptureSession) -> Result<(), WireFailure> {
         self.raw
             .send(session.session_id, ext_image_copy_capture_session_v1::Request::Destroy)?;
         self.raw
@@ -1113,14 +1026,14 @@ impl ThreadWayland {
         Ok(())
     }
 
-    pub fn capture_window(&mut self, window_id: &str) -> Result<CapturedFrame, CaptureFailure> {
+    pub(crate) fn capture_window(&mut self, window_id: &str) -> Result<CapturedFrame, CaptureFailure> {
         let mut session = self.open_window_session(window_id)?;
         let res = self.take_frame(&mut session);
         let _ = self.close_session(&session);
         res
     }
 
-    pub fn capture_display(&mut self, output_name: &str) -> Result<CapturedFrame, CaptureFailure> {
+    pub(crate) fn capture_display(&mut self, output_name: &str) -> Result<CapturedFrame, CaptureFailure> {
         let mut session = self.open_display_session(output_name)?;
         let res = self.take_frame(&mut session);
         let _ = self.close_session(&session);

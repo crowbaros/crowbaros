@@ -58,15 +58,7 @@ pub struct Memory {
 }
 
 pub fn parse_memory(text: &str) -> Option<Memory> {
-    let values: BTreeMap<_, _> = text
-        .lines()
-        .filter_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            let mut words = value.split_whitespace();
-            let n = words.next()?.parse::<u64>().ok()?;
-            (words.next()? == "kB").then_some((key, n.checked_mul(1024)?))
-        })
-        .collect();
+    let values = crowbar_actions::meminfo::parse_counters(text);
     let total = *values.get("MemTotal")?;
     let available = *values.get("MemAvailable")?;
     let swap_total = *values.get("SwapTotal")?;
@@ -181,7 +173,7 @@ pub fn parse_process(stat: &str, status: &str, page_size: u64) -> Option<Process
             .parse::<u64>()
             .ok()?
             .checked_add(f.get(12)?.parse::<u64>().ok()?)?,
-        start: f.get(19)?.parse().ok()?,
+        start: crowbar_ipc::process::start_time_from(stat)?,
         rss: f.get(21)?.parse::<u64>().ok()?.checked_mul(page_size)?,
         cpu: None,
     })
@@ -283,6 +275,26 @@ mod tests {
         assert_eq!(m.used, 600 * 1024);
         assert_eq!(m.swap_used, 50 * 1024);
         assert!(parse_memory("MemTotal: nope kB").is_none());
+    }
+
+    #[test]
+    fn memory_table_pins_valid_missing_wrong_unit_overflow_and_empty() {
+        let full = "MemTotal: 1000 kB\nMemFree: 20 kB\nMemAvailable: 400 kB\nSwapTotal: 200 kB\nSwapFree: 150 kB\n";
+        let m = parse_memory(full).unwrap();
+        assert_eq!(
+            (m.total, m.used, m.swap_total, m.swap_used),
+            (1000 * 1024, 600 * 1024, 200 * 1024, 50 * 1024)
+        );
+        for missing_or_bad in [
+            "MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 200 kB\n",
+            "MemTotal: 1000 kB\nSwapTotal: 200 kB\nSwapFree: 150 kB\n",
+            "MemTotal: 1000 MB\nMemAvailable: 400 kB\nSwapTotal: 200 kB\nSwapFree: 150 kB\n",
+            "MemTotal: 1000\nMemAvailable: 400 kB\nSwapTotal: 200 kB\nSwapFree: 150 kB\n",
+            "MemTotal: 18446744073709551615 kB\nMemAvailable: 400 kB\nSwapTotal: 200 kB\nSwapFree: 150 kB\n",
+            "",
+        ] {
+            assert!(parse_memory(missing_or_bad).is_none(), "{missing_or_bad:?}");
+        }
     }
     #[test]
     fn traffic_parsers_and_counter_reset() {
@@ -393,5 +405,50 @@ mod tests {
         assert_eq!(bytes(1024. * 1024.), "1.0 MiB");
         assert_eq!(bytes(0.), "0 B");
         assert_eq!(bytes(-1.), "Unavailable");
+    }
+
+    #[test]
+    fn parse_process_table_pins_start_time_and_record_checks() {
+        let uid = "Uid: 1000 1000 1000 1000";
+        let cases: [(&str, Option<(&str, u64)>); 13] = [
+            (
+                "42 (cat) S 1 0 0 0 0 0 0 0 0 0 10 20 0 0 0 0 1 0 999 4096 3",
+                Some(("cat", 999)),
+            ),
+            (
+                "42 (a name ) inside) S 1 0 0 0 0 0 0 0 0 0 10 20 0 0 0 0 1 0 999 4096 3",
+                Some(("a name ) inside", 999)),
+            ),
+            (
+                "42 (a\tb) S 1 0 0 0 0 0 0 0 0 0 10 20 0 0 0 0 1 0 12345 4096 3",
+                Some(("a b", 12345)),
+            ),
+            ("42 () S 1 0 0 0 0 0 0 0 0 0 10 20 0 0 0 0 1 0 0 4096 3", Some(("", 0))),
+            (
+                "42 (cat) S 1 0 0 0 0 0 0 0 0 0 10 20 0 0 0 0 1 0 18446744073709551615 4096 3",
+                Some(("cat", u64::MAX)),
+            ),
+            (
+                "42 (cat) S 1 0 0 0 0 0 0 0 0 0 10 20 0 0 0 0 1 0 18446744073709551616 4096 3",
+                None,
+            ),
+            ("42 (cat) S 1 0 0 0 0 0 0 0 0 0 10 20 0 0 0 0 1 0 -5 4096 3", None),
+            ("42 (cat) S 1 0 0 0 0 0 0 0 0 0 10 20 0 0 0 0 1 0 soon 4096 3", None),
+            ("42 (cat) S 1 0 0 0 0 0 0 0 0 0 10 20 0 0 0 0 1 0", None),
+            ("42 (cat)S 1 0 0 0 0 0 0 0 0 0 10 20 0 0 0 0 1 0 999 4096 3", None),
+            ("42 cat) S 1 0 0 0 0 0 0 0 0 0 10 20 0 0 0 0 1 0 999 4096 3", None),
+            (
+                "42 (cat) S 1 0 0 0 0 0 0 0 0 0 18446744073709551615 1 0 0 0 0 1 0 999 4096 3",
+                None,
+            ),
+            (
+                "42 (cat) S 1 0 0 0 0 0 0 0 0 0 10 20 0 0 0 0 1 0 999 4096 18446744073709551615",
+                None,
+            ),
+        ];
+        for (stat, expected) in cases {
+            let actual = parse_process(stat, uid, 4096).map(|p| (p.name, p.start));
+            assert_eq!(actual, expected.map(|(n, s)| (n.to_owned(), s)), "stat line: {stat:?}");
+        }
     }
 }

@@ -151,7 +151,7 @@ fn the_session_locks_itself_when_idle_unless_a_shown_surface_inhibits_it() {
     std::thread::sleep(Duration::from_millis(400));
     assert!(compositor.with(|state| state.locked()), "idle did not lock");
 
-    compositor.with(|state| state.unlock());
+    compositor.with(crowbar_compositor::State::unlock);
     let mut client = compositor.app();
     let window = client.open_toplevel("video", "test.video", (200, 100), RED).unwrap();
     let manager = client

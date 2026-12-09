@@ -18,17 +18,10 @@ KEY = rootfs.WORK / "id_ed25519"
 # Account name and password hash kept outside git; see base/README.md ("The person's account").
 ACCOUNT_FILE = rootfs.HERE / "account.json"
 
-# Compositor keeps its own lockfile and target dir; the rest share the root Cargo workspace (ADR 0028, ADR 0031).
-PROJECTS = [
-    ("compositor", "compositor"), ("apps/shell", ""), ("apps/files", ""),
-    ("apps/editor", ""), ("apps/monitor", ""), ("apps/viewer", ""),
-    ("apps/calc", ""), ("apps/software", ""), ("apps/theme-studio", ""),
-    ("apps/studio-settings", ""), ("apps/lever-settings", ""), ("base/helpers", ""),
-    ("lever", ""), ("base/portal", ""), ("base/notify", ""),
-    ("libs/crowbar-actions", ""),
-]
+# Fulcrum keeps its own Cargo project, lockfile, and target dir; every other program is built from the root Cargo workspace (ADR 0028, ADR 0031).
+COMPOSITOR_PROJECT = "compositor"
 PROGRAMS = {
-    "crowbar-compositor": "compositor", "crowbar-probe": "compositor",
+    "crowbar-compositor": "compositor", "crowbar-probe": "compositor/probe",
     "crowbaros-shell": "apps/shell", "crowbaros-files": "apps/files",
     "crowbaros-editor": "apps/editor", "crowbaros-monitor": "apps/monitor",
     "crowbaros-viewer": "apps/viewer", "crowbaros-calc": "apps/calc",
@@ -36,13 +29,14 @@ PROGRAMS = {
     "crowbaros-theme-studio": "apps/theme-studio",
     "crowbaros-studio-settings": "apps/studio-settings",
     "crowbaros-lever-settings": "apps/lever-settings",
-    "crowbar-helpers": "base/helpers", "crowbar-lever": "lever",
-    "crowbar-agent": "lever",
+    "crowbar-helpers": "base/helpers", "crowbar-launcher": "base/launcher",
+    "crowbar-lever": "lever", "crowbar-tree-driver": "lever",
+    "crowbar-agent": "lever/client",
     "crowbar-portal": "base/portal",
     "crowbar-notify": "base/notify",
-    "crowbar-install": "libs/crowbar-actions",
-    "crowbar": "libs/crowbar-actions",
+    "crowbar": "libs/crowbar-actions/cli",
 }
+LAB_PROGRAMS = ("crowbar-probe", "crowbar-tree-driver")
 
 NEEDS = [
     ("unshare", "util-linux"), ("newuidmap", "shadow"), ("curl", "curl"),
@@ -96,10 +90,36 @@ def appimage_runtime():
     return rootfs.pinned_file(rootfs.CFG["appimage_runtime_url"], rootfs.CFG["appimage_runtime_sha256"])
 
 
+def compositor_programs():
+    """The programs built from Fulcrum's own Cargo project. Each has a
+    `--bin` of its own in `build.sh`."""
+    return [name for name, manifest in PROGRAMS.items()
+            if Path(manifest).parts[0] == COMPOSITOR_PROJECT]
+
+
+def workspace_programs():
+    """The programs built from the root Cargo workspace, in the order
+    `build.sh` is handed them."""
+    own = compositor_programs()
+    return [name for name in PROGRAMS if name not in own]
+
+
 def binaries():
-    """The desktop's programs, and where the build leaves each."""
-    parts = dict(PROJECTS)
-    return {name: TARGET / parts[project] / "release" / name for name, project in PROGRAMS.items()}
+    """Every program the build makes, and where it leaves each. The build
+    makes them all whichever image it is for."""
+    own = compositor_programs()
+    return {name: TARGET / (COMPOSITOR_PROJECT if name in own else "") / "release" / name
+            for name in PROGRAMS}
+
+
+def image_binaries(lab_account):
+    """The programs an image holds, and where the build leaves each: the
+    desktop's, and in an image built with the lab account the lab's too
+    (`LAB_PROGRAMS`). The lab's checks run Fulcrum's test client and Lever's
+    tree driver inside the guest and nothing in the desktop does, so a
+    person's image has neither."""
+    return {name: path for name, path in binaries().items()
+            if lab_account or name not in LAB_PROGRAMS}
 
 
 def rust_toolchain():
@@ -154,7 +174,7 @@ def compile_desktop(force):
     rootfs.install(BUILD_ROOT, rootfs.CFG["build_packages"], "Void build root", force,
                    missing=lambda: None if (BUILD_ROOT / "usr/bin/gcc").exists() else "no gcc")
     toolchain = rust_toolchain()
-    rootfs.run(sys.executable, rootfs.ROOT / "apps/shell/packaging/prepare-gpui.py")
+    rootfs.run(sys.executable, rootfs.ROOT / "third_party/gpui/packaging/prepare-gpui.py")
     for manifest in (rootfs.ROOT / "compositor/Cargo.toml", rootfs.ROOT / "Cargo.toml"):
         rootfs.run("cargo", "fetch", "--locked", "--target", "x86_64-unknown-linux-gnu",
                    "--manifest-path", manifest)
@@ -163,13 +183,10 @@ def compile_desktop(force):
     # Both dirs must exist before bind-mounting in build.sh; Cargo only creates git/ for git dependencies.
     for cache in ("registry", "git"):
         (cargo_home / cache).mkdir(parents=True, exist_ok=True)
-    workspace_bins = [name for name, project in PROGRAMS.items() if project != "compositor"]
     env = dict(os.environ, B=str(BUILD_ROOT), SRC=str(rootfs.ROOT), TARGET=str(TARGET), RUST=str(toolchain),
-               WORKSPACE_BINS=" ".join(workspace_bins),
+               WORKSPACE_BINS=" ".join(workspace_programs()),
                CARGO_REGISTRY=str(cargo_home / "registry"), CARGO_GIT=str(cargo_home / "git"))
     rootfs.run(*rootfs.userns(), "--mount", "sh", rootfs.HERE / "host/build.sh", env=env)
-    for name, path in binaries().items():
-        print(f"{name}: sha256 {rootfs.sha256(path)}")
 
 
 def warn_lab_account(why):
@@ -246,6 +263,9 @@ def build(force=False, lab_account=False):
     if not account["password"]:
         print(f"Building with the account `{account['name']}` from {ACCOUNT_FILE}")
     compile_desktop(force)
+    programs = image_binaries(lab_account)
+    for name, path in programs.items():
+        print(f"{name}: sha256 {rootfs.sha256(path)}")
     # Re-check cached roots on every build so an incomplete root never produces an image.
     if lack := rootfs.missing_from_root(rootfs.ROOTFS):
         raise SystemExit(f"The Void root at {rootfs.ROOTFS} has {lack}. Install it again with "
@@ -276,7 +296,7 @@ def build(force=False, lab_account=False):
                LAB_PACKAGES=" ".join(lab_packages), XBPS=str(xbps / "usr/bin") if xbps else "",
                REPOS=rootfs.CFG["void_repository"], PKGCACHE=str(rootfs.CACHE / "packages"))
     rootfs.run(*rootfs.userns(), "--mount", "sh", rootfs.HERE / "host/image.sh",
-               *binaries().values(), env=env)
+               *programs.values(), env=env)
     part.replace(BASE_DISK)
     print(f"Built {BASE_DISK} with kernel {env['KVER']}")
     lab = " (the lab account; see the warning above)" if account["password"] else ""

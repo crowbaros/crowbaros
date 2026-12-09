@@ -1,0 +1,30 @@
+[package]
+name = "crowbar-launcher"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Base's launcher service: it starts the person's apps, keeps their session bus and accessibility bus, and answers the shell's quick controls. Part of Base."
+
+[[bin]]
+name = "crowbar-launcher"
+path = "src/main.rs"
+
+[dependencies]
+base64 = { workspace = true }
+crowbar-actions = { path = "../../libs/crowbar-actions" }
+crowbar-fs = { path = "../../libs/crowbar-fs" }
+crowbar-ipc = { path = "../../libs/crowbar-ipc" }
+crowbar-protocol = { path = "../../libs/crowbar-protocol" }
+crowbar-person = { path = "../person" }
+crowbar-theme = { path = "../../libs/crowbar-theme" }
+image = { workspace = true, features = ["png"] }
+libc = { workspace = true }
+resvg = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

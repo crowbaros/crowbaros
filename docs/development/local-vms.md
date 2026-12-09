@@ -64,13 +64,13 @@ From a repository checkout inside that Void environment (RTK is optional and
 not a build dependency):
 
 ```sh
-python3 apps/shell/packaging/prepare-gpui.py
+python3 third_party/gpui/packaging/prepare-gpui.py
 cargo build --release --locked -p crowbaros-shell -p crowbaros-files -p crowbaros-studio-settings
 cargo test --locked -p crowbaros-shell -p crowbaros-files -p crowbaros-studio-settings
 ```
 
 The preparer verifies the pinned GPUI archive and applies the existing layer-shell
-backport. It is portable build tooling and stays in `apps/shell/packaging/`.
+backport. It is portable build tooling and stays in `third_party/gpui/packaging/`.
 Cargo downloads require access to the pinned dependency sources on a cold build.
 Tests are headless; they do not establish correct GUI behavior or session recovery.
 
@@ -78,7 +78,9 @@ The desktop runs the [compositor](../../compositor/README.md), Fulcrum.
 
 For a same-user rendering experiment inside an existing **development** Wayland
 session, run Fulcrum's nested backend and start an app at its socket for apps.
-This does not exercise the desktop's separate accounts or its launcher:
+This does not exercise the desktop's separate accounts or its launcher, and
+it runs no shell: the shell needs Base's launcher service, and started without
+one it starts no app and keeps nothing the person changes.
 
 ```sh
 # From the repository root:
@@ -86,7 +88,7 @@ cargo run --manifest-path compositor/Cargo.toml --release --features nested -- -
   --shell-socket /tmp/fulcrum/shell --shell-uid "$(id -u)" \
   --apps-socket /tmp/fulcrum/apps --apps-uid "$(id -u)"
 # Then:
-WAYLAND_DISPLAY=/tmp/fulcrum/apps CROWBAR_SESSION=crowbaros \
+WAYLAND_DISPLAY=/tmp/fulcrum/apps \
   "$PWD/target/release/crowbaros-studio-settings"
 ```
 
@@ -97,10 +99,10 @@ over a TTY/GPU used by another active session.
 
 ## What the desktop does not use
 
-The shell's Hyprland and systemd fallbacks and Settings' Hyprland adapter are
-from before Void. The desktop's services do not use them. The launcher starts
-apps as the person, at the compositor's ordinary socket for apps. Settings Save
-works without Hyprland, and the shell follows saved preferences. The compositor
+The shell has no Hyprland or systemd path: it runs under Fulcrum alone. The
+launcher starts
+apps as the person, at the compositor's ordinary socket for apps. The shell
+follows the preferences Settings saves. The compositor
 has no animations; the motion preference is stored for other desktops
 without claiming an effect here. Archived Fedora service files are not a
 supported alternative session.
