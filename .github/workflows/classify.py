@@ -92,7 +92,7 @@ DOCS_TESTS_READ = {
     b"lever/README.md": ("crowbar-lever",),
 }
 
-# Rust sources a Python unit test under base/ or lab/void/ reads, to hold a value stated in several places together.
+# Rust sources a Python unit test under base/ or lab/void/ reads, itself or through the script it tests, to hold a value stated in several places together.
 SCRIPT_TEST_SOURCES = {
     b"apps/shell/src/control_server.rs",
     b"apps/shell/src/notifications/link.rs",
@@ -106,12 +106,13 @@ SCRIPT_TEST_SOURCES = {
     b"base/person/src/account.rs",
     b"base/person/src/app_environment.rs",
     b"compositor/src/ask/mod.rs",
+    b"compositor/src/policy.rs",
     b"libs/crowbar-actions/src/windows/door.rs",
     b"libs/crowbar-ipc/src/root_helper.rs",
     b"libs/crowbar-ipc/src/settings_bridge.rs",
     b"libs/crowbar-protocol/src/launcher.rs",
-    b"libs/crowbar-protocol/src/notifications.rs",
     b"libs/crowbar-protocol/src/lever/desktop.rs",
+    b"libs/crowbar-protocol/src/notifications.rs",
     b"libs/crowbar-theme/src/builtin.rs",
 }
 

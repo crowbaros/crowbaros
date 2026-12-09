@@ -289,8 +289,10 @@ class Changes(unittest.TestCase):
     def test_a_source_a_python_unit_test_reads_runs_the_lab_scripts(self):
         mod = load_classify()
         read = set()
-        for tests in sorted((REPO_ROOT / 'base').glob('test_*.py')) + sorted((REPO_ROOT / 'lab/void').glob('test_*.py')):
-            for name in re.findall(r"""['"]([A-Za-z0-9_./-]+\.rs)['"]""", tests.read_text()):
+        scripts = [path for folder in ('base', 'lab/void', 'lab/void/scenarios')
+                   for path in sorted((REPO_ROOT / folder).glob('*.py'))]
+        for script in scripts:
+            for name in re.findall(r"""['"]([A-Za-z0-9_./-]+\.rs)['"]""", script.read_text()):
                 for path in (name, f'base/{name}'):
                     if (REPO_ROOT / path).is_file():
                         read.add(path.encode())
@@ -593,7 +595,7 @@ class Changes(unittest.TestCase):
         self.assertIn('ci-interface-${{ hashFiles(\'Cargo.lock\'', text)
 
     def test_what_ships_is_linted_without_the_features_a_test_turns_on(self):
-        self.assertIn('          cargo clippy --locked $args -- -D warnings\n', WORKFLOW.read_text())
+        self.assertEqual(WORKFLOW.read_text().count('          cargo clippy --locked $args -- -D warnings\n'), 2)
         self.assertIn('        run: cargo clippy --locked -- -D warnings\n', COMPOSITOR_WORKFLOW.read_text())
 
     def test_compositor_nested_test_runs_nested_module_only_and_caches(self):
