@@ -12,7 +12,7 @@ use crate::{
 
 pub(crate) fn occupied_workspaces(clients: &[compositor::Client]) -> Vec<i32> {
     let mut ids: Vec<i32> = clients.iter().map(|c| c.workspace.id).filter(|id| *id > 0).collect();
-    ids.sort();
+    ids.sort_unstable();
     ids.dedup();
     ids
 }
@@ -24,7 +24,7 @@ pub(crate) fn bar_workspaces(active: i32, clients: &[compositor::Client]) -> Vec
             workspaces.push(id);
         }
     }
-    workspaces.sort();
+    workspaces.sort_unstable();
     workspaces
 }
 

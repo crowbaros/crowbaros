@@ -30,7 +30,7 @@ const EVERY_CLIENT: [&str; 18] = [
 ];
 
 fn sorted(mut names: Vec<&'static str>) -> Vec<&'static str> {
-    names.sort();
+    names.sort_unstable();
     names
 }
 

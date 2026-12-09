@@ -63,8 +63,7 @@ pub fn validate_layout(layout: &str) -> Result<(), ActionError> {
 fn xkb_evdev_lst_path() -> PathBuf {
     let root = std::env::var_os("XKB_CONFIG_ROOT")
         .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/usr/share/X11/xkb"));
+        .map_or_else(|| PathBuf::from("/usr/share/X11/xkb"), PathBuf::from);
     root.join("rules/evdev.lst")
 }
 
@@ -300,7 +299,7 @@ pub fn set_with(paths: &InputPaths, args: &InputSetArgs, bridge: &dyn FulcrumBri
 
     let mut next = previous_live.clone().or(saved).unwrap_or_default();
     if let Some(layout) = &args.layout {
-        next.layout = layout.clone();
+        next.layout.clone_from(layout);
     }
     if let Some(rate) = args.repeat_rate {
         next.repeat_rate = rate;

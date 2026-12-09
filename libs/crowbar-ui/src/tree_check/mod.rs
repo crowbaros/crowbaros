@@ -72,8 +72,8 @@ impl TreeControl {
         if rect.x1 <= rect.x0 || rect.y1 <= rect.y0 || scale_factor <= 0.0 {
             return None;
         }
-        let cx = ((rect.x0 + rect.x1) * 0.5) as f32 / scale_factor;
-        let cy = ((rect.y0 + rect.y1) * 0.5) as f32 / scale_factor;
+        let cx = f64::midpoint(rect.x0, rect.x1) as f32 / scale_factor;
+        let cy = f64::midpoint(rect.y0, rect.y1) as f32 / scale_factor;
         Some(point(px(cx), px(cy)))
     }
 }
@@ -99,7 +99,7 @@ pub fn audit_tree(update: Option<&TreeUpdate>) -> Result<TreeReport, Vec<TreeIss
     let Some(update) = update else {
         return Err(vec![TreeIssue::NoTree]);
     };
-    let root_id = update.tree.as_ref().map(|t| t.root).unwrap_or(NodeId(0));
+    let root_id = update.tree.as_ref().map_or(NodeId(0), |t| t.root);
     let mut window_title = None;
     let mut controls = Vec::new();
     let mut issues = Vec::new();

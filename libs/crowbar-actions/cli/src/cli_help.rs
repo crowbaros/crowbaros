@@ -1,5 +1,6 @@
 use crowbar_actions::describe::{ActionId, describe, descriptor_for};
 use crowbar_actions::software;
+use std::fmt::Write as _;
 
 pub(crate) fn usage() -> String {
     let mut out = String::from(
@@ -10,7 +11,7 @@ pub(crate) fn usage() -> String {
          Actions:\n",
     );
     for action in describe().actions {
-        out.push_str(&format!("  {} {:<12} {}\n", action.thing, action.act, action.summary));
+        let _ = writeln!(out, "  {} {:<12} {}", action.thing, action.act, action.summary);
     }
     out
 }

@@ -311,11 +311,8 @@ pub(crate) fn load_default_apps_from(paths: &DefaultAppsPaths) -> Vec<CategorySt
         .user_mimeapps
         .as_ref()
         .and_then(|p| fs::read_to_string(p).ok())
-        .map(|t| MimeApps::parse(&t))
-        .unwrap_or_default();
-    let system_mime = fs::read_to_string(&paths.system_mimeapps)
-        .map(|t| MimeApps::parse(&t))
-        .unwrap_or_default();
+        .map_or_default(|t| MimeApps::parse(&t));
+    let system_mime = fs::read_to_string(&paths.system_mimeapps).map_or_default(|t| MimeApps::parse(&t));
 
     let installed = scan_desktop_dirs(&paths.desktop_dirs);
     build_category_states(&user_mime, &system_mime, &installed)
@@ -380,9 +377,7 @@ pub(crate) fn set_category_default(category: AppCategory, desktop_id: &str) -> R
 }
 
 pub(crate) fn set_category_default_at(path: &Path, category: AppCategory, desktop_id: &str) -> Result<(), String> {
-    let mut mimeapps = fs::read_to_string(path)
-        .map(|t| MimeApps::parse(&t))
-        .unwrap_or_default();
+    let mut mimeapps = fs::read_to_string(path).map_or_default(|t| MimeApps::parse(&t));
     for mime in category.mimes() {
         mimeapps.set_default(mime, desktop_id);
     }

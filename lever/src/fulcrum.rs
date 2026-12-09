@@ -634,20 +634,13 @@ pub(crate) fn format_capture_summary(meta: CaptureMeta<'_>) -> String {
     };
     let scale_str = meta
         .scale
-        .map(|s| format!(", scale {}", format_scale_factor(s)))
-        .unwrap_or_default();
+        .map_or_default(|s| format!(", scale {}", format_scale_factor(s)));
     let mime = meta.mime.unwrap_or("image/png");
     if share_kind_is_of_display(meta.kind) {
-        let name = meta
-            .target
-            .map(escape_fence_label)
-            .unwrap_or_else(|| "display".to_string());
+        let name = meta.target.map_or_else(|| "display".to_string(), escape_fence_label);
         format!("display {name} ({dims}{scale_str}, {mime})")
     } else {
-        let id = meta
-            .target
-            .map(escape_fence_label)
-            .unwrap_or_else(|| "unknown".to_string());
+        let id = meta.target.map_or_else(|| "unknown".to_string(), escape_fence_label);
         let title_str = meta
             .title
             .map(escape_fence_label)

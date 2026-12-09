@@ -63,11 +63,10 @@ pub(crate) fn detect_claude_code_signin(
         .iter()
         .any(|k| CLAUDE_CODE_SIGNIN_VARS.contains(&k.as_str()))
         || CLAUDE_CODE_SIGNIN_VARS.iter().any(|key| {
-            env.iter()
-                .rev()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| !v.trim().is_empty())
-                .unwrap_or_else(|| std::env::var(key).is_ok_and(|v| !v.trim().is_empty()))
+            env.iter().rev().find(|(k, _)| k == key).map_or_else(
+                || std::env::var(key).is_ok_and(|v| !v.trim().is_empty()),
+                |(_, v)| !v.trim().is_empty(),
+            )
         });
     if has_signin_var {
         return Some(email);
@@ -158,7 +157,7 @@ pub(crate) fn probe_claude_account(
         }
         if resp.get("subtype").and_then(Value::as_str) == Some("success") {
             let body = resp.get("response").unwrap_or(&Value::Null);
-            let (authenticated, signed_in_as) = body.get("account").map(parse_account_auth).unwrap_or((false, None));
+            let (authenticated, signed_in_as) = body.get("account").map_or((false, None), parse_account_auth);
             let version = body
                 .get("claude_code_version")
                 .and_then(Value::as_str)

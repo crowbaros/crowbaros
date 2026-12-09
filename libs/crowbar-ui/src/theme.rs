@@ -102,9 +102,7 @@ impl Default for UiPalette {
 /// Load the person's active [`ActiveTheme`] from [`ThemeStore::for_user`], falling back to
 /// Nullkeel Dark when user theme storage is unavailable.
 pub fn load_user_active_theme() -> ActiveTheme {
-    ThemeStore::for_user()
-        .map(|store| store.load_active())
-        .unwrap_or_else(|_| ActiveTheme::fallback())
+    ThemeStore::for_user().map_or_else(|_| ActiveTheme::fallback(), |store| store.load_active())
 }
 
 /// Lightweight change detector around [`ThemeStore`] using [`ThemeStore::active_fingerprint`].

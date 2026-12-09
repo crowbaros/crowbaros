@@ -867,10 +867,7 @@ impl FulcrumWaylandManager {
 
     /// What Fulcrum has told the tree bridge since this was last asked.
     pub fn take_tree_events(&mut self) -> Vec<TreeBridgeEvent> {
-        self.conn
-            .as_mut()
-            .map(|c| c.tree_events.drain(..).collect())
-            .unwrap_or_default()
+        self.conn.as_mut().map_or_default(|c| c.tree_events.drain(..).collect())
     }
 
     /// Gives Fulcrum what the bridge has: a window's tree, or a change to it,

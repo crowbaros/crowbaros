@@ -46,17 +46,11 @@ impl State {
             }
             return;
         }
-        let before = self
-            .surface(root)
-            .map(|surface| surface.entered.clone())
-            .unwrap_or_default();
+        let before = self.surface(root).map_or_default(|surface| surface.entered.clone());
         if self.xdg_surface(root).is_some_and(|xdg| xdg.mapped) || self.layer_rect(root).is_some() {
             self.update_outputs_of(root);
         }
-        let now = self
-            .surface(root)
-            .map(|surface| surface.entered.clone())
-            .unwrap_or_default();
+        let now = self.surface(root).map_or_default(|surface| surface.entered.clone());
         for output in before.into_iter().chain(now) {
             self.queue_redraw(output);
         }

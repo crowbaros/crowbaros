@@ -149,15 +149,12 @@ impl WaitCoordinator {
     /// The window events seen for `thread_id` after `seq`, oldest first, with
     /// their sequence numbers. In-turn waits taking them takes nothing here.
     pub(in super::super) fn window_events_after(&self, thread_id: &str, seq: u64) -> Vec<(u64, WindowEvent)> {
-        self.thread_window_events
-            .get(thread_id)
-            .map(|buf| {
-                buf.iter()
-                    .filter(|ev| ev.seq > seq)
-                    .map(|ev| (ev.seq, ev.event.clone()))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.thread_window_events.get(thread_id).map_or_default(|buf| {
+            buf.iter()
+                .filter(|ev| ev.seq > seq)
+                .map(|ev| (ev.seq, ev.event.clone()))
+                .collect()
+        })
     }
 
     /// The exit Lever saw of `pid`, when it was the process that started at

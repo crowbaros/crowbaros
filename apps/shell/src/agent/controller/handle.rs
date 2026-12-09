@@ -153,7 +153,7 @@ impl AgentController {
 
         if is_error {
             self.shares
-                .lever_refused(&self.state, &error_request, error_code.as_ref(), &mut effects);
+                .lever_refused(&self.state, error_request.as_deref(), error_code.as_ref(), &mut effects);
         }
         if is_sent {
             self.shares.sent(&self.state, &mut effects);
@@ -164,7 +164,7 @@ impl AgentController {
                     reconcile_draft_on_sent(&mut self.composer.drafts, &key, &new_key, &submitted_text, open_input)
                 {
                     self.slash_menu.forget_dismissal_unless_for(&next);
-                    self.composer.current_draft = next.clone();
+                    self.composer.current_draft.clone_from(&next);
                     effects.push(AgentEffect::SetComposerText(next));
                 }
             }
@@ -217,7 +217,7 @@ impl AgentController {
                     .get(&draft_key(&self.state))
                     .cloned()
                     .unwrap_or_default();
-                self.composer.current_draft = draft.clone();
+                self.composer.current_draft.clone_from(&draft);
                 if !draft.is_empty() {
                     effects.push(AgentEffect::SetComposerText(draft));
                 }
@@ -276,7 +276,7 @@ impl AgentController {
                         .find(|r| r.id == req_id)
                         .and_then(|r| r.questions.get(pq.question_index))
                         .map(|q| q.id.clone());
-                    self.composer.current_draft = text.clone();
+                    self.composer.current_draft.clone_from(&text);
                     if let Some(qid) = active_qid {
                         pq.drafts.entry(qid).or_default().custom = text;
                     }
@@ -285,7 +285,7 @@ impl AgentController {
                     return effects;
                 }
                 let text_changed = text != self.composer.current_draft;
-                self.composer.current_draft = text.clone();
+                self.composer.current_draft.clone_from(&text);
                 self.slash_menu.forget_dismissal_unless_for(&text);
                 if !self.state.list_view() {
                     if text_changed && self.composer.said_of.as_deref() != Some(text.as_str()) {
@@ -498,8 +498,14 @@ impl AgentController {
                 target,
                 message,
             } => {
-                self.shares
-                    .grant_failed(&self.state, &thread, &request, kind, &target, &mut effects);
+                self.shares.grant_failed(
+                    &self.state,
+                    thread.as_deref(),
+                    request.as_deref(),
+                    kind,
+                    target.as_deref(),
+                    &mut effects,
+                );
                 self.state.share_grant_failed(request.as_deref(), message);
                 if request.is_none() {
                     self.project.on_agent_error();

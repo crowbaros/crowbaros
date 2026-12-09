@@ -602,7 +602,7 @@ impl Viewer {
             .as_ref()
             .and_then(|d| match d {
                 Document::Image(r, _) => Some((r.width, r.height)),
-                _ => None,
+                Document::Pdf(_) => None,
             })
             .unwrap_or((1000, 1400));
         self.view.fit(

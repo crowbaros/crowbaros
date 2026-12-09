@@ -75,7 +75,7 @@ pub(super) fn change_store_after_listing(script: &Script, before: bool, listed: 
     else {
         return;
     };
-    let started = std::fs::read_to_string(starts).map(|t| t.lines().count()).unwrap_or(0);
+    let started = std::fs::read_to_string(starts).map_or(0, |t| t.lines().count());
     if started != change.on_start {
         return;
     }
@@ -663,18 +663,14 @@ impl Modes {
                 if agent.get("mode").and_then(Value::as_str) != Some("primary") {
                     continue;
                 }
-                let permission = agent
-                    .get("permission")
-                    .and_then(Value::as_object)
-                    .map(|p| {
-                        p.iter()
-                            .filter_map(|(k, v)| {
-                                let rule = v.as_str().or_else(|| v.get("*").and_then(Value::as_str))?;
-                                Some((k.clone(), rule.to_string()))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let permission = agent.get("permission").and_then(Value::as_object).map_or_default(|p| {
+                    p.iter()
+                        .filter_map(|(k, v)| {
+                            let rule = v.as_str().or_else(|| v.get("*").and_then(Value::as_str))?;
+                            Some((k.clone(), rule.to_string()))
+                        })
+                        .collect()
+                });
                 agents.push((name.clone(), permission));
             }
         }

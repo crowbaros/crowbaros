@@ -28,6 +28,7 @@ use fulcrum_wire::{
 };
 
 use crate::{Error, refused, unsent};
+use std::fmt::Write as _;
 
 const OP_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -283,24 +284,26 @@ impl ManagerClient {
             if i > 0 {
                 out.push(',');
             }
-            out.push_str(&format!(
+            let _ = write!(
+                out,
                 "{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}",
                 d.x, d.y, d.width, d.height
-            ));
+            );
         }
         out.push_str("],\"windows\":[");
         for (i, (id, w)) in self.windows.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
-            out.push_str(&format!(
+            let _ = write!(
+                out,
                 "{{\"id\":\"{}\",\"rect\":{{\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}}}",
                 escape_json(id),
                 w.x,
                 w.y,
                 w.width,
                 w.height
-            ));
+            );
         }
         out.push_str("]}");
         Ok(out)
@@ -421,7 +424,9 @@ fn escape_json(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
             c => out.push(c),
         }
     }

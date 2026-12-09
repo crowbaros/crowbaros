@@ -74,14 +74,12 @@ impl AgentController {
             let saved = self.asks.take_saved_progress(&req_id);
             let question_index = saved
                 .as_ref()
-                .map(|s| s.question_index.min(q_count.saturating_sub(1)))
-                .unwrap_or(0);
-            let drafts = saved.map(|s| s.drafts).unwrap_or_default();
+                .map_or(0, |s| s.question_index.min(q_count.saturating_sub(1)));
+            let drafts = saved.map_or_default(|s| s.drafts);
             let initial_custom = q_ids
                 .get(question_index)
                 .and_then(|qid| drafts.get(qid))
-                .map(|d| d.custom.clone())
-                .unwrap_or_default();
+                .map_or_default(|d| d.custom.clone());
             self.asks.pending_question = Some(PendingQuestionState {
                 request_id: req_id,
                 question_index,
@@ -180,8 +178,7 @@ impl AgentController {
             let next_custom = questions
                 .get(next_idx)
                 .and_then(|q| drafts.get(&q.id))
-                .map(|d| d.custom.clone())
-                .unwrap_or_default();
+                .map_or_default(|d| d.custom.clone());
             if let Some(pq) = &mut self.asks.pending_question {
                 pq.question_index = next_idx;
             }
@@ -222,8 +219,7 @@ impl AgentController {
             questions
                 .get(pq.question_index)
                 .and_then(|q| pq.drafts.get(&q.id))
-                .map(|d| d.custom.clone())
-                .unwrap_or_default()
+                .map_or_default(|d| d.custom.clone())
         };
         self.composer.set_composer_text_only(prev_custom, effects);
         self.asks.sync_composer_placeholder(&self.state, effects);

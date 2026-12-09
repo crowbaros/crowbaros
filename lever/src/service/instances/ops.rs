@@ -211,7 +211,7 @@ impl Service {
             );
         }
         // Preserve saved sensitive_env across edits so stale snapshots or clients cannot accidentally drop keyring keys.
-        inst.sensitive_env = prev.instances[pos].sensitive_env.clone();
+        inst.sensitive_env.clone_from(&prev.instances[pos].sensitive_env);
         if let Err(err) = settings::validate_instance(&inst) {
             return error_outcome(ErrorCode::InvalidRequest, &err);
         }
@@ -287,7 +287,7 @@ impl Service {
             );
         };
         let prev = self.instances.settings.settings().clone();
-        let prev_sensitive = prev.instance(id).map(|i| i.sensitive_env.clone()).unwrap_or_default();
+        let prev_sensitive = prev.instance(id).map_or_default(|i| i.sensitive_env.clone());
         if !prev_sensitive.is_empty()
             && let KeyringStatus::Locked(msg) = self.instances.keyring.status(id, &prev_sensitive)
         {

@@ -370,7 +370,7 @@ mod tests {
     #[test]
     fn with_nothing_watched_the_loop_waits_for_a_command_and_never_spins() {
         let now = Instant::now();
-        let past = now - Duration::from_secs(60);
+        let past = now.checked_sub(Duration::from_secs(60)).unwrap();
         assert_eq!(next_wait(false, None, past, now), None);
         assert_eq!(next_wait(false, Some(past), past, now), None);
         assert_eq!(next_wait(true, None, now + REREAD, now), Some(REREAD));

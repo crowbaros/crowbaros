@@ -29,7 +29,7 @@ impl Value {
                 format!("0o{n:o}"),
                 format!("0b{n:b}"),
             ]),
-            _ => None,
+            Self::Real(_) => None,
         }
     }
 }

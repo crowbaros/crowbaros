@@ -141,7 +141,7 @@ impl State {
             .filter(|(_, surface)| surface.parent.is_none())
             .map(|(id, _)| *id)
             .collect();
-        roots.sort();
+        roots.sort_unstable();
         roots.into_iter().filter_map(|id| self.render_tree(id)).collect()
     }
 

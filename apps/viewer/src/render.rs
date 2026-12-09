@@ -14,8 +14,7 @@ impl Render for Viewer {
             .path
             .as_deref()
             .and_then(Path::file_name)
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Viewer".into());
+            .map_or_else(|| "Viewer".into(), |p| p.to_string_lossy().to_string());
         w.set_window_title(&format!("{title} — Viewer"));
         let content: AnyElement = if let Some(Document::Pdf(doc)) = &self.document {
             let count = doc.page_count();
@@ -46,7 +45,7 @@ impl Render for Viewer {
                                     .child(format!(
                                         "Page {} · {}",
                                         i + 1,
-                                        failures.get(&i).map(String::as_str).unwrap_or("Loading…")
+                                        failures.get(&i).map_or("Loading…", String::as_str)
                                     ))
                                     .into_any_element()
                             },

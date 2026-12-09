@@ -228,8 +228,7 @@ pub fn discover_personal_and_system(
     let uid = crowbar_ipc::peer::current_euid();
     let person_entries = personal_dir
         .and_then(split_personal_dir)
-        .map(|(root, rel)| read_personal_entries_in(&root, &rel, uid, locale, &runs_try_exec))
-        .unwrap_or_default();
+        .map_or_default(|(root, rel)| read_personal_entries_in(&root, &rel, uid, locale, &runs_try_exec));
     let system_entries = discover_system_in(system_dirs, locale, &runs_try_exec);
     merge_entries(&person_entries, system_entries, locale)
 }

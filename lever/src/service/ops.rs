@@ -557,11 +557,10 @@ impl Service {
                         .flatten()
                 });
             let tid = pre_thread_id.unwrap_or_else(|| format!("t-{}", sys::random_hex(6)));
-            let cwd = parsed.requested_cwd.map(str::to_string).unwrap_or_else(default_cwd);
+            let cwd = parsed.requested_cwd.map_or_else(default_cwd, str::to_string);
             let mode = parsed
                 .requested_mode
-                .map(str::to_string)
-                .unwrap_or_else(|| self.default_mode());
+                .map_or_else(|| self.default_mode(), str::to_string);
             let effort_changed = desired_effort.is_some();
             return Ok(SendTarget {
                 thread_id: tid,

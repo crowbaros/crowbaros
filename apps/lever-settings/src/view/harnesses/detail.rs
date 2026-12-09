@@ -23,7 +23,7 @@ pub(super) fn render_instance_detail(
     let id = inst.config.id.clone();
     let draft = state.draft.as_ref();
     let dirty = state.draft_is_dirty();
-    let accent = draft.map(|d| d.accent.as_str()).unwrap_or(inst.config.accent.as_str());
+    let accent = draft.map_or(inst.config.accent.as_str(), |d| d.accent.as_str());
     let can_sign_in = connected && crate::state::can_sign_in(inst);
     let installing = state.install.as_ref().filter(|run| run.id == inst.config.id);
     let offer_install = installing.is_some() || crate::state::can_install(inst);
@@ -395,9 +395,10 @@ pub(super) fn render_instance_detail(
             palette,
         ));
 
-    let draft_env: Vec<(String, String)> = draft
-        .map(|d| d.env.clone())
-        .unwrap_or_else(|| inst.config.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+    let draft_env: Vec<(String, String)> = draft.map_or_else(
+        || inst.config.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        |d| d.env.clone(),
+    );
     let sensitive_env = &inst.config.sensitive_env;
 
     pane = pane

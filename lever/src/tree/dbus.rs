@@ -232,8 +232,7 @@ impl Bus for DbusBus {
                     .ok()
             })
             .flatten()
-            .map(|list| list.into_iter().map(|(name, _, _)| name).collect())
-            .unwrap_or_default();
+            .map_or_default(|list| list.into_iter().map(|(name, _, _)| name).collect());
         let text = should_read_text(role, &interfaces)
             .then(|| {
                 let count = self

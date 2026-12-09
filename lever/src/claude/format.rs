@@ -190,8 +190,7 @@ pub(crate) fn parse_initialize_commands(init: &Value) -> Vec<HarnessCommand> {
         let description = item
             .get("description")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .unwrap_or("")
+            .map_or("", str::trim)
             .to_string();
         let hint = item
             .get("argumentHint")
@@ -424,9 +423,7 @@ pub(crate) fn format_tool_call(
         "Glob" => {
             let pattern = input_str(input, &["pattern"]);
             let path = input_str(input, &["path"]).map(str::to_string);
-            let title = pattern
-                .map(|p| format!("Glob {p}"))
-                .unwrap_or_else(|| "Search files".to_string());
+            let title = pattern.map_or_else(|| "Search files".to_string(), |p| format!("Glob {p}"));
             FormattedTool {
                 kind: "search",
                 title,
@@ -437,9 +434,7 @@ pub(crate) fn format_tool_call(
         "Grep" => {
             let pattern = input_str(input, &["pattern"]);
             let path = input_str(input, &["path"]).map(str::to_string);
-            let title = pattern
-                .map(|p| format!("Grep {p}"))
-                .unwrap_or_else(|| "Search contents".to_string());
+            let title = pattern.map_or_else(|| "Search contents".to_string(), |p| format!("Grep {p}"));
             FormattedTool {
                 kind: "search",
                 title,
@@ -626,8 +621,7 @@ pub(crate) fn parse_ask_user_question(input: &Value) -> ParsedQuestionRequest {
 
     let title = questions
         .first()
-        .map(|q| q.prompt.clone())
-        .unwrap_or_else(|| "Question".to_string());
+        .map_or_else(|| "Question".to_string(), |q| q.prompt.clone());
 
     let detail = if questions.is_empty() {
         None

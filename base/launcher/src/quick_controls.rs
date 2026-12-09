@@ -79,8 +79,7 @@ pub(super) fn query_audio(person: &Account, runner: &mut dyn CommandRunner) -> A
         .ok()
         .filter(|o| o.success)
         .and_then(|o| parse_wpctl_volume(&String::from_utf8_lossy(&o.stdout)))
-        .map(|(_, m)| (true, m))
-        .unwrap_or((false, false));
+        .map_or((false, false), |(_, m)| (true, m));
     AudioStatus::available(volume, muted, sink_name, mic_available, mic_muted)
 }
 
@@ -357,7 +356,7 @@ pub(super) fn query_brightness_in(base: &Path) -> BrightnessStatus {
     let Some((dir, cur, max)) = read_backlight_dir(base) else {
         return BrightnessStatus::unavailable();
     };
-    let percent = ((cur as f64 / max as f64) * 100.0).round().clamp(0.0, 100.0) as u32;
+    let percent = ((f64::from(cur) / f64::from(max)) * 100.0).round().clamp(0.0, 100.0) as u32;
     let device = dir.file_name().and_then(|n| n.to_str()).unwrap_or("backlight");
     BrightnessStatus::available(percent, device.to_string())
 }
@@ -367,7 +366,7 @@ pub(super) fn set_brightness_in(base: &Path, percent: u32) -> Result<BrightnessS
         return Err("No backlight device available".into());
     };
     let clamped = percent.clamp(5, 100);
-    let raw = (((clamped as f64 / 100.0) * max as f64).round() as u32).clamp(1, max);
+    let raw = (((f64::from(clamped) / 100.0) * f64::from(max)).round() as u32).clamp(1, max);
     std::fs::write(dir.join("brightness"), format!("{raw}\n"))
         .map_err(|e| format!("Could not adjust display brightness: {e}"))?;
     Ok(query_brightness_in(base))

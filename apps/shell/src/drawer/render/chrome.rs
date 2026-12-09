@@ -312,7 +312,7 @@ impl AgentSurface {
             let (title, cwd) = match asked {
                 Some(thread) => (rows::row_title_or_untitled(&thread.title), Some(thread.cwd.as_str())),
                 None => (
-                    state.title().map(str::to_string).unwrap_or_else(|| "New thread".into()),
+                    state.title().map_or_else(|| "New thread".into(), str::to_string),
                     state.cwd(),
                 ),
             };
@@ -558,7 +558,7 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let thread = state.thread().map(str::to_string).unwrap_or_default();
+        let thread = state.thread().map_or_default(str::to_string);
         if state.thread_has_root_allowance() {
             let amber = yolo_amber(p);
             let ground = style::mix(p.canvas, amber, 0.16);

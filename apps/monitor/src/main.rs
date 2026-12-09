@@ -132,18 +132,14 @@ impl Monitor {
         }
     }
     fn refilter(&mut self, cx: &App) {
-        self.rows = self
-            .snapshot
-            .as_ref()
-            .map(|s| {
-                process_rows(
-                    &s.processes,
-                    self.query.read(cx).value().as_str(),
-                    self.sort,
-                    self.descending,
-                )
-            })
-            .unwrap_or_default();
+        self.rows = self.snapshot.as_ref().map_or_default(|s| {
+            process_rows(
+                &s.processes,
+                self.query.read(cx).value().as_str(),
+                self.sort,
+                self.descending,
+            )
+        });
         if let Some(snapshot) = &self.snapshot
             && !self
                 .rows
@@ -311,8 +307,7 @@ impl Monitor {
             .snapshot
             .as_ref()
             .and_then(|s| s.details.services.as_ref().ok())
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+            .map_or_default(Vec::as_slice);
         let Some(name) = service_actions::clicked(listed, key, act).map(|s| s.name.clone()) else {
             return;
         };
@@ -340,9 +335,9 @@ impl Monitor {
                 .rows
                 .iter()
                 .position(|i| Some((s.processes[*i].pid, s.processes[*i].start)) == self.selected);
-            let next = index
-                .map(|i| (i as isize + delta).clamp(0, self.rows.len() as isize - 1) as usize)
-                .unwrap_or(0);
+            let next = index.map_or(0, |i| {
+                (i as isize + delta).clamp(0, self.rows.len() as isize - 1) as usize
+            });
             let p = &s.processes[self.rows[next]];
             self.selected = Some((p.pid, p.start));
             self.scroll.scroll_to_item(next, ScrollStrategy::Top);
@@ -381,7 +376,7 @@ impl Monitor {
     }
     fn chart(&self, label: &str, key: &str, value: String, maximum: Option<f64>) -> gpui::Div {
         let p = self.palette;
-        let values = self.histories.get(key).map(History::values).unwrap_or_default();
+        let values = self.histories.get(key).map_or_default(History::values);
         let scale = maximum
             .unwrap_or_else(|| values.iter().flatten().copied().fold(1., f64::max))
             .max(1.);
@@ -528,16 +523,15 @@ impl Monitor {
                 Some(100.),
             ));
             if let Some(total) = gpu.total {
-                body = body.child(
-                    self.chart(
-                        &format!("VRAM · {}", gpu.name),
-                        &format!("VRAM {}", gpu.name),
-                        gpu.used
-                            .map(|used| format!("{} / {}", bytes(used as f64), bytes(total as f64)))
-                            .unwrap_or_else(|| "Unavailable".into()),
-                        Some(total as f64),
+                body = body.child(self.chart(
+                    &format!("VRAM · {}", gpu.name),
+                    &format!("VRAM {}", gpu.name),
+                    gpu.used.map_or_else(
+                        || "Unavailable".into(),
+                        |used| format!("{} / {}", bytes(used as f64), bytes(total as f64)),
                     ),
-                );
+                    Some(total as f64),
+                ));
             }
         }
         body.into_any_element()
@@ -703,35 +697,26 @@ impl Monitor {
                 ),
             )
             .child(div().text_size(px(16.)).child("Root filesystem"))
-            .child(
-                div().font_family(FONT_MONO).child(
-                    d.as_ref()
-                        .map(|d| {
-                            if d.storage.is_empty() {
-                                "Reading storage…".into()
-                            } else {
-                                d.storage.clone()
-                            }
-                        })
-                        .unwrap_or_else(|| "Reading storage…".into()),
-                ),
-            )
+            .child(div().font_family(FONT_MONO).child(d.as_ref().map_or_else(
+                || "Reading storage…".into(),
+                |d| {
+                    if d.storage.is_empty() {
+                        "Reading storage…".into()
+                    } else {
+                        d.storage.clone()
+                    }
+                },
+            )))
             .child(div().text_size(px(16.)).child("Runit services"))
             .child(list)
             .child(div().text_size(px(16.)).child("Recent system logs"))
-            .child(
-                div().font_family(FONT_MONO).child(
-                    d.as_ref()
-                        .map(|d| {
-                            if d.logs.is_empty() {
-                                "No recent log lines.".into()
-                            } else {
-                                d.logs.clone()
-                            }
-                        })
-                        .unwrap_or_default(),
-                ),
-            )
+            .child(div().font_family(FONT_MONO).child(d.as_ref().map_or_default(|d| {
+                if d.logs.is_empty() {
+                    "No recent log lines.".into()
+                } else {
+                    d.logs.clone()
+                }
+            })))
             .into_any_element()
     }
     fn service_row(&mut self, service: &service_actions::Service, w: &Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -912,10 +897,7 @@ impl Render for Monitor {
             self.error.as_deref(),
             self.confirmation.is_some(),
             &self.message,
-            self.snapshot
-                .as_ref()
-                .map(|s| s.warnings.as_slice())
-                .unwrap_or_default(),
+            self.snapshot.as_ref().map_or_default(|s| s.warnings.as_slice()),
         );
         root.child(crowbar_ui::status_footer(status, p))
     }
@@ -938,14 +920,10 @@ fn footer_text(error: Option<&str>, confirmation: bool, message: &str, warnings:
 }
 
 fn percent(value: Option<f64>) -> String {
-    value
-        .map(|v| format!("{v:.1}%"))
-        .unwrap_or_else(|| "Unavailable".into())
+    value.map_or_else(|| "Unavailable".into(), |v| format!("{v:.1}%"))
 }
 fn throughput(value: Option<f64>) -> String {
-    value
-        .map(|v| format!("{}/s", bytes(v)))
-        .unwrap_or_else(|| "Waiting for samples".into())
+    value.map_or_else(|| "Waiting for samples".into(), |v| format!("{}/s", bytes(v)))
 }
 fn main() -> std::process::ExitCode {
     if std::env::args().any(|a| a == "--sample") {

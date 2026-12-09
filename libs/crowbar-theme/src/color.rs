@@ -50,14 +50,14 @@ pub fn parse_hex(input: &str) -> Result<u32, String> {
 /// Convert `0xRRGGBB` to `(hue_deg [0, 360), saturation [0, 1], lightness [0, 1])`.
 pub fn rgb_to_hsl(color: u32) -> (f64, f64, f64) {
     let (r, g, b) = rgb_components(color);
-    let rf = r as f64 / 255.0;
-    let gf = g as f64 / 255.0;
-    let bf = b as f64 / 255.0;
+    let rf = f64::from(r) / 255.0;
+    let gf = f64::from(g) / 255.0;
+    let bf = f64::from(b) / 255.0;
 
     let max = rf.max(gf).max(bf);
     let min = rf.min(gf).min(bf);
     let delta = max - min;
-    let l = (max + min) * 0.5;
+    let l = f64::midpoint(max, min);
 
     if delta <= 1e-9 {
         return (0.0, 0.0, l);
@@ -112,7 +112,11 @@ pub fn mix(a: u32, b: u32, t: f64) -> u32 {
     let t = t.clamp(0.0, 1.0);
     let (ar, ag, ab) = rgb_components(a);
     let (br, bg, bb) = rgb_components(b);
-    let blend = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round().clamp(0.0, 255.0) as u8;
+    let blend = |x: u8, y: u8| {
+        (f64::from(x) + (f64::from(y) - f64::from(x)) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
     from_rgb(blend(ar, br), blend(ag, bg), blend(ab, bb))
 }
 
@@ -120,7 +124,7 @@ pub fn mix(a: u32, b: u32, t: f64) -> u32 {
 pub fn relative_luminance(color: u32) -> f64 {
     let (r, g, b) = rgb_components(color);
     let linearize = |c: u8| {
-        let s = c as f64 / 255.0;
+        let s = f64::from(c) / 255.0;
         if s <= 0.04045 {
             s / 12.92
         } else {
@@ -189,7 +193,7 @@ pub fn ensure_contrast(fg: u32, bg: u32, min_ratio: f64) -> u32 {
     let mut best = target_extreme;
 
     for _ in 0..24 {
-        let mid = (lo + hi) * 0.5;
+        let mid = f64::midpoint(lo, hi);
         let candidate = hsl_to_rgb(h, s, mid);
         if contrast_ratio(candidate, bg) >= min_ratio {
             best = candidate;
@@ -213,7 +217,7 @@ pub fn ensure_contrast(fg: u32, bg: u32, min_ratio: f64) -> u32 {
     let mut hi = 1.0_f64;
     let mut best_mix = target_extreme;
     for _ in 0..24 {
-        let mid = (lo + hi) * 0.5;
+        let mid = f64::midpoint(lo, hi);
         let candidate = mix(fg, target_extreme, mid);
         if contrast_ratio(candidate, bg) >= min_ratio {
             best_mix = candidate;

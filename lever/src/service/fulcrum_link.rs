@@ -157,8 +157,7 @@ impl FulcrumLink {
     pub(super) fn take_tree_events(&mut self) -> Vec<TreeBridgeEvent> {
         self.manager
             .as_mut()
-            .map(FulcrumWaylandManager::take_tree_events)
-            .unwrap_or_default()
+            .map_or_default(FulcrumWaylandManager::take_tree_events)
     }
 
     pub(super) fn send_tree_output(&mut self, output: &Output, timeout: Duration) -> Result<(), String> {

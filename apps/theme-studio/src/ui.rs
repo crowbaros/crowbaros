@@ -76,7 +76,7 @@ impl Studio {
     fn new(store: ThemeStore, w: &mut Window, cx: &mut Context<Self>) -> Self {
         w.set_window_title("Theme Studio");
         let (_, palette) = watch_component_theme(cx, |s, active, palette, cx| {
-            s.active = active.theme_id.clone();
+            s.active.clone_from(&active.theme_id);
             s.palette = palette;
             cx.notify();
         });

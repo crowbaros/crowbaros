@@ -94,7 +94,7 @@ pub(super) fn preflight_install(
         }
     }
     if let Some(step) = &recipe.install {
-        let made_before = replacing.as_ref().map(|old| old.creates.as_slice()).unwrap_or_default();
+        let made_before = replacing.as_ref().map_or_default(|old| old.creates.as_slice());
         step::check_free(&cx.home, name, step, made_before).map_err(classify_install_error)?;
     }
     for link in recipe.links_for(cx.arch).keys() {
@@ -197,7 +197,7 @@ pub(super) fn put_in_place(
             run.join(" "),
             creates.join(", ")
         ));
-        let made_before = replacing.as_ref().map(|old| old.creates.as_slice()).unwrap_or_default();
+        let made_before = replacing.as_ref().map_or_default(|old| old.creates.as_slice());
         step::check_free(&cx.home, name, step, made_before)?;
     }
     if replacing.is_some() {
@@ -309,11 +309,7 @@ pub(super) fn put_in_place(
         sha512: Some(got.sha512.clone()),
         links: links.clone(),
         version: recipe.version.clone(),
-        creates: recipe
-            .install
-            .as_ref()
-            .map(|step| step.creates.clone())
-            .unwrap_or_default(),
+        creates: recipe.install.as_ref().map_or_default(|step| step.creates.clone()),
         appimage,
         desktop: desktop_paths.clone(),
         deb_version: (recipe.format == Format::Deb).then(|| release.tag.clone()),

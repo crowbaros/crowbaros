@@ -272,14 +272,13 @@ impl CursorTheme {
             .lines()
             .find_map(|line| line.trim().strip_prefix("Inherits"))
             .and_then(|rest| rest.trim_start().strip_prefix('='))
-            .map(|list| {
+            .map_or_default(|list| {
                 list.split([',', ';'])
                     .map(str::trim)
                     .filter(|name| !name.is_empty())
                     .map(str::to_owned)
                     .collect()
             })
-            .unwrap_or_default()
     }
 }
 

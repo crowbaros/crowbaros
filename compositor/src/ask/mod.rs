@@ -264,7 +264,11 @@ mod tests {
 
         let active = state.asks.active_mut().unwrap();
         active.shown_from = None;
-        active.dwell_started = Some(Instant::now() - ASK_DWELL - Duration::from_millis(10));
+        active.dwell_started = Some(
+            Instant::now()
+                .checked_sub(ASK_DWELL + Duration::from_millis(10))
+                .unwrap(),
+        );
         assert!(state.ask_is_ready(Instant::now()));
 
         state.ask_pointer_button(BTN_LEFT, false);

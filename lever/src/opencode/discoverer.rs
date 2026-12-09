@@ -33,8 +33,7 @@ pub(crate) fn provider_name(id: &str) -> String {
     NAMES
         .iter()
         .find(|(known, _)| *known == id)
-        .map(|(_, name)| (*name).to_string())
-        .unwrap_or_else(|| id.to_string())
+        .map_or_else(|| id.to_string(), |(_, name)| (*name).to_string())
 }
 
 /// OpenCode's data directory (`$XDG_DATA_HOME/opencode`, or
@@ -284,7 +283,7 @@ impl OpenCodeSessionDiscoverer {
             .saturating_mul(1 << failed.count.clamp(1, 8).saturating_sub(1))
             .min(EXPORT_RETRY_MAX);
         failed.retry = Instant::now() + wait;
-        failed.stamp = session.stamp.clone();
+        failed.stamp.clone_from(&session.stamp);
         failed.retry
     }
 }

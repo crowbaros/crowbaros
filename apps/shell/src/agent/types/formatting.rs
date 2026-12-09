@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use super::{DesktopContext, ModelInfo};
 
@@ -47,8 +48,7 @@ pub(crate) fn format_elapsed(seconds: i64) -> String {
 pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 fn contains_word(haystack: &str, needle: &str) -> bool {
@@ -254,7 +254,7 @@ pub(crate) fn format_context_summary(ctx: &DesktopContext) -> Vec<String> {
     };
     let mut header = format!("Workspace {} · Active: {active}", ctx.workspace);
     if let Some(pd) = ctx.pointer_display.as_deref().filter(|s| !s.is_empty()) {
-        header.push_str(&format!(" · Pointer: {pd}"));
+        let _ = write!(header, " · Pointer: {pd}");
     }
     if ctx.locked {
         header.push_str(" · Locked");

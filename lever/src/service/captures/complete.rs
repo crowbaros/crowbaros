@@ -62,8 +62,10 @@ impl Service {
                         .results
                         .into_iter()
                         .next()
-                        .map(|r| r.result)
-                        .unwrap_or_else(|| Err(FulcrumError::Unavailable("Missing capture result.".to_string())))
+                        .map_or_else(
+                            || Err(FulcrumError::Unavailable("Missing capture result.".to_string())),
+                            |r| r.result,
+                        )
                         .map_err(|e| self.reclassify_if_not_shared(&thread_id, &capture_target, e));
                     self.complete_mcp_share_capture(
                         CaptureSite {
@@ -97,8 +99,10 @@ impl Service {
                         .results
                         .into_iter()
                         .next()
-                        .map(|r| r.result)
-                        .unwrap_or_else(|| Err(FulcrumError::Unavailable("Missing capture result.".to_string())))
+                        .map_or_else(
+                            || Err(FulcrumError::Unavailable("Missing capture result.".to_string())),
+                            |r| r.result,
+                        )
                         .map_err(|e| self.reclassify_if_not_shared(&thread_id, &capture_target, e));
                     self.complete_mcp_zoom_capture(
                         CaptureSite {
@@ -129,8 +133,10 @@ impl Service {
                         .results
                         .into_iter()
                         .next()
-                        .map(|r| r.result)
-                        .unwrap_or_else(|| Err(FulcrumError::Unavailable("Missing capture result.".to_string())))
+                        .map_or_else(
+                            || Err(FulcrumError::Unavailable("Missing capture result.".to_string())),
+                            |r| r.result,
+                        )
                         .map_err(|e| self.reclassify_if_not_shared(&thread_id, &capture_target, e));
                     let outcome = self.finish_post_input_immediately(
                         CaptureSite {

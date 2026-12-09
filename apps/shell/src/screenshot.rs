@@ -275,8 +275,6 @@ impl Render for Overlay {
                     s.pointer = coords(e.position);
                     if s.mode == Mode::Region {
                         if let (Some(a), Some(b)) = (s.start, s.region_end)
-                            && a.0 != b.0
-                            && a.1 != b.1
                             && (a.0.min(b.0)..a.0.max(b.0)).contains(&s.pointer.0)
                             && (a.1.min(b.1)..a.1.max(b.1)).contains(&s.pointer.1)
                         {

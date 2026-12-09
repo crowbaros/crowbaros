@@ -109,19 +109,19 @@ impl Shares {
     pub(in crate::agent::controller) fn grant_failed(
         &mut self,
         state: &AgentState,
-        thread: &Option<String>,
-        request: &Option<String>,
+        thread: Option<&str>,
+        request: Option<&str>,
         kind: Option<ShareKind>,
-        target: &Option<String>,
+        target: Option<&str>,
         effects: &mut Vec<AgentEffect>,
     ) {
-        if let Some(req_id) = request.as_deref() {
+        if let Some(req_id) = request {
             let removed = self.pending_share_answers.remove(req_id);
             let card_key = removed.map(|(k, _)| k).or_else(|| {
-                thread.as_ref().map(|tid| AllowanceKey {
-                    thread: tid.clone(),
+                thread.map(|tid| AllowanceKey {
+                    thread: tid.to_owned(),
                     kind: kind.unwrap_or(ShareKind::Clipboard),
-                    target: target.clone(),
+                    target: target.map(str::to_owned),
                 })
             });
             if let Some(key) = card_key {
@@ -144,7 +144,7 @@ impl Shares {
                     token: None,
                 });
             }
-            let failed_tid = thread.as_deref().or(state.thread()).map(str::to_string);
+            let failed_tid = thread.or(state.thread()).map(str::to_string);
             if let Some(tid) = failed_tid {
                 let affects_clip = kind.is_none() || kind == Some(ShareKind::Clipboard);
                 let affects_vis = kind.is_none() || matches!(kind, Some(ShareKind::Window | ShareKind::Display));
@@ -167,8 +167,7 @@ impl Shares {
                 }
                 if affects_vis {
                     let matches_pending = self.pending_visual_allowance.get(&tid).is_some_and(|pending| {
-                        kind.is_none_or(|k| k == pending.kind())
-                            && target.as_deref().is_none_or(|t| t == pending.target())
+                        kind.is_none_or(|k| k == pending.kind()) && target.is_none_or(|t| t == pending.target())
                     });
                     if matches_pending && let Some(pending_target) = self.pending_visual_allowance.remove(&tid) {
                         let key = AllowanceKey::visual(tid.clone(), &pending_target);
@@ -186,8 +185,7 @@ impl Shares {
                 }
                 if affects_use {
                     let matches_pending = self.pending_use_allowance.get(&tid).is_some_and(|pending| {
-                        kind.is_none_or(|k| k == pending.use_kind())
-                            && target.as_deref().is_none_or(|t| t == pending.target())
+                        kind.is_none_or(|k| k == pending.use_kind()) && target.is_none_or(|t| t == pending.target())
                     });
                     if matches_pending && let Some(pending_target) = self.pending_use_allowance.remove(&tid) {
                         let key = AllowanceKey::use_target(tid.clone(), &pending_target);
@@ -206,7 +204,7 @@ impl Shares {
                 self.pending_once_sends.retain(|(k, _)| {
                     !(k.thread == tid
                         && kind.is_none_or(|kd| kd == k.kind)
-                        && target.as_deref().is_none_or(|t| Some(t) == k.target.as_deref()))
+                        && target.is_none_or(|t| Some(t) == k.target.as_deref()))
                 });
             } else {
                 self.pending_once_sends.clear();

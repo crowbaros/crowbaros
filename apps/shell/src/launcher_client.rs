@@ -362,9 +362,7 @@ impl LauncherClient {
 
     /// Opens Lever Settings through the launcher service, optionally targeting a page.
     pub(crate) fn launch_lever_settings(&self, page: Option<&str>, compositor: CompositorClient, tx: Sender<Event>) {
-        let args = page
-            .map(|p| vec![format!("crowbar-lever-settings://{p}")])
-            .unwrap_or_default();
+        let args = page.map_or_default(|p| vec![format!("crowbar-lever-settings://{p}")]);
         self.launch_desktop_async(
             PathBuf::from(LEVER_SETTINGS_DESKTOP),
             args,

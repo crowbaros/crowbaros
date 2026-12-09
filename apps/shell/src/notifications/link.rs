@@ -373,7 +373,7 @@ mod tests {
                 assert_eq!(message, show(5));
                 number
             }
-            other => panic!("unexpected {other:?}"),
+            other @ Event::NotificationsEnded => panic!("unexpected {other:?}"),
         };
         link.taken();
         link.closed(number, 5, CloseReason::Dismissed);

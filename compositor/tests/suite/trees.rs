@@ -160,7 +160,7 @@ fn watched(events: &[BridgeEvent]) -> Vec<&str> {
         .iter()
         .filter_map(|e| match e {
             BridgeEvent::Watch { window_id, .. } => Some(window_id.as_str()),
-            _ => None,
+            BridgeEvent::Unwatch { .. } => None,
         })
         .collect()
 }
@@ -170,7 +170,7 @@ fn unwatched(events: &[BridgeEvent]) -> Vec<&str> {
         .iter()
         .filter_map(|e| match e {
             BridgeEvent::Unwatch { window_id } => Some(window_id.as_str()),
-            _ => None,
+            BridgeEvent::Watch { .. } => None,
         })
         .collect()
 }
@@ -406,7 +406,7 @@ fn the_bridge_hears_each_windows_process_title_and_geometry_and_their_changes() 
                 geometry,
                 ..
             } => Some((window_id.clone(), *pid, title.clone(), *alike, *geometry)),
-            _ => None,
+            BridgeEvent::Unwatch { .. } => None,
         })
         .collect();
     assert_eq!(

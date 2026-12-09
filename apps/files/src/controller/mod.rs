@@ -457,8 +457,7 @@ impl FilesController {
                 .pane()
                 .location
                 .directory()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| self.home.clone());
+                .map_or_else(|| self.home.clone(), Path::to_path_buf);
             let id = self.next_pane_id;
             self.next_pane_id += 1;
             let mut second = Pane::new(id, dir);
@@ -754,8 +753,7 @@ impl FilesController {
                     .pane()
                     .location
                     .directory()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| self.home.clone());
+                    .map_or_else(|| self.home.clone(), Path::to_path_buf);
                 self.path_resolve_gen = self.path_resolve_gen.wrapping_add(1);
                 PromptSubmitAction::ResolvePath(PathResolveJob {
                     pane_id: self.pane().id,
@@ -771,8 +769,7 @@ impl FilesController {
                     .pane()
                     .location
                     .directory()
-                    .map(Path::to_path_buf)
-                    .unwrap_or_else(|| self.home.clone());
+                    .map_or_else(|| self.home.clone(), Path::to_path_buf);
                 let target = if q.is_empty() {
                     Location::Directory(root)
                 } else {
@@ -834,8 +831,7 @@ impl FilesController {
             .pane()
             .location
             .directory()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| self.home.clone());
+            .map_or_else(|| self.home.clone(), Path::to_path_buf);
         self.clear_notices();
         LaunchJob {
             launcher: Arc::clone(&self.launcher),

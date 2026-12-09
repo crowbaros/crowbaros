@@ -132,7 +132,7 @@ fn run_harness_login(instance: Option<&HarnessInstanceConfig>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let label = instance.map(|i| i.name.as_str()).unwrap_or("opencode");
+    let label = instance.map_or("opencode", |i| i.name.as_str());
     match cmd.status() {
         Ok(status) if status.success() => ExitCode::SUCCESS,
         Ok(status) if status.signal() == Some(libc::SIGINT) => ExitCode::from(130),

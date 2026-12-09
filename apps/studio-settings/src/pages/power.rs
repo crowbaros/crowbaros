@@ -48,7 +48,7 @@ impl PowerState {
     }
 
     pub(crate) fn current(&self) -> PowerSettings {
-        self.async_state.value().map(|d| d.settings.clone()).unwrap_or_default()
+        self.async_state.value().map_or_default(|d| d.settings.clone())
     }
 
     pub(crate) fn is_live(&self) -> bool {

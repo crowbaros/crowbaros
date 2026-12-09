@@ -964,8 +964,7 @@ impl FilesApp {
             .pane()
             .location
             .directory()
-            .map(|p| fs_model::display_path(p, &self.controller.home))
-            .unwrap_or_else(|| "~".into());
+            .map_or_else(|| "~".into(), |p| fs_model::display_path(p, &self.controller.home));
         self.open_prompt(
             PromptMode::Path,
             "Type a path…",
@@ -1165,8 +1164,7 @@ impl FilesApp {
                 .pane()
                 .location
                 .directory()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| self.controller.home.clone());
+                .map_or_else(|| self.controller.home.clone(), Path::to_path_buf);
             self.navigate_active(Location::Directory(root), None, window, cx);
         } else if !self.controller.clipboard.is_empty()
             || self.controller.status.is_some()

@@ -10,7 +10,7 @@ const DIFF_CONTEXT: usize = 3;
 /// The change from `old` to `new` as lines that begin `-` and `+`, with a few
 /// unchanged lines around it that begin with a space.
 pub(crate) fn line_diff(old: Option<&str>, new: &str) -> String {
-    let old_lines: Vec<&str> = old.map(|o| o.lines().collect()).unwrap_or_default();
+    let old_lines: Vec<&str> = old.map_or_default(|o| o.lines().collect());
     let new_lines: Vec<&str> = new.lines().collect();
     let prefix = old_lines.iter().zip(&new_lines).take_while(|(a, b)| a == b).count();
     let suffix = old_lines[prefix..]

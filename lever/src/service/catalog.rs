@@ -252,8 +252,7 @@ impl CatalogState {
     pub(super) fn take_models_waiters(&mut self, instance_id: &str) -> Vec<(u64, bool)> {
         self.by_instance
             .get_mut(instance_id)
-            .map(|c| std::mem::take(&mut c.pending_models))
-            .unwrap_or_default()
+            .map_or_default(|c| std::mem::take(&mut c.pending_models))
     }
 
     /// Takes each change of a thread's Model that waited for an instance's
@@ -352,19 +351,16 @@ impl CatalogState {
 
     /// Takes the peers that wait for a Model's effort levels on an instance.
     pub(super) fn take_efforts_waiters(&mut self, instance_id: &str, model: &str) -> Vec<u64> {
-        self.by_instance
-            .get_mut(instance_id)
-            .map(|cat| {
-                let w: Vec<u64> = cat
-                    .pending_efforts
-                    .iter()
-                    .filter(|(_, wanted)| *wanted == model)
-                    .map(|(peer_id, _)| *peer_id)
-                    .collect();
-                cat.pending_efforts.retain(|(_, wanted)| *wanted != model);
-                w
-            })
-            .unwrap_or_default()
+        self.by_instance.get_mut(instance_id).map_or_default(|cat| {
+            let w: Vec<u64> = cat
+                .pending_efforts
+                .iter()
+                .filter(|(_, wanted)| *wanted == model)
+                .map(|(peer_id, _)| *peer_id)
+                .collect();
+            cat.pending_efforts.retain(|(_, wanted)| *wanted != model);
+            w
+        })
     }
 
     /// Keeps the commands a thread's session reports, and gives them back
@@ -547,13 +543,13 @@ impl Service {
             && let Some(existing) = &slot.model_catalog
             && existing.default_model.is_some()
         {
-            cat.default_model = existing.default_model.clone();
+            cat.default_model.clone_from(&existing.default_model);
         }
         if cat.modes.is_empty()
             && supports_modes
             && let Some(existing) = &slot.model_catalog
         {
-            cat.modes = existing.modes.clone();
+            cat.modes.clone_from(&existing.modes);
         }
         let changed = slot.model_catalog.as_ref() != Some(&cat);
         slot.model_catalog = Some(cat);
@@ -703,7 +699,7 @@ impl Service {
         let reply = WireReply::Commands {
             thread: thread_id.map(str::to_string),
             instance: Some(instance_id.clone()),
-            commands: commands_wire(known.map(Vec::as_slice).unwrap_or(&[])),
+            commands: commands_wire(known.map_or_default(Vec::as_slice)),
             known: known.is_some(),
         }
         .into();
@@ -903,7 +899,7 @@ impl Service {
             self.catalog.note_efforts(
                 &instance_id,
                 model,
-                selector.as_ref().map(|s| s.options.clone()).unwrap_or_default(),
+                selector.as_ref().map_or_default(|s| s.options.clone()),
             );
         }
         Some(selector)

@@ -223,7 +223,7 @@ fn drain_pipe_slots(slots: &mut [Option<PipeSlot>], deadline: Instant) {
         let wait = (deadline - now).min(Duration::from_millis(50));
         let ts = Timespec {
             tv_sec: wait.as_secs() as i64,
-            tv_nsec: wait.subsec_nanos() as i64,
+            tv_nsec: i64::from(wait.subsec_nanos()),
         };
         let mut poll_fds: Vec<PollFd<'_>> = active_indices
             .iter()

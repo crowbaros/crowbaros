@@ -387,9 +387,7 @@ pub fn resolve_executable(program: &str, env: &[(String, String)]) -> Option<Pat
 }
 
 fn is_executable_file(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .map(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
-        .unwrap_or(false)
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
 }
 
 /// Runs `<program> --version` with a short timeout, scrubbing internal MCP and

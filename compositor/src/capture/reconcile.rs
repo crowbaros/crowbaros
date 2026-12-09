@@ -188,17 +188,14 @@ impl State {
             .filter(|m| self.thread_can_see_meta(&thread_id, m))
             .collect();
 
-        let to_remove: Vec<(SurfaceId, Option<ToplevelHandleId>)> = self
-            .captures
-            .toplevel_list(list_id)
-            .map(|l| {
+        let to_remove: Vec<(SurfaceId, Option<ToplevelHandleId>)> =
+            self.captures.toplevel_list(list_id).map_or_default(|l| {
                 l.handles
                     .iter()
                     .filter(|(surface, _)| !visible.iter().any(|m| m.surface == **surface))
                     .map(|(&s, &h)| (s, h))
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         for (surface, maybe_handle_id) in to_remove {
             if let Some(handle_id) = maybe_handle_id
                 && let Some((cid, obj)) = self.captures.close_toplevel_handle(handle_id)

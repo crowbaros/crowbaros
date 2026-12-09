@@ -59,7 +59,7 @@ fn main() -> std::process::ExitCode {
             probe::agent_driver::run(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]))
         }
         Some("animate") => {
-            probe::stream_watch::run_animate(args.get(1).map(String::as_str).unwrap_or("crowbar-probe animate"))
+            probe::stream_watch::run_animate(args.get(1).map_or("crowbar-probe animate", String::as_str))
         }
         Some("stream-watch") if args.len() >= 2 => run_stream_watch_cli(&args[1..]),
         Some("guess") if args.len() > 1 => guess(&args[1..]),
@@ -107,7 +107,7 @@ fn parse_log_args(args: &[String], default_title: &str) -> Result<(String, Strin
             let Some(val) = args.get(i + 1) else {
                 return Err("--app-id requires a value".into());
             };
-            app_id = val.clone();
+            app_id.clone_from(val);
             i += 2;
         } else if title.is_none() {
             title = Some(args[i].clone());

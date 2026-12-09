@@ -79,6 +79,16 @@ redundant_else = "deny"
 semicolon_if_nothing_returned = "deny"
 uninlined_format_args = "deny"
 unnested_or_patterns = "deny"
+assigning_clones = "deny"
+cast_lossless = "deny"
+float_cmp = "deny"
+format_push_string = "deny"
+manual_midpoint = "deny"
+map_unwrap_or = "deny"
+match_wildcard_for_single_variants = "deny"
+ref_option = "deny"
+stable_sort_primitive = "deny"
+unchecked_time_subtraction = "deny"
 
 [lints]
 workspace = true

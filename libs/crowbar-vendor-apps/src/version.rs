@@ -105,7 +105,7 @@ fn reported_within(program: &Path, args: &[String], timeout: Duration) -> Result
             "{} failed ({}){}",
             program.display(),
             output.status,
-            line.map(|l| format!(": {l}")).unwrap_or_default()
+            line.map_or_default(|l| format!(": {l}"))
         )),
     }
 }

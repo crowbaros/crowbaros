@@ -62,7 +62,7 @@ pub(crate) const BTN_LEFT: u32 = 0x110;
 pub(crate) const BTN_RIGHT: u32 = 0x111;
 
 pub(crate) fn pointer_speed_multiplier(speed: i32) -> f64 {
-    let clamped = speed.clamp(-10, 10) as f64;
+    let clamped = f64::from(speed.clamp(-10, 10));
     if clamped >= 0.0 {
         1.0 + clamped * 0.1
     } else {

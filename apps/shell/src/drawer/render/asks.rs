@@ -936,8 +936,7 @@ impl AgentSurface {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("Question {}", pq.question_index + 1));
+            .map_or_else(|| format!("Question {}", pq.question_index + 1), str::to_string);
 
         let mut badges = Vec::new();
         if !self.reachable {

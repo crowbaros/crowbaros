@@ -460,8 +460,7 @@ impl Packages {
                                         let state = hit
                                             .installed_version
                                             .as_ref()
-                                            .map(|v| format!("Installed {v}"))
-                                            .unwrap_or_else(|| "Available".into());
+                                            .map_or_else(|| "Available".into(), |v| format!("Installed {v}"));
                                         div()
                                             .h(px(64.))
                                             .w_full()
@@ -511,16 +510,14 @@ impl Packages {
                     .to_owned();
                 let version = pkg.map_or(hit.version.as_str(), |d| d.version.as_str()).to_owned();
                 let installed_version = pkg
-                    .map(|d| d.installed_version.as_deref())
-                    .unwrap_or(hit.installed_version.as_deref())
+                    .map_or(hit.installed_version.as_deref(), |d| d.installed_version.as_deref())
                     .map(str::to_owned);
                 let name = pkg.map_or(hit.name.as_str(), |d| d.name.as_str()).to_owned();
                 let details_line = pkg.map(transactions::format_details);
                 body = body.child(description).child(format!("Version {version}")).child(
                     installed_version
                         .as_ref()
-                        .map(|v| format!("Installed {v}"))
-                        .unwrap_or_else(|| "Available to install".into()),
+                        .map_or_else(|| "Available to install".into(), |v| format!("Installed {v}")),
                 );
                 let mut actions = div().flex().gap_2().child(self.workflow_button(
                     "back-search".into(),

@@ -89,9 +89,7 @@ impl AcpHarness {
     fn handle_error_response(&mut self, pending: PendingRpc, err_val: &Value, events: &mut Vec<HarnessEvent>) {
         let error = serde_json::from_value::<AcpError>(err_val.clone()).ok();
         let cancelled = error.as_ref().is_some_and(|e| e.code == ErrorCode::RequestCancelled);
-        let raw_msg = error
-            .map(|e| e.message)
-            .unwrap_or_else(|| "The harness reported an error.".to_string());
+        let raw_msg = error.map_or_else(|| "The harness reported an error.".to_string(), |e| e.message);
         let no_models = self.dialect.is_no_models_error(err_val, &raw_msg);
 
         match pending {
@@ -286,8 +284,7 @@ impl AcpHarness {
                         .config_options
                         .as_deref()
                         .and_then(extract_effort)
-                        .map(|(selector, _)| selector.options)
-                        .unwrap_or_default()),
+                        .map_or_default(|(selector, _)| selector.options)),
                 });
                 self.close_probe(resp.session_id);
                 events.push(HarnessEvent::ModelsProbed(Ok(catalog)));
@@ -339,7 +336,7 @@ impl AcpHarness {
                     self.take_effort(&sid, resp.config_options.as_deref().unwrap_or(&[]));
                     let modes = self.take_modes(&sid, resp.config_options.as_deref());
                     if let (Some(cat), Some(selector)) = (catalog.as_mut(), modes.as_ref()) {
-                        cat.modes = selector.modes.clone();
+                        cat.modes.clone_from(&selector.modes);
                     }
                     events.push(HarnessEvent::SessionReady {
                         thread_id,
@@ -410,7 +407,7 @@ impl AcpHarness {
                 self.take_effort(&session_id, resp.config_options.as_deref().unwrap_or(&[]));
                 let modes = self.take_modes(&session_id, resp.config_options.as_deref());
                 if let (Some(cat), Some(selector)) = (catalog.as_mut(), modes.as_ref()) {
-                    cat.modes = selector.modes.clone();
+                    cat.modes.clone_from(&selector.modes);
                 }
                 events.push(HarnessEvent::SessionReady {
                     thread_id,
@@ -454,7 +451,7 @@ impl AcpHarness {
                 // `session/load` reports the harness default mode rather than the session's, so keep the thread's mode.
                 let modes = self.take_modes(&session_id, resp.config_options.as_deref());
                 if let (Some(cat), Some(selector)) = (catalog.as_mut(), modes.as_ref()) {
-                    cat.modes = selector.modes.clone();
+                    cat.modes.clone_from(&selector.modes);
                 }
                 let (mut history, tool_ids, subagent_ids) = builder
                     .unwrap_or_else(HistoryBuilder::new)
@@ -666,7 +663,7 @@ impl AcpHarness {
                     .and_then(|(_, select)| (select.current_value.0.as_ref() == model).then_some(()))
                     .is_some();
                 if at_model {
-                    let efforts = extract_effort(options).map(|(s, _)| s.options).unwrap_or_default();
+                    let efforts = extract_effort(options).map_or_default(|(s, _)| s.options);
                     self.probing_efforts.remove(&model);
                     self.close_probe(resp.session_id);
                     events.push(HarnessEvent::EffortsProbed {
@@ -712,9 +709,7 @@ impl AcpHarness {
     ) {
         self.probing_efforts.remove(&model);
         let outcome = match serde_json::from_value::<SetSessionConfigOptionResponse>(result) {
-            Ok(resp) => Ok(extract_effort(&resp.config_options)
-                .map(|(s, _)| s.options)
-                .unwrap_or_default()),
+            Ok(resp) => Ok(extract_effort(&resp.config_options).map_or_default(|(s, _)| s.options)),
             Err(_) => Err("The harness returned an invalid configuration response.".to_string()),
         };
         self.close_probe(SessionId::new(session_id));

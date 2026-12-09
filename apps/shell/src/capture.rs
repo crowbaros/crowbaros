@@ -82,7 +82,7 @@ fn pixel_span(a: f64, b: f64, logical_extent: f64, pixels: u32) -> Option<(u32, 
     }
     let lo = a.min(b).clamp(0.0, logical_extent);
     let hi = a.max(b).clamp(0.0, logical_extent);
-    if lo == hi {
+    if lo >= hi {
         return None;
     }
     let scale = f64::from(pixels) / logical_extent;

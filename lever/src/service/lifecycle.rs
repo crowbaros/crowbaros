@@ -361,8 +361,7 @@ impl Service {
         let slot_instance = self
             .harnesses
             .instance_of(key)
-            .map(str::to_string)
-            .unwrap_or_else(|| crate::settings::OPENCODE_INSTANCE_ID.to_string());
+            .map_or_else(|| crate::settings::OPENCODE_INSTANCE_ID.to_string(), str::to_string);
         if ready {
             let mut to_send: Vec<(usize, String, String)> = Vec::new();
             for (idx, pending) in self.turns.pending_deletes_mut().enumerate() {

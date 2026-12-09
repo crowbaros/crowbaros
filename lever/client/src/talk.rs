@@ -737,7 +737,7 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
             }
             TurnState::Failed => {
                 answer.end()?;
-                let err = turn.error.as_deref().map(plain).unwrap_or_default();
+                let err = turn.error.as_deref().map_or_default(plain);
                 eprintln!("(the Agent gave no answer: {err})");
             }
             TurnState::Done | TurnState::Other(_) => answer.end()?,

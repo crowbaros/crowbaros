@@ -106,7 +106,7 @@ impl SignalPipe {
         let mut buf = [0u8; 16];
         // SAFETY: reading from an owned non-blocking pipe descriptor.
         let n = unsafe { libc::read(self.read.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
-        if n > 0 { Some(buf[0] as libc::c_int) } else { None }
+        if n > 0 { Some(libc::c_int::from(buf[0])) } else { None }
     }
 
     /// Drains pending `SIGCHLD` notifications. Returns `true` if any arrived.

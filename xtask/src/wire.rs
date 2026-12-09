@@ -434,8 +434,7 @@ fn lever_frame_findings(
         let code = read
             .iter()
             .find(|file| !file.test_only && within(src, file.path) == Some(reader))
-            .map(|file| file.code.as_slice())
-            .unwrap_or_default();
+            .map_or_default(|file| file.code.as_slice());
         if code.is_empty() && CARRIERS.contains(&reader) {
             errors.push(format!(
                 "{src}/{reader} has no source outside its tests: CARRIERS names a file that carries no frame"

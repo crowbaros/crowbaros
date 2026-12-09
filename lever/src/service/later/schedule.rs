@@ -273,7 +273,7 @@ pub(super) fn parse_rfc3339(text: &str) -> Option<i64> {
     let mut parts = clock.split(':');
     let h = num(parts.next()?)?;
     let mi = num(parts.next()?)?;
-    let s = parts.next().map(num).unwrap_or(Some(0))?;
+    let s = parts.next().map_or(Some(0), num)?;
     if parts.next().is_some() || h > 23 || mi > 59 || s > 60 {
         return None;
     }
@@ -307,7 +307,7 @@ pub(super) fn format_every(secs: i64) -> String {
     }
 }
 
-fn window_what(prefix: &str, id: &Option<String>, app_id: &Option<String>, title: &Option<String>) -> String {
+fn window_what(prefix: &str, id: Option<&str>, app_id: Option<&str>, title: Option<&str>) -> String {
     let mut parts = Vec::new();
     if let Some(app) = app_id {
         parts.push(format!("app {app}"));
@@ -410,9 +410,9 @@ pub(super) fn parse_set_wait(args: &Value, now: i64) -> Result<NewWait, String> 
             let opened = on == "window_opened";
             let what = window_what(
                 if opened { "A window opens" } else { "A window closes" },
-                &id,
-                &app_id,
-                &title,
+                id.as_deref(),
+                app_id.as_deref(),
+                title.as_deref(),
             );
             let spec = json!({ "id": id, "app_id": app_id, "title": title });
             let matcher = if opened {

@@ -178,7 +178,7 @@ impl CatalogFetches {
         }
     }
 
-    pub(super) fn ask_for_menu(&mut self, state: &mut AgentState, menu: &Option<Menu>, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn ask_for_menu(&mut self, state: &mut AgentState, menu: Option<&Menu>, effects: &mut Vec<AgentEffect>) {
         if let Some(menu) = menu
             && state.configured()
         {

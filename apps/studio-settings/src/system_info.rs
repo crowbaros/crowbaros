@@ -131,18 +131,11 @@ pub(crate) fn collect() -> SystemSummary {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "crowbaros".into());
-    let os_name = fs::read_to_string("/etc/os-release")
-        .map(|s| parse_os_release(&s))
-        .unwrap_or_else(|_| "Void Linux".into());
-    let kernel = fs::read_to_string("/proc/sys/kernel/osrelease")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "Linux".into());
-    let cpu = fs::read_to_string("/proc/cpuinfo")
-        .map(|s| parse_cpuinfo(&s))
-        .unwrap_or_else(|_| "Unknown CPU".into());
-    let memory = fs::read_to_string("/proc/meminfo")
-        .map(|s| parse_meminfo(&s))
-        .unwrap_or_else(|_| "Unknown".into());
+    let os_name = fs::read_to_string("/etc/os-release").map_or_else(|_| "Void Linux".into(), |s| parse_os_release(&s));
+    let kernel =
+        fs::read_to_string("/proc/sys/kernel/osrelease").map_or_else(|_| "Linux".into(), |s| s.trim().to_string());
+    let cpu = fs::read_to_string("/proc/cpuinfo").map_or_else(|_| "Unknown CPU".into(), |s| parse_cpuinfo(&s));
+    let memory = fs::read_to_string("/proc/meminfo").map_or_else(|_| "Unknown".into(), |s| parse_meminfo(&s));
     SystemSummary {
         hostname,
         os_name,

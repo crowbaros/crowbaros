@@ -97,7 +97,7 @@ fn run_launch_with_log(command: &mut Command, log_path: &Path) -> Result<(), Str
         .create(true)
         .open(log_path)
         .map_err(|e| e.to_string())?;
-    let start_offset = log.metadata().map(|m| m.len()).unwrap_or(0);
+    let start_offset = log.metadata().map_or(0, |m| m.len());
     command.stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
     sys::new_session(command);
     let mut child = command.spawn().map_err(|e| e.to_string())?;

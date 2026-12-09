@@ -58,7 +58,7 @@ impl InstanceDraft {
             };
         }
         if self.args != orig.args {
-            next.args = self.args.clone();
+            next.args.clone_from(&self.args);
         }
         if self.env != orig.env {
             next.env = self
@@ -206,10 +206,10 @@ impl LeverSettingsState {
         match backend.update_instance(next) {
             Ok(updated) => {
                 if let Some(d) = self.draft.as_mut() {
-                    d.accent = updated.config.accent.clone();
+                    d.accent.clone_from(&updated.config.accent);
                 }
                 if let Some(b) = self.draft_base.as_mut() {
-                    b.accent = updated.config.accent.clone();
+                    b.accent.clone_from(&updated.config.accent);
                 }
                 self.upsert_status(updated, false);
                 self.notice = Some("Saved accent colour.".into());
@@ -316,7 +316,7 @@ impl LeverSettingsState {
                 }
                 if let Some(b) = self.draft_base.as_mut() {
                     b.env = updated.config.env.clone();
-                    b.sensitive_env = updated.config.sensitive_env.clone();
+                    b.sensitive_env.clone_from(&updated.config.sensitive_env);
                 }
                 self.upsert_status(updated, false);
                 self.notice = Some(format!("Saved sensitive variable {key} to the keyring."));
@@ -345,7 +345,7 @@ impl LeverSettingsState {
         match backend.remove_instance_secret(&current.config.id, key) {
             Ok(updated) => {
                 if let Some(b) = self.draft_base.as_mut() {
-                    b.sensitive_env = updated.config.sensitive_env.clone();
+                    b.sensitive_env.clone_from(&updated.config.sensitive_env);
                 }
                 self.upsert_status(updated, false);
                 self.notice = Some(format!("Removed sensitive variable {key} from the keyring."));

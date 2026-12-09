@@ -3714,14 +3714,8 @@ fn serve_fake_share_thread_client(
                                     None
                                 } else if kind == "window" {
                                     let meta = g.window_captures.get(&target);
-                                    let lw = meta
-                                        .and_then(|v| v["width"].as_u64())
-                                        .map(|n| n as u32)
-                                        .unwrap_or(sess_w);
-                                    let lh = meta
-                                        .and_then(|v| v["height"].as_u64())
-                                        .map(|n| n as u32)
-                                        .unwrap_or(sess_h);
+                                    let lw = meta.and_then(|v| v["width"].as_u64()).map_or(sess_w, |n| n as u32);
+                                    let lh = meta.and_then(|v| v["height"].as_u64()).map_or(sess_h, |n| n as u32);
                                     let damage_gen = g
                                         .damage_generation
                                         .get(&(kind.clone(), target.clone()))
@@ -3736,14 +3730,8 @@ fn serve_fake_share_thread_client(
                                     Some((lw, lh, damage_gen, px))
                                 } else {
                                     let meta = g.display_captures.get(&target);
-                                    let lw = meta
-                                        .and_then(|v| v["width"].as_u64())
-                                        .map(|n| n as u32)
-                                        .unwrap_or(sess_w);
-                                    let lh = meta
-                                        .and_then(|v| v["height"].as_u64())
-                                        .map(|n| n as u32)
-                                        .unwrap_or(sess_h);
+                                    let lw = meta.and_then(|v| v["width"].as_u64()).map_or(sess_w, |n| n as u32);
+                                    let lh = meta.and_then(|v| v["height"].as_u64()).map_or(sess_h, |n| n as u32);
                                     let damage_gen = g
                                         .damage_generation
                                         .get(&(kind.clone(), target.clone()))
@@ -3808,7 +3796,7 @@ fn serve_fake_share_thread_client(
                     ext_image_copy_capture_frame_v1::Request::Destroy => {
                         frames.remove(&obj);
                     }
-                    _ => {}
+                    ext_image_copy_capture_frame_v1::Request::DamageBuffer { .. } => {}
                 }
             }
         } else if obj == ops_id
@@ -6435,10 +6423,7 @@ fn visual_shares_send_acp_image_blocks_or_volatile_0600_fallback_and_never_persi
     assert!(fb_imgs.is_empty(), "unsupported harness must not receive Image blocks");
     let fb_ctx = fb_ctx.expect("fallback text block");
     let path_start = fb_ctx.find("saved at ").expect("saved at path") + "saved at ".len();
-    let path_end = fb_ctx[path_start..]
-        .find(" —")
-        .map(|i| path_start + i)
-        .unwrap_or(fb_ctx.len());
+    let path_end = fb_ctx[path_start..].find(" —").map_or(fb_ctx.len(), |i| path_start + i);
     let capture_path = PathBuf::from(fb_ctx[path_start..path_end].trim());
     assert!(
         capture_path.exists(),

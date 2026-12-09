@@ -79,9 +79,7 @@ pub(crate) fn refused(reply: &Reply) -> Option<&ErrorCode> {
 
 /// The person's name for a mode.
 pub(crate) fn mode_name(mode: &str) -> String {
-    canonical_mode_name(mode)
-        .map(str::to_string)
-        .unwrap_or_else(|| plain(mode).into_owned())
+    canonical_mode_name(mode).map_or_else(|| plain(mode).into_owned(), str::to_string)
 }
 
 /// What is known of the subagents of the threads watched, kept from one
@@ -164,7 +162,7 @@ pub(crate) fn show_act(answer: &mut Answer, act: &ActWire) -> Result<()> {
     answer.make_way()?;
     let title = plain(&act.title);
     let state = plain(act.state.as_str());
-    let detail = act.detail.as_deref().map(plain).unwrap_or_default();
+    let detail = act.detail.as_deref().map_or_default(plain);
     if detail.is_empty() {
         eprintln!("[act] {title} ({state})");
     } else {
@@ -197,7 +195,7 @@ fn show_subagent_fields(answer: &mut Answer, title: &str, state: &SubagentState,
     answer.make_way()?;
     let title = plain(title);
     let state = plain(state.as_str());
-    let error = error.map(plain).unwrap_or_default();
+    let error = error.map_or_default(plain);
     if error.is_empty() {
         eprintln!("[subagent] {title} ({state})");
     } else {
@@ -212,7 +210,7 @@ pub(crate) fn show_subagent_act(answer: &mut Answer, subagent_title: Option<&str
     let who = subagent_title.filter(|s| !s.is_empty()).unwrap_or("subagent");
     let title = plain(&act.title);
     let state = plain(act.state.as_str());
-    let detail = act.detail.as_deref().map(plain).unwrap_or_default();
+    let detail = act.detail.as_deref().map_or_default(plain);
     if detail.is_empty() {
         eprintln!("[subagent: {who}] [act] {title} ({state})");
     } else {
@@ -256,7 +254,7 @@ pub(crate) fn show_request(
         (Some(_), None) => "[request (subagent)]".to_string(),
         (None, _) => "[request]".to_string(),
     };
-    let detail = request.detail.as_deref().map(plain).unwrap_or_default();
+    let detail = request.detail.as_deref().map_or_default(plain);
     match &request.state {
         RequestState::Waiting => {
             if request.kind == "command" {
@@ -309,7 +307,7 @@ pub(crate) fn show_request(
                     "plan" => "Plan",
                     _ => "Act",
                 };
-                let path = request.path.as_deref().map(plain).unwrap_or_default();
+                let path = request.path.as_deref().map_or_default(plain);
                 let named = if path.is_empty() { plain(&request.title) } else { path };
                 eprintln!("{tag} {what}: {named}");
                 for line in detail.lines() {
@@ -345,7 +343,7 @@ pub(crate) fn show_request(
             }
         }
         RequestState::Answered => {
-            let chosen = request.answer.as_deref().map(plain).unwrap_or_default();
+            let chosen = request.answer.as_deref().map_or_default(plain);
             eprintln!("{tag} answered: {chosen}");
         }
         RequestState::Withdrawn | RequestState::Other(_) => eprintln!("{tag} withdrawn"),
@@ -386,8 +384,7 @@ pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
         let at = steered
             .at
             .and_then(|offset| usize::try_from(offset).ok())
-            .map(|offset| steer_offset(&whole, from, offset))
-            .unwrap_or(from);
+            .map_or(from, |offset| steer_offset(&whole, from, offset));
         answer.write(&whole[from..at])?;
         answer.end()?;
         answer.write(&format!("> {}\n", plain(&steered.text)))?;

@@ -1806,7 +1806,7 @@ fn a_windowless_pointers_drag_stays_in_the_window_it_was_pressed_in() {
     assert!(!names.contains(&"leave"), "the drag left Work: {names:?}");
     let moved = events.iter().any(|e| {
         e.name == "motion"
-            && matches!(e.args.as_slice(), [_, Arg::Fixed(x), Arg::Fixed(y)] if x.to_f64() == 225.0 && y.to_f64() == 150.0)
+            && matches!(e.args.as_slice(), [_, Arg::Fixed(x), Arg::Fixed(y)] if *x == fulcrum_wire::Fixed::from_int(225) && *y == fulcrum_wire::Fixed::from_int(150))
     });
     assert!(moved, "the drag did not move in Work: {names:?}");
     assert!(names.contains(&"button"), "{names:?}");

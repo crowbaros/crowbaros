@@ -38,8 +38,7 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
             let label = pin_path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .map(String::from)
-                .unwrap_or_else(|| pin_path.display().to_string());
+                .map_or_else(|| pin_path.display().to_string(), String::from);
             let is_active = active_loc == Location::Directory(pin_path.clone());
             let target = pin_path.clone();
             list = list.child(

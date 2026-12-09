@@ -129,7 +129,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     continue;
                 }
                 let effects = model.update(cx, |m, _| {
-                    m.displays = displays.clone();
+                    m.displays.clone_from(&displays);
                     m.agent.handle_intent(AgentIntent::DisplaysChanged(displays))
                 });
                 if drawer::apply_effects_from_app(model, effects, cx) {

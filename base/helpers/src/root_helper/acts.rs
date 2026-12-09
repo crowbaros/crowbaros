@@ -7,6 +7,7 @@ use crowbar_ipc::root_helper::{
 };
 pub(super) use crowbar_ipc::root_helper::{PowerAct, ServiceAct};
 use serde_json::Value;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
@@ -150,16 +151,13 @@ impl ResolvedAct {
 
     /// Canonical, human-readable lines describing this exact act and its command.
     fn canonical_lines(&self) -> Vec<String> {
-        let command = self
-            .command_spec()
-            .map(|(program, args)| {
-                std::iter::once(program)
-                    .chain(args)
-                    .map(|word| quote_word(&word))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .unwrap_or_default();
+        let command = self.command_spec().map_or_default(|(program, args)| {
+            std::iter::once(program)
+                .chain(args)
+                .map(|word| quote_word(&word))
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
         match self {
             Self::Command { cwd, .. } => vec![format!("command: {command}"), format!("in: {}", quote_word(cwd))],
             Self::Software(SoftwareAct::Install { packages, .. }) => vec![
@@ -337,7 +335,9 @@ fn quote_word(word: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
-            c if c.is_control() => out.push_str(&format!("\\u{{{:04X}}}", c as u32)),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{{{:04X}}}", c as u32);
+            }
             c => out.push(c),
         }
     }
@@ -550,9 +550,9 @@ impl ResolvedPlan {
                     for (j, line) in lines.iter().enumerate() {
                         out.push('\n');
                         if j == 0 {
-                            out.push_str(&format!("{}. {line}", i + 1));
+                            let _ = write!(out, "{}. {line}", i + 1);
                         } else {
-                            out.push_str(&format!("   {line}"));
+                            let _ = write!(out, "   {line}");
                         }
                     }
                 }

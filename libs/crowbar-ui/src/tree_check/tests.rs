@@ -314,7 +314,7 @@ fn a_control_cut_off_by_a_scroll_view_reports_only_its_visible_part(cx: &mut Tes
         assert!(!control.hidden, "row {row} is partly in view");
         let bounds = control.bounds.expect("row has bounds");
         assert_eq!(
-            (bounds.y0 / scale as f64, bounds.y1 / scale as f64),
+            (bounds.y0 / f64::from(scale), bounds.y1 / f64::from(scale)),
             (visible_top, visible_bottom),
             "row {row} reports the part of it the scroll view shows"
         );

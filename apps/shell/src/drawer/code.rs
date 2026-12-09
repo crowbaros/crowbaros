@@ -173,11 +173,10 @@ mod tests {
     }
 
     fn kind_at(lines: &[Line], line: usize, needle: &str) -> Kind {
-        lines[line]
-            .iter()
-            .find(|(text, _)| text.contains(needle))
-            .map(|(_, kind)| *kind)
-            .unwrap_or_else(|| panic!("{needle:?} is not a part of line {line}: {:?}", lines[line]))
+        lines[line].iter().find(|(text, _)| text.contains(needle)).map_or_else(
+            || panic!("{needle:?} is not a part of line {line}: {:?}", lines[line]),
+            |(_, kind)| *kind,
+        )
     }
 
     #[test]

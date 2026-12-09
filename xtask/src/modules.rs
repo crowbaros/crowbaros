@@ -69,9 +69,7 @@ fn module_cycle_errors(src_dir: &str, graph: &ModuleGraph, knots: &[ModuleKnot])
     let cycles = module_cycles(graph);
     let cyclic: BTreeSet<&str> = cycles.iter().flatten().map(String::as_str).collect();
     let knot = knots.iter().find(|knot| knot.src_dir == src_dir);
-    let known: BTreeSet<&str> = knot
-        .map(|knot| knot.modules.iter().copied().collect())
-        .unwrap_or_default();
+    let known: BTreeSet<&str> = knot.map_or_default(|knot| knot.modules.iter().copied().collect());
 
     let mut errors: Vec<String> = cycles
         .iter()

@@ -5,7 +5,7 @@ use crate::agent::slash::{self, MenuKind};
 impl AgentController {
     pub(super) fn set_composer_text(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
         let text = text.into();
-        self.composer.current_draft = text.clone();
+        self.composer.current_draft.clone_from(&text);
         self.slash_menu.forget_dismissal_unless_for(&text);
         if !self.state.list_view() {
             let key = draft_key(&self.state);
@@ -67,13 +67,14 @@ impl AgentController {
             self.slash_menu.last_menu_kind = menu_kind;
         }
 
-        self.slash_menu.highlight_start_of(&menu, &self.composer.current_draft);
+        self.slash_menu
+            .highlight_start_of(menu.as_ref(), &self.composer.current_draft);
 
         self.fetches.prefetch_offer(&mut self.state, effects);
 
         self.fetches.ask_for_open_picker(&mut self.state, effects);
 
-        self.fetches.ask_for_menu(&mut self.state, &menu, effects);
+        self.fetches.ask_for_menu(&mut self.state, menu.as_ref(), effects);
 
         let list_open = menu.is_some();
         let rail_open = menu.as_ref().is_some_and(|m| !m.rail.is_empty());

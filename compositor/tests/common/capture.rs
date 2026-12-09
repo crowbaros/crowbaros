@@ -953,7 +953,7 @@ impl ThreadWayland {
                         tv_sec_lo,
                         tv_nsec: nsec,
                     } => {
-                        tv_sec = ((tv_sec_hi as u64) << 32) | (tv_sec_lo as u64);
+                        tv_sec = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
                         tv_nsec = nsec;
                     }
                     ext_image_copy_capture_frame_v1::Event::Ready => {

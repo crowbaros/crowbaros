@@ -557,10 +557,10 @@ impl Service {
                 });
                 if same_binary_and_config && let Some(existing) = existing {
                     if quick.version.is_none() {
-                        quick.version = existing.version.clone();
+                        quick.version.clone_from(&existing.version);
                     }
                     if quick.signed_in_as.is_none() {
-                        quick.signed_in_as = existing.signed_in_as.clone();
+                        quick.signed_in_as.clone_from(&existing.signed_in_as);
                     }
                 }
                 // Preserve an already-probed unlocked keyring across quick_probe (which skips D-Bus) until background probe finishes.

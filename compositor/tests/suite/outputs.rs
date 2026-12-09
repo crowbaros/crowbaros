@@ -94,7 +94,7 @@ fn a_window_an_output_shrinks_away_from_comes_back_onto_it() {
     }
     let corners = |rects: Vec<Rect>| {
         let mut corners: Vec<(i32, i32)> = rects.iter().map(|rect| (rect.x, rect.y)).collect();
-        corners.sort();
+        corners.sort_unstable();
         corners
     };
     let before = compositor.with(|state| state.window_rects());

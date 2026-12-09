@@ -55,7 +55,7 @@ impl ProjectFormState {
 
     pub(super) fn name_changed(&mut self, state: &mut AgentState, name: String, effects: &mut Vec<AgentEffect>) {
         let changed = name != self.name;
-        self.name = name.clone();
+        self.name.clone_from(&name);
         if changed {
             self.error = None;
             state.clear_error();
@@ -63,7 +63,7 @@ impl ProjectFormState {
         if let Some(place) = self.place.clone() {
             let offered = join_project_place(&place, &name);
             if self.folder != offered {
-                self.folder = offered.clone();
+                self.folder.clone_from(&offered);
                 effects.push(AgentEffect::SetProjectFolderText(offered));
             }
         }
@@ -72,7 +72,7 @@ impl ProjectFormState {
 
     pub(super) fn folder_changed(&mut self, state: &mut AgentState, folder: String, effects: &mut Vec<AgentEffect>) {
         let changed = folder != self.folder;
-        self.folder = folder.clone();
+        self.folder.clone_from(&folder);
         if changed {
             self.error = None;
             state.clear_error();

@@ -450,7 +450,7 @@ impl State {
             {
                 return Err(format!("invalid keyboard layout {layout:?}"));
             }
-            next.layout = layout.clone();
+            next.layout.clone_from(layout);
         }
         if let Some(value) = request.get("repeat_rate") {
             let Value::Number(rate) = value else {

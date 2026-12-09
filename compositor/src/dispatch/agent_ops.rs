@@ -254,18 +254,15 @@ impl State {
                 source,
                 token,
             } => {
-                let (version, active_reads) = self
-                    .client(client_id)
-                    .map(|c| {
-                        let ver = c.objects.get(&object_id).map_or(1, |o| o.version);
-                        let reads = c
-                            .objects
-                            .values()
-                            .filter(|o| matches!(o.kind, ObjectKind::AgentClipboardRead))
-                            .count();
-                        (ver, reads)
-                    })
-                    .unwrap_or((1, 0));
+                let (version, active_reads) = self.client(client_id).map_or((1, 0), |c| {
+                    let ver = c.objects.get(&object_id).map_or(1, |o| o.version);
+                    let reads = c
+                        .objects
+                        .values()
+                        .filter(|o| matches!(o.kind, ObjectKind::AgentClipboardRead))
+                        .count();
+                    (ver, reads)
+                });
                 if let Some(client) = self.client_mut(client_id) {
                     client.create(
                         id,

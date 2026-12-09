@@ -205,7 +205,7 @@ impl LeverSettingsState {
         if self.install.as_ref().is_some_and(|run| run.id == instance_id) {
             return "Installing…".into();
         }
-        self.instance(instance_id).map(state_label).unwrap_or_default()
+        self.instance(instance_id).map_or_default(state_label)
     }
 
     /// Asks the person to confirm an install, naming where it downloads

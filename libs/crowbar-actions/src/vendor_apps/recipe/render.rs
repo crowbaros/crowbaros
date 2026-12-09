@@ -1,52 +1,53 @@
 use super::model::{Checksum, Field, Recipe};
+use std::fmt::Write as _;
 
 impl Recipe {
     /// Renders this recipe as canonical TOML in the same layout as CrowbarOS's
     /// shipped recipes.
     pub fn to_toml(&self) -> String {
         let mut out = String::new();
-        out.push_str(&format!("description = {}\n", toml_str(&self.description)));
-        out.push_str(&format!("format = {}\n", toml_str(self.format.as_str())));
-        out.push_str(&format!("updates_itself = {}\n", self.updates_itself));
+        let _ = writeln!(out, "description = {}", toml_str(&self.description));
+        let _ = writeln!(out, "format = {}", toml_str(self.format.as_str()));
+        let _ = writeln!(out, "updates_itself = {}", self.updates_itself);
         if !self.version.is_empty() {
-            out.push_str(&format!("version = {}\n", toml_str_array(&self.version)));
+            let _ = writeln!(out, "version = {}", toml_str_array(&self.version));
         }
 
         out.push_str("\n[origin]\n");
         if let Some(v) = &self.origin.github {
-            out.push_str(&format!("github = {}\n", toml_str(v)));
+            let _ = writeln!(out, "github = {}", toml_str(v));
         }
         if let Some(v) = &self.origin.url {
-            out.push_str(&format!("url = {}\n", toml_str(v)));
+            let _ = writeln!(out, "url = {}", toml_str(v));
         }
         if let Some(v) = &self.origin.apt {
-            out.push_str(&format!("apt = {}\n", toml_str(v)));
+            let _ = writeln!(out, "apt = {}", toml_str(v));
         }
         if let Some(v) = &self.origin.suite {
-            out.push_str(&format!("suite = {}\n", toml_str(v)));
+            let _ = writeln!(out, "suite = {}", toml_str(v));
         }
         if let Some(v) = &self.origin.component {
-            out.push_str(&format!("component = {}\n", toml_str(v)));
+            let _ = writeln!(out, "component = {}", toml_str(v));
         }
         if let Some(v) = &self.origin.package {
-            out.push_str(&format!("package = {}\n", toml_str(v)));
+            let _ = writeln!(out, "package = {}", toml_str(v));
         }
         if let Some(v) = &self.origin.manifests {
-            out.push_str(&format!("manifests = {}\n", toml_str(v)));
+            let _ = writeln!(out, "manifests = {}", toml_str(v));
         }
         if let Some(v) = &self.origin.latest {
-            out.push_str(&format!("latest = {}\n", toml_str(v)));
+            let _ = writeln!(out, "latest = {}", toml_str(v));
         }
         if let Some(v) = &self.origin.api {
-            out.push_str(&format!("api = {}\n", toml_str(v)));
+            let _ = writeln!(out, "api = {}", toml_str(v));
         }
         if let Some(v) = &self.origin.tag {
-            out.push_str(&format!("tag = {}\n", toml_str(v)));
+            let _ = writeln!(out, "tag = {}", toml_str(v));
         }
 
         out.push_str("\n[assets]\n");
         for (k, v) in &self.assets {
-            out.push_str(&format!("{} = {}\n", toml_key(k), toml_str(v)));
+            let _ = writeln!(out, "{} = {}", toml_key(k), toml_str(v));
         }
 
         out.push_str("\n[checksum]\n");
@@ -56,17 +57,19 @@ impl Recipe {
             Checksum::Manifests {} => out.push_str("source = \"manifests\"\n"),
             Checksum::Sums { file } => {
                 out.push_str("source = \"sums\"\n");
-                out.push_str(&format!("file = {}\n", toml_str(file)));
+                let _ = writeln!(out, "file = {}", toml_str(file));
             }
             Checksum::Manifest { file, field } => {
                 out.push_str("source = \"manifest\"\n");
-                out.push_str(&format!("file = {}\n", toml_str(file)));
+                let _ = writeln!(out, "file = {}", toml_str(file));
                 match field {
-                    Field::One(f) => out.push_str(&format!("field = {}\n", toml_str(f))),
+                    Field::One(f) => {
+                        let _ = writeln!(out, "field = {}", toml_str(f));
+                    }
                     Field::ByMachine(map) => {
                         out.push_str("\n[checksum.field]\n");
                         for (k, v) in map {
-                            out.push_str(&format!("{} = {}\n", toml_key(k), toml_str(v)));
+                            let _ = writeln!(out, "{} = {}", toml_key(k), toml_str(v));
                         }
                     }
                 }
@@ -76,43 +79,43 @@ impl Recipe {
         if !self.links.is_empty() {
             out.push_str("\n[links]\n");
             for (k, v) in &self.links {
-                out.push_str(&format!("{} = {}\n", toml_key(k), toml_str(v)));
+                let _ = writeln!(out, "{} = {}", toml_key(k), toml_str(v));
             }
         }
 
         if let Some(step) = &self.install {
             out.push_str("\n[install]\n");
-            out.push_str(&format!("run = {}\n", toml_str_array(&step.run)));
-            out.push_str(&format!("creates = {}\n", toml_str_array(&step.creates)));
+            let _ = writeln!(out, "run = {}", toml_str_array(&step.run));
+            let _ = writeln!(out, "creates = {}", toml_str_array(&step.creates));
         }
 
         if let Some(desktop) = &self.desktop {
             out.push_str("\n[desktop]\n");
             if let Some(entry) = &desktop.entry {
-                out.push_str(&format!("entry = {}\n", toml_str(entry)));
+                let _ = writeln!(out, "entry = {}", toml_str(entry));
             }
             if let Some(icons) = &desktop.icons {
-                out.push_str(&format!("icons = {}\n", toml_str(icons)));
+                let _ = writeln!(out, "icons = {}", toml_str(icons));
             }
         }
 
         if let Some(root) = &self.root {
             if !root.packages.is_empty() {
                 out.push_str("\n[root]\n");
-                out.push_str(&format!("packages = {}\n", toml_str_array(&root.packages)));
+                let _ = writeln!(out, "packages = {}", toml_str_array(&root.packages));
             }
             for cmd in &root.install {
                 out.push_str("\n[[root.install]]\n");
-                out.push_str(&format!("argv = {}\n", toml_str_array(&cmd.argv)));
+                let _ = writeln!(out, "argv = {}", toml_str_array(&cmd.argv));
                 if cmd.cwd != "/" {
-                    out.push_str(&format!("cwd = {}\n", toml_str(&cmd.cwd)));
+                    let _ = writeln!(out, "cwd = {}", toml_str(&cmd.cwd));
                 }
             }
             for cmd in &root.remove {
                 out.push_str("\n[[root.remove]]\n");
-                out.push_str(&format!("argv = {}\n", toml_str_array(&cmd.argv)));
+                let _ = writeln!(out, "argv = {}", toml_str_array(&cmd.argv));
                 if cmd.cwd != "/" {
-                    out.push_str(&format!("cwd = {}\n", toml_str(&cmd.cwd)));
+                    let _ = writeln!(out, "cwd = {}", toml_str(&cmd.cwd));
                 }
             }
         }
@@ -123,7 +126,7 @@ impl Recipe {
             out.push_str("\n[signature]\n");
             for (k, v) in sig {
                 if let Some(formatted) = toml_inline_value(v) {
-                    out.push_str(&format!("{} = {formatted}\n", toml_key(k)));
+                    let _ = writeln!(out, "{} = {formatted}", toml_key(k));
                 }
             }
         }
@@ -164,7 +167,9 @@ fn toml_str(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c if c.is_control() => {
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
             c => out.push(c),
         }
     }

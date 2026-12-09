@@ -495,17 +495,13 @@ impl State {
     /// keyboards hold down in another window are let go there first, since
     /// their release will go to this one.
     pub(crate) fn set_agent_keyboard_window(&mut self, thread: &str, surface: SurfaceId) {
-        let elsewhere: Vec<SurfaceId> = self
-            .agent_input
-            .thread(thread)
-            .map(|st| {
-                st.held_keys
-                    .iter()
-                    .map(|&(window, _)| window)
-                    .filter(|&window| window != surface)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let elsewhere: Vec<SurfaceId> = self.agent_input.thread(thread).map_or_default(|st| {
+            st.held_keys
+                .iter()
+                .map(|&(window, _)| window)
+                .filter(|&window| window != surface)
+                .collect()
+        });
         for window in elsewhere {
             self.release_held_agent_keys(thread, Some(window));
         }
@@ -578,8 +574,7 @@ impl State {
         let buttons: Vec<(SurfaceId, u32)> = self
             .agent_input
             .thread(thread)
-            .map(|st| st.held_buttons.clone())
-            .unwrap_or_default();
+            .map_or_default(|st| st.held_buttons.clone());
         for (window, button) in buttons {
             self.force_release_agent_button(thread, window, button);
         }

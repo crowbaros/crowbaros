@@ -386,7 +386,7 @@ impl Pane {
             return;
         }
         let len = self.entries.len() as isize;
-        let current = self.selected.map(|i| i as isize).unwrap_or(0);
+        let current = self.selected.map_or(0, |i| i as isize);
         let next = (current + delta).clamp(0, len - 1) as usize;
         self.select(next, false, false);
     }

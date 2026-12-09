@@ -79,8 +79,7 @@ impl State {
         let (clip, prim) = self
             .agent_input
             .thread(thread)
-            .map(|t| (t.clipboard, t.primary))
-            .unwrap_or((None, None));
+            .map_or((None, None), |t| (t.clipboard, t.primary));
         self.offer_source_to_client(client_id, clip);
         self.offer_primary_source_to_client(client_id, prim);
         self.agent_input.set_selection_holder(client_id, wanted);
@@ -261,10 +260,7 @@ impl State {
         let Some(object) = self.surface(surface).map(|s| s.object) else {
             return;
         };
-        let modifiers = self
-            .ensure_agent_keyboard(thread)
-            .map(Keyboard::modifiers)
-            .unwrap_or_default();
+        let modifiers = self.ensure_agent_keyboard(thread).map_or_default(Keyboard::modifiers);
         let serial = self.next_serial();
         self.agent_input.record_serial(serial, thread);
         if let Some(client) = self.client_mut(client_id) {
@@ -294,10 +290,7 @@ impl State {
     /// entered on that client and offering ONLY `thread`'s isolated clipboard
     /// and primary selection.
     pub(crate) fn ensure_agent_keyboard_focus(&mut self, thread: &str, client_id: ClientId, surface: SurfaceId) {
-        let modifiers = self
-            .ensure_agent_keyboard(thread)
-            .map(Keyboard::modifiers)
-            .unwrap_or_default();
+        let modifiers = self.ensure_agent_keyboard(thread).map_or_default(Keyboard::modifiers);
         self.ensure_agent_keyboard_focus_with(thread, client_id, surface, None, modifiers);
     }
 
@@ -332,8 +325,7 @@ impl State {
         let (clip, prim) = self
             .agent_input
             .thread(thread)
-            .map(|t| (t.clipboard, t.primary))
-            .unwrap_or((None, None));
+            .map_or((None, None), |t| (t.clipboard, t.primary));
         self.offer_source_to_client(client_id, clip);
         self.offer_primary_source_to_client(client_id, prim);
         self.agent_input

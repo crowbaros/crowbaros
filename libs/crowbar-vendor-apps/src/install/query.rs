@@ -82,11 +82,11 @@ pub(crate) fn show_app(cx: &Context, name: &str, out: &mut Output<'_>) -> Result
                 None => (
                     Vec::new(),
                     Vec::new(),
-                    record.as_ref().map(|r| r.root_remove.clone()).unwrap_or_default(),
+                    record.as_ref().map_or_default(|r| r.root_remove.clone()),
                 ),
             };
             let links = f.recipe.links_for(cx.arch);
-            let creates = f.recipe.install.as_ref().map(|s| s.creates.clone()).unwrap_or_default();
+            let creates = f.recipe.install.as_ref().map_or_default(|s| s.creates.clone());
             Ok(VendorAppDetails {
                 name: name.to_string(),
                 description: f.recipe.description.clone(),
