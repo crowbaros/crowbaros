@@ -9,12 +9,13 @@ use crate::common;
 use common::TempDir;
 use common::fake_harness::FakeHarnessHandle;
 use common::fake_root_helper::{Answer, FakeRootHelper, echo, result_of};
-use crowbar_lever::harness::{HarnessCapabilities, HarnessConfig, HarnessDialect, HarnessEvent};
+use crowbar_lever::harness::{HarnessCapabilities, HarnessConfig, HarnessEvent};
 use crowbar_lever::log::Log;
 use crowbar_lever::service::{
     DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET, Service, unix_now,
 };
 use crowbar_lever::store::Store;
+use crowbar_protocol::lever::HarnessKind;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::mpsc;
@@ -41,7 +42,7 @@ fn service(dir: &Path, root: &Path) -> (Service, FakeHarnessHandle, Log) {
         args: Vec::new(),
         env: Vec::new(),
         watch_paths: Vec::new(),
-        dialect: Some(HarnessDialect::GenericAcp),
+        kind: HarnessKind::Acp,
     };
     let mut svc = Service::new(
         store,

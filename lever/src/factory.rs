@@ -5,10 +5,11 @@
 use crate::acp::{AcpDialect, AcpHarness, AcpSessionDiscoverer, GenericAcpDialect};
 use crate::claude::ClaudeHarness;
 use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
-use crate::harness::{Harness, HarnessConfig, HarnessDialect, HarnessFactory, HarnessLaunchOptions, HarnessSpawnError};
+use crate::harness::{Harness, HarnessConfig, HarnessFactory, HarnessLaunchOptions, HarnessSpawnError};
 use crate::keyring::Keyring;
 use crate::opencode::{self, OpenCodeAcpDialect, OpenCodeSessionDiscoverer};
 use crate::watcher::WatchSpec;
+use crowbar_protocol::lever::HarnessKind;
 use std::sync::Arc;
 
 /// Production [`HarnessFactory`] routing Claude Code instances to
@@ -22,9 +23,9 @@ impl HarnessFactory for ProductionHarnessFactory {
         config: &HarnessConfig,
         options: HarnessLaunchOptions,
     ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
-        match config.dialect.unwrap_or_default() {
-            HarnessDialect::ClaudeCode => Ok(Box::new(ClaudeHarness::spawn_with_options(config, options)?)),
-            HarnessDialect::OpenCodeAcp | HarnessDialect::GenericAcp => Ok(Box::new(AcpHarness::spawn_with_dialect(
+        match config.kind {
+            HarnessKind::ClaudeCode => Ok(Box::new(ClaudeHarness::spawn_with_options(config, options)?)),
+            HarnessKind::OpenCode | HarnessKind::Acp => Ok(Box::new(AcpHarness::spawn_with_dialect(
                 config,
                 options,
                 acp_dialect_for_config(config),
@@ -33,11 +34,11 @@ impl HarnessFactory for ProductionHarnessFactory {
     }
 }
 
-/// Selects the ACP dialect from `config.dialect`.
+/// Selects the ACP dialect from `config.kind`.
 fn acp_dialect_for_config(config: &HarnessConfig) -> Box<dyn AcpDialect> {
-    match config.dialect.unwrap_or_default() {
-        HarnessDialect::OpenCodeAcp => Box::new(OpenCodeAcpDialect::default()),
-        HarnessDialect::GenericAcp | HarnessDialect::ClaudeCode => Box::new(GenericAcpDialect),
+    match config.kind {
+        HarnessKind::OpenCode => Box::new(OpenCodeAcpDialect::default()),
+        HarnessKind::Acp | HarnessKind::ClaudeCode => Box::new(GenericAcpDialect),
     }
 }
 
@@ -85,12 +86,7 @@ fn discoverer_for_harness_inner(
     if !explicit_watch.is_empty() {
         return Some(Box::new(make_acp(explicit_watch)));
     }
-    let use_opencode = match config.dialect {
-        Some(HarnessDialect::OpenCodeAcp) => true,
-        Some(HarnessDialect::GenericAcp | HarnessDialect::ClaudeCode) => false,
-        None => opencode::is_opencode_config(config),
-    };
-    if use_opencode {
+    if config.kind == HarnessKind::OpenCode {
         let specs = opencode::watch_specs_for(config);
         let lister = Box::new(make_acp(specs.clone()));
         return Some(Box::new(OpenCodeSessionDiscoverer::new(config.clone(), specs, lister)));
@@ -114,7 +110,7 @@ mod tests {
             args: vec!["--acp".into()],
             env: vec![("CUSTOM".into(), "1".into())],
             watch_paths: Vec::new(),
-            dialect: Some(HarnessDialect::GenericAcp),
+            kind: HarnessKind::Acp,
         };
         let dialect = acp_dialect_for_config(&cfg);
         let (env_set, env_remove) = dialect.prepare_spawn_env(&cfg, HarnessLaunchOptions::default());
@@ -175,7 +171,7 @@ mod tests {
                 ("OPENCODE_DB".into(), String::new()),
             ],
             watch_paths: Vec::new(),
-            dialect: None,
+            kind: HarnessKind::OpenCode,
         };
         let dialect = acp_dialect_for_config(&wrapper_cfg);
         let (spawn_env, _) = dialect.prepare_spawn_env(&wrapper_cfg, HarnessLaunchOptions::default());
@@ -192,7 +188,7 @@ mod tests {
         assert!(dialect.holds_prompt_during_subagent_request());
 
         let explicit_oc = HarnessConfig {
-            dialect: Some(HarnessDialect::OpenCodeAcp),
+            kind: HarnessKind::OpenCode,
             ..wrapper_cfg.clone()
         };
         let oc_disc = discoverer_for_harness(&explicit_oc).expect("explicit opencode dialect gets discoverer");
@@ -209,7 +205,7 @@ mod tests {
         let explicit_generic = HarnessConfig {
             name: "OpenCode".into(),
             program: "/usr/local/bin/opencode".into(),
-            dialect: Some(HarnessDialect::GenericAcp),
+            kind: HarnessKind::Acp,
             ..wrapper_cfg.clone()
         };
         assert!(discoverer_for_harness(&explicit_generic).is_none());

@@ -2,11 +2,12 @@ use super::*;
 use crate::acp::testing::{HistoryBuilder, extract_model_catalog, extract_modes};
 use crate::acp::{AcpDialect, AcpHarness, ChildUpdateBody, GenericAcpDialect};
 use crate::discovery::{KnownSessions, Listing, SessionDiscoverer};
-use crate::harness::{ExternalSession, Harness, HarnessConfig, HarnessDialect, HarnessLaunchOptions, ModelOption};
+use crate::harness::{ExternalSession, Harness, HarnessConfig, HarnessLaunchOptions, ModelOption};
 use crate::mcp::McpServerSpec;
 use crate::sys;
 use crate::watcher::WatchSpec;
 use agent_client_protocol_schema::v1::{SessionConfigOption, ToolKind};
+use crowbar_protocol::lever::HarnessKind;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -440,7 +441,7 @@ fn the_database_watched_is_the_one_opencode_uses() {
         args: vec!["acp".into()],
         env: env(&named),
         watch_paths: Vec::new(),
-        dialect: None,
+        kind: HarnessKind::OpenCode,
     };
     let specs = watch_specs_for(&config);
     assert_eq!(specs.len(), 1);
@@ -475,7 +476,7 @@ fn a_database_that_is_a_link_is_watched_where_it_leads() {
                 ("OPENCODE_DB".into(), String::new()),
             ],
             watch_paths: Vec::new(),
-            dialect: None,
+            kind: HarnessKind::OpenCode,
         };
         watch_specs_for(&config)
     };
@@ -512,7 +513,7 @@ fn a_database_link_is_followed_as_the_system_follows_it() {
                 ("OPENCODE_DB".into(), String::new()),
             ],
             watch_paths: Vec::new(),
-            dialect: None,
+            kind: HarnessKind::OpenCode,
         };
         watch_specs_for(&config)
             .into_iter()
@@ -663,7 +664,7 @@ impl FakeOpenCode {
                 ),
             ],
             watch_paths: Vec::new(),
-            dialect: None,
+            kind: HarnessKind::OpenCode,
         };
         struct NoopLister;
         impl SessionDiscoverer for NoopLister {
@@ -1033,7 +1034,7 @@ fn build_discovery_env_strips_crowbar_thread_id() {
             ("PWD".into(), "/tmp".into()),
         ],
         watch_paths: Vec::new(),
-        dialect: None,
+        kind: HarnessKind::OpenCode,
     };
     let (env_set, env_remove) = build_discovery_env(&config);
     assert!(env_set.iter().any(|(k, v)| k == "KEEP" && v == "1"));
@@ -1529,7 +1530,7 @@ fn late_update_for_known_child_does_not_stamp_retired_turn() {
         args: Vec::new(),
         env: Vec::new(),
         watch_paths: Vec::new(),
-        dialect: Some(HarnessDialect::OpenCodeAcp),
+        kind: HarnessKind::OpenCode,
     };
     let mut harness = AcpHarness::spawn_with_dialect(
         &cfg,
@@ -1593,7 +1594,7 @@ fn child_update_with_unknown_type_still_registers_child_and_retired_turn() {
         args: Vec::new(),
         env: Vec::new(),
         watch_paths: Vec::new(),
-        dialect: Some(HarnessDialect::OpenCodeAcp),
+        kind: HarnessKind::OpenCode,
     };
     let mut harness = AcpHarness::spawn_with_dialect(
         &cfg,
@@ -1634,7 +1635,7 @@ fn opencode_config_with_env(env: Vec<(String, String)>) -> HarnessConfig {
         args: vec!["acp".into()],
         env,
         watch_paths: Vec::new(),
-        dialect: None,
+        kind: HarnessKind::OpenCode,
     }
 }
 

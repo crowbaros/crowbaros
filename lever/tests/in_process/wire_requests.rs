@@ -2,7 +2,7 @@ use crate::common;
 
 use common::TempDir;
 use common::fake_harness::FakeHarnessHandle;
-use crowbar_lever::harness::{HarnessCapabilities, HarnessConfig, HarnessDialect};
+use crowbar_lever::harness::{HarnessCapabilities, HarnessConfig};
 use crowbar_lever::log::Log;
 use crowbar_lever::service::{
     DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET, Service, unix_now,
@@ -278,7 +278,7 @@ fn answer_on(socket: Socket, frame: &Value) -> Option<Value> {
             args: Vec::new(),
             env: Vec::new(),
             watch_paths: Vec::new(),
-            dialect: Some(HarnessDialect::GenericAcp),
+            kind: HarnessKind::Acp,
         }),
         Box::new(harness.factory()),
         None,

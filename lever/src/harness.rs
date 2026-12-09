@@ -6,7 +6,7 @@
 //! names, or internal IDs cross this boundary into Lever's service or store.
 
 use crate::mcp::McpServerSpec;
-use crowbar_protocol::lever::TurnOrigin;
+use crowbar_protocol::lever::{HarnessKind, TurnOrigin};
 use std::os::fd::RawFd;
 use std::path::PathBuf;
 
@@ -23,18 +23,6 @@ pub fn is_mode(id: &str) -> bool {
     mode_name(id).is_some()
 }
 
-/// Which protocol dialect a configured harness speaks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum HarnessDialect {
-    /// OpenCode over ACP v1 (CrowbarOS's default ACP dialect).
-    #[default]
-    OpenCodeAcp,
-    /// Pure ACP v1 without vendor extensions.
-    GenericAcp,
-    /// Claude Code over its bidirectional `stream-json` stdio protocol (ADR 0064).
-    ClaudeCode,
-}
-
 /// Configuration for a harness Lever can start on demand.
 #[derive(Clone)]
 pub struct HarnessConfig {
@@ -46,9 +34,7 @@ pub struct HarnessConfig {
     /// Additional on-disk store paths to watch for sessions started outside
     /// Lever (used by tests or harnesses without built-in default paths).
     pub watch_paths: Vec<PathBuf>,
-    /// Explicit protocol dialect for this harness, or `None` to use the
-    /// default ACP dialect (`OpenCodeAcp`) with name-based discoverer selection.
-    pub dialect: Option<HarnessDialect>,
+    pub kind: HarnessKind,
 }
 
 /// Redacts environment variable values so sensitive values from the keyring
@@ -63,7 +49,7 @@ impl std::fmt::Debug for HarnessConfig {
             .field("args", &self.args)
             .field("env_keys", &env_keys)
             .field("watch_paths", &self.watch_paths)
-            .field("dialect", &self.dialect)
+            .field("kind", &self.kind)
             .finish()
     }
 }
@@ -634,7 +620,7 @@ mod tests {
             args: Vec::new(),
             env: vec![("ANTHROPIC_API_KEY".into(), "sk-ant-super-secret".into())],
             watch_paths: Vec::new(),
-            dialect: None,
+            kind: HarnessKind::ClaudeCode,
         };
         let rendered = format!("{cfg:?}");
         assert!(rendered.contains("ANTHROPIC_API_KEY"));

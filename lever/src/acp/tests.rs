@@ -4,8 +4,9 @@ use super::dialect::GenericAcpDialect;
 use super::format::{extract_effort, extract_modes, harness_commands, request_detail, tool_detail, value_to_detail};
 use super::history::HistoryBuilder;
 use super::*;
-use crate::harness::{EffortOption, HarnessCommand, HarnessDialect};
+use crate::harness::{EffortOption, HarnessCommand};
 use agent_client_protocol_schema::v1::{AvailableCommandsUpdate, SessionConfigOption, ToolCallUpdateFields, ToolKind};
+use crowbar_protocol::lever::HarnessKind;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -334,7 +335,7 @@ fn render_unknown_update_skips_whitespace_trims_redacts_and_uses_stable_fallback
         args: Vec::new(),
         env: Vec::new(),
         watch_paths: Vec::new(),
-        dialect: Some(HarnessDialect::GenericAcp),
+        kind: HarnessKind::Acp,
     };
     let mut harness =
         AcpHarness::spawn_with_dialect(&cfg, HarnessLaunchOptions::default(), Box::new(GenericAcpDialect)).unwrap();
@@ -404,7 +405,7 @@ fn generic_acp_dialect_maps_canonical_modes_and_declines_steer_cleanly() {
         args: Vec::new(),
         env: Vec::new(),
         watch_paths: Vec::new(),
-        dialect: Some(HarnessDialect::GenericAcp),
+        kind: HarnessKind::Acp,
     };
     let mut harness =
         AcpHarness::spawn_with_dialect(&cfg, HarnessLaunchOptions::default(), Box::new(GenericAcpDialect)).unwrap();
@@ -598,7 +599,7 @@ fn live_acp_reusing_share_call_id_for_non_share_tool_keeps_non_share_output() {
         args: Vec::new(),
         env: Vec::new(),
         watch_paths: Vec::new(),
-        dialect: Some(HarnessDialect::GenericAcp),
+        kind: HarnessKind::Acp,
     };
     let mut harness =
         AcpHarness::spawn_with_dialect(&cfg, HarnessLaunchOptions::default(), Box::new(GenericAcpDialect)).unwrap();

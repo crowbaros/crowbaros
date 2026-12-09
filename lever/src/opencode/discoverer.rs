@@ -37,15 +37,6 @@ pub(crate) fn provider_name(id: &str) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
-/// Whether `config` invokes OpenCode.
-pub(crate) fn is_opencode_config(config: &HarnessConfig) -> bool {
-    let program_name = Path::new(&config.program)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("");
-    program_name.eq_ignore_ascii_case("opencode") || config.name.eq_ignore_ascii_case("opencode")
-}
-
 /// OpenCode's data directory (`$XDG_DATA_HOME/opencode`, or
 /// `$HOME/.local/share/opencode`), respecting `env` overrides over Lever's own.
 pub(crate) fn data_dir(env: &[(String, String)]) -> Option<PathBuf> {

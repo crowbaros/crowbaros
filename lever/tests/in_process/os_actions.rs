@@ -12,12 +12,13 @@ use std::time::{Duration, Instant};
 #[test]
 fn subagent_os_action_mcp_call_passes_owning_threads_id() {
     use common::fake_harness::FakeHarnessHandle;
-    use crowbar_lever::harness::{HarnessCapabilities, HarnessConfig, HarnessDialect, HarnessEvent};
+    use crowbar_lever::harness::{HarnessCapabilities, HarnessConfig, HarnessEvent};
     use crowbar_lever::log::Log;
     use crowbar_lever::service::{
         DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET, Service, unix_now,
     };
     use crowbar_lever::store::Store;
+    use crowbar_protocol::lever::HarnessKind;
 
     let dir = TempDir::new();
     let crowbar_bin = dir.0.join("crowbar");
@@ -46,7 +47,7 @@ fn subagent_os_action_mcp_call_passes_owning_threads_id() {
         args: Vec::new(),
         env: Vec::new(),
         watch_paths: Vec::new(),
-        dialect: Some(HarnessDialect::GenericAcp),
+        kind: HarnessKind::Acp,
     };
     let mut svc = Service::new(
         store,

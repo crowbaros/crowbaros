@@ -7,7 +7,7 @@
 //! cannot be read or fails validation leaves the last good settings in place
 //! and records why.
 
-use crate::harness::{self, HarnessConfig, HarnessDialect};
+use crate::harness::{self, HarnessConfig};
 use crate::watcher::{StoreWatcher, WatchSpec};
 use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
 pub use crowbar_protocol::lever::is_valid_instance_id;
@@ -129,11 +129,6 @@ pub fn to_harness_config(instance: &HarnessInstanceConfig) -> HarnessConfig {
         HarnessKind::OpenCode if instance.args.is_empty() => vec!["acp".to_string()],
         _ => instance.args.clone(),
     };
-    let dialect = match instance.kind {
-        HarnessKind::OpenCode => Some(HarnessDialect::OpenCodeAcp),
-        HarnessKind::Acp => Some(HarnessDialect::GenericAcp),
-        HarnessKind::ClaudeCode => Some(HarnessDialect::ClaudeCode),
-    };
     let watch_paths = instance.watch_paths.iter().map(|p| expand_tilde(p)).collect();
     HarnessConfig {
         id: instance.id.clone(),
@@ -142,7 +137,7 @@ pub fn to_harness_config(instance: &HarnessInstanceConfig) -> HarnessConfig {
         args,
         env: effective_env(instance),
         watch_paths,
-        dialect,
+        kind: instance.kind,
     }
 }
 

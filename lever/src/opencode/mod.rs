@@ -12,8 +12,7 @@ pub(crate) use dialect::OpenCodeAcpDialect;
 #[cfg(test)]
 use discoverer::{ExportSummary, parse_cli_session_export};
 pub(crate) use discoverer::{
-    OpenCodeSessionDiscoverer, build_discovery_env, data_dir, database_path, is_opencode_config, provider_name,
-    watch_specs_for,
+    OpenCodeSessionDiscoverer, build_discovery_env, data_dir, database_path, provider_name, watch_specs_for,
 };
 #[cfg(test)]
 use jsonc::parse_jsonc;

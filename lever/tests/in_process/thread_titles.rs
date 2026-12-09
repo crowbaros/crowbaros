@@ -5,13 +5,14 @@ use crate::common;
 
 use common::TempDir;
 use common::fake_harness::{FakeHarnessHandle, RecordedCall};
-use crowbar_lever::harness::{HarnessCapabilities, HarnessConfig, HarnessDialect, HarnessEvent, TurnOutcome};
+use crowbar_lever::harness::{HarnessCapabilities, HarnessConfig, HarnessEvent, TurnOutcome};
 use crowbar_lever::log::Log;
 use crowbar_lever::service::{
     Broadcast, DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET, Service,
     unix_now,
 };
 use crowbar_lever::store::Store;
+use crowbar_protocol::lever::HarnessKind;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -34,11 +35,11 @@ fn capabilities() -> HarnessCapabilities {
     }
 }
 
-fn rig(dialect: HarnessDialect) -> Rig {
-    rig_with(dialect, capabilities())
+fn rig(kind: HarnessKind) -> Rig {
+    rig_with(kind, capabilities())
 }
 
-fn rig_with(dialect: HarnessDialect, capabilities: HarnessCapabilities) -> Rig {
+fn rig_with(kind: HarnessKind, capabilities: HarnessCapabilities) -> Rig {
     let dir = TempDir::new();
     let store = Store::open(&dir.0.join("lever.db"), unix_now()).expect("open the store");
     let log = Log::open(dir.0.join("lever.log")).expect("open the log");
@@ -52,7 +53,7 @@ fn rig_with(dialect: HarnessDialect, capabilities: HarnessCapabilities) -> Rig {
             args: Vec::new(),
             env: Vec::new(),
             watch_paths: Vec::new(),
-            dialect: Some(dialect),
+            kind,
         }),
         Box::new(harness.factory()),
         None,
@@ -224,7 +225,7 @@ fn updates_of<'a>(said: &'a [Value], thread: &str) -> Vec<&'a Value> {
 
 #[test]
 fn a_new_threads_first_title_is_written_by_a_model_in_a_run_that_is_no_threads() {
-    let mut rig = rig(HarnessDialect::ClaudeCode);
+    let mut rig = rig(HarnessKind::ClaudeCode);
     let (reply, said) = rig.ask(json!({ "op": "send", "text": "why does the drawer flicker when I resize it?" }));
     let thread = reply["thread"].as_str().unwrap().to_string();
     assert!(
@@ -280,7 +281,7 @@ fn a_new_threads_first_title_is_written_by_a_model_in_a_run_that_is_no_threads()
 
 #[test]
 fn opencode_titles_its_own_sessions_so_lever_asks_for_no_first_title() {
-    let mut rig = rig(HarnessDialect::OpenCodeAcp);
+    let mut rig = rig(HarnessKind::OpenCode);
     let thread = rig.thread("tidy my notes", "s-1");
     assert_eq!(rig.harness.spawns(), 1);
     assert!(rig.listed(&thread).get("titling").is_none());
@@ -294,7 +295,7 @@ fn opencode_titles_its_own_sessions_so_lever_asks_for_no_first_title() {
 
 #[test]
 fn a_harness_that_titled_nothing_by_its_first_turns_end_has_a_model_write_the_first_title() {
-    let mut rig = rig(HarnessDialect::GenericAcp);
+    let mut rig = rig(HarnessKind::Acp);
     let (reply, _) = rig.ask(json!({ "op": "send", "text": "tidy my notes" }));
     let thread = reply["thread"].as_str().unwrap().to_string();
     rig.harness.push_event(HarnessEvent::Initialized);
@@ -347,7 +348,7 @@ fn a_harness_that_titled_nothing_by_its_first_turns_end_has_a_model_write_the_fi
 
 #[test]
 fn a_harness_that_titled_its_session_or_whose_first_turn_did_not_end_done_is_asked_for_no_title() {
-    let mut titled = rig(HarnessDialect::GenericAcp);
+    let mut titled = rig(HarnessKind::Acp);
     let (reply, _) = titled.ask(json!({ "op": "send", "text": "tidy my notes" }));
     let thread = reply["thread"].as_str().unwrap().to_string();
     titled.harness.push_event(HarnessEvent::Initialized);
@@ -374,7 +375,7 @@ fn a_harness_that_titled_its_session_or_whose_first_turn_did_not_end_done_is_ask
     assert_eq!(titled.harness.spawns(), 1);
     assert_eq!(titled.listed(&thread)["title"], "The harness's own title");
 
-    let mut failed = rig(HarnessDialect::GenericAcp);
+    let mut failed = rig(HarnessKind::Acp);
     let (reply, _) = failed.ask(json!({ "op": "send", "text": "tidy my notes" }));
     let thread = reply["thread"].as_str().unwrap().to_string();
     failed.harness.push_event(HarnessEvent::Initialized);
@@ -400,7 +401,7 @@ fn a_harness_that_titled_its_session_or_whose_first_turn_did_not_end_done_is_ask
 
 #[test]
 fn a_title_the_harness_gave_meanwhile_is_kept_over_a_first_title() {
-    let mut rig = rig(HarnessDialect::ClaudeCode);
+    let mut rig = rig(HarnessKind::ClaudeCode);
     let (reply, _) = rig.ask(json!({ "op": "send", "text": "tidy my notes" }));
     let thread = reply["thread"].as_str().unwrap().to_string();
     rig.harness.push_event(HarnessEvent::Initialized);
@@ -417,7 +418,7 @@ fn a_title_the_harness_gave_meanwhile_is_kept_over_a_first_title() {
 
 #[test]
 fn regenerate_title_has_a_model_write_it_again_from_the_thread_so_far() {
-    let mut rig = rig(HarnessDialect::OpenCodeAcp);
+    let mut rig = rig(HarnessKind::OpenCode);
     let thread = rig.thread("tidy my notes", "s-1");
     let said = rig.regenerate(&thread);
     assert!(updates_of(&said, &thread).iter().any(|m| m["titling"] == true));
@@ -456,7 +457,7 @@ fn regenerate_title_has_a_model_write_it_again_from_the_thread_so_far() {
 
 #[test]
 fn a_title_that_cannot_be_written_leaves_the_title_and_says_why() {
-    let mut rig = rig(HarnessDialect::OpenCodeAcp);
+    let mut rig = rig(HarnessKind::OpenCode);
     let thread = rig.thread("tidy my notes", "s-1");
     rig.regenerate(&thread);
     let (run, _) = rig.open_title_run("s-title");
@@ -561,7 +562,7 @@ fn a_title_that_cannot_be_written_leaves_the_title_and_says_why() {
 
 #[test]
 fn the_persons_own_title_stands_and_ends_a_title_being_written() {
-    let mut rig = rig(HarnessDialect::OpenCodeAcp);
+    let mut rig = rig(HarnessKind::OpenCode);
     let thread = rig.thread("tidy my notes", "s-1");
     let before = rig.listed(&thread)["updated"].clone();
 
@@ -610,7 +611,7 @@ fn the_persons_own_title_stands_and_ends_a_title_being_written() {
 
 #[test]
 fn a_thread_is_unread_when_a_turn_ends_until_the_person_looks_or_marks_it() {
-    let mut rig = rig(HarnessDialect::OpenCodeAcp);
+    let mut rig = rig(HarnessKind::OpenCode);
     let (reply, _) = rig.ask(json!({ "op": "send", "text": "tidy my notes" }));
     let thread = reply["thread"].as_str().unwrap().to_string();
     assert!(
@@ -656,7 +657,7 @@ fn a_thread_is_unread_when_a_turn_ends_until_the_person_looks_or_marks_it() {
 
 #[test]
 fn a_thread_is_given_as_markdown() {
-    let mut rig = rig(HarnessDialect::OpenCodeAcp);
+    let mut rig = rig(HarnessKind::OpenCode);
     let thread = rig.thread("tidy my notes", "s-1");
     let (reply, said) = rig.ask(json!({ "op": "transcript", "thread": thread }));
     assert_eq!(reply["reply"], "transcript", "{reply}");
@@ -672,7 +673,7 @@ fn a_thread_is_given_as_markdown() {
 
 #[test]
 fn the_person_sets_which_instance_and_model_write_titles() {
-    let mut rig = rig(HarnessDialect::OpenCodeAcp);
+    let mut rig = rig(HarnessKind::OpenCode);
     let thread = rig.thread("tidy my notes", "s-1");
 
     let surface = rig.svc.handle_request(
@@ -718,7 +719,7 @@ fn the_person_sets_which_instance_and_model_write_titles() {
 
 #[test]
 fn a_title_that_waited_its_turn_is_written_when_a_run_ahead_of_it_is_no_longer_wanted() {
-    let mut rig = rig(HarnessDialect::OpenCodeAcp);
+    let mut rig = rig(HarnessKind::OpenCode);
     let a = rig.thread("first thread", "s-a");
     let mut more = |text: &str, session: &str| {
         let (reply, _) = rig.ask(json!({ "op": "send", "text": text }));
@@ -761,7 +762,7 @@ fn a_title_that_waited_its_turn_is_written_when_a_run_ahead_of_it_is_no_longer_w
 
 #[test]
 fn a_refused_archive_or_delete_names_the_thread_it_was_asked_about() {
-    let mut rig = rig(HarnessDialect::OpenCodeAcp);
+    let mut rig = rig(HarnessKind::OpenCode);
     for op in ["archive", "delete"] {
         let (gone, _) = rig.ask(json!({ "op": op, "thread": "t-none" }));
         assert_eq!(gone["reply"], "error", "{op}: {gone}");
@@ -784,7 +785,7 @@ fn a_refused_archive_or_delete_names_the_thread_it_was_asked_about() {
 #[test]
 fn archiving_or_deleting_a_thread_ends_the_run_writing_its_title() {
     for op in ["archive", "delete"] {
-        let mut rig = rig(HarnessDialect::OpenCodeAcp);
+        let mut rig = rig(HarnessKind::OpenCode);
         let thread = rig.thread("tidy my notes", "s-1");
         rig.regenerate(&thread);
         let (run, _) = rig.open_title_run("s-title");
@@ -824,7 +825,7 @@ fn archiving_or_deleting_a_thread_ends_the_run_writing_its_title() {
 
 #[test]
 fn a_run_whose_harness_is_gone_ends_then_and_waits_on_no_session() {
-    let mut rig = rig(HarnessDialect::OpenCodeAcp);
+    let mut rig = rig(HarnessKind::OpenCode);
     let thread = rig.thread("tidy my notes", "s-1");
 
     rig.regenerate(&thread);
@@ -872,7 +873,7 @@ fn a_run_whose_harness_is_gone_ends_then_and_waits_on_no_session() {
 
 #[test]
 fn a_run_that_is_no_longer_wanted_still_answers_its_harness_and_ends_when_it_can() {
-    let mut rig = rig(HarnessDialect::OpenCodeAcp);
+    let mut rig = rig(HarnessKind::OpenCode);
     let thread = rig.thread("tidy my notes", "s-1");
 
     rig.regenerate(&thread);
@@ -939,7 +940,7 @@ fn a_title_no_longer_being_written_is_said_once_and_before_its_thread_is_gone() 
             .collect()
     };
 
-    let mut rig = rig(HarnessDialect::OpenCodeAcp);
+    let mut rig = rig(HarnessKind::OpenCode);
     let thread = rig.thread("tidy my notes", "s-1");
     rig.regenerate(&thread);
     rig.open_title_run("s-title");
@@ -949,7 +950,7 @@ fn a_title_no_longer_being_written_is_said_once_and_before_its_thread_is_gone() 
     assert!(titling_ended(&said, &thread).is_empty(), "{said:?}");
 
     let mut rig = rig_with(
-        HarnessDialect::OpenCodeAcp,
+        HarnessKind::OpenCode,
         HarnessCapabilities {
             supports_delete_session: false,
             ..capabilities()
@@ -975,7 +976,7 @@ fn a_title_no_longer_being_written_is_said_once_and_before_its_thread_is_gone() 
 
 #[test]
 fn a_title_a_harness_wrote_as_it_went_is_read_before_the_harness_is_taken_for_gone() {
-    let mut rig = rig(HarnessDialect::OpenCodeAcp);
+    let mut rig = rig(HarnessKind::OpenCode);
     let thread = rig.thread("tidy my notes", "s-1");
     rig.regenerate(&thread);
     let (run, _) = rig.open_title_run("s-title");

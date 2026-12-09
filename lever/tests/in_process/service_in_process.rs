@@ -7,15 +7,15 @@ use common::TempDir;
 use common::fake_harness::{FakeHarnessHandle, FakeSessionDiscoverer, RecordedCall};
 use crowbar_lever::discovery::SessionDiscoverer;
 use crowbar_lever::harness::{
-    EffortOption, EffortSelector, ExternalSession, HarnessCapabilities, HarnessCommand, HarnessConfig, HarnessDialect,
-    HarnessEvent, ImportedTurn, ModelCatalog, ModelOption, SessionHistory, TurnOutcome,
+    EffortOption, EffortSelector, ExternalSession, HarnessCapabilities, HarnessCommand, HarnessConfig, HarnessEvent,
+    ImportedTurn, ModelCatalog, ModelOption, SessionHistory, TurnOutcome,
 };
 use crowbar_lever::log::Log;
 use crowbar_lever::service::{
     DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET, Service, unix_now,
 };
 use crowbar_lever::store::Store;
-use crowbar_protocol::lever::TurnState;
+use crowbar_protocol::lever::{HarnessKind, TurnState};
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -28,7 +28,7 @@ fn fake_config() -> HarnessConfig {
         args: Vec::new(),
         env: Vec::new(),
         watch_paths: Vec::new(),
-        dialect: Some(HarnessDialect::GenericAcp),
+        kind: HarnessKind::Acp,
     }
 }
 

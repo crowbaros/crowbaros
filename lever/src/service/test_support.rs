@@ -8,7 +8,7 @@ use super::{HarnessKey, Service, ServiceTiming, instances, wire};
 use crate::actions::ActionCatalog;
 use crate::channel::PeerProcess;
 use crate::discovery::SessionDiscoverer;
-use crate::harness::{HarnessConfig, HarnessDialect, HarnessFactory};
+use crate::harness::{HarnessConfig, HarnessFactory};
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, LockedKeyring};
 use crate::log::Log;
 use crate::probe::{InstanceProber, KeyringProbe, ProbeResult};
@@ -195,11 +195,7 @@ impl Service {
         let mut settings_list = Vec::new();
         let mut single_id = None;
         if let Some(cfg) = harness_config {
-            let kind = match cfg.dialect {
-                Some(HarnessDialect::GenericAcp) => HarnessKind::Acp,
-                Some(HarnessDialect::ClaudeCode) => HarnessKind::ClaudeCode,
-                Some(HarnessDialect::OpenCodeAcp) | None => HarnessKind::OpenCode,
-            };
+            let kind = cfg.kind;
             let id = if cfg.id.is_empty() {
                 settings::OPENCODE_INSTANCE_ID.to_string()
             } else {
