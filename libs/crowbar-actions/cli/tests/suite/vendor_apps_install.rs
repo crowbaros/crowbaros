@@ -161,7 +161,7 @@ impl StandIn {
 impl StandIn {
     /// Publishes a release of a Codex that reports this version, whose
     /// tarball holds its program under `name`.
-    #[cfg(feature = "test-stop-points")]
+    #[cfg(feature = "test-support")]
     fn publish_named(&self, version: &str, name: &str) {
         let tag = format!("rust-v{version}");
         let script = format!("#!/bin/sh\necho 'codex-cli {version}'\n");
@@ -1303,7 +1303,7 @@ fn an_app_whose_step_makes_its_program_in_local_bin_is_told_when_local_bin_is_no
 }
 
 /// Runs the command, stopping it as a kill would at `point`.
-#[cfg(feature = "test-stop-points")]
+#[cfg(feature = "test-support")]
 fn run_stopped_at(person: &Person, args: &[&str], point: &str) -> Output {
     let path = format!("{}:/usr/bin:/bin", person.root.join("commands").display());
     Command::new(env!("CARGO_BIN_EXE_crowbar"))
@@ -1318,7 +1318,7 @@ fn run_stopped_at(person: &Person, args: &[&str], point: &str) -> Output {
         .unwrap()
 }
 
-#[cfg(feature = "test-stop-points")]
+#[cfg(feature = "test-support")]
 #[test]
 fn an_update_stopped_after_its_link_moved_to_a_renamed_program_is_put_back_by_the_next_run() {
     let person = Person::new();
@@ -1345,7 +1345,7 @@ fn an_update_stopped_after_its_link_moved_to_a_renamed_program_is_put_back_by_th
     );
 }
 
-#[cfg(feature = "test-stop-points")]
+#[cfg(feature = "test-support")]
 #[test]
 fn a_first_install_stopped_before_its_record_leaves_nothing_and_installs_next_time() {
     let person = Person::new();
@@ -1359,7 +1359,7 @@ fn a_first_install_stopped_before_its_record_leaves_nothing_and_installs_next_ti
     assert_eq!(person.codex_says(), "codex-cli 0.1.0");
 }
 
-#[cfg(feature = "test-stop-points")]
+#[cfg(feature = "test-support")]
 #[test]
 fn a_put_back_that_cannot_finish_is_said_and_the_next_run_finishes_it() {
     let person = Person::new();
@@ -1563,7 +1563,7 @@ fn a_reinstall_whose_step_overwrites_the_program_and_then_fails_puts_back_the_on
     assert_eq!(left, Vec::<String>::new());
 }
 
-#[cfg(feature = "test-stop-points")]
+#[cfg(feature = "test-support")]
 #[test]
 fn a_run_stopped_after_its_step_replaced_the_program_is_put_back_by_the_next_run() {
     let person = Person::new();

@@ -37,7 +37,7 @@ their own. They never reach the network. They build their stand-in releases
 with `backhand`, `liblzma`, and `ruzstd`, which are dependencies of the tests
 alone.
 
-### The `test-stop-points` feature
+### The `test-support` feature
 
 The feature is off by default, and Base builds `crowbar` without it. It turns
 on [`crowbar-vendor-apps`](../../crowbar-vendor-apps/README.md)'s feature of

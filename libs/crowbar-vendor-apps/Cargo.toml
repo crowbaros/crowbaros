@@ -32,7 +32,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 tempfile = { workspace = true }
 
 [features]
-test-stop-points = []
+test-support = []
 
 [lints]
 workspace = true

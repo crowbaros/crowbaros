@@ -27,7 +27,7 @@ sha2 = { workspace = true }
 tar = { workspace = true }
 
 [features]
-test-stop-points = ["crowbar-vendor-apps/test-stop-points"]
+test-support = ["crowbar-vendor-apps/test-support"]
 
 [lints]
 workspace = true

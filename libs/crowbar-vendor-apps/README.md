@@ -65,7 +65,7 @@ The tests here are unit tests. The tests that install from a stand-in for
 each origin run the `crowbar` command, and are kept with it in
 [`crowbar-actions/cli/tests/suite`](../crowbar-actions/cli/README.md).
 
-### The `test-stop-points` feature
+### The `test-support` feature
 
 The feature is off by default, and Base builds every program without it. With
 it, every program that links this crate ends at once, as a kill would, at the

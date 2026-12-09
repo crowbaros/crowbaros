@@ -102,7 +102,7 @@ impl StopSignals {
 
 /// Ends the process at once with `code`, as a kill would: no destructor
 /// runs.
-#[cfg(feature = "test-stop-points")]
+#[cfg(feature = "test-support")]
 pub(crate) fn exit_at_once(code: i32) -> ! {
     // SAFETY: _exit(2) ends the process at once, as a kill does.
     unsafe { libc::_exit(code) }

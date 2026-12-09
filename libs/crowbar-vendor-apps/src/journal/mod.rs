@@ -172,7 +172,7 @@ pub(crate) struct Journal<'a, 'o> {
 
 /// Stops the process here, as a kill would, when a test asks: no
 /// destructor runs, so the next run's lock has to put things right.
-#[cfg(feature = "test-stop-points")]
+#[cfg(feature = "test-support")]
 fn stop_point(point: &str) {
     if std::env::var_os("CROWBAR_INSTALL_TEST_STOP_AT").is_some_and(|at| at == point) {
         crate::sys::exit_at_once(137);
@@ -285,7 +285,7 @@ impl<'a, 'o> Journal<'a, 'o> {
     /// said, and the next run's lock tries again.
     pub(crate) fn commit(mut self, record: &mut Record) -> Result<(), String> {
         record.install_id = self.state.id.clone();
-        #[cfg(feature = "test-stop-points")]
+        #[cfg(feature = "test-support")]
         stop_point("before-record");
         self.state.home.write_record(&self.state.app, record)?;
         self.state.done = true;

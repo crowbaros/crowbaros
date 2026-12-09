@@ -471,7 +471,7 @@ fn an_icon_that_cannot_be_written_puts_back_the_entry_and_the_appimage_before() 
     assert_eq!(left, Vec::<String>::new());
 }
 
-#[cfg(feature = "test-stop-points")]
+#[cfg(feature = "test-support")]
 #[test]
 fn a_first_install_stopped_after_its_launcher_files_leaves_none_and_installs_next_time() {
     let person = Person::new();
