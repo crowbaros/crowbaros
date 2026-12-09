@@ -457,7 +457,11 @@ they are built the same way.
   are the one type `Redraws`) keeps its fields private and is reached through
   its methods. In Lever, each part's coordinator is a field
   of `Service` (`TurnTracker`, `WaitCoordinator`, `RootAskCoordinator`, and
-  the rest).
+  the rest), and a part is a file or a folder of
+  [`lever/src/service/`](../lever/src/service/). The instances, the catalog,
+  the discovery, the waits, the terminal reads, the captures, and the
+  harness processes (`HarnessSlots`) open no field outside their own file or
+  folder, and every other module asks through methods.
 - **The modules of one directory extend the shared struct with `impl`
   blocks.** A module of Fulcrum holds the `impl State` block for its part, and
   a module of [`lever/src/service/`](../lever/src/service/) holds the
@@ -493,8 +497,9 @@ they are built the same way.
   module above it.
 
 The checks on [modules and shared structs](#modules-and-shared-structs) hold
-this: no cycle among modules, and a list of the modules that name each field
-of `State` and `Service`.
+this: no cycle among modules, a list of the modules that name each field
+of `State` and `Service`, and the fields of the types that hold a part's
+state kept inside its part.
 
 ### Where a port is
 
@@ -582,8 +587,11 @@ it. Where no check does, a reviewer holds it.
      [`compositor/src/model/lock.rs`](../compositor/src/model/lock.rs) and
      `Redraws` in
      [`compositor/src/model/redraw.rs`](../compositor/src/model/redraw.rs),
-     and `service/harness_gone.rs` in Lever.
-   - Held by: [modules and shared structs](#modules-and-shared-structs).
+     and `HarnessSlots` in
+     [`lever/src/service/slots.rs`](../lever/src/service/slots.rs) and
+     `service/harness_gone.rs` in Lever.
+   - Held by: [modules and shared structs](#modules-and-shared-structs),
+     where `PART_STATE` names the types whose fields stay inside their part.
 7. **Work that would block leaves the loop.** Hand it to another thread, and
    bring the result back through the loop's waker.
    - Example: `PendingActions` in Lever's `service/action_worker.rs`.
@@ -605,15 +613,20 @@ it. Where no check does, a reviewer holds it.
     words that carry a meaning between programs are each a constant in the
     crate that owns it, and every other crate takes it from there. So is the
     place and the environment of a program from outside, as OpenCode's. What
-    CrowbarOS knows of XBPS's tools, `wpctl`, iwd, and BlueZ is one module
-    of `crowbar-actions` for each: its name and path, its command lines, the
-    names it answers to, and the readers of what it prints. A caller runs the program
-    or reaches the bus itself, and takes the rest from that module. The root
-    helper, which links no Domain crate, spells XBPS's tools itself.
-    - Example: `DEFAULT_SOCKET_PATH` in `crowbar_ipc::root_helper`, and
-      `crowbar_actions::wpctl`.
+    CrowbarOS knows of XBPS's tools, `wpctl`, `pw-mon`, iwd, and BlueZ is one
+    module of `crowbar-actions` for each: its name and path, its command
+    lines, the names it answers to, and the readers of what it prints. A
+    caller runs the program or reaches the bus itself, and takes the rest
+    from that module. The root helper, which links no Domain crate, spells
+    XBPS's tools itself. Every other program a crate starts by a string is
+    named by the crates its row lists, and a new one gets a row.
+    - Example: `DEFAULT_SOCKET_PATH` in `crowbar_ipc::root_helper`,
+      `crowbar_actions::wpctl`, and `crowbar_actions::pw_mon`.
     - Held by: [names with one owner](#names-with-one-owner), and for what
-      the service scripts state too, [Base's tests](#bases-tests).
+      the service scripts state too, [Base's tests](#bases-tests). No check
+      holds the person's launcher-entry folder
+      (`crowbar_actions::apps::PERSONAL_APPLICATIONS`) or their screenshots
+      folder (`crowbar_fs::screenshot::dir`), which are named the same way.
 11. **`unsafe` code is in a file named for it.** Outside `compositor/`, put
     it in a small module behind a safe interface, declare it with
     `#[expect(unsafe_code, reason = "...")]`, and name the file in
@@ -627,7 +640,7 @@ it. Where no check does, a reviewer holds it.
     Every other program Cargo builds is one Base installs. A function, a
     type, or a field that only tests use is declared in test code, or under
     a `cfg` that requires `test` or the crate's `test-support` feature,
-    which is off by default.
+    which has that one name in every crate and is off by default.
     - Example: Lever's stub harnesses and the terminal client its tests
       start, in [`lever/examples/`](../lever/examples/), the lab's tree
       driver, in
@@ -687,20 +700,24 @@ record.
   process for each call, and a catalog read at run time. What it buys: Lever
   writes no tool for an action by hand.
 - **Some outside programs are driven by reading what they print.** XBPS's
-  tools, `wpctl`, and `sv status` have no interface but their text, so one
-  module reads each. `crowbar_actions::software` holds XBPS's programs and
-  paths, builds the two queries of the installed packages, and holds the
-  readers of what its tools print, the inventory and the dry runs among
-  them. `crowbar_actions::wpctl` holds every command line of
-  `wpctl` and the readers of a volume and of its status, with the volume's
-  ceiling a parameter each caller passes. `crowbar_protocol::service_report`
-  reads the service report. `crowbar_actions::iwd` and
-  `crowbar_actions::bluez` hold each service's names and tell which of its
-  known errors a message names, and each caller keeps its own transport. XBPS's package database is XML, and Packages reads it
+  tools, `wpctl`, `pw-mon`, and `sv status` have no interface but their
+  text, so one module reads each. `crowbar_actions::software` holds XBPS's
+  programs and paths, builds the two queries of the installed packages and
+  the dry runs, and holds the readers of what its tools print.
+  `crowbar_actions::wpctl` holds every command line of `wpctl` and the
+  readers of a volume and of its status, with the volume's ceiling a
+  parameter each caller passes. `crowbar_actions::pw_mon` holds the name and
+  the arguments of PipeWire's monitor and tells which of its lines name a
+  change. `crowbar_protocol::service_report` reads the service report.
+  `crowbar_actions::iwd` and `crowbar_actions::bluez` hold each service's
+  names and tell which of its known errors a message names, and each caller
+  keeps its own transport. XBPS's package database is XML, and Packages
+  reads it
   ([`apps/software/src/transactions.rs`](../apps/software/src/transactions.rs)),
   so `crowbar-actions` links no XML reader. The cost: a change in what one of
   them prints breaks its reader, and the reader's tests know only the text
-  they were written against.
+  they were written against. The check that gives each program an owner
+  reads names, so it cannot tell when a program changes what it prints.
 - **The shell cannot reach the person's files** ([ADR 0032][adr-0032],
   [ADR 0071][adr-0071]). It runs as an account of its own. The cost: every
   act of the shell's on the person's settings, a screenshot, or the wallpaper
@@ -715,7 +732,8 @@ record.
   so anything slow is another thread's work or a child process's.
 - **The coupling inside the shared structs is listed, not removed.** The
   modules that name each field of `State`, `Service`, and seven more structs
-  are written down in `xtask`, and the list may only shrink. The cost: the
+  are written down in `xtask`, directory by directory, and the list may only
+  shrink. The cost: the
   list is long, and a change that names one more field must say so there.
 - **The interface is built on a pinned, patched GPUI.** The apps and the
   shell use `gpui-pre` at one exact version, with patches of ours under
@@ -737,6 +755,11 @@ most of them, over both workspaces, from `cargo metadata` and the sources
 ([`xtask/src/`](../xtask/src/)). CI's `Guardrails` job runs it on every change
 to code ([running the checks](#running-the-checks)).
 
+Several checks keep a list of exceptions, each entry with its reason, so
+that a pattern holds everywhere else and what departs from it is written in
+one place. A failing check is fixed in the code, and adding to a list is the
+person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
+
 ### Lints and formatting
 
 - **Workspace lints** (`[workspace.lints]` in `Cargo.toml` and
@@ -753,10 +776,22 @@ to code ([running the checks](#running-the-checks)).
 - **Disallowed patterns (`clippy.toml`)**: `allow-unwrap-in-tests` and
   `allow-expect-in-tests` are enabled for tests; `std::process::exit` (return
   `std::process::ExitCode` from `main`), `std::process::abort`,
-  `fontdb::Database::load_system_fonts` ([ADR 0055][adr-0055]),
-  `std::collections::LinkedList`, and `std::sync::Once` are disallowed, and
-  so are the `libc::inotify_*` calls outside `crowbar_fs::inotify`.
+  `fontdb::Database::load_system_fonts` and the two constructors of
+  `cosmic_text::FontSystem` that load every system font, `new` and
+  `new_with_fonts` ([ADR 0055][adr-0055]), `std::collections::LinkedList`,
+  and `std::sync::Once` are disallowed, and so are the inotify calls of
+  `libc` and `rustix` outside `crowbar_fs::inotify`, the one wrapper.
   `compositor/clippy.toml` is held byte for byte to the root's.
+- **One watcher of a directory that may not exist yet.**
+  `crowbar_fs::dir_watcher::DirWatcher` is built on that wrapper, and the
+  actions' watcher
+  ([`watch/inotify.rs`](../libs/crowbar-actions/src/watch/inotify.rs)) and
+  Lever's store watcher ([`watcher.rs`](../lever/src/watcher.rs)) each run
+  on it with their own events: the first through `DirWatcher::keeping`,
+  which follows one directory and keeps the watch it has until a better one
+  is placed, and the second through `DirWatcher::replacing`, which follows
+  several and places every watch again when one must move. The parts of its
+  loop are private to `crowbar-fs`, so no other crate can build another.
 - **Formatting**: a single [`rustfmt.toml`](../rustfmt.toml) at the repository
   root governs both workspaces (note: if `compositor/` is ever split out via
   `git subtree split` per [ADR 0031][adr-0031], restore a local `rustfmt.toml`
@@ -843,14 +878,30 @@ feature on, as CI does.
   and no module may join it.
 - **One way to call**, and where each part's state is kept:
   [how a part keeps its state](#how-a-part-keeps-its-state).
-- **Who names each field.** For each struct that `FIELD_REACH` in
-  [`xtask/src/structs.rs`](../xtask/src/structs.rs) names, the test also
+- **A part's state stays in its part.** `PART_STATE` in
+  [`xtask/src/parts.rs`](../xtask/src/parts.rs) names fourteen types that
+  hold a part's state, each with why what it keeps is its own: Fulcrum's
+  `Asks`, `Lock`, `Redraws`, `Shares`, `Trees`, `VirtualInput`, and
+  `WindowActionsState`, and Lever's `CaptureCoordinator`, `CatalogState`,
+  `DiscoveryCoordinator`, `HarnessSlots`, `InstanceCoordinator`,
+  `TerminalReadTracker`, and `WaitCoordinator`. A part is a file or a folder
+  directly inside `compositor/src/model` or `lever/src/service`, and the test
+  fails when a field of one of these types has a visibility that reaches
+  outside its part, so a field made private cannot be opened again.
+- **Who names each field.** For each directory and struct that `FIELD_REACH`
+  in [`xtask/src/structs.rs`](../xtask/src/structs.rs) names, the test also
   lists, in [`xtask/src/field_users.rs`](../xtask/src/field_users.rs), the
-  modules that name each field, and no module may start naming one. There
-  are nine: Fulcrum's `State`; Lever's `Service`, `Store`, and `AcpHarness`;
-  the shell's `AgentController`, `AgentState`, `Shares`, and `AgentSurface`;
-  and `LeverSettingsState` in Lever Settings. A struct with `impl` blocks in
-  four or more modules of one directory must be among them.
+  modules directly inside the directory that name each field, and no module
+  may start naming one. A struct with `impl` blocks in four or more modules
+  of one directory must be listed at that directory, whether or not a
+  directory above lists it, and a struct written with generics or a `where`
+  clause has its fields read like any other. There are nine structs at
+  sixteen directories: Fulcrum's `State`, at `compositor/src` and at
+  `agent_input`, `ask`, `capture`, `dispatch`, `state`, and `surface` inside
+  it; Lever's `Service`, `Store`, and `AcpHarness`; the shell's
+  `AgentController`, `AgentState`, `Shares`, and `AgentSurface`, the last at
+  `apps/shell/src/drawer` and at `render` inside it; and `LeverSettingsState`
+  in Lever Settings.
 - **The lists are printed from the code** (`cargo run -p xtask -- knots`,
   `-- fields`, and `-- shared` for the structs found). The list of field
   users may only shrink.
@@ -875,20 +926,32 @@ that way.
   `TestState`, is declared in test code or under a `cfg` that requires `test`
   or the `test-support` feature
   ([`xtask/src/test_hooks.rs`](../xtask/src/test_hooks.rs)).
+- **The feature has one name.** A feature that turns test hooks on is
+  `test-support` in every crate of both workspaces, and a feature named for
+  tests in any other way fails the test
+  ([`xtask/src/manifests.rs`](../xtask/src/manifests.rs)).
 - **The feature is off by default.** `crowbar-compositor` and
   `crowbar-lever` each turn it on for their own tests by taking themselves
   as a dev-dependency, and the layer rules let a crate depend on itself that
-  way and no other. `crowbar-ipc` has it for one accessor on `Secret`, and
-  `crowbar-actions` turns it on for its tests.
+  way and no other. `crowbar-compositor`'s turns on `fulcrum-sys`'s, which
+  holds two test constructors. `crowbar-ipc` has it for one accessor on
+  `Secret` and `crowbar-protocol` for a table of lines its readers' tests
+  share: `crowbar-actions` turns both on for its tests, and `crowbar-lever`
+  the second. `crowbar-vendor-apps` has it for the points a test stops an
+  install at, and the `crowbar` command's turns that on. No dev-dependency
+  turns the command's on, so the tests that need it run with every feature
+  on, as CI runs them. `crowbar-ui`'s turns on GPUI's.
 - **CI lints what ships as well.** Every lint that takes the test targets
-  turns the feature on, so the `Rust` job also runs
+  turns the feature on, so the `Rust` and `Interface` jobs each also run
   `cargo clippy --locked -- -D warnings` over the libraries and programs
   alone, and the compositor's workflow does the same as "Lint what ships".
 
 ### Names with one owner
 
 These hold for the crates of the root workspace, outside tests. The tables
-are in [`xtask/src/hygiene.rs`](../xtask/src/hygiene.rs).
+are in [`xtask/src/hygiene.rs`](../xtask/src/hygiene.rs), and the reader of
+the programs a crate starts is
+[`xtask/src/programs.rs`](../xtask/src/programs.rs).
 
 - **Runtime names.** A runtime path under `/run/crowbar` or an environment
   name that starts `CROWBAR_` is spelled in one crate.
@@ -909,15 +972,38 @@ are in [`xtask/src/hygiene.rs`](../xtask/src/hygiene.rs).
   the environment names `OPENCODE_CONFIG_DIR` and `CLAUDE_CONFIG_DIR`,
   matched as whole words, are named by `crowbar-protocol` alone.
 - **Outside programs and bus names.** `OUTSIDE_INTERFACE_OWNERS` names what
-  CrowbarOS drives from outside, matched as whole words: `xbps-query`,
-  `xbps-install`, `xbps-remove`, and the folder `/var/db/xbps`, which only
-  `crowbar-actions` and `base/helpers` spell, and `wpctl` and the bus names
-  `net.connman.iwd` and `org.bluez`, which only `crowbar-actions` spells.
-  `OUTSIDE_NAMES_KEPT` lists the three strings elsewhere that stay, each
-  with its reason: the two names in `#[zbus::interface(name = ...)]`, which
-  takes a literal alone and which a test holds to the owner's constant, and
-  one line of sample text in the shell's design gallery. An entry with no
-  reason, or one its file no longer holds, fails the test.
+  CrowbarOS drives from outside, each with the crates that alone name it and
+  how it is held. Some are held wherever a string spells them as a whole
+  word: `xbps-query`, `xbps-install`, `xbps-remove`, and the folder
+  `/var/db/xbps`, which only `crowbar-actions` and `base/helpers` spell;
+  `wpctl` and the bus names `net.connman.iwd` and `org.bluez`, which only
+  `crowbar-actions` spells; and the accessibility bus's name,
+  `org.a11y.Bus`, which only `crowbar-protocol` spells, in
+  `crowbar_protocol::buses`.
+- **Every program a crate starts has an owner.** Every other program a
+  crate starts by a string has a row too, held where a string names it as a
+  program to start: `sv` and `btrfs` in `base/helpers`, `pw-mon` in
+  `crowbar-actions`, `dbus-daemon` in the launcher, and the rest. A program
+  with no row fails the test, and so does a row whose program no crate
+  starts. `PROGRAMS_ANYONE_RUNS` names the two any crate may start, `sh` and
+  `timeout`, with why.
+- **What the test reads as a start.** A program is started where
+  `Command::new` is given its name, or a function that hands a parameter on
+  to such a start is called. The name is read where it is a string, a
+  constant, or a `let` of the same function, and a string that is the whole
+  path of a file in one of the system's program folders names a program
+  wherever it is written. A start given anything else (a setting, a recipe's
+  step, a struct's field, a path built as it runs) names no program to the
+  test: `PROGRAMS_NAMED_AS_THEY_RUN` lists each such start with where its
+  name comes from, and no other start may be one. A program named only among
+  another program's arguments, as one handed to `timeout` or `sh -c`, is not
+  seen.
+- **The strings that stay.** `OUTSIDE_NAMES_KEPT` lists the five strings
+  elsewhere that stay, each with its reason: the two names in
+  `#[zbus::interface(name = ...)]`, which takes a literal alone and which a
+  test holds to the owner's constant, and three lines of sample text in the
+  shell's design gallery. An entry with no reason, or one its file no longer
+  holds, fails the test.
 - **Code can have an owner too**: `ServerMessage::Reply(`, which tells one of
   Lever's replies from its events, is written outside tests only in
   `crowbar-protocol` and in Lever, and is looked for among the code's tokens,
@@ -935,8 +1021,10 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   app in the workspace and of Base's launcher for a setting written or a
   system command run where an OS action exists. Every action's id is read
   from `crowbar-actions`' source, as the variants of `ActionId` in
-  `src/describe/`, and each must have a rule. Each exception is named beside
-  the rules, and a stale one fails.
+  `src/describe/`, and each must have a rule. A rule that asks a surface to
+  call an action's function is met by the call: a file that keeps its `use`
+  and drops the call fails. Each exception is named beside the rules, and a
+  stale one fails.
 - **An adapter keeps to its own harness**
   ([`xtask/src/adapters.rs`](../xtask/src/adapters.rs)): the ACP adapter
   names neither OpenCode's module nor Claude Code's, the Claude Code
@@ -946,15 +1034,33 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   ([`xtask/src/wire.rs`](../xtask/src/wire.rs)): Lever builds no reply,
   event, or request from a JSON literal and reads no frame by its key, and
   the shell builds no request of its control channel from a JSON literal.
-- **Lever's own suite** fails when a request its wire defines has no
-  handler ([`wire_requests.rs`](../lever/tests/suite/wire_requests.rs)).
+  The unlock helper is held to both at its end of the channel to Fulcrum's
+  unlock authority, where its request and the reply are types
+  ([`base/helpers/src/unlock.rs`](../base/helpers/src/unlock.rs)). The frame
+  that states a version is built by `crowbar_ipc::frames::version_frame`
+  alone, in every crate. `READS_KEPT` names the two reads by key that stay,
+  each with its reason: the reader of the unlock authority's reply, which is
+  written by hand, and the terminal helper's, which takes the first frame
+  after its request for the reply.
+- **Lever's own tests** fail when a request its wire defines has no
+  handler
+  ([`wire_requests.rs`](../lever/tests/in_process/wire_requests.rs)). They
+  are three programs: [`tests/suite/`](../lever/tests/suite/) starts Lever
+  and its stub harnesses as processes,
+  [`tests/in_process/`](../lever/tests/in_process/) runs `Service` in the
+  test's own process and starts none, and
+  [`tests/terminal_client.rs`](../lever/tests/terminal_client.rs) runs the
+  terminal client against Lever.
 
 ### Contracts and fixtures
 
 - **One owner for each shared contract**: the desktop's wire contracts are
   `crowbar-protocol`, where Lever's protocol is `crowbar_protocol::lever`,
-  with the names of the Agent's tools in `crowbar_protocol::lever::tools`,
-  the launcher's requests, replies, sockets, and limits are
+  with the names of the Agent's tools in `crowbar_protocol::lever::tools`
+  and the words for a Share's kind, which the shell writes on Fulcrum's
+  control channel too
+  ([`protocol.rs`](../apps/shell/src/compositor/protocol.rs)), the launcher's
+  requests, replies, sockets, and limits are
   `crowbar_protocol::launcher`, the notification link is
   `crowbar_protocol::notifications`, and the catalog `crowbar describe`
   prints is `crowbar_protocol::describe`; the root helper's contract,
@@ -1006,6 +1112,9 @@ needs.
 - **Files a crate reads from outside its own directory** are named with the
   crate that reads them: a file a crate embeds, a directory a crate's tests
   read, and a README a crate's tests read.
+- **A Rust source a script's test reads** runs `Lab scripts` as well as its
+  crate's job (`SCRIPT_TEST_SOURCES`), as a change to
+  `compositor/src/policy.rs` does.
 - **A file the classifier does not know** runs every crate and the lab's
   scripts.
 - **A change to docs alone** runs no job but `changes` and `CI passed`.
@@ -1051,7 +1160,7 @@ cargo clippy --locked -p <package> -- -D warnings
 The guardrails:
 
 ```sh
-cargo test --locked -p xtask          # layering, hygiene, modules, shared structs, names, test hooks, source rules
+cargo test --locked -p xtask          # layering, hygiene, modules, shared structs, part state, names, test hooks, source rules
 cargo run -p xtask                    # the same checks, one error to a line
 cargo run -p xtask -- shared          # the structs the modules of a directory share
 cargo run -p xtask -- knots           # struct_knots.rs, as the code gives it
