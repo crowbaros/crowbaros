@@ -202,7 +202,7 @@ impl Own {
 /// The lines every reader's tests are held to: what `sv status` prints, what
 /// a cut or a stray word leaves, and where the readers differ. A reader's
 /// table test takes each of these and records what that reader makes of it.
-#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
 pub const TABLE_LINES: [&str; 46] = [
     "run: /var/service/sshd: (pid 812) 3600s",
     "down: /var/service/cups: 5s",

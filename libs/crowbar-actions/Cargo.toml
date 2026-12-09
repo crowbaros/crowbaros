@@ -24,6 +24,7 @@ toml = { workspace = true }
 
 [dev-dependencies]
 crowbar-ipc = { path = "../crowbar-ipc", features = ["test-support"] }
+crowbar-protocol = { path = "../crowbar-protocol", features = ["test-support"] }
 # A pseudo-terminal for the password prompt's tests.
 rustix = { workspace = true, features = ["pty"] }
 tempfile = { workspace = true }
