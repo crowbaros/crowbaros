@@ -12,6 +12,17 @@ const EXCLUDED_DIRS: &[&str] = &[".git", "target", ".lab", "gpui-source"];
 
 const RUSTFMT_CONFIG_NAMES: &[&str] = &["rustfmt.toml", ".rustfmt.toml"];
 
+/// The one name of the Cargo feature that turns on what exists for tests
+/// alone, in every crate of both workspaces. `source::cfg_requires_tests`
+/// reads a `cfg` of this feature as test code, and no other.
+const TEST_FEATURE: &str = "test-support";
+
+/// Manifests that still declare a feature for tests under another name,
+/// each as its path from the repository root and the feature. No other
+/// manifest may, and an entry whose manifest no longer declares the feature
+/// must leave the list, so it can only shrink.
+const TEST_FEATURES_STILL_NAMED_OTHERWISE: &[(&str, &str)] = &[];
+
 pub(crate) fn read_toml(path: &Path) -> Result<toml::Table, String> {
     let text = fs::read_to_string(path).map_err(|err| format!("failed to read {}: {err}", path.display()))?;
     toml::from_str::<toml::Table>(&text).map_err(|err| format!("invalid TOML in {}: {err}", path.display()))
@@ -39,6 +50,58 @@ pub(crate) fn check_member_manifests(repo_root: &Path, manifests: &[PathBuf], er
 
         check_gpui_dev_deps(repo_root, manifest_path, &table, errors);
     }
+}
+
+/// Whether a feature's name says it is for tests: split at each `-` and
+/// `_`, its first or its last word is `test`, `tests`, or `testing`.
+fn is_test_feature_name(feature: &str) -> bool {
+    let mut words = feature.split(['-', '_']);
+    let is_one = |word: Option<&str>| matches!(word, Some("test" | "tests" | "testing"));
+    let first = words.next();
+    is_one(first) || is_one(words.next_back())
+}
+
+pub(crate) fn check_test_feature_names(repo_root: &Path, manifests: &[PathBuf], errors: &mut Vec<String>) {
+    let mut read = Vec::new();
+    for manifest_path in manifests {
+        if let Ok(table) = read_toml(manifest_path) {
+            let rel = manifest_path.strip_prefix(repo_root).unwrap_or(manifest_path);
+            read.push((rel.to_string_lossy().replace('\\', "/"), table));
+        }
+    }
+    errors.extend(test_feature_errors(&read, TEST_FEATURES_STILL_NAMED_OTHERWISE));
+}
+
+/// The errors for each feature for tests a manifest declares under a name
+/// other than [`TEST_FEATURE`] that `still` does not excuse, and for each
+/// entry of `still` that excuses none. Each manifest is its path from the
+/// repository root and what it holds.
+fn test_feature_errors(manifests: &[(String, toml::Table)], still: &[(&str, &str)]) -> Vec<String> {
+    let mut errors = Vec::new();
+    let mut named_otherwise = BTreeSet::new();
+    for (path, manifest) in manifests {
+        let features = manifest.get("features").and_then(toml::Value::as_table);
+        for feature in features.into_iter().flat_map(toml::Table::keys) {
+            if feature == TEST_FEATURE || !is_test_feature_name(feature) {
+                continue;
+            }
+            named_otherwise.insert((path.as_str(), feature.as_str()));
+            if !still.contains(&(path.as_str(), feature.as_str())) {
+                errors.push(format!(
+                    "{path}: the feature `{feature}` is named for tests: the feature that turns on what exists for tests alone is `{TEST_FEATURE}` in every crate, so name it that, or name a feature that ships for what it adds"
+                ));
+            }
+        }
+    }
+    for entry in still {
+        if !named_otherwise.contains(entry) {
+            let (path, feature) = entry;
+            errors.push(format!(
+                "TEST_FEATURES_STILL_NAMED_OTHERWISE lists `{feature}` in `{path}`, but the manifest no longer declares it: remove the entry"
+            ));
+        }
+    }
+    errors
 }
 
 /// The workspace each member manifest belongs to, as the directory of the
@@ -342,6 +405,89 @@ mod tests {
         assert!(!workspace_lints_match(&root, &drifted));
         assert!(!workspace_lints_match(&root, &none));
         assert!(!workspace_lints_match(&none, &none));
+    }
+
+    #[test]
+    fn the_feature_that_turns_test_hooks_on_has_one_name() {
+        for named_for_tests in [
+            "test-stop-points",
+            "test_hooks",
+            "test",
+            "tests",
+            "testing",
+            "testing-hooks",
+            "stop-points-test",
+            "hooks_for_tests",
+        ] {
+            assert!(is_test_feature_name(named_for_tests), "{named_for_tests}");
+        }
+        for ships in [
+            "gallery",
+            "nested",
+            "ui",
+            "default",
+            "images",
+            "attest",
+            "contest-mode",
+            "latest",
+            "protest-ui",
+            "fastest",
+            "",
+        ] {
+            assert!(!is_test_feature_name(ships), "{ships}");
+        }
+
+        let manifest = |text: &str| -> toml::Table { toml::from_str(text).unwrap() };
+        let manifests = [
+            (
+                "lever/Cargo.toml".to_owned(),
+                manifest("[features]\ntest-support = []\ngallery = []\n"),
+            ),
+            (
+                "libs/crowbar-vendor-apps/Cargo.toml".to_owned(),
+                manifest("[features]\ntest-stop-points = []\n[dependencies]\ntesting = \"1\"\n"),
+            ),
+            (
+                "libs/crowbar-actions/cli/Cargo.toml".to_owned(),
+                manifest(
+                    "[features]\ntest-stop-points = [\"crowbar-vendor-apps/test-stop-points\"]\ntesting = []\n[dev-dependencies]\ngpui = { version = \"1\", features = [\"test-support\"] }\n",
+                ),
+            ),
+            (
+                "compositor/sys/Cargo.toml".to_owned(),
+                manifest("[package]\nname = \"fulcrum-sys\"\n"),
+            ),
+        ];
+        assert_eq!(
+            test_feature_errors(&manifests[..1], &[]),
+            Vec::<String>::new(),
+            "the one name, and a feature that ships"
+        );
+        assert_eq!(
+            test_feature_errors(&manifests, &[]),
+            [
+                "libs/crowbar-vendor-apps/Cargo.toml: the feature `test-stop-points` is named for tests: the feature that turns on what exists for tests alone is `test-support` in every crate, so name it that, or name a feature that ships for what it adds",
+                "libs/crowbar-actions/cli/Cargo.toml: the feature `test-stop-points` is named for tests: the feature that turns on what exists for tests alone is `test-support` in every crate, so name it that, or name a feature that ships for what it adds",
+                "libs/crowbar-actions/cli/Cargo.toml: the feature `testing` is named for tests: the feature that turns on what exists for tests alone is `test-support` in every crate, so name it that, or name a feature that ships for what it adds",
+            ]
+        );
+
+        let still = [
+            ("libs/crowbar-vendor-apps/Cargo.toml", "test-stop-points"),
+            ("libs/crowbar-actions/cli/Cargo.toml", "test-stop-points"),
+        ];
+        let errors = test_feature_errors(&manifests, &still);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with("libs/crowbar-actions/cli/Cargo.toml: the feature `testing`"),
+            "{errors:?}"
+        );
+        assert_eq!(
+            test_feature_errors(&manifests[..2], &still),
+            [
+                "TEST_FEATURES_STILL_NAMED_OTHERWISE lists `test-stop-points` in `libs/crowbar-actions/cli/Cargo.toml`, but the manifest no longer declares it: remove the entry"
+            ]
+        );
     }
 
     #[test]

@@ -137,6 +137,7 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
 
     manifests::check_member_manifests(repo_root, &member_manifests, &mut errors);
     manifests::check_workspace_dependencies(repo_root, &member_manifests, &mut errors);
+    manifests::check_test_feature_names(repo_root, &member_manifests, &mut errors);
     manifests::check_single_rustfmt(repo_root, &mut errors);
     manifests::check_identical_clippy_configs(repo_root, &mut errors);
     manifests::check_root_excludes(repo_root, &mut errors);
