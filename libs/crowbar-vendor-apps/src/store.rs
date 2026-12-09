@@ -7,6 +7,7 @@ use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use crowbar_actions::apps::{PERSONAL_BIN, PERSONAL_ICONS};
 use serde::{Deserialize, Serialize};
 
 use crate::beneath;
@@ -23,8 +24,6 @@ pub(crate) const RECORD: &str = ".crowbar-install.json";
 pub(crate) const BACKUP: &str = ".backup-";
 /// The apps' folder, from the home.
 const APPS: &str = ".local/share/crowbaros/apps";
-/// `~/.local/bin`, from the home.
-const BIN: &str = ".local/bin";
 
 fn recipes_folder() -> PathBuf {
     Path::new(crowbar_fs::PERSON_CONFIG_DIR).join("recipes")
@@ -67,7 +66,7 @@ impl Home {
 
     /// `~/.local/bin`, where each program a recipe names is linked.
     pub(crate) fn bin(&self) -> PathBuf {
-        self.home.join(BIN)
+        self.home.join(PERSONAL_BIN)
     }
 
     /// `~/.local/share/applications`, where an app's launcher entry goes.
@@ -77,7 +76,7 @@ impl Home {
 
     /// `~/.local/share/icons`, where an app's icons go.
     pub(crate) fn icons(&self) -> PathBuf {
-        self.home.join(".local/share/icons")
+        self.home.join(PERSONAL_ICONS)
     }
 
     /// A path inside the home, given relative to it.
@@ -305,7 +304,7 @@ impl Home {
     /// Whether `~/.local/bin/<link>` is free for this app: nothing is there,
     /// or a link of this app's own.
     pub(crate) fn link_is_free(&self, link: &str, app: &str) -> Result<(), String> {
-        let Some(bin) = beneath::dir(&self.home, Path::new(BIN), false)? else {
+        let Some(bin) = beneath::dir(&self.home, Path::new(PERSONAL_BIN), false)? else {
             return Ok(());
         };
         match bin.kind(link.as_ref()) {
@@ -322,14 +321,14 @@ impl Home {
     /// replacing a link of the app's own in one step.
     pub(crate) fn link(&self, link: &str, app: &str, target: &str) -> Result<PathBuf, String> {
         self.link_is_free(link, app)?;
-        let bin = beneath::ensure_dir(&self.home, Path::new(BIN))?;
+        let bin = beneath::ensure_dir(&self.home, Path::new(PERSONAL_BIN))?;
         bin.symlink(link.as_ref(), &self.app(app).join(target))?;
         Ok(self.bin().join(link))
     }
 
     /// Removes `~/.local/bin/<link>` if it is this app's link.
     pub(crate) fn unlink(&self, link: &str, app: &str) -> Result<bool, String> {
-        let Some(bin) = beneath::dir(&self.home, Path::new(BIN), false)? else {
+        let Some(bin) = beneath::dir(&self.home, Path::new(PERSONAL_BIN), false)? else {
             return Ok(false);
         };
         if !self.is_ours(&bin, link, app) {
@@ -346,7 +345,7 @@ impl Home {
 
     /// Whether `~/.local/bin/<link>` is this app's link.
     pub(crate) fn owns_link(&self, link: &str, app: &str) -> Result<bool, String> {
-        Ok(beneath::dir(&self.home, Path::new(BIN), false)?.is_some_and(|bin| self.is_ours(&bin, link, app)))
+        Ok(beneath::dir(&self.home, Path::new(PERSONAL_BIN), false)?.is_some_and(|bin| self.is_ours(&bin, link, app)))
     }
 
     fn is_ours(&self, bin: &beneath::Dir, link: &str, app: &str) -> bool {

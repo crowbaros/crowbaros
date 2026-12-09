@@ -28,6 +28,12 @@ pub fn current_locale() -> String {
 /// The person's folder of launcher entries, as a path below their home.
 pub const PERSONAL_APPLICATIONS: &str = ".local/share/applications";
 
+/// The person's folder of personal commands, as a path below their home.
+pub const PERSONAL_BIN: &str = ".local/bin";
+
+/// The person's folder of app icons, as a path below their home.
+pub const PERSONAL_ICONS: &str = ".local/share/icons";
+
 /// The person's folder of launcher entries in the home `home`.
 pub fn personal_application_dir_in(home: &Path) -> PathBuf {
     home.join(PERSONAL_APPLICATIONS)

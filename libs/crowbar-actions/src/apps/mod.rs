@@ -36,9 +36,9 @@ mod uri;
 pub use crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;
 
 pub use catalog::{
-    PERSONAL_APPLICATIONS, current_locale, discover_personal_and_system, discover_system_in, list, list_in,
-    merge_entries, personal_application_dir, personal_application_dir_in, read_personal_entries_in,
-    read_personal_entry_names, read_personal_entry_text, system_application_dirs,
+    PERSONAL_APPLICATIONS, PERSONAL_BIN, PERSONAL_ICONS, current_locale, discover_personal_and_system,
+    discover_system_in, list, list_in, merge_entries, personal_application_dir, personal_application_dir_in,
+    read_personal_entries_in, read_personal_entry_names, read_personal_entry_text, system_application_dirs,
 };
 pub use desktop_entry::{
     HICOLOR_PNG_SIZES, MAX_DESKTOP_ENTRY_BYTES, is_executable, main_group_pairs, parse_desktop_entry,
