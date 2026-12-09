@@ -26,7 +26,8 @@ links none of what is here (`xtask` checks it,
   (`base/launcher`), which the service reads and the shell,
   `crowbar-actions`, and Lever Settings write: `Request` for the shell's
   socket and `PersonRequest` for the person's, each one line of JSON named by
-  `op`, with `PowerAction`. The person's socket reads two requests, each
+  `op`; a power request carries the root helper's `PowerAct` under the
+  launcher's own words. The person's socket reads two requests, each
   written as the shell's of the same name: `launch`, and `save_drawer_place`,
   by which Lever Settings has the service save where the Agent's surface
   shows, so `drawer.json` has one writer. It also gives where the sockets are
