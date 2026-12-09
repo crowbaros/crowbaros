@@ -3,13 +3,51 @@
 //! `xbps-query -l`, joined with the packages `xbps-query -m` names as
 //! installed by hand.
 //!
-//! [`parse_inventory`] reads the two texts. It runs no process.
+//! [`InventoryQuery`] builds the command that prints each, and
+//! [`parse_inventory`] reads the two texts. Nothing here runs a process.
 
 #[cfg(test)]
 mod tests;
 
+use super::XBPS_QUERY_NAME;
 use crate::error::ActionError;
 use std::collections::HashSet;
+use std::fmt;
+use std::process::Command;
+
+/// A question XBPS is asked of the installed packages, whose answer
+/// [`parse_inventory`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InventoryQuery {
+    /// Every installed package: `xbps-query -l`.
+    Installed,
+    /// The packages installed by hand: `xbps-query -m`.
+    InstalledByHand,
+}
+
+impl InventoryQuery {
+    const fn option(self) -> &'static str {
+        match self {
+            Self::Installed => "-l",
+            Self::InstalledByHand => "-m",
+        }
+    }
+
+    /// The command that asks it, for the caller to run: [`XBPS_QUERY_NAME`]
+    /// as `PATH` finds it, with the query's one option, in the C locale.
+    pub fn command(self) -> Command {
+        let mut command = Command::new(XBPS_QUERY_NAME);
+        command.arg(self.option()).env("LC_ALL", "C");
+        command
+    }
+}
+
+/// The command as a person would type it, such as `xbps-query -l`.
+impl fmt::Display for InventoryQuery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{XBPS_QUERY_NAME} {}", self.option())
+    }
+}
 
 /// What XBPS says of an installed package, by the code that opens its row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

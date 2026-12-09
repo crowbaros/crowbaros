@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! The names BlueZ, the Bluetooth service, answers to on the system bus.
 //!
-//! Names only: the bus name, the object paths, and each interface with the
-//! properties and methods CrowbarOS uses of it. How a caller reaches the bus,
-//! and how it reads a reply, is the caller's own.
+//! Names only: the bus name, the object paths, each interface with the
+//! properties and methods CrowbarOS uses of it, and the errors CrowbarOS tells
+//! from the rest. How a caller reaches the bus, how it reads a reply, and
+//! what it says of an error, is the caller's own.
 
 /// BlueZ's name on the system bus.
 pub const BUS_NAME: &str = "org.bluez";
@@ -77,6 +78,58 @@ pub const AGENT_CAPABILITY_NO_INPUT_NO_OUTPUT: &str = "NoInputNoOutput";
 /// The interface an agent serves for BlueZ to call.
 pub const AGENT_INTERFACE: &str = "org.bluez.Agent1";
 
+/// An error BlueZ names that CrowbarOS tells from the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedError {
+    /// The adapter is not ready, as when its radio is off.
+    NotReady,
+    /// What was asked for is under way already.
+    InProgress,
+    /// What was to be made is there already, as a pairing is.
+    AlreadyExists,
+    /// Pairing failed.
+    AuthenticationFailed,
+    /// Pairing was refused.
+    AuthenticationRejected,
+    /// What was asked for failed, with no closer name.
+    Failed,
+}
+
+impl NamedError {
+    /// Every error, in the order [`NamedError::named_in`] looks for them.
+    pub const ALL: [Self; 6] = [
+        Self::NotReady,
+        Self::InProgress,
+        Self::AlreadyExists,
+        Self::AuthenticationFailed,
+        Self::AuthenticationRejected,
+        Self::Failed,
+    ];
+
+    /// The error's name on the bus.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::NotReady => "org.bluez.Error.NotReady",
+            Self::InProgress => "org.bluez.Error.InProgress",
+            Self::AlreadyExists => "org.bluez.Error.AlreadyExists",
+            Self::AuthenticationFailed => "org.bluez.Error.AuthenticationFailed",
+            Self::AuthenticationRejected => "org.bluez.Error.AuthenticationRejected",
+            Self::Failed => "org.bluez.Error.Failed",
+        }
+    }
+
+    /// The first error of [`NamedError::ALL`] whose name `text` holds, in
+    /// any ASCII letter case and anywhere in it. So `text` may be a name or
+    /// a message with a name in it, and a longer name that holds an error's
+    /// name is taken for that error.
+    pub fn named_in(text: &str) -> Option<Self> {
+        let text = text.to_ascii_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|error| text.contains(&error.name().to_ascii_lowercase()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,5 +152,63 @@ mod tests {
         }
         assert_eq!(AGENT_MANAGER_PATH, format!("/{}", BUS_NAME.replace('.', "/")));
         assert_eq!(OBJECT_MANAGER_PATH, "/");
+    }
+
+    #[test]
+    fn each_named_error_has_its_name_and_is_found_in_any_letter_case_with_text_around_it() {
+        let named = [
+            (NamedError::NotReady, "org.bluez.Error.NotReady"),
+            (NamedError::InProgress, "org.bluez.Error.InProgress"),
+            (NamedError::AlreadyExists, "org.bluez.Error.AlreadyExists"),
+            (NamedError::AuthenticationFailed, "org.bluez.Error.AuthenticationFailed"),
+            (
+                NamedError::AuthenticationRejected,
+                "org.bluez.Error.AuthenticationRejected",
+            ),
+            (NamedError::Failed, "org.bluez.Error.Failed"),
+        ];
+        assert_eq!(NamedError::ALL, named.map(|(error, _)| error));
+        for (error, name) in named {
+            assert_eq!(error.name(), name);
+            assert!(name.starts_with(&format!("{BUS_NAME}.")), "{name}");
+            for text in [
+                name.to_owned(),
+                name.to_ascii_lowercase(),
+                name.to_ascii_uppercase(),
+                format!("{name}: said why"),
+                format!("it ended with {name}"),
+                format!("{name}Again"),
+                format!("x{name}"),
+            ] {
+                assert_eq!(NamedError::named_in(&text), Some(error), "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_of_another_service_or_of_no_known_error_is_none_and_the_first_in_order_wins() {
+        for text in [
+            "",
+            "org.bluez.Error",
+            "org.bluez.Error.",
+            "org.bluez.Error.Fail",
+            "org.bluez.Error. Failed",
+            "org.bluez.Error.Fa\u{130}LED",
+            "org.freedesktop.DBus.Error.ServiceUnknown",
+            "org.freedesktop.DBus.Error.AccessDenied",
+            "net.connman.iwd.Failed",
+            "net.connman.iwd.InProgress",
+            "org.bluez.Failed",
+            "org.bluezx.Error.Failed",
+            "org.bluez.Error.NotSupported",
+        ] {
+            assert_eq!(NamedError::named_in(text), None, "{text:?}");
+        }
+        for (at, earlier) in NamedError::ALL.into_iter().enumerate() {
+            for later in &NamedError::ALL[at..] {
+                let text = format!("{}, then {}", later.name(), earlier.name());
+                assert_eq!(NamedError::named_in(&text), Some(earlier), "{text:?}");
+            }
+        }
     }
 }

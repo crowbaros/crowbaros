@@ -171,3 +171,21 @@ fn the_two_readers_of_the_list_refuse_the_same_rows_in_different_words() {
         assert_eq!(parse_installed(bad).unwrap_err().message, installed, "{bad:?}");
     }
 }
+
+#[test]
+fn each_query_is_xbps_query_from_the_path_with_its_one_option_in_the_c_locale() {
+    for (query, option, typed) in [
+        (InventoryQuery::Installed, "-l", "xbps-query -l"),
+        (InventoryQuery::InstalledByHand, "-m", "xbps-query -m"),
+    ] {
+        let command = query.command();
+        assert_eq!(command.get_program(), "xbps-query");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [option]);
+        assert_eq!(
+            command.get_envs().collect::<Vec<_>>(),
+            [(std::ffi::OsStr::new("LC_ALL"), Some(std::ffi::OsStr::new("C")))]
+        );
+        assert_eq!(command.get_current_dir(), None);
+        assert_eq!(query.to_string(), typed);
+    }
+}

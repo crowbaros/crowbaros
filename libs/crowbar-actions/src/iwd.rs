@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! The names iwd, the Wi-Fi service, answers to on the system bus.
 //!
-//! Names only: the bus name, the object paths, and each interface with the
-//! properties and methods CrowbarOS uses of it. How a caller reaches the bus,
-//! and how it reads a reply, is the caller's own.
+//! Names only: the bus name, the object paths, each interface with the
+//! properties and methods CrowbarOS uses of it, and the errors CrowbarOS tells
+//! from the rest. How a caller reaches the bus, how it reads a reply, and
+//! what it says of an error, is the caller's own.
 
 /// iwd's name on the system bus.
 pub const BUS_NAME: &str = "net.connman.iwd";
@@ -66,6 +67,62 @@ pub const AGENT_MANAGER_UNREGISTER_AGENT: &str = "UnregisterAgent";
 /// The interface an agent serves for iwd to call.
 pub const AGENT_INTERFACE: &str = "net.connman.iwd.Agent";
 
+/// An error iwd names that CrowbarOS tells from the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedError {
+    /// What was asked for is under way already.
+    InProgress,
+    /// The adapter is busy with something else.
+    Busy,
+    /// An argument was refused.
+    InvalidArguments,
+    /// An argument was not in the form it must have.
+    InvalidFormat,
+    /// What was asked for was canceled.
+    Canceled,
+    /// What was asked for was given up.
+    Aborted,
+    /// What was asked for failed, with no closer name.
+    Failed,
+}
+
+impl NamedError {
+    /// Every error, in the order [`NamedError::named_in`] looks for them.
+    pub const ALL: [Self; 7] = [
+        Self::InProgress,
+        Self::Busy,
+        Self::InvalidArguments,
+        Self::InvalidFormat,
+        Self::Canceled,
+        Self::Aborted,
+        Self::Failed,
+    ];
+
+    /// The error's name on the bus.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::InProgress => "net.connman.iwd.InProgress",
+            Self::Busy => "net.connman.iwd.Busy",
+            Self::InvalidArguments => "net.connman.iwd.InvalidArguments",
+            Self::InvalidFormat => "net.connman.iwd.InvalidFormat",
+            Self::Canceled => "net.connman.iwd.Canceled",
+            Self::Aborted => "net.connman.iwd.Aborted",
+            Self::Failed => "net.connman.iwd.Failed",
+        }
+    }
+
+    /// The first error of [`NamedError::ALL`] whose name `text` holds, in
+    /// any ASCII letter case and anywhere in it. So `text` may be a name or
+    /// a message with a name in it, and a longer name that holds an error's
+    /// name is taken for that error.
+    pub fn named_in(text: &str) -> Option<Self> {
+        let text = text.to_ascii_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|error| text.contains(&error.name().to_ascii_lowercase()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,5 +146,62 @@ mod tests {
         }
         assert_eq!(AGENT_MANAGER_PATH, format!("/{}", BUS_NAME.replace('.', "/")));
         assert_eq!(OBJECT_MANAGER_PATH, "/");
+    }
+
+    #[test]
+    fn each_named_error_has_its_name_and_is_found_in_any_letter_case_with_text_around_it() {
+        let named = [
+            (NamedError::InProgress, "net.connman.iwd.InProgress"),
+            (NamedError::Busy, "net.connman.iwd.Busy"),
+            (NamedError::InvalidArguments, "net.connman.iwd.InvalidArguments"),
+            (NamedError::InvalidFormat, "net.connman.iwd.InvalidFormat"),
+            (NamedError::Canceled, "net.connman.iwd.Canceled"),
+            (NamedError::Aborted, "net.connman.iwd.Aborted"),
+            (NamedError::Failed, "net.connman.iwd.Failed"),
+        ];
+        assert_eq!(NamedError::ALL, named.map(|(error, _)| error));
+        for (error, name) in named {
+            assert_eq!(error.name(), name);
+            assert!(name.starts_with(&format!("{BUS_NAME}.")), "{name}");
+            for text in [
+                name.to_owned(),
+                name.to_ascii_lowercase(),
+                name.to_ascii_uppercase(),
+                format!("{name}: said why"),
+                format!("it ended with {name}"),
+                format!("{name}Again"),
+                format!("x{name}"),
+            ] {
+                assert_eq!(NamedError::named_in(&text), Some(error), "{text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_of_another_service_or_of_no_known_error_is_none_and_the_first_in_order_wins() {
+        for text in [
+            "",
+            "net.connman.iwd",
+            "net.connman.iwd.",
+            "net.connman.iwd.Fail",
+            "net.connman.iwd. Failed",
+            "net.connman.iwd.Fa\u{130}LED",
+            "org.freedesktop.DBus.Error.ServiceUnknown",
+            "org.freedesktop.DBus.Error.AccessDenied",
+            "org.bluez.Error.Failed",
+            "org.bluez.Error.InProgress",
+            "net.connman.Failed",
+            "net.connman.iwdx.Failed",
+            "net.connman.iwd.Error.Failed",
+            "net.connman.iwd.NotConnected",
+        ] {
+            assert_eq!(NamedError::named_in(text), None, "{text:?}");
+        }
+        for (at, earlier) in NamedError::ALL.into_iter().enumerate() {
+            for later in &NamedError::ALL[at..] {
+                let text = format!("{}, then {}", later.name(), earlier.name());
+                assert_eq!(NamedError::named_in(&text), Some(earlier), "{text:?}");
+            }
+        }
     }
 }

@@ -8,9 +8,9 @@ mod preview;
 mod tests;
 mod xbps;
 
-pub use inventory::{InventoryPackage, PackageState, parse_inventory};
+pub use inventory::{InventoryPackage, InventoryQuery, PackageState, parse_inventory};
 pub use preview::{
-    DryRun, InstalledSizes, PACKAGE_DATABASE, TransactionPreview, XBPS_INSTALL, XBPS_REMOVE,
+    DryRun, InstalledSizes, PACKAGE_DATABASE, TransactionPreview, XBPS_INSTALL, XBPS_INSTALL_NAME, XBPS_REMOVE,
     is_valid_preview_package_name, split_preview_package_identifier, summarize_dry_run,
 };
 pub use xbps::{
@@ -24,6 +24,10 @@ use crate::settings_store::deserialize_some;
 pub use crowbar_ipc::root_helper::SoftwareResult;
 use crowbar_ipc::root_helper::{MAX_PACKAGES_PER_ACT, is_valid_xbps_package_name};
 use serde::{Deserialize, Serialize};
+
+/// The name of Void's read-only XBPS package query tool, for a caller that
+/// finds it on `PATH` or names it to the person.
+pub const XBPS_QUERY_NAME: &str = "xbps-query";
 
 /// Default path to Void's read-only XBPS package query tool.
 pub const DEFAULT_XBPS_QUERY: &str = "/usr/bin/xbps-query";

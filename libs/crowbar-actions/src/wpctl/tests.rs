@@ -6,6 +6,13 @@ fn args(args: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn the_program_has_one_name_and_its_path_ends_in_it() {
+    assert_eq!(PROGRAM, "wpctl");
+    assert_eq!(PROGRAM_PATH, "/usr/bin/wpctl");
+    assert_eq!(std::path::Path::new(PROGRAM_PATH).file_name(), Some(PROGRAM.as_ref()));
+}
+
+#[test]
 fn a_node_is_named_by_its_id_or_by_wireplumbers_word_for_the_default() {
     assert_eq!(Node::DefaultSink.to_string(), "@DEFAULT_AUDIO_SINK@");
     assert_eq!(Node::DefaultSource.to_string(), "@DEFAULT_AUDIO_SOURCE@");

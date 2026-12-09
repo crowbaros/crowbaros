@@ -3,14 +3,22 @@
 //! command it is run with, how a volume is written and read, and, in
 //! [`status`], the reader of the text `wpctl status` prints.
 //!
-//! Nothing here runs a process or changes a setting. A caller names the
-//! program by its own path, runs it itself, and words its own errors.
+//! Nothing here runs a process or changes a setting. A caller takes the
+//! program's name ([`PROGRAM`]) or its path ([`PROGRAM_PATH`]) from here, runs
+//! it itself, and words its own errors.
 
 pub mod status;
 #[cfg(test)]
 mod tests;
 
 use std::fmt;
+
+/// The program's name, for a caller that finds it on `PATH` or names it to
+/// the person.
+pub const PROGRAM: &str = "wpctl";
+
+/// The program's path, for a caller that runs it by path.
+pub const PROGRAM_PATH: &str = "/usr/bin/wpctl";
 
 /// The node a command acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

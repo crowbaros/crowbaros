@@ -19,6 +19,9 @@ use std::collections::HashMap;
 /// Void's program that installs and updates packages.
 pub const XBPS_INSTALL: &str = "/usr/bin/xbps-install";
 
+/// The name of [`XBPS_INSTALL`], as a person types it at a terminal.
+pub const XBPS_INSTALL_NAME: &str = "xbps-install";
+
 /// Void's program that removes packages.
 pub const XBPS_REMOVE: &str = "/usr/bin/xbps-remove";
 

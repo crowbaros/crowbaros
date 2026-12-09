@@ -123,6 +123,11 @@ fn only_an_install_changes_with_a_missing_index_and_then_fetches_it_in_memory() 
 #[test]
 fn the_programs_and_the_database_are_at_their_paths_on_void() {
     assert_eq!(XBPS_INSTALL, "/usr/bin/xbps-install");
+    assert_eq!(XBPS_INSTALL_NAME, "xbps-install");
+    assert_eq!(
+        std::path::Path::new(XBPS_INSTALL).file_name(),
+        Some(XBPS_INSTALL_NAME.as_ref())
+    );
     assert_eq!(XBPS_REMOVE, "/usr/bin/xbps-remove");
     assert_eq!(PACKAGE_DATABASE, "/var/db/xbps/pkgdb-0.38.plist");
 }

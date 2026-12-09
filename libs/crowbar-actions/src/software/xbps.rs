@@ -1,6 +1,6 @@
 use super::{
     DEFAULT_XBPS_QUERY, ENV_XBPS_QUERY, MAX_QUERY_CHARS, MAX_SEARCH_LIMIT, SoftwarePackage, SoftwareResult,
-    SoftwareSearchHit, SoftwareSearchResult, is_valid_xbps_package_selector, validate_packages,
+    SoftwareSearchHit, SoftwareSearchResult, XBPS_QUERY_NAME, is_valid_xbps_package_selector, validate_packages,
 };
 use crate::error::ActionError;
 use crate::root_helper;
@@ -44,7 +44,10 @@ fn xbps_unavailable_error(xbps_query: &Path, out: &Output, err: &str) -> ActionE
     } else {
         err.trim().to_string()
     };
-    let name = xbps_query.file_name().and_then(|s| s.to_str()).unwrap_or("xbps-query");
+    let name = xbps_query
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(XBPS_QUERY_NAME);
     if detail.is_empty() {
         ActionError::unavailable(format!("{name} failed ({}).", out.status))
     } else {
