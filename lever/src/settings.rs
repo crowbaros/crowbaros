@@ -7,16 +7,17 @@
 //! cannot be read or fails validation leaves the last good settings in place
 //! and records why.
 
+use crate::factory;
 use crate::harness::{self, HarnessConfig};
 use crate::watcher::{StoreWatcher, WatchSpec};
 use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
 pub use crowbar_protocol::lever::is_valid_instance_id;
 use crowbar_protocol::lever::{
-    DEFAULT_CLAUDE_CODE_PROGRAM, DEFAULT_OPENCODE_PROGRAM, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig,
-    NewThreadStart, SETTINGS_FILE_NAME, STARTING_MODES, SecretValue, TitleModel, expand_tilde,
+    HarnessInstanceConfig, HarnessKind, NewThreadStart, SETTINGS_FILE_NAME, STARTING_MODES, SecretValue, TitleModel,
+    expand_tilde,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 
@@ -24,12 +25,6 @@ use std::path::{Path, PathBuf};
 pub const OPENCODE_INSTANCE_ID: &str = "opencode";
 /// Fixed instance ID for the built-in Claude Code harness (ADR 0062).
 pub const CLAUDE_CODE_INSTANCE_ID: &str = "claude-code";
-/// Default accent colour for OpenCode (CrowbarOS Ice).
-pub const DEFAULT_OPENCODE_ACCENT: &str = "#49D7E8";
-/// Default accent colour for Claude Code.
-pub const DEFAULT_CLAUDE_CODE_ACCENT: &str = "#D97757";
-/// Default accent colour for generic ACP commands.
-pub const DEFAULT_ACP_ACCENT: &str = "#6D8191";
 /// Current schema version of `lever.json`.
 pub const SETTINGS_VERSION: u32 = 1;
 /// Hard ceiling on settings file size so a malformed file cannot exhaust memory.
@@ -43,70 +38,34 @@ pub fn default_settings_path() -> PathBuf {
         .unwrap_or_else(|_| Path::new(crowbar_fs::PERSON_CONFIG_DIR).join(SETTINGS_FILE_NAME))
 }
 
-/// Whether `id` is one of the two fixed built-in instance IDs.
+/// Whether `id` is one of the fixed built-in instance IDs.
 pub fn is_builtin(id: &str) -> bool {
-    matches!(id, OPENCODE_INSTANCE_ID | CLAUDE_CODE_INSTANCE_ID)
+    factory::ALL_HARNESS_SPECS
+        .iter()
+        .any(|spec| spec.builtin_id == Some(id))
 }
 
-/// Default configuration of the built-in OpenCode instance.
-pub fn builtin_opencode() -> HarnessInstanceConfig {
-    HarnessInstanceConfig {
-        id: OPENCODE_INSTANCE_ID.to_string(),
-        kind: HarnessKind::OpenCode,
-        name: "OpenCode".to_string(),
-        accent: DEFAULT_OPENCODE_ACCENT.to_string(),
-        enabled: true,
-        program: DEFAULT_OPENCODE_PROGRAM.to_string(),
-        config_dir: None,
-        args: vec!["acp".to_string()],
-        env: BTreeMap::new(),
-        sensitive_env: Vec::new(),
-        free_hosted_models: false,
-        models: InstanceModelsConfig::default(),
-        watch_paths: Vec::new(),
-    }
-}
-
-/// Default configuration of the built-in Claude Code instance.
-pub fn builtin_claude_code() -> HarnessInstanceConfig {
-    HarnessInstanceConfig {
-        id: CLAUDE_CODE_INSTANCE_ID.to_string(),
-        kind: HarnessKind::ClaudeCode,
-        name: "Claude Code".to_string(),
-        accent: DEFAULT_CLAUDE_CODE_ACCENT.to_string(),
-        enabled: false,
-        program: DEFAULT_CLAUDE_CODE_PROGRAM.to_string(),
-        config_dir: None,
-        args: Vec::new(),
-        env: BTreeMap::new(),
-        sensitive_env: Vec::new(),
-        free_hosted_models: false,
-        models: InstanceModelsConfig::default(),
-        watch_paths: Vec::new(),
-    }
-}
+pub use crate::factory::{builtin_claude_code, builtin_opencode};
 
 /// Default built-in configuration for `id`, if `id` is built in.
 pub fn builtin_default(id: &str) -> Option<HarnessInstanceConfig> {
-    match id {
-        OPENCODE_INSTANCE_ID => Some(builtin_opencode()),
-        CLAUDE_CODE_INSTANCE_ID => Some(builtin_claude_code()),
-        _ => None,
-    }
+    factory::ALL_HARNESS_SPECS
+        .iter()
+        .find(|spec| spec.builtin_id == Some(id))
+        .and_then(|spec| spec.builtin_instance.map(|build| build()))
 }
 
 /// Built-in instances on a fresh install with no settings file.
 pub fn default_instances() -> Vec<HarnessInstanceConfig> {
-    vec![builtin_opencode(), builtin_claude_code()]
+    factory::ALL_HARNESS_SPECS
+        .iter()
+        .filter_map(|spec| spec.builtin_instance.map(|build| build()))
+        .collect()
 }
 
 /// Default accent colour for a harness kind.
 pub fn default_accent(kind: HarnessKind) -> &'static str {
-    match kind {
-        HarnessKind::OpenCode => DEFAULT_OPENCODE_ACCENT,
-        HarnessKind::ClaudeCode => DEFAULT_CLAUDE_CODE_ACCENT,
-        HarnessKind::Acp => DEFAULT_ACP_ACCENT,
-    }
+    factory::describe(kind).default_accent
 }
 
 /// OpenCode's default config directory (`$XDG_CONFIG_HOME/opencode` or
@@ -125,9 +84,11 @@ pub fn effective_env(instance: &HarnessInstanceConfig) -> Vec<(String, String)> 
 /// Converts a `HarnessInstanceConfig` into the adapter-level `HarnessConfig`.
 pub fn to_harness_config(instance: &HarnessInstanceConfig) -> HarnessConfig {
     let program = expand_tilde(&instance.program).to_string_lossy().into_owned();
-    let args = match instance.kind {
-        HarnessKind::OpenCode if instance.args.is_empty() => vec!["acp".to_string()],
-        _ => instance.args.clone(),
+    let spec = factory::describe(instance.kind);
+    let args = if instance.args.is_empty() {
+        spec.default_args.iter().map(|a| (*a).to_string()).collect()
+    } else {
+        instance.args.clone()
     };
     let watch_paths = instance.watch_paths.iter().map(|p| expand_tilde(p)).collect();
     HarnessConfig {
@@ -403,21 +364,19 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
 /// Normalizes an instance's fields (trimming whitespace, filling default accent,
 /// and assigning an isolated default config folder to added OpenCode instances).
 pub fn normalize_instance(mut inst: HarnessInstanceConfig) -> HarnessInstanceConfig {
+    let spec = factory::describe(inst.kind);
     inst.name = inst.name.trim().to_string();
     inst.program = inst.program.trim().to_string();
     inst.config_dir = inst.config_dir.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    if ((inst.kind == HarnessKind::OpenCode && inst.id != OPENCODE_INSTANCE_ID)
-        || (inst.kind == HarnessKind::ClaudeCode && inst.id != CLAUDE_CODE_INSTANCE_ID))
-        && inst.config_dir.is_none()
-    {
+    if spec.isolates_added_config_dir && spec.builtin_id != Some(inst.id.as_str()) && inst.config_dir.is_none() {
         inst.config_dir = Some(format!("~/{}/harnesses/{}", crowbar_fs::PERSON_CONFIG_DIR, inst.id));
     }
     if inst.accent.trim().is_empty() {
-        inst.accent = default_accent(inst.kind).to_string();
+        inst.accent = spec.default_accent.to_string();
     } else {
         inst.accent = inst.accent.trim().to_string();
     }
-    if inst.kind != HarnessKind::OpenCode {
+    if !spec.supports_free_hosted_models {
         inst.free_hosted_models = false;
     }
     inst
@@ -674,6 +633,8 @@ fn build_watcher(path: &Path) -> Option<StoreWatcher> {
 mod tests {
     use super::*;
     use crate::sys;
+    use crowbar_protocol::lever::{DEFAULT_OPENCODE_PROGRAM, InstanceModelsConfig};
+    use std::collections::BTreeMap;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

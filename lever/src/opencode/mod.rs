@@ -39,7 +39,7 @@ pub(crate) use permissions::{build_harness_env, opencode_config_content, opencod
 const BUILTIN_INSTANCE_ID: &str = "opencode";
 const DEFAULT_ACCENT: &str = "#49D7E8";
 
-fn builtin_instance() -> HarnessInstanceConfig {
+pub(crate) fn builtin_instance() -> HarnessInstanceConfig {
     HarnessInstanceConfig {
         id: BUILTIN_INSTANCE_ID.to_string(),
         kind: HarnessKind::OpenCode,

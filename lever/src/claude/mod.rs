@@ -55,7 +55,7 @@ const DEFAULT_ACCENT: &str = "#D97757";
 const SMALL_TITLE_MODEL: &str = "haiku";
 const KEEP_CONFIGURED_VERSION_ENV: &[&str] = &[CLAUDE_CONFIG_DIR_ENV];
 
-fn builtin_instance() -> HarnessInstanceConfig {
+pub(crate) fn builtin_instance() -> HarnessInstanceConfig {
     HarnessInstanceConfig {
         id: BUILTIN_INSTANCE_ID.to_string(),
         kind: HarnessKind::ClaudeCode,

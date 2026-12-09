@@ -14,7 +14,7 @@ use crate::keyring::Keyring;
 use crate::opencode;
 #[cfg(test)]
 use crate::opencode::OpenCodeAcpDialect;
-use crowbar_protocol::lever::HarnessKind;
+use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind};
 use std::sync::Arc;
 
 type DiscovererBuilder =
@@ -53,6 +53,16 @@ fn registration(kind: HarnessKind) -> &'static KindRegistration {
 /// Static description of `kind`, owned by its adapter module.
 pub fn describe(kind: HarnessKind) -> &'static HarnessKindSpec {
     registration(kind).spec
+}
+
+/// Default configuration of the built-in OpenCode instance.
+pub fn builtin_opencode() -> HarnessInstanceConfig {
+    opencode::builtin_instance()
+}
+
+/// Default configuration of the built-in Claude Code instance.
+pub fn builtin_claude_code() -> HarnessInstanceConfig {
+    claude::builtin_instance()
 }
 
 /// Production [`HarnessFactory`] routing each configured instance to its
