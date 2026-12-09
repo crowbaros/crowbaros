@@ -32,45 +32,6 @@ class ClaudeCheckHelperTests(unittest.TestCase):
         self.assertFalse(claude_check.version_at_least("not-a-version"))
         self.assertFalse(claude_check.version_at_least(None))
 
-    def test_inspect_proc_security_verifies_argv_env_and_private_permissions(self):
-        clean_cmd = b"claude\x00--print\x00--mcp-config\x00/run/user/1003/crowbar-lever/claude-mcp/m.json\x00"
-        clean_env = b"HOME=/home/crowbar\x00ANTHROPIC_BASE_URL=http://127.0.0.1:9999\x00"
-        ok, _, mcp_path = claude_check.inspect_proc_security(
-            clean_cmd,
-            clean_env,
-            0o100600,
-            parent_mode=0o040700,
-            forbidden_secret="SECRET_VAL",
-        )
-        self.assertTrue(ok)
-        self.assertEqual(mcp_path, "/run/user/1003/crowbar-lever/claude-mcp/m.json")
-
-        ok, why, _ = claude_check.inspect_proc_security(
-            clean_cmd + b"CROWBAR_MCP_AUTH=abc\x00",
-            clean_env,
-            0o100600,
-        )
-        self.assertFalse(ok)
-        self.assertIn("argv", why)
-
-        ok, why, _ = claude_check.inspect_proc_security(
-            clean_cmd,
-            clean_env + b"CROWBAR_MCP_AUTH=secret\x00",
-            0o100600,
-        )
-        self.assertFalse(ok)
-        self.assertIn("environ", why)
-
-        ok, why, _ = claude_check.inspect_proc_security(clean_cmd, clean_env, 0o100644)
-        self.assertFalse(ok)
-        self.assertIn("0600", why)
-
-        ok, why, _ = claude_check.inspect_proc_security(
-            clean_cmd, clean_env, 0o100600, parent_mode=0o040755
-        )
-        self.assertFalse(ok)
-        self.assertIn("0700", why)
-
     def test_verify_turns_report_accepts_clean_run_and_flags_leaks(self):
         base_report = {
             "claude_cli_version": "2.1.337 (Claude Code)",

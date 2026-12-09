@@ -19,7 +19,6 @@ import json
 from pathlib import Path
 import re
 import shlex
-import stat
 import sys
 import time
 
@@ -127,10 +126,6 @@ def wait_turn_done(f, tid, on_request=None):
             delta = msg.get("text")
             if isinstance(delta, str):
                 answer_parts.append(delta)
-        elif ev == "message":
-            txt = msg.get("text")
-            if isinstance(txt, str) and not answer_parts:
-                pass
         elif ev == "act":
             acts.append({
                 "kind": msg.get("kind"),
@@ -289,31 +284,6 @@ def claude_stub_script():
         ],
         "default_reply": "Stub ({model}): {prompt}",
     }
-
-
-def inspect_proc_security(cmdline_bytes, environ_bytes, mcp_mode, parent_mode=None, forbidden_secret=None):
-    """Checks `/proc/<pid>/cmdline`, `/proc/<pid>/environ`, and `--mcp-config` permissions."""
-    args = [part.decode("utf-8", errors="replace") for part in cmdline_bytes.split(b"\x00") if part]
-    mcp_path = None
-    for idx, arg in enumerate(args):
-        if arg == "--mcp-config" and idx + 1 < len(args):
-            mcp_path = args[idx + 1]
-            break
-    if not mcp_path:
-        return False, "missing --mcp-config argument", None
-    if b"CROWBAR_MCP_AUTH" in cmdline_bytes:
-        return False, "CROWBAR_MCP_AUTH appeared on claude argv", mcp_path
-    if b"CROWBAR_MCP_AUTH" in environ_bytes:
-        return False, "CROWBAR_MCP_AUTH appeared in claude environ", mcp_path
-    if forbidden_secret:
-        needle = forbidden_secret.encode("utf-8") if isinstance(forbidden_secret, str) else forbidden_secret
-        if needle in cmdline_bytes or needle in environ_bytes:
-            return False, "forbidden secret appeared in claude process metadata", mcp_path
-    if stat.S_IMODE(mcp_mode) != 0o600:
-        return False, f"expected 0600 mcp-config, saw {oct(stat.S_IMODE(mcp_mode))}", mcp_path
-    if parent_mode is not None and stat.S_IMODE(parent_mode) != 0o700:
-        return False, f"expected 0700 mcp-config dir, saw {oct(stat.S_IMODE(parent_mode))}", mcp_path
-    return True, f"mcp_config={mcp_path} mode=0600 auth_scrubbed=true", mcp_path
 
 
 def verify_turns_report(report):
