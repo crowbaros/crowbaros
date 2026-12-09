@@ -421,4 +421,29 @@ mod tests {
 
         assert!(validate_requested_target(None, false, None).is_ok());
     }
+
+    #[test]
+    fn sign_in_command_falls_back_by_kind_and_refuses_acp_with_its_label() {
+        let mut oc = sample_instance("oc", HarnessKind::OpenCode, None);
+        oc.program = "   ".into();
+        let oc_cmd = build_sign_in_command(Some(&oc)).expect("opencode fallback");
+        assert_eq!(oc_cmd.get_program(), "opencode");
+        assert_eq!(oc_cmd.get_args().collect::<Vec<_>>(), ["auth", "login"]);
+
+        let mut cc = sample_instance("cc", HarnessKind::ClaudeCode, None);
+        cc.program = String::new();
+        let cc_cmd = build_sign_in_command(Some(&cc)).expect("claude fallback");
+        assert_eq!(cc_cmd.get_program(), "claude");
+        assert_eq!(cc_cmd.get_args().collect::<Vec<_>>(), ["auth", "login"]);
+
+        let acp = sample_instance("my-acp", HarnessKind::Acp, None);
+        assert_eq!(
+            build_sign_in_command(Some(&acp)).unwrap_err(),
+            "Harness 'my-acp' (Agent Client Protocol) has no sign-in flow."
+        );
+
+        let none_cmd = build_sign_in_command(None).expect("default sign-in");
+        assert_eq!(none_cmd.get_program(), "opencode");
+        assert_eq!(none_cmd.get_args().collect::<Vec<_>>(), ["auth", "login"]);
+    }
 }

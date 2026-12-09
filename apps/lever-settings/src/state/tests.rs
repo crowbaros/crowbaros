@@ -1837,3 +1837,39 @@ fn models_queries_preserve_hidden_models() {
         "expected at least 8 production .models() calls, found {checked_calls}"
     );
 }
+
+#[test]
+fn add_wizard_defaults_and_accent_match_each_harness_kind() {
+    let mut wizard = AddHarnessWizard::new();
+    assert_eq!(wizard.kind, HarnessKind::OpenCode);
+    assert_eq!(wizard.accent, "#49D7E8");
+    assert_eq!(wizard.program, "/usr/local/bin/opencode");
+    assert_eq!(wizard.args, vec!["acp".to_string()]);
+    assert_eq!(wizard.config_dir, "");
+
+    wizard.set_name("Work OpenCode".into());
+    assert_eq!(wizard.id, "work-opencode");
+    assert_eq!(wizard.config_dir, "~/.config/crowbaros/harnesses/work-opencode");
+
+    wizard.select_kind(HarnessKind::ClaudeCode);
+    assert_eq!(wizard.accent, "#D97757");
+    assert_eq!(wizard.program, "~/.local/bin/claude");
+    assert!(wizard.args.is_empty());
+    assert_eq!(wizard.config_dir, "~/.config/crowbaros/harnesses/work-opencode");
+
+    wizard.select_kind(HarnessKind::Acp);
+    assert_eq!(wizard.accent, "#6D8191");
+    assert_eq!(wizard.program, "");
+    assert!(wizard.args.is_empty());
+    assert_eq!(wizard.config_dir, "");
+
+    wizard.select_kind(HarnessKind::OpenCode);
+    assert_eq!(wizard.accent, "#49D7E8");
+    assert_eq!(wizard.program, "/usr/local/bin/opencode");
+    assert_eq!(wizard.args, vec!["acp".to_string()]);
+    assert_eq!(wizard.config_dir, "~/.config/crowbaros/harnesses/work-opencode");
+
+    assert_eq!(default_accent_for(HarnessKind::OpenCode), "#49D7E8");
+    assert_eq!(default_accent_for(HarnessKind::ClaudeCode), "#D97757");
+    assert_eq!(default_accent_for(HarnessKind::Acp), "#6D8191");
+}

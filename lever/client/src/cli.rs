@@ -1203,4 +1203,23 @@ mod tests {
             assert!(read(line).is_err(), "{line:?}");
         }
     }
+
+    #[test]
+    fn parse_kind_accepts_known_words_and_names_expected_ones_otherwise() {
+        assert_eq!(parse_kind("opencode"), Ok(HarnessKind::OpenCode));
+        assert_eq!(parse_kind("claude-code"), Ok(HarnessKind::ClaudeCode));
+        assert_eq!(parse_kind("acp"), Ok(HarnessKind::Acp));
+        assert_eq!(
+            parse_kind("unknown"),
+            Err("unknown harness kind `unknown` (use opencode, claude-code, or acp)".to_string())
+        );
+        assert_eq!(
+            parse_kind("OpenCode"),
+            Err("unknown harness kind `OpenCode` (use opencode, claude-code, or acp)".to_string())
+        );
+        assert_eq!(
+            parse_kind(""),
+            Err("unknown harness kind `` (use opencode, claude-code, or acp)".to_string())
+        );
+    }
 }
