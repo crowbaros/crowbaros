@@ -8,6 +8,7 @@ mod layers;
 mod manifests;
 mod modules;
 mod parity;
+mod parts;
 mod programs;
 mod source;
 mod struct_knots;
@@ -147,6 +148,7 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
     hygiene::check_names_with_one_owner(repo_root, &member_manifests, &mut errors);
     test_hooks::check_test_hooks(repo_root, &member_manifests, &mut errors);
     structs::check_shared_structs(repo_root, &member_manifests, &mut errors);
+    parts::check_part_state(repo_root, &mut errors);
     adapters::check_adapter_boundaries(repo_root, &mut errors);
     wire::check_wire_literals(repo_root, &member_manifests, &mut errors);
     parity::check_parity(repo_root, &mut errors);
