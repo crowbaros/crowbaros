@@ -31,7 +31,7 @@ path = "src/main.rs"
 [features]
 # Development-only nested Wayland backend (ADR 0016).
 nested = []
-test-support = []
+test-support = ["fulcrum-sys/test-support"]
 
 [dependencies]
 cosmic-text = { version = "0.14", default-features = false, features = ["std", "swash"] }
