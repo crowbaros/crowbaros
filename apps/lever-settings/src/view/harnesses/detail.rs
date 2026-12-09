@@ -7,7 +7,7 @@ use crate::view::widgets::{
     WidgetCtx, accent_u32, attach_activation_custom_border, ghost_action, ghost_icon_action, hairline, harness_icon,
     has_twin, status_line, subtle_button, switch,
 };
-use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, SecretValue};
+use crowbar_protocol::lever::{HarnessInstanceStatus, SecretValue};
 use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
@@ -212,7 +212,7 @@ pub(super) fn render_instance_detail(
                     }),
                 ))
             })
-            .when(inst.config.kind != HarnessKind::Acp && !offer_install, |d| {
+            .when(inst.config.kind.tracks_signin() && !offer_install, |d| {
                 let sign_id = format!("harness-sign-in-{id}");
                 let sign_focus = view.focus_for(&sign_id, cx);
                 let sign_focused = sign_focus.is_focused(window);
@@ -308,7 +308,7 @@ pub(super) fn render_instance_detail(
             ))
         });
 
-    if inst.config.kind == HarnessKind::OpenCode {
+    if inst.config.kind.supports_free_hosted_models() {
         let id_free = id.clone();
         let free_on = inst.config.free_hosted_models;
         let free_id = format!("harness-free-models-{id}");

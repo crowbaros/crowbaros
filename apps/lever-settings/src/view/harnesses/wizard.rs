@@ -129,25 +129,14 @@ pub(super) fn render_add_wizard(
 
     match wizard.step {
         AddStep::Kind => {
-            let kinds = [
-                (
-                    HarnessKind::OpenCode,
-                    "OpenCode",
-                    "Another OpenCode instance with its own config folder and sign-in.",
-                ),
-                (
-                    HarnessKind::ClaudeCode,
-                    "Claude Code",
-                    "Another Claude Code instance with its own config folder and sign-in.",
-                ),
-                (
-                    HarnessKind::Acp,
-                    "Agent Client Protocol",
-                    "Any program that speaks the Agent Client Protocol by its command line.",
-                ),
-            ];
             let mut list = div().flex().flex_col().gap(px(8.0));
-            for (kind, title, desc) in kinds {
+            for kind in HarnessKind::ALL {
+                let title = kind.label();
+                let desc = match kind {
+                    HarnessKind::OpenCode => "Another OpenCode instance with its own config folder and sign-in.",
+                    HarnessKind::ClaudeCode => "Another Claude Code instance with its own config folder and sign-in.",
+                    HarnessKind::Acp => "Any program that speaks the Agent Client Protocol by its command line.",
+                };
                 let active = wizard.kind == kind;
                 let kind_id = format!("add-kind-{}", kind.as_str());
                 let kind_focus = view.focus_for(&kind_id, cx);

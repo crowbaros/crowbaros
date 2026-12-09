@@ -647,7 +647,7 @@ impl LeverSettingsState {
 }
 
 pub(crate) fn default_accent_for(kind: HarnessKind) -> &'static str {
-    crowbar_ui::harness_marks::default_accent_for(kind.as_str())
+    kind.default_accent()
 }
 
 pub(crate) fn state_label(status: &HarnessInstanceStatus) -> String {

@@ -9,7 +9,7 @@ use crate::view::widgets::{
     settings_group, settings_row,
 };
 use crate::view::{Dropdown, LeverSettingsView};
-use crowbar_protocol::lever::{HarnessKind, InstanceState};
+use crowbar_protocol::lever::InstanceState;
 use crowbar_ui::{TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 
@@ -354,10 +354,10 @@ pub(crate) fn render_threads(
         .map(|i| i.config.name.clone())
         .unwrap_or_else(|| TITLES_OWN_HARNESS.into());
 
-    // Lever picks a small Model for Claude Code and the harness default for others.
-    let title_default_model_label = match title_instance.map(|i| i.config.kind) {
-        Some(HarnessKind::ClaudeCode) => "Its small Model",
-        _ => "Its default Model",
+    let title_default_model_label = if title_instance.is_some_and(|i| i.config.kind.has_small_title_model()) {
+        "Its small Model"
+    } else {
+        "Its default Model"
     };
 
     let title_models: Vec<_> = title_instance_id

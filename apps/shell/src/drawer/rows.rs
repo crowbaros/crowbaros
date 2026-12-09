@@ -71,7 +71,7 @@ impl HarnessMark {
     }
 
     fn art(&self) -> Option<crowbar_ui::harness_marks::HarnessMarkArt> {
-        crowbar_ui::harness_marks::for_kind(self.kind?.as_str())
+        crowbar_ui::harness_marks::for_kind(self.kind?)
     }
 
     /// The colour a mark is drawn in: its own, which for OpenCode is ink
@@ -162,15 +162,15 @@ fn is_home(cwd: &str, home: Option<&str>) -> bool {
 pub(crate) fn instance_mark(inst: &HarnessInstanceStatus, instances: &[HarnessInstanceStatus]) -> HarnessMark {
     HarnessMark {
         kind: Some(inst.config.kind),
-        letters: crowbar_ui::harness_marks::monogram(inst.config.kind.as_str()).into(),
+        letters: crowbar_ui::harness_marks::monogram(inst.config.kind).into(),
         name: inst.config.name.clone(),
         accent: parse_hex_accent(&inst.config.accent),
         twin: crowbar_ui::harness_marks::has_twin(
             &inst.config.id,
-            inst.config.kind.as_str(),
+            inst.config.kind,
             instances
                 .iter()
-                .map(|other| (other.config.id.as_str(), other.config.kind.as_str())),
+                .map(|other| (other.config.id.as_str(), other.config.kind)),
         ),
         dimmed: (!inst.config.enabled || inst.state == InstanceState::Off).then_some(Dimmed::Off),
     }

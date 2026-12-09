@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_protocol::lever::DEFAULT_CLAUDE_CODE_PROGRAM;
 
 /// A harness install going on: the `vendor-apps install` action for its
 /// recipe, and the latest line of its output.
@@ -19,10 +18,9 @@ pub(crate) struct InstallRun {
 /// OpenCode comes with Base, and an Agent Client Protocol command is the
 /// person's own.
 pub(crate) fn install_recipe_for(config: &HarnessInstanceConfig) -> Option<&'static str> {
-    match config.kind {
-        HarnessKind::ClaudeCode if is_program(&config.program, DEFAULT_CLAUDE_CODE_PROGRAM) => Some("claude-code"),
-        HarnessKind::ClaudeCode | HarnessKind::OpenCode | HarnessKind::Acp => None,
-    }
+    let recipe = config.kind.install_recipe()?;
+    let default_program = config.kind.default_program()?;
+    is_program(&config.program, default_program).then_some(recipe)
 }
 
 fn is_program(program: &str, home_path: &str) -> bool {
@@ -47,7 +45,7 @@ pub(crate) fn can_install(inst: &HarnessInstanceStatus) -> bool {
 /// Whether the instance has a sign-in to offer: it is on, installed, and
 /// not an Agent Client Protocol command.
 pub(crate) fn can_sign_in(inst: &HarnessInstanceStatus) -> bool {
-    inst.config.kind != HarnessKind::Acp
+    inst.config.kind.tracks_signin()
         && inst.config.enabled
         && !matches!(inst.state, InstanceState::NotInstalled | InstanceState::Off)
 }
@@ -148,7 +146,7 @@ impl LeverSettingsState {
         let inst = self.instance(instance_id)?;
         let kind = inst.config.kind;
         let name = inst.config.name.clone();
-        if kind == HarnessKind::Acp {
+        if !kind.tracks_signin() {
             self.refusal_error = Some("Agent Client Protocol commands have no sign-in flow.".into());
             return None;
         }

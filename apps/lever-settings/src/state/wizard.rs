@@ -26,13 +26,14 @@ pub(crate) struct AddHarnessWizard {
 
 impl AddHarnessWizard {
     pub(crate) fn new() -> Self {
+        let initial_kind = HarnessKind::ALL[0];
         let mut wizard = Self {
             step: AddStep::Kind,
-            kind: HarnessKind::OpenCode,
+            kind: initial_kind,
             name: String::new(),
             id: String::new(),
             id_edited: false,
-            accent: default_accent_for(HarnessKind::OpenCode).into(),
+            accent: default_accent_for(initial_kind).into(),
             program: String::new(),
             config_dir: String::new(),
             args: Vec::new(),
@@ -40,7 +41,7 @@ impl AddHarnessWizard {
             sensitive_env: Vec::new(),
             error: None,
         };
-        wizard.apply_kind_defaults(HarnessKind::OpenCode);
+        wizard.apply_kind_defaults(initial_kind);
         wizard
     }
 
@@ -53,21 +54,15 @@ impl AddHarnessWizard {
 
     fn apply_kind_defaults(&mut self, kind: HarnessKind) {
         self.program = kind.default_program().unwrap_or_default().into();
-        self.args = match kind {
-            HarnessKind::OpenCode => vec!["acp".into()],
-            HarnessKind::ClaudeCode | HarnessKind::Acp => Vec::new(),
-        };
+        self.args = kind.default_args().iter().map(|a| (*a).to_string()).collect();
         self.refresh_default_config_dir();
     }
 
     fn refresh_default_config_dir(&mut self) {
-        let slug = self.id.trim();
-        self.config_dir = match self.kind {
-            HarnessKind::OpenCode | HarnessKind::ClaudeCode if !slug.is_empty() => {
-                format!("~/{}/harnesses/{slug}", crowbar_fs::PERSON_CONFIG_DIR)
-            }
-            _ => String::new(),
-        };
+        self.config_dir = self
+            .kind
+            .isolated_config_dir(crowbar_fs::PERSON_CONFIG_DIR, self.id.trim())
+            .unwrap_or_default();
     }
 
     pub(crate) fn set_name(&mut self, name: String) {

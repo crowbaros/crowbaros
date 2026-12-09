@@ -65,11 +65,11 @@ pub(crate) fn attach_activation_custom_border(
 
 #[cfg(test)]
 pub(crate) fn harness_monogram(kind: HarnessKind) -> &'static str {
-    harness_marks::monogram(kind.as_str())
+    harness_marks::monogram(kind)
 }
 
 pub(crate) fn accent_u32(accent: &str, kind: HarnessKind) -> u32 {
-    harness_marks::accent_color_for(kind.as_str(), accent)
+    harness_marks::accent_color_for(kind, accent)
 }
 
 /// A harness's icon, `size_px` high: its kind's mark in the mark's own
@@ -85,7 +85,7 @@ pub(crate) fn harness_icon(
     ground: u32,
     palette: UiPalette,
 ) -> Div {
-    harness_marks::harness_icon(kind.as_str(), accent, twin, size_px, ground, palette.is_dark)
+    harness_marks::harness_icon(kind, accent, twin, size_px, ground, palette.is_dark)
 }
 
 /// Whether another of `instances` is of the same kind as `inst`, so its icon
@@ -93,10 +93,10 @@ pub(crate) fn harness_icon(
 pub(crate) fn has_twin(inst: &HarnessInstanceStatus, instances: &[HarnessInstanceStatus]) -> bool {
     harness_marks::has_twin(
         &inst.config.id,
-        inst.config.kind.as_str(),
+        inst.config.kind,
         instances
             .iter()
-            .map(|other| (other.config.id.as_str(), other.config.kind.as_str())),
+            .map(|other| (other.config.id.as_str(), other.config.kind)),
     )
 }
 
@@ -554,9 +554,9 @@ mod tests {
 
     #[test]
     fn the_kinds_with_a_mark_are_drawn_as_it_and_a_command_keeps_its_letters() {
-        assert!(harness_marks::for_kind(HarnessKind::ClaudeCode.as_str()).is_some());
-        assert!(harness_marks::for_kind(HarnessKind::OpenCode.as_str()).is_some());
-        assert!(harness_marks::for_kind(HarnessKind::Acp.as_str()).is_none());
+        assert!(harness_marks::for_kind(HarnessKind::ClaudeCode).is_some());
+        assert!(harness_marks::for_kind(HarnessKind::OpenCode).is_some());
+        assert!(harness_marks::for_kind(HarnessKind::Acp).is_none());
         assert_eq!(harness_monogram(HarnessKind::Acp), "ACP");
     }
 }

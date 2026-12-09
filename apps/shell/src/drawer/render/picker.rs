@@ -121,8 +121,8 @@ pub(crate) fn instance_trouble(
     inst: &crowbar_protocol::lever::HarnessInstanceStatus,
     offer_known: bool,
 ) -> Option<&'static str> {
-    use crowbar_protocol::lever::{HarnessKind, InstanceState};
-    let free_hosted = inst.config.kind == HarnessKind::OpenCode && inst.config.free_hosted_models;
+    use crowbar_protocol::lever::InstanceState;
+    let free_hosted = inst.config.kind.supports_free_hosted_models() && inst.config.free_hosted_models;
     match inst.state {
         _ if !inst.config.enabled => Some("Off"),
         InstanceState::Off => Some("Off"),

@@ -14,6 +14,7 @@ test-support = ["gpui/test-support"]
 
 [dependencies]
 gpui = { workspace = true }
+crowbar-protocol = { path = "../crowbar-protocol" }
 crowbar-theme = { path = "../crowbar-theme" }
 image = { workspace = true }
 unicode-segmentation = "1"

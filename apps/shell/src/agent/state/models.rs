@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState};
+use crowbar_protocol::lever::{HarnessInstanceStatus, InstanceState};
 
 use super::super::types::{
     CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, TurnState,
@@ -426,7 +426,7 @@ impl AgentState {
                 }
                 continue;
             }
-            if inst.config.kind == HarnessKind::OpenCode && inst.config.free_hosted_models {
+            if inst.config.kind.supports_free_hosted_models() && inst.config.free_hosted_models {
                 return true;
             }
             if !inst.config.models.added.is_empty()

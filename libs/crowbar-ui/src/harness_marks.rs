@@ -9,6 +9,7 @@
 //! its assets, or by asking [`load`] for a path its own assets do not have.
 
 use crate::FONT_MONO;
+use crowbar_protocol::lever::HarnessKind;
 use crowbar_theme::contrast_fg;
 use gpui::{AssetSource, Div, FontWeight, SharedString, div, img, prelude::*, px, rgb, svg};
 use std::borrow::Cow;
@@ -127,24 +128,19 @@ pub const ALL: [HarnessMarkArt; 10] = [
     ACP_REGISTRY,
 ];
 
-/// The mark of a kind of harness, by the name Lever gives the kind
-/// (`HarnessKind::as_str`). An Agent Client Protocol command can be any
+/// The mark of a kind of harness. An Agent Client Protocol command can be any
 /// program, so it has none.
-pub fn for_kind(kind: &str) -> Option<HarnessMarkArt> {
+pub fn for_kind(kind: HarnessKind) -> Option<HarnessMarkArt> {
     match kind {
-        "claude-code" => Some(CLAUDE_CODE),
-        "opencode" => Some(OPENCODE),
-        _ => None,
+        HarnessKind::ClaudeCode => Some(CLAUDE_CODE),
+        HarnessKind::OpenCode => Some(OPENCODE),
+        HarnessKind::Acp => None,
     }
 }
 
-/// Default hex accent string for a harness kind (`"opencode"`, `"claude-code"`, or `"acp"`).
-pub fn default_accent_for(kind: &str) -> &'static str {
-    match kind {
-        "opencode" => "#49D7E8",
-        "claude-code" => "#D97757",
-        _ => "#6D8191",
-    }
+/// Default hex accent string for a harness kind.
+pub const fn default_accent_for(kind: HarnessKind) -> &'static str {
+    kind.default_accent()
 }
 
 /// Parse a `#rrggbb` hex accent color string into a 24-bit `0xRRGGBB` value.
@@ -158,23 +154,19 @@ pub fn parse_hex_accent(raw: &str) -> Option<u32> {
 
 /// Resolve an accent color for `kind` from an optional `#rrggbb` string, falling back
 /// to [`default_accent_for`].
-pub fn accent_color_for(kind: &str, accent: &str) -> u32 {
+pub fn accent_color_for(kind: HarnessKind, accent: &str) -> u32 {
     parse_hex_accent(accent)
         .or_else(|| parse_hex_accent(default_accent_for(kind)))
         .unwrap_or(0x49d7e8)
 }
 
 /// Short monospace monogram shown when a harness kind has no graphical mark.
-pub fn monogram(kind: &str) -> &'static str {
-    match kind {
-        "opencode" => "OC",
-        "claude-code" => "CC",
-        _ => "ACP",
-    }
+pub const fn monogram(kind: HarnessKind) -> &'static str {
+    kind.monogram()
 }
 
 /// Whether another configured harness instance in `others` shares `kind` under a different `id`.
-pub fn has_twin<'a>(id: &str, kind: &str, others: impl IntoIterator<Item = (&'a str, &'a str)>) -> bool {
+pub fn has_twin<'a>(id: &str, kind: HarnessKind, others: impl IntoIterator<Item = (&'a str, HarnessKind)>) -> bool {
     others
         .into_iter()
         .any(|(other_id, other_kind)| other_id != id && other_kind == kind)
@@ -182,7 +174,7 @@ pub fn has_twin<'a>(id: &str, kind: &str, others: impl IntoIterator<Item = (&'a 
 
 /// Render a harness icon at `size_px`, using its SVG/PNG mark when available (with a
 /// corner accent dot ringed in `ground` when `twin` is `true`) or a contrasting monogram badge.
-pub fn harness_icon(kind: &str, accent: &str, twin: bool, size_px: f32, ground: u32, dark: bool) -> Div {
+pub fn harness_icon(kind: HarnessKind, accent: &str, twin: bool, size_px: f32, ground: u32, dark: bool) -> Div {
     let Some(mark) = for_kind(kind) else {
         let bg = accent_color_for(kind, accent);
         let fg = contrast_fg(bg);
@@ -278,9 +270,9 @@ mod tests {
 
     #[test]
     fn a_kind_lever_runs_has_its_mark_and_a_command_has_none() {
-        assert_eq!(for_kind("claude-code"), Some(CLAUDE_CODE));
-        assert_eq!(for_kind("opencode"), Some(OPENCODE));
-        assert_eq!(for_kind("acp"), None);
+        assert_eq!(for_kind(HarnessKind::ClaudeCode), Some(CLAUDE_CODE));
+        assert_eq!(for_kind(HarnessKind::OpenCode), Some(OPENCODE));
+        assert_eq!(for_kind(HarnessKind::Acp), None);
         assert_eq!(OPENCODE.fill(true), Some(0xf1ecec));
         assert_eq!(OPENCODE.fill(false), Some(0x211e1e));
         assert_eq!(ANTIGRAVITY.fill(true), None);
@@ -294,16 +286,24 @@ mod tests {
 
     #[test]
     fn accent_monogram_and_twin_helpers_match_harness_contract() {
-        assert_eq!(default_accent_for("opencode"), "#49D7E8");
-        assert_eq!(default_accent_for("claude-code"), "#D97757");
-        assert_eq!(default_accent_for("acp"), "#6D8191");
+        assert_eq!(default_accent_for(HarnessKind::OpenCode), "#49D7E8");
+        assert_eq!(default_accent_for(HarnessKind::ClaudeCode), "#D97757");
+        assert_eq!(default_accent_for(HarnessKind::Acp), "#6D8191");
         assert_eq!(parse_hex_accent(" #12abCD "), Some(0x12abcd));
         assert_eq!(parse_hex_accent("12abcd"), None);
-        assert_eq!(accent_color_for("claude-code", "invalid"), 0xd97757);
-        assert_eq!(monogram("opencode"), "OC");
-        assert_eq!(monogram("claude-code"), "CC");
-        assert_eq!(monogram("acp"), "ACP");
-        assert!(has_twin("a", "opencode", [("a", "opencode"), ("b", "opencode")]));
-        assert!(!has_twin("a", "opencode", [("a", "opencode"), ("b", "claude-code")]));
+        assert_eq!(accent_color_for(HarnessKind::ClaudeCode, "invalid"), 0xd97757);
+        assert_eq!(monogram(HarnessKind::OpenCode), "OC");
+        assert_eq!(monogram(HarnessKind::ClaudeCode), "CC");
+        assert_eq!(monogram(HarnessKind::Acp), "ACP");
+        assert!(has_twin(
+            "a",
+            HarnessKind::OpenCode,
+            [("a", HarnessKind::OpenCode), ("b", HarnessKind::OpenCode)]
+        ));
+        assert!(!has_twin(
+            "a",
+            HarnessKind::OpenCode,
+            [("a", HarnessKind::OpenCode), ("b", HarnessKind::ClaudeCode)]
+        ));
     }
 }

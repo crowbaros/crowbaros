@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Core Agent state machine updated by Lever surface events.
 
-use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind};
+use crowbar_protocol::lever::HarnessInstanceStatus;
 use serde::Serialize;
 mod events;
 mod models;
@@ -317,13 +317,13 @@ impl AgentState {
             && self
                 .instances
                 .iter()
-                .any(|i| i.config.enabled && i.config.kind == HarnessKind::OpenCode && i.config.id == active)
+                .any(|i| i.config.enabled && i.config.kind.supports_free_hosted_models() && i.config.id == active)
         {
             return Some(active);
         }
         self.instances
             .iter()
-            .find(|i| i.config.enabled && i.config.kind == HarnessKind::OpenCode)
+            .find(|i| i.config.enabled && i.config.kind.supports_free_hosted_models())
             .map(|i| i.config.id.as_str())
     }
 
