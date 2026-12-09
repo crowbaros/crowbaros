@@ -1,6 +1,6 @@
 use super::super::decode::SendRequest;
 use super::super::shares::{AnswerShareCtx, AttachedSharePayload, PendingInputOp};
-use crate::wayland::CaptureWorker;
+use crate::wayland::{CaptureSpec, CaptureWorker};
 use crowbar_protocol::lever::SendShare;
 use std::collections::HashMap;
 use std::os::fd::RawFd;
@@ -101,7 +101,7 @@ impl PendingCapture {
 #[derive(Default)]
 pub(in super::super) struct CaptureCoordinator {
     pub(super) worker: Option<CaptureWorker>,
-    pub(super) pending: HashMap<u64, PendingCapture>,
+    pending: HashMap<u64, PendingCapture>,
 }
 
 impl CaptureCoordinator {
@@ -115,6 +115,38 @@ impl CaptureCoordinator {
 
     pub(in super::super) fn fd(&self) -> Option<RawFd> {
         self.worker.as_ref().map(CaptureWorker::fd)
+    }
+
+    /// Hands a capture job to the worker and keeps what waits on it. When
+    /// the worker cannot take it, gives back why, with the sockets the job
+    /// held for the caller to release.
+    pub(super) fn submit(
+        &mut self,
+        specs: Vec<CaptureSpec>,
+        kind: PendingCaptureKind,
+        ephemeral_socket_ids: Vec<u32>,
+    ) -> Result<(), (String, Vec<u32>)> {
+        let worker = match self.ensure_worker() {
+            Ok(w) => w,
+            Err(e) => return Err((e, ephemeral_socket_ids)),
+        };
+        let Some(id) = worker.submit(specs) else {
+            return Err(("Capture worker channel closed.".to_string(), ephemeral_socket_ids));
+        };
+        self.pending.insert(
+            id,
+            PendingCapture {
+                kind,
+                ephemeral_socket_ids,
+                cancelled_reason: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// Takes what waited on the capture job `id`.
+    pub(super) fn take_pending(&mut self, id: u64) -> Option<PendingCapture> {
+        self.pending.remove(&id)
     }
 
     pub(in super::super) fn has_work_for_thread(&self, thread_id: &str) -> bool {

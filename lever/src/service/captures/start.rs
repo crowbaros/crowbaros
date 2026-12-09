@@ -10,7 +10,7 @@ use super::super::shares::{
 use super::super::wire::{
     PeerReply, RequestOutcome, error_outcome, error_outcome_for_request, mcp_result, ok_reply, unix_now,
 };
-use super::coordinator::{PendingCapture, PendingCaptureKind};
+use super::coordinator::PendingCaptureKind;
 use crate::fulcrum::{self, DesktopContext, FulcrumError};
 use crate::wayland::{CaptureOutcome, CaptureSpec, CaptureTarget, DamageMode, LogicalCrop};
 use crowbar_protocol::lever::{ErrorCode, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_WINDOW, SendShare};
@@ -129,25 +129,10 @@ impl Service {
         kind: PendingCaptureKind,
         ephemeral_socket_ids: Vec<u32>,
     ) -> Result<(), String> {
-        let worker = match self.captures.ensure_worker() {
-            Ok(w) => w,
-            Err(e) => {
-                self.release_ephemeral_sockets(&ephemeral_socket_ids);
-                return Err(e);
-            }
-        };
-        let Some(id) = worker.submit(specs) else {
+        if let Err((err, ephemeral_socket_ids)) = self.captures.submit(specs, kind, ephemeral_socket_ids) {
             self.release_ephemeral_sockets(&ephemeral_socket_ids);
-            return Err("Capture worker channel closed.".to_string());
-        };
-        self.captures.pending.insert(
-            id,
-            PendingCapture {
-                kind,
-                ephemeral_socket_ids,
-                cancelled_reason: None,
-            },
-        );
+            return Err(err);
+        }
         Ok(())
     }
 

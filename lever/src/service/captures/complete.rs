@@ -36,7 +36,7 @@ impl Service {
         };
         let mut effects = Effects::default();
         for comp in completions {
-            let Some(pending) = self.captures.pending.remove(&comp.id) else {
+            let Some(pending) = self.captures.take_pending(comp.id) else {
                 continue;
             };
             self.release_ephemeral_sockets(&pending.ephemeral_socket_ids);
