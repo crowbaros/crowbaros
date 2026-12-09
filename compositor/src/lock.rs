@@ -26,7 +26,7 @@
 //! is not enough, and the compositor can start locked (`--start-locked`).
 //! Without one, the shell's request ends it, and the compositor starts
 //! unlocked. ADR 0032 accepts these, the lock screen's namespace, and the
-//! `lock` and `unlock` messages (see `control.rs`).
+//! `lock` and `unlock` messages (see `control/requests.rs`).
 
 use std::time::Duration;
 

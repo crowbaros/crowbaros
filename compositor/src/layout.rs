@@ -4,7 +4,7 @@
 //!
 //! The layout is machine state. The compositor holds it, in a file of its
 //! own that the binary names with `--layout`, and changes it only when the
-//! shell asks over its control channel (see `control.rs`). The file holds
+//! shell asks over its control channel (see `control/requests.rs`). The file holds
 //! one flat object per monitor, as the control channel speaks, with the
 //! scale in 120ths as fractional scale counts:
 //!

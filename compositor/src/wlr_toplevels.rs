@@ -3,7 +3,7 @@
 //!
 //! A second list of the windows a thread may see, beside
 //! `ext_foreign_toplevel_list_v1`, for the tools written for it. It lists the
-//! same windows, kept in step by the same reconcile (`capture.rs`). Its
+//! same windows, kept in step by the same reconcile (`capture/reconcile.rs`). Its
 //! `activate` gives the window the thread's Agent's keyboard, through the
 //! same op as `crowbar_agent_ops_v1.give_keyboard`, and never moves the
 //! person's. A handle shows `activated` while its window has the thread's

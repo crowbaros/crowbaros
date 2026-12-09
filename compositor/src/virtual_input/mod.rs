@@ -4,7 +4,7 @@
 //! `zwp_virtual_keyboard_manager_v1` and `zwlr_virtual_pointer_manager_v1`
 //! are offered on a thread's socket alone (`policy.rs`). Their events drive
 //! that thread's Agent's pointer through the same ops Lever's
-//! `crowbar_agent_ops_v1` uses (`agent_input.rs`), so every rule that holds
+//! `crowbar_agent_ops_v1` uses (`agent_input/ops.rs`), so every rule that holds
 //! an op holds them: the use share, one thread to a window, the Agent's own
 //! clipboard, the pace, the hold when the person steps in, the lock, and the
 //! stop. These protocols cannot refuse aloud, so a refused event is dropped

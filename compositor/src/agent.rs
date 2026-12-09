@@ -7,7 +7,7 @@
 //! its state: whether it is up, and which of the two it is. The compositor
 //! owns the gesture that summons it, Super+Space, which no client hears, and
 //! tells the shell of each one. The shell then shows the surface, puts it
-//! away, or moves the keyboard, by asking (see `control.rs`).
+//! away, or moves the keyboard, by asking (see `control/requests.rs`).
 
 pub use crate::model::agent::{AGENT_APP_ID, AGENT_NAMESPACE};
 use crate::{State, json::quote, log, model::ids::SurfaceId};

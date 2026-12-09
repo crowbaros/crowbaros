@@ -3,7 +3,7 @@
 //!
 //! These need a render node with timeline syncobjs, which CI's machines
 //! have not. Where there is none, each test says so and passes. A unit test
-//! in `src/state.rs` covers, with no device, that a destroyed timeline is
+//! in `src/state/mod.rs` covers, with no device, that a destroyed timeline is
 //! let go.
 
 use crate::common;

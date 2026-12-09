@@ -276,7 +276,7 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   root-only socket (checked against `--root-helper-uid`, `0` in Base) and
   sends the exact act bytes to show. Fulcrum draws the ask itself from
   root-owned, non-group/world-writable system fonts shaped in Rust with
-  `cosmic-text` (`src/text.rs`, `src/ask.rs`), never from any client buffer or
+  `cosmic-text` (`src/text.rs`, `src/ask/render.rs`), never from any client buffer or
   `$HOME` file, and never themed (`set_theme` cannot recolor it). With no
   such font it refuses every ask, so no one says yes to an act they could not
   read. While an ask is shown, Fulcrum draws a dimming scrim and the ask card
@@ -327,7 +327,7 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   too short for that row too, the card goes without it; once the act is
   answered, the thread's header offers the allowance.
 - **YOLO mode and a thread's root allowance** ([ADR 0054](../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md),
-  `src/ask.rs`): each turns on only through an ask of Fulcrum's own, drawn
+  `src/ask/authority.rs`): each turns on only through an ask of Fulcrum's own, drawn
   and answered as the person's own ask is, with fixed text that says what it
   opens. The shell asks for one on the person's press on the Agent's surface
   (`ask_yolo_mode`, `ask_root_allowance`), within 5 seconds of it, each press
@@ -418,7 +418,7 @@ There the shell learns which windows exist and on which workspace, asks
 Fulcrum to show a workspace or a window, locks the desktop, and reads and
 sets the layout of displays, and moves the keyboard to the Agent's surface
 and back. The requests are a fixed set, and none runs a
-command or loads code. `src/control.rs` serves it.
+command or loads code. `src/control/` serves it.
 
 ### Framing
 
@@ -475,14 +475,14 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"unlock"}` | Unlocks the desktop. Refused where an unlock authority listens |
 | `{"op":"outputs"}` | Lists each display with its modes. Its reply: `{"reply":"outputs","outputs":[{"name":"HDMI-A-1","identity":"DEL DELL U2723QE ABC1234","width":3840,"height":2160,"refresh":60000,"x":0,"y":0,"scale":150,"modes":[{"width":3840,"height":2160,"refresh":60000}]}]}`. `refresh` is in millihertz and `scale` in 120ths, as fractional scale counts |
 | `{"op":"configure_output","name":"HDMI-A-1","width":2560,"height":1440,"refresh":59951,"x":0,"y":0,"scale":120}` | Sets what it names of a display's mode, place, and scale, and keeps the display's placement for its monitor (`src/layout.rs`). A field it leaves out stays as it is |
-| `{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once","token":"..."}` | Grants a thread Share (`"once"`, optionally bound to `"token"`) or Allowance (`"allowance"`) for `"clipboard"`, `"window"` (with `"target":"0x..."`), `"display"` (with `"target":"HDMI-A-1"`), `"use_window"` (with `"target":"0x..."`), or `"use_display"` (with `"target":"HDMI-A-1"`, pinned to the workspace showing when granted). Accepted only while unlocked, with the Agent's surface mapped, and within 5 seconds of real human pointer or keyboard input on the Agent's surface (`src/shares.rs`, ADR 0044, ADR 0046) |
-| `{"op":"grant_shares","thread":"t-1","clipboard_scope":"once","clipboard_token":"...","visual_kind":"window","visual_target":"0x2","visual_scope":"allowance","visual_token":"...","use_kind":"use_window","use_target":"0x2","use_scope":"once","use_token":"..."}` | Atomically grants clipboard, visual (`"window"` / `"display"`), and/or use (`"use_window"` / `"use_display"`) Shares for one `thread` from a single real human press on the Agent's surface (`src/shares.rs`, ADR 0044, ADR 0046) |
+| `{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once","token":"..."}` | Grants a thread Share (`"once"`, optionally bound to `"token"`) or Allowance (`"allowance"`) for `"clipboard"`, `"window"` (with `"target":"0x..."`), `"display"` (with `"target":"HDMI-A-1"`), `"use_window"` (with `"target":"0x..."`), or `"use_display"` (with `"target":"HDMI-A-1"`, pinned to the workspace showing when granted). Accepted only while unlocked, with the Agent's surface mapped, and within 5 seconds of real human pointer or keyboard input on the Agent's surface (`src/control/shares.rs`, ADR 0044, ADR 0046) |
+| `{"op":"grant_shares","thread":"t-1","clipboard_scope":"once","clipboard_token":"...","visual_kind":"window","visual_target":"0x2","visual_scope":"allowance","visual_token":"...","use_kind":"use_window","use_target":"0x2","use_scope":"once","use_token":"..."}` | Atomically grants clipboard, visual (`"window"` / `"display"`), and/or use (`"use_window"` / `"use_display"`) Shares for one `thread` from a single real human press on the Agent's surface (`src/control/shares.rs`, ADR 0044, ADR 0046) |
 | `{"op":"revoke_share","thread":"t-1","kind":"clipboard","token":"..."}` | Revokes a matching Share/Allowance for a thread (all Shares/Allowances for that thread when `"kind"` is omitted, or only the single matching one-shot `"token"` when `"token"` is given) |
 | `{"op":"bind_share","from":"pending:1","thread":"t-1"}` | Moves a human-verified new-thread pending Share/Allowance onto the thread's real ID once Lever creates it |
 | `{"op":"list_shares"}` | Lists all live thread Allowances held in memory, plus `"turn_uses"` when any turn-scoped (`once`) use shares are active, `"active_uses"` when an Agent thread's pointer currently owns a window, `"active_streams"` when any `ext-image-copy-capture-v1` session is actively streaming a shared window or display, and `"stopped":true` while the global Agent stop is active (`{"reply":"shares","allowances":[{"thread":"t-1","kind":"use_window","target":"0x2"}],"turn_uses":[...],"active_uses":[{"thread":"t-1","window":"0x2"}],"active_streams":[{"thread":"t-1","kind":"window","target":"0x2"}],"stopped":true}`) |
-| `{"op":"stop_agent"}` | Halts Agent input across every thread and window at once (aborting in-flight paced input, releasing Agent pointer ownership, and refusing further Agent input with `"code":"stopped"`), while leaving active Shares and Allowances intact (`src/agent_input.rs`, ADR 0046) |
+| `{"op":"stop_agent"}` | Halts Agent input across every thread and window at once (aborting in-flight paced input, releasing Agent pointer ownership, and refusing further Agent input with `"code":"stopped"`), while leaving active Shares and Allowances intact (`src/agent_input/lifecycle.rs`, ADR 0046) |
 | `{"op":"resume_agent"}` | Clears the global Agent stop after `stop_agent` or `Super+Escape` so the person's next message continues with preserved Shares and Allowances. Shell-only; never exposed on `crowbar_agent_v1` |
-| `{"op":"ask_yolo_mode"}` | Raises Fulcrum's own ask to turn YOLO mode on. Accepted only while unlocked, with the Agent's surface shown, and within 5 seconds of real human input on it; nothing is raised while YOLO mode is on or its ask is open (`src/ask.rs`, ADR 0054) |
+| `{"op":"ask_yolo_mode"}` | Raises Fulcrum's own ask to turn YOLO mode on. Accepted only while unlocked, with the Agent's surface shown, and within 5 seconds of real human input on it; nothing is raised while YOLO mode is on or its ask is open (`src/ask/authority.rs`, ADR 0054) |
 | `{"op":"yolo_mode_off"}` | Turns YOLO mode off, with no ask |
 | `{"op":"ask_root_allowance","thread":"t-1"}` | Raises Fulcrum's own ask to give `thread` a root allowance, on the same terms as `ask_yolo_mode`, while Lever is connected |
 | `{"op":"end_root_allowance","thread":"t-1"}` | Ends `thread`'s root allowance, with no ask, and withdraws its ask for one |
@@ -529,8 +529,9 @@ adds shell-only messages on the existing control channel:
 | `{"event":"clipboard"}` | Super+V, while unlocked |
 | `{"event":"characters"}` | Super+., while unlocked |
 
-`src/clipboard.rs` holds up to 50 UTF-8 items, 8 KiB each and 64 KiB total,
-with consecutive deduplication. It requests only plain text on selection
+The clipboard history (`src/model/clipboard.rs`, `src/clipboard.rs`) holds up
+to 50 UTF-8 items, 8 KiB each and 64 KiB total, with consecutive
+deduplication. It requests only plain text on selection
 changes, reads a nonblocking pipe, and discards unfinished reads after two
 seconds or a new selection. Lock and Clear cancel the read before clearing
 history. No capture is retried on unlock. History is memory-only; the Agent
@@ -607,7 +608,7 @@ Fulcrum listens for Lever's persistent Wayland manager connection (accepting
   excluding the Agent's surface; never window contents), pushed on change and
   on explicit `refresh`.
 
-- **`crowbar_agent_tree_bridge_v1`** (`src/trees.rs`, #530): Lever's bridge
+- **`crowbar_agent_tree_bridge_v1`** (`src/trees/bridge.rs`, #530): Lever's bridge
   from the accessibility bus. At most one is bound. Fulcrum sends `watch`
   for a window from a thread's first `read_tree` of it, while a share lets
   some thread see it and the desktop is unlocked, naming the process that owns
@@ -630,7 +631,7 @@ Fulcrum listens for Lever's persistent Wayland manager connection (accepting
   (text), its state and act bits, its parent and order, and its place in the
   window's own logical coordinates, the ones the input ops take. A tree has
   one root; what no longer reaches it goes with what it held. Each window's
-  tree is bounded (`limits.rs`): 4,096 nodes and 512 KiB, a role of 48 bytes,
+  tree is bounded (`src/model/limits.rs`): 4,096 nodes and 512 KiB, a role of 48 bytes,
   a name of 1 KiB, and a value of 2 KiB. A change past the bound is refused,
   and the tree stays as it was. If the bridge gives no tree within 5 s, the
   window's readers are told none came.
@@ -688,7 +689,7 @@ on the shell's or the person's apps' socket), Fulcrum offers:
     learn whether a window changed); single captures draw only the brief 1.5 s
     capture outline and emit `share_take`.
 - **`crowbar_agent_ops_v1`**: drives shared windows and reads clipboards for
-  that thread (`src/agent_ops.rs`, `src/agent_input.rs`, ADR 0046, ADR 0047):
+  that thread (`src/agent_ops/`, `src/agent_input/`, ADR 0046, ADR 0047):
   - **Input ops** (`pointer_move`, `pointer_button`, `click`, `drag`, `scroll`,
     `key`, `text`, `wait`): each creates a `crowbar_agent_op_v1` object that
     completes with `done(drawn)` or `refused(reason, message)` using fixed
@@ -802,7 +803,7 @@ on the shell's or the person's apps' socket), Fulcrum offers:
   - **Spontaneous events**: `share_take`, `hold`, and `stop` keep thread
     clients informed of share consumption, human step-in holds, and global
     Agent stops.
-- **The standard virtual keyboard and pointer** (`src/virtual_input.rs`, [ADR
+- **The standard virtual keyboard and pointer** (`src/virtual_input/`, [ADR
   0059](../docs/adr/0059-a-threads-standard-virtual-input-types-in-its-own-keymap-into-the-window-with-its-agents-keyboard.md),
   #541): `zwp_virtual_keyboard_manager_v1` (version 1) and
   `zwlr_virtual_pointer_manager_v1` (version 2), for the programs a thread
@@ -957,61 +958,76 @@ alike.
 
 | Path | Contents |
 | --- | --- |
-| `wire/` | `fulcrum-wire`: `codec.rs` (the wire format), `socket.rs` (one end of a connection), and `protocol/` (generated; do not edit) |
+| `wire/` | `fulcrum-wire`: `codec.rs` (the wire format), `socket.rs` (one end of a connection), `client.rs` (the client's end of a session: connecting, its objects' IDs, and the registry), and `protocol/` (generated; do not edit) |
 | `codegen/` | `fulcrum-codegen`: writes `wire/src/protocol/` from `protocols/`. A development tool, never part of Base |
 | `protocols/` | The protocol XML Fulcrum speaks, each file with its own license. [Where each came from](protocols/README.md) |
+| `src/main.rs`, `src/lib.rs` | The program `crowbar-compositor`, which reads the flags and starts a backend, and the library it and the tests are built on |
 | `src/event_loop.rs` | One thread on `epoll`, with timers in the loop and a waker for other threads |
-| `src/connections.rs` | Every way a client can connect: the shell's socket, the apps' socket, Lever's Wayland manager socket, and per-thread Wayland sockets |
-| `src/identity.rs` | Who a client is: the shell, an app, Lever's manager connection, or a client on a thread's socket |
+| `src/state/` | The compositor as one struct, `State`: `mod.rs` (everything it keeps, the backend it draws through, its timers, and its queue of redraws), `questions.rs` (the plain questions every module asks of it: whose a surface is, where a window is, whether the session is locked), `placement.rs` (where a window may go), `events.rs` (events to the shell), and `seat.rs`, `ask.rs`, and `agent_input.rs` (what the modules outside the seat, the asks, and the Agent's input ask of each) |
+| `src/model/` | What each part keeps: its types and constants, in a file named for the part (`surface.rs` for `src/surface/`, `shares.rs` for `src/shares/`), with `ids.rs` for the IDs the parts name each other's things by and `limits.rs` for the number each limit is |
+| `src/dispatch/` | How each request reaches the code that carries it out: `turn.rs` (one turn of the loop: what is ready is read, and what is queued is sent), `mod.rs` (a request checked, decoded, and handed to its protocol's code), `registry.rs` (`wl_registry.bind`), `agent_ops.rs` (requests on `crowbar_agent_ops_v1`), and `wlr_toplevels.rs` (requests on `zwlr_foreign_toplevel_handle_v1`) |
+| `src/connections.rs` | Every way a client can connect: the shell's socket, the apps' socket, Lever's Wayland manager socket, the person's actions socket, and per-thread Wayland sockets |
+| `src/identity.rs` | Who a client is: the shell, an app, Lever's manager connection, a client on a thread's socket, or a caller on the person's actions socket |
 | `src/policy.rs` | The one place that says which client is offered which global |
-| `src/thread_sockets.rs` | Per-thread Wayland sockets managed by Lever via `crowbar_agent_manager_v1` (ADR 0047) |
-| `src/trees.rs` | Each watched window's tree of controls: Lever's bridge, the bound, and reads on a thread's socket under its shares (ADR 0047, #530) |
-| `src/window_actions.rs` | `crowbar_windows_v1`: the actions on windows and workspaces for a thread and for the person's `crowbar`, the shell's surfaces out of reach, the lock, the note of the person typing, and the hold a thread's `starting_app` puts on the keyboard (ADR 0057) |
-| `src/agent_ops.rs` | Wayland `crowbar_agent_context_v1` desktop context push/refresh, `crowbar_agent_ops_v1` input ops, and descriptor-streamed clipboard/selection reads (ADR 0047) |
-| `src/capture.rs` | Thread-scoped `ext_foreign_toplevel_list_v1`, `ext_image_capture_source_v1`, and `ext_image_copy_capture_v1` SHM frame capture (ADR 0047) |
-| `src/virtual_input.rs` | A thread's `zwp_virtual_keyboard_v1` and `zwlr_virtual_pointer_v1`, run through the Agent's pointer's ops (ADR 0059) |
-| `src/wlr_toplevels.rs` | A thread's `zwlr_foreign_toplevel_manager_v1`, whose `activate` gives the Agent's keyboard (ADR 0059) |
+| `src/client.rs` | One connected client: its connection, who it is, and its objects |
 | `src/globals.rs` | Globals and the registry |
-| `src/client.rs`, `src/state.rs` | Each client's objects, and how each request reaches the code that carries it out |
-| `src/surface.rs` | Surfaces, regions, and subsurfaces: double-buffered state, held commits, stacking |
+| `src/thread_sockets.rs` | Per-thread Wayland sockets managed by Lever via `crowbar_agent_manager_v1` (ADR 0047) |
+| `src/trees/` | Each watched window's tree of controls (ADR 0047, #530): `mod.rs` (a node and what bounds it), `bridge.rs` (Lever's bridge, `crowbar_agent_tree_bridge_v1`, and each tree and change it gives), and `readers.rs` (reads on a thread's socket under its shares, the watch asked of the bridge, and the waits) |
+| `src/window_actions.rs` | `crowbar_windows_v1`: the actions on windows and workspaces for a thread and for the person's `crowbar`, the shell's surfaces out of reach, the lock, the note of the person typing, and the hold a thread's `starting_app` puts on the keyboard (ADR 0057) |
+| `src/agent_context.rs` | `crowbar_agent_context_v1`: the desktop context, sent whole on bind and on `refresh`, and as changes after (ADR 0047) |
+| `src/agent_ops/` | `crowbar_agent_ops_v1` on a thread's socket (ADR 0047): `ops.rs` (each op's `crowbar_agent_op_v1` object, and how many may wait), `clipboard.rs` (descriptor-streamed clipboard and selection reads), and `events.rs` (the `share_take` event) |
+| `src/agent_answers.rs` | What an op of the Agent's hears back, `done` or `refused`, and `stop` to every thread's socket |
+| `src/agent_input/` | The Agent's pointer, keyboard, and clipboard, one of each for a thread (ADR 0046): `ops.rs` (each input op), `pacing.rs` (the glide, the pace of typing, and the waits), `wire_delivery.rs` (the events an app hears, and the keys a chord names), `ownership.rs` (one thread to a window, and what its Agent holds), `lifecycle.rs` (the stop and the resume, the lock, YOLO mode, and a share, thread, window, or display that goes), and `drag_icons.rs` (the icon of an Agent's drag) |
+| `src/human_holds.rs` | The person's holds on the Agent's hands: the apps they stepped in to, the quiet period after, and the `hold` events (ADR 0046) |
+| `src/wire_focus.rs` | Who a client's keyboard, pointer, and selections are with on the wire: the person, or a thread's Agent (ADR 0046) |
+| `src/capture/` | Thread-scoped `ext_foreign_toplevel_list_v1`, `ext_image_capture_source_v1`, and `ext_image_copy_capture_v1` (ADR 0047): `protocol.rs` (the requests), `source.rs` (what a thread may see, and a source's size), `frame.rs` (a frame captured, the pace, and when a session is a stream), `render.rs` (the scene a capture draws), and `reconcile.rs` (lists and sessions kept in step with the windows, the displays, and the shares) |
+| `src/virtual_input/` | A thread's `zwp_virtual_keyboard_v1` and `zwlr_virtual_pointer_v1`, run through the Agent's pointer's ops (ADR 0059): `mod.rs` (a keymap read), `protocol.rs` (the requests), and `queue.rs` (each thread's events, run in the order sent) |
+| `src/wlr_toplevels.rs` | A thread's `zwlr_foreign_toplevel_manager_v1`, whose `activate` gives the Agent's keyboard (ADR 0059) |
+| `src/surface/` | Surfaces, regions, and subsurfaces: `mod.rs` (pending state, and a surface's tree drawn), `commit.rs` (double-buffered state and held commits), `subsurface.rs` (a subsurface's place and stacking), and `destroy.rs` |
 | `src/shm.rs` | Pools and buffers in a client's shared memory |
 | `src/image.rs`, `src/geometry.rs` | The CPU renderer, rectangles, and regions |
 | `src/limits.rs` | What one client may make the compositor hold, and the reserve kept for the shell |
-| `src/xdg.rs`, `src/windows.rs` | xdg-shell, and where windows go and what each output shows |
+| `src/xdg.rs`, `src/windows.rs`, `src/mapping.rs` | xdg-shell; the order windows are stacked in, where each is, and what each output shows; and where a window goes when it maps, and who is told when it maps and unmaps |
+| `src/hit.rs` | What is under a point: the surface under the pointer, and the topmost window on a workspace |
 | `src/layer.rs` | The shell's layer surfaces and the room they reserve |
 | `src/agent.rs` | The summon gesture, and what Fulcrum keeps for the Agent's surface |
 | `src/agent_workspaces.rs` | A thread's own windows and its Agent's workspace: its size and place, the person's visit, and moving a window to the person's workspace and back (ADR 0046, ADR 0053) |
-| `src/shares.rs` | Thread-scoped Shares and Allowances (`clipboard`, `window`, `display`, `use_window`, `use_display`) and human-input verification (ADR 0044, ADR 0046) |
+| `src/shares/` | Thread-scoped Shares and Allowances (`clipboard`, `window`, `display`, `use_window`, `use_display`) and human-input verification (ADR 0044, ADR 0046), which `src/model/shares.rs` keeps: `outlines.rs` holds the note of real human input on the Agent's surface, the check that a thread may use a window, the outline drawn around what is captured, and the shares that end with a window, a display, the lock, or Lever's connection |
 | `src/cursor.rs` | The pointer's image |
 | `src/cursor_shape.rs` | Cursor shapes a client names |
 | `src/xcursor.rs` | Cursor images read from the system's XCursor theme |
-| `src/seat.rs` | The keyboard and the pointer, who has them, and the compositor's Super chords |
+| `src/seat/` | The keyboard and the pointer, and who has them: `mod.rs` (`wl_seat`, `wl_keyboard`, and `wl_pointer`), `keyboard.rs` (which surface has the keyboard, and which had it before), and `pointer.rs` (what is under the pointer, and the surface a button holds it to) |
+| `src/input/` | The person's keys, pointer, and buttons as a backend reads them: `keys.rs` (each key, and the compositor's Super chords) and `pointer.rs` (motion, buttons, and the wheel) |
 | `src/workspaces.rs` | The nine workspaces |
 | `src/modes.rs` | Maximized, fullscreen, and snapped windows |
 | `src/grabs.rs` | Moving and resizing windows with the pointer |
-| `src/control.rs`, `src/frames.rs`, `src/json.rs` | The shell's control channel and the unlock authority's socket, the framing of both channels, and the flat JSON a request is |
-| `src/ask.rs`, `src/text.rs` | The root helper's ask socket, unthemed self-rendered ask cards, 500 ms dwell and scroll-to-end rules, and `cosmic-text` shaping from root-owned system fonts (ADR 0054, ADR 0055) |
+| `src/control/`, `src/frames.rs`, `src/json.rs` | The shell's control channel and the unlock authority's socket (`mod.rs` for the two sockets and what the shell is told, `requests.rs` for each request and its reply, `shares.rs` for the requests that grant, bind, revoke, and list shares), the framing of both channels, and the flat JSON a request is |
+| `src/ask/`, `src/text.rs` | Fulcrum's asks (ADR 0054, ADR 0055): `socket.rs` (the root helper's ask socket), `render.rs` (unthemed self-rendered ask cards), `input.rs` (the confirm chord, the buttons, and scroll-to-end), `lifecycle.rs` (which ask shows, the 500 ms dwell, and what resets it), `authority.rs` (YOLO mode and a thread's root allowance, each through an ask of Fulcrum's own), and `cosmic-text` shaping from root-owned system fonts |
 | `src/data_device.rs` | Data sources and offers, and the clipboard the shell and the apps share |
+| `src/selection.rs` | The clipboard and the primary selection on the wire: offering a source to a client, sending it, and cancelling it |
+| `src/clipboard.rs` | The clipboard history, kept for the shell alone (ADR 0039) |
 | `src/drag.rs` | Drag targets, action negotiation, drop, and cancellation |
 | `src/primary_selection.rs` | The primary selection, under the clipboard's rules |
 | `src/viewporter.rs` | `wp_viewporter`: a surface's crop and scale |
 | `src/fractional_scale.rs` | The scale a surface should draw at |
+| `src/output.rs` | Each display the desktop is shown on, and its `wl_output` global |
 | `src/layout.rs` | The layout of displays, kept by each monitor's identity |
 | `src/default_scale.rs` | The scale a display the layout does not name starts at, from its density |
 | `src/edid.rs` | A monitor's identity, from its EDID |
 | `src/lock.rs` | The locked session: the lock screen alone, and the idle timer |
 | `src/idle_inhibit.rs` | Surfaces that keep their outputs from going idle while shown |
 | `src/xdg_foreign.rs` | Windows one client exports and another makes its dialogs' parent |
-| `src/redraw.rs` | Drawing only on change |
+| `src/redraw.rs`, `src/draws.rs` | Drawing only on change, and the draws that are due, run once a turn, with the wait after each |
 | `src/explicit_sync.rs` | Commits that wait for their acquire point, and release points |
 | `src/presentation.rs` | When each commit's content was shown |
+| `src/screencopy.rs` | Version 1 of wlr-screencopy, for the shell and the person's apps |
 | `src/evidence.rs` | The line it logs for the checks that run it: commits by window and layer, and frames drawn |
 | `src/dmabuf.rs` | linux-dmabuf: feedback, params, and buffers made from dma-bufs |
 | `src/scene.rs` | What an output shows, back to front, for either renderer, frames included |
 | `src/render.rs` | The GLES renderer's compositor half: a texture for each surface, kept until its content changes, and a scene drawn inside its damage |
 | `src/damage.rs` | What changed on an output from one frame to the next, and what a buffer of a given age must draw |
-| `src/backend/` | Where frames go: `tty.rs` (a virtual terminal), `session.rs` (Fulcrum's client of seatd), `uevent.rs` (hotplug from netlink), `nested.rs` (a window on a host session), and `headless.rs` (the tests) |
-| `sys/` | `fulcrum-sys`: the only crate with `unsafe` code. Every binding to the kernel and to C goes here: `dl.rs` (libraries loaded at run time), `gles.rs` (EGL and GLES: the context, textures, targets, and draws), `gbm.rs`, `dmabuf.rs` (telling a dma-buf from other files, and reading one with the CPU), `syncobj.rs` (DRM timelines), `drm.rs` (mode setting, dumb buffers, and framebuffers, by ioctl), `libinput.rs`, `xkb.rs` (libxkbcommon), and `shm.rs` (copying client pixel rows) |
+| `src/backend/` | Where frames go: `tty/` (a virtual terminal: `mod.rs`, with `drm.rs` for the displays and `input.rs` for libinput and the backend's own chords), `session.rs` (Fulcrum's client of seatd), `uevent.rs` (hotplug from netlink), `nested.rs` (a window on a host session), and `headless.rs` (the tests) |
+| `sys/` | `fulcrum-sys`: the only crate with `unsafe` code. Every binding to the kernel and to C goes here: `dl.rs` (libraries loaded at run time), `gles/` (EGL and GLES: the context, textures, targets, and draws), `gbm.rs`, `dmabuf.rs` (telling a dma-buf from other files, and reading one with the CPU), `syncobj.rs` (DRM timelines), `drm.rs` (mode setting, dumb buffers, and framebuffers, by ioctl), `libinput.rs`, `xkb.rs` (libxkbcommon), and `shm.rs` (copying client pixel rows) |
 | `src/log.rs` | One line per event to standard error, at the level `FULCRUM_LOG` sets |
 | `probe/` | `crowbar-probe`: test clients, and apps that copy, paste, drag, and drop (`probe/src/apps.rs`). Base builds it with Fulcrum, and installs it only in an image built with the lab account, for the lab's checks; a person's image has none |
 | `tests/` | Tests that run the compositor in-process against real client connections. The files in `suite/` are the modules of one test binary, `suite/main.rs`, and their tests run side by side in one process; a file directly in `tests/` is a binary of its own, for a test that needs the process to itself. `suite/table.rs`, `suite/connections.rs`, `suite/attacks.rs`, and `descriptors.rs` are ported from the baseline; `suite/protocol.rs` covers what the compositor refuses; `suite/surfaces.rs` checks pixels, held commits, and the shared-memory attacks; `exhaustion.rs` checks the limits on each client; `suite/redraw.rs` is the baseline's, ported; `suite/windows.rs` covers xdg-shell; `suite/layers.rs` covers layer shell; `suite/keyboard.rs` covers who gets the keys, and `suite/focus.rs` which new window takes them; `suite/seat.rs` covers the pointer and activation; `suite/cursor.rs` and `suite/cursor_shape.rs` cover the pointer's image; `suite/outputs.rs` covers outputs that change size; `suite/data_device.rs`, `suite/primary_selection.rs`, and `suite/viewporter.rs` cover those protocols; `suite/nested.rs` runs Fulcrum nested in Fulcrum; `suite/workspaces.rs` and `suite/control.rs` cover the workspaces and the shell's control channel, with its framing; `suite/summon.rs` covers the summon gesture and the Agent's surface; `suite/agent_socket.rs`, `suite/agent_input.rs`, and `suite/agent_ops.rs` cover `crowbar_agent_v1` desktop context, descriptor-streamed clipboard reads, and per-thread input ops (including non-Lever thread clients); `suite/window_actions.rs` covers `crowbar_windows_v1`: who is offered it, each action, the refusal while the person types, the shell's surfaces out of reach, a locked desktop, a window moved onto a used display, and a thread's process on the person's actions socket; `suite/agent_workspaces.rs` covers a thread's own windows: placed in its Agent's workspace without the person's keyboard, seen and used by that thread alone with no share, going on while locked, the person's visit and stepping in there, moving a window beside the person's and back, the workspace going with its last window, and no display at all; `suite/thread_capture.rs` covers per-thread Wayland sockets, `ext_foreign_toplevel_list_v1`, and `ext_image_copy_capture_v1`; `suite/modes.rs` covers maximized, fullscreen, and snapped windows and their frames; `suite/grabs.rs` covers moving and resizing; `suite/gles.rs` draws each scene with both renderers and compares them; `suite/scale.rs` covers outputs at other scales; `suite/layout.rs` covers the layout of displays and the scale a display starts at; `suite/dmabuf.rs` covers linux-dmabuf; `suite/idle_inhibit.rs` covers idle inhibit; `suite/xdg_foreign.rs` covers dialogs whose parent is another client's window; `suite/lock.rs` covers the locked session; `suite/ask.rs` covers self-rendered unthemed asks, root-helper peer checks, 500 ms dwell, scroll-to-end, input-source rejection (through the Agent's own input ops too), lock/cover/output resets, held keys and buttons, the refusal with no trusted font, capture exclusion, and a thread's ask: placed over the Agent's surface alone, told to the shell for the mark, taking input only there, waiting behind the person's own ask and through the surface going and the root helper's side restarting, and refused by a Stop; `suite/gpu_import.rs` covers dma-bufs the GPU draws where they are; `suite/damage.rs` holds each frame drawn where it changed beside the frame drawn whole; `suite/probe_apps.rs` runs the probe's apps as the desktop check does; `shell_outputs.rs` runs the real shell while its only output goes away and comes back, when `CROWBAR_SHELL` names its binary; `suite/linked.rs` reads the built binary for what it links; `suite/dependencies.rs` fails if a crate [the plan](docs/PLAN.md) rules out enters `Cargo.lock`; `fixtures/` holds the written contract of each of Fulcrum's channels, which the tests at both ends of a channel read: [`settings-bridge/`](tests/fixtures/settings-bridge/README.md), [`shell-control/`](tests/fixtures/shell-control/README.md), [`root-helper-ask/`](tests/fixtures/root-helper-ask/README.md), [`unlock-authority/`](tests/fixtures/unlock-authority/README.md), [`frames/`](tests/fixtures/frames/README.md), and [`thread-cgroup/`](tests/fixtures/thread-cgroup/README.md); `suite/contract_shell.rs`, `suite/contract_ask.rs`, `suite/contract_unlock.rs`, and `suite/contract_cgroup.rs` hold Fulcrum to them, beside the tests in `src/control/requests.rs` and `src/frames.rs` |
@@ -1079,6 +1095,10 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo clippy --all-targets --features nested --locked -- -D warnings
 cargo fmt --all --check
 ```
+
+What only the tests use of the compositor's library is behind its
+`test-support` feature. The tests turn it on through the package's
+dev-dependency on itself, and Base builds without it.
 
 The tests in `tests/suite/` are one binary, so that Cargo links them once.
 A new file there takes a `mod` line in `tests/suite/main.rs`, and its tests

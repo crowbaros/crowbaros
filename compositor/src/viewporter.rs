@@ -3,7 +3,7 @@
 //! drawing again.
 //!
 //! The crop and the size are double-buffered surface state, applied by the
-//! next commit (see `surface.rs`), where a crop outside the buffer is an
+//! next commit (see `surface/commit.rs`), where a crop outside the buffer is an
 //! error.
 
 use std::borrow::Cow;

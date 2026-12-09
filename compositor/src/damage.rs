@@ -5,7 +5,7 @@
 //! surface that moved, appeared, or went damages where it was and where it
 //! is; so does a frame that changed colour. A surface that only committed
 //! damages what its commits damaged, as its client said, or all of it where
-//! the commits do not say (see `surface.rs`). Elements that changed places
+//! the commits do not say (see `surface/commit.rs`). Elements that changed places
 //! in the order damage both places. An output that changed size or
 //! background is damaged whole.
 //!
