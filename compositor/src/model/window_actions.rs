@@ -1,11 +1,29 @@
 use std::time::{Duration, Instant};
 
+use crate::{
+    event_loop::TimerId,
+    model::ids::{ClientId, SurfaceId},
+};
+
 /// How long after the person's last key they still count as typing.
 pub(crate) const TYPING_QUIET: Duration = Duration::from_secs(5);
 
 /// How long after a thread says it is starting an app a window of the
 /// person's apps that maps while they type does not take their keyboard.
 pub(crate) const STARTING_APP_HOLD: Duration = Duration::from_secs(20);
+
+/// How long Fulcrum watches a window it asked to close before it answers
+/// that the window is still open.
+pub(crate) const CLOSE_WAIT: Duration = Duration::from_millis(1500);
+
+/// A close whose answer waits on what becomes of the window.
+#[derive(Debug)]
+pub(crate) struct PendingClose {
+    pub(crate) client: ClientId,
+    pub(crate) object: u32,
+    pub(crate) window: SurfaceId,
+    pub(crate) timer: TimerId,
+}
 
 /// What Fulcrum keeps for the actions on windows and workspaces.
 pub(crate) struct WindowActionsState {
@@ -26,6 +44,11 @@ pub(crate) struct WindowActionsState {
     starting_app_until: Option<Instant>,
     /// How long a thread's `starting_app` holds.
     starting_app_hold: Duration,
+    /// How long a close waits on its window before it answers still open.
+    close_wait: Duration,
+    /// Closes not yet answered, by their number.
+    closes: Vec<(u64, PendingClose)>,
+    next_close: u64,
 }
 
 impl Default for WindowActionsState {
@@ -37,6 +60,9 @@ impl Default for WindowActionsState {
             typing_quiet: TYPING_QUIET,
             starting_app_until: None,
             starting_app_hold: STARTING_APP_HOLD,
+            close_wait: CLOSE_WAIT,
+            closes: Vec::new(),
+            next_close: 0,
         }
     }
 }
@@ -60,6 +86,51 @@ impl WindowActionsState {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_starting_app_hold(&mut self, hold: Duration) {
         self.starting_app_hold = hold;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_close_wait(&mut self, wait: Duration) {
+        self.close_wait = wait;
+    }
+
+    /// How long a close waits on its window.
+    pub(crate) fn close_wait(&self) -> Duration {
+        self.close_wait
+    }
+
+    /// The number the next close will have.
+    pub(crate) fn next_close(&mut self) -> u64 {
+        self.next_close += 1;
+        self.next_close
+    }
+
+    /// Keeps a close until its window answers it.
+    pub(crate) fn wait_on_close(&mut self, number: u64, close: PendingClose) {
+        self.closes.push((number, close));
+    }
+
+    /// Takes the close with this number.
+    pub(crate) fn take_close(&mut self, number: u64) -> Option<PendingClose> {
+        let at = self.closes.iter().position(|(n, _)| *n == number)?;
+        Some(self.closes.remove(at).1)
+    }
+
+    /// Takes every close waiting on `window`.
+    pub(crate) fn take_closes_of(&mut self, window: SurfaceId) -> Vec<PendingClose> {
+        self.take_closes_where(|close| close.window == window)
+    }
+
+    /// Takes the closes whose answer was to come on `client`'s `object`.
+    pub(crate) fn take_closes_answered_on(&mut self, client: ClientId, object: u32) -> Vec<PendingClose> {
+        self.take_closes_where(|close| close.client == client && close.object == object)
+    }
+
+    fn take_closes_where(&mut self, taken: impl Fn(&PendingClose) -> bool) -> Vec<PendingClose> {
+        let (taken, kept) = std::mem::take(&mut self.closes)
+            .into_iter()
+            .partition(|(_, close)| taken(close));
+        self.closes = kept;
+        taken.into_iter().map(|(_, close)| close).collect()
     }
 
     /// Whether the person is typing now.

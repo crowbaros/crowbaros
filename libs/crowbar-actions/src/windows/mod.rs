@@ -126,12 +126,22 @@ pub struct WindowFocused {
     pub focused: bool,
 }
 
-/// Typed answer returned by `windows close`.
+/// Typed answer returned by `windows close`: whether the window closed, and
+/// if not, the dialog its app opened, if it opened one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WindowCloseAsked {
+pub struct WindowCloseAnswer {
     pub window: String,
-    pub asked_to_close: bool,
+    pub closed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<String>,
+}
+
+/// What became of a window Fulcrum asked to close.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CloseOutcome {
+    Closed,
+    StillOpen { dialog: Option<String> },
 }
 
 /// Checks a workspace number is 1 to 9.
@@ -174,9 +184,6 @@ pub enum WindowOp {
     FocusWindow {
         window: String,
     },
-    CloseWindow {
-        window: String,
-    },
     /// A thread is about to start an app: for a while, a window of the
     /// person's apps that maps while they type does not take their keyboard.
     StartingApp,
@@ -202,6 +209,7 @@ pub enum Answer<T> {
 pub trait WindowsPort {
     fn list(&self) -> Result<Answer<WindowList>, ActionError>;
     fn perform(&self, op: &WindowOp) -> Result<Answer<()>, ActionError>;
+    fn close(&self, window: &str) -> Result<Answer<CloseOutcome>, ActionError>;
 }
 
 /// Maps Fulcrum's refusal to an action error, keeping Fulcrum's message.
@@ -284,15 +292,17 @@ pub fn focus_window(port: &dyn WindowsPort, args: &WindowsFocusArgs) -> Result<W
     })
 }
 
-/// `windows close`: asks a window to close, as its own close would. The app
-/// may ask the person first, or refuse.
-pub fn close_window(port: &dyn WindowsPort, args: &WindowsCloseArgs) -> Result<WindowCloseAsked, ActionError> {
+/// `windows close`: asks a window to close, as its own close would, and
+/// says whether it closed. The app may ask the person first, or refuse.
+pub fn close_window(port: &dyn WindowsPort, args: &WindowsCloseArgs) -> Result<WindowCloseAnswer, ActionError> {
     validate_window_id(&args.window)?;
-    settle(port.perform(&WindowOp::CloseWindow {
+    let (closed, dialog) = match settle(port.close(&args.window)?)? {
+        CloseOutcome::Closed => (true, None),
+        CloseOutcome::StillOpen { dialog } => (false, dialog),
+    };
+    Ok(WindowCloseAnswer {
         window: args.window.clone(),
-    })?)?;
-    Ok(WindowCloseAsked {
-        window: args.window.clone(),
-        asked_to_close: true,
+        closed,
+        dialog,
     })
 }

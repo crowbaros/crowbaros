@@ -281,7 +281,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Ask one of the person's windows to close.".to_string(),
-            description: format!("Ask a window to close, as its own close (Super+W) would. The app may ask the person first, for example to save, or refuse, so the window may still be open afterwards. Since that answer may be a window that takes the keyboard, a thread's close always waits while the person types. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
+            description: format!("Ask a window to close, as its own close (Super+W) would, and say whether it closed. The app may ask the person first, for example to save, or refuse. Fulcrum watches the window for up to one and a half seconds: the answer says it closed, or that it is still open, with the ID of a dialog its app opened if it opened one. A window still open with no dialog may be asking something inside itself, such as whether to save: look at it before acting again. Since that answer may be a window that takes the keyboard, a thread's close always waits while the person types. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -296,12 +296,13 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 "type": "object",
                 "properties": {
                     "window": window_id_schema("The window asked to close."),
-                    "asked_to_close": {
+                    "closed": {
                         "type": "boolean",
-                        "description": "Always true when Fulcrum asked the window to close. The app decides whether it does."
-                    }
+                        "description": "True when the window went away. False when it is still open: its app may be asking something, such as whether to save."
+                    },
+                    "dialog": window_id_schema("Given only when the window is still open and its app opened a dialog for it: the dialog's ID.")
                 },
-                "required": ["window", "asked_to_close"],
+                "required": ["window", "closed"],
                 "additionalProperties": false
             }),
         },

@@ -150,6 +150,7 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
             windows = id.id;
         } else if msg.header.object == windows {
             let request = crowbar_windows_v1::Request::decode(msg.header.opcode, &mut reader).unwrap();
+            let is_close = matches!(request, crowbar_windows_v1::Request::CloseWindow { .. });
             let (line, answer_id, is_list) = match request {
                 crowbar_windows_v1::Request::List { id } => ("list".to_string(), id.0, true),
                 crowbar_windows_v1::Request::ShowWorkspace { id, workspace } => {
@@ -192,6 +193,9 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                         answer_id,
                         crowbar_windows_list_v1::Event::Done { workspace: 2 },
                     );
+                }
+                (Script::Done(_), false) if is_close => {
+                    send(&mut conn, answer_id, crowbar_windows_op_v1::Event::Closed);
                 }
                 (Script::Done(_), false) => send(&mut conn, answer_id, crowbar_windows_op_v1::Event::Done),
                 (Script::Refuse(reason, message), true) => send(
@@ -331,7 +335,7 @@ fn the_person_lists_and_arranges_windows_through_the_actions_socket() {
             &["windows", "close", "--json", "--input", "-"],
             Some(r#"{"window":"0xabc"}"#),
             "close_window 0xabc",
-            json!({"window": "0xabc", "asked_to_close": true}),
+            json!({"window": "0xabc", "closed": true}),
         ),
         (
             &["windows", "move", "0x2", "9", "--json"],
@@ -356,7 +360,7 @@ fn the_person_lists_and_arranges_windows_through_the_actions_socket() {
     let peer = Peer::start(&sock, Script::Done(Vec::new()));
     let out = crowbar(&["windows", "close", "0x2"], &env, None);
     assert!(out.status.success());
-    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "Asked 0x2 to close.");
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "0x2 closed.");
     drop(peer);
 }
 

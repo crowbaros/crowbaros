@@ -10,7 +10,7 @@ use crate::vendor_apps::{
     VendorAppDetails, VendorAppInstallResult, VendorAppList, VendorAppRemoveResult, VendorAppSaveResult,
     VendorAppUpdateResult,
 };
-use crate::windows::{WindowCloseAsked, WindowFocused, WindowList, WindowMoved, WorkspaceShown};
+use crate::windows::{WindowCloseAnswer, WindowFocused, WindowList, WindowMoved, WorkspaceShown};
 use serde_json::Value;
 
 /// Format an action's typed JSON output for a person at a terminal.
@@ -226,8 +226,8 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             Ok(focused) => format!("{} has the keyboard.", focused.window),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
-        ActionId::WindowsClose => match serde_json::from_value::<WindowCloseAsked>(output.clone()) {
-            Ok(asked) => format!("Asked {} to close.", asked.window),
+        ActionId::WindowsClose => match serde_json::from_value::<WindowCloseAnswer>(output.clone()) {
+            Ok(answer) => format_close(&answer),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
         ActionId::VendorAppsList => match serde_json::from_value::<VendorAppList>(output.clone()) {
@@ -270,6 +270,20 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             }
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
+    }
+}
+
+fn format_close(answer: &WindowCloseAnswer) -> String {
+    match (answer.closed, &answer.dialog) {
+        (true, _) => format!("{} closed.", answer.window),
+        (false, Some(dialog)) => format!(
+            "{} is still open: its app opened {dialog}, which may ask something, such as whether to save.",
+            answer.window
+        ),
+        (false, None) => format!(
+            "{} is still open: its app may be asking something in the window, such as whether to save.",
+            answer.window
+        ),
     }
 }
 

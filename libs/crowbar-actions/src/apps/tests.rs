@@ -517,6 +517,9 @@ impl crate::windows::WindowsPort for Answering {
         assert_eq!(*op, WindowOp::StartingApp);
         Ok(crate::windows::Answer::Done(()))
     }
+    fn close(&self, _window: &str) -> Result<crate::windows::Answer<crate::windows::CloseOutcome>, ActionError> {
+        Err(ActionError::internal("not closed here"))
+    }
 }
 
 #[test]

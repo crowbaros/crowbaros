@@ -32,6 +32,9 @@ impl State {
             xdg.mapped = true;
         }
         if let XdgRole::Toplevel { .. } = role {
+            if let Some(parent) = self.xdg[&surface].toplevel.parent {
+                self.closing_window_opened(parent, surface);
+            }
             let thread = self.thread_of_surface_client(surface);
             let over = self.place_over_parent(surface);
             // Ensure every thread with a window has an agent workspace even if its first window opens as a dialog.
@@ -291,6 +294,7 @@ impl State {
         let thread = self.window_thread(surface).map(str::to_string);
         let workspace = self.workspace_of(surface);
         self.windows.retain(|window| window.surface != surface);
+        self.closing_window_went(surface);
         self.agent_window_closed(thread.as_deref(), workspace);
         self.pass_children_up(surface);
         self.drag_surface_unmapped(surface);

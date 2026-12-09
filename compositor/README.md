@@ -870,7 +870,7 @@ gives a caller that is not the shell the actions on windows and workspaces
 ([ADR 0049](../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)):
 `crowbar windows list`, `workspaces show`, `windows move`, `windows focus`, and
 `windows close`. `src/window_actions.rs` serves them, over
-`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 2. It also
+`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 3. It also
 hears `starting_app`, which `crowbar apps start` sends before a thread starts
 an app (#612).
 
@@ -904,7 +904,8 @@ person's own hand, and nothing the shell does moves onto this path.
 
 **What each request does.** Each answers once, `done` or
 `refused(reason, message)` with a reason of `locked`, `typing`, `not_found`,
-or `invalid_request`:
+or `invalid_request`. From version 3, a close that is not refused answers
+`closed` or `still_open(dialog)` instead of `done`:
 
 | Request | What it does |
 | --- | --- |
@@ -912,7 +913,7 @@ or `invalid_request`:
 | `show_workspace(workspace)` | Shows a workspace, from 1 to 9 |
 | `move_window(window, workspace)` | Moves a window to a workspace. The workspace that shows stays |
 | `focus_window(window)` | Shows the window's workspace, raises it, and gives it the keyboard, as the shell's `focus_window` does |
-| `close_window(window)` | Sends the window `xdg_toplevel.close`, as Super+W does. The app may ask the person first, or refuse |
+| `close_window(window)` | Sends the window `xdg_toplevel.close`, as Super+W does. The app may ask the person first, or refuse. Before version 3, answered `done` once asked. From version 3, Fulcrum watches the window for up to one and a half seconds (`CLOSE_WAIT`) and answers `closed` when it goes, `still_open` with a dialog's ID when the app maps a window whose parent is this one, or `still_open` with no dialog when the time runs out: the app may then be asking something inside the window, such as whether to save |
 | `starting_app` (version 2) | Says a thread is about to start an app. For twenty seconds after (`STARTING_APP_HOLD`), a window of the person's apps with no parent that maps while the person types does not take their keyboard: it opens beneath the window their keys go to, which stays raised, and wants attention. A window that maps once they have stopped typing takes the keyboard, as any new window does. Answered `done`, locked or not, since it changes no window |
 
 **What no request reaches.** The shell's windows, the Agent's surface among

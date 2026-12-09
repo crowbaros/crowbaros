@@ -473,8 +473,11 @@ names one is refused `not_found`.
 The changes echo what they did, as `apps start` does:
 `{"workspace": n, "shown": true}`,
 `{"window": "0x...", "workspace": n, "moved": true}`,
-`{"window": "0x...", "focused": true}`, and
-`{"window": "0x...", "asked_to_close": true}`.
+and `{"window": "0x...", "focused": true}`. `windows close` says what
+became of the window: `{"window": "0x...", "closed": true}` when it went, or
+`{"window": "0x...", "closed": false}` when it is still open after Fulcrum
+watched it for up to one and a half seconds, with `"dialog": "0x..."` when its
+app opened a dialog for it.
 
 The shell keeps its control channel for its bar and the person's keys
 (ADR 0057), so no surface moves onto these actions. The parity rule for them

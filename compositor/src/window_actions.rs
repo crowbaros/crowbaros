@@ -24,32 +24,47 @@
 //!   A close always may move it, since the app may answer with a window of
 //!   its own.
 //!   The person's own call is their own hand, and is never refused for it.
+//! - **A close says what became of the window.** From version 3, Fulcrum
+//!   answers a close once the window goes, once its app opens a window whose
+//!   parent is it, or once
+//!   [`CLOSE_WAIT`](crate::model::window_actions::CLOSE_WAIT) has passed,
+//!   whichever comes first.
 //! - **An app a thread starts never takes the person's keyboard while they
 //!   type.** `starting_app`, which `crowbar apps start` sends before a thread
 //!   starts an app, holds it for [`STARTING_APP_HOLD`]: a window of the
 //!   person's apps that maps while they type opens beneath the window their
 //!   keys go to and leaves the keyboard there (`mapping.rs`).
 
-use std::borrow::Cow;
+use std::{borrow::Cow, time::Instant};
 
 use fulcrum_wire::{
     NewId,
-    protocol::crowbar_windows_v1::{crowbar_windows_list_v1, crowbar_windows_op_v1, crowbar_windows_v1},
+    protocol::{
+        crowbar_windows_v1::{crowbar_windows_list_v1, crowbar_windows_op_v1, crowbar_windows_v1},
+        xdg_shell::xdg_toplevel,
+    },
 };
 
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
+    event_loop::TimerKey,
     identity::Identity,
     log,
     model::{
         ids::{ClientId, SurfaceId, parse_window_id, window_id},
+        window_actions::PendingClose,
         workspaces::WORKSPACES,
+        xdg::XdgRole,
     },
 };
 
 /// The version of `crowbar_windows_v1` Fulcrum speaks.
-pub(crate) const WINDOWS_VERSION: u32 = 2;
+pub(crate) const WINDOWS_VERSION: u32 = 3;
+
+/// The version from which a close is answered with what became of the
+/// window.
+const CLOSE_ANSWER_VERSION: u32 = 3;
 
 /// The most bytes of an app ID or a title a list gives.
 const MAX_LABEL_BYTES: usize = 512;
@@ -158,6 +173,12 @@ impl State {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_starting_app_hold(&mut self, hold: std::time::Duration) {
         self.window_actions.set_starting_app_hold(hold);
+    }
+
+    /// For the tests: how long a close waits on its window.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_close_wait(&mut self, wait: std::time::Duration) {
+        self.window_actions.set_close_wait(wait);
     }
 
     /// The person's own key went down and was sent to `focus`.
@@ -305,17 +326,107 @@ impl State {
         Ok(())
     }
 
-    fn make_windows_op(&mut self, client_id: ClientId, id: NewId) -> Result<u32, ProtocolError> {
+    fn make_windows_op(&mut self, client_id: ClientId, version: u32, id: NewId) -> Result<u32, ProtocolError> {
         if let Some(client) = self.client_mut(client_id) {
             client.create(
                 id,
                 Cow::Borrowed(crowbar_windows_op_v1::NAME),
                 Some(&crowbar_windows_op_v1::INFO),
-                WINDOWS_VERSION,
+                version,
                 ObjectKind::WindowsOp,
             )?;
         }
         Ok(id.0)
+    }
+
+    /// Asks a toplevel to close via `xdg_toplevel.close`.
+    pub(crate) fn close_toplevel(&mut self, surface: SurfaceId) {
+        let Some(xdg) = self.xdg_surface(surface) else {
+            return;
+        };
+        let XdgRole::Toplevel { object } = xdg.role else {
+            return;
+        };
+        let client_id = xdg.client;
+        log::debug!("window close requested surface={surface}");
+        if let Some(client) = self.client_mut(client_id) {
+            client.send(object, xdg_toplevel::Event::Close);
+        }
+    }
+
+    /// Holds a close's answer until its window goes, opens a dialog, or
+    /// has had its time.
+    fn wait_on_close(&mut self, client: ClientId, object: u32, window: SurfaceId) {
+        let number = self.window_actions.next_close();
+        let deadline = Instant::now() + self.window_actions.close_wait();
+        let timer = self.set_timer(deadline, TimerKey::CloseWait(number));
+        self.window_actions.wait_on_close(
+            number,
+            PendingClose {
+                client,
+                object,
+                window,
+                timer,
+            },
+        );
+    }
+
+    fn answer_close(&mut self, close: PendingClose, event: crowbar_windows_op_v1::Event) {
+        self.cancel_timer(close.timer);
+        let Some(client) = self.client_mut(close.client) else {
+            return;
+        };
+        if client
+            .objects
+            .get(&close.object)
+            .is_some_and(|object| matches!(object.kind, ObjectKind::WindowsOp))
+        {
+            client.send(close.object, event);
+        }
+    }
+
+    /// A client destroyed an action's answer object: a close waiting to be
+    /// answered on it is dropped, so that no later object with its ID hears
+    /// the answer.
+    pub(crate) fn windows_op_destroyed(&mut self, client: ClientId, object: u32) {
+        for close in self.window_actions.take_closes_answered_on(client, object) {
+            self.cancel_timer(close.timer);
+        }
+    }
+
+    /// A close's time ran out with its window still open and no dialog.
+    pub(crate) fn close_wait_over(&mut self, number: u64) {
+        let Some(close) = self.window_actions.take_close(number) else {
+            return;
+        };
+        log::info!("windows: {} is still open", window_id(close.window));
+        self.answer_close(close, crowbar_windows_op_v1::Event::StillOpen { dialog: None });
+    }
+
+    /// A window went: each close waiting on it is answered closed.
+    pub(crate) fn closing_window_went(&mut self, window: SurfaceId) {
+        for close in self.window_actions.take_closes_of(window) {
+            log::info!("windows: {} closed", window_id(window));
+            self.answer_close(close, crowbar_windows_op_v1::Event::Closed);
+        }
+    }
+
+    /// A window mapped with `parent` as its parent: each close waiting on
+    /// the parent is answered still open, with this dialog.
+    pub(crate) fn closing_window_opened(&mut self, parent: SurfaceId, dialog: SurfaceId) {
+        for close in self.window_actions.take_closes_of(parent) {
+            log::info!(
+                "windows: {} is still open, with dialog {}",
+                window_id(parent),
+                window_id(dialog)
+            );
+            self.answer_close(
+                close,
+                crowbar_windows_op_v1::Event::StillOpen {
+                    dialog: Some(window_id(dialog)),
+                },
+            );
+        }
     }
 
     fn answer_windows_op(&mut self, client_id: ClientId, object: u32, result: Result<(), (Refusal, &str)>) {
@@ -394,8 +505,8 @@ impl State {
     /// A thread is about to start an app: for a while, a window of the
     /// person's apps that maps while they type does not take their keyboard
     /// (`mapping.rs`). Answered done, locked or not: it changes no window.
-    fn starting_app(&mut self, client_id: ClientId, id: NewId) -> Result<(), ProtocolError> {
-        let object = self.make_windows_op(client_id, id)?;
+    fn starting_app(&mut self, client_id: ClientId, version: u32, id: NewId) -> Result<(), ProtocolError> {
+        let object = self.make_windows_op(client_id, version, id)?;
         let who = self
             .window_actions_thread(client_id)
             .unwrap_or_else(|| "the person".to_string());
@@ -409,13 +520,14 @@ impl State {
     pub(crate) fn windows_request(
         &mut self,
         client_id: ClientId,
+        version: u32,
         request: crowbar_windows_v1::Request,
     ) -> Result<(), ProtocolError> {
         use crowbar_windows_v1::Request;
         let (id, action) = match request {
             Request::Destroy => return Ok(()),
             Request::List { id } => return self.list_windows(client_id, id),
-            Request::StartingApp { id } => return self.starting_app(client_id, id),
+            Request::StartingApp { id } => return self.starting_app(client_id, version, id),
             Request::ShowWorkspace { id, workspace } => (id, Self::workspace_argument(workspace).map(Action::Show)),
             Request::MoveWindow { id, window, workspace } => (
                 id,
@@ -426,13 +538,21 @@ impl State {
             Request::FocusWindow { id, window } => (id, self.window_argument(&window).map(Action::Focus)),
             Request::CloseWindow { id, window } => (id, self.window_argument(&window).map(Action::Close)),
         };
-        let object = self.make_windows_op(client_id, id)?;
+        let object = self.make_windows_op(client_id, version, id)?;
+        let closing = match action {
+            Ok(Action::Close(window)) if version >= CLOSE_ANSWER_VERSION => Some(window),
+            _ => None,
+        };
         // Locked comes first: a locked desktop says nothing of its windows.
         let result = if self.locked() {
             Err(LOCKED)
         } else {
             action.and_then(|action| self.carry_out(client_id, action))
         };
+        if let (Ok(()), Some(window)) = (result, closing) {
+            self.wait_on_close(client_id, object, window);
+            return Ok(());
+        }
         self.answer_windows_op(client_id, object, result);
         Ok(())
     }

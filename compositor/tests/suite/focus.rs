@@ -75,7 +75,7 @@ fn a_dialog_of_a_window_without_the_keyboard_does_not_take_it() {
 }
 
 /// Opens a toplevel whose parent is set before its first commit.
-fn open_child(client: &mut Client, parent: &Toplevel) -> Toplevel {
+pub(super) fn open_child(client: &mut Client, parent: &Toplevel) -> Toplevel {
     use fulcrum_wire::protocol::{
         wayland::wl_surface,
         xdg_shell::{xdg_surface, xdg_wm_base},
@@ -116,7 +116,7 @@ fn open_child(client: &mut Client, parent: &Toplevel) -> Toplevel {
 }
 
 /// Closes a toplevel cleanly, destroying its xdg objects and surface.
-fn close_window(client: &mut Client, window: &Toplevel) {
+pub(super) fn close_window(client: &mut Client, window: &Toplevel) {
     client.request(window.toplevel, xdg_toplevel::Request::Destroy).unwrap();
     client
         .request(window.xdg_surface, xdg_surface::Request::Destroy)

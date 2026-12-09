@@ -10,7 +10,9 @@ use crate::error::ErrorKind;
 struct FakeWindows {
     list: Result<Answer<WindowList>, ActionError>,
     op: Result<Answer<()>, ActionError>,
+    close: Result<Answer<CloseOutcome>, ActionError>,
     seen: RefCell<Vec<WindowOp>>,
+    closed: RefCell<Vec<String>>,
     listed: RefCell<usize>,
 }
 
@@ -19,7 +21,9 @@ impl FakeWindows {
         Self {
             list: Ok(Answer::Done(sample_list())),
             op: Ok(op),
+            close: Ok(Answer::Done(CloseOutcome::Closed)),
             seen: RefCell::new(Vec::new()),
+            closed: RefCell::new(Vec::new()),
             listed: RefCell::new(0),
         }
     }
@@ -34,6 +38,11 @@ impl WindowsPort for FakeWindows {
     fn perform(&self, op: &WindowOp) -> Result<Answer<()>, ActionError> {
         self.seen.borrow_mut().push(op.clone());
         self.op.clone()
+    }
+
+    fn close(&self, window: &str) -> Result<Answer<CloseOutcome>, ActionError> {
+        self.closed.borrow_mut().push(window.to_string());
+        self.close.clone()
     }
 }
 
@@ -51,7 +60,7 @@ fn sample_list() -> WindowList {
     }
 }
 
-fn refused(reason: u32, message: &str) -> Answer<()> {
+fn refused<T>(reason: u32, message: &str) -> Answer<T> {
     Answer::Refused(Refusal {
         reason,
         message: message.into(),
@@ -89,15 +98,19 @@ fn each_action_sends_one_request_and_echoes_what_it_did() {
             .unwrap()
             .focused
     );
-    assert!(
+    assert_eq!(
         close_window(
             &port,
             &WindowsCloseArgs {
                 window: "0xffffffffffffffff".into()
             }
         )
-        .unwrap()
-        .asked_to_close
+        .unwrap(),
+        WindowCloseAnswer {
+            window: "0xffffffffffffffff".into(),
+            closed: true,
+            dialog: None
+        }
     );
     assert_eq!(
         *port.seen.borrow(),
@@ -108,11 +121,37 @@ fn each_action_sends_one_request_and_echoes_what_it_did() {
                 workspace: 9
             },
             WindowOp::FocusWindow { window: "0x1".into() },
-            WindowOp::CloseWindow {
-                window: "0xffffffffffffffff".into()
-            },
         ]
     );
+    assert_eq!(*port.closed.borrow(), vec!["0xffffffffffffffff".to_string()]);
+}
+
+#[test]
+fn a_close_says_whether_the_window_is_still_open_and_names_its_dialog() {
+    let args = WindowsCloseArgs { window: "0x2a".into() };
+    let mut port = FakeWindows::answering(Answer::Done(()));
+    port.close = Ok(Answer::Done(CloseOutcome::StillOpen {
+        dialog: Some("0x2b".into()),
+    }));
+    assert_eq!(
+        close_window(&port, &args).unwrap(),
+        WindowCloseAnswer {
+            window: "0x2a".into(),
+            closed: false,
+            dialog: Some("0x2b".into())
+        }
+    );
+    port.close = Ok(Answer::Done(CloseOutcome::StillOpen { dialog: None }));
+    assert_eq!(
+        close_window(&port, &args).unwrap(),
+        WindowCloseAnswer {
+            window: "0x2a".into(),
+            closed: false,
+            dialog: None
+        }
+    );
+    port.close = Ok(refused(crowbar_windows_op_v1::reason::TYPING, "the person is typing"));
+    assert_eq!(close_window(&port, &args).unwrap_err().kind, ErrorKind::Conflict);
 }
 
 #[test]

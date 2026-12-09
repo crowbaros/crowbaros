@@ -421,9 +421,9 @@ impl State {
             Request::AgentTreeBridge(request) => self.tree_bridge_request(client_id, id, version, request)?,
             Request::AgentTreeUpdate(request) => self.tree_update_request(client_id, id, request),
             Request::AgentTree(crowbar_agent_tree_v1::Request::Destroy) => self.agent_tree_request(client_id, id),
-            Request::Windows(request) => self.windows_request(client_id, request)?,
+            Request::Windows(request) => self.windows_request(client_id, version, request)?,
             Request::WindowsList(crowbar_windows_list_v1::Request::Destroy) => {}
-            Request::WindowsOp(crowbar_windows_op_v1::Request::Destroy) => {}
+            Request::WindowsOp(crowbar_windows_op_v1::Request::Destroy) => self.windows_op_destroyed(client_id, id),
             Request::ForeignToplevelList(list_id, request) => self.foreign_toplevel_list_request(list_id, request),
             Request::ForeignToplevelHandle(handle_id, request) => {
                 self.foreign_toplevel_handle_request(handle_id, request);

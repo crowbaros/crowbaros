@@ -237,6 +237,7 @@ fn every_described_action_dispatches_and_unknown_action_is_invalid_input() {
 
 struct FakeWindows {
     sent: std::cell::RefCell<Vec<windows::WindowOp>>,
+    closed: std::cell::RefCell<Vec<String>>,
 }
 
 impl WindowsPort for FakeWindows {
@@ -267,6 +268,13 @@ impl WindowsPort for FakeWindows {
     fn perform(&self, op: &windows::WindowOp) -> Result<windows::Answer<()>, ActionError> {
         self.sent.borrow_mut().push(op.clone());
         Ok(windows::Answer::Done(()))
+    }
+
+    fn close(&self, window: &str) -> Result<windows::Answer<windows::CloseOutcome>, ActionError> {
+        self.closed.borrow_mut().push(window.to_string());
+        Ok(windows::Answer::Done(windows::CloseOutcome::StillOpen {
+            dialog: Some("0x20".into()),
+        }))
     }
 }
 
@@ -445,6 +453,7 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
 fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_sending() {
     let port = FakeWindows {
         sent: Default::default(),
+        closed: Default::default(),
     };
     let fulcrum = SocketFulcrumBridge::disabled();
     let socket = PathBuf::from("/nonexistent/root-helper");
@@ -486,9 +495,21 @@ fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_send
     assert_eq!(out, json!({"window": "0x2", "focused": true}));
     assert_eq!(format_human(id, &out), "0x2 has the keyboard.");
     let (id, out) = run_json_in("windows", "close", json!({"window": "0x1f"}), &ctx).unwrap();
-    assert_eq!(out, json!({"window": "0x1f", "asked_to_close": true}));
-    assert_eq!(format_human(id, &out), "Asked 0x1f to close.");
-    assert_eq!(port.sent.borrow().len(), 4);
+    assert_eq!(out, json!({"window": "0x1f", "closed": false, "dialog": "0x20"}));
+    assert_eq!(
+        format_human(id, &out),
+        "0x1f is still open: its app opened 0x20, which may ask something, such as whether to save."
+    );
+    assert_eq!(
+        format_human(id, &json!({"window": "0x1f", "closed": false})),
+        "0x1f is still open: its app may be asking something in the window, such as whether to save."
+    );
+    assert_eq!(
+        format_human(id, &json!({"window": "0x1f", "closed": true})),
+        "0x1f closed."
+    );
+    assert_eq!(port.sent.borrow().len(), 3);
+    assert_eq!(*port.closed.borrow(), vec!["0x1f".to_string()]);
 
     for (thing, act, args) in [
         ("windows", "list", json!({"all": true})),
@@ -509,7 +530,8 @@ fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_send
         let err = run_json_in(thing, act, args.clone(), &ctx).unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidInput, "{thing} {act} {args}");
     }
-    assert_eq!(port.sent.borrow().len(), 4, "bad input must send nothing");
+    assert_eq!(port.sent.borrow().len(), 3, "bad input must send nothing");
+    assert_eq!(port.closed.borrow().len(), 1, "bad input must close nothing");
 }
 
 #[test]

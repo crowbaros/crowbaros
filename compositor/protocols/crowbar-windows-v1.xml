@@ -42,9 +42,12 @@
     Version 2 adds starting_app, which the `crowbar` command sends before a
     thread starts an app, so that a window of the person's apps that opens
     while the person types never takes their keyboard.
+
+    Version 3 answers a close with what became of the window: closed, or
+    still_open, with the dialog its app opened if it opened one.
   </description>
 
-  <interface name="crowbar_windows_v1" version="2">
+  <interface name="crowbar_windows_v1" version="3">
     <description summary="arrange the person's windows and workspaces">
       Each request makes an object that is answered exactly once. Window IDs
       are Fulcrum's stable IDs (0x...), as the desktop context gives them.
@@ -87,6 +90,14 @@
       <description summary="ask a window to close">
         Sends the window xdg_toplevel.close, as Super+W does. The app may
         ask the person first, or refuse.
+
+        Before version 3, Fulcrum answers done once it has asked. From
+        version 3 it watches the window for a short while (Fulcrum's README
+        says how long) and answers closed when the window goes,
+        still_open with a dialog's ID when the app opens a window whose
+        parent is this one, or still_open with no dialog when the time runs
+        out first. The app may then be asking something inside the window,
+        such as whether to save.
       </description>
       <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>
       <arg name="window" type="string"/>
@@ -152,9 +163,10 @@
     </request>
   </interface>
 
-  <interface name="crowbar_windows_op_v1" version="1">
+  <interface name="crowbar_windows_op_v1" version="3">
     <description summary="the answer to one action">
-      Fulcrum sends done or refused exactly once.
+      Fulcrum sends exactly one of done, refused, closed, or still_open.
+      closed and still_open answer close_window alone, from version 3.
     </description>
 
     <enum name="reason">
@@ -175,6 +187,21 @@
       </description>
       <arg name="reason" type="uint"/>
       <arg name="message" type="string"/>
+    </event>
+
+    <event name="closed" since="3">
+      <description summary="the window closed">
+        The window asked to close went away.
+      </description>
+    </event>
+
+    <event name="still_open" since="3">
+      <description summary="the window is still open">
+        The window asked to close is still open. dialog is the ID of a
+        window its app opened with it as the parent, or null when none
+        opened.
+      </description>
+      <arg name="dialog" type="string" allow-null="true"/>
     </event>
 
     <request name="destroy" type="destructor">

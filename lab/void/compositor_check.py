@@ -1309,8 +1309,8 @@ def check_window_actions(ev, qmp):
         # The probe does not close when asked; Fulcrum logs that it asked.
         asked = ev.compositor_log().count("window close requested")
         code, reply, out = crowbar(f"windows close {one_id}")
-        ev.check("crowbar windows close asks the window to close, as its own close would",
-                 code == 0 and reply.get("asked_to_close") is True
+        ev.check("crowbar windows close asks the window to close, and says it is still open",
+                 code == 0 and reply.get("closed") is False and "dialog" not in reply
                  and ev.compositor_log().count("window close requested") == asked + 1, out)
 
         bad_code, _, bad_out = crowbar("workspaces show 10")

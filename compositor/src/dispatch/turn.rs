@@ -75,6 +75,7 @@ impl State {
                 TimerKey::HumanHoldCheck => self.human_hold_timer_expired(),
                 TimerKey::AskDwell(generation) => self.ask_dwell_timer(generation),
                 TimerKey::AskProgress(generation) => self.ask_progress_timer(generation),
+                TimerKey::CloseWait(number) => self.close_wait_over(number),
                 TimerKey::TreeWait(surface) => self.tree_wait_timer(surface),
                 TimerKey::TreeIdle(surface) => self.tree_idle_timer(surface),
                 TimerKey::VirtualInput(queue) => self.virtual_input_timer(queue),
