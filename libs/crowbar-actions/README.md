@@ -533,9 +533,10 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   `crowbar_vendor_apps`, with the answers' types from
   `crowbar_actions::vendor_apps`.
 
-## Parity test (extending for new pages and apps)
+## Parity rules (extending for new pages and apps)
 
-[`tests/suite/parity.rs`](tests/suite/parity.rs) enforces [ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)
+The parity rules in [`xtask/src/parity.rs`](../../xtask/src/parity.rs)
+enforce [ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)
 across every app and Base's launcher: the `src` directory of each `apps/*`
 member of the root workspace, read from the root `Cargo.toml`, and
 `base/launcher/src`. A new app is scanned from the day it joins the
@@ -548,9 +549,14 @@ installs, removes, and updates Void packages only through
 `crowbar_actions::software`, never spawning a terminal, `sudo`, or its own
 repository `xbps-query` calls.
 
-One table — `COVERED_SURFACES` in [`tests/suite/parity.rs`](tests/suite/parity.rs) — lists
-every covered page or app and the actions that own it. `every_action_id_is_covered_by_a_parity_rule`
-fails if any variant in `ActionId::ALL` has no entry in `COVERED_SURFACES`.
+One table, `COVERED_SURFACES` in `xtask/src/parity.rs`, lists every covered
+page or app and the actions that own it. A rule names its actions as the
+variants of `ActionId`, each by its name in a string, as
+`actions: &["PowerGet", "PowerSet"]`. The check reads the variants from this
+crate's source, where `src/describe/mod.rs` declares the enum, and fails
+when a variant has no rule in `COVERED_SURFACES` or a rule names an action
+that is no variant. `xtask` links no crate of the desktop, so the rules read
+this crate and never build it.
 
 When a later slice moves another page or app onto `crowbar-actions` (displays,
 default apps, sound, network, Bluetooth, apps, windows/workspaces, services,
@@ -558,26 +564,30 @@ or software):
 
 1. Add the new `ActionId` variants to `src/describe/` and `src/dispatch/`,
    and their flags and help to `cli/src/`.
-2. Append one `ParityRule` entry to `COVERED_SURFACES` in `tests/suite/parity.rs`:
+2. Append one `ParityRule` entry to `COVERED_SURFACES` in
+   `xtask/src/parity.rs`:
    - `surface`: the page or app name;
-   - `actions`: the new `ActionId` slice;
+   - `actions`: the names of the new `ActionId` variants;
    - `required_calls`: the production source file(s) and `crowbar_actions::...`
      call/watcher token(s) that must remain present;
    - `forbidden_writes`: `(scan, forbidden_tokens)` pairs naming the
      setting filenames, lockfiles, bridge op names, or external commands that
-     must not appear in production Rust code (`#[cfg(test)]` modules and
-     comments are stripped automatically), with `Scan::EveryDesktopSurface`
-     for every app and the launcher or `Scan::Only` for named paths;
-   - `forbidden_files`: any deleted legacy module paths that must not return.
-3. Run `cargo test --locked --test suite parity` in `libs/crowbar-actions/`.
+     must not appear in production Rust code (test code and comments are not
+     read), with `Scan::EveryDesktopSurface` for every app and the launcher
+     or `Scan::Only` for named paths;
+   - `forbidden_files`: any deleted legacy module paths that must not return;
+   - `only_options`: a file that still runs a command itself, and the only
+     command-line options its production source may spell.
+3. Run `cargo test --locked -p xtask` from the repository root. CI's
+   `Guardrails` job runs it on every change to code.
 
-A bypass that stays for now is an entry in `EXCEPTIONS`, which names the app,
-the rule it trips, the file, the token, and what the file does with code of
-its own. Theme Studio applies a theme and cycles a background through
-`crowbar-theme` itself, and Lever Settings' fixtures spell a shipped recipe's
-path. `every_exception_still_excuses_a_bypass` fails when an exception no
-longer matches anything, so a bypass that is fixed takes its exception with
-it.
+A bypass that stays for now is an entry in `EXCEPTIONS`, beside the rules,
+which names the app, the rule it trips, the file, the token, and what the
+file does with code of its own. Viewer saves the image the person is viewing
+as the custom wallpaper with a writer of its own, and Studio Settings'
+Default Apps page reads desktop entries with a reader of its own. The check
+fails when an exception no longer matches anything, so a bypass that is
+fixed takes its exception with it.
 
 ## Appearance files and reduced motion
 
