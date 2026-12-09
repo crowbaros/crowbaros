@@ -14,7 +14,9 @@
 //! 1. `surface`: the page or app covered;
 //! 2. `actions`: the variants of `crowbar-actions`' `ActionId` covering it,
 //!    by name;
-//! 3. `required_calls`: the production file(s) that must call `crowbar_actions`;
+//! 3. `required_calls`: the production file(s) that must call
+//!    `crowbar-actions`, each with the functions it must call, by their
+//!    full paths;
 //! 4. `forbidden_writes`: `(scan, forbidden_tokens)` pairs catching direct file
 //!    writes, bridge ops, or shell commands in production Rust source
 //!    (non-`#[cfg(test)]`), across every desktop surface or in named paths;
@@ -34,14 +36,21 @@
 //! A forbidden token is spelled where a string literal holds it, as the
 //! source has the literal between and with its quotes, or where the code
 //! itself is the token, whatever space stands between its parts. A name at
-//! either end of a token may be the end or the start of a longer one. A
-//! required call is found in the code alone. Comments and test code are not
-//! read.
+//! either end of a token may be the end or the start of a longer one.
+//! Comments and test code are not read.
+//!
+//! A required call is a call ([`makes_call`]): the function's path, as it
+//! is written in full or through a `use` of the file that brings the
+//! function, its module, or a name for either into scope, followed by its
+//! arguments, or handed alone as an argument of another call that makes
+//! it. A `use` item calls nothing, so a file that keeps its import and
+//! drops the call fails the rule.
 
 use std::{collections::BTreeSet, path::Path};
 
 use crate::{
     manifests,
+    modules::use_tree_imports,
     source::{Token, code_tokens, group_end, item_end, read_code, read_sources, spells},
 };
 
@@ -53,7 +62,9 @@ struct ParityRule {
     /// The variants of `crowbar-actions`' `ActionId` that cover this surface.
     actions: &'static [&'static str],
     /// `(repo_relative_file, required_calls)` proving the surface delegates
-    /// to `crowbar-actions` in production code.
+    /// to `crowbar-actions` in production code: each the full path of a
+    /// function, or of a value a function is given, that the file's code
+    /// must call or hand on ([`makes_call`]).
     required_calls: &'static [(&'static str, &'static [&'static str])],
     /// `(scan, forbidden_tokens)` pairs scanned across production
     /// (non-`#[cfg(test)]`) Rust source.
@@ -186,9 +197,15 @@ const COVERED_SURFACES: &[ParityRule] = &[
         required_calls: &[
             (
                 "apps/studio-settings/src/pages/appearance.rs",
-                &["crowbar_actions::appearance"],
+                &[
+                    "crowbar_actions::appearance::load_preferences",
+                    "crowbar_actions::appearance::save_checked",
+                ],
             ),
-            ("apps/studio-settings/src/main.rs", &["AppearanceWatcher"]),
+            (
+                "apps/studio-settings/src/main.rs",
+                &["crowbar_actions::watch::AppearanceWatcher::spawn_with"],
+            ),
         ],
         forbidden_writes: &[
             (
@@ -224,8 +241,14 @@ const COVERED_SURFACES: &[ParityRule] = &[
         surface: "Studio Settings — Input",
         actions: &["InputGet", "InputSet"],
         required_calls: &[
-            ("apps/studio-settings/src/pages/input.rs", &["crowbar_actions::input"]),
-            ("apps/studio-settings/src/main.rs", &["InputWatcher"]),
+            (
+                "apps/studio-settings/src/pages/input.rs",
+                &["crowbar_actions::input::get_with", "crowbar_actions::input::set_with"],
+            ),
+            (
+                "apps/studio-settings/src/main.rs",
+                &["crowbar_actions::watch::InputWatcher::spawn_with"],
+            ),
         ],
         forbidden_writes: &[
             (
@@ -256,8 +279,14 @@ const COVERED_SURFACES: &[ParityRule] = &[
         surface: "Studio Settings — Power",
         actions: &["PowerGet", "PowerSet"],
         required_calls: &[
-            ("apps/studio-settings/src/pages/power.rs", &["crowbar_actions::power"]),
-            ("apps/studio-settings/src/main.rs", &["PowerWatcher"]),
+            (
+                "apps/studio-settings/src/pages/power.rs",
+                &["crowbar_actions::power::get_with", "crowbar_actions::power::set_with"],
+            ),
+            (
+                "apps/studio-settings/src/main.rs",
+                &["crowbar_actions::watch::PowerWatcher::spawn_with"],
+            ),
         ],
         forbidden_writes: &[
             (
@@ -288,7 +317,13 @@ const COVERED_SURFACES: &[ParityRule] = &[
         surface: "The shell's launcher",
         actions: &["AppsList", "AppsStart"],
         required_calls: &[
-            ("apps/shell/src/catalog.rs", &["crowbar_actions::apps"]),
+            (
+                "apps/shell/src/catalog.rs",
+                &[
+                    "crowbar_actions::apps::discover_personal_and_system",
+                    "crowbar_actions::apps::merge_entries",
+                ],
+            ),
             (
                 "apps/shell/src/launcher_client.rs",
                 &["crowbar_actions::apps::launch_desktop_at"],
@@ -340,8 +375,8 @@ const COVERED_SURFACES: &[ParityRule] = &[
         required_calls: &[(
             "apps/studio-settings/src/storage.rs",
             &[
-                "crowbar_actions::snapshots::create(",
-                "crowbar_actions::snapshots::restore(",
+                "crowbar_actions::snapshots::create",
+                "crowbar_actions::snapshots::restore",
             ],
         )],
         forbidden_writes: &[(
@@ -357,7 +392,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
         // Quick Settings delegates via Base's launcher so the shell stays off the root helper socket.
         required_calls: &[(
             "base/launcher/src/quick_controls.rs",
-            &["crowbar_actions::power::run_act("],
+            &["crowbar_actions::power::run_act"],
         )],
         forbidden_writes: &[(
             Scan::Only(&["apps/shell/src", "base/launcher/src"]),
@@ -385,17 +420,19 @@ const COVERED_SURFACES: &[ParityRule] = &[
             (
                 "apps/software/src/transactions.rs",
                 &[
-                    "use crowbar_actions::",
-                    "software::search(",
-                    "software::show(",
-                    "software::install_at(",
-                    "software::remove_at(",
-                    "software::update_at(",
+                    "crowbar_actions::software::search",
+                    "crowbar_actions::software::show",
+                    "crowbar_actions::software::install_at",
+                    "crowbar_actions::software::remove_at",
+                    "crowbar_actions::software::update_at",
                 ],
             ),
             (
                 "apps/software/src/lib.rs",
-                &["InventoryQuery::Installed", "InventoryQuery::InstalledByHand"],
+                &[
+                    "crowbar_actions::software::InventoryQuery::Installed",
+                    "crowbar_actions::software::InventoryQuery::InstalledByHand",
+                ],
             ),
         ],
         forbidden_writes: &[
@@ -440,11 +477,11 @@ const COVERED_SURFACES: &[ParityRule] = &[
         required_calls: &[(
             "apps/software/src/transactions.rs",
             &[
-                "vendor_apps::list(",
-                "vendor_apps::show(",
-                "vendor_apps::install_at(",
-                "vendor_apps::update_at(",
-                "vendor_apps::remove_at(",
+                "crowbar_vendor_apps::list",
+                "crowbar_vendor_apps::show",
+                "crowbar_vendor_apps::install_at",
+                "crowbar_vendor_apps::update_at",
+                "crowbar_vendor_apps::remove_at",
             ],
         )],
         forbidden_writes: &[(
@@ -466,8 +503,8 @@ const COVERED_SURFACES: &[ParityRule] = &[
         required_calls: &[(
             "apps/monitor/src/services.rs",
             &[
-                "crowbar_actions::services::list(",
-                "crowbar_actions::services::run_act_at(",
+                "crowbar_actions::services::list",
+                "crowbar_actions::services::run_act_at",
             ],
         )],
         forbidden_writes: &[
@@ -494,8 +531,8 @@ const COVERED_SURFACES: &[ParityRule] = &[
         required_calls: &[(
             "base/launcher/src/person_state.rs",
             &[
-                "crowbar_actions::appearance::apply_theme(",
-                "crowbar_actions::appearance::cycle_background(",
+                "crowbar_actions::appearance::apply_theme",
+                "crowbar_actions::appearance::cycle_background",
             ],
         )],
         forbidden_writes: &[],
@@ -657,10 +694,130 @@ fn spells_token(file: &ReadFile, token: &str, code: &[Token]) -> bool {
     file.strings.contains(token) || written_in(file, code)
 }
 
-/// Whether the production code of `file` makes `call`. A call named only
-/// inside a string is not a call.
+/// The names of the path `tokens` are, where they are a path and nothing
+/// else.
+fn path_names(tokens: &[Token]) -> Option<Vec<&str>> {
+    let mut names = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Token::Ident(name) if index % 2 == 0 => names.push(name.as_str()),
+            Token::PathSep if index % 2 == 1 => {}
+            _ => return None,
+        }
+    }
+    (tokens.len() % 2 == 1).then_some(names)
+}
+
+/// The `use` items among `code`: where each starts and ends, and every name
+/// they bring into scope with the full path it stands for.
+type UseItems = (Vec<(usize, usize)>, Vec<(Vec<String>, String)>);
+
+fn use_items(code: &[Token]) -> UseItems {
+    let mut items = Vec::new();
+    let mut imports = Vec::new();
+    let mut at = 0;
+    while at < code.len() {
+        if !spells(&code[at..], &["use"]) {
+            at += 1;
+            continue;
+        }
+        let end = code[at..]
+            .iter()
+            .position(|token| *token == Token::Punct(';'))
+            .map_or(code.len(), |offset| at + offset);
+        use_tree_imports(&code[at + 1..end], &[], &mut imports);
+        items.push((at, end));
+        at = end + 1;
+    }
+    (items, imports)
+}
+
+/// Whether the production code of `file` makes `call`, the full path of a
+/// function. The path is written in full, or from a name a `use` item of
+/// the file brings into scope: the function, its module, or another name
+/// for either. It is a call where its arguments follow it, with or without
+/// the types it is called with, or where it is handed alone as an argument
+/// of a call, which is how a function is given to the one that calls it and
+/// a value to the one that asks with it. A path inside a `use` item, a
+/// string, a comment, or test code is no call.
 fn makes_call(file: &ReadFile, call: &str) -> bool {
-    written_in(file, &code_tokens(call))
+    let wanted = code_tokens(call);
+    let Some(wanted) = path_names(&wanted) else {
+        return false;
+    };
+    let code = &file.code;
+    let (items, imports) = use_items(code);
+    let mut open: Vec<usize> = Vec::new();
+    let mut at = 0;
+    while let Some(token) = code.get(at) {
+        match token {
+            Token::Punct('(' | '[' | '{') => open.push(at),
+            Token::Punct(')' | ']' | '}') => {
+                open.pop();
+            }
+            Token::Ident(first)
+                if starts_a_path(code, at) && !items.iter().any(|&(from, to)| from <= at && at < to) =>
+            {
+                let mut written = vec![first.as_str()];
+                let mut end = at + 1;
+                while let [Token::PathSep, Token::Ident(next), ..] = &code[end..] {
+                    written.push(next);
+                    end += 2;
+                }
+                let stands_for = imports.iter().find(|(_, name)| name == first);
+                let meant: Vec<&str> = match stands_for {
+                    Some((full, _)) => full
+                        .iter()
+                        .map(String::as_str)
+                        .chain(written[1..].iter().copied())
+                        .collect(),
+                    None => written,
+                };
+                let called = matches!(
+                    &code[end..],
+                    [Token::Punct('('), ..] | [Token::PathSep, Token::Punct('<'), ..]
+                );
+                if meant == wanted && (called || is_handed_on(code, open.last().copied(), at, end)) {
+                    return true;
+                }
+                at = end;
+                continue;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    false
+}
+
+/// Whether the name at `at` starts a path: no `::` joins it to a name or to
+/// a list of types before it.
+fn starts_a_path(code: &[Token], at: usize) -> bool {
+    match at.checked_sub(1).map(|before| &code[before]) {
+        Some(Token::PathSep) => !matches!(
+            at.checked_sub(2).map(|before| &code[before]),
+            Some(Token::Ident(_) | Token::Punct('>'))
+        ),
+        _ => true,
+    }
+}
+
+/// Whether the path written from `start` to `end` is handed alone as an
+/// argument of a call: it is all there is between two of the commas, or the
+/// parentheses, of arguments that follow a function's name. The arguments
+/// of a macro are not a call's.
+fn is_handed_on(code: &[Token], opened: Option<usize>, start: usize, end: usize) -> bool {
+    let Some(opened) = opened else {
+        return false;
+    };
+    let of_a_call = code[opened] == Token::Punct('(')
+        && matches!(
+            opened.checked_sub(1).map(|before| &code[before]),
+            Some(Token::Ident(_) | Token::Punct('>'))
+        );
+    of_a_call
+        && (start == opened + 1 || code[start - 1] == Token::Punct(','))
+        && matches!(code.get(end), Some(Token::Punct(')' | ',')))
 }
 
 /// What `rule` finds wrong in `repo`: the violations no exception can
@@ -1027,7 +1184,7 @@ mod tests {
         let commented = "// crowbar_actions::services::list()\nfn list() {}\n";
         let tested =
             "fn list() {}\n#[cfg(test)]\nmod tests { fn t() { let _ = crowbar_actions::services::list(); } }\n";
-        let call = "crowbar_actions::services::list(";
+        let call = "crowbar_actions::services::list";
         assert!(makes_call(&read(delegating), call));
         assert!(makes_call(
             &read("fn list() { let _ = crowbar_actions :: services\n    :: list (); }\n"),
@@ -1038,8 +1195,133 @@ mod tests {
         assert!(!makes_call(&read(commented), call));
         assert!(!makes_call(&read(tested), call));
         let strings = read("let a = \"one\"; let b = \"two\";");
-        assert!(makes_call(&strings, "let a =") && makes_call(&strings, "; let b ="));
-        assert!(!makes_call(&strings, "one") && !makes_call(&strings, "two"));
+        assert!(writes(&strings, "let a =") && writes(&strings, "; let b ="));
+        assert!(!writes(&strings, "one") && !writes(&strings, "two"));
+    }
+
+    #[test]
+    fn an_import_is_no_call_and_a_call_is_found_through_the_use_that_names_it() {
+        let save = "crowbar_actions::appearance::save_checked";
+        let imported = concat!(
+            "use crowbar_actions::appearance::{\n    self, AppearancePaths, NoAnimations, save_checked,\n};\n",
+            "pub use crowbar_actions::appearance::save_checked as save;\n",
+            "fn save_draft(paths: &AppearancePaths) { let _ = write_it_here(paths, &NoAnimations); }\n",
+        );
+        assert!(
+            writes(&read(imported), "crowbar_actions::appearance") && writes(&read(imported), "save_checked"),
+            "the tokens of the path are in the file, in its `use` items"
+        );
+        assert!(!makes_call(&read(imported), save), "a `use` item calls nothing");
+
+        for calls in [
+            "fn save() { let _ = crowbar_actions::appearance::save_checked(&paths, &draft); }\n",
+            "fn save() { let _ = ::crowbar_actions::appearance::save_checked(&paths, &draft); }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = appearance::save_checked(&paths, &draft); }\n",
+            "use crowbar_actions::appearance::{self, AppearancePaths};\nfn save() { let _ = appearance::save_checked(&paths); }\n",
+            "use crowbar_actions::{ErrorKind, appearance};\nfn save() { let _ = appearance\n    :: save_checked (&paths); }\n",
+            "use crowbar_actions::appearance as look;\nfn save() { let _ = look::save_checked(&paths); }\n",
+            "use crowbar_actions::appearance::save_checked;\nfn save() { let _ = save_checked(&paths); }\n",
+            "use crowbar_actions::appearance::{AppearancePaths, save_checked as save_all};\nfn save() { let _ = save_all(&paths); }\n",
+            "use crowbar_actions as actions;\nfn save() { let _ = actions::appearance::save_checked(&paths); }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = appearance::save_checked::<NoAnimations>(&paths); }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = guarded(&paths, appearance::save_checked); }\n",
+            "fn save() { let _ = guarded(crowbar_actions::appearance::save_checked); }\n",
+            "fn save() { let _ = guarded::<Paths>(crowbar_actions::appearance::save_checked, &paths); }\n",
+            "fn save() { fn inner() { use crowbar_actions::appearance; appearance::save_checked(&paths); } inner(); }\n",
+        ] {
+            assert!(makes_call(&read(calls), save), "{calls}");
+        }
+
+        for calls_nothing in [
+            "use crowbar_actions::appearance::save_checked;\nfn save() {}\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = appearance::save_checked; }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = (appearance::save_checked, 1); }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = [appearance::save_checked]; }\n",
+            "use crowbar_actions::appearance;\nfn save() { log!(\"{:?}\", appearance::save_checked); }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = appearance::save_checked_later(&paths); }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = appearance::load(&paths); }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = guarded(appearance::save_checked.clone()); }\n",
+            "use crowbar_actions::appearance;\nfn save() { let _ = my::appearance::save_checked(&paths); }\n",
+            "mod appearance;\nfn save() { let _ = appearance::save_checked(&paths); }\n",
+            "use crate::appearance;\nfn save() { let _ = appearance::save_checked(&paths); }\n",
+            "use crowbar_theme::appearance;\nfn save() { let _ = appearance::save_checked(&paths); }\n",
+            "fn save() { let _ = save_checked(&paths); }\n",
+            "fn save(appearance: &Appearance) { let _ = appearance.save_checked(&paths); }\n",
+            "fn save() -> &'static str { \"crowbar_actions::appearance::save_checked(\" }\n",
+            "// crowbar_actions::appearance::save_checked(&paths)\nfn save() {}\n",
+            "fn save() {}\n#[cfg(test)]\nmod tests { fn t() { crowbar_actions::appearance::save_checked(&paths); } }\n",
+        ] {
+            assert!(!makes_call(&read(calls_nothing), save), "{calls_nothing}");
+        }
+
+        assert!(!makes_call(
+            &read("fn save() { crowbar_actions::appearance::save_checked(); }\n"),
+            "save_checked("
+        ));
+        assert!(!makes_call(&read("fn save() { save_checked(); }\n"), ""));
+    }
+
+    #[test]
+    fn every_required_call_is_the_full_path_of_a_function() {
+        for rule in COVERED_SURFACES {
+            for (file, calls) in rule.required_calls {
+                assert!(!calls.is_empty(), "[{}] {file} is asked for no call", rule.surface);
+                for call in *calls {
+                    let tokens = code_tokens(call);
+                    let names = path_names(&tokens);
+                    assert!(
+                        names.as_ref().is_some_and(|names| names.len() >= 2),
+                        "[{}] {call:?} is not the path of a function in a crate",
+                        rule.surface
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_surface_that_keeps_its_import_and_drops_its_call_fails_its_rule() {
+        let mut fake = FakeRepo::new();
+        let page = "apps/studio-settings/src/pages/appearance.rs";
+        let delegating = concat!(
+            "use crowbar_actions::appearance::{self, AppearancePaths, NoAnimations};\n",
+            "fn load(paths: &AppearancePaths) { let _ = appearance::load_preferences(paths); }\n",
+            "fn save(paths: &AppearancePaths) { let _ = appearance::save_checked(paths, &NoAnimations); }\n",
+        );
+        fake.write(page, delegating);
+        fake.write(
+            "apps/studio-settings/src/main.rs",
+            "use crowbar_actions::watch::{AppearanceWatcher, WatchHandle};\nfn watch() { let _ = AppearanceWatcher::spawn_with(paths, |_| true); }\n",
+        );
+        for app in &FAKE_APPS[1..] {
+            fake.write(&format!("{app}/src/main.rs"), "fn main() {}\n");
+        }
+        fake.write(&format!("{LAUNCHER_SOURCE}/app.rs"), "pub fn run() {}\n");
+        let rule = rule_for("AppearanceSet");
+        assert_eq!(fake.check(rule), Vec::<String>::new());
+
+        fake.write(
+            page,
+            &delegating.replace("appearance::save_checked(paths, &NoAnimations)", "write_it_here(paths)"),
+        );
+        assert_eq!(
+            fake.check(rule),
+            [
+                "[Studio Settings — Appearance] apps/studio-settings/src/pages/appearance.rs must delegate through crowbar-actions (missing 'crowbar_actions::appearance::save_checked')"
+            ]
+        );
+
+        fake.write(page, delegating);
+        fake.write(
+            "apps/studio-settings/src/main.rs",
+            "use crowbar_actions::watch::{AppearanceWatcher, WatchHandle};\nfn watch() -> Option<AppearanceWatcher> { None }\n",
+        );
+        assert_eq!(
+            fake.check(rule),
+            [
+                "[Studio Settings — Appearance] apps/studio-settings/src/main.rs must delegate through crowbar-actions (missing 'crowbar_actions::watch::AppearanceWatcher::spawn_with')"
+            ]
+        );
     }
 
     #[test]
@@ -1269,7 +1551,7 @@ mod tests {
         assert!(
             violations
                 .iter()
-                .any(|v| v.contains("crowbar_actions::appearance::apply_theme(")),
+                .any(|v| v.contains("crowbar_actions::appearance::apply_theme")),
             "the theme rule must fail when the launcher stops calling crowbar-actions: {violations:?}"
         );
 
@@ -1895,7 +2177,8 @@ pub fn real_code(given: &str) -> &str {
         assert!(
             violations
                 .iter()
-                .any(|v| v.contains("must delegate through crowbar-actions (missing 'software::search(')")),
+                .any(|v| v
+                    .contains("must delegate through crowbar-actions (missing 'crowbar_actions::software::search')")),
             "a function named and not called is no call: {violations:?}"
         );
     }
@@ -2002,7 +2285,10 @@ pub fn real_code(given: &str) -> &str {
         fake.write(&format!("{source}/inventory.rs"), inventory);
         let violations = fake.unexcused(rule);
         assert_eq!(violations.len(), 3, "{violations:?}");
-        for missing in ["'InventoryQuery::Installed'", "'InventoryQuery::InstalledByHand'"] {
+        for missing in [
+            "'crowbar_actions::software::InventoryQuery::Installed'",
+            "'crowbar_actions::software::InventoryQuery::InstalledByHand'",
+        ] {
             assert!(
                 violations
                     .iter()
