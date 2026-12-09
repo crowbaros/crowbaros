@@ -174,7 +174,8 @@ impl AgentController {
     }
 
     pub(crate) fn composer_placeholder(&self) -> String {
-        self.asks.composer_placeholder(&self.state)
+        self.asks
+            .composer_placeholder(&self.state, self.composer.has_current_quotes(&self.state))
     }
 
     /// Pure read-only calculation of the open slash menu, if any.

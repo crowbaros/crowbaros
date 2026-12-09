@@ -441,6 +441,8 @@ pub(crate) enum AgentIntent {
     },
     /// Remove a staged quote card from the current thread.
     RemoveQuote(u64),
+    /// Remove all staged quote cards from the current thread.
+    ClearQuotes,
 }
 
 /// What the shell asks of Fulcrum for YOLO mode and a thread's root

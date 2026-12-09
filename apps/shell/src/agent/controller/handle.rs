@@ -541,6 +541,7 @@ impl AgentController {
                 self.composer
                     .add_quote(&self.state, preview, markdown, is_code, code_language, comment);
                 self.state.clear_error();
+                self.asks.sync_composer_placeholder(&self.state, true, &mut effects);
                 effects.push(AgentEffect::SyncAgentView);
                 effects.push(AgentEffect::NotifyDrawer);
             }
@@ -552,6 +553,16 @@ impl AgentController {
             }
             AgentIntent::RemoveQuote(id) => {
                 if self.composer.remove_quote(&self.state, id) {
+                    let has_quotes = self.composer.has_current_quotes(&self.state);
+                    self.asks
+                        .sync_composer_placeholder(&self.state, has_quotes, &mut effects);
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
+            AgentIntent::ClearQuotes => {
+                if self.composer.clear_quotes(&self.state) {
+                    self.asks.sync_composer_placeholder(&self.state, false, &mut effects);
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::NotifyDrawer);
                 }

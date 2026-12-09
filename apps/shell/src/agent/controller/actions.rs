@@ -43,7 +43,7 @@ impl AgentController {
         match action {
             ThreadAction::List => {
                 self.asks.put_away(&mut self.composer.drafts);
-                self.asks.sync_composer_placeholder(&self.state, effects);
+                self.asks.sync_composer_placeholder(&self.state, false, effects);
                 self.composer.active_unsent = None;
                 self.state.enter_list_view();
                 self.in_hand.leave_thread();

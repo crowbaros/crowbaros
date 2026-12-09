@@ -1352,11 +1352,15 @@ impl AgentSurface {
         } else if let Some(stop_btn) = stop_control {
             stop_btn.into_any_element()
         } else {
+            let quote_count = controller.staged_quotes.len();
+            let show_quote_pill = can_send && quote_count > 0;
             div()
                 .id("send-agent-message")
                 .relative()
                 .flex_none()
-                .size(px(style::CONTROL))
+                .h(px(style::CONTROL))
+                .when(show_quote_pill, |btn| btn.pl(px(12.)).pr(px(10.)).gap(px(5.)))
+                .when(!show_quote_pill, |btn| btn.w(px(style::CONTROL)))
                 .rounded_full()
                 .flex()
                 .items_center()
@@ -1365,7 +1369,13 @@ impl AgentSurface {
                     btn.bg(rgb(p.accent))
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
-                        .child(icon("arrow-up", p.on_accent, 16.))
+                        .when(show_quote_pill, |btn| {
+                            btn.text_size(px(style::SMALL))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.on_accent))
+                                .child(format!("Send {quote_count}"))
+                        })
+                        .child(icon("arrow-up", p.on_accent, if show_quote_pill { 14. } else { 16. }))
                 })
                 .when(!can_send, |btn| {
                     btn.bg(rgb(style::mix(field_fill(p), p.line, 0.5)))
@@ -1417,7 +1427,6 @@ impl AgentSurface {
                         .filter(|_| docked_ask_visible(self.picker_open, controller.share_menu.is_some())),
                     |d, ask| d.child(self.pending_ask_panel(controller, ask, p, cx)),
                 )
-                .when_some(self.staged_quotes_strip(controller, p, cx), gpui::ParentElement::child)
                 .child(
                     div()
                         .w_full()
@@ -1439,6 +1448,9 @@ impl AgentSurface {
                         .flex()
                         .flex_col()
                         .when_some(self.active_shares_strip(controller, p, cx), |box_div, strip| {
+                            box_div.child(strip)
+                        })
+                        .when_some(self.staged_quotes_strip(controller, p, cx), |box_div, strip| {
                             box_div.child(strip)
                         })
                         .child(

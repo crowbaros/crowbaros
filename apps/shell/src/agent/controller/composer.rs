@@ -59,6 +59,16 @@ impl Composer {
         self.quotes.get(&key).cloned().unwrap_or_default()
     }
 
+    pub(super) fn has_current_quotes(&self, state: &AgentState) -> bool {
+        let key = self.active_key(state);
+        self.quotes.get(&key).is_some_and(|list| !list.is_empty())
+    }
+
+    pub(super) fn clear_quotes(&mut self, state: &AgentState) -> bool {
+        let key = self.active_key(state);
+        self.quotes.remove(&key).is_some_and(|list| !list.is_empty())
+    }
+
     pub(super) fn add_quote(
         &mut self,
         state: &AgentState,

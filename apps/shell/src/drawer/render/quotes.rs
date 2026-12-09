@@ -326,21 +326,30 @@ impl AgentSurface {
         )
     }
 
-    /// Compact vertical stack of staged quote+comment cards rendered above the message box.
+    /// Compact vertical tray of staged quote+comment cards rendered inside the
+    /// top of the composer box, above the text input.
     pub(super) fn staged_quotes_strip(
         &self,
         controller: &AgentRenderSnapshot,
         p: Palette,
         cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
+    ) -> Option<Div> {
         if controller.staged_quotes.is_empty() {
             return None;
         }
         let ink = style::accent_ink(p);
+        let count = controller.staged_quotes.len();
+        let count_label = if count == 1 {
+            "1 quote".to_string()
+        } else {
+            format!("{count} quotes")
+        };
+        let row_bg = style::mix(field_fill(p), p.canvas, if p.is_dark() { 0.42 } else { 0.36 });
+
         let mut stack = div()
             .id("staged-quotes-stack")
             .w_full()
-            .max_h(px(168.))
+            .max_h(px(148.))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -355,8 +364,8 @@ impl AgentSurface {
 
             let card = div()
                 .w_full()
-                .rounded(px(style::RADIUS_M))
-                .bg(rgb(field_fill(p)))
+                .rounded(px(style::RADIUS_S))
+                .bg(rgb(row_bg))
                 .border_1()
                 .border_color(rgb(style::hairline(p)))
                 .flex()
@@ -368,8 +377,8 @@ impl AgentSurface {
                         .id(SharedString::from(format!("staged-quote-{q_id}")))
                         .flex_1()
                         .min_w_0()
-                        .px(px(10.))
-                        .py(px(6.))
+                        .px(px(9.))
+                        .py(px(5.))
                         .flex()
                         .flex_col()
                         .gap(px(2.))
@@ -422,7 +431,7 @@ impl AgentSurface {
                     div()
                         .id(SharedString::from(format!("staged-quote-remove-{q_id}")))
                         .flex_none()
-                        .w(px(28.))
+                        .w(px(26.))
                         .border_l_1()
                         .border_color(rgb(style::hairline(p)))
                         .flex()
@@ -441,6 +450,48 @@ impl AgentSurface {
             stack = stack.child(card);
         }
 
-        Some(stack)
+        Some(
+            div()
+                .w_full()
+                .px(px(10.))
+                .pt(px(8.))
+                .pb(px(8.))
+                .border_b_1()
+                .border_color(rgb(style::hairline(p)))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(2.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(style::META))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.muted))
+                                .child(count_label),
+                        )
+                        .child(
+                            div()
+                                .id("staged-quotes-clear")
+                                .px(px(4.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .text_size(px(style::META))
+                                .text_color(rgb(p.muted))
+                                .hover(move |s| s.text_color(rgb(p.text)).bg(rgb(style::hover_fill(p))))
+                                .child("Clear")
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.dispatch_intent(AgentIntent::ClearQuotes, w, cx);
+                                })),
+                        ),
+                )
+                .child(stack),
+        )
     }
 }

@@ -54,7 +54,8 @@ impl AgentController {
                 if let Some(pq) = &mut self.asks.pending_question {
                     pq.question_index = pq.question_index.min(q_count.saturating_sub(1));
                 }
-                self.asks.sync_composer_placeholder(&self.state, effects);
+                let has_quotes = self.composer.has_current_quotes(&self.state);
+                self.asks.sync_composer_placeholder(&self.state, has_quotes, effects);
                 return;
             }
             let prev = self.asks.take_pending_question(&mut self.composer.drafts, false);
@@ -89,7 +90,8 @@ impl AgentController {
             });
             self.slash_menu.forget_dismissal();
             self.composer.set_composer_text_only(initial_custom, effects);
-            self.asks.sync_composer_placeholder(&self.state, effects);
+            let has_quotes = self.composer.has_current_quotes(&self.state);
+            self.asks.sync_composer_placeholder(&self.state, has_quotes, effects);
             return;
         }
 
@@ -102,9 +104,11 @@ impl AgentController {
                 };
                 self.composer.set_composer_text_only(restored, effects);
             }
-            self.asks.sync_composer_placeholder(&self.state, effects);
+            let has_quotes = self.composer.has_current_quotes(&self.state);
+            self.asks.sync_composer_placeholder(&self.state, has_quotes, effects);
         } else {
-            self.asks.sync_composer_placeholder(&self.state, effects);
+            let has_quotes = self.composer.has_current_quotes(&self.state);
+            self.asks.sync_composer_placeholder(&self.state, has_quotes, effects);
         }
     }
 
@@ -146,7 +150,8 @@ impl AgentController {
             entry.selected = vec![option_label];
         }
         self.composer.set_composer_text_only(String::new(), effects);
-        self.asks.sync_composer_placeholder(&self.state, effects);
+        let has_quotes = self.composer.has_current_quotes(&self.state);
+        self.asks.sync_composer_placeholder(&self.state, has_quotes, effects);
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
     }
@@ -183,7 +188,8 @@ impl AgentController {
                 pq.question_index = next_idx;
             }
             self.composer.set_composer_text_only(next_custom, effects);
-            self.asks.sync_composer_placeholder(&self.state, effects);
+            let has_quotes = self.composer.has_current_quotes(&self.state);
+            self.asks.sync_composer_placeholder(&self.state, has_quotes, effects);
             effects.push(AgentEffect::SyncAgentView);
             effects.push(AgentEffect::NotifyDrawer);
             return;
@@ -222,7 +228,8 @@ impl AgentController {
                 .map_or_default(|d| d.custom.clone())
         };
         self.composer.set_composer_text_only(prev_custom, effects);
-        self.asks.sync_composer_placeholder(&self.state, effects);
+        let has_quotes = self.composer.has_current_quotes(&self.state);
+        self.asks.sync_composer_placeholder(&self.state, has_quotes, effects);
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
     }
