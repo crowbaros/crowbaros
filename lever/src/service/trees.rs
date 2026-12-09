@@ -218,6 +218,18 @@ impl Service {
     }
 
     /// The pixels of the window's capture the pointer tools take: those of
+    /// the thread's last capture of it, or else those a capture would have
+    /// now, which are then what the pointer tools take until the next.
+    pub(super) fn pointer_coords(&mut self, thread_id: &str, window_id: &str) -> Option<CaptureCoords> {
+        if let Some(cached) = self.share_cards().last_capture(thread_id, window_id) {
+            return Some(cached);
+        }
+        let window_id = super::shares::normalize_window_id(window_id);
+        let snapshot = self.fetch_fulcrum_snapshot();
+        self.tree_coords(thread_id, &window_id, snapshot.as_ref())
+    }
+
+    /// The pixels of the window's capture the pointer tools take: those of
     /// its last capture, or those a capture would have now, which are then
     /// what the pointer tools take until the next.
     fn tree_coords(

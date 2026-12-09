@@ -258,7 +258,7 @@ impl Service {
             turn,
         } = site;
         let ZoomRegion { x, y, width, height } = region;
-        let coords = self.share_cards().last_capture(thread_id, &id);
+        let coords = self.pointer_coords(thread_id, &id);
         let (mapped, c) = match (map_capture_rect(&id, x, y, width, height, coords), coords) {
             (Ok(mapped), Some(c)) => (mapped, c),
             (Err(msg), _) => {
