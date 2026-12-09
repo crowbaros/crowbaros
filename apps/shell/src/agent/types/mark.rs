@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::compositor;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Mark {
     #[default]
