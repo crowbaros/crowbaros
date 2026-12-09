@@ -205,6 +205,31 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &[],
     },
     OutsideInterface {
+        name: "/usr/bin/gnome-keyring-daemon",
+        spelled_by: &["base/helpers"],
+        started_by: &[],
+    },
+    OutsideInterface {
+        name: "/usr/bin/poweroff",
+        spelled_by: &["libs/crowbar-ipc"],
+        started_by: &[],
+    },
+    OutsideInterface {
+        name: "/usr/bin/reboot",
+        spelled_by: &["libs/crowbar-ipc"],
+        started_by: &[],
+    },
+    OutsideInterface {
+        name: "/usr/bin/sv",
+        spelled_by: &["base/helpers"],
+        started_by: &[],
+    },
+    OutsideInterface {
+        name: "/usr/bin/zzz",
+        spelled_by: &["libs/crowbar-ipc"],
+        started_by: &[],
+    },
+    OutsideInterface {
         name: "org.a11y.Bus",
         spelled_by: &["libs/crowbar-protocol"],
         started_by: &[],
