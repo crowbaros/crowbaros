@@ -23,11 +23,7 @@ impl Service {
     /// `SendAttach` deliveries so the Model never gets a false `"unchanged"`
     /// reply for an image it never received).
     pub(in super::super) fn drop_thread_capture_sessions(&self, thread_id: &str) {
-        if let Some(path) = self
-            .fulcrum_wayland
-            .as_ref()
-            .and_then(|mgr| mgr.thread_socket_path(thread_id))
-        {
+        if let Some(path) = self.fulcrum.thread_socket_path(thread_id) {
             self.captures.drop_socket(path);
         }
     }
@@ -43,24 +39,25 @@ impl Service {
         thread_id: &str,
         alias: Option<&str>,
     ) -> Result<(PathBuf, Option<PathBuf>, Vec<u32>), FulcrumError> {
-        let Some(mgr) = self.fulcrum_wayland.as_mut() else {
+        let Some(primary_res) = self.fulcrum.ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT) else {
             return Err(FulcrumError::Unavailable(
                 "Fulcrum's Wayland socket is not configured.".to_string(),
             ));
         };
-        let primary_res = mgr
-            .ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT)
-            .map_err(FulcrumError::Unavailable);
+        let primary_res = primary_res.map_err(FulcrumError::Unavailable);
         let mut ephemeral = Vec::new();
         let alias_path = if primary_res.is_ok()
             && let Some(alias_key) = alias.filter(|a| *a != thread_id)
         {
-            match mgr.create_ephemeral_socket(alias_key, fulcrum::SNAPSHOT_TIMEOUT) {
-                Ok((id, path)) => {
+            match self
+                .fulcrum
+                .create_ephemeral_socket(alias_key, fulcrum::SNAPSHOT_TIMEOUT)
+            {
+                Some(Ok((id, path))) => {
                     ephemeral.push(id);
                     Some(path)
                 }
-                Err(_) => None,
+                Some(Err(_)) | None => None,
             }
         } else {
             None
@@ -71,10 +68,8 @@ impl Service {
     }
 
     pub(super) fn release_ephemeral_sockets(&mut self, ids: &[u32]) {
-        if let Some(mgr) = self.fulcrum_wayland.as_mut() {
-            for &id in ids {
-                mgr.destroy_ephemeral_socket(id);
-            }
+        for &id in ids {
+            self.fulcrum.destroy_ephemeral_socket(id);
         }
         self.sync_fulcrum_wayland_generation();
     }
@@ -579,7 +574,7 @@ impl Service {
             is_person,
             from_queue,
         } = origin;
-        if self.fulcrum_wayland.is_none() {
+        if !self.fulcrum.is_configured() {
             return error_outcome(
                 ErrorCode::ShareFailed,
                 "Could not capture the attached share: Fulcrum's Wayland socket is not configured.",
@@ -593,14 +588,13 @@ impl Service {
             let fulcrum_key = share.share_thread.as_deref().unwrap_or(&thread_id);
             let is_thread_socket = fulcrum_key == thread_id && thread_exists;
             let sock_path = if is_thread_socket {
-                let Some(wayland) = self.fulcrum_wayland.as_mut() else {
+                let Some(res) = self.fulcrum.ensure_thread_socket(&thread_id, fulcrum::SNAPSHOT_TIMEOUT) else {
                     self.release_ephemeral_sockets(&ephemeral);
                     return error_outcome(
                         ErrorCode::ShareFailed,
                         "Could not capture the attached share: Fulcrum's Wayland socket is not configured.",
                     );
                 };
-                let res = wayland.ensure_thread_socket(&thread_id, fulcrum::SNAPSHOT_TIMEOUT);
                 self.sync_fulcrum_wayland_generation();
                 match res {
                     Ok(p) => p,
@@ -613,14 +607,16 @@ impl Service {
                     }
                 }
             } else {
-                let Some(wayland) = self.fulcrum_wayland.as_mut() else {
+                let Some(res) = self
+                    .fulcrum
+                    .create_ephemeral_socket(fulcrum_key, fulcrum::SNAPSHOT_TIMEOUT)
+                else {
                     self.release_ephemeral_sockets(&ephemeral);
                     return error_outcome(
                         ErrorCode::ShareFailed,
                         "Could not capture the attached share: Fulcrum's Wayland socket is not configured.",
                     );
                 };
-                let res = wayland.create_ephemeral_socket(fulcrum_key, fulcrum::SNAPSHOT_TIMEOUT);
                 self.sync_fulcrum_wayland_generation();
                 match res {
                     Ok((id, p)) => {

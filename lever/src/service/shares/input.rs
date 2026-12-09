@@ -311,7 +311,7 @@ impl Service {
     /// were streaming over pipe descriptors, failing closed and discarding any
     /// drained bytes if the desktop locked or lock state cannot be verified.
     pub(super) fn ensure_unlocked_after_read(&mut self) -> Result<(), FulcrumError> {
-        if self.fulcrum_wayland.is_none() {
+        if !self.fulcrum.is_configured() {
             return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
         }
         match self.fetch_fulcrum_snapshot() {
@@ -331,7 +331,7 @@ impl Service {
         token: Option<&str>,
     ) -> Result<(String, Option<McpImageBlock>, ShareAudit), FulcrumError> {
         let alias = self.share_cards().alias(thread_id);
-        if self.fulcrum_wayland.is_none() {
+        if !self.fulcrum.is_configured() {
             return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
         }
         let now = unix_now();
@@ -591,7 +591,7 @@ impl Service {
                 "A terminal read is in progress; cannot send foot's terminal-pipe chord right now. Use read_terminal or retry in a moment.".to_string(),
             ));
         }
-        if self.fulcrum_wayland.is_none() {
+        if !self.fulcrum.is_configured() {
             return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
         }
 

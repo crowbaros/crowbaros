@@ -494,15 +494,11 @@ impl Service {
             return;
         }
         let alias = self.share_cards().alias(thread_id);
-        if let Some(mgr) = self.fulcrum_wayland.as_mut() {
-            let mut ok = mgr.end_turn(thread_id, fulcrum::SNAPSHOT_TIMEOUT);
-            if let Some(alias) = alias {
-                ok &= mgr.end_turn(&alias, fulcrum::SNAPSHOT_TIMEOUT);
-            }
-            if !ok {
-                // Keep thread marked active so the next turn end or cleanup retries.
-                self.share_cards().turn_reached_fulcrum(thread_id);
-            }
+        if !self
+            .fulcrum
+            .end_turn(thread_id, alias.as_deref(), fulcrum::SNAPSHOT_TIMEOUT)
+        {
+            self.share_cards().turn_reached_fulcrum(thread_id);
         }
         self.sync_fulcrum_wayland_generation();
     }
@@ -510,24 +506,19 @@ impl Service {
     /// Revokes the shares Fulcrum holds under an alias that a thread's
     /// newer one put out.
     pub(super) fn revoke_alias_shares(&mut self, alias: &str) {
-        if let Some(mgr) = self.fulcrum_wayland.as_mut() {
-            mgr.revoke_thread_shares(alias, fulcrum::SNAPSHOT_TIMEOUT);
-            self.sync_fulcrum_wayland_generation();
-        }
+        self.fulcrum.revoke_thread_shares(alias, fulcrum::SNAPSHOT_TIMEOUT);
+        self.sync_fulcrum_wayland_generation();
     }
 
     /// Revokes a thread's Fulcrum shares and removes any volatile capture files
     /// and buffered in-memory share payloads when a thread is archived or deleted.
     pub(super) fn cleanup_thread_shares(&mut self, thread_id: &str) {
         let alias = self.share_cards().forget_thread(thread_id);
-        if let Some(mgr) = self.fulcrum_wayland.as_mut() {
-            mgr.revoke_thread_shares(thread_id, fulcrum::SNAPSHOT_TIMEOUT);
-            if let Some(alias) = alias {
-                mgr.revoke_thread_shares(&alias, fulcrum::SNAPSHOT_TIMEOUT);
-            }
-            if let Some(path) = mgr.destroy_thread_socket(thread_id) {
-                self.captures.drop_socket(path);
-            }
+        if let Some(path) =
+            self.fulcrum
+                .revoke_and_destroy_thread_socket(thread_id, alias.as_deref(), fulcrum::SNAPSHOT_TIMEOUT)
+        {
+            self.captures.drop_socket(path);
         }
         self.sync_fulcrum_wayland_generation();
         self.captures.remove_files_for_thread(thread_id);

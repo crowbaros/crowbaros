@@ -210,7 +210,7 @@ impl Service {
     }
 
     fn resolve_foot_window(&mut self, window_id: &str) -> Result<DesktopWindow, String> {
-        if self.fulcrum_wayland.is_none() {
+        if !self.fulcrum.is_configured() {
             return Err("Terminal reading is not available right now: Fulcrum is not connected.".to_string());
         }
         let Some(snapshot) = self.fetch_fulcrum_snapshot() else {

@@ -98,7 +98,7 @@ impl Service {
         }
         let has_clipboard = shares.iter().any(|s| s.kind == SHARE_KIND_CLIPBOARD);
         let mut visual_shares = Vec::new();
-        if has_clipboard && self.fulcrum_wayland.is_none() {
+        if has_clipboard && !self.fulcrum.is_configured() {
             return Err(error_outcome(
                 ErrorCode::ShareFailed,
                 "Could not read the attached share: Fulcrum is not connected.",

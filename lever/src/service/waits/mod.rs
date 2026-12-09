@@ -110,23 +110,17 @@ impl Service {
         thread_id: &str,
         connect_timeout: Duration,
     ) -> Result<(), String> {
-        if self.fulcrum_wayland.is_none() {
+        if !self.fulcrum.is_configured() {
             return Err("Window events are not available right now: Fulcrum is not connected.".to_string());
         }
-        if let Some(mgr) = self.fulcrum_wayland.as_mut() {
-            mgr.drain_events();
-        }
+        self.fulcrum.drain_events();
         self.sync_fulcrum_wayland_generation();
 
         if self.waits.thread_watchers.contains_key(thread_id) {
             return Ok(());
         }
 
-        let sock_path = match self
-            .fulcrum_wayland
-            .as_mut()
-            .map(|mgr| mgr.ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT))
-        {
+        let sock_path = match self.fulcrum.ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT) {
             Some(Ok(path)) => path,
             Some(Err(err)) => {
                 self.sync_fulcrum_wayland_generation();

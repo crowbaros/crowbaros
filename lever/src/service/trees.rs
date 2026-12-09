@@ -78,11 +78,7 @@ impl Service {
     /// Tells the bridge what Fulcrum asked of it, and gives Fulcrum what the
     /// bridge has.
     pub(super) fn pump_tree_bridge(&mut self) {
-        let events = self
-            .fulcrum_wayland
-            .as_mut()
-            .map(crate::wayland::FulcrumWaylandManager::take_tree_events)
-            .unwrap_or_default();
+        let events = self.fulcrum.take_tree_events();
         if !events.is_empty()
             && let Some(bridge) = self.tree_bridge()
         {
@@ -96,12 +92,10 @@ impl Service {
         }
         let outputs = self.trees.handle.as_ref().map(BridgeHandle::drain).unwrap_or_default();
         let mut lost = Vec::new();
-        if let Some(mgr) = self.fulcrum_wayland.as_mut() {
-            for output in &outputs {
-                if let Err(error) = mgr.send_tree_output(output, TREE_SEND_TIMEOUT) {
-                    eprintln!("crowbar-lever: {error}");
-                    lost.extend(output.window_id().map(|w| (w.to_string(), output.is_change())));
-                }
+        for output in &outputs {
+            if let Err(error) = self.fulcrum.send_tree_output(output, TREE_SEND_TIMEOUT) {
+                eprintln!("crowbar-lever: {error}");
+                lost.extend(output.window_id().map(|w| (w.to_string(), output.is_change())));
             }
         }
         // Resync lost updates immediately after a delta (since later deltas assume it) or on next read after a full tree.
@@ -184,19 +178,18 @@ impl Service {
         alias: Option<&str>,
         window_id: &str,
     ) -> Result<TreeSnapshot, FulcrumError> {
-        let Some(mgr) = self.fulcrum_wayland.as_mut() else {
-            return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
-        };
         let (path, ephemeral) = match alias {
-            None => (
-                mgr.ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT)
-                    .map_err(FulcrumError::Unavailable)?,
-                None,
-            ),
+            None => {
+                let Some(res) = self.fulcrum.ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT) else {
+                    return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
+                };
+                (res.map_err(FulcrumError::Unavailable)?, None)
+            }
             Some(key) => {
-                let (id, path) = mgr
-                    .create_ephemeral_socket(key, fulcrum::SNAPSHOT_TIMEOUT)
-                    .map_err(FulcrumError::Unavailable)?;
+                let Some(res) = self.fulcrum.create_ephemeral_socket(key, fulcrum::SNAPSHOT_TIMEOUT) else {
+                    return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
+                };
+                let (id, path) = res.map_err(FulcrumError::Unavailable)?;
                 (path, Some(id))
             }
         };
@@ -209,9 +202,7 @@ impl Service {
                 if let Some(tree) = read.poll(step)? {
                     return Ok(tree);
                 }
-                if let Some(mgr) = self.fulcrum_wayland.as_mut() {
-                    mgr.drain_events();
-                }
+                self.fulcrum.drain_events();
                 self.pump_tree_bridge();
                 if Instant::now() >= deadline {
                     return Err(FulcrumError::Unavailable(
@@ -220,10 +211,8 @@ impl Service {
                 }
             }
         })();
-        if let Some(id) = ephemeral
-            && let Some(mgr) = self.fulcrum_wayland.as_mut()
-        {
-            mgr.destroy_ephemeral_socket(id);
+        if let Some(id) = ephemeral {
+            self.fulcrum.destroy_ephemeral_socket(id);
         }
         result
     }

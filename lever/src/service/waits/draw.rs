@@ -80,11 +80,7 @@ impl Service {
         let timeout = Duration::from_millis(effective_wait_ms.max(500) + 4000);
         let alias = self.share_cards().alias(thread_id);
 
-        let primary_path = match self
-            .fulcrum_wayland
-            .as_mut()
-            .map(|mgr| mgr.ensure_thread_socket(thread_id, DRAW_SOCKET_SETUP_TIMEOUT))
-        {
+        let primary_path = match self.fulcrum.ensure_thread_socket(thread_id, DRAW_SOCKET_SETUP_TIMEOUT) {
             Some(Ok(path)) => {
                 self.sync_fulcrum_wayland_generation();
                 path
@@ -176,13 +172,13 @@ impl Service {
         wait_ms: u32,
         timeout: Duration,
     ) -> Result<((u64, u32), PendingDrawWait), FulcrumError> {
-        let Some(mgr) = self.fulcrum_wayland.as_mut() else {
+        let Some(res) = self
+            .fulcrum
+            .create_generation_scoped_ephemeral_socket(alias_key, DRAW_SOCKET_SETUP_TIMEOUT)
+        else {
             return Err(FulcrumError::Unavailable("Fulcrum is not configured.".to_string()));
         };
-        let (eph_id, path) = mgr
-            .create_ephemeral_socket(alias_key, DRAW_SOCKET_SETUP_TIMEOUT)
-            .map_err(FulcrumError::Unavailable)?;
-        let generation = mgr.reconnect_generation();
+        let (generation, eph_id, path) = res.map_err(FulcrumError::Unavailable)?;
         self.sync_fulcrum_wayland_generation();
         match PendingDrawWait::start(&path, window_id, wait_ms, timeout) {
             Ok(pending) => Ok(((generation, eph_id), pending)),
@@ -194,11 +190,8 @@ impl Service {
     }
 
     pub(super) fn release_draw_ephemeral_socket(&mut self, ephemeral_socket: Option<(u64, u32)>) {
-        if let Some((generation, id)) = ephemeral_socket
-            && let Some(mgr) = self.fulcrum_wayland.as_mut()
-            && mgr.reconnect_generation() == generation
-        {
-            mgr.destroy_ephemeral_socket(id);
+        if let Some((generation, id)) = ephemeral_socket {
+            self.fulcrum.destroy_ephemeral_socket_for_generation(generation, id);
         }
     }
 
