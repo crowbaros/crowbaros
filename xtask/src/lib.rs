@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Workspace layering and hygiene verification across both CrowbarOS Cargo workspaces.
 
+mod adapters;
 mod field_users;
 mod hygiene;
 mod layers;
@@ -142,6 +143,7 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
     hygiene::check_names_with_one_owner(repo_root, &member_manifests, &mut errors);
     test_hooks::check_test_hooks(repo_root, &member_manifests, &mut errors);
     structs::check_shared_structs(repo_root, &member_manifests, &mut errors);
+    adapters::check_adapter_boundaries(repo_root, &mut errors);
 
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }

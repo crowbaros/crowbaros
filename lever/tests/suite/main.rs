@@ -7,7 +7,6 @@
 )]
 mod common;
 
-mod adapter_boundaries;
 mod claude_code;
 mod discovery;
 mod harness_instances;

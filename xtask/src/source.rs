@@ -33,6 +33,24 @@ pub(crate) fn read_rust_sources(src_dir: &Path, dir: &Path, files: &mut Vec<(Pat
     Ok(())
 }
 
+/// Every Rust file at or under `path`, each with its path from `repo_root`
+/// spelled with `/` between its parts, in the order of those paths.
+pub(crate) fn read_sources(repo_root: &Path, path: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut files = Vec::new();
+    if path.is_dir() {
+        read_rust_sources(repo_root, path, &mut files)?;
+    } else if path.extension().is_some_and(|extension| extension == "rs") && path.is_file() {
+        let source = fs::read_to_string(path).map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+        files.push((path.strip_prefix(repo_root).unwrap_or(path).to_path_buf(), source));
+    }
+    let mut files: Vec<(String, String)> = files
+        .into_iter()
+        .map(|(path, source)| (path.to_string_lossy().replace('\\', "/"), source))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
 /// One source file as the checks read it.
 pub(crate) struct SourceFile<'a, P> {
     pub(crate) path: &'a P,
