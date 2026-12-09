@@ -95,16 +95,12 @@ const ACTIONS_SOURCE: &str = "libs/crowbar-actions/src";
 const ACTION_IDS: &str = "ActionId";
 
 /// The `src` directory of every `apps/*` member of the workspace whose
-/// manifest is `manifest`, as it lists them, and of Base's launcher.
-fn desktop_surfaces(manifest: &toml::Table) -> Result<Vec<String>, String> {
-    let members = manifest
-        .get("workspace")
-        .and_then(|workspace| workspace.get("members"))
-        .and_then(toml::Value::as_array)
-        .ok_or("the workspace manifest lists no members")?;
+/// manifest is `manifest` under `repo_root`, expanding member glob patterns
+/// as Cargo does, and of Base's launcher.
+fn desktop_surfaces(repo_root: &Path, manifest: &toml::Table) -> Result<Vec<String>, String> {
+    let members = manifests::workspace_members(repo_root, manifest)?;
     let mut surfaces: Vec<String> = members
-        .iter()
-        .filter_map(toml::Value::as_str)
+        .into_iter()
         .filter(|member| member.starts_with("apps/"))
         .map(|member| format!("{member}/src"))
         .collect();
@@ -1026,7 +1022,7 @@ fn source_root(path: &str) -> &str {
 /// each crate a rule scans or names a file of, with the workspace's apps
 /// and Base's launcher.
 fn read_repo(repo_root: &Path, rules: &[ParityRule]) -> Result<Repo, String> {
-    let surfaces = desktop_surfaces(&manifests::read_toml(&repo_root.join("Cargo.toml"))?)?;
+    let surfaces = desktop_surfaces(repo_root, &manifests::read_toml(&repo_root.join("Cargo.toml"))?)?;
     let mut roots: BTreeSet<&str> = surfaces.iter().map(|surface| source_root(surface)).collect();
     let mut present = BTreeSet::new();
     for rule in rules {
@@ -1112,7 +1108,11 @@ mod tests {
                 .iter()
                 .map(|(path, source)| (path.clone(), source.clone()))
                 .collect();
-            Repo::new(desktop_surfaces(&manifest).unwrap(), &files, BTreeSet::new())
+            Repo::new(
+                desktop_surfaces(Path::new("."), &manifest).unwrap(),
+                &files,
+                BTreeSet::new(),
+            )
         }
 
         /// Every violation of `rule`, with no exception applied.
@@ -1840,7 +1840,7 @@ mod tests {
     #[test]
     fn every_app_the_workspace_lists_is_scanned_and_nothing_else() {
         let root = crate::repo_root().unwrap();
-        let listed = desktop_surfaces(&manifests::read_toml(&root.join("Cargo.toml")).unwrap()).unwrap();
+        let listed = desktop_surfaces(&root, &manifests::read_toml(&root.join("Cargo.toml")).unwrap()).unwrap();
         for surface in [
             "apps/studio-settings/src",
             "apps/theme-studio/src",
@@ -1879,12 +1879,12 @@ mod tests {
 
         let no_apps: toml::Table = toml::from_str("[workspace]\nmembers = [\"libs/crowbar-actions\"]\n").unwrap();
         assert_eq!(
-            desktop_surfaces(&no_apps),
+            desktop_surfaces(Path::new("."), &no_apps),
             Err("the workspace manifest lists no apps/* member".to_owned())
         );
         let no_members: toml::Table = toml::from_str("[package]\nname = \"alone\"\n").unwrap();
         assert_eq!(
-            desktop_surfaces(&no_members),
+            desktop_surfaces(Path::new("."), &no_members),
             Err("the workspace manifest lists no members".to_owned())
         );
 
@@ -1894,6 +1894,49 @@ mod tests {
             fake.check(&WALLPAPER_RULE),
             [
                 "[A rule over every desktop surface] no Rust source files found under [\"apps/empty/src\", \"base/launcher/src\"]"
+            ]
+        );
+    }
+
+    #[test]
+    fn parity_checker_expands_workspace_member_patterns_to_scan_every_matching_app() {
+        let root = std::env::temp_dir().join(format!("xtask-parity-glob-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |path: &str, text: &str| {
+            let full = root.join(path);
+            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+            std::fs::write(&full, text).unwrap();
+        };
+        write(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"apps/*\", \"libs/crowbar-actions\"]\nexclude = [\"apps/excluded\"]\n",
+        );
+        write("apps/clean/Cargo.toml", "[package]\nname = \"clean\"\n");
+        write("apps/clean/src/main.rs", "fn main() {}\n");
+        write("apps/rogue/Cargo.toml", "[package]\nname = \"rogue\"\n");
+        write(
+            "apps/rogue/src/main.rs",
+            "fn main() { let _ = crowbar_theme::wallpaper::FILE_NAME; }\n",
+        );
+        write("apps/excluded/Cargo.toml", "[package]\nname = \"excluded\"\n");
+        write(
+            "apps/excluded/src/main.rs",
+            "fn main() { let _ = crowbar_theme::wallpaper::FILE_NAME; }\n",
+        );
+        write(
+            "apps/not-a-crate/src/main.rs",
+            "fn main() { let _ = crowbar_theme::wallpaper::FILE_NAME; }\n",
+        );
+        write("base/launcher/src/main.rs", "fn main() {}\n");
+
+        let repo = read_repo(&root, &[WALLPAPER_RULE]).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+
+        let violations = parity_errors(&repo, &[WALLPAPER_RULE], &[]);
+        assert_eq!(
+            violations,
+            [
+                "[A rule over every desktop surface] apps/rogue/src/main.rs: contains forbidden direct-write/command token 'wallpaper::FILE_NAME'"
             ]
         );
     }

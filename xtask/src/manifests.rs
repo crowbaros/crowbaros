@@ -28,6 +28,208 @@ pub(crate) fn read_toml(path: &Path) -> Result<toml::Table, String> {
     toml::from_str::<toml::Table>(&text).map_err(|err| format!("invalid TOML in {}: {err}", path.display()))
 }
 
+/// Expands `[workspace] members` (and applies `[workspace] exclude`) from
+/// `manifest` rooted at `repo_root`, matching Cargo's glob expansion.
+/// Literal members pass through as written; glob patterns (`*`, `?`, `[`,
+/// `**`) match directories under `repo_root` that contain a `Cargo.toml`.
+pub(crate) fn workspace_members(repo_root: &Path, manifest: &toml::Table) -> Result<Vec<String>, String> {
+    let workspace = manifest
+        .get("workspace")
+        .and_then(toml::Value::as_table)
+        .ok_or("the workspace manifest lists no members")?;
+    let raw_members = workspace
+        .get("members")
+        .and_then(toml::Value::as_array)
+        .ok_or("the workspace manifest lists no members")?;
+    let excludes: Vec<String> = workspace
+        .get("exclude")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_str)
+        .map(normalize_member_pattern)
+        .filter(|pattern| !pattern.is_empty())
+        .collect();
+
+    let mut expanded = BTreeSet::new();
+    for raw in raw_members.iter().filter_map(toml::Value::as_str) {
+        let pattern = normalize_member_pattern(raw);
+        if pattern.is_empty() {
+            continue;
+        }
+        if has_glob_meta(&pattern) {
+            let mut matched = Vec::new();
+            let segments: Vec<&str> = pattern.split('/').collect();
+            expand_glob(repo_root, &segments, &mut matched)?;
+            for dir in matched {
+                if dir.join("Cargo.toml").is_file()
+                    && let Ok(rel) = dir.strip_prefix(repo_root)
+                {
+                    let rel = rel.to_string_lossy().replace('\\', "/");
+                    if !is_excluded(&rel, &excludes) {
+                        expanded.insert(rel);
+                    }
+                }
+            }
+        } else if !is_excluded(&pattern, &excludes) {
+            expanded.insert(pattern);
+        }
+    }
+    Ok(expanded.into_iter().collect())
+}
+
+fn normalize_member_pattern(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    trimmed.strip_prefix("./").unwrap_or(trimmed).to_owned()
+}
+
+fn has_glob_meta(pattern: &str) -> bool {
+    pattern.contains(['*', '?', '['])
+}
+
+fn is_excluded(member: &str, excludes: &[String]) -> bool {
+    let member_segs: Vec<&str> = member.split('/').collect();
+    excludes.iter().any(|exclude| {
+        let excl_segs: Vec<&str> = exclude.split('/').collect();
+        path_matches_glob(&member_segs, &excl_segs)
+            || (!has_glob_meta(exclude)
+                && member
+                    .strip_prefix(exclude.as_str())
+                    .is_some_and(|rest| rest.starts_with('/')))
+    })
+}
+
+fn expand_glob(current: &Path, segments: &[&str], matched: &mut Vec<PathBuf>) -> Result<(), String> {
+    let Some((&head, tail)) = segments.split_first() else {
+        if current.is_dir() {
+            matched.push(current.to_path_buf());
+        }
+        return Ok(());
+    };
+    if head == "**" {
+        expand_glob(current, tail, matched)?;
+        if current.is_dir() {
+            for entry in read_child_dirs(current)? {
+                let name = entry.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                if EXCLUDED_DIRS.contains(&name) {
+                    continue;
+                }
+                expand_glob(&entry, segments, matched)?;
+            }
+        }
+        return Ok(());
+    }
+    if !has_glob_meta(head) {
+        let next = current.join(head);
+        if next.is_dir() {
+            expand_glob(&next, tail, matched)?;
+        }
+        return Ok(());
+    }
+    if !current.is_dir() {
+        return Ok(());
+    }
+    for entry in read_child_dirs(current)? {
+        if let Some(name) = entry.file_name().and_then(|n| n.to_str())
+            && segment_matches_glob(name, head)
+        {
+            expand_glob(&entry, tail, matched)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_child_dirs(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let entries = fs::read_dir(dir).map_err(|err| format!("failed to read directory {}: {err}", dir.display()))?;
+    let mut dirs = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("failed to inspect entry in {}: {err}", dir.display()))?;
+        let path = entry.path();
+        if path.is_dir() {
+            dirs.push(path);
+        }
+    }
+    dirs.sort();
+    Ok(dirs)
+}
+
+fn path_matches_glob(path: &[&str], pattern: &[&str]) -> bool {
+    match (path.split_first(), pattern.split_first()) {
+        (None, None) => true,
+        (_, Some((&"**", rest))) => {
+            path_matches_glob(path, rest)
+                || path
+                    .split_first()
+                    .is_some_and(|(_, tail)| path_matches_glob(tail, pattern))
+        }
+        (Some((p_head, p_tail)), Some((g_head, g_tail))) => {
+            segment_matches_glob(p_head, g_head) && path_matches_glob(p_tail, g_tail)
+        }
+        _ => false,
+    }
+}
+
+fn segment_matches_glob(text: &str, pattern: &str) -> bool {
+    let t: Vec<char> = text.chars().collect();
+    let p: Vec<char> = pattern.chars().collect();
+    match_chars(&t, &p)
+}
+
+fn match_chars(text: &[char], pattern: &[char]) -> bool {
+    match pattern.first() {
+        None => text.is_empty(),
+        Some('*') => {
+            let mut rest = &pattern[1..];
+            while rest.first() == Some(&'*') {
+                rest = &rest[1..];
+            }
+            for i in 0..=text.len() {
+                if match_chars(&text[i..], rest) {
+                    return true;
+                }
+            }
+            false
+        }
+        Some('?') => !text.is_empty() && match_chars(&text[1..], &pattern[1..]),
+        Some('[') => {
+            let Some(&ch) = text.first() else {
+                return false;
+            };
+            let Some((matched, next_pattern)) = match_bracket(ch, &pattern[1..]) else {
+                return ch == '[' && match_chars(&text[1..], &pattern[1..]);
+            };
+            matched && match_chars(&text[1..], next_pattern)
+        }
+        Some(&lit) => text.first() == Some(&lit) && match_chars(&text[1..], &pattern[1..]),
+    }
+}
+
+fn match_bracket(ch: char, pattern: &[char]) -> Option<(bool, &[char])> {
+    let (negated, mut idx) = match pattern.first() {
+        Some('!' | '^') => (true, 1),
+        _ => (false, 0),
+    };
+    let mut found = false;
+    let start = idx;
+    while idx < pattern.len() {
+        if pattern[idx] == ']' && idx > start {
+            return Some((if negated { !found } else { found }, &pattern[idx + 1..]));
+        }
+        if idx + 2 < pattern.len() && pattern[idx + 1] == '-' && pattern[idx + 2] != ']' {
+            if ch >= pattern[idx] && ch <= pattern[idx + 2] {
+                found = true;
+            }
+            idx += 3;
+        } else {
+            if ch == pattern[idx] {
+                found = true;
+            }
+            idx += 1;
+        }
+    }
+    None
+}
+
 pub(crate) fn check_member_manifests(repo_root: &Path, manifests: &[PathBuf], errors: &mut Vec<String>) {
     for manifest_path in manifests {
         let table = match read_toml(manifest_path) {
@@ -541,5 +743,29 @@ mod tests {
             "{errors:?}"
         );
         assert!(errors[3].starts_with("b/Cargo.toml: `serde` is pinned"), "{errors:?}");
+    }
+
+    #[test]
+    fn workspace_member_glob_patterns_expand_like_cargo() {
+        let root = std::env::temp_dir().join(format!("xtask-workspace-members-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+        };
+        write("apps/alpha/Cargo.toml", "[package]\nname = \"alpha\"\n");
+        write("apps/beta/Cargo.toml", "[package]\nname = \"beta\"\n");
+        write("apps/skipped/Cargo.toml", "[package]\nname = \"skipped\"\n");
+        write("apps/not-a-crate/README.md", "docs only\n");
+        write("libs/core/Cargo.toml", "[package]\nname = \"core\"\n");
+        write("libs/core/cli/Cargo.toml", "[package]\nname = \"core-cli\"\n");
+
+        let manifest: toml::Table =
+            toml::from_str("[workspace]\nmembers = [\"apps/*\", \"libs/**\"]\nexclude = [\"apps/skipped\"]\n").unwrap();
+        let members = workspace_members(&root, &manifest).unwrap();
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(members, ["apps/alpha", "apps/beta", "libs/core", "libs/core/cli"]);
     }
 }
