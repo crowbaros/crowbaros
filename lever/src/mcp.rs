@@ -297,7 +297,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_CLICK,
-            "description": "Click inside a shared open app window with the Agent's pointer at pixel coordinates (x, y) from the last capture of that window (id must be a window ID like '0x5' from desktop_context, never a display name). For the person's windows, requires a live use share (window or display); if not yet shared for use, pauses on an inline share card in the Agent's surface. A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
+            "description": "Click inside a shared open app window with the Agent's pointer at pixel coordinates (x, y) from the last capture of that window (or those a capture would have now, before the thread's first) (id must be a window ID like '0x5' from desktop_context, never a display name). For the person's windows, requires a live use share (window or display); if not yet shared for use, pauses on an inline share card in the Agent's surface. A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -320,7 +320,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_DOUBLE_CLICK,
-            "description": "Double-click inside a shared open app window with the Agent's pointer at pixel coordinates (x, y) from the last capture of that window (id must be a window ID like '0x5' from desktop_context, never a display name). For the person's windows, requires a live use share (window or display). A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
+            "description": "Double-click inside a shared open app window with the Agent's pointer at pixel coordinates (x, y) from the last capture of that window (or those a capture would have now, before the thread's first) (id must be a window ID like '0x5' from desktop_context, never a display name). For the person's windows, requires a live use share (window or display). A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -343,7 +343,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_DRAG,
-            "description": "Drag with the Agent's pointer from (from_x, from_y) to (to_x, to_y) in pixel coordinates of an open app window's last capture (id must be a window ID like '0x5' from desktop_context, never a display name). For the person's windows, requires a live use share (window or display). A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
+            "description": "Drag with the Agent's pointer from (from_x, from_y) to (to_x, to_y) in pixel coordinates of an open app window's last capture (or those a capture would have now, before the thread's first) (id must be a window ID like '0x5' from desktop_context, never a display name). For the person's windows, requires a live use share (window or display). A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -368,7 +368,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_SCROLL,
-            "description": "Scroll inside a shared open app window at pixel coordinates (x, y) from the last capture using wheel steps (dx, dy). Positive dy scrolls down, negative dy scrolls up. id must be a window ID like '0x5' from desktop_context, never a display name. For the person's windows, requires a live use share (window or display). A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
+            "description": "Scroll inside a shared open app window at pixel coordinates (x, y) from the last capture (or those a capture would have now, before the thread's first) using wheel steps (dx, dy). Positive dy scrolls down, negative dy scrolls up. id must be a window ID like '0x5' from desktop_context, never a display name. For the person's windows, requires a live use share (window or display). A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -546,7 +546,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_ZOOM,
-            "description": "Capture a zoomed-in cropped image (lossless PNG up to 512 KiB, or lossy JPEG above 512 KiB) of a rectangle (x, y, width, height) in pixel coordinates of an open app window's last capture so you can inspect small text or controls clearly. id must be a window ID like '0x5' from desktop_context, never a display name. For the person's windows, satisfied by a capture share or a live use share. A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
+            "description": "Capture a zoomed-in cropped image (lossless PNG up to 512 KiB, or lossy JPEG above 512 KiB) of a rectangle (x, y, width, height) in pixel coordinates of an open app window's last capture (or those a capture would have now, before the thread's first) so you can inspect small text or controls clearly. id must be a window ID like '0x5' from desktop_context, never a display name. For the person's windows, satisfied by a capture share or a live use share. A window this thread opened (desktop_context marks it as yours) needs no share, even while the desktop is locked.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

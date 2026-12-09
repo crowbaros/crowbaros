@@ -7658,26 +7658,6 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
     );
     fulcrum.set_locked(false);
 
-    let uncached = svc.handle_request(
-        196,
-        false,
-        true,
-        &json!({
-            "op": "mcp-call",
-            "auth": auth,
-            "session": session_tok,
-            "tool": "click",
-            "arguments": { "id": "0x2", "x": 50, "y": 50 }
-        }),
-        &mut log,
-    );
-    let uncached_reply = uncached.reply.unwrap();
-    assert_eq!(uncached_reply["ok"], false);
-    assert!(
-        uncached_reply["text"].as_str().unwrap_or("").contains("capture"),
-        "uncached click should instruct caller to capture first: {uncached_reply}"
-    );
-
     let oob = svc.handle_request(
         197,
         false,
@@ -12377,6 +12357,59 @@ fn tree_bus() -> crowbar_lever::tree::bridge::StaticBus {
         },
     );
     bus
+}
+
+#[test]
+fn a_click_on_a_window_the_thread_has_not_captured_lands_where_a_capture_now_would_show() {
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    fulcrum.state.lock().unwrap().snapshot = tree_snapshot();
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "click Save" }),
+        &mut log,
+    );
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-first-click", "ask-first");
+    let (auth, tok) = mcp_credentials(&handle, &tid);
+    fulcrum.grant_use(&tid, "0x3", "allowance");
+
+    let click = svc.handle_request(
+        91,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call", "auth": auth, "session": tok,
+            "tool": "click", "arguments": { "id": "0x3", "x": 180, "y": 192 }
+        }),
+        &mut log,
+    );
+    let reply = click.reply.unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    let reqs = fulcrum.input_requests();
+    assert_eq!(reqs.len(), 1, "{reqs:?}");
+    assert_eq!(
+        (reqs[0]["op"].as_str(), reqs[0]["x"].as_i64(), reqs[0]["y"].as_i64()),
+        (Some("input_click"), Some(90), Some(96))
+    );
+
+    let outside = svc.handle_request(
+        92,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call", "auth": auth, "session": tok,
+            "tool": "click", "arguments": { "id": "0x3", "x": 800, "y": 100 }
+        }),
+        &mut log,
+    );
+    let outside = outside.reply.unwrap();
+    assert_eq!(outside["ok"], false, "{outside}");
+    assert!(outside["text"].as_str().unwrap().contains("800x600"), "{outside}");
 }
 
 #[test]

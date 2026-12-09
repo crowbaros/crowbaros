@@ -582,7 +582,12 @@ impl Service {
         op: &PendingInputOp,
     ) -> Result<InputDonePayload, FulcrumError> {
         let alias = self.share_cards().alias(thread_id);
-        let coords = self.share_cards().last_capture(thread_id, op.window_id());
+        let coords = match op {
+            PendingInputOp::Click { .. } | PendingInputOp::Drag { .. } | PendingInputOp::Scroll { .. } => {
+                self.pointer_coords(thread_id, op.window_id())
+            }
+            _ => None,
+        };
         if let PendingInputOp::Key { key, .. } = op
             && self.terminal_reads.chord_in_flight()
             && is_foot_pipe_chord(key)
