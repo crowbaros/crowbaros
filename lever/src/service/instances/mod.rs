@@ -1,9 +1,8 @@
 //! Harness instance management: settings file loading/watching, instance
-//! probing, per-instance resolution and refusals, last-pick persistence, and
-//! Lever's instance-management wire operations (ADR 0062).
+//! probing, last-pick persistence, and Lever's instance-management wire
+//! operations (ADR 0062).
 
 mod ops;
-mod resolve;
 
 use super::Service;
 use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, error_reply, store_failed};

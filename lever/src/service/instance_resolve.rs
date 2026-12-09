@@ -1,10 +1,9 @@
 //! Harness instance resolution, configuration/secret loading, and status snapshots.
 
-use super::super::Service;
-use super::super::wire::{ACTIVITY, Broadcast, RequestOutcome, error_outcome, store_failed};
+use super::Service;
+use super::wire::{ACTIVITY, Broadcast, RequestOutcome, error_outcome};
 use crate::harness::{HarnessConfig, ModelCatalog};
 use crate::keyring::{KEYRING_LOCKED_DETAIL, KeyringError};
-use crate::log::Log;
 use crate::probe::ProbeResult;
 use crate::settings;
 use crate::store::ThreadMeta;
@@ -14,7 +13,7 @@ use crowbar_protocol::lever::{
 };
 
 impl Service {
-    pub(in super::super) fn refuse_if_settings_error(&self) -> Option<RequestOutcome> {
+    pub(super) fn refuse_if_settings_error(&self) -> Option<RequestOutcome> {
         self.instances.settings.error().map(|err| {
             error_outcome(
                 ErrorCode::SettingsError,
@@ -23,18 +22,13 @@ impl Service {
         })
     }
 
-    /// Whether Lever has seen this instance offer a provider's Models.
-    pub(in super::super) fn instance_provider_models_seen(&self, instance_id: &str) -> bool {
-        self.store.instance_provider_models_seen(instance_id).unwrap_or(false)
-    }
-
     /// Whether an instance is an OpenCode with free hosted Models on.
-    pub(in super::super) fn free_hosted_models_for(&self, instance_id: &str) -> bool {
+    pub(super) fn free_hosted_models_for(&self, instance_id: &str) -> bool {
         self.instance_config(instance_id)
             .is_some_and(|i| i.kind == HarnessKind::OpenCode && i.free_hosted_models)
     }
 
-    pub(in super::super) fn instances_broadcast(&self) -> Broadcast {
+    pub(super) fn instances_broadcast(&self) -> Broadcast {
         Broadcast {
             thread_id: ACTIVITY.to_string(),
             message: crowbar_protocol::lever::Event::Instances(self.instances_snapshot()).into(),
@@ -42,7 +36,7 @@ impl Service {
     }
 
     /// Builds the wire status of one instance from its config + latest probe.
-    pub(in super::super) fn instance_status(&self, inst: &HarnessInstanceConfig) -> HarnessInstanceStatus {
+    pub(super) fn instance_status(&self, inst: &HarnessInstanceConfig) -> HarnessInstanceStatus {
         let probe = self
             .instances
             .probed
@@ -119,7 +113,7 @@ impl Service {
     }
 
     /// Full snapshot returned by `instances`, `check-instances`, and `Event::Instances`.
-    pub(in super::super) fn instances_snapshot(&self) -> InstancesSnapshot {
+    pub(super) fn instances_snapshot(&self) -> InstancesSnapshot {
         let settings = self.instances.settings.settings();
         let instances = settings
             .instances
@@ -137,7 +131,7 @@ impl Service {
     }
 
     /// Enabled instances formatted as `HarnessInfo` entries for `status`.
-    pub(in super::super) fn enabled_harness_infos(&self) -> Vec<HarnessInfo> {
+    pub(super) fn enabled_harness_infos(&self) -> Vec<HarnessInfo> {
         self.instances
             .settings
             .settings()
@@ -155,13 +149,13 @@ impl Service {
             .collect()
     }
 
-    pub(in super::super) fn instance_config(&self, id: &str) -> Option<&HarnessInstanceConfig> {
+    pub(super) fn instance_config(&self, id: &str) -> Option<&HarnessInstanceConfig> {
         self.instances.settings.settings().instance(id)
     }
 
     /// Resolves a launch-ready [`HarnessConfig`] for `id`, reading any
     /// `sensitive_env` values from the keyring right before spawning.
-    pub(in super::super) fn resolve_harness_config(&self, id: &str) -> Result<HarnessConfig, KeyringError> {
+    pub(super) fn resolve_harness_config(&self, id: &str) -> Result<HarnessConfig, KeyringError> {
         let Some(inst) = self.instance_config(id) else {
             return Err(KeyringError::Failed(format!(
                 "Harness instance '{id}' is not configured."
@@ -179,7 +173,7 @@ impl Service {
     /// 1. Configured `new_thread.instance` (if present and enabled).
     /// 2. `last_pick.instance` (if still present and enabled).
     /// 3. First enabled instance in settings.
-    pub(in super::super) fn default_instance_id(&self) -> Option<String> {
+    pub(super) fn default_instance_id(&self) -> Option<String> {
         let settings = self.instances.settings.settings();
         if let Some(id) = settings.new_thread.instance.as_deref()
             && settings.instance(id).is_some_and(|i| i.enabled)
@@ -198,7 +192,7 @@ impl Service {
     /// `instance` is specified: prefers the active default instance if it is an
     /// enabled OpenCode, else built-in `opencode` if enabled, else any enabled
     /// OpenCode, else built-in `opencode`, else any OpenCode.
-    pub(in super::super) fn default_opencode_instance_id(&self) -> Option<String> {
+    pub(super) fn default_opencode_instance_id(&self) -> Option<String> {
         let settings = self.instances.settings.settings();
         if let Some(id) = self.default_instance_id()
             && settings
@@ -229,7 +223,7 @@ impl Service {
     /// Resolves an instance ID that is ready to run a harness process using
     /// cached probe state (never blocking Lever's `poll(2)` loop on D-Bus), or
     /// returns a clear refusal explaining why it cannot run.
-    pub(in super::super) fn resolve_runnable_instance(
+    pub(super) fn resolve_runnable_instance(
         &self,
         id: &str,
         for_existing_thread: bool,
@@ -243,7 +237,7 @@ impl Service {
     /// harness. Allows proceeding if the cached `Locked` state came only from
     /// an unprobed `quick_probe` at startup so `send` does not falsely fail
     /// while the initial probe finishes.
-    pub(in super::super) fn resolve_send_instance(
+    pub(super) fn resolve_send_instance(
         &self,
         id: &str,
         for_existing_thread: bool,
@@ -323,11 +317,7 @@ impl Service {
 
     /// Updates cached sign-in status for `instance_id` when a live harness
     /// session reports who is signed in (ADR 0064).
-    pub(in super::super) fn note_harness_signed_in_as(
-        &mut self,
-        instance_id: &str,
-        who: Option<&str>,
-    ) -> Vec<Broadcast> {
+    pub(super) fn note_harness_signed_in_as(&mut self, instance_id: &str, who: Option<&str>) -> Vec<Broadcast> {
         let Some(who) = who.map(str::trim).filter(|s| !s.is_empty()) else {
             return Vec::new();
         };
@@ -354,7 +344,7 @@ impl Service {
 
     /// Resolves which harness instance ID owns an existing thread, including
     /// legacy threads recorded before `harness_instance` existed.
-    pub(in super::super) fn resolve_thread_instance(&self, meta: &ThreadMeta) -> Option<String> {
+    pub(super) fn resolve_thread_instance(&self, meta: &ThreadMeta) -> Option<String> {
         if let Some(id) = meta.harness_instance.as_deref().filter(|s| !s.is_empty()) {
             return Some(id.to_string());
         }
@@ -372,7 +362,7 @@ impl Service {
 
     /// Resolves the display name of a thread's harness instance (preferring
     /// the current instance's name if present, else the recorded name).
-    pub(in super::super) fn resolve_thread_harness_name(
+    pub(super) fn resolve_thread_harness_name(
         &self,
         instance_id: Option<&str>,
         stored_name: Option<&str>,
@@ -389,7 +379,7 @@ impl Service {
 
     /// Resolves which instance a query op (`models`, `efforts`, `commands`)
     /// targets: explicit `instance` field, else default instance.
-    pub(in super::super) fn resolve_query_instance(
+    pub(super) fn resolve_query_instance(
         &self,
         requested: Option<&str>,
     ) -> Result<HarnessInstanceConfig, RequestOutcome> {
@@ -402,50 +392,17 @@ impl Service {
         self.resolve_runnable_instance(&id, false, None)
     }
 
-    /// Persists the person's last pick (instance, model, effort) to SQLite.
-    pub(in super::super) fn update_last_pick(
-        &mut self,
-        instance: Option<&str>,
-        model: Option<&str>,
-        effort: Option<Option<&str>>,
-        log: &mut Log,
-    ) {
-        let mut next = self.instances.last_pick.clone();
-        if let Some(inst) = instance
-            && next.instance.as_deref() != Some(inst)
-        {
-            next.instance = Some(inst.to_string());
-            next.model = None;
-            next.effort = None;
-        }
-        if let Some(m) = model
-            && next.model.as_deref() != Some(m)
-        {
-            next.model = Some(m.to_string());
-            next.effort = None;
-        }
-        if let Some(e) = effort {
-            next.effort = e.map(str::to_string);
-        }
-        if next != self.instances.last_pick {
-            self.instances.last_pick = next.clone();
-            if let Err(err) = self.store.set_last_pick(&next) {
-                store_failed(log, &err);
-            }
-        }
-    }
-
-    pub(in super::super) fn last_pick(&self) -> &LastPick {
+    pub(super) fn last_pick(&self) -> &LastPick {
         &self.instances.last_pick
     }
 
-    pub(in super::super) fn new_thread_start(&self) -> &NewThreadStart {
+    pub(super) fn new_thread_start(&self) -> &NewThreadStart {
         &self.instances.settings.settings().new_thread
     }
 
     /// Applies an instance's Model customizations (added Models, hidden
     /// filter, starred flag, and custom ordering) to a raw harness catalog.
-    pub(in super::super) fn customized_models_for(
+    pub(super) fn customized_models_for(
         &self,
         instance_id: &str,
         catalog: &ModelCatalog,

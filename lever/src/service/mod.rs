@@ -10,6 +10,7 @@ mod decode;
 mod discovery;
 mod events;
 mod harness_gone;
+mod instance_resolve;
 mod instances;
 mod journal;
 mod later;
@@ -441,6 +442,11 @@ impl Service {
         self.mcp.servers_for_thread(thread_id, perms)
     }
 
+    /// Whether Lever has seen this instance offer a provider's Models.
+    fn instance_provider_models_seen(&self, instance_id: &str) -> bool {
+        self.store.instance_provider_models_seen(instance_id).unwrap_or(false)
+    }
+
     /// Whether a thread has an act as root waiting on the person.
     fn has_root_ask(&self, thread_id: &str) -> bool {
         self.root_asks.has_work_for_thread(thread_id)
@@ -599,27 +605,6 @@ impl Service {
             .filter_map(|(_, s)| s.harness.pid())
             .chain(self.titles.run_pids())
             .collect()
-    }
-
-    /// Stops any idle harness slots for `instance_id` and marks active ones
-    /// `env_stale` so the next harness process reads updated settings/secrets
-    /// without interrupting an active turn.
-    fn mark_instance_slots_stale(&mut self, instance_id: &str, log: &mut Log) {
-        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
-        for key in keys {
-            let affects = self
-                .harnesses
-                .get(&key)
-                .is_some_and(|slot| slot.instance_id == instance_id);
-            if !affects {
-                continue;
-            }
-            if !self.slot_has_active_work(&key) {
-                self.stop_harness_slot(&key, "after harness settings changed", log);
-            } else if let Some(slot) = self.harnesses.get_mut(&key) {
-                slot.env_stale = true;
-            }
-        }
     }
 
     /// Whether the request in hand came from inside a thread's control group:

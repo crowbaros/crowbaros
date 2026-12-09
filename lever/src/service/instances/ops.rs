@@ -477,6 +477,39 @@ impl Service {
         }
     }
 
+    /// Persists the person's last pick (instance, model, effort) to SQLite.
+    pub(in super::super) fn update_last_pick(
+        &mut self,
+        instance: Option<&str>,
+        model: Option<&str>,
+        effort: Option<Option<&str>>,
+        log: &mut Log,
+    ) {
+        let mut next = self.instances.last_pick.clone();
+        if let Some(inst) = instance
+            && next.instance.as_deref() != Some(inst)
+        {
+            next.instance = Some(inst.to_string());
+            next.model = None;
+            next.effort = None;
+        }
+        if let Some(m) = model
+            && next.model.as_deref() != Some(m)
+        {
+            next.model = Some(m.to_string());
+            next.effort = None;
+        }
+        if let Some(e) = effort {
+            next.effort = e.map(str::to_string);
+        }
+        if next != self.instances.last_pick {
+            self.instances.last_pick = next.clone();
+            if let Err(err) = self.store.set_last_pick(&next) {
+                store_failed(log, &err);
+            }
+        }
+    }
+
     pub(in super::super) fn handle_set_last_pick(&mut self, mut pick: LastPick, log: &mut Log) -> RequestOutcome {
         pick.instance = pick.instance.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         pick.model = pick.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
