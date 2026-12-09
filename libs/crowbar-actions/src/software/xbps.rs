@@ -32,7 +32,8 @@ pub(super) fn split_pkgver(id: &str) -> Result<(&str, &str), ActionError> {
         .ok_or_else(|| ActionError::corrupt_state(format!("Invalid XBPS package identifier: '{id}'.")))
 }
 
-fn has_xbps_stderr_error(stderr: &str) -> bool {
+/// Reports whether `stderr` from an XBPS command carries an error diagnostic.
+pub fn has_xbps_stderr_error(stderr: &str) -> bool {
     stderr
         .lines()
         .any(|line| line.starts_with("ERROR:") || line.contains("failed to fetch"))

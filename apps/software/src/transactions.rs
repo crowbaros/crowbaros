@@ -56,11 +56,7 @@ fn output(program: &str, args: &[&str]) -> Result<String, String> {
 fn check_output(program: &str, out: std::process::Output) -> Result<String, String> {
     let err = String::from_utf8_lossy(&out.stderr);
     // Some XBPS operations return success after reporting an unusable mirror.
-    if !out.status.success()
-        || err
-            .lines()
-            .any(|l| l.starts_with("ERROR:") || l.contains("failed to fetch"))
-    {
+    if !out.status.success() || software::has_xbps_stderr_error(&err) {
         let diagnostic = if err.trim().is_empty() {
             String::from_utf8_lossy(&out.stdout)
         } else {
@@ -469,6 +465,30 @@ esac
                 .unwrap_err()
                 .contains("failed to open repository")
         );
+    }
+
+    #[test]
+    fn check_output_treats_xbps_stderr_error_markers_as_failures() {
+        use std::os::unix::process::ExitStatusExt;
+        for (stderr, is_err) in [
+            ("", false),
+            ("warning: benign notice\n", false),
+            ("ERROR: failed to open repository: Input/output error", true),
+            ("ERROR:", true),
+            ("  ERROR: indented\n", false),
+            ("prefix ERROR: mid-line\n", false),
+            ("ok line\nERROR: second line\n", true),
+            ("[*] Updating repository\nmirror failed to fetch index\n", true),
+            ("Failed to fetch (capitalized)\n", false),
+        ] {
+            let out = std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: b"ok".to_vec(),
+                stderr: stderr.as_bytes().to_vec(),
+            };
+            let res = check_output("xbps-install", out);
+            assert_eq!(res.is_err(), is_err, "stderr={stderr:?}, res={res:?}");
+        }
     }
 
     #[test]

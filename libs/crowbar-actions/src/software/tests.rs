@@ -722,3 +722,40 @@ esac
     );
     assert_eq!(std::fs::read_to_string(&log).unwrap(), log_before);
 }
+
+#[test]
+fn xbps_stderr_error_markers_fail_zero_exit_commands() {
+    let dir = temp_dir();
+    let script = write_fake_xbps_query(
+        dir.path(),
+        r#"
+cat "$CROWBAR_TEST_STDERR_FILE" >&2
+echo "14809 https://repo-default.voidlinux.org/current (RSA signed)"
+"#,
+    );
+    for (stderr, is_err) in [
+        ("", false),
+        ("warning: benign notice\n", false),
+        ("ERROR: failed to open repository: Input/output error", true),
+        ("ERROR:", true),
+        ("  ERROR: indented\n", false),
+        ("prefix ERROR: mid-line\n", false),
+        ("ok line\nERROR: second line\n", true),
+        ("[*] Updating repository\nmirror failed to fetch index\n", true),
+        ("Failed to fetch (capitalized)\n", false),
+    ] {
+        let stderr_file = dir.path().join(format!("stderr-{}", unique()));
+        std::fs::write(&stderr_file, stderr).unwrap();
+        let wrapper = write_fake_xbps_query(
+            dir.path(),
+            &format!(
+                "CROWBAR_TEST_STDERR_FILE='{}' exec '{}'",
+                stderr_file.display(),
+                script.display()
+            ),
+        );
+        let res = needs_index_with(&wrapper);
+        assert_eq!(has_xbps_stderr_error(stderr), is_err, "stderr={stderr:?}");
+        assert_eq!(res.is_err(), is_err, "stderr={stderr:?}, res={res:?}");
+    }
+}
