@@ -198,11 +198,13 @@ it first with `cargo build -p crowbar-lever --example terminal-client`.
 | --- | --- |
 | `src/lib.rs` | The command line, as the library's one function, `run` |
 | `src/main.rs` | The `crowbar-agent` program, which calls `run` |
+| `src/cli.rs` | The arguments read into a command, and the usage text |
 | `src/connection.rs` | The connection, and waiting on Lever, the terminal, and Ctrl-C at once |
 | `src/talk.rs` | Interactive session driver: turns, resuming, watching live events, and the REPL |
 | `src/render.rs` | Terminal output formatting and shared thread/subagent event rendering |
 | `src/commands.rs` | One-shot administrative subcommands (status, list, models, efforts, modes, projects, stop, lifecycle) |
 | `src/onboarding.rs` | OpenCode sign-in and first-run Model choice |
+| `src/ended.rs` | How a turn ended, as the exit status says it |
 | `src/sys.rs` | Kernel calls std does not offer, and all of the client's `unsafe` code |
 
 Archive hides a thread from `--list` while keeping its record readable with

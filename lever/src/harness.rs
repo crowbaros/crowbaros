@@ -1,8 +1,8 @@
 //! Protocol-agnostic Harness port and domain types (ADR 0036).
 //!
-//! Every harness adapter (ACP today, Codex and Claude Code next, and in-memory
-//! test fakes) implements [`Harness`] behind this contract, and is constructed
-//! on demand via [`HarnessFactory`]. No harness protocol's wire types, method
+//! Every harness adapter (ACP in `acp/`, Claude Code in `claude/`, and the
+//! tests' in-memory fakes) implements [`Harness`] behind this contract, and is
+//! constructed on demand via [`HarnessFactory`]. No harness protocol's wire types, method
 //! names, or internal IDs cross this boundary into Lever's service or store.
 
 use crate::mcp::McpServerSpec;

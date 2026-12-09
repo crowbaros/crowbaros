@@ -26,7 +26,7 @@ This workspace also holds:
 - `crowbar-stub-claude` (`examples/crowbar-stub-claude.rs`): a scripted Claude
   Code `stream-json` stdio stub for `lever`'s Claude Code integration tests
   (`tests/suite/claude_code.rs`).
-- `crowbar-tree-driver` (`src/bin/tree_driver.rs`): Lever's tree bridge alone,
+- `crowbar-tree-driver` (`src/bin/tree_driver/`): Lever's tree bridge alone,
   for the lab's compositor check. Only an image built with the lab account
   holds it.
 - [`client/`](client/README.md) (`crowbar-agent`): the person's terminal client
@@ -41,6 +41,10 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
+
+What only the tests use of Lever's library is behind its `test-support`
+feature. The tests turn it on through the package's dev-dependency on itself,
+and Base builds Lever without it.
 
 The two stubs and `terminal-client` are Cargo examples of this package, so no
 build of Lever's programs makes them. `cargo test` builds them into
@@ -1152,7 +1156,7 @@ accessibility bus that Base keeps beside the session bus (#530).
   of the controls' text: any `<shared-…>` block in a tool's output is left
   out of the record, whatever the harness titled the call.
 - **`crowbar-tree-driver <fulcrum-agent-socket> <listen-socket>`**
-  (`src/bin/tree_driver.rs`) runs the bridge alone, for the lab's compositor
+  (`src/bin/tree_driver/`) runs the bridge alone, for the lab's compositor
   check, holding Lever's connection to Fulcrum, and reads a window's tree when
   asked (`socket THREAD`, `read THREAD WINDOW`, `context`, one JSON line
   each). It is a program of its own, which Base installs only in an image
