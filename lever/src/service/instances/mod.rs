@@ -235,6 +235,19 @@ impl Service {
         self.refresh_keyring_instances(log)
     }
 
+    /// Notes whether the desktop is locked, and says whether it was
+    /// unlocked just now.
+    pub(super) fn note_desktop_locked(&mut self, desktop_locked: bool) -> bool {
+        let desktop_unlocked = self.instances.last_desktop_locked && !desktop_locked;
+        self.instances.last_desktop_locked = desktop_locked;
+        desktop_unlocked
+    }
+
+    /// Whether an instance's keyring was locked when Lever last looked.
+    pub(super) fn any_keyring_locked(&self) -> bool {
+        self.instances.probed.values().any(|p| p.keyring_locked)
+    }
+
     /// Queues a keyring-only background probe (never starting harness
     /// programs) for every instance that declares `sensitive_env`.
     pub(super) fn request_keyring_probe(&mut self) {

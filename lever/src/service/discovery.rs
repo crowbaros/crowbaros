@@ -520,6 +520,13 @@ impl Service {
         }
     }
 
+    /// Starts the discovery of each instance whose next pass is due.
+    pub(super) fn trigger_due_discovery(&mut self, log: &mut Log) {
+        for inst_id in self.discovery.take_due_instances(Instant::now()) {
+            self.trigger_discovery_for(&inst_id, log);
+        }
+    }
+
     pub(super) fn trigger_discovery_for(&mut self, instance_id: &str, log: &mut Log) {
         if self
             .instance_config(instance_id)

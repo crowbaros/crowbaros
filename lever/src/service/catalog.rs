@@ -1014,6 +1014,37 @@ impl Service {
         Ok(())
     }
 
+    /// Whether an instance's Models are to be read again once its probe
+    /// harness is idle, after a sign-in.
+    pub(super) fn models_refresh_pending(&self, instance_id: &str) -> bool {
+        self.catalog
+            .instance(instance_id)
+            .is_some_and(|c| c.models_refresh_pending)
+    }
+
+    /// Stops an instance's idle probe harness and reads what the instance
+    /// offers again, after a sign-in.
+    pub(super) fn refresh_models_after_sign_in(&mut self, key: &HarnessKey, instance_id: &str, log: &mut Log) {
+        self.catalog.instance_mut(instance_id).models_refresh_pending = false;
+        self.stop_harness_slot(key, "to refresh Models after sign-in", log);
+        self.read_what_the_harness_offers(instance_id, log);
+    }
+
+    /// Ends the harness of each thread that did not answer a change of mode
+    /// within the time a harness has to.
+    pub(super) fn kill_harnesses_overdue_to_change_mode(&mut self, log: &mut Log) -> Effects {
+        let mut effects = Effects::default();
+        // Kill harnesses failing to answer a mode change within stop_timeout since the thread stays held and mode is unknown.
+        let overdue_mode_threads = self.catalog.overdue_mode_threads(self.stop_timeout);
+        for tid in overdue_mode_threads {
+            let key = HarnessKey::Thread(tid);
+            if self.harnesses.contains_key(&key) {
+                effects.extend(self.kill_harness_slot(&key, "it did not answer a change of mode", log));
+            }
+        }
+        effects
+    }
+
     pub(super) fn handle_set_mode(
         &mut self,
         peer_id: u64,

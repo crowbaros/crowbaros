@@ -162,6 +162,14 @@ impl Service {
         Some(self.slot_idle_timeout(key).saturating_sub(since.elapsed()))
     }
 
+    /// How long until the first idle harness has sat idle for its timeout.
+    pub(super) fn next_idle_wait(&self) -> Option<Duration> {
+        self.harnesses
+            .keys()
+            .filter_map(|key| self.slot_idle_remaining(key))
+            .min()
+    }
+
     pub(super) fn ensure_harness(&mut self, key: HarnessKey, instance_id: &str, log: &mut Log) -> Result<(), String> {
         self.ensure_harness_with_config(key, instance_id, None, log)
     }
@@ -304,6 +312,14 @@ impl Service {
             stopped_instance = Some(inst_id);
         }
         self.cleanup_slot_ephemeral(key, stopped_instance.as_deref());
+    }
+
+    /// Stops every harness.
+    pub(super) fn stop_harness_slots(&mut self, reason: &str, log: &mut Log) {
+        let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
+        for key in keys {
+            self.stop_harness_slot(&key, reason, log);
+        }
     }
 
     /// Stops any idle harness slots for `instance_id` and marks active ones

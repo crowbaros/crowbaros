@@ -1,0 +1,117 @@
+//! The steps of Lever's loop that are no peer's request and no harness's
+//! message: what it does each time it wakes, how long it may sleep, what
+//! Fulcrum's connection brings, and its stop. Each is above the parts of the
+//! service it sets going.
+
+use super::{HarnessKey, Service, wire};
+use crate::log::Log;
+
+impl Service {
+    /// Drains queued `crowbar_agent_context_v1` and `crowbar_thread_socket_v1`
+    /// events on Lever's persistent Fulcrum Wayland connection and resolves
+    /// any in-turn waits woken by desktop window events.
+    pub(super) fn fulcrum_wayland_readable(&mut self) -> wire::Effects {
+        self.drain_fulcrum_events();
+        self.pump_tree_bridge();
+        let desktop_locked = self.desktop_locked();
+        let desktop_unlocked = self.note_desktop_locked(desktop_locked);
+        let effects = self.process_waits();
+        if desktop_unlocked && self.any_keyring_locked() {
+            self.request_keyring_probe();
+        }
+        self.settle(effects)
+    }
+
+    /// Timeout in milliseconds for `poll(2)`, or `-1` when Lever waits for
+    /// nothing but its peers and its harnesses.
+    pub fn poll_timeout_ms(&self) -> libc::c_int {
+        if self.harness_events_pending() {
+            return 0;
+        }
+        let idle = self.next_idle_wait();
+        let own = self.own_next_wait();
+        let machine_timeout = self.machine_next_timeout();
+        let later_timeout = self.later_next_timeout();
+        let capture_expiry = self.next_capture_expiry();
+        match [idle, own, machine_timeout, later_timeout, capture_expiry]
+            .into_iter()
+            .flatten()
+            .min()
+        {
+            None => -1,
+            // Round sub-millisecond waits up so poll does not busy-spin.
+            Some(wait) => wait.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as libc::c_int,
+        }
+    }
+
+    /// What Lever does each time it wakes: tears down any exited harness, reaps
+    /// ended orphans, saves the ends of turns the database did not take before,
+    /// carries out a Stop a harness did not, stops harnesses whose environment
+    /// changed once idle, and stops any harness that has been idle for its
+    /// timeout.
+    pub(super) fn wake(&mut self, log: &mut Log) -> wire::Effects {
+        let mut effects = wire::Effects {
+            broadcasts: std::mem::take(&mut self.pending_peer_broadcasts),
+            replies: std::mem::take(&mut self.pending_peer_replies),
+        };
+        effects.extend(self.reap_harnesses(log));
+        effects.extend(self.apply_pending_harness_events(log));
+        effects.broadcasts.extend(self.process_titles(log));
+        self.harvest_reaped_orphans();
+        self.maybe_reconnect_fulcrum(false);
+        self.give_up_unanswered_live_list(log);
+        self.trigger_due_discovery(log);
+        self.record().save_endings();
+        self.sweep_expired_captures();
+        let expired_shares = self.expire_waiting_shares();
+        let expired_terminal = self.expire_terminal_reads();
+        let wait_effects = self.process_waits();
+        let root_effects = self.process_root_asks(log);
+        effects.extend(root_effects);
+        effects.replies.extend(self.pending_actions.drain_replies());
+        effects
+            .broadcasts
+            .extend(std::mem::take(&mut self.pending_peer_broadcasts));
+        effects.replies.extend(std::mem::take(&mut self.pending_peer_replies));
+        effects.broadcasts.extend(expired_shares);
+        effects.broadcasts.extend(expired_terminal);
+        effects.extend(wait_effects);
+        effects.broadcasts.extend(self.send_held_prompts(log));
+        for (thread_id, turn) in self.harness_turns_stopped_and_quiet() {
+            effects
+                .broadcasts
+                .extend(self.end_turn_as_stopped(&thread_id, turn, log));
+        }
+        for (thread_id, turn) in self.turns_overdue_to_stop() {
+            effects.extend(self.force_stop(&thread_id, turn, log));
+        }
+        for (thread_id, turn) in self.harness_turns_gone_quiet() {
+            effects.broadcasts.extend(self.end_harness_turn(&thread_id, turn, log));
+        }
+        self.refresh_idle_timers();
+        for tid in self.threads_overdue_to_stop_a_subagent() {
+            effects.extend(self.kill_harness_slot(
+                &HarnessKey::Thread(tid),
+                "it did not stop a subagent when asked",
+                log,
+            ));
+        }
+        effects.extend(self.kill_harnesses_overdue_to_change_mode(log));
+        self.reap_stale_and_idle_harnesses(log);
+        effects.broadcasts.extend(self.drain_queues(log));
+        // Run later-waits after ended turns and drain_queues so queued user messages take precedence.
+        effects.broadcasts.extend(self.run_later_waits(log));
+        effects.broadcasts.extend(self.activity_changed());
+        effects.replies.extend(self.drain_peer_replies());
+        effects
+    }
+
+    pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
+        self.stop_capture_worker();
+        self.cleanup_all_captures();
+        self.close_fulcrum();
+        self.stop_harness_slots("on Lever stop", log);
+        self.stop_title_runs();
+        self.close_record(log)
+    }
+}

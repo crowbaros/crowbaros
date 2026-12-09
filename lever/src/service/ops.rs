@@ -6,9 +6,9 @@ use super::discovery::PendingSend;
 use super::shares::AttachedSharePayload;
 use super::turns::{TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
-    Broadcast, Effects, EventFrame, NO_MODEL_MESSAGE, PeerReply, ReplyFrame, RequestOutcome, THREAD_LIST_SUBSCRIPTION,
-    ThreadChange, default_cwd, error_outcome, error_reply, initial_title, queued_event, resumed_reply, store_failed,
-    thread_summary_wire, thread_updated, unix_now,
+    ACTIVITY, Broadcast, Effects, EventFrame, NO_MODEL_MESSAGE, PeerReply, ReplyFrame, RequestOutcome,
+    THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd, error_outcome, error_reply, initial_title, queued_event,
+    resumed_reply, store_failed, thread_summary_wire, thread_updated, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::fulcrum;
@@ -379,6 +379,15 @@ impl Service {
             outcome.broadcasts.extend(self.lift_waits(&thread, log));
         }
         outcome
+    }
+
+    pub(super) fn handle_watch(&self) -> RequestOutcome {
+        let (working, waiting) = self.turns.current_activity();
+        RequestOutcome {
+            reply: Some(WireReply::Activity { working, waiting }.into()),
+            subscribe: Some(ACTIVITY.to_string()),
+            broadcasts: Vec::new(),
+        }
     }
 
     pub(super) fn handle_status(&self, is_person: bool) -> RequestOutcome {
