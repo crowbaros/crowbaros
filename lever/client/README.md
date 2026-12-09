@@ -185,9 +185,10 @@ target of Lever's package,
 [`../tests/terminal_client.rs`](../tests/terminal_client.rs): they run it
 against `crowbar-lever` and `crowbar-stub-harness` over a real person socket,
 and verify every message documented in `lever/README.md`. They are a program
-of their own, apart from Lever's suite, because they wait for the clients they
-start, and tests in the suite that run Lever's service in their own process
-take every child of that process that has ended. `crowbar-lever` takes this
+of their own, and they wait for the clients they start. The tests that run
+Lever's service in the test process are another program
+([`../tests/in_process/`](../tests/in_process/)), because that service takes
+every child of its process that has ended. `crowbar-lever` takes this
 crate as a dev-dependency and builds the client for those tests as its example
 [`terminal-client`](../examples/terminal-client.rs), so
 `cargo test -p crowbar-lever` builds every program they start. A run that
