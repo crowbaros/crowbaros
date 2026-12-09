@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Right-hand inspector panel: cached image/text preview stage, metadata rows, and primary CTA.
 
-use crate::{
-    FilesApp,
-    assets::icon,
-    fs_model,
-    theme::{FONT_MONO, Palette, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL},
-};
+use crate::{FilesApp, assets::icon, fs_model};
+use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{Context, Div, FontWeight, ObjectFit, div, img, prelude::*, px, rgb};
 
-pub(crate) fn render_inspector(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Div {
+pub(crate) fn render_inspector(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Div {
     let ctrl = &app.controller;
     let selected = ctrl.pane().selected_entry().cloned();
     let in_trash = ctrl.pane().location.is_trash();

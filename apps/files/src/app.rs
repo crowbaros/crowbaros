@@ -18,10 +18,10 @@ use crate::{
     launcher::SystemLauncher,
     layout, root_key_context,
     state::{Location, Overlay, PromptMode, SavedState, ViewMode},
-    theme::{ActiveTheme, FONT_UI, Palette},
     transfer,
 };
-use crowbar_ui::{TextInput, TextInputEvent, TextInputStyle, spawn_theme_watcher};
+use crowbar_theme::ActiveTheme;
+use crowbar_ui::{FONT_UI, TextInput, TextInputEvent, TextInputStyle, UiPalette, spawn_theme_watcher};
 use gpui::{
     Context, Div, Entity, FocusHandle, Focusable, ImgResourceLoader, Resource, ScrollHandle, Subscription, Window, div,
     prelude::*, rgb,
@@ -74,7 +74,7 @@ impl FilesApp {
         window.focus(&focus, cx);
         window.set_window_title("Files");
 
-        let palette = Palette::from_active(&active_theme);
+        let palette = UiPalette::from_active(&active_theme);
         let prompt_input = cx.new(|cx| {
             let mut input = TextInput::new("", 4096, cx)
                 .with_style(TextInputStyle::Bare)
@@ -94,7 +94,7 @@ impl FilesApp {
             );
 
         spawn_theme_watcher(cx, |this, active, cx| {
-            let next_palette = Palette::from_active(&active);
+            let next_palette = UiPalette::from_active(&active);
             this.active_theme = active;
             this.prompt_input.update(cx, |i, _| i.palette = next_palette);
             cx.notify();
@@ -151,8 +151,8 @@ impl FilesApp {
         app
     }
 
-    fn palette(&self) -> Palette {
-        Palette::from_active(&self.active_theme)
+    fn palette(&self) -> UiPalette {
+        UiPalette::from_active(&self.active_theme)
     }
 
     fn sync_title(&mut self, window: &mut Window) {
@@ -1176,7 +1176,7 @@ impl FilesApp {
         }
     }
 
-    pub(crate) fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Palette {
+    pub(crate) fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> UiPalette {
         if self.controller.active_pane != self.controller.prompt_pane {
             self.end_prompt(window, cx);
         }
@@ -1188,7 +1188,7 @@ impl FilesApp {
         self.palette()
     }
 
-    pub(crate) fn root_element(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn root_element(&self, p: UiPalette, cx: &mut Context<Self>) -> Div {
         div()
             .relative()
             .size_full()

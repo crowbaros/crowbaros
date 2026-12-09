@@ -8,8 +8,8 @@ use crate::{
     fs_model::{self, Entry},
     layout::{GRID_GAP, GRID_PADDING, GRID_TILE},
     state::{ClipboardOp, Location, PromptMode, ViewMode},
-    theme::{FONT_MONO, Palette, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL},
 };
+use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{
     AnyElement, Context, Div, FontWeight, MouseButton, MouseDownEvent, ObjectFit, div, img, prelude::*, px, rgb, rgba,
 };
@@ -19,7 +19,7 @@ fn drop_target<E: InteractiveElement>(
     element: E,
     dir: &Path,
     pane_idx: usize,
-    p: Palette,
+    p: UiPalette,
     cx: &mut Context<FilesApp>,
 ) -> E {
     let dir = dir.to_owned();
@@ -38,7 +38,7 @@ fn drop_target<E: InteractiveElement>(
 }
 
 /// List and Columns rows show an icon, never a thumbnail: each row would decode its image whole.
-fn render_entry_icon(entry: &Entry, p: Palette, selected: bool, size_px: f32) -> Div {
+fn render_entry_icon(entry: &Entry, p: UiPalette, selected: bool, size_px: f32) -> Div {
     let color = if entry.is_dir || selected {
         p.signal_fg()
     } else {
@@ -53,7 +53,7 @@ fn render_entry_icon(entry: &Entry, p: Palette, selected: bool, size_px: f32) ->
         .child(icon(entry.icon_name(), color, size_px))
 }
 
-fn render_list_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Context<FilesApp>) -> AnyElement {
+fn render_list_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> AnyElement {
     let ctrl = &app.controller;
     let pane = &ctrl.panes[pane_idx];
     let is_active_pane = pane_idx == ctrl.active_pane;
@@ -188,7 +188,7 @@ fn render_list_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Contex
     list.into_any_element()
 }
 
-fn render_grid_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Context<FilesApp>) -> AnyElement {
+fn render_grid_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> AnyElement {
     let ctrl = &app.controller;
     let pane = &ctrl.panes[pane_idx];
     let is_active_pane = pane_idx == ctrl.active_pane;
@@ -296,7 +296,7 @@ fn render_grid_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Contex
     grid.into_any_element()
 }
 
-fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Context<FilesApp>) -> AnyElement {
+fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> AnyElement {
     let ctrl = &app.controller;
     let pane = &ctrl.panes[pane_idx];
     let Location::Directory(current_dir) = &pane.location else {
@@ -547,7 +547,7 @@ fn render_columns_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Con
     strip.into_any_element()
 }
 
-pub(crate) fn render_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut Context<FilesApp>) -> Div {
+pub(crate) fn render_pane(app: &FilesApp, pane_idx: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> Div {
     let ctrl = &app.controller;
     let is_split = ctrl.panes.len() > 1;
     let is_active = pane_idx == ctrl.active_pane;
@@ -595,7 +595,7 @@ pub(crate) fn render_pane(app: &FilesApp, pane_idx: usize, p: Palette, cx: &mut 
     wrap.child(content)
 }
 
-pub(crate) fn render_center_bars(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Option<Div> {
+pub(crate) fn render_center_bars(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Option<Div> {
     if let Some(mode) = &app.controller.prompt
         && matches!(mode, PromptMode::Rename(_) | PromptMode::NewFolder(_))
     {
@@ -670,7 +670,7 @@ pub(crate) fn render_center_bars(app: &FilesApp, p: Palette, cx: &mut Context<Fi
     None
 }
 
-pub(crate) fn render_footer_notice(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Option<Div> {
+pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Option<Div> {
     let ctrl = &app.controller;
     let notice = if let Some(err) = &ctrl.error {
         Some((err.clone(), p.signal_fg()))

@@ -6,11 +6,11 @@ use crate::{
     FilesApp, NewFolder,
     assets::{elide_end, icon},
     state::{Location, Overlay},
-    theme::{Palette, TEXT_BODY, TEXT_SUPPORTING},
 };
+use crowbar_ui::{TEXT_BODY, TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, Div, FontWeight, div, prelude::*, px, rgb};
 
-pub(crate) fn render_sidebar(app: &FilesApp, p: Palette, cx: &mut Context<FilesApp>) -> Div {
+pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Div {
     let ctrl = &app.controller;
     let active_loc = ctrl.pane().location.clone();
 
