@@ -7,6 +7,8 @@
 //! the deepest existing ancestor and promotes the watch as directories appear.
 
 mod inotify;
+#[cfg(test)]
+mod sequences;
 mod settings;
 #[cfg(test)]
 mod tests;
