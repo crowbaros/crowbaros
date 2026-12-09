@@ -199,6 +199,9 @@ pub fn validate_graph(graph: &CrateGraph) -> Result<(), Vec<String>> {
             continue;
         };
         for dep in &node.deps {
+            if takes_itself_for_its_tests(&node.name, dep) {
+                continue;
+            }
             let dst_layer = layers
                 .get(dep.name.as_str())
                 .copied()
@@ -247,6 +250,12 @@ pub fn validate_graph(graph: &CrateGraph) -> Result<(), Vec<String>> {
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
+/// Whether `dep` is the crate `name` taking itself as a dev-dependency, which
+/// turns a feature on for the crate's own tests and links nothing new.
+fn takes_itself_for_its_tests(name: &str, dep: &DepEdge) -> bool {
+    dep.kind == DepKind::Dev && dep.name == name
+}
+
 fn check_cycles(graph: &CrateGraph, errors: &mut Vec<String>) {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Mark {
@@ -266,7 +275,7 @@ fn check_cycles(graph: &CrateGraph, errors: &mut Vec<String>) {
         if let Some(node) = graph.crates.get(name) {
             for dep in &node.deps {
                 let target = dep.name.as_str();
-                if !graph.crates.contains_key(target) {
+                if !graph.crates.contains_key(target) || takes_itself_for_its_tests(name, dep) {
                     continue;
                 }
                 match marks.get(target) {
@@ -1030,6 +1039,18 @@ mod tests {
             !errors.iter().any(|msg| msg.contains("`crowbaros-software`")),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn a_crate_may_take_itself_for_its_own_tests_and_in_no_other_way() {
+        for kind in [DepKind::Dev, DepKind::Normal, DepKind::Build] {
+            let mut graph = valid_baseline_graph();
+            graph.crates.get_mut("crowbar-lever").unwrap().deps.push(DepEdge {
+                name: "crowbar-lever".to_owned(),
+                kind,
+            });
+            assert_eq!(validate_graph(&graph).is_ok(), kind == DepKind::Dev, "{kind:?}");
+        }
     }
 
     #[test]
