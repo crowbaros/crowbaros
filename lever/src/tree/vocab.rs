@@ -66,6 +66,7 @@ impl AtspiStates {
     }
 
     /// For tests: these AT-SPI states, by bit.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn of(bits: &[u32]) -> Self {
         Self(bits.iter().fold(0, |all, bit| all | (1u64 << bit)))
     }

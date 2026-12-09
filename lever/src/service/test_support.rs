@@ -1,0 +1,366 @@
+//! What Lever's tests alone ask of the service, compiled for them and never
+//! into what ships: a service made from one harness given in memory, the
+//! hooks that shorten a wait or point Lever at a stand-in, and each frame as
+//! the JSON a peer is sent.
+
+use super::discovery::DiscoveryCoordinator;
+use super::{HarnessKey, Service, ServiceTiming, instances, wire};
+use crate::actions::ActionCatalog;
+use crate::channel::PeerProcess;
+use crate::discovery::SessionDiscoverer;
+use crate::harness::{HarnessConfig, HarnessDialect, HarnessFactory};
+use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, LockedKeyring};
+use crate::log::Log;
+use crate::probe::{InstanceProber, KeyringProbe, ProbeResult};
+use crate::settings::{self, LeverSettings, SettingsManager};
+use crate::store::Store;
+use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, InstanceState};
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Static prober used by `Service::new` in-process tests where fake harnesses
+/// do not correspond to real executable files on disk.
+struct StaticReadyProber {
+    keyring: Arc<dyn Keyring>,
+}
+
+impl StaticReadyProber {
+    fn new(keyring: Arc<dyn Keyring>) -> Self {
+        Self { keyring }
+    }
+}
+
+impl InstanceProber for StaticReadyProber {
+    fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
+        let KeyringProbe {
+            sensitive_env_set,
+            keyring_locked,
+            locked_detail,
+            keyring_probed,
+            local_signin: _,
+        } = crate::probe::probe_keyring(instance, self.keyring.as_ref(), true);
+        if !instance.enabled {
+            return ProbeResult {
+                installed: true,
+                state: InstanceState::Off,
+                version: None,
+                signed_in_as: None,
+                state_detail: None,
+                sensitive_env_set,
+                keyring_locked,
+                keyring_probed,
+            };
+        }
+        if !instance.sensitive_env.is_empty() && keyring_locked {
+            return ProbeResult {
+                installed: true,
+                state: InstanceState::Locked,
+                version: Some("2.4.1".to_string()),
+                signed_in_as: None,
+                state_detail: locked_detail.or_else(|| Some(KEYRING_LOCKED_DETAIL.to_string())),
+                sensitive_env_set: Vec::new(),
+                keyring_locked: true,
+                keyring_probed,
+            };
+        }
+        let state = match instance.kind {
+            HarnessKind::Acp => InstanceState::Ready,
+            HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::SignedIn,
+        };
+        ProbeResult {
+            installed: true,
+            state,
+            version: Some("2.4.1".to_string()),
+            signed_in_as: None,
+            state_detail: None,
+            sensitive_env_set,
+            keyring_locked: false,
+            keyring_probed,
+        }
+    }
+
+    fn probe_keyring_only(&self, instance: &HarnessInstanceConfig) -> KeyringProbe {
+        let mut kr = crate::probe::probe_keyring(instance, self.keyring.as_ref(), true);
+        if !kr.keyring_locked
+            && instance.enabled
+            && matches!(instance.kind, HarnessKind::OpenCode | HarnessKind::ClaudeCode)
+        {
+            kr.local_signin = Some(None);
+        }
+        kr
+    }
+}
+
+/// One broadcast event targeted at peers subscribed to `thread_id`, as the
+/// JSON a peer is sent.
+pub struct Broadcast {
+    pub thread_id: String,
+    pub message: Value,
+}
+
+/// One deferred reply targeted at a specific peer connection, as the JSON
+/// the peer is sent.
+pub struct PeerReply {
+    pub peer_id: u64,
+    pub message: Value,
+    pub subscribe: Option<String>,
+}
+
+/// Outbound messages produced by harness activity or timers, as the JSON
+/// peers are sent.
+#[derive(Default)]
+pub struct Effects {
+    pub broadcasts: Vec<Broadcast>,
+    pub replies: Vec<PeerReply>,
+}
+
+/// Result of handling one request from a peer, as the JSON peers are sent.
+pub struct RequestOutcome {
+    /// Immediate reply, or `None` when the reply waits on the harness.
+    pub reply: Option<Value>,
+    /// Thread ID to subscribe the requesting peer to, if any.
+    pub subscribe: Option<String>,
+    /// Broadcasts to emit to subscribed peers after the reply is queued.
+    pub broadcasts: Vec<Broadcast>,
+}
+
+impl From<wire::Broadcast> for Broadcast {
+    fn from(broadcast: wire::Broadcast) -> Self {
+        Self {
+            thread_id: broadcast.thread_id,
+            message: wire::to_wire(&broadcast.message),
+        }
+    }
+}
+
+impl From<wire::PeerReply> for PeerReply {
+    fn from(reply: wire::PeerReply) -> Self {
+        Self {
+            peer_id: reply.peer_id,
+            message: wire::to_wire(&reply.message),
+            subscribe: reply.subscribe,
+        }
+    }
+}
+
+impl From<wire::Effects> for Effects {
+    fn from(effects: wire::Effects) -> Self {
+        Self {
+            broadcasts: broadcasts(effects.broadcasts),
+            replies: replies(effects.replies),
+        }
+    }
+}
+
+impl From<wire::RequestOutcome> for RequestOutcome {
+    fn from(outcome: wire::RequestOutcome) -> Self {
+        Self {
+            reply: outcome.reply.as_ref().map(wire::to_wire),
+            subscribe: outcome.subscribe,
+            broadcasts: broadcasts(outcome.broadcasts),
+        }
+    }
+}
+
+fn broadcasts(typed: Vec<wire::Broadcast>) -> Vec<Broadcast> {
+    typed.into_iter().map(Broadcast::from).collect()
+}
+
+fn replies(typed: Vec<wire::PeerReply>) -> Vec<PeerReply> {
+    typed.into_iter().map(PeerReply::from).collect()
+}
+
+impl Service {
+    /// Convenience constructor for in-process tests that supply a single
+    /// in-memory `HarnessConfig` and optional fake `SessionDiscoverer`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "public test constructor accepts injected OS ports and discovery stub"
+    )]
+    pub fn new(
+        store: Store,
+        harness_config: Option<HarnessConfig>,
+        harness_factory: Box<dyn HarnessFactory>,
+        discoverer: Option<Box<dyn SessionDiscoverer>>,
+        fulcrum_wayland_socket: Option<PathBuf>,
+        tool_socket: PathBuf,
+        idle_timeout: Duration,
+        stop_timeout: Duration,
+        wake_quiet: Duration,
+        discovery_debounce: Duration,
+    ) -> Self {
+        let legacy_free = store.free_hosted_models().unwrap_or(false);
+        let mut settings_list = Vec::new();
+        let mut single_id = None;
+        if let Some(cfg) = harness_config {
+            let kind = match cfg.dialect {
+                Some(HarnessDialect::GenericAcp) => HarnessKind::Acp,
+                Some(HarnessDialect::ClaudeCode) => HarnessKind::ClaudeCode,
+                Some(HarnessDialect::OpenCodeAcp) | None => HarnessKind::OpenCode,
+            };
+            let id = if cfg.id.is_empty() {
+                settings::OPENCODE_INSTANCE_ID.to_string()
+            } else {
+                cfg.id
+            };
+            single_id = Some(id.clone());
+            settings_list.push(HarnessInstanceConfig {
+                id,
+                kind,
+                name: cfg.name,
+                accent: settings::default_accent(kind).to_string(),
+                enabled: true,
+                program: cfg.program,
+                config_dir: None,
+                args: cfg.args,
+                env: cfg.env.into_iter().collect(),
+                sensitive_env: Vec::new(),
+                free_hosted_models: legacy_free && kind == HarnessKind::OpenCode,
+                models: InstanceModelsConfig::default(),
+                watch_paths: cfg
+                    .watch_paths
+                    .into_iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect(),
+            });
+        }
+        let mut lever_settings = LeverSettings {
+            version: settings::SETTINGS_VERSION,
+            instances: settings_list,
+            new_thread: Default::default(),
+            titles: Default::default(),
+        };
+        if let Ok(legacy_mode) = store.default_mode()
+            && legacy_mode != crate::harness::STARTING_MODE
+        {
+            lever_settings.new_thread.mode = Some(legacy_mode);
+        }
+        let last_pick = store.last_pick().unwrap_or_default();
+        let settings_mgr = SettingsManager::in_memory(lever_settings);
+        let keyring: std::sync::Arc<dyn Keyring> = std::sync::Arc::new(LockedKeyring);
+        let instances = instances::InstanceCoordinator::new(
+            settings_mgr,
+            Box::new(StaticReadyProber::new(std::sync::Arc::clone(&keyring))),
+            keyring,
+            last_pick,
+            false,
+            false,
+        );
+        let discovery = DiscoveryCoordinator::new_single(single_id, discoverer, discovery_debounce);
+        Self::build(
+            store,
+            instances,
+            harness_factory,
+            discovery,
+            fulcrum_wayland_socket,
+            tool_socket,
+            ServiceTiming {
+                idle_timeout,
+                stop_timeout,
+                wake_quiet,
+            },
+        )
+    }
+
+    /// Overrides volatile capture TTL and inline Share timeout (for tests).
+    pub fn set_share_timeouts_for_test(&mut self, capture_ttl: Duration, share_request_timeout: Duration) {
+        self.capture_ttl = capture_ttl;
+        self.share_request_timeout = share_request_timeout;
+    }
+
+    /// Overrides the volatile capture runtime root (for tests running in
+    /// environments without `$XDG_RUNTIME_DIR`).
+    pub fn set_capture_runtime_dir_for_test(&mut self, dir: PathBuf) {
+        self.capture_runtime_override = Some(dir);
+    }
+
+    /// Overrides the `crowbar` command binary path watched by `ActionCatalog`
+    /// (for in-process tests).
+    pub fn set_crowbar_bin_for_test(&mut self, bin: PathBuf) {
+        self.actions = ActionCatalog::new(Some(bin));
+    }
+
+    fn answer_request(
+        &mut self,
+        peer_id: u64,
+        is_person: bool,
+        is_tool: bool,
+        value: &Value,
+        log: &mut Log,
+    ) -> wire::RequestOutcome {
+        self.answer_request_from(peer_id, is_person, is_tool, None, value, log)
+    }
+}
+
+/// What the tests that call the service in process read: each frame as the
+/// JSON a peer is sent.
+impl Service {
+    /// Handles one request from a peer.
+    pub fn handle_request(
+        &mut self,
+        peer_id: u64,
+        is_person: bool,
+        is_tool: bool,
+        value: &Value,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        self.answer_request(peer_id, is_person, is_tool, value, log).into()
+    }
+
+    /// Handles a request from the process `peer`, when Lever knows which
+    /// process sent it (`SO_PEERCRED`).
+    pub fn handle_request_from(
+        &mut self,
+        peer_id: u64,
+        is_person: bool,
+        is_tool: bool,
+        peer: Option<PeerProcess>,
+        value: &Value,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        self.answer_request_from(peer_id, is_person, is_tool, peer, value, log)
+            .into()
+    }
+
+    /// As [`Service::take_reply_frames`].
+    pub fn take_peer_replies(&mut self) -> Vec<PeerReply> {
+        replies(self.drain_peer_replies())
+    }
+
+    /// As [`Service::frames_on_wake`].
+    pub fn on_wake(&mut self, log: &mut Log) -> Effects {
+        self.wake(log).into()
+    }
+
+    /// As [`Service::frames_on_harness_readable_for`].
+    pub fn on_harness_readable_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
+        self.harness_readable_for(key, log).into()
+    }
+
+    /// Reads pending events from all running harnesses.
+    pub fn on_harness_readable(&mut self, log: &mut Log) -> Effects {
+        self.harness_readable(log).into()
+    }
+
+    /// Collects completed background discovery across all instances.
+    pub fn on_discovery_ready(&mut self, log: &mut Log) -> Effects {
+        self.discovery_ready(log).into()
+    }
+
+    /// As [`Service::frames_on_keyring_changed`].
+    pub fn on_keyring_changed(&mut self, log: &mut Log) -> Effects {
+        self.keyring_changed(log).into()
+    }
+
+    /// As [`Service::frames_on_probe_ready`].
+    pub fn on_probe_ready(&mut self, log: &mut Log) -> Effects {
+        self.probe_ready(log).into()
+    }
+
+    /// As [`Service::frames_on_capture_ready`].
+    pub fn on_capture_ready(&mut self, log: &mut Log) -> Effects {
+        self.capture_ready(log).into()
+    }
+}

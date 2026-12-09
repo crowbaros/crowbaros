@@ -1531,6 +1531,7 @@ dependencies = [
  "crowbar-agent",
  "crowbar-fs",
  "crowbar-ipc",
+ "crowbar-lever",
  "crowbar-protocol",
  "fulcrum-wire",
  "jpeg-encoder",

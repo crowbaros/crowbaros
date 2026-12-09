@@ -40,6 +40,10 @@ zbus = { workspace = true, features = ["async-io"] }
 
 [dev-dependencies]
 crowbar-agent = { path = "client" }
+crowbar-lever = { path = ".", features = ["test-support"] }
+
+[features]
+test-support = []
 
 [lints]
 workspace = true

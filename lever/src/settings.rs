@@ -541,6 +541,7 @@ impl SettingsManager {
 
     /// Creates an in-memory settings manager with no backing file (for
     /// in-process unit tests).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn in_memory(settings: LeverSettings) -> Self {
         Self {
             path: None,

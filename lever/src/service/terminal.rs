@@ -188,6 +188,7 @@ pub(super) fn parse_read_terminal_args(arguments: &Value) -> Result<(String, Str
 
 impl Service {
     /// Overrides the timeout for waiting on `crowbar-foot-pipe` (for tests).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_terminal_read_timeout_for_test(&mut self, timeout: Duration) {
         self.terminal_reads.timeout = timeout;
     }

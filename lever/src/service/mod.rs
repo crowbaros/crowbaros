@@ -34,6 +34,8 @@ mod socket;
 mod stop;
 mod subagents;
 mod terminal;
+#[cfg(any(test, feature = "test-support"))]
+mod test_support;
 mod titles;
 mod trees;
 mod turns;
@@ -43,7 +45,8 @@ mod wire;
 
 pub use discovery::DEFAULT_DISCOVERY_DEBOUNCE;
 pub use shares::sweep_stale_captures_dir;
-pub use socket::{Broadcast, Effects, PeerReply, RequestOutcome};
+#[cfg(any(test, feature = "test-support"))]
+pub use test_support::{Broadcast, Effects, PeerReply, RequestOutcome};
 pub use wire::{THREAD_LIST_SUBSCRIPTION, unix_now};
 
 use action_worker::{ActionInvocationRequest, PendingActions, refresh_actions_catalog};
@@ -60,20 +63,16 @@ use wire::store_failed;
 
 use crate::actions::ActionCatalog;
 use crate::cgroup::CgroupManager;
-use crate::discovery::SessionDiscoverer;
 use crate::fulcrum;
-use crate::harness::{Harness, HarnessConfig, HarnessDialect, HarnessFactory};
-use crate::keyring::{Keyring, LockedKeyring};
+use crate::harness::{Harness, HarnessFactory};
+use crate::keyring::Keyring;
 use crate::log::{Event, Log};
 use crate::mcp::McpServerSpec;
 use crate::probe::InstanceProber;
-use crate::settings::{self, LeverSettings, SettingsManager};
+use crate::settings::SettingsManager;
 use crate::store::Store;
 use crate::wayland::FulcrumWaylandManager;
-use crowbar_protocol::lever::{
-    HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY,
-    SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
-};
+use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
@@ -207,6 +206,7 @@ pub struct Service {
     /// TTL before volatile capture PNG files are automatically swept.
     capture_ttl: Duration,
     /// Optional runtime root override for tests where `$XDG_RUNTIME_DIR` is unset.
+    #[cfg(any(test, feature = "test-support"))]
     capture_runtime_override: Option<PathBuf>,
     /// Maximum wait before an unanswered inline Share card expires.
     share_request_timeout: Duration,
@@ -282,97 +282,6 @@ impl Service {
         svc
     }
 
-    /// Convenience constructor for in-process tests that supply a single
-    /// in-memory `HarnessConfig` and optional fake `SessionDiscoverer`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "public test constructor accepts injected OS ports and discovery stub"
-    )]
-    pub fn new(
-        store: Store,
-        harness_config: Option<HarnessConfig>,
-        harness_factory: Box<dyn HarnessFactory>,
-        discoverer: Option<Box<dyn SessionDiscoverer>>,
-        fulcrum_wayland_socket: Option<PathBuf>,
-        tool_socket: PathBuf,
-        idle_timeout: Duration,
-        stop_timeout: Duration,
-        wake_quiet: Duration,
-        discovery_debounce: Duration,
-    ) -> Self {
-        let legacy_free = store.free_hosted_models().unwrap_or(false);
-        let mut settings_list = Vec::new();
-        let mut single_id = None;
-        if let Some(cfg) = harness_config {
-            let kind = match cfg.dialect {
-                Some(HarnessDialect::GenericAcp) => HarnessKind::Acp,
-                Some(HarnessDialect::ClaudeCode) => HarnessKind::ClaudeCode,
-                Some(HarnessDialect::OpenCodeAcp) | None => HarnessKind::OpenCode,
-            };
-            let id = if cfg.id.is_empty() {
-                settings::OPENCODE_INSTANCE_ID.to_string()
-            } else {
-                cfg.id
-            };
-            single_id = Some(id.clone());
-            settings_list.push(HarnessInstanceConfig {
-                id,
-                kind,
-                name: cfg.name,
-                accent: settings::default_accent(kind).to_string(),
-                enabled: true,
-                program: cfg.program,
-                config_dir: None,
-                args: cfg.args,
-                env: cfg.env.into_iter().collect(),
-                sensitive_env: Vec::new(),
-                free_hosted_models: legacy_free && kind == HarnessKind::OpenCode,
-                models: InstanceModelsConfig::default(),
-                watch_paths: cfg
-                    .watch_paths
-                    .into_iter()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect(),
-            });
-        }
-        let mut lever_settings = LeverSettings {
-            version: settings::SETTINGS_VERSION,
-            instances: settings_list,
-            new_thread: Default::default(),
-            titles: Default::default(),
-        };
-        if let Ok(legacy_mode) = store.default_mode()
-            && legacy_mode != crate::harness::STARTING_MODE
-        {
-            lever_settings.new_thread.mode = Some(legacy_mode);
-        }
-        let last_pick = store.last_pick().unwrap_or_default();
-        let settings_mgr = SettingsManager::in_memory(lever_settings);
-        let keyring: std::sync::Arc<dyn Keyring> = std::sync::Arc::new(LockedKeyring);
-        let instances = instances::InstanceCoordinator::new(
-            settings_mgr,
-            Box::new(instances::StaticReadyProber::new(std::sync::Arc::clone(&keyring))),
-            keyring,
-            last_pick,
-            false,
-            false,
-        );
-        let discovery = DiscoveryCoordinator::new_single(single_id, discoverer, discovery_debounce);
-        Self::build(
-            store,
-            instances,
-            harness_factory,
-            discovery,
-            fulcrum_wayland_socket,
-            tool_socket,
-            ServiceTiming {
-                idle_timeout,
-                stop_timeout,
-                wake_quiet,
-            },
-        )
-    }
-
     fn build(
         store: Store,
         instances: instances::InstanceCoordinator,
@@ -422,6 +331,7 @@ impl Service {
             pending_peer_broadcasts: Vec::new(),
             capture_files: HashMap::new(),
             capture_ttl: shares::CAPTURE_TTL,
+            #[cfg(any(test, feature = "test-support"))]
             capture_runtime_override: None,
             share_request_timeout: shares::SHARE_REQUEST_TIMEOUT,
             terminal_reads: terminal::TerminalReadTracker::default(),
@@ -813,24 +723,6 @@ impl Service {
                 }
             }
         }
-    }
-
-    /// Overrides volatile capture TTL and inline Share timeout (for tests).
-    pub fn set_share_timeouts_for_test(&mut self, capture_ttl: Duration, share_request_timeout: Duration) {
-        self.capture_ttl = capture_ttl;
-        self.share_request_timeout = share_request_timeout;
-    }
-
-    /// Overrides the volatile capture runtime root (for tests running in
-    /// environments without `$XDG_RUNTIME_DIR`).
-    pub fn set_capture_runtime_dir_for_test(&mut self, dir: PathBuf) {
-        self.capture_runtime_override = Some(dir);
-    }
-
-    /// Overrides the `crowbar` command binary path watched by `ActionCatalog`
-    /// (for in-process tests).
-    pub fn set_crowbar_bin_for_test(&mut self, bin: PathBuf) {
-        self.actions = ActionCatalog::new(Some(bin));
     }
 
     /// Drains any deferred peer replies queued by a request handler (such as

@@ -80,12 +80,14 @@ pub trait Bus {
 
 /// A bus held in memory, as Lever's service tests give the bridge one: no
 /// test on a person's machine reads their own accessibility bus.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, Default)]
 pub struct StaticBus {
     pub apps: Vec<(NodeKey, u32)>,
     pub nodes: HashMap<NodeKey, RawNode>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Bus for StaticBus {
     fn apps(&mut self) -> Result<Vec<(NodeKey, u32)>, String> {
         Ok(self.apps.clone())
@@ -366,6 +368,7 @@ impl<B: Bus> BridgeCore<B> {
     }
 
     /// The windows watched now.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn watched(&self) -> Vec<String> {
         self.windows.keys().cloned().collect()
     }

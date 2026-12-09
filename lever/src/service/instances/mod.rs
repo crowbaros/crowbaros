@@ -8,7 +8,7 @@ use super::Service;
 use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, error_reply, store_failed};
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringSignal};
 use crate::log::{Event, Log};
-use crate::probe::{InstanceProber, KeyringProbe, ProbeBatchResults, ProbeResult, ProbeRunner};
+use crate::probe::{InstanceProber, ProbeBatchResults, ProbeResult, ProbeRunner};
 use crate::settings::{self, LeverSettings, ReloadOutcome, SettingsManager};
 use crowbar_protocol::lever::{
     ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, InstancesSnapshot, LastPick, Reply as WireReply,
@@ -16,79 +16,6 @@ use crowbar_protocol::lever::{
 use std::collections::HashMap;
 use std::os::fd::RawFd;
 use std::sync::Arc;
-
-/// Static prober used by `Service::new` in-process tests where fake harnesses
-/// do not correspond to real executable files on disk.
-pub(super) struct StaticReadyProber {
-    keyring: Arc<dyn Keyring>,
-}
-
-impl StaticReadyProber {
-    pub(super) fn new(keyring: Arc<dyn Keyring>) -> Self {
-        Self { keyring }
-    }
-}
-
-impl InstanceProber for StaticReadyProber {
-    fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
-        let KeyringProbe {
-            sensitive_env_set,
-            keyring_locked,
-            locked_detail,
-            keyring_probed,
-            local_signin: _,
-        } = crate::probe::probe_keyring(instance, self.keyring.as_ref(), true);
-        if !instance.enabled {
-            return ProbeResult {
-                installed: true,
-                state: InstanceState::Off,
-                version: None,
-                signed_in_as: None,
-                state_detail: None,
-                sensitive_env_set,
-                keyring_locked,
-                keyring_probed,
-            };
-        }
-        if !instance.sensitive_env.is_empty() && keyring_locked {
-            return ProbeResult {
-                installed: true,
-                state: InstanceState::Locked,
-                version: Some("2.4.1".to_string()),
-                signed_in_as: None,
-                state_detail: locked_detail.or_else(|| Some(KEYRING_LOCKED_DETAIL.to_string())),
-                sensitive_env_set: Vec::new(),
-                keyring_locked: true,
-                keyring_probed,
-            };
-        }
-        let state = match instance.kind {
-            HarnessKind::Acp => InstanceState::Ready,
-            HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::SignedIn,
-        };
-        ProbeResult {
-            installed: true,
-            state,
-            version: Some("2.4.1".to_string()),
-            signed_in_as: None,
-            state_detail: None,
-            sensitive_env_set,
-            keyring_locked: false,
-            keyring_probed,
-        }
-    }
-
-    fn probe_keyring_only(&self, instance: &HarnessInstanceConfig) -> KeyringProbe {
-        let mut kr = crate::probe::probe_keyring(instance, self.keyring.as_ref(), true);
-        if !kr.keyring_locked
-            && instance.enabled
-            && matches!(instance.kind, HarnessKind::OpenCode | HarnessKind::ClaudeCode)
-        {
-            kr.local_signin = Some(None);
-        }
-        kr
-    }
-}
 
 /// Coordinates Lever's harness instance settings, background version/sign-in
 /// probing, keyring access, and persisted `last_pick`.

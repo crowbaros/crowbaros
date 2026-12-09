@@ -146,6 +146,7 @@ impl DiscoveryCoordinator {
         }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn new_single(
         instance_id: Option<String>,
         discoverer: Option<Box<dyn SessionDiscoverer>>,
@@ -370,6 +371,7 @@ impl Service {
     }
 
     /// Single-instance convenience accessor kept for in-process tests.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn watcher_fd(&self) -> Option<RawFd> {
         self.watcher_fds().into_iter().next().map(|(_, fd)| fd)
     }
@@ -494,6 +496,7 @@ impl Service {
     }
 
     /// Collects completed background discovery across all instances (convenience for tests).
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn discovery_ready(&mut self, log: &mut Log) -> Effects {
         let ids: Vec<String> = self.discovery.by_instance.keys().cloned().collect();
         let mut effects = Effects::default();

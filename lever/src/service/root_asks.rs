@@ -143,6 +143,7 @@ impl Default for RootAskCoordinator {
 }
 
 impl RootAskCoordinator {
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn set_socket(&mut self, socket: PathBuf) {
         self.socket = socket;
     }
@@ -455,12 +456,14 @@ pub(super) fn parse_list(arguments: &Value) -> Result<Vec<RootAct>, String> {
 
 impl Service {
     /// Points Lever at the root helper's socket (tests; Base uses the default).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_root_helper_socket(&mut self, socket: PathBuf) {
         self.root_asks.set_socket(socket);
     }
 
     /// Shortens how long a tool waits within its turn before its act is
     /// parked (tests).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_root_ask_in_turn_wait_for_test(&mut self, wait: Duration) {
         self.root_asks.in_turn_wait = wait;
     }

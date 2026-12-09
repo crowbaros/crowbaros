@@ -333,6 +333,7 @@ impl Service {
     }
 
     /// How long a Model has to write a title.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_title_timeout_for_test(&mut self, timeout: Duration) {
         self.titles.timeout = timeout;
     }
@@ -694,6 +695,7 @@ impl Service {
             .collect()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn title_run_ids(&self) -> Vec<u64> {
         self.titles.runs.keys().copied().collect()
     }

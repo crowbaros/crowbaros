@@ -16,12 +16,16 @@ use crate::sys::{WakePipe, WakeSender};
 use crowbar_ipc::secret::wipe;
 use crowbar_protocol::lever::SecretValue;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+#[cfg(any(test, feature = "test-support"))]
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::io;
 use std::os::fd::RawFd;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 use zbus::blocking::connection::Builder;
 use zbus::blocking::{Connection, MessageIterator};
@@ -146,11 +150,13 @@ impl Keyring for LockedKeyring {
 }
 
 /// In-memory keyring fake for bus-free unit and integration tests.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Default)]
 pub struct MemoryKeyring {
     inner: Mutex<MemoryKeyringState>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Default)]
 struct MemoryKeyringState {
     locked: bool,
@@ -158,6 +164,7 @@ struct MemoryKeyringState {
     entries: BTreeMap<(String, String), SecretValue>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl MemoryKeyring {
     pub fn unlocked() -> Arc<Self> {
         Arc::new(Self::default())
@@ -211,6 +218,7 @@ impl MemoryKeyring {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Keyring for MemoryKeyring {
     fn status(&self, instance_id: &str, names: &[String]) -> KeyringStatus {
         let state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);

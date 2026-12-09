@@ -171,6 +171,7 @@ impl Service {
 
     /// Reads pending events from all running harnesses (convenience for
     /// in-process tests).
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn harness_readable(&mut self, log: &mut Log) -> wire::Effects {
         let keys: Vec<HarnessKey> = self.harnesses.keys().cloned().collect();
         let mut effects = wire::Effects::default();

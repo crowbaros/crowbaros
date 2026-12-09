@@ -13,17 +13,6 @@ use crowbar_protocol::lever::{ClientRequest, ErrorCode};
 use serde_json::Value;
 
 impl Service {
-    pub(super) fn answer_request(
-        &mut self,
-        peer_id: u64,
-        is_person: bool,
-        is_tool: bool,
-        value: &Value,
-        log: &mut Log,
-    ) -> wire::RequestOutcome {
-        self.answer_request_from(peer_id, is_person, is_tool, None, value, log)
-    }
-
     /// Handles a request from the process `pid`, when Lever knows which
     /// process sent it (`SO_PEERCRED`).
     pub(super) fn answer_request_from(
