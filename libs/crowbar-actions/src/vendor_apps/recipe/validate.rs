@@ -13,7 +13,7 @@ const SHARED: &[&str] = &[
     ".local/bin",
     ".local/lib",
     ".local/share",
-    ".local/share/applications",
+    crate::apps::PERSONAL_APPLICATIONS,
     ".local/share/icons",
     ".local/state",
 ];
