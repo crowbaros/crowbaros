@@ -19,7 +19,10 @@ pub(super) fn field_fill(p: Palette) -> u32 {
 }
 
 pub(crate) fn can_offer_send_again(reachable: bool, controller: &agent::AgentRenderSnapshot) -> bool {
-    reachable && controller.state.can_send() && controller.pending_question.is_none()
+    reachable
+        && controller.state.can_send()
+        && controller.pending_question.is_none()
+        && controller.staged_quotes.is_empty()
 }
 
 /// Whether a failed turn offers to send its message again: the thread's
@@ -273,8 +276,6 @@ fn failure_card_body(content: AnyElement, action: Option<Stateful<Div>>, p: Pale
         )
 }
 
-/// A table's rows as cells, and whether the first is its head. The row of
-/// dashes under a head is left out.
 /// Per-frame rendering parameters passed into [`AgentSurface::turn`].
 pub(super) struct TurnView<'a> {
     pub(super) compact: bool,
@@ -528,7 +529,7 @@ impl AgentSurface {
                 .flex_col()
                 .gap(px(8.));
             let sub_turn_state = sub.state.as_turn_state();
-            for msg in sub.messages.iter().filter(|m| m.role == "prompt") {
+            for (msg_ix, msg) in sub.messages.iter().filter(|m| m.role == "prompt").enumerate() {
                 if !msg.text.trim().is_empty() {
                     inner = inner.child(
                         div()
@@ -553,7 +554,7 @@ impl AgentSurface {
                                     .line_height(px(18.))
                                     .text_color(rgb(p.muted))
                                     .child(sel.selectable_plain(
-                                        &format!("sub-prompt-{}", sub.id),
+                                        &format!("sub-prompt-{}-{msg_ix}", sub.id),
                                         msg.text.clone(),
                                         "",
                                     )),

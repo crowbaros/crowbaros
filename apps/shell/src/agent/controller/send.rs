@@ -77,6 +77,7 @@ impl AgentController {
                 if typed {
                     self.slash_menu.effort_after = Some(model);
                 }
+                self.composer.refresh_active_unsent_meta(&self.state);
             }
             Run::PickModel(model) => {
                 let pick = self.state.pick_model(&model);
@@ -115,6 +116,7 @@ impl AgentController {
                 if typed {
                     self.slash_menu.effort_after = Some(model);
                 }
+                self.composer.refresh_active_unsent_meta(&self.state);
             }
             Run::PickEffort(effort) => {
                 let pick = self.state.pick_effort(&effort);
@@ -287,7 +289,12 @@ impl AgentController {
     pub(super) fn send(&mut self, effects: &mut Vec<AgentEffect>) {
         let query = self.composer.current_draft.clone();
         let trimmed = query.trim();
-        let staged_quotes = self.composer.current_quotes(&self.state);
+        let is_slash_command = !matches!(slash::typed(trimmed), slash::Typed::Words);
+        let staged_quotes = if is_slash_command {
+            Vec::new()
+        } else {
+            self.composer.current_quotes(&self.state)
+        };
         if trimmed.is_empty() && staged_quotes.is_empty() {
             return;
         }

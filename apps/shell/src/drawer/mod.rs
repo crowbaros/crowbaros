@@ -648,7 +648,8 @@ impl AgentSurface {
     /// Sends a failed turn's message again, as the person would: the same
     /// words, sent as the thread's next message.
     pub(crate) fn send_again(&mut self, message: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.read(cx).agent.pending_question().is_some() {
+        let agent = &self.model.read(cx).agent;
+        if agent.pending_question().is_some() || agent.has_staged_quotes() {
             return;
         }
         self.question_advance_task = None;
@@ -842,7 +843,11 @@ impl AgentSurface {
         self.quotes.popover.clone()
     }
 
-    pub(crate) fn selection_pill_snapshot(&self) -> Option<(selection::ExtractedSelection, Bounds<Pixels>, bool)> {
+    pub(crate) fn selection_thread_area(&self) -> Option<Bounds<Pixels>> {
+        self.quotes.last_frame.borrow().thread_area
+    }
+
+    pub(crate) fn selection_pill_snapshot(&self) -> Option<selection::SelectionPillSnapshot> {
         if self.quotes.selecting || self.quotes.popover.is_some() {
             return None;
         }
@@ -850,7 +855,12 @@ impl AgentSurface {
         let frame = self.quotes.last_frame.borrow();
         let extracted = frame.extract(sel)?;
         let anchor = frame.top_selection_rect(sel).or_else(|| frame.selection_bounds(sel))?;
-        Some((extracted, anchor, self.quotes.copied))
+        Some(selection::SelectionPillSnapshot {
+            extracted,
+            anchor,
+            thread_area: frame.thread_area,
+            copied: self.quotes.copied,
+        })
     }
 
     /// Starts a pointer-driven text selection inside a thread message scope.
@@ -929,12 +939,12 @@ impl AgentSurface {
             granularity,
             anchor_word,
             anchor_snippet: None,
+            tail_snippet: None,
         };
-        if !sel.is_empty()
-            && let Some(text) = seg_text.as_deref()
-            && let Some(range) = sel.range_for_segment(&sel.scope, start.segment_ix, text)
-        {
-            sel.anchor_snippet = Some(selection::snippet_prefix(&text[range]));
+        if !sel.is_empty() {
+            let (head_snip, tail_snip) = self.quotes.last_frame.borrow().selection_snippets(&sel);
+            sel.anchor_snippet = head_snip;
+            sel.tail_snippet = tail_snip;
         }
         self.quotes.selection = Some(sel);
         window.focus(&self.focus, cx);
@@ -1020,13 +1030,13 @@ impl AgentSurface {
                 }
             }
         }
-        if !sel.is_empty() {
-            let (start, _) = sel.ordered();
-            if let Some(text) = frame.segment_text(&sel.scope, start.segment)
-                && let Some(range) = sel.range_for_segment(&sel.scope, start.segment, text)
-            {
-                sel.anchor_snippet = Some(selection::snippet_prefix(&text[range]));
-            }
+        if sel.is_empty() {
+            sel.anchor_snippet = None;
+            sel.tail_snippet = None;
+        } else {
+            let (head_snip, tail_snip) = frame.selection_snippets(sel);
+            sel.anchor_snippet = head_snip;
+            sel.tail_snippet = tail_snip;
         }
         cx.notify();
     }

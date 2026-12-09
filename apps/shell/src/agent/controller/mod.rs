@@ -178,6 +178,10 @@ impl AgentController {
             .composer_placeholder(&self.state, self.composer.has_current_quotes(&self.state))
     }
 
+    pub(crate) fn has_staged_quotes(&self) -> bool {
+        self.composer.has_current_quotes(&self.state)
+    }
+
     /// Pure read-only calculation of the open slash menu, if any.
     pub(crate) fn menu(&self) -> Option<Menu> {
         if self.asks.pending_question.is_some()

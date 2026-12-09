@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+use std::borrow::Cow;
+
 use super::super::selection::{BlockKind, DisplaySpan, SelectableSegmentSpec, SelectionRenderCtx};
 use super::*;
 
@@ -106,8 +108,8 @@ struct StyledLineSpec<'a> {
     palette: Palette,
     weight: FontWeight,
     block_kind: BlockKind,
-    join_plain: &'static str,
-    join_markdown: &'static str,
+    join_plain: Cow<'static, str>,
+    join_markdown: Cow<'static, str>,
 }
 
 fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> AnyElement {
@@ -296,6 +298,11 @@ fn colored_code_styled_text(language: Option<&str>, text: &str, p: Palette) -> (
             });
         }
     }
+    let trailing_newlines = text.split('\n').count().saturating_sub(coloured.len());
+    for _ in 0..trailing_newlines {
+        full.push('\n');
+        runs.push(plain_run(1));
+    }
     if full.is_empty() {
         return (StyledText::new(" "), " ".to_string());
     }
@@ -325,24 +332,37 @@ pub(super) fn message_bubble(scope: &str, text: String, p: Palette, sel: &Select
         match block {
             BubbleBlock::Text(chunk) => {
                 let mut col = div().w_full().flex().flex_col();
-                for (line_ix, line) in chunk.split('\n').enumerate() {
-                    let join = if line_ix == 0 { block_join } else { "\n" };
-                    col = col.child(if line.is_empty() {
-                        div().h(px(style::BODY_LINE)).into_any_element()
+                let mut had_segment = false;
+                let mut pending_blanks = 0usize;
+                for line in chunk.split('\n') {
+                    if line.is_empty() {
+                        if had_segment {
+                            pending_blanks += 1;
+                        }
+                        col = col.child(div().h(px(style::BODY_LINE)).into_any_element());
                     } else {
-                        styled_selectable(
+                        let join: Cow<'static, str> = if !had_segment {
+                            Cow::Borrowed(block_join)
+                        } else if pending_blanks == 0 {
+                            Cow::Borrowed("\n")
+                        } else {
+                            Cow::Owned("\n".repeat(pending_blanks + 1))
+                        };
+                        had_segment = true;
+                        pending_blanks = 0;
+                        col = col.child(styled_selectable(
                             StyledLineSpec {
                                 scope,
                                 line: &code_spans(line),
                                 palette: within,
                                 weight: FontWeight::NORMAL,
                                 block_kind: BlockKind::Plain,
-                                join_plain: join,
+                                join_plain: join.clone(),
                                 join_markdown: join,
                             },
                             sel,
-                        )
-                    });
+                        ));
+                    }
                 }
                 said = said.child(col);
             }
@@ -363,24 +383,37 @@ pub(super) fn message_bubble(scope: &str, text: String, p: Palette, sel: &Select
                     .text_size(px(style::SMALL))
                     .line_height(px(18.))
                     .text_color(rgb(p.muted));
-                for (line_ix, line) in quoted.split('\n').enumerate() {
-                    let join = if line_ix == 0 { block_join } else { "\n" };
-                    quote_box = quote_box.child(if line.is_empty() {
-                        div().h(px(10.)).into_any_element()
+                let mut had_segment = false;
+                let mut pending_blanks = 0usize;
+                for line in quoted.split('\n') {
+                    if line.is_empty() {
+                        if had_segment {
+                            pending_blanks += 1;
+                        }
+                        quote_box = quote_box.child(div().h(px(10.)).into_any_element());
                     } else {
-                        styled_selectable(
+                        let join: Cow<'static, str> = if !had_segment {
+                            Cow::Borrowed(block_join)
+                        } else if pending_blanks == 0 {
+                            Cow::Borrowed("\n")
+                        } else {
+                            Cow::Owned("\n".repeat(pending_blanks + 1))
+                        };
+                        had_segment = true;
+                        pending_blanks = 0;
+                        quote_box = quote_box.child(styled_selectable(
                             StyledLineSpec {
                                 scope,
                                 line: &code_spans(line),
                                 palette: quote_palette,
                                 weight: FontWeight::NORMAL,
                                 block_kind: BlockKind::Quote,
-                                join_plain: join,
+                                join_plain: join.clone(),
                                 join_markdown: join,
                             },
                             sel,
-                        )
-                    });
+                        ));
+                    }
                 }
                 said = said.child(quote_box);
             }
@@ -399,8 +432,8 @@ pub(super) fn message_bubble(scope: &str, text: String, p: Palette, sel: &Select
                         block_id,
                         language: language.clone(),
                     },
-                    join_plain: block_join,
-                    join_markdown: block_join,
+                    join_plain: Cow::Borrowed(block_join),
+                    join_markdown: Cow::Borrowed(block_join),
                     links: Vec::new(),
                 });
                 let lang_label = code::language_label(language.as_deref());
@@ -538,8 +571,8 @@ fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx
             block_id: id.clone(),
             language: language.map(str::to_string),
         },
-        join_plain: join,
-        join_markdown: join,
+        join_plain: Cow::Borrowed(join),
+        join_markdown: Cow::Borrowed(join),
         links: Vec::new(),
     });
     let lines = div()
@@ -670,8 +703,8 @@ pub(super) fn answer_blocks_at(
                     palette: p,
                     weight: FontWeight::NORMAL,
                     block_kind: BlockKind::Plain,
-                    join_plain: join,
-                    join_markdown: join,
+                    join_plain: Cow::Borrowed(join),
+                    join_markdown: Cow::Borrowed(join),
                 },
                 sel,
             )),
@@ -693,8 +726,8 @@ pub(super) fn answer_blocks_at(
                             palette: p,
                             weight: FontWeight::SEMIBOLD,
                             block_kind: BlockKind::Heading(level),
-                            join_plain: join,
-                            join_markdown: join,
+                            join_plain: Cow::Borrowed(join),
+                            join_markdown: Cow::Borrowed(join),
                         },
                         sel,
                     ))
@@ -740,8 +773,8 @@ pub(super) fn answer_blocks_at(
                                         depth: item.depth,
                                         marker,
                                     },
-                                    join_plain: item_join,
-                                    join_markdown: item_join,
+                                    join_plain: Cow::Borrowed(item_join),
+                                    join_markdown: Cow::Borrowed(item_join),
                                 },
                                 sel,
                             ))),
@@ -762,13 +795,14 @@ pub(super) fn answer_blocks_at(
                         palette: p,
                         weight: FontWeight::NORMAL,
                         block_kind: BlockKind::Quote,
-                        join_plain: join,
-                        join_markdown: join,
+                        join_plain: Cow::Borrowed(join),
+                        join_markdown: Cow::Borrowed(join),
                     },
                     sel,
                 )),
             markdown::Block::Table(rows) => {
                 let (headed, rows) = table_cells(&rows);
+                let col_count = rows.iter().map(Vec::len).max().unwrap_or(0);
                 let rule = style::hairline(p);
                 let mut table = div()
                     .w_full()
@@ -801,10 +835,13 @@ pub(super) fn answer_blocks_at(
                                 palette: p,
                                 weight,
                                 block_kind: BlockKind::TableCell {
-                                    row_start: cell_ix == 0,
+                                    row_ix,
+                                    col_ix: cell_ix,
+                                    col_count,
+                                    headed,
                                 },
-                                join_plain: cell_join_plain,
-                                join_markdown: cell_join_md,
+                                join_plain: Cow::Borrowed(cell_join_plain),
+                                join_markdown: Cow::Borrowed(cell_join_md),
                             },
                             sel,
                         )));

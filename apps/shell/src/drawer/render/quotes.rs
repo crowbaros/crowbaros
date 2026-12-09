@@ -19,27 +19,28 @@ pub(crate) fn preview_snippet(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// Whether `anchor` vertically intersects `area` (used to hide floating pills scrolled out of view).
+pub(crate) fn anchor_visible_in_area(anchor: Bounds<Pixels>, area: Bounds<Pixels>) -> bool {
+    anchor.bottom() > area.top() && anchor.top() < area.bottom()
+}
+
 /// Computes `(left, top)` for a floating overlay of `(width, height)` anchored
-/// above `anchor`, flipping below if near the top edge and clamping inside `within`.
-pub(crate) fn place_above_or_below(
-    anchor: Bounds<Pixels>,
-    overlay: (f32, f32),
-    within: (f32, f32),
-    top_floor: f32,
-) -> (f32, f32) {
+/// above `anchor`, flipping below if near the top edge and clamping inside `area`.
+pub(crate) fn place_in_rect(anchor: Bounds<Pixels>, overlay: (f32, f32), area: Bounds<Pixels>) -> (f32, f32) {
     let ax: f32 = anchor.origin.x.into();
     let aw: f32 = anchor.size.width.into();
     let ay_top: f32 = anchor.top().into();
     let ay_bottom: f32 = anchor.bottom().into();
-    let max_left = (within.0 - overlay.0 - PILL_MARGIN).max(PILL_MARGIN);
-    let left = (ax + aw / 2. - overlay.0 / 2.).clamp(PILL_MARGIN, max_left);
+    let min_left: f32 = f32::from(area.left()) + PILL_MARGIN;
+    let max_left: f32 = (f32::from(area.right()) - overlay.0 - PILL_MARGIN).max(min_left);
+    let left = (ax + aw / 2. - overlay.0 / 2.).clamp(min_left, max_left);
+    let min_top: f32 = f32::from(area.top()) + PILL_MARGIN;
+    let max_top: f32 = (f32::from(area.bottom()) - overlay.1 - PILL_MARGIN).max(min_top);
     let above = ay_top - overlay.1 - 8.;
-    let top = if above >= top_floor + PILL_MARGIN {
-        above
+    let top = if above >= min_top {
+        above.min(max_top)
     } else {
-        let below = ay_bottom + 8.;
-        let max_top = (within.1 - overlay.1 - PILL_MARGIN).max(top_floor + PILL_MARGIN);
-        below.min(max_top)
+        (ay_bottom + 8.).clamp(min_top, max_top)
     };
     (left, top)
 }
@@ -47,13 +48,29 @@ pub(crate) fn place_above_or_below(
 impl AgentSurface {
     /// Floating pill anchored above an active non-empty thread text selection:
     /// Copy, Copy Markdown (when formatting is present), and Quote (`Ctrl+L`).
-    pub(super) fn selection_pill(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        let (extracted, anchor, copied) = self.selection_pill_snapshot()?;
+    pub(super) fn selection_pill(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> Option<Deferred> {
+        let super::super::selection::SelectionPillSnapshot {
+            extracted,
+            anchor,
+            thread_area,
+            copied,
+        } = self.selection_pill_snapshot()?;
+        if let Some(area) = thread_area
+            && !anchor_visible_in_area(anchor, area)
+        {
+            return None;
+        }
 
         let viewport = window.viewport_size();
         let within: (f32, f32) = (viewport.width.into(), viewport.height.into());
+        let area = thread_area.unwrap_or_else(|| {
+            Bounds::from_corners(
+                point(px(0.), px(AGENT_HEADER_HEIGHT)),
+                point(px(within.0), px(within.1)),
+            )
+        });
         let est_width = if extracted.has_markdown { 296. } else { 196. };
-        let (left, top) = place_above_or_below(anchor, (est_width, PILL_HEIGHT), within, AGENT_HEADER_HEIGHT);
+        let (left, top) = place_in_rect(anchor, (est_width, PILL_HEIGHT), area);
         let has_md = extracted.has_markdown;
 
         let pill_btn =
@@ -105,7 +122,9 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(2.))
+            .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(
                 pill_btn(
                     "selection-copy",
@@ -135,24 +154,27 @@ impl AgentSurface {
                 })),
             );
 
-        Some(div().absolute().inset_0().child(pill))
+        Some(deferred(pill).with_priority(1))
     }
 
     /// Floating popover for adding or editing a comment on a quoted excerpt.
-    pub(super) fn quote_popover_layer(
-        &self,
-        p: Palette,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
+    pub(super) fn quote_popover_layer(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> Option<Deferred> {
         let popover = self.quote_popover_snapshot()?;
         let viewport = window.viewport_size();
         let within: (f32, f32) = (viewport.width.into(), viewport.height.into());
-        let width = POPOVER_WIDTH.min((within.0 - 2. * PILL_MARGIN).max(240.));
+        let area = self.selection_thread_area().unwrap_or_else(|| {
+            Bounds::from_corners(
+                point(px(0.), px(AGENT_HEADER_HEIGHT)),
+                point(px(within.0), px(within.1)),
+            )
+        });
+        let area_width: f32 = area.size.width.into();
+        let width = POPOVER_WIDTH.min((area_width - 2. * PILL_MARGIN).max(240.));
         let (left, top) = if let Some(anchor) = popover.anchor {
-            place_above_or_below(anchor, (width, POPOVER_EST_HEIGHT), within, AGENT_HEADER_HEIGHT)
+            place_in_rect(anchor, (width, POPOVER_EST_HEIGHT), area)
         } else {
-            let left = ((within.0 - width) / 2.).max(PILL_MARGIN);
+            let area_left: f32 = area.left().into();
+            let left = (area_left + (area_width - width) / 2.).max(area_left + PILL_MARGIN);
             let top = (within.1 - POPOVER_EST_HEIGHT - 120.).max(AGENT_HEADER_HEIGHT + PILL_MARGIN);
             (left, top)
         };
@@ -175,7 +197,9 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(10.))
+            .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .w_full()
@@ -312,17 +336,30 @@ impl AgentSurface {
             );
 
         Some(
-            div()
-                .id("quote-popover-backdrop")
-                .absolute()
-                .inset_0()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, w, cx| {
-                        this.cancel_quote_popover(w, cx);
-                    }),
-                )
-                .child(card),
+            deferred(
+                div()
+                    .id("quote-popover-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| {
+                            cx.stop_propagation();
+                            this.cancel_quote_popover(w, cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, w, cx| {
+                            cx.stop_propagation();
+                            this.cancel_quote_popover(w, cx);
+                        }),
+                    )
+                    .child(card),
+            )
+            .with_priority(2),
         )
     }
 

@@ -152,17 +152,19 @@ impl AgentController {
         }
 
         if is_error {
-            if error_request.is_none() {
-                self.composer.submitted = None;
-                self.composer.submitted_quotes = None;
-            }
             self.shares
                 .lever_refused(&self.state, error_request.as_deref(), error_code.as_ref(), &mut effects);
         }
         if is_sent {
             self.shares.sent(&self.state, &mut effects);
             let new_key = draft_key(&self.state);
+            let submitted_quotes = self.composer.submitted_quotes.take();
             if let Some((key, submitted_text)) = self.composer.submitted.take() {
+                let sent_ids = submitted_quotes
+                    .as_ref()
+                    .filter(|(q_key, _)| q_key == &key)
+                    .map_or(&[][..], |(_, ids)| ids.as_slice());
+                reconcile_quotes_on_sent(&mut self.composer.quotes, &key, &new_key, sent_ids);
                 let open_input = self.drawer_up.then_some(self.composer.current_draft.as_str());
                 if let Some(next) =
                     reconcile_draft_on_sent(&mut self.composer.drafts, &key, &new_key, &submitted_text, open_input)
@@ -171,9 +173,8 @@ impl AgentController {
                     self.composer.current_draft.clone_from(&next);
                     effects.push(AgentEffect::SetComposerText(next));
                 }
-                self.composer.discard_unsent(&key);
-            }
-            if let Some((key, sent_ids)) = self.composer.submitted_quotes.take() {
+                self.composer.finish_sent_unsent(&key);
+            } else if let Some((key, sent_ids)) = submitted_quotes {
                 reconcile_quotes_on_sent(&mut self.composer.quotes, &key, &new_key, &sent_ids);
             }
             if self.drawer_up {
@@ -511,6 +512,8 @@ impl AgentController {
                 );
                 self.state.share_grant_failed(request.as_deref(), message);
                 if request.is_none() {
+                    self.composer.submitted = None;
+                    self.composer.submitted_quotes = None;
                     self.project.on_agent_error();
                 }
                 if self.drawer_up {

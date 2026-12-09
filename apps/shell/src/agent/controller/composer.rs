@@ -127,10 +127,10 @@ impl Composer {
         }
         let meaningful = has_meaningful_draft_text(text);
         if let Some(thread) = state.thread() {
-            if meaningful {
-                self.drafts.insert(thread.to_string(), text.to_string());
-            } else {
+            if text.trim().is_empty() {
                 self.drafts.remove(thread);
+            } else {
+                self.drafts.insert(thread.to_string(), text.to_string());
             }
             return;
         }
@@ -173,6 +173,32 @@ impl Composer {
             self.active_unsent = None;
         }
         before != self.unsent_threads.len() || was_active
+    }
+
+    /// Drops only the virtual unsent-thread row after Lever acknowledges `Sent`,
+    /// never removing reconciled drafts or quotes on real threads.
+    pub(super) fn finish_sent_unsent(&mut self, key: &str) {
+        if !key.starts_with(UNSENT_DRAFT_PREFIX) {
+            return;
+        }
+        self.unsent_threads.retain(|d| d.id != key);
+        if self.active_unsent.as_deref() == Some(key) {
+            self.active_unsent = None;
+        }
+    }
+
+    /// Refreshes the active unsent draft row's harness/Model metadata after a picker change.
+    pub(super) fn refresh_active_unsent_meta(&mut self, state: &AgentState) {
+        if state.thread().is_some() {
+            return;
+        }
+        let Some(id) = self.active_unsent.as_deref() else {
+            return;
+        };
+        if let Some(entry) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
+            entry.instance = state.active_instance().map(str::to_string);
+            entry.model = state.new_thread_model();
+        }
     }
 
     pub(super) fn draft_thread_ids(&self) -> HashSet<String> {

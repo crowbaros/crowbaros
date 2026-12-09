@@ -871,6 +871,18 @@ fn send_again_is_hidden_while_structured_question_is_pending() {
         dismissible: true,
     });
     assert!(!can_offer_send_again(true, &snap));
+
+    snap.pending_question = None;
+    assert!(can_offer_send_again(true, &snap));
+    snap.staged_quotes.push(crate::agent::StagedQuote {
+        id: 1,
+        preview: "excerpt".into(),
+        markdown: "excerpt".into(),
+        is_code: false,
+        code_language: None,
+        comment: "note".into(),
+    });
+    assert!(!can_offer_send_again(true, &snap));
 }
 
 #[test]
@@ -908,18 +920,31 @@ fn parse_bubble_blocks_separates_quotes_code_fences_and_comments() {
 
 #[test]
 fn quote_overlay_placement_and_preview_clamp_cleanly() {
-    use super::{place_above_or_below, preview_snippet};
+    use super::{anchor_visible_in_area, place_in_rect, preview_snippet};
     use gpui::{Bounds, point, px, size};
 
     assert_eq!(preview_snippet("  hello \n\n  world  ", 20), "hello world");
     assert_eq!(preview_snippet("abcdefghij", 6), "abcde…");
 
+    let area = Bounds::from_corners(point(px(0.), px(52.)), point(px(600.), px(800.)));
     let mid = Bounds::new(point(px(200.), px(300.)), size(px(120.), px(20.)));
-    let (left, top) = place_above_or_below(mid, (200., 34.), (600., 800.), 52.);
+    let (left, top) = place_in_rect(mid, (200., 34.), area);
     assert_eq!((left, top), (160., 258.));
 
     let near_top = Bounds::new(point(px(10.), px(60.)), size(px(80.), px(20.)));
-    let (left, top) = place_above_or_below(near_top, (200., 34.), (600., 800.), 52.);
+    let (left, top) = place_in_rect(near_top, (200., 34.), area);
     assert_eq!(left, 8.);
     assert_eq!(top, 88.);
+
+    let split_thread = Bounds::from_corners(point(px(260.), px(52.)), point(px(900.), px(700.)));
+    let left_edge = Bounds::new(point(px(262.), px(200.)), size(px(40.), px(20.)));
+    let (left, top) = place_in_rect(left_edge, (240., 34.), split_thread);
+    assert_eq!(left, 268.);
+    assert_eq!(top, 158.);
+
+    let above_viewport = Bounds::new(point(px(300.), px(10.)), size(px(80.), px(20.)));
+    assert!(!anchor_visible_in_area(above_viewport, split_thread));
+    let below_viewport = Bounds::new(point(px(300.), px(710.)), size(px(80.), px(20.)));
+    assert!(!anchor_visible_in_area(below_viewport, split_thread));
+    assert!(anchor_visible_in_area(left_edge, split_thread));
 }

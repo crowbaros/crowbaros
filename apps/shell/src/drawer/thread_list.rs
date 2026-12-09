@@ -538,7 +538,7 @@ impl AgentSurface {
             .child(first)
             .child(second)
             .child(third)
-            .child(tracked(&self.frame, format!("draft:{id}"), in_thread_area))
+            .child(tracked(&self.frame, id, in_thread_area))
             .on_click(cx.listener(move |this, _, w, cx| {
                 if enabled && this.renaming.is_none() {
                     this.action(click.clone(), w, cx);
@@ -675,7 +675,7 @@ impl AgentSurface {
             .borrow()
             .controls
             .iter()
-            .find(|(control, _, _)| control == &id)
+            .find(|(control, _, _)| control == &id || control == thread)
             .map_or_default(|(_, bounds, _)| {
                 point(bounds.origin.x + px(24.), bounds.origin.y + bounds.size.height - px(6.))
             })

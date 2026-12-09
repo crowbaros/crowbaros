@@ -1349,12 +1349,12 @@ impl AgentSurface {
                 actions = actions.child(stop_btn);
             }
             actions.into_any_element()
-        } else if let Some(stop_btn) = stop_control {
+        } else if !can_send && let Some(stop_btn) = stop_control {
             stop_btn.into_any_element()
         } else {
             let quote_count = controller.staged_quotes.len();
             let show_quote_pill = can_send && quote_count > 0;
-            div()
+            let send_btn = div()
                 .id("send-agent-message")
                 .relative()
                 .flex_none()
@@ -1385,8 +1385,19 @@ impl AgentSurface {
                 .on_click(cx.listener(|this, _, w, cx| {
                     this.dispatch_intent(AgentIntent::Enter, w, cx);
                     w.focus(&this.input.focus_handle(cx), cx);
-                }))
-                .into_any_element()
+                }));
+            if let Some(stop_btn) = stop_control {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(send_btn)
+                    .child(stop_btn)
+                    .into_any_element()
+            } else {
+                send_btn.into_any_element()
+            }
         };
         div().flex_none().w_full().pt(px(4.)).pb(px(12.)).child(
             div()

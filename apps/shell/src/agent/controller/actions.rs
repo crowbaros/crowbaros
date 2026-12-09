@@ -123,9 +123,9 @@ impl AgentController {
                 if !self.state.connected() {
                     return false;
                 }
-                if !self.composer.unsent_threads.iter().any(|d| d.id == draft_id) {
+                let Some(saved) = self.composer.unsent_threads.iter().find(|d| d.id == draft_id).cloned() else {
                     return false;
-                }
+                };
                 self.asks.put_away(&mut self.composer.drafts);
                 self.in_hand.leave_thread();
                 self.shares.close_share_menu();
@@ -138,7 +138,9 @@ impl AgentController {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
                     }
                 }
-                let draft = self.composer.drafts.get(&draft_id).cloned().unwrap_or_default();
+                self.state
+                    .restore_new_thread_pick(saved.instance.as_deref(), saved.model.as_deref());
+                let draft = self.composer.drafts.get(&draft_id).cloned().unwrap_or(saved.text);
                 self.set_composer_text(draft, effects);
                 self.sync_pending_question(effects);
                 self.unfolded.fold_all();
