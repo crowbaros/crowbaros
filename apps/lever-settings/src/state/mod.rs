@@ -4,9 +4,12 @@
 //! customization, live file reload, Lever-stopped lockout, and refusal
 //! reporting.
 
+mod confirm;
 mod draft;
 mod install;
 mod models;
+#[cfg(any(test, feature = "gallery"))]
+mod preload;
 #[cfg(test)]
 mod tests;
 mod wizard;
@@ -210,24 +213,6 @@ impl LeverSettingsState {
         }
     }
 
-    #[cfg(any(test, feature = "gallery"))]
-    pub(crate) fn load_initial(&mut self, backend: &dyn LeverBackend) {
-        self.drawer_place = backend.read_drawer_place();
-        match (backend.status(), backend.instances()) {
-            (Ok(status), Ok(snapshot)) => {
-                self.apply_connected(status, snapshot);
-                self.preload_selected_models(backend);
-                if self.page == PageId::Threads {
-                    self.preload_threads_data(backend);
-                    self.preload_title_models(backend);
-                }
-            }
-            (Err(err), _) | (_, Err(err)) => {
-                self.apply_disconnected(err.to_string());
-            }
-        }
-    }
-
     pub(crate) fn apply_connected(&mut self, status: StatusInfo, snapshot: InstancesSnapshot) -> SnapshotDiff {
         self.connected = true;
         self.connection_error = None;
@@ -328,15 +313,27 @@ impl LeverSettingsState {
         self.instances.iter().find(|i| i.config.id == id)
     }
 
-    #[cfg(test)]
-    pub(crate) fn select_instance(&mut self, id: &str, backend: &dyn LeverBackend) {
-        if self.instances.iter().any(|i| i.config.id == id) {
-            self.selected_id = Some(id.to_string());
-            self.reset_draft_from_selected();
-            self.add_wizard = None;
-            self.confirm = None;
-            self.refusal_error = None;
-            self.preload_selected_models(backend);
+    pub(crate) fn draft_is_dirty(&self) -> bool {
+        let Some(draft) = self.draft.as_ref() else {
+            return false;
+        };
+        let Some(base) = self
+            .draft_base
+            .as_ref()
+            .or_else(|| self.selected_instance().map(|i| &i.config))
+        else {
+            return false;
+        };
+        draft.is_dirty_against(base)
+    }
+
+    /// Which harness instance and Model write a thread's title. A saved
+    /// instance that no longer exists reads as the thread's own harness, and
+    /// so does a Model saved with no instance.
+    pub(crate) fn effective_titles(&self) -> TitleModel {
+        match self.titles.instance.as_deref() {
+            Some(id) if self.instance(id).is_some() => self.titles.clone(),
+            _ => TitleModel::default(),
         }
     }
 
@@ -372,17 +369,6 @@ impl LeverSettingsState {
         self.confirm = None;
         if page == PageId::General {
             self.drawer_place = backend.read_drawer_place();
-        }
-    }
-
-    #[cfg(any(test, feature = "gallery"))]
-    pub(crate) fn set_page(&mut self, page: PageId, backend: &dyn LeverBackend) {
-        self.set_page_local(page, backend);
-        if page == PageId::Threads && self.connected {
-            self.preload_threads_data(backend);
-            self.preload_title_models(backend);
-        } else if page == PageId::Harnesses && self.connected {
-            self.preload_selected_models(backend);
         }
     }
 
@@ -476,104 +462,6 @@ impl LeverSettingsState {
 
     pub(crate) fn cancel_confirm(&mut self) {
         self.confirm = None;
-    }
-
-    pub(crate) fn execute_confirm(&mut self, backend: &dyn LeverBackend) -> bool {
-        let Some(confirm) = self.confirm.take() else {
-            return false;
-        };
-        match confirm {
-            PendingConfirm::DiscardUnsavedClose => {
-                self.discard_draft();
-                true
-            }
-            PendingConfirm::StopInstallClose { .. } => true,
-            PendingConfirm::DiscardUnsavedSwitch { target_id, .. } => {
-                if self.instances.iter().any(|i| i.config.id == target_id) {
-                    self.selected_id = Some(target_id);
-                    self.reset_draft_from_selected();
-                    self.add_wizard = None;
-                    self.refusal_error = None;
-                    true
-                } else {
-                    false
-                }
-            }
-            PendingConfirm::DiscardUnsavedAdd => {
-                self.discard_draft();
-                self.start_add_wizard();
-                true
-            }
-            PendingConfirm::RemoveInstance { id, name } => {
-                if !self.require_connected() {
-                    return false;
-                }
-                self.refusal_error = None;
-                match backend.remove_instance(&id) {
-                    Ok(()) => {
-                        self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
-                        self.instances.retain(|i| i.config.id != id);
-                        self.offers.remove(&id);
-                        if self.new_thread.instance.as_deref() == Some(id.as_str()) {
-                            self.new_thread.instance = None;
-                            self.new_thread.model = None;
-                            self.new_thread.effort = None;
-                        }
-                        if self.titles.instance.as_deref() == Some(id.as_str()) {
-                            self.titles = TitleModel::default();
-                        }
-                        if self.selected_id.as_deref() == Some(id.as_str()) {
-                            self.selected_id = self.instances.first().map(|i| i.config.id.clone());
-                            self.reset_draft_from_selected();
-                        }
-                        self.notice = Some(format!("Removed harness '{name}'."));
-                        true
-                    }
-                    Err(err) => {
-                        self.handle_backend_error(err);
-                        false
-                    }
-                }
-            }
-            PendingConfirm::Install { id, name, recipe, .. } => {
-                let still_needed = self.instance(&id).is_some_and(can_install);
-                if !self.require_connected() || self.install.is_some() {
-                    return false;
-                }
-                if !still_needed {
-                    self.notice = Some(format!("{name} is already installed."));
-                    return false;
-                }
-                self.refusal_error = None;
-                self.notice = None;
-                self.install = Some(InstallRun {
-                    id,
-                    name,
-                    recipe,
-                    latest: None,
-                    partial: String::new(),
-                });
-                true
-            }
-            PendingConfirm::ResetInstance { id, name } => {
-                if !self.require_connected() {
-                    return false;
-                }
-                self.refusal_error = None;
-                match backend.reset_instance(&id) {
-                    Ok(reset) => {
-                        self.offers.remove(&id);
-                        self.upsert_status(reset, true);
-                        self.notice = Some(format!("Reset '{name}' to its default settings."));
-                        true
-                    }
-                    Err(err) => {
-                        self.handle_backend_error(err);
-                        false
-                    }
-                }
-            }
-        }
     }
 
     pub(crate) fn set_new_thread_instance(&mut self, instance: Option<String>, backend: &dyn LeverBackend) -> bool {

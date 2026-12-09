@@ -163,20 +163,6 @@ pub(crate) fn parse_shell_args(raw: &str) -> Vec<String> {
 }
 
 impl LeverSettingsState {
-    pub(crate) fn draft_is_dirty(&self) -> bool {
-        let Some(draft) = self.draft.as_ref() else {
-            return false;
-        };
-        let Some(base) = self
-            .draft_base
-            .as_ref()
-            .or_else(|| self.selected_instance().map(|i| &i.config))
-        else {
-            return false;
-        };
-        draft.is_dirty_against(base)
-    }
-
     pub(crate) fn discard_draft(&mut self) {
         self.reset_draft_from_selected();
         self.refusal_error = None;

@@ -96,16 +96,6 @@ impl LeverSettingsState {
         Some((id, self.new_thread.model.clone()))
     }
 
-    /// Which harness instance and Model write a thread's title. A saved
-    /// instance that no longer exists reads as the thread's own harness, and
-    /// so does a Model saved with no instance.
-    pub(crate) fn effective_titles(&self) -> TitleModel {
-        match self.titles.instance.as_deref() {
-            Some(id) if self.instance(id).is_some() => self.titles.clone(),
-            _ => TitleModel::default(),
-        }
-    }
-
     /// The instance whose Models the Titles group lists, when it can offer any.
     pub(crate) fn titles_fetch_target(&self) -> Option<String> {
         if !self.connected {
