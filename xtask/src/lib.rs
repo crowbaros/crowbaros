@@ -8,6 +8,7 @@ mod layers;
 mod manifests;
 mod modules;
 mod parity;
+mod programs;
 mod source;
 mod struct_knots;
 mod structs;

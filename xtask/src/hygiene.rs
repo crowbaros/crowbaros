@@ -8,7 +8,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::source::{Token, code_tokens, read_code, read_rust_sources};
+use crate::{
+    programs::{Programs, program_of, program_starts},
+    source::{Token, code_tokens, read_code, read_rust_sources},
+};
 
 /// Every file of both workspaces' crates that holds `unsafe` code outside
 /// tests, and why each must: a file under a crate's `src`, or the build
@@ -137,34 +140,215 @@ const PHRASE_OWNERS: &[(&str, &str)] = &[
 /// list, so it can only shrink.
 const STILL_SPELLED: &[(&str, &str)] = &[];
 
-/// Programs, folders, and bus names from outside CrowbarOS that the system
-/// drives, each with the crates that alone spell it, outside tests. Every
-/// other crate asks one of those to do the work, so what is known of each
-/// outside interface is kept in one place. A name is spelled wherever a
-/// string holds it as a whole word, with no letter, digit, or `_` on either
-/// side, so `xbps-query` is spelled by `"/usr/bin/xbps-query"` and
-/// `org.bluez` by `"org.bluez.Device1"`. The few strings elsewhere that must
-/// spell one are in [`OUTSIDE_NAMES_KEPT`].
-const OUTSIDE_INTERFACE_OWNERS: &[(&str, &[&str])] = &[
-    ("xbps-query", &["libs/crowbar-actions", "base/helpers"]),
-    ("xbps-install", &["libs/crowbar-actions", "base/helpers"]),
-    ("xbps-remove", &["libs/crowbar-actions", "base/helpers"]),
-    ("/var/db/xbps", &["libs/crowbar-actions", "base/helpers"]),
-    ("wpctl", &["libs/crowbar-actions"]),
-    ("net.connman.iwd", &["libs/crowbar-actions"]),
-    ("org.bluez", &["libs/crowbar-actions"]),
+/// How a name of [`OUTSIDE_INTERFACE_OWNERS`] is held to its owners.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// Wherever a string holds it as a whole word, with no letter, digit,
+    /// or `_` on either side: `xbps-query` is spelled by
+    /// `"/usr/bin/xbps-query"` and `org.bluez` by `"org.bluez.Device1"`.
+    Spelled,
+    /// Where a string names it as a program to start, as
+    /// [`crate::programs`] reads the starts. The program a string names is
+    /// what follows its last `/`.
+    Started,
+}
+
+/// Programs, folders, and bus names from outside a crate that the system
+/// drives, each with the crates that alone name it, outside tests, and how
+/// it is held to them. Every other crate asks one of those to do the work,
+/// or takes the name from one, so what is known of each outside interface
+/// is kept in one place. Every program a crate of the root workspace starts
+/// by a string has a row, or is in [`PROGRAMS_ANYONE_RUNS`], and a row of a
+/// program that no crate starts, or a crate in it that does not, must
+/// leave. The few strings elsewhere that must name one are in
+/// [`OUTSIDE_NAMES_KEPT`], and the ones on their way to an owner in
+/// [`OUTSIDE_NAMES_STILL_SPELLED`].
+const OUTSIDE_INTERFACE_OWNERS: &[(&str, &[&str], Held)] = &[
+    ("xbps-query", &["libs/crowbar-actions", "base/helpers"], Held::Spelled),
+    ("xbps-install", &["libs/crowbar-actions", "base/helpers"], Held::Spelled),
+    ("xbps-remove", &["libs/crowbar-actions", "base/helpers"], Held::Spelled),
+    ("/var/db/xbps", &["libs/crowbar-actions", "base/helpers"], Held::Spelled),
+    ("wpctl", &["libs/crowbar-actions"], Held::Spelled),
+    ("net.connman.iwd", &["libs/crowbar-actions"], Held::Spelled),
+    ("org.bluez", &["libs/crowbar-actions"], Held::Spelled),
+    ("at-spi-bus-launcher", &["base/launcher"], Held::Started),
+    ("btrfs", &["base/helpers"], Held::Started),
+    ("claude", &["lever/client"], Held::Started),
+    ("crowbar", &["lever"], Held::Started),
+    ("crowbar-lever", &["lever"], Held::Started),
+    ("crowbaros-shell", &["base/helpers"], Held::Started),
+    ("dbus-daemon", &["base/launcher"], Held::Started),
+    ("dbus-send", &["base/helpers", "base/launcher"], Held::Started),
+    ("df", &["apps/studio-settings"], Held::Started),
+    ("findmnt", &["apps/studio-settings", "base/helpers"], Held::Started),
+    ("foot", &["apps/files"], Held::Started),
+    ("gdbus", &["base/launcher"], Held::Started),
+    ("gio", &["apps/lever-settings", "base/launcher"], Held::Started),
+    ("gnome-keyring-daemon", &["base/helpers"], Held::Started),
+    ("ip", &["apps/studio-settings"], Held::Started),
+    ("nvidia-smi", &["apps/monitor"], Held::Started),
+    ("opencode", &["lever/client", "libs/crowbar-protocol"], Held::Started),
+    ("pdfinfo", &["apps/viewer"], Held::Started),
+    ("pdftoppm", &["apps/viewer"], Held::Started),
+    ("pdftotext", &["apps/viewer"], Held::Started),
+    ("poweroff", &["base/helpers"], Held::Started),
+    ("pw-mon", &["libs/crowbar-actions"], Held::Started),
+    ("reboot", &["base/helpers"], Held::Started),
+    ("sv", &["base/helpers"], Held::Started),
+    ("xdg-open", &["apps/files"], Held::Started),
+    ("xdg-terminal-exec", &["apps/files"], Held::Started),
+    ("zzz", &["base/helpers"], Held::Started),
+];
+
+/// Programs that are no interface of their own, which any crate may start,
+/// each with why. One that no crate starts must leave the list.
+const PROGRAMS_ANYONE_RUNS: &[(&str, &str)] = &[
+    (
+        "sh",
+        "the shell every system has at `/bin/sh`: a crate names it as the shell of a person who has none, and as a file whose loader tells which C library the machine runs",
+    ),
+    (
+        "timeout",
+        "it runs the program it is given and ends it after a time, and knows nothing of that program",
+    ),
+];
+
+/// Strings outside its owners' crates that still name something of
+/// [`OUTSIDE_INTERFACE_OWNERS`] while it moves to an owner, each as its
+/// file and the string as the source has it. No other string may, and an
+/// entry its file no longer holds must leave the list, so it can only
+/// shrink.
+const OUTSIDE_NAMES_STILL_SPELLED: &[(&str, &str)] = &[];
+
+/// The starts of a program that no string names, each as its file, the
+/// function it is in, and where the name comes from: a setting, a recipe,
+/// an argument, a table of the same file. [`crate::programs`] says what it
+/// reads as a name. No other start may be given a name it cannot read, and
+/// an entry whose function starts nothing so must leave the list.
+const PROGRAMS_NAMED_AS_THEY_RUN: &[(&str, &str, &str)] = &[
+    (
+        "apps/software/src/transactions.rs",
+        "preview",
+        "the program of the dry run `crowbar_actions::software` builds",
+    ),
+    (
+        "base/helpers/src/root_helper/exec.rs",
+        "run_root_act_within",
+        "the program of the root act it runs: one `acts.rs` names by its path, or the one an explicit command names",
+    ),
+    (
+        "base/helpers/src/unlock.rs",
+        "keyring",
+        "the program `keyring.rs` asks it to start as the person, which that file names by its path",
+    ),
+    (
+        "base/launcher/src/app.rs",
+        "as_app",
+        "the program the launcher is asked to start as an app",
+    ),
+    (
+        "lever/client/src/onboarding.rs",
+        "build_sign_in_command",
+        "the program a harness's settings name",
+    ),
+    (
+        "lever/src/acp/discovery.rs",
+        "list_via_acp",
+        "the program a harness's settings name",
+    ),
+    (
+        "lever/src/acp/mod.rs",
+        "spawn_with_dialect",
+        "the program a harness's settings name",
+    ),
+    (
+        "lever/src/actions.rs",
+        "refresh",
+        "the `crowbar` program Lever is given or finds, which `DEFAULT_CROWBAR_BIN` names where it finds none",
+    ),
+    (
+        "lever/src/claude/mod.rs",
+        "spawn_probe_transport",
+        "the program a harness's settings name",
+    ),
+    (
+        "lever/src/claude/session.rs",
+        "spawn_thread_process",
+        "the program a harness's settings name",
+    ),
+    (
+        "lever/src/opencode/discoverer.rs",
+        "run_cli",
+        "the program a harness's settings name",
+    ),
+    (
+        "lever/src/probe.rs",
+        "probe_instance",
+        "the program a harness's settings name, where it is found",
+    ),
+    (
+        "lever/src/service/action_worker.rs",
+        "spawn",
+        "the `crowbar` program the request for an OS action names, which is the one Lever is given or finds",
+    ),
+    (
+        "libs/crowbar-actions/src/apps/launch.rs",
+        "launch_for_thread",
+        "the `gio` its `Launch` names in a field, which the file writes as a string there",
+    ),
+    (
+        "libs/crowbar-actions/src/software/xbps.rs",
+        "needs_index",
+        "`xbps-query` at the path `xbps_query_path` gives: the environment's, or `DEFAULT_XBPS_QUERY`",
+    ),
+    (
+        "libs/crowbar-actions/src/software/xbps.rs",
+        "search",
+        "`xbps-query` at the path `xbps_query_path` gives: the environment's, or `DEFAULT_XBPS_QUERY`",
+    ),
+    (
+        "libs/crowbar-actions/src/software/xbps.rs",
+        "show",
+        "`xbps-query` at the path `xbps_query_path` gives: the environment's, or `DEFAULT_XBPS_QUERY`",
+    ),
+    (
+        "libs/crowbar-vendor-apps/src/install/apply.rs",
+        "put_in_place",
+        "the app a recipe's step has just installed, asked for its version",
+    ),
+    (
+        "libs/crowbar-vendor-apps/src/install/mod.rs",
+        "reported_version",
+        "the installed app a record's version command names",
+    ),
+    (
+        "libs/crowbar-vendor-apps/src/step.rs",
+        "run",
+        "the program a recipe's own install step names, in the release it staged",
+    ),
 ];
 
 /// The strings outside its owners' crates that spell a name of
-/// [`OUTSIDE_INTERFACE_OWNERS`] and stay: each as its file, the string as
-/// the source has it, and why no name of an owner's can stand in its place.
-/// No other string may spell one. An entry that gives no reason, or whose
-/// file no longer holds the string, fails the check.
+/// [`OUTSIDE_INTERFACE_OWNERS`], or name a program with no row there, and
+/// stay: each as its file, the string as the source has it, and why no name
+/// of an owner's can stand in its place. No other string may. An entry that
+/// gives no reason, or whose file no longer holds the string, fails the
+/// check.
 const OUTSIDE_NAMES_KEPT: &[(&str, &str, &str)] = &[
     (
         "apps/shell/src/gallery/fixtures.rs",
         "xbps-query -f restic | grep sv",
         "sample text of a command, shown in a scene of the shell's design gallery; nothing runs it",
+    ),
+    (
+        "apps/shell/src/gallery/scenes.rs",
+        "/usr/local/bin/claude",
+        "sample text of a harness's program, shown in a scene of the shell's design gallery; nothing runs it",
+    ),
+    (
+        "apps/shell/src/gallery/scenes.rs",
+        "/usr/local/bin/local-acp",
+        "sample text of a harness's program, shown in a scene of the shell's design gallery; nothing runs it",
     ),
     (
         "apps/studio-settings/src/bluetooth.rs",
@@ -228,10 +412,27 @@ pub(crate) fn check_names_with_one_owner(repo_root: &Path, member_manifests: &[P
     ));
     spelled.extend(phrases_spelled_outside_their_owner(&files, PHRASE_OWNERS));
     errors.extend(still_spelled_errors(&spelled, STILL_SPELLED));
-    errors.extend(kept_outside_name_errors(
-        &outside_interfaces_spelled_outside_their_owners(&files, OUTSIDE_INTERFACE_OWNERS),
+    let spelled_whole: Vec<(&str, &[&str])> = OUTSIDE_INTERFACE_OWNERS
+        .iter()
+        .filter(|(_, _, held)| *held == Held::Spelled)
+        .map(|&(name, crates, _)| (name, crates))
+        .collect();
+    let mut outside = outside_interfaces_spelled_outside_their_owners(&files, &spelled_whole);
+    let programs = program_starts(&files);
+    let (started, table_errors) = program_owner_findings(
+        &programs,
+        OUTSIDE_INTERFACE_OWNERS,
+        PROGRAMS_ANYONE_RUNS,
+        OUTSIDE_NAMES_STILL_SPELLED,
+    );
+    outside.extend(started);
+    errors.extend(outside_name_errors(
+        outside,
         OUTSIDE_NAMES_KEPT,
+        OUTSIDE_NAMES_STILL_SPELLED,
     ));
+    errors.extend(table_errors);
+    errors.extend(unnamed_start_errors(&programs, PROGRAMS_NAMED_AS_THEY_RUN));
     errors.extend(code_owner_errors(&files, CODE_OWNERS, STILL_WRITTEN));
     errors.extend(runtime_name_errors(&files, RUNTIME_NAMES_SPELLED_TWICE));
 }
@@ -339,6 +540,158 @@ fn kept_outside_name_errors(spelled: &BTreeSet<Spelled>, kept: &[(&str, &str, &s
         {
             errors.push(format!(
                 "OUTSIDE_NAMES_KEPT lists {literal:?} in `{path}`, kept because \"{reason}\", but the file no longer spells an outside interface there: remove the entry"
+            ));
+        }
+    }
+    errors
+}
+
+/// The errors [`kept_outside_name_errors`] gives for the strings of
+/// `spelled` that `still` does not excuse, and for each entry of `still`
+/// that excuses none.
+fn outside_name_errors(
+    mut spelled: BTreeSet<Spelled>,
+    kept: &[(&str, &str, &str)],
+    still: &[(&str, &str)],
+) -> Vec<String> {
+    let mut gone = Vec::new();
+    for (path, literal) in still {
+        let before = spelled.len();
+        spelled.retain(|found| found.path != *path || found.literal != *literal);
+        if spelled.len() == before {
+            gone.push(format!(
+                "OUTSIDE_NAMES_STILL_SPELLED lists {literal:?} in `{path}`, but the file no longer names an outside interface there: remove the entry"
+            ));
+        }
+    }
+    let mut errors = kept_outside_name_errors(&spelled, kept);
+    errors.extend(gone);
+    errors
+}
+
+/// The crate a file is part of: its path up to `/src/`.
+fn crate_of(path: &str) -> &str {
+    path.split_once("/src/").map_or(path, |(owner, _)| owner)
+}
+
+/// What `owners` and `anyone` find of the programs the sources start: each
+/// string that names a program outside the crates that may start it, or one
+/// with no row, and the errors for the rows, the crates in them, and the
+/// entries of `anyone` that the sources no longer bear out. A crate that
+/// does not start its program stays while `still` holds a string that names
+/// the program, since that is the program on its way there.
+fn program_owner_findings(
+    programs: &Programs,
+    owners: &[(&str, &[&str], Held)],
+    anyone: &[(&str, &str)],
+    still: &[(&str, &str)],
+) -> (BTreeSet<Spelled>, Vec<String>) {
+    let mut elsewhere = BTreeSet::new();
+    let mut started_by: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (path, literal) in &programs.named {
+        let program = program_of(literal);
+        let by = crate_of(path);
+        if anyone.iter().any(|(free, _)| *free == program) {
+            started_by.entry(program).or_default().insert(by);
+            continue;
+        }
+        let error = match owners.iter().find(|(name, ..)| *name == program) {
+            Some((_, _, Held::Spelled)) => continue,
+            Some((_, crates, Held::Started)) if crates.contains(&by) => {
+                started_by.entry(program).or_default().insert(by);
+                continue;
+            }
+            Some((_, crates, Held::Started)) => {
+                let crates: Vec<String> = crates.iter().map(|owner| format!("`{owner}`")).collect();
+                format!(
+                    "`{program}` is started by {} alone; ask for what it does there, or take its name from there, and do not name it again",
+                    crates.join(" and ")
+                )
+            }
+            None => format!(
+                "`{program}` is started here and no crate is on record as running it: add `(\"{program}\", &[\"{by}\"], Held::Started)` to OUTSIDE_INTERFACE_OWNERS, or name the program in PROGRAMS_ANYONE_RUNS with why it is no interface of its own"
+            ),
+        };
+        elsewhere.insert(Spelled {
+            path: path.clone(),
+            literal: literal.clone(),
+            error,
+        });
+    }
+    let on_its_way = |program: &str| still.iter().any(|(_, literal)| program_of(literal) == program);
+    let mut errors = Vec::new();
+    for (program, crates, held) in owners {
+        if *held != Held::Started {
+            continue;
+        }
+        let started = started_by.get(program);
+        if started.is_none() && !on_its_way(program) {
+            errors.push(format!(
+                "OUTSIDE_INTERFACE_OWNERS lists `{program}` as a program its owners start, and none of them starts it by a string now: remove the row"
+            ));
+            continue;
+        }
+        for owner in *crates {
+            if !started.is_some_and(|started| started.contains(owner)) && !on_its_way(program) {
+                errors.push(format!(
+                    "OUTSIDE_INTERFACE_OWNERS lists `{owner}` for `{program}`, and it starts that program by no string now: remove it from the row"
+                ));
+            }
+        }
+    }
+    for (program, reason) in anyone {
+        if reason.trim().is_empty() {
+            errors.push(format!(
+                "PROGRAMS_ANYONE_RUNS lists `{program}` with no reason: say why it is no interface of its own"
+            ));
+        }
+        if owners.iter().any(|(name, ..)| name == program) {
+            errors.push(format!(
+                "PROGRAMS_ANYONE_RUNS lists `{program}`, which OUTSIDE_INTERFACE_OWNERS gives owners: keep one of the two"
+            ));
+        }
+        if !started_by.contains_key(program) {
+            errors.push(format!(
+                "PROGRAMS_ANYONE_RUNS lists `{program}`, kept because \"{reason}\", but no crate starts it by a string now: remove the entry"
+            ));
+        }
+    }
+    (elsewhere, errors)
+}
+
+/// The errors for each start of `programs` that no string names and
+/// `listed` does not, and for each entry of `listed` that gives no reason
+/// or whose function starts nothing so.
+fn unnamed_start_errors(programs: &Programs, listed: &[(&str, &str, &str)]) -> Vec<String> {
+    let named = |function: &str| {
+        if function.is_empty() {
+            "code outside a function".to_owned()
+        } else {
+            format!("`{function}`")
+        }
+    };
+    let mut errors: Vec<String> = programs
+        .unnamed
+        .iter()
+        .filter(|(path, function)| !listed.iter().any(|(file, within, _)| path == file && function == within))
+        .map(|(path, function)| {
+            format!(
+                "{path}: {} starts a program that no string names: give the start a string, a constant, or a parameter that every caller gives one, or add `(\"{path}\", \"{function}\", …)` to PROGRAMS_NAMED_AS_THEY_RUN with where the name comes from",
+                named(function)
+            )
+        })
+        .collect();
+    for (path, function, reason) in listed {
+        if reason.trim().is_empty() {
+            errors.push(format!(
+                "PROGRAMS_NAMED_AS_THEY_RUN lists {} of `{path}` with no reason: say where the program's name comes from",
+                named(function)
+            ));
+        }
+        if !programs.unnamed.contains(&((*path).to_owned(), (*function).to_owned())) {
+            errors.push(format!(
+                "PROGRAMS_NAMED_AS_THEY_RUN lists {} of `{path}`, but it starts no program that no string names now: remove the entry",
+                named(function)
             ));
         }
     }
@@ -856,6 +1209,261 @@ mod tests {
             kept_outside_name_errors(&spelled, &unexplained),
             [
                 "OUTSIDE_NAMES_KEPT lists \"org.bluez.Agent1\" in `apps/studio-settings/src/bluetooth.rs` with no reason: say why no name of an owner's can stand there"
+            ]
+        );
+    }
+
+    fn programs(files: &[(&str, &str)]) -> Programs {
+        let files: Vec<(String, String)> = files
+            .iter()
+            .map(|&(path, source)| (path.to_owned(), source.to_owned()))
+            .collect();
+        program_starts(&files)
+    }
+
+    fn program_errors(
+        files: &[(&str, &str)],
+        owners: &[(&str, &[&str], Held)],
+        anyone: &[(&str, &str)],
+        kept: &[(&str, &str, &str)],
+        still: &[(&str, &str)],
+    ) -> Vec<String> {
+        let (started, mut table_errors) = program_owner_findings(&programs(files), owners, anyone, still);
+        let mut errors = outside_name_errors(started, kept, still);
+        errors.append(&mut table_errors);
+        errors
+    }
+
+    const STARTS: [(&str, &str); 5] = [
+        (
+            "libs/crowbar-actions/src/pw_mon.rs",
+            "pub const PROGRAM: &str = \"pw-mon\";\npub fn watch() -> Command { Command::new(PROGRAM) }\n",
+        ),
+        (
+            "apps/studio-settings/src/sound.rs",
+            concat!(
+                "use crowbar_actions::pw_mon;\n",
+                "fn watch() -> Command { Command::new(pw_mon::PROGRAM) }\n",
+                "fn addresses() -> Command { Command::new(\"ip\") }\n",
+                "fn label() -> &'static str { \"an ip address, read with ip\" }\n",
+                "#[cfg(test)]\nmod tests { fn t() { Command::new(\"sleep\").spawn(); } }\n",
+            ),
+        ),
+        (
+            "base/helpers/src/snapshots.rs",
+            concat!(
+                "fn command(program: &str, args: &[&str]) -> Output { Command::new(program).args(args).output() }\n",
+                "fn mounted() { command(\"/usr/bin/findmnt\", &[\"-n\"]); }\n",
+                "fn shell() -> Command { Command::new(\"/bin/sh\") }\n",
+            ),
+        ),
+        (
+            "apps/files/src/launcher.rs",
+            "fn open() { Command::new(\"xdg-open\").spawn(); }\nfn mounted() { Command::new(\"findmnt\").spawn(); }\n",
+        ),
+        (
+            "apps/shell/src/screenshot.rs",
+            "fn capture() { Command::new(\"timeout\").args([\"10\", \"grim\"]).output(); }\n",
+        ),
+    ];
+
+    const STARTED: [(&str, &[&str], Held); 4] = [
+        ("pw-mon", &["libs/crowbar-actions"], Held::Started),
+        ("ip", &["apps/studio-settings"], Held::Started),
+        ("findmnt", &["base/helpers", "apps/files"], Held::Started),
+        ("xdg-open", &["apps/files"], Held::Started),
+    ];
+
+    const ANYONE: [(&str, &str); 2] = [
+        ("sh", "the shell every system has"),
+        ("timeout", "it runs what it is given"),
+    ];
+
+    #[test]
+    fn every_program_a_crate_starts_has_a_row_that_names_the_crate() {
+        assert_eq!(
+            program_errors(&STARTS, &STARTED, &ANYONE, &[], &[]),
+            Vec::<String>::new()
+        );
+
+        let spelled_whole = [("xbps-query", &["libs/crowbar-actions"][..])];
+        let files: Vec<(String, String)> = STARTS
+            .iter()
+            .map(|&(path, source)| (path.to_owned(), source.to_owned()))
+            .collect();
+        assert!(
+            outside_interfaces_spelled_outside_their_owners(&files, &spelled_whole).is_empty(),
+            "the rows held wherever a string spells them say nothing of a program with no row"
+        );
+
+        assert_eq!(
+            program_errors(&STARTS, &STARTED[..2], &ANYONE[..1], &[], &[]),
+            [
+                "apps/files/src/launcher.rs: `findmnt` is started here and no crate is on record as running it: add `(\"findmnt\", &[\"apps/files\"], Held::Started)` to OUTSIDE_INTERFACE_OWNERS, or name the program in PROGRAMS_ANYONE_RUNS with why it is no interface of its own: \"findmnt\"",
+                "apps/files/src/launcher.rs: `xdg-open` is started here and no crate is on record as running it: add `(\"xdg-open\", &[\"apps/files\"], Held::Started)` to OUTSIDE_INTERFACE_OWNERS, or name the program in PROGRAMS_ANYONE_RUNS with why it is no interface of its own: \"xdg-open\"",
+                "apps/shell/src/screenshot.rs: `timeout` is started here and no crate is on record as running it: add `(\"timeout\", &[\"apps/shell\"], Held::Started)` to OUTSIDE_INTERFACE_OWNERS, or name the program in PROGRAMS_ANYONE_RUNS with why it is no interface of its own: \"timeout\"",
+                "base/helpers/src/snapshots.rs: `findmnt` is started here and no crate is on record as running it: add `(\"findmnt\", &[\"base/helpers\"], Held::Started)` to OUTSIDE_INTERFACE_OWNERS, or name the program in PROGRAMS_ANYONE_RUNS with why it is no interface of its own: \"/usr/bin/findmnt\"",
+            ]
+        );
+
+        let mut elsewhere = STARTS.to_vec();
+        elsewhere.push((
+            "apps/monitor/src/system.rs",
+            concat!(
+                "const MONITOR: &str = \"pw-mon\";\n",
+                "fn watch() { Command::new(MONITOR).spawn(); }\n",
+                "fn addresses() { Command::new(\"/usr/bin/ip\").spawn(); }\n",
+                "fn shell() { Command::new(\"sh\").spawn(); }\n",
+            ),
+        ));
+        assert_eq!(
+            program_errors(&elsewhere, &STARTED, &ANYONE, &[], &[]),
+            [
+                "apps/monitor/src/system.rs: `ip` is started by `apps/studio-settings` alone; ask for what it does there, or take its name from there, and do not name it again: \"/usr/bin/ip\"",
+                "apps/monitor/src/system.rs: `pw-mon` is started by `libs/crowbar-actions` alone; ask for what it does there, or take its name from there, and do not name it again: \"pw-mon\"",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_row_a_crate_in_it_and_a_program_anyone_runs_leave_once_nothing_starts_them() {
+        let mut rows = STARTED.to_vec();
+        rows.push(("pdfinfo", &["apps/viewer"], Held::Started));
+        rows[2] = (
+            "findmnt",
+            &["base/helpers", "apps/files", "apps/monitor"],
+            Held::Started,
+        );
+        rows.push(("wpctl", &["libs/crowbar-actions"], Held::Spelled));
+        let anyone = [
+            ANYONE[0],
+            ANYONE[1],
+            ("sleep", " "),
+            ("ip", "anyone may ask for an address"),
+        ];
+        assert_eq!(
+            program_errors(&STARTS, &rows, &anyone, &[], &[]),
+            [
+                "OUTSIDE_INTERFACE_OWNERS lists `apps/monitor` for `findmnt`, and it starts that program by no string now: remove it from the row",
+                "OUTSIDE_INTERFACE_OWNERS lists `pdfinfo` as a program its owners start, and none of them starts it by a string now: remove the row",
+                "PROGRAMS_ANYONE_RUNS lists `sleep` with no reason: say why it is no interface of its own",
+                "PROGRAMS_ANYONE_RUNS lists `sleep`, kept because \" \", but no crate starts it by a string now: remove the entry",
+                "PROGRAMS_ANYONE_RUNS lists `ip`, which OUTSIDE_INTERFACE_OWNERS gives owners: keep one of the two",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_program_on_its_way_to_its_owner_is_let_be_where_it_is_still_named_until_it_no_longer_is() {
+        let moving: Vec<(&str, &str)> = STARTS[1..]
+            .iter()
+            .copied()
+            .chain([(
+                "apps/studio-settings/src/watch.rs",
+                "fn watch() -> Command { Command::new(\"pw-mon\") }\n",
+            )])
+            .collect();
+        let still = [("apps/studio-settings/src/watch.rs", "pw-mon")];
+        assert_eq!(
+            program_errors(&moving, &STARTED, &ANYONE, &[], &still),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            program_errors(&moving, &STARTED, &ANYONE, &[], &[]),
+            [
+                "apps/studio-settings/src/watch.rs: `pw-mon` is started by `libs/crowbar-actions` alone; ask for what it does there, or take its name from there, and do not name it again: \"pw-mon\"",
+                "OUTSIDE_INTERFACE_OWNERS lists `pw-mon` as a program its owners start, and none of them starts it by a string now: remove the row",
+            ]
+        );
+        assert_eq!(
+            program_errors(&STARTS, &STARTED, &ANYONE, &[], &still),
+            [
+                "OUTSIDE_NAMES_STILL_SPELLED lists \"pw-mon\" in `apps/studio-settings/src/watch.rs`, but the file no longer names an outside interface there: remove the entry"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_string_that_names_a_program_and_starts_none_stays_only_with_a_reason() {
+        let mut files = STARTS.to_vec();
+        files.push((
+            "apps/shell/src/gallery/scenes.rs",
+            "fn sample() -> Harness { Harness { program: \"/usr/local/bin/local-acp\".into(), opener: \"/usr/bin/xdg-open\".into() } }\n",
+        ));
+        let kept = [
+            (
+                "apps/shell/src/gallery/scenes.rs",
+                "/usr/local/bin/local-acp",
+                "sample text, which nothing runs",
+            ),
+            (
+                "apps/shell/src/gallery/scenes.rs",
+                "/usr/bin/xdg-open",
+                "sample text, which nothing runs",
+            ),
+        ];
+        assert_eq!(
+            program_errors(&files, &STARTED, &ANYONE, &kept, &[]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            program_errors(&files, &STARTED, &ANYONE, &kept[..1], &[]),
+            [
+                "apps/shell/src/gallery/scenes.rs: `xdg-open` is started by `apps/files` alone; ask for what it does there, or take its name from there, and do not name it again: \"/usr/bin/xdg-open\""
+            ]
+        );
+        assert_eq!(
+            program_errors(&STARTS, &STARTED, &ANYONE, &kept[..1], &[]),
+            [
+                "OUTSIDE_NAMES_KEPT lists \"/usr/local/bin/local-acp\" in `apps/shell/src/gallery/scenes.rs`, kept because \"sample text, which nothing runs\", but the file no longer spells an outside interface there: remove the entry"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_start_no_string_names_is_listed_with_where_its_name_comes_from() {
+        let files = [
+            (
+                "lever/src/sys/spawn.rs",
+                "pub fn harness_command(program: &str, args: &[String]) -> Command { Command::new(program) }\n",
+            ),
+            (
+                "lever/src/acp/mod.rs",
+                "fn spawn(config: &Config) { sys::harness_command(&config.program, &config.args).spawn(); }\nfn stub() { sys::harness_command(\"opencode\", &[]).spawn(); }\n",
+            ),
+            (
+                "libs/crowbar-vendor-apps/src/step.rs",
+                "fn run(step: &Step) { Command::new(&step.run[0]).spawn(); }\nconst STEP: fn(&Step) = |step| { Command::new(&step.run[0]).spawn(); };\n",
+            ),
+        ];
+        let found = programs(&files);
+        let listed = [
+            ("lever/src/acp/mod.rs", "spawn", "the program a harness's settings name"),
+            (
+                "libs/crowbar-vendor-apps/src/step.rs",
+                "run",
+                "the program a recipe's step names",
+            ),
+            (
+                "libs/crowbar-vendor-apps/src/step.rs",
+                "",
+                "the program a recipe's step names",
+            ),
+        ];
+        assert_eq!(unnamed_start_errors(&found, &listed), Vec::<String>::new());
+        assert_eq!(
+            unnamed_start_errors(&found, &listed[..1]),
+            [
+                "libs/crowbar-vendor-apps/src/step.rs: code outside a function starts a program that no string names: give the start a string, a constant, or a parameter that every caller gives one, or add `(\"libs/crowbar-vendor-apps/src/step.rs\", \"\", …)` to PROGRAMS_NAMED_AS_THEY_RUN with where the name comes from",
+                "libs/crowbar-vendor-apps/src/step.rs: `run` starts a program that no string names: give the start a string, a constant, or a parameter that every caller gives one, or add `(\"libs/crowbar-vendor-apps/src/step.rs\", \"run\", …)` to PROGRAMS_NAMED_AS_THEY_RUN with where the name comes from",
+            ]
+        );
+        let stale = [listed[0], listed[1], listed[2], ("lever/src/acp/mod.rs", "stub", " ")];
+        assert_eq!(
+            unnamed_start_errors(&found, &stale),
+            [
+                "PROGRAMS_NAMED_AS_THEY_RUN lists `stub` of `lever/src/acp/mod.rs` with no reason: say where the program's name comes from",
+                "PROGRAMS_NAMED_AS_THEY_RUN lists `stub` of `lever/src/acp/mod.rs`, but it starts no program that no string names now: remove the entry",
             ]
         );
     }

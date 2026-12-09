@@ -82,7 +82,7 @@ fn shipped_test_hooks(files: &[(String, String)]) -> BTreeSet<(String, String)> 
 /// The parts of `tokens` under a `cfg` that [`cfg_requires_tests`]: the item, the
 /// field, or the statement an attribute is written before, and, for one
 /// written `#![…]`, what is left of the block or the file it is in.
-fn kept_out_of_what_ships(tokens: &[Token]) -> Vec<(usize, usize)> {
+pub(crate) fn kept_out_of_what_ships(tokens: &[Token]) -> Vec<(usize, usize)> {
     let mut kept = Vec::new();
     let mut open = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
