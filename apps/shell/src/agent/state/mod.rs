@@ -399,7 +399,11 @@ impl AgentState {
         !self.active_streams.is_empty()
     }
 
-    /// Whether `thread` holds an active Allowance in Fulcrum matching `(kind, target)`.
+    /// The mark from the threads' turns and requests alone, before
+    /// `refresh_mark` lays a window in use, a capture stream, or an Allowance
+    /// over it: `Waiting` while Fulcrum holds an ask or any thread's request
+    /// waits for the person, `Working` while any thread works, and otherwise
+    /// the mark of the drawer's own thread.
     fn base_mark(&self) -> Mark {
         // Fulcrum-held asks wait on the user regardless of Lever state (ADR 0054).
         if !self.ask_threads.is_empty() {
@@ -451,8 +455,10 @@ impl AgentState {
         };
     }
 
-    /// The harness instance ID for the currently viewed thread, or the chosen
-    /// / default instance when starting a new thread.
+    /// Takes Lever's status: its version, whether a harness has started, the
+    /// enabled harness instances, the free hosted Models, whether Models were
+    /// chosen, the new-thread defaults, the default mode, and any settings
+    /// error. Returns whether what the drawer shows changed.
     fn apply_status(&mut self, status: StatusInfo) -> bool {
         let prev_active = self.active_instance().map(str::to_string);
         let no_harness = status.harnesses.is_empty();

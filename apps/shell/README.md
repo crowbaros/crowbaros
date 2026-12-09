@@ -394,7 +394,7 @@ historical behavior evidence, not a current Fedora workflow.
   with no line added at its end, so it can be pasted into a terminal and
   read before it runs. Its wrap control lets long lines run, to be scrolled
   sideways, or wraps them again. A path in a sentence stays on one line
-  where it fits ([the GPUI patch](patches/README.md#a-path-wraps-as-one-word)). The person's message sits to
+  where it fits ([GPUI's line breaking](../../third_party/gpui/patches/README.md#what-became-of-the-patches-the-022-copy-carried)). The person's message sits to
   the right. While a turn works its acts show as lines, with how long the
   turn has worked. What the Agent says before an act shows among the acts,
   where it said it, smaller and in the muted colour, each piece a paragraph
@@ -720,7 +720,7 @@ history does not clear an app's clipboard. Neither overlay opens while locked.
 The character catalogue includes common emoji, typography, arrows, math,
 and currencies. Search matches names, categories, keywords, and the glyph
 itself. Base supplies Noto Color Emoji for emoji coverage. The picker uses
-`input::TextInput`, including its IME path; Enter during composition does not
+`crowbar_ui::TextInput`, including its IME path; Enter during composition does not
 copy a result. It follows the active desktop palette.
 
 Fulcrum captures text without blocking the shell's UI or moving focus,
