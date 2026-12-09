@@ -14,6 +14,9 @@
 
 use crate::sys::{WakePipe, WakeSender};
 use crowbar_ipc::secret::wipe;
+use crowbar_ipc::secret_service::{
+    BUS_NAME as SECRETS_DEST, COLLECTION_INTERFACE as COLLECTION_IFACE, LOCKED_PROPERTY, LOGIN_COLLECTION_PATH,
+};
 use crowbar_protocol::lever::SecretValue;
 use serde::{Deserialize, Serialize};
 #[cfg(any(test, feature = "test-support"))]
@@ -33,22 +36,16 @@ use zbus::message::Type as MessageType;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Type, Value};
 use zbus::{MatchRule, names::InterfaceName};
 
-/// Bus name of the Freedesktop Secret Service.
-const SECRETS_DEST: &str = "org.freedesktop.secrets";
 /// Root object path of the Secret Service.
 const SECRETS_PATH: &str = "/org/freedesktop/secrets";
 /// `org.freedesktop.Secret.Service` interface.
 const SERVICE_IFACE: &str = "org.freedesktop.Secret.Service";
-/// `org.freedesktop.Secret.Collection` interface.
-const COLLECTION_IFACE: &str = "org.freedesktop.Secret.Collection";
 /// `org.freedesktop.Secret.Item` interface.
 const ITEM_IFACE: &str = "org.freedesktop.Secret.Item";
 /// `org.freedesktop.Secret.Session` interface.
 const SESSION_IFACE: &str = "org.freedesktop.Secret.Session";
 /// `org.freedesktop.Secret.Prompt` interface.
 const PROMPT_IFACE: &str = "org.freedesktop.Secret.Prompt";
-/// Fallback collection path when the `"default"` alias is unset (`"/"`).
-const LOGIN_COLLECTION_PATH: &str = "/org/freedesktop/secrets/collection/login";
 /// Attribute identifying Lever's sensitive harness environment entries.
 pub const ATTR_OWNER_KEY: &str = "crowbaros";
 pub const ATTR_OWNER_VAL: &str = "lever-env";
@@ -444,7 +441,13 @@ impl SecretServiceKeyring {
             collection = OwnedObjectPath::try_from(LOGIN_COLLECTION_PATH)
                 .map_err(|e| KeyringError::Failed(format!("Invalid collection path: {e}")))?;
         }
-        let locked: bool = self.get_property(conn, collection.as_str(), COLLECTION_IFACE, "Locked", "lock check")?;
+        let locked: bool = self.get_property(
+            conn,
+            collection.as_str(),
+            COLLECTION_IFACE,
+            LOCKED_PROPERTY,
+            "lock check",
+        )?;
         if locked {
             return Err(KeyringError::Locked(KEYRING_LOCKED_DETAIL.to_string()));
         }
@@ -474,7 +477,7 @@ impl SecretServiceKeyring {
     }
 
     fn item_is_locked(&self, conn: &Connection, item: &OwnedObjectPath) -> Result<bool, KeyringError> {
-        self.get_property(conn, item.as_str(), ITEM_IFACE, "Locked", "item lock check")
+        self.get_property(conn, item.as_str(), ITEM_IFACE, LOCKED_PROPERTY, "item lock check")
     }
 
     fn delete_items(&self, conn: &Connection, items: &[OwnedObjectPath]) -> Result<(), KeyringError> {
@@ -528,7 +531,7 @@ impl Keyring for SecretServiceKeyring {
             if !names.iter().any(|n| n == var) {
                 continue;
             }
-            match self.get_property_raw::<bool>(&conn, item.as_str(), ITEM_IFACE, "Locked") {
+            match self.get_property_raw::<bool>(&conn, item.as_str(), ITEM_IFACE, LOCKED_PROPERTY) {
                 Ok(true) => return KeyringStatus::Locked(KEYRING_LOCKED_DETAIL.to_string()),
                 Ok(false) => present.push(var.clone()),
                 Err(e) if is_missing_object(&e) => {}

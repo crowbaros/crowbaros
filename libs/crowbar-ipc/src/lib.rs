@@ -15,6 +15,8 @@
 //! - [`root_helper`]: typed framed wire protocol for Base's root helper (ADR 0054).
 //! - [`secret`]: a buffer for the person's password that never moves and is
 //!   zeroed when dropped.
+//! - [`secret_service`]: Freedesktop Secret Service D-Bus names shared by
+//!   Base's unlock helper and Lever.
 //! - [`settings_bridge`]: where Fulcrum's settings bridge is reached, and the
 //!   environment variable that names its socket.
 //! - [`shell_control`]: the environment variable that hands the shell its
@@ -42,6 +44,7 @@ pub mod process;
 pub mod root_helper;
 #[expect(unsafe_code, reason = "volatile secret zeroing uses ptr::write_volatile")]
 pub mod secret;
+pub mod secret_service;
 pub mod settings_bridge;
 #[expect(
     unsafe_code,
