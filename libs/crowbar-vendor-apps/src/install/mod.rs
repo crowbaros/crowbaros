@@ -15,6 +15,7 @@ use crate::store::{Home, Record};
 use crate::{desktop_entry, is_systems_root, machine, version, void};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::root_helper;
+use crowbar_actions::software::XBPS_INSTALL_NAME;
 use crowbar_actions::vendor_apps::recipe::{Format, Found, Places};
 
 pub(crate) use apply::install_app;
@@ -54,7 +55,7 @@ impl Context {
 
 fn carried_by_void(name: &str) -> String {
     format!(
-        "Void's repositories carry {name}: install it with `sudo xbps-install {name}`. Or run `crowbar software install {name}`."
+        "Void's repositories carry {name}: install it with `sudo {XBPS_INSTALL_NAME} {name}`. Or run `crowbar software install {name}`."
     )
 }
 

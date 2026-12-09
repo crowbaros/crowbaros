@@ -367,16 +367,17 @@ pub(crate) fn map_iwd_error(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("serviceunknown") || lower.contains("namehasnoowner") {
         "Wi-Fi service (iwd) is not running.".into()
-    } else if lower.contains("net.connman.iwd.inprogress") {
-        "A Wi-Fi operation is already in progress.".into()
-    } else if lower.contains("net.connman.iwd.busy") {
-        "Wi-Fi adapter is busy. Try again in a moment.".into()
-    } else if lower.contains("net.connman.iwd.invalidarguments") || lower.contains("net.connman.iwd.invalidformat") {
-        "Passphrase format was rejected by the network.".into()
-    } else if lower.contains("net.connman.iwd.canceled") || lower.contains("net.connman.iwd.aborted") {
-        "Wi-Fi connection was canceled.".into()
-    } else if lower.contains("net.connman.iwd.failed") {
-        "Could not connect to this Wi-Fi network. Check the passphrase and signal.".into()
+    } else if let Some(error) = iwd::NamedError::named_in(raw) {
+        match error {
+            iwd::NamedError::InProgress => "A Wi-Fi operation is already in progress.",
+            iwd::NamedError::Busy => "Wi-Fi adapter is busy. Try again in a moment.",
+            iwd::NamedError::InvalidArguments | iwd::NamedError::InvalidFormat => {
+                "Passphrase format was rejected by the network."
+            }
+            iwd::NamedError::Canceled | iwd::NamedError::Aborted => "Wi-Fi connection was canceled.",
+            iwd::NamedError::Failed => "Could not connect to this Wi-Fi network. Check the passphrase and signal.",
+        }
+        .into()
     } else if lower.contains("accessdenied") || lower.contains("permission") {
         "Permission denied by iwd. Your account must belong to the netdev group.".into()
     } else {

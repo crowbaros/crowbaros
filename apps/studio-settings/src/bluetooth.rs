@@ -188,18 +188,19 @@ pub(crate) fn map_bluez_error(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("serviceunknown") || lower.contains("namehasnoowner") {
         "Bluetooth service (bluetoothd) is not running.".into()
-    } else if lower.contains("org.bluez.error.notready") {
-        "Turn on Bluetooth before scanning or connecting.".into()
-    } else if lower.contains("org.bluez.error.inprogress") {
-        "A Bluetooth operation is already in progress.".into()
-    } else if lower.contains("org.bluez.error.alreadyexists") {
-        "This device is already paired.".into()
-    } else if lower.contains("org.bluez.error.authenticationfailed")
-        || lower.contains("org.bluez.error.authenticationrejected")
-    {
-        "Bluetooth pairing was rejected or timed out.".into()
-    } else if lower.contains("org.bluez.error.failed") {
-        "Could not reach this Bluetooth device. Make sure it is powered on and nearby.".into()
+    } else if let Some(error) = bluez::NamedError::named_in(raw) {
+        match error {
+            bluez::NamedError::NotReady => "Turn on Bluetooth before scanning or connecting.",
+            bluez::NamedError::InProgress => "A Bluetooth operation is already in progress.",
+            bluez::NamedError::AlreadyExists => "This device is already paired.",
+            bluez::NamedError::AuthenticationFailed | bluez::NamedError::AuthenticationRejected => {
+                "Bluetooth pairing was rejected or timed out."
+            }
+            bluez::NamedError::Failed => {
+                "Could not reach this Bluetooth device. Make sure it is powered on and nearby."
+            }
+        }
+        .into()
     } else if lower.contains("accessdenied") || lower.contains("permission") {
         "Permission denied by BlueZ. Your account must belong to the bluetooth group.".into()
     } else {

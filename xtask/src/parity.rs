@@ -20,7 +20,8 @@
 //!    (non-`#[cfg(test)]`), across every desktop surface or in named paths;
 //! 5. `forbidden_files`: deleted legacy modules that must not reappear;
 //! 6. `only_options`: a file that still runs a command itself, and the only
-//!    command-line options its production source may spell.
+//!    command-line options its production source may spell, which may be
+//!    none.
 //!
 //! [`action_errors`] holds every variant of `ActionId`, read from
 //! `crowbar-actions`' source, to a rule in [`COVERED_SURFACES`], and every
@@ -144,8 +145,8 @@ const EXCEPTIONS: &[Exception] = &[
         surface: "Packages",
         rule: "Software — Packages",
         file: "apps/software/src/lib.rs",
-        token: "xbps-query",
-        bypasses: "It lists the installed packages, and the ones installed by hand, with `xbps-query -l` and `xbps-query -m`. No action lists what is installed. The rule lets the file spell those two options and no other.",
+        token: "InventoryQuery",
+        bypasses: "It lists the installed packages, and the ones installed by hand, by running the two commands `crowbar_actions::software::InventoryQuery` builds. No action lists what is installed. The rule lets the file build no command of its own and spell no command-line option, and lets no file of the app name the query program.",
     },
     Exception {
         surface: "Studio Settings",
@@ -380,17 +381,23 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "SoftwareRemove",
             "SoftwareUpdate",
         ],
-        required_calls: &[(
-            "apps/software/src/transactions.rs",
-            &[
-                "use crowbar_actions::",
-                "software::search(",
-                "software::show(",
-                "software::install_at(",
-                "software::remove_at(",
-                "software::update_at(",
-            ],
-        )],
+        required_calls: &[
+            (
+                "apps/software/src/transactions.rs",
+                &[
+                    "use crowbar_actions::",
+                    "software::search(",
+                    "software::show(",
+                    "software::install_at(",
+                    "software::remove_at(",
+                    "software::update_at(",
+                ],
+            ),
+            (
+                "apps/software/src/lib.rs",
+                &["InventoryQuery::Installed", "InventoryQuery::InstalledByHand"],
+            ),
+        ],
         forbidden_writes: &[
             (
                 Scan::Only(&["apps/software/src"]),
@@ -405,10 +412,20 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "\"installed_size: \"",
                 ],
             ),
-            (Scan::Only(&["apps/software/src"]), &["xbps-query"]),
+            (
+                Scan::Only(&["apps/software/src"]),
+                &[
+                    "xbps-query",
+                    "XBPS_QUERY_NAME",
+                    "DEFAULT_XBPS_QUERY",
+                    "xbps_query_path",
+                    "InventoryQuery",
+                ],
+            ),
+            (Scan::Only(&["apps/software/src/lib.rs"]), &["Command::new("]),
         ],
         forbidden_files: &[],
-        only_options: &[("apps/software/src/lib.rs", &["-l", "-m"])],
+        only_options: &[("apps/software/src/lib.rs", &[])],
     },
     ParityRule {
         surface: "Software — Vendor apps",
@@ -1894,47 +1911,109 @@ pub fn real_code(given: &str) -> &str {
             "use crowbar_actions::software;\n\
              pub fn ok() { let _ = (software::search(), software::show(), software::install_at(), software::remove_at(), software::update_at()); }\n",
         );
-        let inventory = "use std::process::Command;\n\
-                         fn query(flag: &str) -> Vec<u8> { Command::new(\"xbps-query\").arg(flag).output().unwrap().stdout }\n\
-                         pub fn installed() -> (Vec<u8>, Vec<u8>) { (query(\"-l\"), query(\"-m\")) }\n\
+        let inventory = "use crowbar_actions::software::InventoryQuery;\n\
+                         fn answer(query: InventoryQuery) -> Vec<u8> { query.command().output().unwrap().stdout }\n\
+                         pub fn installed() -> (Vec<u8>, Vec<u8>) { (answer(InventoryQuery::Installed), answer(InventoryQuery::InstalledByHand)) }\n\
                          pub fn name(id: &str) -> Option<&str> { id.rsplit_once('-').map(|(name, _)| name) }\n\
                          pub const TITLE: &str = \"Software \u{2014} Packages\";\n\
-                         #[cfg(test)]\nmod tests { const FLAGS: &[&str] = &[\"-R\", \"-s\"]; }\n";
+                         #[cfg(test)]\nmod tests { const FLAGS: &[&str] = &[\"-R\", \"-s\"]; fn stand_in() { let _ = std::process::Command::new(\"xbps-query\"); } }\n";
         let rule = rule_for("SoftwareSearch");
 
         fake.write(&format!("{source}/lib.rs"), inventory);
         assert_eq!(fake.unexcused(rule), Vec::<String>::new());
+        let excused = fake.check(rule);
+        assert_eq!(excused.len(), 1, "{excused:?}");
+        assert!(
+            excused[0].contains("apps/software/src/lib.rs") && excused[0].contains("'InventoryQuery'"),
+            "{excused:?}"
+        );
 
-        for (rogue, options) in [
+        for (rogue, found) in [
             (
-                "pub fn search(term: &str) { let _ = Command::new(\"xbps-query\").args([\"-R\", \"-s\", term]).output(); }\n",
-                &["'-R'", "'-s'"][..],
+                "pub fn search(term: &str) { let _ = std::process::Command::new(\"xbps-query\").args([\"-R\", \"-s\", term]).output(); }\n",
+                &[
+                    "token 'xbps-query'",
+                    "token 'Command::new('",
+                    "option '-R'",
+                    "option '-s'",
+                ][..],
             ),
             (
-                "pub fn search(term: &str) { let _ = Command::new(\"xbps-query\").args([\"--repository\", \"--search\", term]).output(); }\n",
-                &["'--repository'", "'--search'"][..],
+                "pub fn search(term: &str) { let _ = std::process::Command::new(crowbar_actions::software::XBPS_QUERY_NAME).args([\"--repository\", \"--search\", term]).output(); }\n",
+                &[
+                    "token 'XBPS_QUERY_NAME'",
+                    "token 'Command::new('",
+                    "option '--repository'",
+                    "option '--search'",
+                ][..],
             ),
-            ("pub fn search() -> Vec<u8> { query(r\"-Rs\") }\n", &["'-Rs'"][..]),
-            ("pub fn show() -> Vec<u8> { query(\"-S\") }\n", &["'-S'"][..]),
+            (
+                "pub fn show(name: &str) { let _ = std::process::Command::new(crowbar_actions::software::DEFAULT_XBPS_QUERY).arg(name).output(); }\n",
+                &["token 'DEFAULT_XBPS_QUERY'", "token 'Command::new('"][..],
+            ),
+            (
+                "pub fn show(name: &str) { let _ = std::process::Command :: new(crowbar_actions::software::xbps_query_path()).arg(name).output(); }\n",
+                &["token 'xbps_query_path'", "token 'Command::new('"][..],
+            ),
+            (
+                "pub fn said() -> String { format!(\"{XBPS_QUERY_NAME} -S\") }\n",
+                &["token 'XBPS_QUERY_NAME'"][..],
+            ),
+            (
+                "pub fn search() -> Vec<u8> { InventoryQuery::Installed.command().arg(r\"-Rs\").output().unwrap().stdout }\n",
+                &["option '-Rs'", "token '\"-Rs\"'"][..],
+            ),
+            (
+                "pub fn show() -> Vec<u8> { InventoryQuery::Installed.command().arg(\"-S\").output().unwrap().stdout }\n",
+                &["option '-S'"][..],
+            ),
+            (
+                "pub fn listed() -> Vec<u8> { InventoryQuery::InstalledByHand.command().arg(\"-l\").output().unwrap().stdout }\n",
+                &["option '-l'"][..],
+            ),
         ] {
             fake.write(&format!("{source}/lib.rs"), &format!("{inventory}{rogue}"));
             let violations = fake.unexcused(rule);
-            for option in options {
+            assert_eq!(violations.len(), found.len(), "{rogue}: {violations:?}");
+            for found in found {
                 assert!(
-                    violations.iter().any(|v| v.contains("apps/software/src/lib.rs")
-                        && v.contains("command-line option")
-                        && v.contains(option)),
-                    "the Packages rule must fail when lib.rs spells {option}: {violations:?}"
+                    violations
+                        .iter()
+                        .any(|v| v.contains("apps/software/src/lib.rs") && v.contains(found)),
+                    "the Packages rule must fail on {found} when lib.rs holds {rogue}: {violations:?}"
                 );
             }
         }
 
-        fake.write(&format!("{source}/lib.rs"), "pub fn installed() {}\n");
-        fake.write(&format!("{source}/inventory.rs"), inventory);
+        fake.write(&format!("{source}/lib.rs"), inventory);
+        fake.write(
+            &format!("{source}/workflow.rs"),
+            "pub fn show(name: &str) { let _ = std::process::Command::new(crowbar_actions::software::XBPS_QUERY_NAME).arg(name).output(); }\n",
+        );
         let violations = fake.unexcused(rule);
         assert_eq!(violations.len(), 1, "{violations:?}");
         assert!(
-            violations[0].contains("apps/software/src/inventory.rs") && violations[0].contains("xbps-query"),
+            violations[0].contains("apps/software/src/workflow.rs") && violations[0].contains("'XBPS_QUERY_NAME'"),
+            "{violations:?}"
+        );
+        fake.write(&format!("{source}/workflow.rs"), "pub struct Workflow;\n");
+
+        fake.write(&format!("{source}/lib.rs"), "pub fn installed() {}\n");
+        fake.write(&format!("{source}/inventory.rs"), inventory);
+        let violations = fake.unexcused(rule);
+        assert_eq!(violations.len(), 3, "{violations:?}");
+        for missing in ["'InventoryQuery::Installed'", "'InventoryQuery::InstalledByHand'"] {
+            assert!(
+                violations
+                    .iter()
+                    .any(|v| v.contains("apps/software/src/lib.rs must delegate") && v.contains(missing)),
+                "{violations:?}"
+            );
+        }
+        assert!(
+            violations
+                .iter()
+                .any(|v| v.contains("apps/software/src/inventory.rs") && v.contains("'InventoryQuery'")),
             "{violations:?}"
         );
     }

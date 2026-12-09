@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 pub(super) const BACKLIGHT_ROOT: &str = "/sys/class/backlight";
 
-const WPCTL: &str = "/usr/bin/wpctl";
+const WPCTL: &str = wpctl::PROGRAM_PATH;
 
 /// The highest level the shell sets the default sink to: 100 percent.
 const SINK_VOLUME_CEILING: f32 = 1.0;

@@ -4,6 +4,8 @@
 
 use std::process::{Command, Output, Stdio};
 
+use crowbar_actions::software::XBPS_QUERY_NAME;
+
 pub(crate) enum Carried {
     Yes,
     No,
@@ -11,7 +13,7 @@ pub(crate) enum Carried {
 }
 
 fn repository_query(name: &str) -> Command {
-    let mut command = Command::new("xbps-query");
+    let mut command = Command::new(XBPS_QUERY_NAME);
     command
         .arg("-R")
         .arg(name)
@@ -22,12 +24,12 @@ fn repository_query(name: &str) -> Command {
 }
 
 fn cannot_run(e: &std::io::Error) -> String {
-    format!("cannot run xbps-query: {e}")
+    format!("cannot run {XBPS_QUERY_NAME}: {e}")
 }
 
 fn query_failed(out: &Output) -> String {
     format!(
-        "xbps-query failed ({}): {}",
+        "{XBPS_QUERY_NAME} failed ({}): {}",
         out.status,
         String::from_utf8_lossy(&out.stderr).trim()
     )

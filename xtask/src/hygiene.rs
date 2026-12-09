@@ -143,7 +143,8 @@ const STILL_SPELLED: &[(&str, &str)] = &[];
 /// outside interface is kept in one place. A name is spelled wherever a
 /// string holds it as a whole word, with no letter, digit, or `_` on either
 /// side, so `xbps-query` is spelled by `"/usr/bin/xbps-query"` and
-/// `org.bluez` by `"org.bluez.Device1"`.
+/// `org.bluez` by `"org.bluez.Device1"`. The few strings elsewhere that must
+/// spell one are in [`OUTSIDE_NAMES_KEPT`].
 const OUTSIDE_INTERFACE_OWNERS: &[(&str, &[&str])] = &[
     ("xbps-query", &["libs/crowbar-actions", "base/helpers"]),
     ("xbps-install", &["libs/crowbar-actions", "base/helpers"]),
@@ -154,55 +155,27 @@ const OUTSIDE_INTERFACE_OWNERS: &[(&str, &[&str])] = &[
     ("org.bluez", &["libs/crowbar-actions"]),
 ];
 
-/// Strings outside its owners' crates that still spell a name of
-/// [`OUTSIDE_INTERFACE_OWNERS`], each as its file and the string as the
-/// source has it. No other string may, and an entry its file no longer
-/// holds must leave the list, so it can only shrink.
-const STILL_DRIVEN: &[(&str, &str)] = &[
-    ("apps/shell/src/gallery/fixtures.rs", "xbps-query -f restic | grep sv"),
-    ("apps/software/src/lib.rs", "Could not run xbps-query {flag}: {e}"),
-    ("apps/software/src/lib.rs", "xbps-query"),
-    ("apps/software/src/lib.rs", "xbps-query {flag} failed ({}). {}"),
-    ("apps/software/src/lib.rs", "xbps-query {flag} returned invalid text"),
-    ("apps/studio-settings/src/bluetooth.rs", "org.bluez.Agent1"),
-    ("apps/studio-settings/src/bluetooth.rs", "org.bluez.error.alreadyexists"),
+/// The strings outside its owners' crates that spell a name of
+/// [`OUTSIDE_INTERFACE_OWNERS`] and stay: each as its file, the string as
+/// the source has it, and why no name of an owner's can stand in its place.
+/// No other string may spell one. An entry that gives no reason, or whose
+/// file no longer holds the string, fails the check.
+const OUTSIDE_NAMES_KEPT: &[(&str, &str, &str)] = &[
     (
-        "apps/studio-settings/src/bluetooth.rs",
-        "org.bluez.error.authenticationfailed",
+        "apps/shell/src/gallery/fixtures.rs",
+        "xbps-query -f restic | grep sv",
+        "sample text of a command, shown in a scene of the shell's design gallery; nothing runs it",
     ),
     (
         "apps/studio-settings/src/bluetooth.rs",
-        "org.bluez.error.authenticationrejected",
+        "org.bluez.Agent1",
+        "the name in `#[zbus::interface(name = ...)]`, which takes a literal alone; a test in the file holds it to `crowbar_actions::bluez::AGENT_INTERFACE`",
     ),
-    ("apps/studio-settings/src/bluetooth.rs", "org.bluez.error.failed"),
-    ("apps/studio-settings/src/bluetooth.rs", "org.bluez.error.inprogress"),
-    ("apps/studio-settings/src/bluetooth.rs", "org.bluez.error.notready"),
-    ("apps/studio-settings/src/network.rs", "net.connman.iwd.Agent"),
-    ("apps/studio-settings/src/network.rs", "net.connman.iwd.aborted"),
-    ("apps/studio-settings/src/network.rs", "net.connman.iwd.busy"),
-    ("apps/studio-settings/src/network.rs", "net.connman.iwd.canceled"),
-    ("apps/studio-settings/src/network.rs", "net.connman.iwd.failed"),
-    ("apps/studio-settings/src/network.rs", "net.connman.iwd.inprogress"),
     (
         "apps/studio-settings/src/network.rs",
-        "net.connman.iwd.invalidarguments",
+        "net.connman.iwd.Agent",
+        "the name in `#[zbus::interface(name = ...)]`, which takes a literal alone; a test in the file holds it to `crowbar_actions::iwd::AGENT_INTERFACE`",
     ),
-    ("apps/studio-settings/src/network.rs", "net.connman.iwd.invalidformat"),
-    ("apps/studio-settings/src/sound.rs", "Could not invoke `wpctl`: {e}"),
-    ("apps/studio-settings/src/sound.rs", "Could not run `wpctl`: {err}"),
-    (
-        "apps/studio-settings/src/sound.rs",
-        "WirePlumber (`wpctl`) is not installed.",
-    ),
-    ("apps/studio-settings/src/sound.rs", "wpctl"),
-    ("base/launcher/src/quick_controls.rs", "/usr/bin/wpctl"),
-    (
-        "libs/crowbar-vendor-apps/src/install/mod.rs",
-        "Void's repositories carry {name}: install it with `sudo xbps-install {name}`. Or run `crowbar software install {name}`.",
-    ),
-    ("libs/crowbar-vendor-apps/src/void.rs", "cannot run xbps-query: {e}"),
-    ("libs/crowbar-vendor-apps/src/void.rs", "xbps-query"),
-    ("libs/crowbar-vendor-apps/src/void.rs", "xbps-query failed ({}): {}"),
 ];
 
 /// Code that some crates alone write, outside tests: the code as it is
@@ -255,11 +228,9 @@ pub(crate) fn check_names_with_one_owner(repo_root: &Path, member_manifests: &[P
     ));
     spelled.extend(phrases_spelled_outside_their_owner(&files, PHRASE_OWNERS));
     errors.extend(still_spelled_errors(&spelled, STILL_SPELLED));
-    errors.extend(still_listed_errors(
-        "STILL_DRIVEN",
-        "spells an outside interface there",
+    errors.extend(kept_outside_name_errors(
         &outside_interfaces_spelled_outside_their_owners(&files, OUTSIDE_INTERFACE_OWNERS),
-        STILL_DRIVEN,
+        OUTSIDE_NAMES_KEPT,
     ));
     errors.extend(code_owner_errors(&files, CODE_OWNERS, STILL_WRITTEN));
     errors.extend(runtime_name_errors(&files, RUNTIME_NAMES_SPELLED_TWICE));
@@ -324,23 +295,6 @@ struct Spelled {
 /// The errors for each string of `spelled` that `still` does not excuse, and
 /// for each entry of `still` that excuses none.
 fn still_spelled_errors(spelled: &BTreeSet<Spelled>, still: &[(&str, &str)]) -> Vec<String> {
-    still_listed_errors(
-        "STILL_SPELLED",
-        "spells a name or words with one owner there",
-        spelled,
-        still,
-    )
-}
-
-/// The errors for each string of `spelled` that `still`, the list called
-/// `list`, does not excuse, and for each entry of `still` that excuses
-/// none: its file no longer does what `no_longer` says.
-fn still_listed_errors(
-    list: &str,
-    no_longer: &str,
-    spelled: &BTreeSet<Spelled>,
-    still: &[(&str, &str)],
-) -> Vec<String> {
     let excused = |found: &Spelled| still.contains(&(found.path.as_str(), found.literal.as_str()));
     let mut errors: Vec<String> = spelled
         .iter()
@@ -353,7 +307,38 @@ fn still_listed_errors(
             .any(|found| found.path == *path && found.literal == *literal)
         {
             errors.push(format!(
-                "{list} lists {literal:?} in `{path}`, but the file no longer {no_longer}: remove the entry"
+                "STILL_SPELLED lists {literal:?} in `{path}`, but the file no longer spells a name or words with one owner there: remove the entry"
+            ));
+        }
+    }
+    errors
+}
+
+/// The errors for each string of `spelled` that no entry of `kept` names,
+/// and for each entry of `kept` that gives no reason or names a string its
+/// file no longer holds.
+fn kept_outside_name_errors(spelled: &BTreeSet<Spelled>, kept: &[(&str, &str, &str)]) -> Vec<String> {
+    let mut errors: Vec<String> = spelled
+        .iter()
+        .filter(|found| {
+            !kept
+                .iter()
+                .any(|(path, literal, _)| found.path == *path && found.literal == *literal)
+        })
+        .map(|found| format!("{}: {}: {:?}", found.path, found.error, found.literal))
+        .collect();
+    for (path, literal, reason) in kept {
+        if reason.trim().is_empty() {
+            errors.push(format!(
+                "OUTSIDE_NAMES_KEPT lists {literal:?} in `{path}` with no reason: say why no name of an owner's can stand there"
+            ));
+        }
+        if !spelled
+            .iter()
+            .any(|found| found.path == *path && found.literal == *literal)
+        {
+            errors.push(format!(
+                "OUTSIDE_NAMES_KEPT lists {literal:?} in `{path}`, kept because \"{reason}\", but the file no longer spells an outside interface there: remove the entry"
             ));
         }
     }
@@ -790,7 +775,7 @@ mod tests {
         ];
         let spelled = outside_interfaces_spelled_outside_their_owners(&files, &owners);
         assert_eq!(
-            still_listed_errors("STILL_DRIVEN", "spells an outside interface there", &spelled, &[]),
+            kept_outside_name_errors(&spelled, &[]),
             [
                 "apps/software/src/main.rs: `xbps-query` is driven by `libs/crowbar-actions` and `base/helpers` alone; ask for what it does there and do not spell it again: \"/usr/bin/xbps-query\"",
                 "apps/software/src/main.rs: `xbps-query` is driven by `libs/crowbar-actions` and `base/helpers` alone; ask for what it does there and do not spell it again: \"xbps-query\"",
@@ -800,32 +785,77 @@ mod tests {
                 "base/launcher/src/quick_controls.rs: `wpctl` is driven by `libs/crowbar-actions` alone; ask for what it does there and do not spell it again: \"wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle\"",
             ]
         );
+    }
 
-        let still = [
-            ("apps/software/src/main.rs", "/usr/bin/xbps-query"),
-            ("apps/software/src/main.rs", "xbps-query"),
-            ("apps/software/src/main.rs", "xbps-query -l failed: {err}"),
-            ("base/helpers/src/root_helper/acts.rs", "/usr/bin/wpctl"),
-            ("base/launcher/src/quick_controls.rs", "org.bluez.Adapter1"),
-            (
-                "base/launcher/src/quick_controls.rs",
-                "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
-            ),
-            ("base/launcher/src/quick_controls.rs", "wpctl"),
+    #[test]
+    fn an_outside_name_spelled_outside_its_owners_stays_only_with_a_reason_and_while_its_file_holds_it() {
+        let owners: [(&str, &[&str]); 2] = [
+            ("xbps-query", &["libs/crowbar-actions", "base/helpers"]),
+            ("org.bluez", &["libs/crowbar-actions"]),
         ];
-        assert_eq!(
-            still_listed_errors(
-                "STILL_DRIVEN",
-                "spells an outside interface there",
-                &spelled,
-                &still[..6]
+        let files = [
+            (
+                "apps/shell/src/gallery/fixtures.rs".to_owned(),
+                "const TYPED: &str = \"xbps-query -f restic | grep sv\";\n".to_owned(),
             ),
-            Vec::<String>::new()
-        );
+            (
+                "apps/studio-settings/src/bluetooth.rs".to_owned(),
+                concat!(
+                    "#[zbus::interface(name = \"org.bluez.Agent1\")]\nimpl Agent {}\n",
+                    "const ADAPTER: &str = \"org.bluez.Adapter1\";\n",
+                )
+                .to_owned(),
+            ),
+        ];
+        let spelled = outside_interfaces_spelled_outside_their_owners(&files, &owners);
+        let kept = [
+            (
+                "apps/shell/src/gallery/fixtures.rs",
+                "xbps-query -f restic | grep sv",
+                "sample text, which nothing runs",
+            ),
+            (
+                "apps/studio-settings/src/bluetooth.rs",
+                "org.bluez.Agent1",
+                "an attribute takes a literal alone",
+            ),
+            (
+                "apps/studio-settings/src/bluetooth.rs",
+                "org.bluez.Adapter1",
+                "an adapter is asked for by this name",
+            ),
+        ];
+        assert_eq!(kept_outside_name_errors(&spelled, &kept), Vec::<String>::new());
+
         assert_eq!(
-            still_listed_errors("STILL_DRIVEN", "spells an outside interface there", &spelled, &still),
+            kept_outside_name_errors(&spelled, &kept[..2]),
             [
-                "STILL_DRIVEN lists \"wpctl\" in `base/launcher/src/quick_controls.rs`, but the file no longer spells an outside interface there: remove the entry"
+                "apps/studio-settings/src/bluetooth.rs: `org.bluez` is driven by `libs/crowbar-actions` alone; ask for what it does there and do not spell it again: \"org.bluez.Adapter1\""
+            ]
+        );
+
+        let gone = outside_interfaces_spelled_outside_their_owners(&files[..1], &owners);
+        assert_eq!(
+            kept_outside_name_errors(&gone, &kept[..2]),
+            [
+                "OUTSIDE_NAMES_KEPT lists \"org.bluez.Agent1\" in `apps/studio-settings/src/bluetooth.rs`, kept because \"an attribute takes a literal alone\", but the file no longer spells an outside interface there: remove the entry"
+            ]
+        );
+
+        let elsewhere = [(
+            "apps/studio-settings/src/network.rs",
+            "org.bluez.Agent1",
+            "an attribute takes a literal alone",
+        )];
+        let errors = kept_outside_name_errors(&spelled, &elsewhere);
+        assert_eq!(errors.len(), 4, "{errors:?}");
+        assert!(errors[3].starts_with("OUTSIDE_NAMES_KEPT lists "), "{errors:?}");
+
+        let unexplained = [kept[0], (kept[1].0, kept[1].1, " "), kept[2]];
+        assert_eq!(
+            kept_outside_name_errors(&spelled, &unexplained),
+            [
+                "OUTSIDE_NAMES_KEPT lists \"org.bluez.Agent1\" in `apps/studio-settings/src/bluetooth.rs` with no reason: say why no name of an owner's can stand there"
             ]
         );
     }

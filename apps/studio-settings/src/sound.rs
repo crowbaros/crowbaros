@@ -143,14 +143,14 @@ pub(crate) fn parse_wpctl_status(raw: &str) -> Result<SoundSnapshot, SoundError>
 
 fn status_not_run(err: &std::io::Error) -> SoundError {
     if err.kind() == std::io::ErrorKind::NotFound {
-        SoundError::Unavailable("WirePlumber (`wpctl`) is not installed.".into())
+        SoundError::Unavailable(format!("WirePlumber (`{}`) is not installed.", wpctl::PROGRAM))
     } else {
-        SoundError::Unavailable(format!("Could not run `wpctl`: {err}"))
+        SoundError::Unavailable(format!("Could not run `{}`: {err}", wpctl::PROGRAM))
     }
 }
 
 fn change_not_run(e: &std::io::Error) -> SoundError {
-    SoundError::Failed(format!("Could not invoke `wpctl`: {e}"))
+    SoundError::Failed(format!("Could not invoke `{}`: {e}", wpctl::PROGRAM))
 }
 
 pub(crate) fn fetch_sound() -> Result<SoundSnapshot, SoundError> {
@@ -170,7 +170,7 @@ pub(crate) fn fetch_sound() -> Result<SoundSnapshot, SoundError> {
 }
 
 fn wpctl_command(args: Vec<String>) -> Command {
-    let mut command = Command::new("wpctl");
+    let mut command = Command::new(wpctl::PROGRAM);
     command.args(args);
     command
 }

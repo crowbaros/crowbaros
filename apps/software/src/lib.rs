@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pub mod transactions;
-use crowbar_actions::software::{self, InventoryPackage, PackageState};
-use std::process::{Command, Output};
+use crowbar_actions::software::{self, InventoryPackage, InventoryQuery, PackageState};
+use std::process::Output;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Filter {
@@ -62,38 +62,35 @@ fn parse_inventory(list: &str, manual: &str) -> Result<Vec<Package>, String> {
         .map_err(|e| e.message)
 }
 
-fn inventory_command(flag: &str) -> Command {
-    let mut command = Command::new("xbps-query");
-    command.arg(flag).env("LC_ALL", "C");
-    command
+fn could_not_run(query: InventoryQuery, e: &std::io::Error) -> String {
+    format!("Could not run {query}: {e}")
 }
 
-fn could_not_run(flag: &str, e: &std::io::Error) -> String {
-    format!("Could not run xbps-query {flag}: {e}")
-}
-
-fn query_failed(flag: &str, out: &Output) -> String {
+fn query_failed(query: InventoryQuery, out: &Output) -> String {
     format!(
-        "xbps-query {flag} failed ({}). {}",
+        "{query} failed ({}). {}",
         out.status,
         String::from_utf8_lossy(&out.stderr).trim()
     )
 }
 
-fn invalid_text(flag: &str) -> String {
-    format!("xbps-query {flag} returned invalid text")
+fn invalid_text(query: InventoryQuery) -> String {
+    format!("{query} returned invalid text")
 }
 
-fn query(flag: &str) -> Result<String, String> {
-    let out = inventory_command(flag).output().map_err(|e| could_not_run(flag, &e))?;
+fn answer(query: InventoryQuery) -> Result<String, String> {
+    let out = query.command().output().map_err(|e| could_not_run(query, &e))?;
     if !out.status.success() {
-        return Err(query_failed(flag, &out));
+        return Err(query_failed(query, &out));
     }
-    String::from_utf8(out.stdout).map_err(|_| invalid_text(flag))
+    String::from_utf8(out.stdout).map_err(|_| invalid_text(query))
 }
 
 pub fn installed() -> Result<Vec<Package>, String> {
-    parse_inventory(&query("-l")?, &query("-m")?)
+    parse_inventory(
+        &answer(InventoryQuery::Installed)?,
+        &answer(InventoryQuery::InstalledByHand)?,
+    )
 }
 
 #[cfg(test)]
@@ -123,8 +120,11 @@ mod tests {
 
     #[test]
     fn the_inventory_is_asked_of_xbps_query_from_the_path_in_the_c_locale() {
-        for flag in ["-l", "-m"] {
-            let command = inventory_command(flag);
+        for (query, flag) in [
+            (InventoryQuery::Installed, "-l"),
+            (InventoryQuery::InstalledByHand, "-m"),
+        ] {
+            let command = query.command();
             assert_eq!(command.get_program(), "xbps-query");
             assert_eq!(command.get_args().collect::<Vec<_>>(), [flag]);
             assert_eq!(
@@ -146,23 +146,29 @@ mod tests {
         };
         let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
         assert_eq!(
-            could_not_run("-l", &missing),
+            could_not_run(InventoryQuery::Installed, &missing),
             "Could not run xbps-query -l: entity not found"
         );
         assert_eq!(
-            could_not_run("-m", &std::io::Error::other("no room")),
+            could_not_run(InventoryQuery::InstalledByHand, &std::io::Error::other("no room")),
             "Could not run xbps-query -m: no room"
         );
         assert_eq!(
-            query_failed("-l", &ended(1 << 8, b"  ERROR: pkgdb is locked\n")),
+            query_failed(InventoryQuery::Installed, &ended(1 << 8, b"  ERROR: pkgdb is locked\n")),
             "xbps-query -l failed (exit status: 1). ERROR: pkgdb is locked"
         );
         assert_eq!(
-            query_failed("-m", &ended(9, b"")),
+            query_failed(InventoryQuery::InstalledByHand, &ended(9, b"")),
             "xbps-query -m failed (signal: 9 (SIGKILL)). "
         );
-        assert_eq!(invalid_text("-l"), "xbps-query -l returned invalid text");
-        assert_eq!(invalid_text("-m"), "xbps-query -m returned invalid text");
+        assert_eq!(
+            invalid_text(InventoryQuery::Installed),
+            "xbps-query -l returned invalid text"
+        );
+        assert_eq!(
+            invalid_text(InventoryQuery::InstalledByHand),
+            "xbps-query -m returned invalid text"
+        );
     }
 
     #[test]
