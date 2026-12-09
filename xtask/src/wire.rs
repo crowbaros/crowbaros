@@ -342,19 +342,13 @@ fn states_a_version(literal: &[Token]) -> bool {
     matches!(entries.as_slice(), [[Token::Text(key), Token::Punct(':'), ..]] if key == VERSION_KEY)
 }
 
-/// Each frame the shell's control-channel files ([`CHANNEL_FILES`]) read by
-/// its key outside tests.
+/// Each frame any non-test file of the shell's control channel reads by its
+/// key outside tests.
 fn shell_read_findings(src: &str, files: &[(String, String)]) -> Vec<Finding> {
     let channel = format!("{src}/{CONTROL_CHANNEL}/");
     let mut found = Vec::new();
     for file in read_code(files) {
-        if file.test_only {
-            continue;
-        }
-        let Some(name) = file.path.strip_prefix(&channel) else {
-            continue;
-        };
-        if !CHANNEL_FILES.contains(&name) {
+        if file.test_only || !file.path.starts_with(&channel) {
             continue;
         }
         for (function, key) in reads_by_frame_key(&file.code) {
@@ -1252,6 +1246,29 @@ fn fifth() -> Value {
             finding_errors(&shell_read_findings("apps/shell/src", &typed), &[], &still[..1]),
             [
                 "STILL_FROM_JSON lists `exchange` of `apps/shell/src/compositor/fulcrum.rs` for the \"event\" key, but it builds no frame from a JSON literal with that key and reads none by it now: remove the entry"
+            ]
+        );
+
+        let third_file = shell(&[
+            (
+                "compositor/mod.rs",
+                "mod client;\nmod fulcrum;\nmod protocol;\n#[cfg(test)]\nmod contract;\n",
+            ),
+            ("compositor/fulcrum.rs", "fn ok() {}\n"),
+            ("compositor/protocol.rs", "fn ok() {}\n"),
+            (
+                "compositor/client.rs",
+                "fn read_reply(frame: &Value) -> Option<&str> { frame.get(\"reply\")?.as_str() }\n",
+            ),
+            (
+                "compositor/contract.rs",
+                "fn canned(frame: &Value) -> Option<&str> { frame.get(\"reply\")?.as_str() }\n",
+            ),
+        ]);
+        assert_eq!(
+            errors_of(&shell_read_findings("apps/shell/src", &third_file)),
+            [
+                "apps/shell/src/compositor/client.rs: `read_reply` reads a frame by its \"reply\" key: a frame is read as the wire contract's type, not by a key of its JSON",
             ]
         );
     }
