@@ -5,9 +5,13 @@
 //! Lever's core outside the adapters and `factory.rs` names no `HarnessKind`
 //! variant and no adapter module.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use crate::{
+    manifests::{read_toml, workspace_members},
     source::{Token, code_tokens, group_end, read_code, read_sources},
     test_hooks::kept_out_of_what_ships,
 };
@@ -34,11 +38,47 @@ const ADAPTER_DISPATCH_FILE: &str = "factory.rs";
 /// The variants of `HarnessKind` that Lever's core may not branch on.
 const HARNESS_KIND_VARIANTS: &[&str] = &["Acp", "ClaudeCode", "OpenCode"];
 
+/// The one file in `crowbar-protocol` that defines `HarnessKind` and its
+/// static per-kind facts.
+const PROTOCOL_HARNESS_FILE: &str = "libs/crowbar-protocol/src/lever/harness.rs";
+
 /// Files in Lever's core that still name a `HarnessKind` variant or an
 /// adapter module outside tests, each as its file and what it names. No
 /// other file may, and an entry whose file no longer names it must leave
 /// the list, so it can only shrink.
 const CORE_STILL_NAMES_HARNESS: &[(&str, &str)] = &[];
+
+/// Display-only, gallery, and single-owner uses of `HarnessKind` variants
+/// outside `libs/crowbar-protocol/src/lever/harness.rs`, Lever's adapters,
+/// `lever/src/factory.rs`, and test code, each as its file and why it stays.
+/// An entry that gives no reason, or whose file no longer names a
+/// `HarnessKind` variant outside tests, fails the check.
+const WORKSPACE_HARNESS_KIND_KEPT: &[(&str, &str)] = &[
+    (
+        "apps/lever-settings/src/gallery.rs",
+        "fixed design-gallery fixture data compiled only under #[cfg(feature = \"gallery\")]",
+    ),
+    (
+        "apps/lever-settings/src/view/harnesses/wizard.rs",
+        "Add harness kind-picker screen's own one-screen description for each kind",
+    ),
+    (
+        "apps/shell/src/gallery/fixtures.rs",
+        "fixed design-gallery fixture data compiled only under #[cfg(feature = \"gallery\")]",
+    ),
+    (
+        "apps/shell/src/gallery/scenes.rs",
+        "fixed design-gallery fixture data compiled only under #[cfg(feature = \"gallery\")]",
+    ),
+    (
+        "lever/client/src/onboarding.rs",
+        "terminal sign-in fallback command per kind (`opencode` / `claude`), started only by the terminal client and tracked as static starts in `xtask/src/hygiene.rs`",
+    ),
+    (
+        "libs/crowbar-ui/src/harness_marks.rs",
+        "maps each harness kind to its bundled SVG mark asset in `crowbar-ui`",
+    ),
+];
 
 pub(crate) fn check_adapter_boundaries(repo_root: &Path, errors: &mut Vec<String>) {
     match read_sources(repo_root, &repo_root.join(LEVER_SOURCE)) {
@@ -52,6 +92,30 @@ pub(crate) fn check_adapter_boundaries(repo_root: &Path, errors: &mut Vec<String
         }
         Err(err) => errors.push(err),
     }
+    match read_root_workspace_sources(repo_root) {
+        Ok(files) => {
+            let non_lever: Vec<(String, String)> = files
+                .into_iter()
+                .filter(|(path, _)| !path.starts_with(&format!("{LEVER_SOURCE}/")))
+                .collect();
+            errors.extend(workspace_harness_kind_errors(&non_lever, WORKSPACE_HARNESS_KIND_KEPT));
+        }
+        Err(err) => errors.push(err),
+    }
+}
+
+fn read_root_workspace_sources(repo_root: &Path) -> Result<Vec<(String, String)>, String> {
+    let manifest = read_toml(&repo_root.join("Cargo.toml"))?;
+    let members = workspace_members(repo_root, &manifest)?;
+    let mut files = Vec::new();
+    for member in members {
+        let src = repo_root.join(&member).join("src");
+        if src.is_dir() {
+            files.extend(read_sources(repo_root, &src)?);
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 fn adapter_boundary_errors(src: &str, files: &[(String, String)], rules: &[(&str, &[&str])]) -> Vec<String> {
@@ -139,6 +203,72 @@ fn core_harness_boundary_errors(src: &str, files: &[(String, String)], still: &[
         if !found.contains(&((*path).to_owned(), (*what).to_owned())) {
             errors.push(format!(
                 "CORE_STILL_NAMES_HARNESS lists `{what}` in `{path}`, but the file no longer names it outside tests: remove the entry"
+            ));
+        }
+    }
+    errors
+}
+
+fn is_harness_kind_owner(path: &str) -> bool {
+    if path == PROTOCOL_HARNESS_FILE {
+        return true;
+    }
+    let Some(rel) = path.strip_prefix(&format!("{LEVER_SOURCE}/")) else {
+        return false;
+    };
+    rel == ADAPTER_DISPATCH_FILE
+        || ADAPTER_MODULES
+            .iter()
+            .any(|adapter| rel.starts_with(&format!("{adapter}/")))
+}
+
+/// Every file across the root workspace outside `libs/crowbar-protocol/src/lever/harness.rs`,
+/// Lever's adapters, `lever/src/factory.rs`, and test code that names a
+/// `HarnessKind` variant, checked against the kept list `kept`.
+fn workspace_harness_kind_errors(files: &[(String, String)], kept: &[(&str, &str)]) -> Vec<String> {
+    let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for file in read_code(files) {
+        if file.test_only || file.for_tests {
+            continue;
+        }
+        let path = file.path.as_str();
+        if is_harness_kind_owner(path) {
+            continue;
+        }
+        let kept_out = kept_out_of_what_ships(&file.code);
+        let tokens: Vec<Token> = file
+            .code
+            .into_iter()
+            .enumerate()
+            .filter(|(at, _)| !kept_out.iter().any(|&(from, to)| from <= *at && *at < to))
+            .map(|(_, token)| token)
+            .collect();
+        let variants = named_harness_kind_variants(&tokens);
+        if !variants.is_empty() {
+            found.insert(path.to_owned(), variants);
+        }
+    }
+
+    let mut errors = Vec::new();
+    for (path, variants) in &found {
+        if kept.iter().any(|(file, _)| file == path) {
+            continue;
+        }
+        for variant in variants {
+            errors.push(format!(
+                "{path}: names `{variant}`: ask `HarnessKind` instead of branching on a `HarnessKind` variant outside `{PROTOCOL_HARNESS_FILE}`, Lever's adapters, and `{LEVER_SOURCE}/{ADAPTER_DISPATCH_FILE}`"
+            ));
+        }
+    }
+    for (path, reason) in kept {
+        if reason.trim().is_empty() {
+            errors.push(format!(
+                "WORKSPACE_HARNESS_KIND_KEPT lists `{path}` with no reason: say why it stays"
+            ));
+        }
+        if !found.contains_key(*path) {
+            errors.push(format!(
+                "WORKSPACE_HARNESS_KIND_KEPT lists `{path}`, but the file no longer names a `HarnessKind` variant outside tests: remove the entry"
             ));
         }
     }
@@ -452,6 +582,98 @@ mod tests {
             core_harness_boundary_errors("lever/src", &clean, &[("lever/src/main.rs", "claude")]),
             [
                 "CORE_STILL_NAMES_HARNESS lists `claude` in `lever/src/main.rs`, but the file no longer names it outside tests: remove the entry"
+            ]
+        );
+    }
+
+    #[test]
+    fn no_root_workspace_crate_branches_on_harness_kind_variants_outside_protocol_and_adapters() {
+        let clean = [
+            (
+                "libs/crowbar-protocol/src/lever/harness.rs".to_owned(),
+                "impl HarnessKind { pub const fn default_accent(self) -> &'static str { match self { Self::OpenCode => \"#49D7E8\", Self::ClaudeCode => \"#D97757\", Self::Acp => \"#6D8191\" } } }\nfn x() { let _ = HarnessKind::OpenCode; }\n".to_owned(),
+            ),
+            (
+                "lever/src/factory.rs".to_owned(),
+                "fn pick(k: HarnessKind) { match k { HarnessKind::OpenCode => {}, HarnessKind::ClaudeCode => {}, HarnessKind::Acp => {} } }\n".to_owned(),
+            ),
+            (
+                "lever/src/opencode/mod.rs".to_owned(),
+                "const K: HarnessKind = HarnessKind::OpenCode;\n".to_owned(),
+            ),
+            (
+                "lever/src/claude/mod.rs".to_owned(),
+                "const K: HarnessKind = HarnessKind::ClaudeCode;\n".to_owned(),
+            ),
+            (
+                "lever/src/acp/mod.rs".to_owned(),
+                "const K: HarnessKind = HarnessKind::Acp;\n".to_owned(),
+            ),
+            (
+                "apps/shell/src/agent/state/mod.rs".to_owned(),
+                "use crowbar_protocol::lever::HarnessKind;\nfn ok(k: HarnessKind) -> bool { k.supports_free_hosted_models() }\n#[cfg(test)]\nmod tests { fn t() { let _ = HarnessKind::OpenCode; } }\n".to_owned(),
+            ),
+            (
+                "apps/lever-settings/src/state/mod.rs".to_owned(),
+                "// HarnessKind::ClaudeCode\nconst NOTE: &str = \"HarnessKind::Acp\";\n#[cfg(feature = \"test-support\")]\npub fn seed() { let _ = HarnessKind::Acp; }\n".to_owned(),
+            ),
+        ];
+        assert_eq!(workspace_harness_kind_errors(&clean, &[]), Vec::<String>::new());
+
+        let mut offenders = clean.to_vec();
+        offenders.push((
+            "apps/shell/src/drawer/render/picker.rs".to_owned(),
+            "fn free(k: HarnessKind) -> bool { k == HarnessKind::OpenCode }\n".to_owned(),
+        ));
+        offenders.push((
+            "apps/lever-settings/src/view/harnesses/wizard.rs".to_owned(),
+            "use crowbar_protocol::lever::HarnessKind as Kind;\nfn desc(k: Kind) -> &'static str { match k { Kind::OpenCode => \"a\", Kind::ClaudeCode => \"b\", Kind::Acp => \"c\" } }\n".to_owned(),
+        ));
+        offenders.push((
+            "lever/client/src/cli.rs".to_owned(),
+            "fn parse(s: &str) -> HarnessKind { use crowbar_protocol::lever::HarnessKind::*; if s == \"a\" { Acp } else { OpenCode } }\n".to_owned(),
+        ));
+        assert_eq!(
+            workspace_harness_kind_errors(&offenders, &[]),
+            [
+                "apps/lever-settings/src/view/harnesses/wizard.rs: names `HarnessKind::Acp`: ask `HarnessKind` instead of branching on a `HarnessKind` variant outside `libs/crowbar-protocol/src/lever/harness.rs`, Lever's adapters, and `lever/src/factory.rs`",
+                "apps/lever-settings/src/view/harnesses/wizard.rs: names `HarnessKind::ClaudeCode`: ask `HarnessKind` instead of branching on a `HarnessKind` variant outside `libs/crowbar-protocol/src/lever/harness.rs`, Lever's adapters, and `lever/src/factory.rs`",
+                "apps/lever-settings/src/view/harnesses/wizard.rs: names `HarnessKind::OpenCode`: ask `HarnessKind` instead of branching on a `HarnessKind` variant outside `libs/crowbar-protocol/src/lever/harness.rs`, Lever's adapters, and `lever/src/factory.rs`",
+                "apps/shell/src/drawer/render/picker.rs: names `HarnessKind::OpenCode`: ask `HarnessKind` instead of branching on a `HarnessKind` variant outside `libs/crowbar-protocol/src/lever/harness.rs`, Lever's adapters, and `lever/src/factory.rs`",
+                "lever/client/src/cli.rs: names `HarnessKind::*`: ask `HarnessKind` instead of branching on a `HarnessKind` variant outside `libs/crowbar-protocol/src/lever/harness.rs`, Lever's adapters, and `lever/src/factory.rs`",
+                "lever/client/src/cli.rs: names `HarnessKind::Acp`: ask `HarnessKind` instead of branching on a `HarnessKind` variant outside `libs/crowbar-protocol/src/lever/harness.rs`, Lever's adapters, and `lever/src/factory.rs`",
+                "lever/client/src/cli.rs: names `HarnessKind::OpenCode`: ask `HarnessKind` instead of branching on a `HarnessKind` variant outside `libs/crowbar-protocol/src/lever/harness.rs`, Lever's adapters, and `lever/src/factory.rs`",
+            ]
+        );
+
+        let kept = [
+            (
+                "apps/lever-settings/src/view/harnesses/wizard.rs",
+                "one-screen description per kind",
+            ),
+            ("apps/shell/src/drawer/render/picker.rs", "temporary"),
+            ("lever/client/src/cli.rs", "temporary"),
+        ];
+        assert_eq!(workspace_harness_kind_errors(&offenders, &kept), Vec::<String>::new());
+
+        assert_eq!(
+            workspace_harness_kind_errors(
+                &offenders,
+                &[
+                    ("apps/lever-settings/src/view/harnesses/wizard.rs", "   "),
+                    ("apps/shell/src/drawer/render/picker.rs", "reason"),
+                    ("lever/client/src/cli.rs", "reason"),
+                ],
+            ),
+            [
+                "WORKSPACE_HARNESS_KIND_KEPT lists `apps/lever-settings/src/view/harnesses/wizard.rs` with no reason: say why it stays"
+            ]
+        );
+
+        assert_eq!(
+            workspace_harness_kind_errors(&clean, &[("apps/shell/src/agent/state/mod.rs", "stale entry")],),
+            [
+                "WORKSPACE_HARNESS_KIND_KEPT lists `apps/shell/src/agent/state/mod.rs`, but the file no longer names a `HarnessKind` variant outside tests: remove the entry"
             ]
         );
     }
