@@ -17,4 +17,12 @@ Name anything you could not run. CI boots Base on main after the merge. If you
 ran a lab check or took captures, add what it wrote and which main commit it
 ran on. -->
 
+## Guardrail exceptions
+
+<!-- "None", or each exception this adds: an entry in an exceptions list or a
+row in a generated table under xtask/, a looser deny.toml or clippy.toml, or
+an #[expect] for a workspace lint. For each: the pattern it leaves, why, and
+what following the pattern would take. The person accepts or refuses each one
+here before the merge. See AGENTS.md. -->
+
 <!-- If an agent did the work, end with its model and harness. -->

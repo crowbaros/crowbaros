@@ -9,6 +9,16 @@ sides hold.
 
 - The [vision](docs/VISION.md) is the plan of record. Read it before work that
   changes what CrowbarOS does. The [README](README.md) has the repository map.
+- The [architecture guide](docs/architecture.md) says where a change goes. Read
+  its [patterns to follow](docs/architecture.md#patterns-to-follow) before you
+  add a crate or a dependency between crates, a socket or a message, an act on
+  the machine, a call to an outside program, a name another program reads, or
+  code that only tests use.
+- Work does not wait on a question. When a choice is the person's and they have
+  not made it, take the path that is easiest to undo, keep going, and put the
+  choice to them in the pull request: what you chose, why, and what the other
+  path would take. Stop only for what cannot be undone, and for what this file
+  says to ask first.
 - Write with the terms in the [glossary](GLOSSARY.md). Call the project
   CrowbarOS and the earlier plans "the Fedora blueprint" and "the substrate
   vision".
@@ -76,6 +86,15 @@ sides hold.
   --check`, `cargo deny check` (root [`deny.toml`](deny.toml) and
   [`compositor/deny.toml`](compositor/deny.toml)), `cargo machete` (both
   workspaces), and `cargo test --locked -p xtask` (layering and config hygiene).
+- A failing guardrail names the pattern the change left. Fix the code: put it
+  where the pattern says. When that is beyond the task, keep working: add the
+  narrowest exception that lets the check pass, write its reason in the entry,
+  and list it under Guardrail exceptions in the pull request with what
+  following the pattern would take. An exception is an entry added to an
+  exceptions list or a row added to a generated table under `xtask/`, a looser
+  `deny.toml` or `clippy.toml`, or an `#[expect]` that quiets a workspace
+  lint. The person accepts or refuses each one at the pull request, and it is
+  not merged until they have.
 - CI boots Base on `main` alone, never on a pull request. Its
   `Base boots` job runs `base/void_base.py check` on GitHub's runner, with
   KVM, after a merge that changes `base/`, `compositor/`, `lever/`,
@@ -142,6 +161,16 @@ of record, so the next person builds on them. Flag a change to what CrowbarOS
 does that departs from one of them unless the same pull request adds an ADR or
 amends the vision. A refactor or a fix that keeps what CrowbarOS does needs
 neither.
+
+### Guardrail exceptions
+
+The checks hold the architecture only while their exceptions stay rare, and
+each one is the person's to accept. Flag a change that adds an entry to an
+exceptions list or a row to a generated table under `xtask/`, loosens
+`deny.toml` or `clippy.toml`, or adds an `#[expect]` for a workspace lint,
+when the pull request does not list it under Guardrail exceptions with its
+reason, or when the code could have followed the pattern in this change. An
+entry removed, or a table that shrinks, needs neither.
 
 ## Releases
 
