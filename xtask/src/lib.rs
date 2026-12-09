@@ -9,6 +9,7 @@ mod modules;
 mod source;
 mod struct_knots;
 mod structs;
+mod test_hooks;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -139,6 +140,7 @@ pub fn check_repo(repo_root: &Path) -> Result<(), Vec<String>> {
     modules::check_module_cycles(repo_root, &member_manifests, &mut errors);
     hygiene::check_unsafe_code(repo_root, &member_manifests, &mut errors);
     hygiene::check_names_with_one_owner(repo_root, &member_manifests, &mut errors);
+    test_hooks::check_test_hooks(repo_root, &member_manifests, &mut errors);
     structs::check_shared_structs(repo_root, &member_manifests, &mut errors);
 
     if errors.is_empty() { Ok(()) } else { Err(errors) }

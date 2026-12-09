@@ -40,6 +40,10 @@ pub(crate) struct SourceFile<'a, P> {
     pub(crate) code: Vec<Token>,
     /// Whether the whole file is test code, as [`test_only_files`] decides.
     pub(crate) test_only: bool,
+    /// Whether the whole file is compiled for tests alone: the `mod` that
+    /// declares it, or a module around that, is under a `cfg` that
+    /// [`cfg_requires_tests`].
+    pub(crate) for_tests: bool,
     /// The modules it declares with a file of their own, tests included.
     pub(crate) declares: Vec<DeclaredModule>,
 }
@@ -54,17 +58,21 @@ pub(crate) fn read_code<P: AsRef<Path>>(files: &[(P, String)]) -> Vec<SourceFile
         .map(|((path, _), tokens)| (path.as_ref(), declared_modules(tokens)))
         .collect();
     let test_only = test_only_files(&declared);
+    let for_tests = files_declared(&declared, |module| module.for_tests);
     files
         .iter()
         .zip(&tokens)
         .zip(declared)
-        .zip(test_only)
-        .map(|((((path, _), tokens), (_, declares)), test_only)| SourceFile {
-            path,
-            code: without_test_items(tokens),
-            test_only,
-            declares,
-        })
+        .zip(test_only.into_iter().zip(for_tests))
+        .map(
+            |((((path, _), tokens), (_, declares)), (test_only, for_tests))| SourceFile {
+                path,
+                code: without_test_items(tokens),
+                test_only,
+                for_tests,
+                declares,
+            },
+        )
         .collect()
 }
 
@@ -73,12 +81,18 @@ pub(crate) fn read_code<P: AsRef<Path>>(files: &[(P, String)]) -> Vec<SourceFile
 /// called decides nothing. The paths share one base, and each crate's
 /// sources are under a directory named `src` or at that base.
 pub(crate) fn test_only_files(files: &[(&Path, Vec<DeclaredModule>)]) -> Vec<bool> {
+    files_declared(files, |module| module.test_only)
+}
+
+/// For each file, whether a `mod` that `picked` holds of declares it, or it
+/// is inside such a module.
+fn files_declared(files: &[(&Path, Vec<DeclaredModule>)], picked: fn(&DeclaredModule) -> bool) -> Vec<bool> {
     let mut named = BTreeSet::new();
     let mut inside = Vec::new();
     for (path, declares) in files {
         let beside = path.parent().unwrap_or(Path::new(""));
         let own = module_folder(path);
-        for module in declares.iter().filter(|module| module.test_only) {
+        for module in declares.iter().filter(|module| picked(module)) {
             let within = module.inside.iter().fold(own.clone(), |folder, name| folder.join(name));
             match &module.file {
                 Some(file) if module.inside.is_empty() => {
@@ -233,13 +247,62 @@ pub(crate) struct DeclaredModule {
     pub(crate) file: Option<String>,
     /// Whether it, or a module around it, is under `#[cfg(test)]`.
     pub(crate) test_only: bool,
+    /// Whether it, or a module around it, is under a `cfg` that
+    /// [`cfg_requires_tests`].
+    pub(crate) for_tests: bool,
+}
+
+/// Whether an attribute, as the tokens between its brackets, is a `cfg`
+/// that holds in tests alone: one that requires `test` or the
+/// `test-support` feature, which tests turn on and what ships does not.
+/// `all(…)` requires it where one of its parts does, `any(…)` where every
+/// part does, and `not(…)` never does.
+pub(crate) fn cfg_requires_tests(attribute: &[Token]) -> bool {
+    match attribute {
+        [Token::Ident(cfg), Token::Punct('('), predicate @ .., Token::Punct(')')] if cfg == "cfg" => {
+            predicate_requires_tests(predicate)
+        }
+        _ => false,
+    }
+}
+
+fn predicate_requires_tests(predicate: &[Token]) -> bool {
+    match predicate {
+        [Token::Ident(word)] => word == "test",
+        [Token::Ident(key), Token::Punct('='), Token::Text(value)] => key == "feature" && value == "test-support",
+        [Token::Ident(word), Token::Punct('('), inside @ .., Token::Punct(')')] => {
+            let mut parts = Vec::new();
+            let mut start = 0;
+            let mut depth = 0_usize;
+            for (index, token) in inside.iter().enumerate() {
+                match token {
+                    Token::Punct('(') => depth += 1,
+                    Token::Punct(')') => depth = depth.saturating_sub(1),
+                    Token::Punct(',') if depth == 0 => {
+                        parts.push(&inside[start..index]);
+                        start = index + 1;
+                    }
+                    _ => {}
+                }
+            }
+            parts.push(&inside[start..]);
+            parts.retain(|part| !part.is_empty());
+            match word.as_str() {
+                "all" => parts.iter().any(|part| predicate_requires_tests(part)),
+                "any" => !parts.is_empty() && parts.iter().all(|part| predicate_requires_tests(part)),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
 }
 
 fn declared_modules(tokens: &[Token]) -> Vec<DeclaredModule> {
     let mut declared = Vec::new();
-    let mut open: Vec<(usize, String, bool)> = Vec::new();
+    let mut open: Vec<(usize, String, bool, bool)> = Vec::new();
     let mut braces = 0_usize;
     let mut under_test = false;
+    let mut for_tests = false;
     let mut file = None;
     let mut i = 0;
     while let Some(token) = tokens.get(i) {
@@ -247,6 +310,7 @@ fn declared_modules(tokens: &[Token]) -> Vec<DeclaredModule> {
             let end = group_end(tokens, i + 1);
             let attribute = tokens.get(i + 2..end.saturating_sub(1)).unwrap_or_default();
             under_test |= attribute.len() == 4 && spells(attribute, &["cfg", "(", "test", ")"]);
+            for_tests |= cfg_requires_tests(attribute);
             if let [Token::Ident(key), Token::Punct('='), Token::Text(path)] = attribute
                 && key == "path"
             {
@@ -271,16 +335,18 @@ fn declared_modules(tokens: &[Token]) -> Vec<DeclaredModule> {
         ] = &tokens[i..]
             && keyword == "mod"
         {
-            let test_only = under_test || open.iter().any(|(_, _, test_only)| *test_only);
+            let test_only = under_test || open.iter().any(|(_, _, test_only, _)| *test_only);
+            let for_tests = for_tests || open.iter().any(|(_, _, _, for_tests)| *for_tests);
             if *after == ';' {
                 declared.push(DeclaredModule {
-                    inside: open.iter().map(|(_, name, _)| name.clone()).collect(),
+                    inside: open.iter().map(|(_, name, ..)| name.clone()).collect(),
                     name: name.clone(),
                     file: file.take(),
                     test_only,
+                    for_tests,
                 });
             } else {
-                open.push((braces, name.clone(), test_only));
+                open.push((braces, name.clone(), test_only, for_tests));
                 braces += 1;
             }
             i += 3;
@@ -298,6 +364,7 @@ fn declared_modules(tokens: &[Token]) -> Vec<DeclaredModule> {
             i += 1;
         }
         under_test = false;
+        for_tests = false;
         file = None;
     }
     declared
@@ -430,7 +497,9 @@ pub(crate) fn without_test_items(tokens: &[Token]) -> Vec<Token> {
     kept
 }
 
-fn item_end(tokens: &[Token], mut start: usize) -> usize {
+/// The index after the item, the field, or the statement that starts at
+/// `start`, with the attributes written before it there.
+pub(crate) fn item_end(tokens: &[Token], mut start: usize) -> usize {
     while spells(&tokens[start..], &["#", "["]) {
         start = group_end(tokens, start + 1);
     }
@@ -626,6 +695,81 @@ mod tests {
                 "bin/other/run/mod.rs"
             ]
         );
+    }
+
+    #[test]
+    fn a_cfg_is_for_tests_where_it_requires_test_or_the_test_support_feature() {
+        let attribute = |text: &str| cfg_requires_tests(&code_tokens(text));
+        for requires in [
+            "cfg(test)",
+            "cfg(feature = \"test-support\")",
+            "cfg(any(test, feature = \"test-support\"))",
+            "cfg(any(test, feature = \"test-support\",))",
+            "cfg(all(test, unix))",
+            "cfg(all(target_os = \"linux\", feature = \"test-support\"))",
+            "cfg(all(unix, any(test, feature = \"test-support\")))",
+            "cfg(any(all(test, unix), all(feature = \"test-support\", not(unix))))",
+        ] {
+            assert!(attribute(requires), "{requires}");
+        }
+        for holds_in_what_ships in [
+            "cfg(not(test))",
+            "cfg(any(test, unix))",
+            "cfg(any())",
+            "cfg(all())",
+            "cfg(feature = \"nested\")",
+            "cfg(feature = \"test-support-extra\")",
+            "cfg(all(unix, not(feature = \"test-support\")))",
+            "cfg(any(test, all(unix, feature = \"nested\")))",
+            "cfg_attr(test, allow(dead_code))",
+            "doc(cfg(test))",
+            "test",
+        ] {
+            assert!(!attribute(holds_in_what_ships), "{holds_in_what_ships}");
+        }
+    }
+
+    #[test]
+    fn a_file_declared_under_a_cfg_for_tests_is_for_tests() {
+        let files: Vec<(PathBuf, String)> = [
+            (
+                "lib.rs",
+                concat!(
+                    "mod live;\n",
+                    "#[cfg(test)]\nmod checks;\n",
+                    "#[cfg(feature = \"test-support\")]\npub mod hooks;\n",
+                    "#[cfg(any(test, feature = \"test-support\"))]\npub mod support {\n    mod deep;\n}\n",
+                    "#[cfg(feature = \"nested\")]\nmod nested;\n",
+                    "#[cfg(feature = \"test-support\")]\n#[path = \"far.rs\"]\nmod near;\n",
+                ),
+            ),
+            ("live.rs", ""),
+            ("checks.rs", ""),
+            ("hooks.rs", "mod inner;\n"),
+            ("hooks/inner.rs", ""),
+            ("support/deep.rs", ""),
+            ("nested.rs", ""),
+            ("far.rs", ""),
+        ]
+        .iter()
+        .map(|&(path, source)| (PathBuf::from(path), source.to_owned()))
+        .collect();
+        let read: Vec<(String, bool, bool)> = read_code(&files)
+            .iter()
+            .map(|file| (file.path.to_string_lossy().into_owned(), file.test_only, file.for_tests))
+            .collect();
+        let expected = [
+            ("lib.rs", false, false),
+            ("live.rs", false, false),
+            ("checks.rs", true, true),
+            ("hooks.rs", false, true),
+            ("hooks/inner.rs", false, true),
+            ("support/deep.rs", false, true),
+            ("nested.rs", false, false),
+            ("far.rs", false, true),
+        ]
+        .map(|(path, test_only, for_tests)| (path.to_owned(), test_only, for_tests));
+        assert_eq!(read, expected);
     }
 
     #[test]
