@@ -122,11 +122,20 @@ Harness instances are never passed on Lever's command line.
   Claude Code (`id: "claude-code"`, `kind: "claude-code"`,
   `~/.local/bin/claude`, listed and off). Built-in instances can be edited,
   switched off, or reset to defaults, and can never be removed.
-- **Kinds.** Lever currently runs `opencode` (OpenCode over ACP with its
-  config/discovery extensions), `claude-code` (Claude Code over its native
-  `stream-json` stdio protocol in [`src/claude/`](src/claude/mod.rs),
+- **Kinds.** Lever runs `opencode` (OpenCode over ACP with its
+  config/discovery extensions, in [`src/opencode/`](src/opencode/mod.rs)),
+  `claude-code` (Claude Code over its native `stream-json` stdio protocol in
+  [`src/claude/`](src/claude/mod.rs),
   [ADR 0064](../docs/adr/0064-lever-drives-claude-code-through-the-json-it-speaks.md)),
-  and `acp` (any generic ACP v1 command).
+  and `acp` (any generic ACP v1 command, in [`src/acp/`](src/acp/mod.rs)).
+  Each adapter owns a `HARNESS_SPEC` (`HarnessKindSpec` in
+  [`src/harness.rs`](src/harness.rs)) describing its defaults, sign-in and
+  version probes, title timing, startup sweep, and spawner;
+  [`src/factory.rs`](src/factory.rs) maps a `HarnessKind` (carried on
+  `HarnessConfig`) to its description and discoverer in one `match`
+  (`describe`, `ALL_HARNESS_SPECS`), while Lever's core asks that description
+  and names no kind or adapter module. Adding a kind takes an adapter module
+  with its `HARNESS_SPEC` and registering it in `src/factory.rs`.
 - **Multiple instances and OpenCode isolation.** Several instances — including
   several of the same kind — run concurrently. For an OpenCode instance given
   its own `config_dir`, Lever sets `OPENCODE_CONFIG_DIR=<config_dir>` along
