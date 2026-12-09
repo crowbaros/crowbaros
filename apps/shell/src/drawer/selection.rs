@@ -821,6 +821,47 @@ fn wrap_inline_code(code: &str) -> String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InlineMark {
+    Strike,
+    Strong,
+    Emphasis,
+}
+
+impl InlineMark {
+    const ALL: [Self; 3] = [Self::Strike, Self::Strong, Self::Emphasis];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Strike => 0,
+            Self::Strong => 1,
+            Self::Emphasis => 2,
+        }
+    }
+
+    fn marker(self) -> &'static str {
+        match self {
+            Self::Strike => "~~",
+            Self::Strong => "**",
+            Self::Emphasis => "*",
+        }
+    }
+}
+
+struct InlinePiece {
+    text: String,
+    marks: [bool; 3],
+    is_atom: bool,
+}
+
+fn split_outer_whitespace(text: &str) -> (&str, &str, &str) {
+    let trimmed_start = text.trim_start();
+    let lead_len = text.len() - trimmed_start.len();
+    let core = trimmed_start.trim_end();
+    let core_end = lead_len + core.len();
+    (&text[..lead_len], core, &text[core_end..])
+}
+
 /// Reconstructs inline Markdown for `range` within a segment's `display_text` and `spans`.
 /// Returns `(markdown, touched_formatting)`.
 pub(crate) fn reconstruct_inline_markdown(
@@ -828,7 +869,7 @@ pub(crate) fn reconstruct_inline_markdown(
     spans: &[DisplaySpan],
     range: Range<usize>,
 ) -> (String, bool) {
-    let mut out = String::new();
+    let mut pieces: Vec<InlinePiece> = Vec::new();
     let mut formatted = false;
     let mut cursor = range.start;
 
@@ -837,11 +878,16 @@ pub(crate) fn reconstruct_inline_markdown(
             continue;
         }
         if span.range.start > cursor {
-            out.push_str(&display_text[cursor..span.range.start]);
+            pieces.push(InlinePiece {
+                text: display_text[cursor..span.range.start].to_string(),
+                marks: [false; 3],
+                is_atom: false,
+            });
         }
         let overlap_start = range.start.max(span.range.start);
         let overlap_end = range.end.min(span.range.end);
         let look = &span.look;
+        let marks = [look.strike, look.strong, look.emphasis];
 
         if let Some(url) = &look.link {
             formatted = true;
@@ -850,48 +896,137 @@ pub(crate) fn reconstruct_inline_markdown(
             let label_slice_end = overlap_end.min(label_end);
             let label = &display_text[label_start..label_slice_end];
             if label.is_empty() {
-                out.push_str(&display_text[overlap_start..overlap_end]);
+                pieces.push(InlinePiece {
+                    text: display_text[overlap_start..overlap_end].to_string(),
+                    marks: [false; 3],
+                    is_atom: false,
+                });
             } else if label == url.as_str() {
-                out.push_str(url);
+                pieces.push(InlinePiece {
+                    text: url.clone(),
+                    marks,
+                    is_atom: true,
+                });
             } else {
-                let inner = apply_text_decorations(label, look);
-                out.push('[');
-                out.push_str(&inner);
-                out.push_str("](");
-                out.push_str(url);
-                out.push(')');
+                let inner = if look.code {
+                    wrap_inline_code(label)
+                } else {
+                    label.to_string()
+                };
+                pieces.push(InlinePiece {
+                    text: format!("[{inner}]({url})"),
+                    marks,
+                    is_atom: true,
+                });
             }
         } else {
             formatted = true;
             let chunk = &display_text[overlap_start..overlap_end];
-            out.push_str(&apply_text_decorations(chunk, look));
+            if look.code {
+                pieces.push(InlinePiece {
+                    text: wrap_inline_code(chunk),
+                    marks,
+                    is_atom: true,
+                });
+            } else {
+                pieces.push(InlinePiece {
+                    text: chunk.to_string(),
+                    marks,
+                    is_atom: false,
+                });
+            }
         }
         cursor = overlap_end;
     }
 
     if cursor < range.end {
-        out.push_str(&display_text[cursor..range.end]);
+        pieces.push(InlinePiece {
+            text: display_text[cursor..range.end].to_string(),
+            marks: [false; 3],
+            is_atom: false,
+        });
     }
-    (out, formatted)
-}
 
-fn apply_text_decorations(chunk: &str, look: &markdown::Look) -> String {
-    let mut s = if look.code {
-        wrap_inline_code(chunk)
-    } else {
-        chunk.to_string()
+    let mut out = String::new();
+    let mut open: Vec<InlineMark> = Vec::new();
+    let mut trailing_ws = String::new();
+
+    let close_from = |open: &mut Vec<InlineMark>, from_ix: usize, out: &mut String| {
+        while open.len() > from_ix {
+            if let Some(mark) = open.pop() {
+                out.push_str(mark.marker());
+            }
+        }
     };
-    if look.strike {
-        s = format!("~~{s}~~");
+
+    for (piece_ix, piece) in pieces.iter().enumerate() {
+        let is_ws_only = !piece.is_atom && piece.text.trim().is_empty();
+        if is_ws_only {
+            let effective_marks = if open.is_empty() { [false; 3] } else { piece.marks };
+            if let Some(drop_at) = open.iter().position(|m| !effective_marks[m.index()]) {
+                close_from(&mut open, drop_at, &mut out);
+            }
+            if open.is_empty() {
+                out.push_str(&trailing_ws);
+                trailing_ws.clear();
+                out.push_str(&piece.text);
+            } else {
+                trailing_ws.push_str(&piece.text);
+            }
+            continue;
+        }
+
+        if let Some(drop_at) = open.iter().position(|m| !piece.marks[m.index()]) {
+            close_from(&mut open, drop_at, &mut out);
+        }
+
+        let mut to_open: Vec<(InlineMark, usize)> = InlineMark::ALL
+            .into_iter()
+            .filter(|m| piece.marks[m.index()] && !open.contains(m))
+            .map(|m| {
+                let run_len = pieces[piece_ix..].iter().take_while(|p| p.marks[m.index()]).count();
+                (m, run_len)
+            })
+            .collect();
+        to_open.sort_by(|(ma, la), (mb, lb)| lb.cmp(la).then_with(|| ma.index().cmp(&mb.index())));
+
+        if !trailing_ws.is_empty() {
+            out.push_str(&trailing_ws);
+            trailing_ws.clear();
+        }
+
+        if piece.is_atom {
+            for (m, _) in to_open {
+                out.push_str(m.marker());
+                open.push(m);
+            }
+            out.push_str(&piece.text);
+        } else {
+            let (lead_ws, core, trail_ws) = split_outer_whitespace(&piece.text);
+            if !to_open.is_empty() {
+                out.push_str(lead_ws);
+                for (m, _) in to_open {
+                    out.push_str(m.marker());
+                    open.push(m);
+                }
+            } else {
+                out.push_str(lead_ws);
+            }
+            out.push_str(core);
+            if open.is_empty() {
+                out.push_str(trail_ws);
+            } else {
+                trailing_ws.push_str(trail_ws);
+            }
+        }
     }
-    if look.strong && look.emphasis {
-        s = format!("***{s}***");
-    } else if look.strong {
-        s = format!("**{s}**");
-    } else if look.emphasis {
-        s = format!("*{s}*");
+
+    close_from(&mut open, 0, &mut out);
+    if !trailing_ws.is_empty() {
+        out.push_str(&trailing_ws);
     }
-    s
+
+    (out, formatted)
 }
 
 /// Extracts plain text and Markdown from ordered `segments` for `selection`.
@@ -1198,6 +1333,73 @@ mod tests {
         let (plain_md, plain_formatted) = reconstruct_inline_markdown(display, &spans, 31..34);
         assert!(!plain_formatted);
         assert_eq!(plain_md, "and");
+    }
+
+    #[test]
+    fn merges_shared_outer_markdown_marks_across_nested_inline_code_and_emphasis() {
+        let roundtrip = |source: &str| {
+            let line = markdown::line(source);
+            let spans: Vec<DisplaySpan> = line
+                .spans
+                .iter()
+                .map(|s| DisplaySpan {
+                    range: s.range.clone(),
+                    look: s.look.clone(),
+                    label_end: None,
+                })
+                .collect();
+            let (md, formatted) = reconstruct_inline_markdown(&line.text, &spans, 0..line.text.len());
+            assert!(formatted);
+            md
+        };
+
+        assert_eq!(
+            roundtrip("**The `crowbar` command line**: apps"),
+            "**The `crowbar` command line**: apps"
+        );
+        assert_eq!(roundtrip("**run `foo` now**"), "**run `foo` now**");
+        assert_eq!(roundtrip("**`a` `b`**"), "**`a` `b`**");
+        assert_eq!(roundtrip("*hello **world** there*"), "*hello **world** there*");
+
+        let overlap_text = "bold-italic just-italic";
+        let overlap_spans = vec![
+            DisplaySpan {
+                range: 0..11,
+                look: markdown::Look {
+                    strong: true,
+                    emphasis: true,
+                    ..Default::default()
+                },
+                label_end: None,
+            },
+            DisplaySpan {
+                range: 11..overlap_text.len(),
+                look: markdown::Look {
+                    emphasis: true,
+                    ..Default::default()
+                },
+                label_end: None,
+            },
+        ];
+        let (overlap_md, overlap_fmt) =
+            reconstruct_inline_markdown(overlap_text, &overlap_spans, 0..overlap_text.len());
+        assert!(overlap_fmt);
+        assert_eq!(overlap_md, "***bold-italic** just-italic*");
+
+        let line = markdown::line("**The `crowbar` command line**");
+        let spans: Vec<DisplaySpan> = line
+            .spans
+            .iter()
+            .map(|s| DisplaySpan {
+                range: s.range.clone(),
+                look: s.look.clone(),
+                label_end: None,
+            })
+            .collect();
+        let (partial_left, _) = reconstruct_inline_markdown(&line.text, &spans, 0..4);
+        assert_eq!(partial_left, "**The** ");
+        let (partial_right, _) = reconstruct_inline_markdown(&line.text, &spans, 11..line.text.len());
+        assert_eq!(partial_right, " **command line**");
     }
 
     #[test]
