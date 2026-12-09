@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::codec::{FrameDecoder, FrameError, states_version, try_encode_frame, write_frame};
+use super::codec::{FrameDecoder, FrameError, states_version, try_encode_frame, version_frame, write_frame};
 use crate::secret::Secret;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::json;
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -240,12 +239,18 @@ impl FramedStream {
 
     /// Performs the `{"version": version}` handshake within `deadline`.
     pub fn handshake_before(&mut self, version: u32, deadline: Instant) -> Result<(), FrameError> {
-        self.write_frame_before(&json!({ "version": version }), deadline)?;
+        self.write_version_before(version, deadline)?;
         let reply = self.read_frame_bytes_before(deadline)?;
         if !states_version(&reply, version) {
             return Err(FrameError::VersionMismatch { expected: version });
         }
         Ok(())
+    }
+
+    /// Writes the frame that states `version` before `deadline`, as the end
+    /// that answers a handshake does once it has read the peer's.
+    pub fn write_version_before(&mut self, version: u32, deadline: Instant) -> Result<(), FrameError> {
+        write_all_before(&mut self.stream, &version_frame(version), deadline)
     }
 
     /// Encodes and writes one frame before `deadline`.

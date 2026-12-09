@@ -289,6 +289,7 @@ fn the_frame_that_states_the_version_is_the_bytes_of_fulcrums_contract() {
     let written = frame_contract!("version");
 
     assert_eq!(encode_frame(&json!({ "version": VERSION_1 })), written);
+    assert_eq!(version_frame(VERSION_1), written);
 
     let payload = read_frame_bytes(&mut written.as_slice(), 64).unwrap();
     assert!(states_version(&payload, VERSION_1));
@@ -299,6 +300,52 @@ fn the_frame_that_states_the_version_is_the_bytes_of_fulcrums_contract() {
     let mut stated = vec![0u8; written.len()];
     io::Read::read_exact(&mut fulcrums, &mut stated).unwrap();
     assert_eq!(stated, written);
+
+    let (ours, mut fulcrums) = UnixStream::pair().unwrap();
+    fulcrums.write_all(&written).unwrap();
+    let mut ours = FramedStream::from_stream(ours, 64);
+    ours.handshake_before(VERSION_1, Instant::now() + Duration::from_secs(5))
+        .unwrap();
+    drop(ours);
+    let mut stated = Vec::new();
+    io::Read::read_to_end(&mut fulcrums, &mut stated).unwrap();
+    assert_eq!(stated, written);
+}
+
+#[test]
+fn the_frame_that_states_a_version_is_that_version_under_its_name_and_reads_back_as_no_other() {
+    for (version, message) in [
+        (0, r#"{"version":0}"#),
+        (1, r#"{"version":1}"#),
+        (2, r#"{"version":2}"#),
+        (u32::MAX, r#"{"version":4294967295}"#),
+    ] {
+        let frame = version_frame(version);
+        assert_eq!(
+            frame,
+            [&(message.len() as u32).to_be_bytes(), message.as_bytes()].concat()
+        );
+        assert_eq!(frame, encode_frame(&json!({ "version": version })));
+
+        let mut decoder = FrameDecoder::new(64);
+        decoder.push(&frame);
+        let payload = decoder.next_frame().unwrap().unwrap();
+        assert!(decoder.is_empty());
+        assert!(states_version(&payload, version));
+        assert!(!states_version(&payload, version.wrapping_add(1)));
+    }
+}
+
+#[test]
+fn the_end_that_answers_a_handshake_writes_the_frame_that_states_the_version() {
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let mut ours = FramedStream::from_stream(ours, 64);
+    ours.write_version_before(VERSION_1, Instant::now() + Duration::from_secs(5))
+        .unwrap();
+    drop(ours);
+    let mut stated = Vec::new();
+    io::Read::read_to_end(&mut theirs, &mut stated).unwrap();
+    assert_eq!(stated, frame_contract!("version"));
 }
 
 #[test]

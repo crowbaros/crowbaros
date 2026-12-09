@@ -5,11 +5,10 @@
 //! handshakes, and `crowbar-protocol` for Lever's typed wire protocol.
 
 use crate::sys;
-use crowbar_ipc::frames::{FrameDecoder, LARGE_MAX_FRAME, VERSION_1, encode_frame, states_version};
+use crowbar_ipc::frames::{FrameDecoder, LARGE_MAX_FRAME, VERSION_1, encode_frame, states_version, version_frame};
 use crowbar_protocol::lever::{
     ClientRequest, Event, Reply, RequestState, ServerMessage, default_person_socket_path, read_reply,
 };
-use serde_json::json;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::{Error, ErrorKind, Read, Result, Write};
@@ -111,11 +110,7 @@ impl Connection {
         let interrupts =
             sys::interrupts().map_err(|error| Unconnected::Why(format!("Could not listen for Ctrl-C: {error}.")))?;
         let mut connection = Connection::over(stream, interrupts);
-        let answered = connection
-            .stream
-            .write_all(&encode_frame(&json!({ "version": VERSION_1 })))
-            .and_then(|()| connection.next_raw_frame());
-        match answered {
+        match connection.exchange_versions() {
             Ok(answer) if states_version(&answer, VERSION_1) => Ok(connection),
             Err(error) if error.kind() == ErrorKind::Interrupted => Err(Unconnected::Interrupted),
             _ => Err(Unconnected::Why(format!(
@@ -123,6 +118,14 @@ impl Connection {
                 path.display()
             ))),
         }
+    }
+
+    /// States the version, and gives Lever's first frame, which is to state
+    /// the same one.
+    fn exchange_versions(&mut self) -> Result<Vec<u8>> {
+        self.stream
+            .write_all(&version_frame(VERSION_1))
+            .and_then(|()| self.next_raw_frame())
     }
 
     fn over(stream: UnixStream, interrupts: RawFd) -> Connection {
@@ -349,6 +352,7 @@ impl Connection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn against(requests: usize, replies: &'static [&'static str]) -> (Connection, [UnixStream; 2]) {
         against_then(requests, replies, false)
@@ -377,6 +381,30 @@ mod tests {
             let _ = theirs.read(&mut length);
         });
         (Connection::over(ours, quiet.as_raw_fd()), [quiet, kept])
+    }
+
+    #[test]
+    fn the_client_states_the_version_first_as_one_frame_and_gives_levers_answer() {
+        const STATED: &[u8] = b"\0\0\0\x0d{\"version\":1}";
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let (quiet, _kept) = UnixStream::pair().unwrap();
+        let lever = std::thread::spawn(move || {
+            let mut stated = [0u8; STATED.len()];
+            theirs.read_exact(&mut stated).unwrap();
+            theirs.write_all(STATED).unwrap();
+            theirs.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut more = Vec::new();
+            theirs.read_to_end(&mut more).unwrap();
+            (stated, more)
+        });
+        let mut connection = Connection::over(ours, quiet.as_raw_fd());
+        let answer = connection.exchange_versions().unwrap();
+        assert_eq!(answer, br#"{"version":1}"#);
+        assert!(states_version(&answer, VERSION_1));
+        drop(connection);
+        let (stated, more) = lever.join().unwrap();
+        assert_eq!(stated, STATED);
+        assert_eq!(more, b"");
     }
 
     #[test]

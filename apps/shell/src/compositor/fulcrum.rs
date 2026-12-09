@@ -72,7 +72,7 @@ impl Compositor {
         };
         let stated = channel
             .writer
-            .write_all(&frame(&serde_json::json!({ "version": CONTROL_VERSION })))
+            .write_all(&crowbar_ipc::frames::version_frame(CONTROL_VERSION))
             .inspect_err(|e| log::warn!("Compositor: could not state the version: {e}"));
         Ok(Self {
             channel: Mutex::new(stated.ok().map(|()| channel)),

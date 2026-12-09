@@ -168,11 +168,18 @@ pub fn states_version(frame: &[u8], version: u32) -> bool {
     map.len() == 1 && map.get("version").and_then(Value::as_u64) == Some(u64::from(version))
 }
 
+/// The frame that states `version` and nothing else, which each end of a
+/// channel writes first: the JSON object `{"version": version}` behind its
+/// length. [`states_version`] reads its payload back.
+pub fn version_frame(version: u32) -> Vec<u8> {
+    encode_frame(&json!({ "version": version }))
+}
+
 /// Performs the blocking version handshake: sends `{"version": version}`, reads
 /// the peer's handshake frame (bounded by `max_bytes`), and verifies an exact
 /// match.
 pub fn state_version(stream: &mut (impl Read + Write), version: u32, max_bytes: usize) -> Result<(), FrameError> {
-    write_frame(stream, &json!({ "version": version })).map_err(FrameError::from)?;
+    stream.write_all(&version_frame(version)).map_err(FrameError::from)?;
     let body = read_frame_bytes(stream, max_bytes)?;
     if !states_version(&body, version) {
         return Err(FrameError::VersionMismatch { expected: version });
