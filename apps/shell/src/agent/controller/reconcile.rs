@@ -43,7 +43,7 @@ impl AgentController {
             if self.state.error.is_some() {
                 self.slash_menu.effort_after = None;
             } else if self.state.shown_model().as_deref() == Some(model.as_str())
-                && let Some(levels) = self.state.efforts.get(&model)
+                && let Some(levels) = self.state.efforts_for(&model)
             {
                 let has_levels = !levels.is_empty();
                 self.slash_menu.effort_after = None;

@@ -110,13 +110,13 @@ impl Own {
             return Some("The Agent is not reachable right now.".into());
         }
         match self {
-            Own::Model | Own::Effort | Own::Mode | Own::FreeModels | Own::SignIn if state.no_harness => {
+            Own::Model | Own::Effort | Own::Mode | Own::FreeModels | Own::SignIn if state.no_harness() => {
                 Some("No harness is available.".into())
             }
             Own::Model | Own::Effort | Own::Mode if state.mode_locked() => Some(WORKING.into()),
             Own::Effort => {
                 let model = state.shown_model()?;
-                let levels = state.efforts.get(&model)?;
+                let levels = state.efforts_for(&model)?;
                 levels
                     .is_empty()
                     .then(|| format!("{} has no effort levels.", state.model_label(&model)))
@@ -447,40 +447,35 @@ fn models(query: &str, state: &AgentState, provider: Option<&str>) -> Menu {
     }
     // Always refresh offer on /model open to pick up models added out-of-band (e.g. crowbar-agent login).
     menu.wants = Some(Wants::Offer);
-    if !state.offer_known && state.models.is_empty() {
-        menu.note = Some(
-            state
-                .modes_error
-                .clone()
-                .unwrap_or_else(|| "Reading the Models…".into()),
-        );
+    if !state.offer_known() && state.models().is_empty() {
+        menu.note = Some(state.modes_error().unwrap_or("Reading the Models…").to_string());
         return menu;
     }
-    if state.models.is_empty() {
+    if state.models().is_empty() {
         menu.note = Some(
             state
-                .missing_model
-                .clone()
-                .unwrap_or_else(|| "The harness offers no Model right now.".into()),
+                .missing_model()
+                .unwrap_or("The harness offers no Model right now.")
+                .to_string(),
         );
         return menu;
     }
     let current = state.shown_model();
-    let rail = agent::providers(&state.models);
+    let rail = agent::providers(state.models());
     let searching = !query.is_empty();
     let picked = provider
         .filter(|id| rail.iter().any(|p| p.id == *id))
         .map(str::to_string)
         .or_else(|| {
             let of_current = state
-                .models
+                .models()
                 .iter()
                 .find(|m| Some(&m.id) == current.as_ref())
                 .map(|m| m.provider.clone().unwrap_or_default());
             of_current.or_else(|| rail.first().map(|p| p.id.clone()))
         });
     let items: Vec<(Item, String)> = state
-        .models
+        .models()
         .iter()
         .filter(|m| searching || picked.as_deref() == Some(m.provider.as_deref().unwrap_or("")))
         .map(|m| {
@@ -522,7 +517,7 @@ fn efforts(query: &str, state: &AgentState) -> Menu {
     let Some(model) = state.shown_model() else {
         // Which Model a thread starts with is the harness's to say.
         menu.wants = Some(Wants::Offer);
-        menu.note = Some(if state.offer_known {
+        menu.note = Some(if state.offer_known() {
             "The harness offers no Model right now.".into()
         } else {
             "Reading the Models…".into()
@@ -530,7 +525,7 @@ fn efforts(query: &str, state: &AgentState) -> Menu {
         return menu;
     };
     menu.title = Some(format!("Effort · {}", state.model_label(&model)));
-    let Some(levels) = state.efforts.get(&model) else {
+    let Some(levels) = state.efforts_for(&model) else {
         menu.wants = Some(Wants::Efforts(model));
         menu.note = Some("Reading the effort levels…".into());
         return menu;
@@ -566,24 +561,29 @@ fn modes(query: &str, state: &AgentState, starting: bool) -> Menu {
         menu.note = Some(why);
         return menu;
     }
-    if !state.offer_known {
+    if !state.offer_known() {
         menu.wants = Some(Wants::Offer);
-        if state.modes.is_empty() {
-            menu.note = Some(state.modes_error.clone().unwrap_or_else(|| "Reading the modes…".into()));
+        if state.modes().is_empty() {
+            menu.note = Some(
+                state
+                    .modes_error()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "Reading the modes…".into()),
+            );
             return menu;
         }
     }
     let current = if starting {
-        state.default_mode.clone()
+        state.default_mode().map(str::to_string)
     } else {
         state.shown_mode()
     };
     let items: Vec<(Item, String)> = state
-        .modes
+        .modes()
         .iter()
         .filter(|mode| !starting || agent::DEFAULT_MODES.contains(&mode.id.as_str()))
         .map(|mode| {
-            let name = agent::mode_name(&mode.id, &state.modes);
+            let name = agent::mode_name(&mode.id, state.modes());
             let run = if starting {
                 Run::PickDefaultMode(mode.id.clone())
             } else {
@@ -623,14 +623,14 @@ fn free_models(query: &str, state: &AgentState) -> Menu {
             "on",
             "On".into(),
             format!("Use {harness}'s free hosted Models (requests go to {harness}'s makers)"),
-            state.free_hosted_models,
+            state.free_hosted_models(),
             Run::SetFreeModels(true),
         ),
         choice(
             "off",
             "Off".into(),
             "Use only providers you signed in to".into(),
-            !state.free_hosted_models,
+            !state.free_hosted_models(),
             Run::SetFreeModels(false),
         ),
     ];
@@ -739,21 +739,23 @@ mod tests {
         state.set_connected_for_test(true);
         state.list_view = false;
         state.set_harnesses_for_test(vec!["OpenCode".into()]);
-        state.offer_known = true;
-        state.modes = ["ask-first", "full-access", "plan"]
-            .map(|id| ModeInfo {
-                id: id.into(),
-                name: String::new(),
-            })
-            .to_vec();
-        state.default_mode = Some("ask-first".into());
-        state.models = vec![
+        state.set_offer_known_for_test(true);
+        state.set_modes_for_test(
+            ["ask-first", "full-access", "plan"]
+                .map(|id| ModeInfo {
+                    id: id.into(),
+                    name: String::new(),
+                })
+                .to_vec(),
+        );
+        state.set_default_mode_for_test(Some("ask-first".into()));
+        state.set_models_for_test(vec![
             model("acme/small", "Small", "acme"),
             model("acme/large", "Large", "acme"),
             model("other/tiny", "Tiny", "other"),
-        ];
-        state.default_model = Some("acme/small".into());
-        state.commands = vec![
+        ]);
+        state.set_default_model_for_test(Some("acme/small".into()));
+        state.set_commands_for_test(vec![
             CommandInfo {
                 name: "review".into(),
                 description: "review changes".into(),
@@ -764,7 +766,7 @@ mod tests {
                 description: "Compact the session".into(),
                 hint: None,
             },
-        ];
+        ]);
         state
     }
 
@@ -881,7 +883,7 @@ mod tests {
     fn a_thread_offers_what_it_can_take_and_says_why_it_cannot() {
         let mut state = ready();
         state.thread = Some("t-1".into());
-        state.mode = Some("ask-first".into());
+        state.set_mode_for_test(Some("ask-first".into()));
         let idle = menu("/", &state, None).unwrap();
         assert!(
             labels(&idle).contains(&"/project")
@@ -921,7 +923,7 @@ mod tests {
     fn the_harness_s_commands_are_the_threads_own_once_lever_has_said_them() {
         let mut state = ready();
         state.thread = Some("t-1".into());
-        state.thread_commands = Some(vec![
+        state.set_thread_commands_for_test(Some(vec![
             CommandInfo {
                 name: "deploy".into(),
                 description: String::new(),
@@ -932,7 +934,7 @@ mod tests {
                 description: "the harness's".into(),
                 hint: None,
             },
-        ]);
+        ]));
         let menu = menu("/", &state, None).unwrap();
         let harness: Vec<(&str, &str)> = menu
             .items
@@ -976,15 +978,15 @@ mod tests {
             Some("No Model by that name.")
         );
 
-        state.offer_known = false;
-        state.models.clear();
+        state.set_offer_known_for_test(false);
+        state.set_models_for_test(Vec::new());
         let unread = menu("/model ", &state, None).unwrap();
         assert_eq!(
             (unread.wants, unread.note.as_deref()),
             (Some(Wants::Offer), Some("Reading the Models…"))
         );
-        state.offer_known = true;
-        state.missing_model = Some("No Model is available.".into());
+        state.set_offer_known_for_test(true);
+        state.set_missing_model_for_test(Some("No Model is available.".into()));
         assert_eq!(
             menu("/model ", &state, None).unwrap().note.as_deref(),
             Some("No Model is available.")
@@ -998,7 +1000,7 @@ mod tests {
         assert_eq!(unread.wants, Some(Wants::Efforts("acme/small".into())));
         assert_eq!(unread.title.as_deref(), Some("Effort · Small"));
 
-        state.efforts.insert(
+        state.set_efforts_for_test(
             "acme/small".into(),
             ["low", "high", "default"]
                 .map(|id| EffortInfo {
@@ -1007,7 +1009,7 @@ mod tests {
                 })
                 .to_vec(),
         );
-        state.pending_effort = Some("high".into());
+        state.set_pending_effort_for_test(Some("high".into()));
         let list = menu("/effort ", &state, None).unwrap();
         assert_eq!(
             (labels(&list), list.start(), list.wants.clone()),
@@ -1018,7 +1020,7 @@ mod tests {
             Resolve::Run(Run::PickEffort("low".into()))
         );
 
-        state.efforts.insert("acme/small".into(), Vec::new());
+        state.set_efforts_for_test("acme/small".into(), Vec::new());
         assert_eq!(
             menu("/effort ", &state, None).unwrap().note.as_deref(),
             Some("Small has no effort levels.")
@@ -1031,7 +1033,7 @@ mod tests {
     fn mode_and_default_mode_list_what_the_harness_offers() {
         let mut state = ready();
         state.thread = Some("t-1".into());
-        state.mode = Some("plan".into());
+        state.set_mode_for_test(Some("plan".into()));
         let list = menu("/mode ", &state, None).unwrap();
         assert_eq!(
             (labels(&list), list.start()),
@@ -1049,12 +1051,12 @@ mod tests {
             Take::Run(Run::PickDefaultMode("full-access".into()))
         );
 
-        state.modes.clear();
+        state.set_modes_for_test(Vec::new());
         assert_eq!(
             menu("/mode ", &state, None).unwrap().note.as_deref(),
             Some("This harness offers no modes.")
         );
-        state.offer_known = false;
+        state.set_offer_known_for_test(false);
         assert_eq!(menu("/mode ", &state, None).unwrap().wants, Some(Wants::Offer));
     }
 
@@ -1062,7 +1064,7 @@ mod tests {
     fn a_command_typed_whole_needs_no_list() {
         let mut state = ready();
         state.thread = Some("t-1".into());
-        state.mode = Some("ask-first".into());
+        state.set_mode_for_test(Some("ask-first".into()));
         assert_eq!(resolve("hello there", &state), Resolve::Send);
         assert_eq!(
             resolve("/mode plan", &state),
@@ -1122,8 +1124,8 @@ mod tests {
         assert!(!is_drawer_command("hello"));
 
         let mut state = ready();
-        state.models.clear();
-        state.offer_known = true;
+        state.set_models_for_test(Vec::new());
+        state.set_offer_known_for_test(true);
         let picker = menu("/model ", &state, None).unwrap();
         assert_eq!(picker.wants, Some(Wants::Offer));
         assert_eq!(picker.note.as_deref(), Some("The harness offers no Model right now."));
@@ -1148,10 +1150,10 @@ mod tests {
         assert!(is_drawer_command("/free-models on"));
         assert!(is_drawer_command("/sign-in"));
 
-        state.free_hosted_models = true;
+        state.set_free_hosted_models_for_test(true);
         assert_eq!(menu("/free-models ", &state, None).unwrap().start(), 0);
 
-        state.no_harness = true;
+        state.set_no_harness_for_test(true);
         assert!(matches!(resolve("/sign-in", &state), Resolve::Refuse(_)));
         assert!(matches!(resolve("/free-models on", &state), Resolve::Refuse(_)));
     }
@@ -1159,7 +1161,7 @@ mod tests {
     #[test]
     fn mode_command_offers_all_five_modes_while_default_mode_keeps_two() {
         let mut state = ready();
-        state.modes = vec![
+        state.set_modes_for_test(vec![
             ModeInfo {
                 id: "ask-first".into(),
                 name: "Ask first".into(),
@@ -1180,7 +1182,7 @@ mod tests {
                 id: "full-access".into(),
                 name: "Full access".into(),
             },
-        ];
+        ]);
 
         let mode_menu = menu("/mode ", &state, None).unwrap();
         assert_eq!(mode_menu.kind, MenuKind::Modes);

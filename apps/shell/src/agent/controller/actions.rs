@@ -298,7 +298,7 @@ impl AgentController {
             ThreadAction::Acts(turn) => self.unfolded.toggle_acts(turn),
             ThreadAction::Subagent(id) => self.unfolded.toggle_subagent(id),
             ThreadAction::ChooseFreeModels(enabled) => {
-                if self.state.connected() && !self.state.no_harness && self.state.configured() {
+                if self.state.connected() && !self.state.no_harness() && self.state.configured() {
                     self.state.begin_choosing_free_models(enabled);
                     let instance = self.state.opencode_instance_id().map(str::to_string);
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetFreeModels {
@@ -308,7 +308,7 @@ impl AgentController {
                 }
             }
             ThreadAction::SignIn => {
-                if self.state.connected() && !self.state.no_harness {
+                if self.state.connected() && !self.state.no_harness() {
                     self.state.begin_sign_in();
                     effects.push(AgentEffect::AgentKeyboard(false));
                     effects.push(AgentEffect::LaunchSignIn);

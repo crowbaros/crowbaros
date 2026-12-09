@@ -75,7 +75,7 @@ pub(crate) struct AgentController {
 impl AgentController {
     pub(crate) fn new(configured: bool) -> Self {
         let state = AgentState::new(configured);
-        let seen_catalog_epoch = state.catalog_epoch;
+        let seen_catalog_epoch = state.catalog_epoch();
         let was_choosing = state.needs_first_run_card();
         Self {
             state,

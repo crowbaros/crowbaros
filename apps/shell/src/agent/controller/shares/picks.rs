@@ -3,7 +3,7 @@ use super::*;
 
 impl Shares {
     pub(in crate::agent::controller) fn toggle_share_menu(&mut self, state: &mut AgentState) {
-        if state.connected() && !state.no_harness && !state.needs_model_choice() {
+        if state.can_share() {
             self.share_menu = if self.share_menu == Some(ShareMenuKind::Clipboard) {
                 None
             } else {
@@ -96,7 +96,7 @@ impl Shares {
     }
 
     pub(in crate::agent::controller) fn toggle_visual_share_menu(&mut self, state: &mut AgentState, desktop: &Desktop) {
-        if state.connected() && !state.no_harness && !state.needs_model_choice() {
+        if state.can_share() {
             if self.share_menu == Some(ShareMenuKind::Visual) {
                 self.share_menu = None;
                 self.visual_picker_target = None;
@@ -271,7 +271,7 @@ impl Shares {
     }
 
     pub(in crate::agent::controller) fn toggle_use_share_menu(&mut self, state: &mut AgentState, desktop: &Desktop) {
-        if state.connected() && !state.no_harness && !state.needs_model_choice() {
+        if state.can_share() {
             if self.share_menu == Some(ShareMenuKind::Use) {
                 self.share_menu = None;
                 self.visual_picker_target = None;

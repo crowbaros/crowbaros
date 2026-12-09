@@ -93,10 +93,10 @@ impl AgentController {
 
         let prev_mark = self.state.mark();
         let prev_shows_stop = self.state.mark_shows_stop();
-        let was_sign_in_launched = self.state.sign_in_launched;
+        let was_sign_in_launched = self.state.sign_in_launched();
         let changed = self.state.apply(event, self.drawer_up);
         let sign_in_finished =
-            self.drawer_up && was_sign_in_launched && !self.state.sign_in_launched && self.state.error.is_none();
+            self.drawer_up && was_sign_in_launched && !self.state.sign_in_launched() && self.state.error.is_none();
         let needs_status_refresh = changed && (turn_ended || (is_sent && !self.state.harness_started()));
         if needs_status_refresh && self.state.configured() {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));

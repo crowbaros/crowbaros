@@ -176,11 +176,11 @@ fn onboarding_focuses_surface_handles_sign_in_and_moves_focus_to_composer_when_r
     assert!(effects.contains(&AgentEffect::Focus(FocusTarget::Surface)));
 
     let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn));
-    assert!(ctrl.state().sign_in_launched);
+    assert!(ctrl.state().sign_in_launched());
     assert!(effects.contains(&AgentEffect::LaunchSignIn));
 
     let _ = ctrl.handle_intent(AgentIntent::SignInLaunchResult(Err("no terminal available".into())));
-    assert!(!ctrl.state().sign_in_launched);
+    assert!(!ctrl.state().sign_in_launched());
     assert_eq!(ctrl.state().error.as_deref(), Some("no terminal available"));
 
     let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ChooseFreeModels(true)));
@@ -290,7 +290,7 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
         cmd,
         AgentCommand::FetchEfforts { model, .. } if model == "acme/large"
     )));
-    assert_eq!(ctrl.state().pending_model.as_deref(), Some("acme/large"));
+    assert_eq!(ctrl.state().pending_model(), Some("acme/large"));
 
     let effects = ctrl.handle_event(AgentEvent::Efforts {
         instance: None,
@@ -330,9 +330,9 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
         AgentCommand::FetchCommands { .. }
     )));
 
-    let epoch_before = ctrl.state().catalog_epoch;
+    let epoch_before = ctrl.state().catalog_epoch();
     let effects = ctrl.handle_event(AgentEvent::Status(status(false, true)));
-    assert_ne!(ctrl.state().catalog_epoch, epoch_before);
+    assert_ne!(ctrl.state().catalog_epoch(), epoch_before);
     let fetch_count = effects
         .iter()
         .filter(|e| {
@@ -886,7 +886,7 @@ fn sign_in_completion_returns_keyboard_focus_to_open_drawer() {
         ..sample_offer()
     }));
     assert!(!ctrl.state().needs_model_choice());
-    assert!(!ctrl.state().sign_in_launched);
+    assert!(!ctrl.state().sign_in_launched());
     assert!(completed.contains(&AgentEffect::Focus(FocusTarget::Composer)));
     assert!(
         completed.contains(&AgentEffect::AgentKeyboard(true)),
@@ -1049,13 +1049,13 @@ fn opening_the_picker_again_asks_again_for_what_could_not_be_had() {
         message: "The harness did not answer.".into(),
         request: None,
     });
-    assert!(ctrl.state().modes_error.is_some());
+    assert!(ctrl.state().modes_error().is_some());
     assert_eq!(fetches(&ctrl.handle_intent(AgentIntent::PickerOpened)), 0);
 
     let mut second = ctrl.handle_intent(AgentIntent::PickerClosed);
     second.extend(ctrl.handle_intent(AgentIntent::PickerOpened));
     assert_eq!(fetches(&second), 1);
-    assert!(ctrl.state().modes_error.is_none());
+    assert!(ctrl.state().modes_error().is_none());
 }
 
 #[test]
@@ -3729,7 +3729,7 @@ fn first_run_card_shows_when_unready_or_no_harness_is_on() {
         resume_error: None,
     });
     assert!(ctrl.state().needs_first_run_card());
-    assert!(!ctrl.state().no_harness);
+    assert!(!ctrl.state().no_harness());
 
     let _ = ctrl.handle_event(AgentEvent::Status(StatusInfo {
         lever_version: "0.2.0".into(),
@@ -3744,7 +3744,7 @@ fn first_run_card_shows_when_unready_or_no_harness_is_on() {
         settings_error: None,
     }));
     assert!(ctrl.state().needs_first_run_card());
-    assert!(ctrl.state().no_harness);
+    assert!(ctrl.state().no_harness());
 }
 
 #[test]
@@ -3869,7 +3869,7 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
         model: "local/coder".into(),
     }));
     assert_eq!(ctrl.state().pending_instance(), Some("acp-1"));
-    assert_eq!(ctrl.state().pending_model.as_deref(), Some("local/coder"));
+    assert_eq!(ctrl.state().pending_model(), Some("local/coder"));
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("hello".into()));
     let send_effects = ctrl.handle_intent(AgentIntent::Enter);
@@ -4270,7 +4270,7 @@ fn empty_offer_on_unready_instance_does_not_block_when_another_instance_is_ready
         supported: true,
         steering: false,
     }));
-    assert!(ctrl.state().models_chosen);
+    assert!(ctrl.state().models_chosen());
     assert!(!ctrl.state().needs_first_run_card());
 }
 
@@ -4335,7 +4335,7 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
         settings_error: None,
         titles: Default::default(),
     }));
-    assert!(ctrl.state().models_chosen);
+    assert!(ctrl.state().models_chosen());
     assert!(!ctrl.state().needs_first_run_card());
     assert!(!ctrl.state().list_view);
     assert!(
@@ -4375,7 +4375,7 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
         settings_error: None,
         titles: Default::default(),
     }));
-    assert!(!ctrl.state().models_chosen);
+    assert!(!ctrl.state().models_chosen());
     assert!(ctrl.state().needs_first_run_card());
 }
 
@@ -4433,8 +4433,8 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
         settings_error: None,
         titles: Default::default(),
     }));
-    assert_eq!(ctrl.state().last_model, None);
-    assert_eq!(ctrl.state().last_effort, None);
+    assert_eq!(ctrl.state().last_model(), None);
+    assert_eq!(ctrl.state().last_effort(), None);
 
     let _ = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
         instance: "b".into(),
@@ -4442,8 +4442,8 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
     }));
     let _ = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickEffort("high".into())));
     assert_eq!(ctrl.state().pending_instance(), Some("b"));
-    assert_eq!(ctrl.state().pending_model.as_deref(), Some("shared/model"));
-    assert_eq!(ctrl.state().pending_effort.as_deref(), Some("high"));
+    assert_eq!(ctrl.state().pending_model(), Some("shared/model"));
+    assert_eq!(ctrl.state().pending_effort(), Some("high"));
 
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
         instances: vec![make_inst("a", true), make_inst("b", false)],
@@ -4457,8 +4457,8 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
         titles: Default::default(),
     }));
     assert_eq!(ctrl.state().pending_instance(), None);
-    assert_eq!(ctrl.state().pending_model, None);
-    assert_eq!(ctrl.state().pending_effort, None);
+    assert_eq!(ctrl.state().pending_model(), None);
+    assert_eq!(ctrl.state().pending_effort(), None);
 }
 
 #[test]
@@ -4518,13 +4518,13 @@ fn switching_instances_with_same_model_id_refetches_efforts() {
             name: "Low".into(),
         }],
     });
-    assert!(ctrl.state().efforts.contains_key("shared/model"));
+    assert!(ctrl.state().has_efforts_for("shared/model"));
 
     let effects = ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
         instance: "b".into(),
         model: "shared/model".into(),
     }));
-    assert!(!ctrl.state().efforts.contains_key("shared/model"));
+    assert!(!ctrl.state().has_efforts_for("shared/model"));
     assert!(
         effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
             instance: Some("b".into()),
@@ -4585,7 +4585,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         settings_error: None,
         titles: Default::default(),
     }));
-    assert_eq!(ctrl.state().last_model.as_deref(), Some("a/pinned"));
+    assert_eq!(ctrl.state().last_model(), Some("a/pinned"));
 
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
         instances: vec![make_inst("a", false, vec![]), make_inst("b", true, vec![])],
@@ -4601,8 +4601,8 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         titles: Default::default(),
     }));
     assert_eq!(ctrl.state().active_instance(), Some("b"));
-    assert_eq!(ctrl.state().last_model, None);
-    assert_eq!(ctrl.state().last_effort, None);
+    assert_eq!(ctrl.state().last_model(), None);
+    assert_eq!(ctrl.state().last_effort(), None);
 
     let _ = ctrl.handle_event(AgentEvent::Offer(Offer {
         instance: Some("b".into()),
@@ -4631,7 +4631,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
         titles: Default::default(),
     }));
     assert!(!ctrl.state().has_instance_offer("b"));
-    assert!(!ctrl.state().offer_known);
+    assert!(!ctrl.state().offer_known());
 }
 
 #[test]

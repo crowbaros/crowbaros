@@ -68,14 +68,14 @@ pub(crate) struct AgentState {
     /// Error from Lever's harness settings file, if unreadable or invalid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     settings_error: Option<String>,
-    pub(crate) free_hosted_models: bool,
+    free_hosted_models: bool,
     /// Whether the person has chosen a Model source (free hosted Models or a
     /// signed-in/configured provider).
-    pub(crate) models_chosen: bool,
-    pub(crate) no_harness: bool,
+    models_chosen: bool,
+    no_harness: bool,
     pub(crate) sending: bool,
-    pub(crate) model: Option<String>,
-    pub(crate) missing_model: Option<String>,
+    model: Option<String>,
+    missing_model: Option<String>,
     pub(crate) thread: Option<String>,
     pub(crate) title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,53 +89,53 @@ pub(crate) struct AgentState {
     /// is summoned or put away after a turn ended, else `idle`.
     mark: Mark,
     /// The thread's mode, as Lever has it.
-    pub(crate) mode: Option<String>,
+    mode: Option<String>,
     /// The mode picked for the drawer's new thread, sent with its first message.
-    pub(crate) pending_mode: Option<String>,
+    pending_mode: Option<String>,
     /// The mode new threads start in, from Lever's `status`.
-    pub(crate) default_mode: Option<String>,
+    default_mode: Option<String>,
     /// The modes Lever offers, fetched when the person asks for a list of
     /// them or of the Models.
-    pub(crate) modes: Vec<ModeInfo>,
-    pub(crate) modes_loading: bool,
-    pub(crate) modes_error: Option<String>,
+    modes: Vec<ModeInfo>,
+    modes_loading: bool,
+    modes_error: Option<String>,
     /// The thread's effort, as Lever has it.
-    pub(crate) effort: Option<String>,
+    effort: Option<String>,
     /// The Model and effort picked for the drawer's new thread, sent with
     /// its first message.
-    pub(crate) pending_model: Option<String>,
-    pub(crate) pending_effort: Option<String>,
+    pending_model: Option<String>,
+    pending_effort: Option<String>,
     /// The Model the person last picked, and the effort picked for it since,
     /// which a new thread starts with.
-    pub(crate) last_model: Option<String>,
-    pub(crate) last_effort: Option<String>,
+    last_model: Option<String>,
+    last_effort: Option<String>,
     /// The Models Lever offers, and the one a thread works with when none
     /// was picked for it, fetched with the modes.
-    pub(crate) models: Vec<ModelInfo>,
-    pub(crate) default_model: Option<String>,
+    models: Vec<ModelInfo>,
+    default_model: Option<String>,
     /// Lever has said what the harness offers on this connection.
-    pub(crate) offer_known: bool,
+    offer_known: bool,
     /// Lever explicitly reported `supported: false` for Model selection, so an
     /// empty `models` list does not mean "no Model available".
     #[serde(skip)]
-    pub(crate) offer_unsupported: bool,
+    offer_unsupported: bool,
     /// The harness can take a message into a turn under way, as Lever said
     /// in its last `models`.
-    pub(crate) steering: bool,
+    steering: bool,
     /// True once the person clicked Sign in from the drawer and Models have not
     /// refreshed (or failed to launch) yet.
     #[serde(skip)]
-    pub(crate) sign_in_launched: bool,
+    sign_in_launched: bool,
     /// Bumped whenever the drawer should retry catalog/effort/command lookups
     /// (on disconnect, reconnect, error, or free-models toggle).
     #[serde(skip)]
-    pub(crate) catalog_epoch: u64,
+    catalog_epoch: u64,
     /// The effort levels of each Model Lever has said them for.
-    pub(crate) efforts: std::collections::BTreeMap<String, Vec<EffortInfo>>,
+    efforts: std::collections::BTreeMap<String, Vec<EffortInfo>>,
     /// The harness's commands, and those of the drawer's thread once Lever
     /// has said them.
-    pub(crate) commands: Vec<CommandInfo>,
-    pub(crate) thread_commands: Option<Vec<CommandInfo>>,
+    commands: Vec<CommandInfo>,
+    thread_commands: Option<Vec<CommandInfo>>,
     /// The threads working and waiting, from Lever's `activity`.
     working_threads: Vec<String>,
     waiting_threads: Vec<String>,
@@ -647,6 +647,70 @@ impl AgentState {
 
     pub(crate) fn instances(&self) -> &[HarnessInstanceStatus] {
         &self.instances
+    }
+
+    pub(crate) fn free_hosted_models(&self) -> bool {
+        self.free_hosted_models
+    }
+
+    pub(crate) fn no_harness(&self) -> bool {
+        self.no_harness
+    }
+
+    pub(crate) fn can_share(&self) -> bool {
+        self.connected && !self.no_harness && !self.needs_model_choice()
+    }
+
+    pub(crate) fn missing_model(&self) -> Option<&str> {
+        self.missing_model.as_deref()
+    }
+
+    pub(crate) fn pending_mode(&self) -> Option<&str> {
+        self.pending_mode.as_deref()
+    }
+
+    pub(crate) fn default_mode(&self) -> Option<&str> {
+        self.default_mode.as_deref()
+    }
+
+    pub(crate) fn modes(&self) -> &[ModeInfo] {
+        &self.modes
+    }
+
+    pub(crate) fn modes_loading(&self) -> bool {
+        self.modes_loading
+    }
+
+    pub(crate) fn modes_error(&self) -> Option<&str> {
+        self.modes_error.as_deref()
+    }
+
+    pub(crate) fn last_model(&self) -> Option<&str> {
+        self.last_model.as_deref()
+    }
+
+    pub(crate) fn last_effort(&self) -> Option<&str> {
+        self.last_effort.as_deref()
+    }
+
+    pub(crate) fn models(&self) -> &[ModelInfo] {
+        &self.models
+    }
+
+    pub(crate) fn offer_known(&self) -> bool {
+        self.offer_known
+    }
+
+    pub(crate) fn steering(&self) -> bool {
+        self.steering
+    }
+
+    pub(crate) fn sign_in_launched(&self) -> bool {
+        self.sign_in_launched
+    }
+
+    pub(crate) fn catalog_epoch(&self) -> u64 {
+        self.catalog_epoch
     }
 
     pub(crate) fn mark(&self) -> Mark {

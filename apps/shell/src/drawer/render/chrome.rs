@@ -173,7 +173,7 @@ impl AgentSurface {
         let waiting = state.threads.iter().filter(|t| t.waiting && !t.archived).count();
         let trouble = if !state.configured() || !state.connected() {
             Some("Not reachable")
-        } else if state.no_harness {
+        } else if state.no_harness() {
             Some("No harness")
         } else {
             None

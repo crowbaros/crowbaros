@@ -372,7 +372,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
         true,
     );
     assert!(state.connected());
-    assert!(!state.no_harness);
+    assert!(!state.no_harness());
     assert!(state.can_send());
 
     state.apply(
@@ -623,7 +623,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
     assert_eq!(state.current_turn(), None);
     assert_eq!(state.mark(), Mark::Idle);
 
-    state.model = Some("stub/stub-1".into());
+    state.set_model_for_test(Some("stub/stub-1".into()));
     state.apply(
         AgentEvent::Resumed(ResumedThread {
             effort: None,
@@ -639,7 +639,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         }),
         true,
     );
-    assert_eq!(state.model, None);
+    assert_eq!(state.model(), None);
     state.thread = Some("t-1".into());
     state.turns.push(Turn {
         started: None,
@@ -769,10 +769,10 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         false,
     );
     assert_eq!(state.mark(), Mark::Done);
-    state.missing_model = Some("old".into());
+    state.set_missing_model_for_test(Some("old".into()));
     state.apply(AgentEvent::Disconnected, false);
     assert_eq!(state.mark(), Mark::Idle);
-    assert_eq!(state.missing_model, None);
+    assert_eq!(state.missing_model(), None);
 }
 
 #[test]
@@ -878,7 +878,7 @@ fn surface_client_holds_connected_until_initial_status_and_reconnects_on_timeout
     assert!(state.connected());
     assert_eq!(state.lever_version(), Some("0.1.0"));
     assert_eq!(state.harnesses(), vec!["OpenCode".to_string()]);
-    assert!(!state.no_harness);
+    assert!(!state.no_harness());
 }
 
 #[test]
@@ -1123,7 +1123,7 @@ fn surface_client_connects_to_lever_and_reports_no_harness() {
     assert!(state.connected());
     assert_eq!(state.lever_version(), Some("0.1.0"));
     assert!(!state.harness_started());
-    assert!(state.no_harness);
+    assert!(state.no_harness());
     assert!(!state.can_send());
     assert_eq!(state.mark(), Mark::Idle);
 }
@@ -2360,7 +2360,7 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
     );
     assert!(state.waiting());
     assert_eq!(state.mark(), Mark::Waiting);
-    assert_eq!(state.mode.as_deref(), Some("ask-first"));
+    assert_eq!(state.mode(), Some("ask-first"));
     assert!(!state.on_drawer_opened());
     assert_eq!(state.mark(), Mark::Waiting);
     assert!(state.mode_locked());
@@ -2469,12 +2469,12 @@ fn the_mark_overlay_shows_waiting_over_a_fullscreen_window() {
 #[test]
 fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
     let mut state = connected_state(true);
-    assert_eq!(state.default_mode.as_deref(), Some("ask-first"));
+    assert_eq!(state.default_mode(), Some("ask-first"));
     assert_eq!(state.thread, None);
     assert_eq!(state.shown_mode().as_deref(), Some("ask-first"));
 
     assert!(state.ask_offer());
-    assert!(state.modes_loading);
+    assert!(state.modes_loading());
     state.apply(
         AgentEvent::Offer(Offer {
             instance: None,
@@ -2496,8 +2496,8 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         }),
         true,
     );
-    assert!(!state.modes_loading);
-    assert_eq!(state.modes.len(), 3);
+    assert!(!state.modes_loading());
+    assert_eq!(state.modes().len(), 3);
 
     assert_eq!(state.pick_mode("plan"), ModePick::Pending);
     assert_eq!(state.shown_mode().as_deref(), Some("plan"));
@@ -2508,8 +2508,8 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    assert_eq!(state.mode.as_deref(), Some("plan"));
-    assert_eq!(state.pending_mode, None);
+    assert_eq!(state.mode(), Some("plan"));
+    assert_eq!(state.pending_mode(), None);
     state.apply(
         AgentEvent::Message {
             thread: "t-1".into(),
@@ -2544,7 +2544,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    assert_eq!(state.mode.as_deref(), Some("full-access"));
+    assert_eq!(state.mode(), Some("full-access"));
     state.apply(
         AgentEvent::ThreadUpdated {
             model: None,
@@ -2556,7 +2556,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    assert_eq!(state.mode.as_deref(), Some("full-access"));
+    assert_eq!(state.mode(), Some("full-access"));
     assert_eq!(state.title.as_deref(), Some("Plan"));
     state.apply(
         AgentEvent::ThreadUpdated {
@@ -2569,7 +2569,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    assert_eq!(state.mode.as_deref(), Some("plan"));
+    assert_eq!(state.mode(), Some("plan"));
     assert_eq!(state.title.as_deref(), Some("Plan"));
     state.apply(
         AgentEvent::ModeSet {
@@ -2578,14 +2578,14 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    assert_eq!(state.mode.as_deref(), Some("plan"));
+    assert_eq!(state.mode(), Some("plan"));
 
     state.apply(AgentEvent::DefaultMode("full-access".into()), true);
-    assert_eq!(state.default_mode.as_deref(), Some("full-access"));
+    assert_eq!(state.default_mode(), Some("full-access"));
     let mut status = sample_status(vec!["OpenCode"]);
     status.default_mode = None;
     state.apply(AgentEvent::Status(status), true);
-    assert_eq!(state.default_mode.as_deref(), Some("full-access"));
+    assert_eq!(state.default_mode(), Some("full-access"));
 
     state.apply(
         AgentEvent::Resumed(ResumedThread {
@@ -2602,7 +2602,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         }),
         true,
     );
-    assert_eq!(state.mode.as_deref(), Some("ask-first"));
+    assert_eq!(state.mode(), Some("ask-first"));
 
     state.apply(
         AgentEvent::Error {
@@ -2612,7 +2612,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    assert_eq!(state.mode, None);
+    assert_eq!(state.mode(), None);
     assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
     state.apply(
         AgentEvent::Sent {
@@ -2621,7 +2621,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    assert_eq!(state.mode.as_deref(), Some("full-access"));
+    assert_eq!(state.mode(), Some("full-access"));
 
     assert!(state.ask_offer());
     state.apply(
@@ -2632,15 +2632,15 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
         },
         true,
     );
-    assert!(!state.modes_loading);
+    assert!(!state.modes_loading());
     assert_eq!(
-        state.modes_error.as_deref(),
+        state.modes_error(),
         Some("Models and modes are not available right now.")
     );
     assert_eq!(state.error, None);
 
     assert_eq!(mode_name("full-access", &[]), "Full access");
-    assert_eq!(mode_name("plan", &state.modes), "Plan");
+    assert_eq!(mode_name("plan", state.modes()), "Plan");
 }
 
 #[test]
@@ -2788,11 +2788,11 @@ fn surface_client_watches_answers_and_sets_modes() {
                 instance: None,
                 refresh: false,
             });
-        } else if step == 1 && !state.modes.is_empty() {
+        } else if step == 1 && !state.modes().is_empty() {
             step = 2;
             assert_eq!(state.pick_mode("full-access"), ModePick::Pending);
             state.sending = true;
-            sender.send_message(None, "run it".into(), state.pending_mode.clone());
+            sender.send_message(None, "run it".into(), state.pending_mode().map(str::to_string));
         } else if step == 2 && state.mark() == Mark::Waiting {
             step = 3;
             saw_waiting = true;
@@ -2810,13 +2810,13 @@ fn surface_client_watches_answers_and_sets_modes() {
                 }
                 other => panic!("expected SetThread, got {other:?}"),
             }
-        } else if step == 4 && state.mode.as_deref() == Some("ask-first") {
+        } else if step == 4 && state.mode() == Some("ask-first") {
             step = 5;
             sender.dispatch(AgentCommand::SetDefaultMode {
                 mode: "full-access".into(),
             });
         }
-        step == 5 && state.default_mode.as_deref() == Some("full-access")
+        step == 5 && state.default_mode() == Some("full-access")
     });
 
     server.join().unwrap();
@@ -2877,7 +2877,7 @@ fn a_fresh_shell_restores_the_thread_that_waits_for_the_person() {
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(state.thread.as_deref(), Some("t-waiting"));
-    assert_eq!(state.mode.as_deref(), Some("ask-first"));
+    assert_eq!(state.mode(), Some("ask-first"));
 }
 fn summary(id: &str, cwd: &str, working: bool) -> ThreadSummary {
     ThreadSummary {
@@ -3012,9 +3012,9 @@ fn selecting_new_thread_clears_the_previous_threads_work_and_mode() {
     state.thread = Some("working".into());
     state.set_thread_mark_for_test(Mark::Working);
     state.active_turn = Some(1);
-    state.mode = Some("full-access".into());
-    state.pending_mode = Some("plan".into());
-    state.default_mode = Some("ask-first".into());
+    state.set_mode_for_test(Some("full-access".into()));
+    state.set_pending_mode_for_test(Some("plan".into()));
+    state.set_default_mode_for_test(Some("ask-first".into()));
     state.apply(activity(&["working"], &["waiting"]), false);
     assert!(state.select_thread(None));
     assert!(state.can_send());
@@ -3451,7 +3451,7 @@ fn a_thread_s_model_keeps_its_name_while_its_harness_s_offer_is_fetched_again() 
     state.list_view = false;
     state.thread = Some("t-1".into());
     state.set_thread_instance_for_test(Some("claude".into()));
-    state.model = Some("opus".into());
+    state.set_model_for_test(Some("opus".into()));
     let mut claude = offer();
     claude.instance = Some("claude".into());
     claude.models = vec![ModelInfo {
@@ -3472,7 +3472,7 @@ fn a_thread_s_model_keeps_its_name_while_its_harness_s_offer_is_fetched_again() 
         },
         true,
     );
-    assert!(state.models.is_empty());
+    assert!(state.models().is_empty());
     assert_eq!(state.model_label("opus"), "Opus 5.5");
     state.clear_instance_offers_for_test();
     assert_eq!(state.model_label("opus"), "Opus 5.5");
@@ -3485,7 +3485,7 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
     state.list_view = false;
     assert_eq!(state.shown_model(), None);
     state.apply(AgentEvent::Offer(offer()), true);
-    assert!(state.offer_known);
+    assert!(state.offer_known());
     assert_eq!(state.shown_model().as_deref(), Some("acme/small"));
     assert_eq!((state.new_thread_model(), state.shown_effort()), (None, None));
     assert_eq!(state.model_label("acme/large"), "Large");
@@ -3506,7 +3506,7 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
     assert_eq!(state.effort_label(Some("other/tiny"), "high"), "HIGH");
     assert_eq!(state.effort_label(Some("acme/small"), "xhigh"), "Xhigh");
     assert_eq!(
-        (state.last_model.as_deref(), state.last_effort.as_deref()),
+        (state.last_model(), state.last_effort()),
         (Some("other/tiny"), Some("high"))
     );
 
@@ -3524,12 +3524,12 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
         },
         true,
     );
+    assert_eq!((state.model(), state.effort()), (Some("other/tiny"), Some("high")));
     assert_eq!(
-        (state.model.as_deref(), state.effort.as_deref()),
-        (Some("other/tiny"), Some("high"))
-    );
-    assert_eq!(
-        (state.pending_model.clone(), state.pending_effort.clone()),
+        (
+            state.pending_model().map(str::to_string),
+            state.pending_effort().map(str::to_string)
+        ),
         (None, None)
     );
 
@@ -3557,10 +3557,13 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
         (Some("other/tiny"), Some("high"))
     );
     assert_eq!(state.pick_model("acme/large"), SettingPick::Pending);
-    assert_eq!((state.shown_effort(), state.last_effort.clone()), (None, None));
+    assert_eq!(
+        (state.shown_effort(), state.last_effort().map(str::to_string)),
+        (None, None)
+    );
 
     state.select_thread(None);
-    state.last_model = Some("gone/model".into());
+    state.set_last_model_for_test(Some("gone/model".into()));
     assert_eq!(state.new_thread_model(), None);
     assert_eq!(state.shown_model().as_deref(), Some("acme/small"));
 }
@@ -3898,8 +3901,8 @@ fn lever_status_supplies_new_thread_defaults_last_pick_and_active_harness_name()
         },
         true,
     );
-    assert_eq!(state.last_model.as_deref(), Some("acme/large"));
-    assert_eq!(state.last_effort.as_deref(), Some("high"));
+    assert_eq!(state.last_model(), Some("acme/large"));
+    assert_eq!(state.last_effort(), Some("high"));
     assert_eq!(state.active_harness_name(), "Work OpenCode");
 
     let mut st2 = sample_status(vec!["Work OpenCode"]);
@@ -3907,8 +3910,8 @@ fn lever_status_supplies_new_thread_defaults_last_pick_and_active_harness_name()
     st2.new_thread.effort = Some("low".into());
     st2.last_pick.model = Some("acme/large".into());
     state.apply(AgentEvent::Status(st2), true);
-    assert_eq!(state.last_model.as_deref(), Some("acme/small"));
-    assert_eq!(state.last_effort.as_deref(), Some("low"));
+    assert_eq!(state.last_model(), Some("acme/small"));
+    assert_eq!(state.last_effort(), Some("low"));
 
     state.apply(
         AgentEvent::Resumed(ResumedThread {
@@ -3944,8 +3947,8 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
         },
         true,
     );
-    assert_eq!(state.default_mode.as_deref(), Some("full-access"));
-    assert_eq!(state.last_model.as_deref(), Some("acme/large"));
+    assert_eq!(state.default_mode(), Some("full-access"));
+    assert_eq!(state.last_model(), Some("acme/large"));
 
     assert_eq!(state.pick_model("acme/small"), SettingPick::Pending);
     let unchanged = crowbar_protocol::lever::InstancesSnapshot {
@@ -3962,7 +3965,7 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
         titles: Default::default(),
     };
     state.apply(AgentEvent::Instances(unchanged), true);
-    assert_eq!(state.last_model.as_deref(), Some("acme/small"));
+    assert_eq!(state.last_model(), Some("acme/small"));
 
     let cleared = crowbar_protocol::lever::InstancesSnapshot {
         instances: Vec::new(),
@@ -3973,9 +3976,9 @@ fn instances_snapshot_preserves_local_pick_when_unchanged_and_clears_when_server
         titles: Default::default(),
     };
     assert!(state.apply(AgentEvent::Instances(cleared), true));
-    assert_eq!(state.default_mode.as_deref(), Some("ask-first"));
-    assert_eq!(state.last_model, None);
-    assert_eq!(state.last_effort, None);
+    assert_eq!(state.default_mode(), Some("ask-first"));
+    assert_eq!(state.last_model(), None);
+    assert_eq!(state.last_effort(), None);
 }
 
 #[test]
@@ -4024,8 +4027,8 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
         true,
     ));
     assert!(!state.no_models_available());
-    assert_eq!(state.models.len(), 1);
-    assert!(state.steering);
+    assert_eq!(state.models().len(), 1);
+    assert!(state.steering());
 
     assert!(!state.apply(
         AgentEvent::Offer(Offer {
@@ -4040,9 +4043,9 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
         true,
     ));
     assert!(!state.no_models_available());
-    assert_eq!(state.models.len(), 1);
-    assert_eq!(state.models[0].id, "a/model-1");
-    assert!(state.steering);
+    assert_eq!(state.models().len(), 1);
+    assert_eq!(state.models()[0].id, "a/model-1");
+    assert!(state.steering());
 
     assert!(!state.apply(
         AgentEvent::Efforts {
@@ -4055,9 +4058,9 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
         },
         true,
     ));
-    assert!(!state.efforts.contains_key("b/model-1"));
+    assert!(!state.has_efforts_for("b/model-1"));
 
-    let epoch_before = state.catalog_epoch;
+    let epoch_before = state.catalog_epoch();
     state.apply(
         AgentEvent::Resumed(ResumedThread {
             thread: "t-b".into(),
@@ -4073,16 +4076,16 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
         }),
         true,
     );
-    assert!(!state.offer_known);
-    assert!(state.models.is_empty());
-    assert_ne!(state.catalog_epoch, epoch_before);
+    assert!(!state.offer_known());
+    assert!(state.models().is_empty());
+    assert_ne!(state.catalog_epoch(), epoch_before);
 }
 
 #[test]
 fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epoch() {
     let mut state = AgentState::new(true);
     state.set_connected_for_test(true);
-    state.last_model = Some("acme/large".into());
+    state.set_last_model_for_test(Some("acme/large".into()));
     state.apply(
         AgentEvent::Sent {
             thread: "t-new".into(),
@@ -4090,7 +4093,7 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
         },
         true,
     );
-    assert_eq!(state.model.as_deref(), Some("acme/large"));
+    assert_eq!(state.model(), Some("acme/large"));
 
     state.apply(
         AgentEvent::Threads {
@@ -4118,11 +4121,11 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
         },
         true,
     );
-    assert_eq!(state.model.as_deref(), Some("acme/large"));
+    assert_eq!(state.model(), Some("acme/large"));
 
-    state.offer_known = true;
-    state.efforts.insert("acme/large".into(), vec![]);
-    let before = state.catalog_epoch;
+    state.set_offer_known_for_test(true);
+    state.set_efforts_for_test("acme/large".into(), vec![]);
+    let before = state.catalog_epoch();
     state.apply(
         AgentEvent::Status(StatusInfo {
             lever_version: "0.1.0".into(),
@@ -4138,11 +4141,11 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
         }),
         true,
     );
-    assert!(!state.offer_known);
-    assert!(state.efforts.is_empty());
-    assert_ne!(state.catalog_epoch, before);
+    assert!(!state.offer_known());
+    assert!(state.efforts_is_empty());
+    assert_ne!(state.catalog_epoch(), before);
 
-    let before_err = state.catalog_epoch;
+    let before_err = state.catalog_epoch();
     assert!(state.ask_offer());
     state.apply(
         AgentEvent::Error {
@@ -4152,9 +4155,9 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
         },
         true,
     );
-    assert_eq!(state.catalog_epoch, before_err);
+    assert_eq!(state.catalog_epoch(), before_err);
     assert_eq!(
-        state.modes_error.as_deref(),
+        state.modes_error(),
         Some("Models and modes are not available right now.")
     );
 }
@@ -4264,9 +4267,9 @@ fn transient_resume_recovery(leave_thread: bool) {
         assert!(state.turns.is_empty());
     } else {
         assert_eq!(state.turns.len(), 1, "a refused message is never resent automatically");
-        assert_eq!(state.model.as_deref(), Some("stub/kept"));
-        assert_eq!(state.effort.as_deref(), Some("high"));
-        assert_eq!(state.mode.as_deref(), Some("ask-first"));
+        assert_eq!(state.model(), Some("stub/kept"));
+        assert_eq!(state.effort(), Some("high"));
+        assert_eq!(state.mode(), Some("ask-first"));
         assert_eq!(state.error, None);
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -4384,7 +4387,7 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
         true,
     );
     assert!(!state.needs_model_choice());
-    assert!(state.free_hosted_models);
+    assert!(state.free_hosted_models());
     assert!(!state.list_view);
     assert!(state.can_send());
 
@@ -4411,8 +4414,8 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
     assert!(!state.needs_model_choice());
     assert!(!state.list_view);
     assert!(state.can_send());
-    assert_eq!(state.models.len(), 1);
-    assert_eq!(state.models[0].id, "acme/small");
+    assert_eq!(state.models().len(), 1);
+    assert_eq!(state.models()[0].id, "acme/small");
 
     let second_offer = parse_agent_event(&serde_json::json!({
         "event": "models",
@@ -4427,8 +4430,8 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
     }))
     .unwrap();
     state.apply(second_offer, true);
-    assert_eq!(state.models.len(), 2);
-    assert_eq!(state.models[1].id, "other/tiny");
+    assert_eq!(state.models().len(), 2);
+    assert_eq!(state.models()[1].id, "other/tiny");
 
     assert_eq!(
         calm_turn_error("Unable to connect. Is the computer able to access the url?"),
@@ -4445,8 +4448,8 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
     }))
     .unwrap();
     state.apply(unsupported, true);
-    assert!(state.offer_known);
-    assert!(state.offer_unsupported);
+    assert!(state.offer_known());
+    assert!(state.offer_unsupported());
     assert!(!state.no_models_available());
 }
 
@@ -4786,7 +4789,7 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
         })),
         true,
     );
-    assert!(state.steering);
+    assert!(state.steering());
     state.sending = true;
     state.apply(
         lever_event(serde_json::json!({ "reply": "steered", "thread": "t-1", "turn": 1 })),
@@ -5633,13 +5636,13 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
         true,
     );
     state.pick_mode("accept-edits");
-    assert_eq!(state.pending_mode.as_deref(), Some("accept-edits"));
+    assert_eq!(state.pending_mode(), Some("accept-edits"));
 
     state.pick_instance_model("opencode", "gpt-5");
-    assert_eq!(state.pending_mode, None);
+    assert_eq!(state.pending_mode(), None);
 
     state.clear_instance_offers_for_test();
-    state.pending_mode = Some("auto".into());
+    state.set_pending_mode_for_test(Some("auto".into()));
     state.apply(
         AgentEvent::Offer(Offer {
             instance: Some("opencode".into()),
@@ -5655,7 +5658,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
         }),
         true,
     );
-    assert_eq!(state.pending_mode, None);
+    assert_eq!(state.pending_mode(), None);
 
     state.thread = Some("t-q".into());
     state.apply(

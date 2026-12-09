@@ -434,7 +434,7 @@ mod tests {
             let state = controller.state();
             match name {
                 "first-run" => assert!(state.needs_first_run_card() && state.needs_model_choice(), "{name}"),
-                "first-run-no-harness" => assert!(state.needs_first_run_card() && state.no_harness, "{name}"),
+                "first-run-no-harness" => assert!(state.needs_first_run_card() && state.no_harness(), "{name}"),
                 "list" | "list-menu" | "list-menu-copy" | "list-rename" => assert!(state.list_view, "{name}"),
                 "list-delete" => {
                     assert!(controller.confirm_delete(), "{name}");
@@ -457,7 +457,7 @@ mod tests {
                 "picker-instances" => assert_eq!(state.enabled_instances().len(), 2, "{name}"),
                 "picker-claude" => {
                     assert_eq!(state.active_instance(), Some("claude-code"), "{name}");
-                    assert_eq!(state.modes.len(), 5, "{name}");
+                    assert_eq!(state.modes().len(), 5, "{name}");
                 }
                 "request-question" => {
                     let req = &state.turns[0].requests[0];

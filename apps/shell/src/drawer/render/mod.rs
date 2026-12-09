@@ -229,7 +229,7 @@ impl Render for AgentSurface {
                         )),
                 );
         } else if needs_choice {
-            let (title, says) = if state.no_harness {
+            let (title, says) = if state.no_harness() {
                 (
                     "No harness is on",
                     "Switch a harness on in Lever Settings to start a thread.",
@@ -340,12 +340,12 @@ impl Render for AgentSurface {
                     "Agent is not reachable",
                     "The Agent is not reachable right now. The drawer reconnects automatically once it is.".into(),
                 )
-            } else if state.no_harness {
+            } else if state.no_harness() {
                 (
                     "No harness is on",
                     "Switch a harness on in Lever Settings to start a thread.".into(),
                 )
-            } else if let Some(reason) = state.missing_model.clone() {
+            } else if let Some(reason) = state.missing_model().map(str::to_string) {
                 ("No Model available", reason)
             } else {
                 (
@@ -353,11 +353,11 @@ impl Render for AgentSurface {
                     "The Agent sees which windows are open when a thread starts or your desktop changes. It only reads your clipboard or captures a window or display when you share them.".into(),
                 )
             };
-            let hints = state.connected() && !state.no_harness && state.missing_model.is_none();
+            let hints = state.connected() && !state.no_harness() && state.missing_model().is_none();
 
             let show_model_actions = state.connected()
-                && !state.no_harness
-                && (state.missing_model.is_some() || state.no_models_available());
+                && !state.no_harness()
+                && (state.missing_model().is_some() || state.no_models_available());
             let hint = |key: &'static str, says: &'static str| {
                 div()
                     .flex()
@@ -464,7 +464,7 @@ impl Render for AgentSurface {
                                 )),
                         )
                     })
-                    .when(state.connected() && state.no_harness, |d| {
+                    .when(state.connected() && state.no_harness(), |d| {
                         d.child(div().pt(px(6.)).flex().child(self.primary_button(
                             "empty-open-settings",
                             "Open Lever Settings",
@@ -507,10 +507,10 @@ impl Render for AgentSurface {
                     None
                 } else if !state.configured() || !state.connected() {
                     Some("The Agent is not reachable. Reconnecting automatically.".into())
-                } else if state.no_harness {
+                } else if state.no_harness() {
                     None
                 } else {
-                    state.missing_model.clone()
+                    state.missing_model().map(str::to_string)
                 }
             })
         };

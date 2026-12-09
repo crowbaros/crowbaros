@@ -1097,17 +1097,19 @@ mod tests {
         state.set_connected_for_test(true);
         state.list_view = false;
         state.thread = Some("t-1".into());
-        state.mode = Some("plan".into());
+        state.set_mode_for_test(Some("plan".into()));
         let loading = slash::menu("/mode ", &state, None).unwrap();
         assert!(loading.items.is_empty());
 
-        state.offer_known = true;
-        state.modes = ["ask-first", "full-access", "plan"]
-            .map(|id| ModeInfo {
-                id: id.into(),
-                name: String::new(),
-            })
-            .to_vec();
+        state.set_offer_known_for_test(true);
+        state.set_modes_for_test(
+            ["ask-first", "full-access", "plan"]
+                .map(|id| ModeInfo {
+                    id: id.into(),
+                    name: String::new(),
+                })
+                .to_vec(),
+        );
         let loaded = slash::menu("/mode ", &state, None).unwrap();
         assert_eq!(loaded.start(), 2);
         assert_ne!(list_for_key(&loading, "/mode "), list_for_key(&loaded, "/mode "));
@@ -1144,13 +1146,13 @@ mod tests {
     #[test]
     fn closing_effort_menu_resets_offer_guard_after_failed_model_lookup() {
         let mut state = AgentState::new(true);
-        state.modes_error = Some("Models and modes are not available right now.".into());
+        state.set_modes_error_for_test(Some("Models and modes are not available right now.".into()));
         assert!(should_reset_offer_on_menu_close(Some(MenuKind::Efforts), &state));
         assert!(should_reset_offer_on_menu_close(Some(MenuKind::Models), &state));
         assert!(!should_reset_offer_on_menu_close(Some(MenuKind::Commands), &state));
 
-        state.modes_error = None;
-        state.models.push(ModelInfo {
+        state.set_modes_error_for_test(None);
+        state.push_model_for_test(ModelInfo {
             id: "acme/small".into(),
             name: "Small".into(),
             provider: Some("acme".into()),
@@ -1158,7 +1160,7 @@ mod tests {
             starred: false,
             added: false,
         });
-        state.modes.push(ModeInfo {
+        state.push_mode_for_test(ModeInfo {
             id: "ask-first".into(),
             name: "Ask first".into(),
         });

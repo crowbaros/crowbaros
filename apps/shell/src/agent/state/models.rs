@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState};
 
-use super::super::types::{CommandInfo, LastPick, Mark, ModelInfo, NewThreadStart, Offer, TurnState};
+use super::super::types::{CommandInfo, EffortInfo, LastPick, Mark, ModelInfo, NewThreadStart, Offer, TurnState};
 use super::{AgentState, ModePick, SettingPick};
 
 impl AgentState {
@@ -85,6 +85,21 @@ impl AgentState {
             Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
             None => String::new(),
         }
+    }
+
+    /// Whether the harness's Model/mode offer failed or is still empty.
+    pub(crate) fn offer_incomplete(&self) -> bool {
+        self.modes_error.is_some() || self.models.is_empty() || self.modes.is_empty()
+    }
+
+    /// Whether Lever has reported the effort levels for `model`.
+    pub(crate) fn has_efforts_for(&self, model: &str) -> bool {
+        self.efforts.contains_key(model)
+    }
+
+    /// The effort levels Lever reported for `model`, if known.
+    pub(crate) fn efforts_for(&self, model: &str) -> Option<&[EffortInfo]> {
+        self.efforts.get(model).map(Vec::as_slice)
     }
 
     /// The harness's commands for the drawer's thread.

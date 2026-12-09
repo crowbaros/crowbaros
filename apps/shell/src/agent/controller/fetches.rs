@@ -36,7 +36,7 @@ impl CatalogFetches {
     }
 
     pub(super) fn drawer_reset(&mut self, state: &AgentState) {
-        self.seen_catalog_epoch = state.catalog_epoch;
+        self.seen_catalog_epoch = state.catalog_epoch();
         self.asked_offer = false;
         self.asked_instances = false;
         self.asked_instance_offers.clear();
@@ -51,14 +51,14 @@ impl CatalogFetches {
 
     pub(super) fn picker_closed(&mut self, state: &AgentState) {
         self.picker_open = false;
-        if state.modes_error.is_some() || state.models.is_empty() || state.modes.is_empty() {
+        if state.offer_incomplete() {
             self.asked_offer = false;
         }
         if state.instances().is_empty() {
             self.asked_instances = false;
         }
         self.asked_instance_offers.retain(|id| state.has_instance_offer(id));
-        self.asked_efforts.retain(|m| state.efforts.contains_key(m));
+        self.asked_efforts.retain(|m| state.has_efforts_for(m));
     }
 
     pub(super) fn picker_put_away(&mut self) {
@@ -69,14 +69,14 @@ impl CatalogFetches {
     /// what the harness offers, and the effort levels of the thread's
     /// Model. Each is asked for once.
     pub(super) fn ask_for_picker(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
-        if !(state.configured() && state.connected() && !state.no_harness) {
+        if !(state.configured() && state.connected() && !state.no_harness()) {
             return;
         }
         if !self.asked_instances && state.instances().is_empty() {
             self.asked_instances = true;
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchInstances));
         }
-        if !self.asked_offer && !state.offer_known {
+        if !self.asked_offer && !state.offer_known() {
             self.asked_offer = true;
             if state.ask_offer() {
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
@@ -104,7 +104,7 @@ impl CatalogFetches {
             }));
         }
         if let Some(model) = state.shown_model()
-            && !state.efforts.contains_key(&model)
+            && !state.has_efforts_for(&model)
             && self.asked_efforts.insert(model.clone())
         {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
@@ -115,8 +115,8 @@ impl CatalogFetches {
     }
 
     pub(super) fn catalog_changed(&mut self, state: &AgentState) {
-        if self.seen_catalog_epoch != state.catalog_epoch {
-            self.seen_catalog_epoch = state.catalog_epoch;
+        if self.seen_catalog_epoch != state.catalog_epoch() {
+            self.seen_catalog_epoch = state.catalog_epoch();
             self.asked_offer = false;
             self.asked_instance_offers.clear();
             if state.instances().is_empty() {
@@ -146,7 +146,7 @@ impl CatalogFetches {
             self.asked_offer = false;
         }
         if closed == Some(MenuKind::Efforts) {
-            self.asked_efforts.retain(|m| state.efforts.contains_key(m));
+            self.asked_efforts.retain(|m| state.has_efforts_for(m));
         }
         if closed == Some(MenuKind::Commands) && state.harness_commands().is_empty() {
             self.asked_commands = None;
@@ -155,7 +155,11 @@ impl CatalogFetches {
 
     pub(super) fn prefetch_offer(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
         // Prefetch models only when a harness is already running so human model names load without cold-starting it.
-        if state.configured() && !self.asked_offer && state.connected() && state.harness_started() && !state.offer_known
+        if state.configured()
+            && !self.asked_offer
+            && state.connected()
+            && state.harness_started()
+            && !state.offer_known()
         {
             self.asked_offer = true;
             if state.ask_offer() {
@@ -198,7 +202,7 @@ impl CatalogFetches {
             }
             if menu.kind == MenuKind::Commands
                 && state.connected()
-                && !state.no_harness
+                && !state.no_harness()
                 && self.asked_commands.as_ref() != Some(&state.thread)
             {
                 self.asked_commands = Some(state.thread.clone());
@@ -231,5 +235,5 @@ pub(crate) fn should_reset_offer_on_menu_close(closed: Option<MenuKind>, state: 
     matches!(
         closed,
         Some(MenuKind::Modes | MenuKind::DefaultModes | MenuKind::Efforts)
-    ) && (state.modes_error.is_some() || state.models.is_empty() || state.modes.is_empty())
+    ) && state.offer_incomplete()
 }

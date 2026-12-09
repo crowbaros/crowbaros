@@ -366,7 +366,7 @@ impl AgentSurface {
             (_, false) => "↑↓ move   ←→ provider   Enter pick   Esc close",
             _ => "↑↓ move   Enter pick   Esc close",
         };
-        let free_on = controller.state.free_hosted_models;
+        let free_on = controller.state.free_hosted_models();
         div()
             .w_full()
             .p(px(6.))
@@ -441,7 +441,7 @@ impl AgentSurface {
         let mut parts: Vec<String> = Vec::new();
         if !state.configured() || !state.connected() {
             parts.push("Not reachable".into());
-        } else if state.no_harness {
+        } else if state.no_harness() {
             parts.push("No harness".into());
         } else {
             match &model {
@@ -452,7 +452,7 @@ impl AgentSurface {
                 parts.push(state.effort_label(model.as_deref(), &effort));
             }
             if let Some(mode) = state.shown_mode() {
-                parts.push(agent::mode_name(&mode, &state.modes));
+                parts.push(agent::mode_name(&mode, state.modes()));
             }
         }
         div()
@@ -468,7 +468,7 @@ impl AgentSurface {
     /// and its mode, each a control that brings up the picker. Where the
     /// Agent cannot be reached there is nothing to pick, and it says so.
     pub(super) fn settings(&self, state: &agent::AgentState, compact: bool, p: Palette, cx: &mut Context<Self>) -> Div {
-        let live = match settings_line(state.configured(), state.no_harness, state.connected()) {
+        let live = match settings_line(state.configured(), state.no_harness(), state.connected()) {
             SettingsLine::Nothing => return div().flex_1(),
             SettingsLine::Status => return self.status_line(state, p),
             SettingsLine::Controls { live } => live,
@@ -554,7 +554,7 @@ impl AgentSurface {
                     .child(div().flex_none().child(icon("chevron-down", p.muted, 12.))),
             )
             .when_some(mode, |row, mode| {
-                let name = agent::mode_name(&mode, &state.modes);
+                let name = agent::mode_name(&mode, state.modes());
                 row.child(if full_access {
                     chip("agent-picker-mode", "mode")
                         .flex_none()
@@ -606,7 +606,7 @@ impl AgentSurface {
         // Use the selected harness's offered models once known, or the drawer's model list if none.
         let offered: Option<&[agent::types::ModelInfo]> = match harness_id {
             Some(id) => state.offer_models(id),
-            None => Some(state.models.as_slice()),
+            None => Some(state.models()),
         };
         let providers = agent::providers(offered.unwrap_or_default());
         let provider = self
@@ -875,7 +875,7 @@ impl AgentSurface {
                 Option<&crowbar_protocol::lever::HarnessInstanceStatus>,
                 &[agent::types::ModelInfo],
             )> = if offering.is_empty() {
-                vec![(None, state.models.as_slice())]
+                vec![(None, state.models())]
             } else {
                 offering
                     .iter()
@@ -966,11 +966,11 @@ impl AgentSurface {
             if of_provider.is_empty() {
                 let trouble = harness.and_then(|inst| instance_trouble(inst, offered.is_some()));
                 models = models.child(note(
-                    if let Some(error) = state.modes_error.clone().filter(|_| on_active) {
+                    if let Some(error) = state.modes_error().map(str::to_string).filter(|_| on_active) {
                         error
                     } else if let Some(trouble) = trouble {
                         trouble.to_string()
-                    } else if offered.is_none() || (on_active && (state.modes_loading || !state.offer_known)) {
+                    } else if offered.is_none() || (on_active && (state.modes_loading() || !state.offer_known())) {
                         "Asking the harness for its Models…".to_string()
                     } else {
                         "No Models here. Set up a harness in Lever Settings.".to_string()
@@ -1027,8 +1027,8 @@ impl AgentSurface {
         let effort = state.shown_effort();
         let levels = current
             .as_deref()
-            .and_then(|model| state.efforts.get(model))
-            .cloned()
+            .and_then(|model| state.efforts_for(model))
+            .map(<[_]>::to_vec)
             .unwrap_or_default();
         let wide = column >= 600.;
         let mut efforts = div().flex().gap(px(2.));
@@ -1074,16 +1074,16 @@ impl AgentSurface {
         }
 
         let mode = state.shown_mode();
-        let offered: Vec<(String, String)> = if state.modes.is_empty() {
+        let offered: Vec<(String, String)> = if state.modes().is_empty() {
             agent::DEFAULT_MODES
                 .iter()
-                .map(|id| (id.to_string(), agent::mode_name(id, &state.modes)))
+                .map(|id| (id.to_string(), agent::mode_name(id, state.modes())))
                 .collect()
         } else {
             state
-                .modes
+                .modes()
                 .iter()
-                .map(|m| (m.id.clone(), agent::mode_name(&m.id, &state.modes)))
+                .map(|m| (m.id.clone(), agent::mode_name(&m.id, state.modes())))
                 .collect()
         };
         let mut modes = div()

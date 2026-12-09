@@ -48,7 +48,7 @@ impl AgentController {
                         effects,
                     );
                 }
-                let known = self.state.efforts.contains_key(&model);
+                let known = self.state.has_efforts_for(&model);
                 if typed {
                     self.set_composer_text("", effects);
                 }
@@ -63,8 +63,8 @@ impl AgentController {
                     } else {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetLastPick {
                             instance: Some(instance.clone()),
-                            model: self.state.last_model.clone(),
-                            effort: self.state.last_effort.clone(),
+                            model: self.state.last_model().map(str::to_string),
+                            effort: self.state.last_effort().map(str::to_string),
                         }));
                     }
                     if !known && self.fetches.ask_efforts_once(model.clone()) {
@@ -86,7 +86,7 @@ impl AgentController {
                         effects,
                     );
                 }
-                let known = self.state.efforts.contains_key(&model);
+                let known = self.state.has_efforts_for(&model);
                 if typed {
                     self.set_composer_text("", effects);
                 }
@@ -101,8 +101,8 @@ impl AgentController {
                     } else {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetLastPick {
                             instance: self.state.last_pick_instance().map(str::to_string),
-                            model: self.state.last_model.clone(),
-                            effort: self.state.last_effort.clone(),
+                            model: self.state.last_model().map(str::to_string),
+                            effort: self.state.last_effort().map(str::to_string),
                         }));
                     }
                     if !known && self.fetches.ask_efforts_once(model.clone()) {
@@ -137,8 +137,8 @@ impl AgentController {
                     } else {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetLastPick {
                             instance: self.state.last_pick_instance().map(str::to_string),
-                            model: self.state.last_model.clone(),
-                            effort: self.state.last_effort.clone(),
+                            model: self.state.last_model().map(str::to_string),
+                            effort: self.state.last_effort().map(str::to_string),
                         }));
                     }
                 }
@@ -325,7 +325,7 @@ impl AgentController {
         });
         if let Some(tid) = thread.as_deref()
             && self.state.working()
-            && (!self.state.steering || has_queued_or_steering)
+            && (!self.state.steering() || has_queued_or_steering)
             && self.shares.has_pending_once_use(tid)
         {
             self.refuse(
@@ -338,7 +338,7 @@ impl AgentController {
         self.state.begin_sending();
         let (mode, model, effort) = if thread.is_none() {
             (
-                self.state.pending_mode.clone(),
+                self.state.pending_mode().map(str::to_string),
                 self.state.new_thread_model(),
                 self.state.new_thread_effort(),
             )
