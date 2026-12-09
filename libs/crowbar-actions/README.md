@@ -568,8 +568,9 @@ or software):
    `xtask/src/parity.rs`:
    - `surface`: the page or app name;
    - `actions`: the names of the new `ActionId` variants;
-   - `required_calls`: the production source file(s) and `crowbar_actions::...`
-     call/watcher token(s) that must remain present;
+   - `required_calls`: the production source file(s) and the function(s) each
+     must call, each by its full path. The call meets it, or the function
+     handed to the one that calls it; a `use` of it alone does not;
    - `forbidden_writes`: `(scan, forbidden_tokens)` pairs naming the
      setting filenames, lockfiles, bridge op names, or external commands that
      must not appear in production Rust code (test code and comments are not
