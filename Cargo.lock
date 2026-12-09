@@ -1701,6 +1701,7 @@ name = "crowbaros-monitor"
 version = "0.1.0"
 dependencies = [
  "crowbar-actions",
+ "crowbar-ipc",
  "crowbar-ui",
  "gpui-component",
  "gpui-kit-assets",
