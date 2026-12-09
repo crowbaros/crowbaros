@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Result, bail};
 pub(crate) use crowbar_protocol::lever::AGENT_WORKSPACE;
+use crowbar_protocol::lever::{
+    SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
+};
 use crowbar_protocol::settings_bridge;
 use serde::{Deserialize, Serialize};
 use std::{io::Read, os::unix::net::UnixStream, time::Duration};
@@ -162,22 +165,22 @@ pub(crate) enum ShareKind {
 impl ShareKind {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
-            ShareKind::Clipboard => "clipboard",
-            ShareKind::Window => "window",
-            ShareKind::Display => "display",
-            ShareKind::UseWindow => "use_window",
-            ShareKind::UseDisplay => "use_display",
+            ShareKind::Clipboard => SHARE_KIND_CLIPBOARD,
+            ShareKind::Window => SHARE_KIND_WINDOW,
+            ShareKind::Display => SHARE_KIND_DISPLAY,
+            ShareKind::UseWindow => SHARE_KIND_USE_WINDOW,
+            ShareKind::UseDisplay => SHARE_KIND_USE_DISPLAY,
         }
     }
 
     /// The kind `word` names, and `None` for a word that names none.
     pub(crate) fn from_word(word: &str) -> Option<Self> {
         match word {
-            "clipboard" => Some(ShareKind::Clipboard),
-            "window" => Some(ShareKind::Window),
-            "display" => Some(ShareKind::Display),
-            "use_window" => Some(ShareKind::UseWindow),
-            "use_display" => Some(ShareKind::UseDisplay),
+            SHARE_KIND_CLIPBOARD => Some(ShareKind::Clipboard),
+            SHARE_KIND_WINDOW => Some(ShareKind::Window),
+            SHARE_KIND_DISPLAY => Some(ShareKind::Display),
+            SHARE_KIND_USE_WINDOW => Some(ShareKind::UseWindow),
+            SHARE_KIND_USE_DISPLAY => Some(ShareKind::UseDisplay),
             _ => None,
         }
     }
@@ -739,6 +742,49 @@ impl Frames {
                 Ok(None) => return (messages, None),
                 Err(error) => return (messages, Some(error)),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod share_kind_tests {
+    use super::*;
+    use crowbar_protocol::lever::SHARE_KIND_SELECTION;
+
+    const EVERY_KIND: [(ShareKind, &str, &str); 5] = [
+        (ShareKind::Clipboard, SHARE_KIND_CLIPBOARD, "clipboard"),
+        (ShareKind::Window, SHARE_KIND_WINDOW, "window"),
+        (ShareKind::Display, SHARE_KIND_DISPLAY, "display"),
+        (ShareKind::UseWindow, SHARE_KIND_USE_WINDOW, "use_window"),
+        (ShareKind::UseDisplay, SHARE_KIND_USE_DISPLAY, "use_display"),
+    ];
+
+    #[test]
+    fn every_share_kind_writes_the_word_of_its_constant_and_reads_back() {
+        for (kind, constant, word) in EVERY_KIND {
+            assert_eq!(constant, word);
+            assert_eq!(kind.as_str(), constant);
+            assert_eq!(serde_json::to_value(kind).unwrap(), serde_json::json!(word));
+            assert_eq!(ShareKind::from_word(constant), Some(kind));
+            assert_eq!(ShareKind::from_word(kind.as_str()), Some(kind));
+        }
+    }
+
+    #[test]
+    fn a_word_that_names_no_share_kind_of_the_control_channel_reads_as_none() {
+        for word in [
+            "",
+            "terminal",
+            "Window",
+            "WINDOW",
+            " window",
+            "window ",
+            "use",
+            "use_clipboard",
+            "use-window",
+            SHARE_KIND_SELECTION,
+        ] {
+            assert_eq!(ShareKind::from_word(word), None, "{word:?}");
         }
     }
 }
