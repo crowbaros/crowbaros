@@ -570,6 +570,10 @@ class Changes(unittest.TestCase):
         self.assertIn('ci-rust-${{ hashFiles(\'Cargo.lock\') }}', text)
         self.assertIn('ci-interface-${{ hashFiles(\'Cargo.lock\'', text)
 
+    def test_what_ships_is_linted_without_the_features_a_test_turns_on(self):
+        self.assertIn('          cargo clippy --locked $args -- -D warnings\n', WORKFLOW.read_text())
+        self.assertIn('        run: cargo clippy --locked -- -D warnings\n', COMPOSITOR_WORKFLOW.read_text())
+
     def test_compositor_nested_test_runs_nested_module_only_and_caches(self):
         text = COMPOSITOR_WORKFLOW.read_text()
         self.assertIn('cargo clippy --all-targets --features nested --locked -- -D warnings', text)

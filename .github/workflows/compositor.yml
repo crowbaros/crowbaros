@@ -87,6 +87,9 @@ jobs:
       - name: Lint
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      - name: Lint what ships
+        run: cargo clippy --locked -- -D warnings
+
       - name: Lint the nested build
         run: cargo clippy --all-targets --features nested --locked -- -D warnings
 

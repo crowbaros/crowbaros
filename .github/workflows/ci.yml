@@ -241,6 +241,9 @@ jobs:
           for p in $pkgs; do args="$args -p $p"; done
           # shellcheck disable=SC2086
           cargo clippy --locked --all-targets --all-features $args -- -D warnings
+          # What ships: the libraries and programs alone, with no feature a test turns on.
+          # shellcheck disable=SC2086
+          cargo clippy --locked $args -- -D warnings
 
       - name: Test
         env:
