@@ -294,7 +294,7 @@ impl DefaultAppsPaths {
     pub(crate) fn for_user() -> Self {
         let mut desktop_dirs = Vec::new();
         if let Some(home) = std::env::var_os("HOME") {
-            desktop_dirs.push(PathBuf::from(home).join(".local/share/applications"));
+            desktop_dirs.push(crowbar_actions::apps::personal_application_dir_in(Path::new(&home)));
         }
         desktop_dirs.push(PathBuf::from("/usr/local/share/applications"));
         desktop_dirs.push(PathBuf::from("/usr/share/applications"));

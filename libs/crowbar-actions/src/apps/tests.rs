@@ -16,6 +16,19 @@ fn temp_dir() -> tempfile::TempDir {
 }
 
 #[test]
+fn the_persons_launcher_entries_are_in_one_folder_below_their_home() {
+    assert_eq!(PERSONAL_APPLICATIONS, ".local/share/applications");
+    assert_eq!(
+        personal_application_dir_in(Path::new("/home/alex")),
+        Path::new("/home/alex/.local/share/applications")
+    );
+    assert_eq!(
+        personal_application_dir_in(Path::new("")),
+        Path::new(".local/share/applications")
+    );
+}
+
+#[test]
 fn catalog_reads_system_and_personal_entries_respects_masking_locale_visibility_and_mimes() {
     let tmp = temp_dir();
     let personal = tmp.path().join("personal/.local/share/applications");

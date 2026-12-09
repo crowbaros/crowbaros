@@ -25,11 +25,19 @@ pub fn current_locale() -> String {
     raw.split(['.', '@']).next().unwrap_or("en_US").to_string()
 }
 
+/// The person's folder of launcher entries, as a path below their home.
+pub const PERSONAL_APPLICATIONS: &str = ".local/share/applications";
+
+/// The person's folder of launcher entries in the home `home`.
+pub fn personal_application_dir_in(home: &Path) -> PathBuf {
+    home.join(PERSONAL_APPLICATIONS)
+}
+
 /// The person's `applications` directory, `~/.local/share/applications`, if
 /// `HOME` is an absolute path. `XDG_DATA_HOME` is not read: Base's launcher
 /// service reads the person's entries for the shell from this folder alone.
 pub fn personal_application_dir() -> Option<PathBuf> {
-    personal_home_dir().map(|home| home.join(".local/share/applications"))
+    personal_home_dir().map(|home| personal_application_dir_in(&home))
 }
 
 /// System XDG `applications` directories (`$XDG_DATA_DIRS`, defaulting to
@@ -114,7 +122,7 @@ pub fn read_personal_entry_text(root: &Path, relative_path: &Path, owner_uid: u3
 
 fn split_personal_dir(dir: &Path) -> Option<(PathBuf, PathBuf)> {
     // Peel all 3 segments under <home> so symlinks on .local/share/applications are all refused (matching crowbar-launcher).
-    let rel_std = Path::new(".local/share/applications");
+    let rel_std = Path::new(PERSONAL_APPLICATIONS);
     if dir.ends_with(rel_std)
         && let Some(home) = dir.parent().and_then(Path::parent).and_then(Path::parent)
         && !home.as_os_str().is_empty()

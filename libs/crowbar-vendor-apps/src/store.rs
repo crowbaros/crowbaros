@@ -72,7 +72,7 @@ impl Home {
 
     /// `~/.local/share/applications`, where an app's launcher entry goes.
     pub(crate) fn applications(&self) -> PathBuf {
-        self.home.join(".local/share/applications")
+        crowbar_actions::apps::personal_application_dir_in(&self.home)
     }
 
     /// `~/.local/share/icons`, where an app's icons go.

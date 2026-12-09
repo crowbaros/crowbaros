@@ -47,7 +47,7 @@ const MAX_ICON_LOOKUPS: usize = 512;
 /// How many launcher entries of a folder are listed, at most, before sorting.
 const MAX_LISTED: usize = 4096;
 /// The person's folder of launcher entries, in their home.
-const APPLICATIONS: &str = ".local/share/applications";
+const APPLICATIONS: &str = actions_apps::PERSONAL_APPLICATIONS;
 
 /// Draws a PNG, or an SVG when the flag says so, into the icon square.
 type Draw = fn(&[u8], bool) -> Option<Vec<u8>>;
