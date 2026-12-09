@@ -18,12 +18,23 @@ use crate::{
 
 /// Each directory and struct whose fields [`FIELD_USERS`] counts the users
 /// of: a struct with many fields that the modules directly inside the
-/// directory extend.
+/// directory extend. A struct with `impl` blocks in [`WIDELY_EXTENDED`] or
+/// more of the modules directly inside one directory must be here, at that
+/// directory or one above it.
 const FIELD_REACH: &[(&str, &str)] = &[
+    ("apps/lever-settings/src/state", "LeverSettingsState"),
     ("apps/shell/src/agent/controller", "AgentController"),
+    ("apps/shell/src/agent/controller/shares", "Shares"),
+    ("apps/shell/src/agent/state", "AgentState"),
+    ("apps/shell/src/drawer", "AgentSurface"),
     ("compositor/src", "State"),
     ("lever/src/service", "Service"),
+    ("lever/src/store", "Store"),
 ];
+
+/// How many of the modules directly inside one directory hold `impl` blocks
+/// of a struct before [`FIELD_REACH`] must name it.
+const WIDELY_EXTENDED: usize = 4;
 
 const KNOTS_FILE: &str = "xtask/src/struct_knots.rs";
 const FIELDS_FILE: &str = "xtask/src/field_users.rs";
@@ -41,11 +52,10 @@ type KnotRows = BTreeSet<(String, String, String)>;
 pub(crate) fn check_shared_structs(repo_root: &Path, member_manifests: &[PathBuf], errors: &mut Vec<String>) {
     match crate_sources(repo_root, member_manifests) {
         Ok(crates) => {
-            let shared: Vec<SharedType> = crates
-                .iter()
-                .flat_map(|(src_dir, files)| shared_types(src_dir, files))
-                .collect();
+            let crates = read_crates(&crates);
+            let shared: Vec<SharedType> = crates.iter().flat_map(shared_among).collect();
             errors.extend(struct_knot_errors(&shared, SHARED_STRUCT_KNOTS));
+            errors.extend(unlisted_reach_errors(&crates, FIELD_REACH));
             let (users, missing) = field_users(&crates, FIELD_REACH);
             errors.extend(missing);
             errors.extend(field_reach_errors(&users, FIELD_USERS));
@@ -101,7 +111,8 @@ pub(crate) fn ratchet_source(
             Ok((KNOTS_FILE, knots_source(&rows)))
         }
         Ratchet::FieldUsers => {
-            let (mut rows, _) = field_users(&crate_sources(repo_root, member_manifests)?, FIELD_REACH);
+            let crates = read_crates(&crate_sources(repo_root, member_manifests)?);
+            let (mut rows, _) = field_users(&crates, FIELD_REACH);
             if pruned {
                 rows.retain(|(dir, type_name, field, module)| {
                     FIELD_USERS.contains(&(dir.as_str(), type_name.as_str(), field.as_str(), module.as_str()))
@@ -256,7 +267,7 @@ fn modules_of<'a>(src_dir: &'a str, path: &'a str, files: &[(String, String)]) -
 }
 
 /// What the code of one module holds of one type, outside tests.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct ModuleUse {
     /// Whether the module holds an `impl` block of the type.
     extends: bool,
@@ -889,6 +900,35 @@ fn declared_under<'a>(here: &[String], module: &[String], declarations: &[Declar
 /// A directory, the name of a type, and the file that declares the type.
 type TypeInDirectory = (String, String, String);
 
+/// What the code of one crate holds of the types it declares.
+struct CrateTypes {
+    /// For the crate's `src` and each directory under it, and for each
+    /// type, what each module directly inside the directory holds of it.
+    uses: BTreeMap<TypeInDirectory, BTreeMap<String, ModuleUse>>,
+    /// The fields each struct declares with names, by the struct's name and
+    /// the file that declares it.
+    fields: BTreeMap<(String, String), BTreeSet<String>>,
+}
+
+impl CrateTypes {
+    /// The fields of the struct `key` is of that `module` names.
+    fn named_by<'a>(&'a self, key: &TypeInDirectory, module: &'a ModuleUse) -> impl Iterator<Item = &'a String> {
+        let (_, type_name, declared_in) = key;
+        self.fields
+            .get(&(type_name.clone(), declared_in.clone()))
+            .into_iter()
+            .flat_map(|fields| fields.intersection(&module.names))
+    }
+}
+
+/// Each crate's `src` directory with what its code holds of its types.
+fn read_crates(crates: &[(String, Sources)]) -> Vec<(String, CrateTypes)> {
+    crates
+        .iter()
+        .map(|(src_dir, files)| (src_dir.clone(), read_types(src_dir, files)))
+        .collect()
+}
+
 /// For `src_dir` and each directory under it, and for each type the crate
 /// declares, what each module directly inside the directory holds of the
 /// type, as [`FileReader::read`] finds it. Two types of one name are told
@@ -896,19 +936,21 @@ type TypeInDirectory = (String, String, String);
 /// is of that file's type, and any other is of the type [`declaring_file`]
 /// finds. A type from another crate, or one no file can be found for, is
 /// left out.
-fn uses_by_directory(
-    src_dir: &str,
-    files: &[(String, String)],
-) -> BTreeMap<TypeInDirectory, BTreeMap<String, ModuleUse>> {
+fn read_types(src_dir: &str, files: &[(String, String)]) -> CrateTypes {
     let sources = files;
     let files = read_code(files);
     let mut declarations: BTreeMap<&str, Vec<Declaration<'_>>> = BTreeMap::new();
+    let mut fields = BTreeMap::new();
     for file in files.iter().filter(|file| !file.test_only) {
         for type_name in declared_types(&file.code) {
             declarations
                 .entry(type_name)
                 .or_default()
                 .push((module_path(src_dir, file.path), file.path.as_str()));
+            let declared: BTreeSet<String> = struct_fields(&file.code, type_name).into_iter().collect();
+            if !declared.is_empty() {
+                fields.insert((type_name.to_owned(), file.path.clone()), declared);
+            }
         }
     }
     let mut found: BTreeMap<TypeInDirectory, BTreeMap<String, ModuleUse>> = BTreeMap::new();
@@ -925,7 +967,7 @@ fn uses_by_directory(
             }
         }
     }
-    found
+    CrateTypes { uses: found, fields }
 }
 
 /// A type with `impl` blocks, its own or a trait's, in two or more of the
@@ -948,12 +990,17 @@ impl SharedType {
 /// Every type the modules of one crate share, at each directory of its
 /// sources.
 fn shared_types(src_dir: &str, files: &[(String, String)]) -> Vec<SharedType> {
-    uses_by_directory(src_dir, files)
-        .into_iter()
+    shared_among(&(src_dir.to_owned(), read_types(src_dir, files)))
+}
+
+fn shared_among((_, types): &(String, CrateTypes)) -> Vec<SharedType> {
+    types
+        .uses
+        .iter()
         .map(|((dir, type_name, _), modules)| SharedType {
-            dir,
-            type_name,
-            modules,
+            dir: dir.clone(),
+            type_name: type_name.clone(),
+            modules: modules.clone(),
         })
         .filter(|found| found.extended_by() > 1)
         .collect()
@@ -1058,26 +1105,18 @@ fn rows_text(count: usize) -> String {
 /// value of the struct, as [`FileReader::read`] finds it; and an error for
 /// each entry of `reach` no module directly inside its directory names a
 /// field of.
-fn field_users(crates: &[(String, Sources)], reach: &[(&str, &str)]) -> (FieldRows, Vec<String>) {
+fn field_users(crates: &[(String, CrateTypes)], reach: &[(&str, &str)]) -> (FieldRows, Vec<String>) {
     let mut users = FieldRows::new();
     let mut missing = Vec::new();
     for &(dir, type_name) in reach {
         let before = users.len();
-        let inside =
-            |src_dir: &str| dir == src_dir || dir.strip_prefix(src_dir).is_some_and(|rest| rest.starts_with('/'));
-        for (src_dir, files) in crates.iter().filter(|(src_dir, _)| inside(src_dir)) {
-            let code = read_code(files);
-            for ((in_dir, named, declared_in), blocks) in uses_by_directory(src_dir, files) {
-                if in_dir != dir || named != type_name {
+        for (_, types) in crates.iter().filter(|(src_dir, _)| is_at_or_under(dir, src_dir)) {
+            for (key, blocks) in &types.uses {
+                if key.0 != dir || key.1 != type_name {
                     continue;
                 }
-                let fields: BTreeSet<String> = code
-                    .iter()
-                    .filter(|file| *file.path == declared_in)
-                    .flat_map(|file| struct_fields(&file.code, type_name))
-                    .collect();
                 for (module, found) in blocks {
-                    for field in fields.intersection(&found.names) {
+                    for field in types.named_by(key, found) {
                         users.insert((dir.to_owned(), type_name.to_owned(), field.clone(), module.clone()));
                     }
                 }
@@ -1090,6 +1129,47 @@ fn field_users(crates: &[(String, Sources)], reach: &[(&str, &str)]) -> (FieldRo
         }
     }
     (users, missing)
+}
+
+/// Whether `dir` is `above` or a directory under it.
+fn is_at_or_under(dir: &str, above: &str) -> bool {
+    dir.strip_prefix(above)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// An error for each struct with `impl` blocks in [`WIDELY_EXTENDED`] or
+/// more of the modules directly inside one directory, and a field one of
+/// them names, that `reach` names neither at that directory nor at one
+/// above it. A struct extended that widely in several directories, one
+/// under another, is named once, at the outermost.
+fn unlisted_reach_errors(crates: &[(String, CrateTypes)], reach: &[(&str, &str)]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (_, types) in crates {
+        let mut unlisted: Vec<(&TypeInDirectory, usize)> = Vec::new();
+        for (key, modules) in &types.uses {
+            let (dir, type_name, declared_in) = key;
+            let extended_by = modules.values().filter(|used| used.extends).count();
+            let listed = reach
+                .iter()
+                .any(|&(listed_dir, listed_type)| listed_type == type_name && is_at_or_under(dir, listed_dir));
+            let outermost = !unlisted.iter().any(|((above, named, declared), _)| {
+                named == type_name && declared == declared_in && is_at_or_under(dir, above)
+            });
+            if extended_by >= WIDELY_EXTENDED
+                && !listed
+                && outermost
+                && modules.values().any(|used| types.named_by(key, used).next().is_some())
+            {
+                unlisted.push((key, extended_by));
+            }
+        }
+        for ((dir, type_name, _), extended_by) in unlisted {
+            errors.push(format!(
+                "{dir}: `{type_name}` has `impl` blocks in {extended_by} of the modules directly inside, and FIELD_REACH names it neither there nor in a directory above: add `(\"{dir}\", \"{type_name}\")` to FIELD_REACH in xtask/src/structs.rs, then print {FIELDS_FILE} again with `cargo run -p xtask -- fields`"
+            ));
+        }
+    }
+    errors
 }
 
 fn struct_fields(tokens: &[Token], type_name: &str) -> Vec<String> {
@@ -1760,7 +1840,7 @@ mod tests {
                     ),
                 ]
             );
-            let crates = [("lever/src".to_owned(), sources(&files))];
+            let crates = read_crates(&[("lever/src".to_owned(), sources(&files))]);
             let (users, missing) = field_users(&crates, &[("lever/src", "Service")]);
             assert_eq!(missing, Vec::<String>::new());
             assert_eq!(
@@ -1810,12 +1890,92 @@ mod tests {
         assert_eq!(named(&files), ["turns in service"]);
     }
 
+    #[test]
+    fn a_struct_extended_by_four_modules_of_a_directory_must_have_its_field_users_listed() {
+        const OWN: &str = concat!(
+            "mod queue;\nmod turns;\nmod titles;\nmod shares;\n",
+            "pub struct Service {\n    store: Store,\n    turns: u8,\n}\n",
+            "pub enum Phase {\n    Idle,\n    Busy { turns: u8 },\n}\n",
+            "pub struct Sealed {\n    turns: u8,\n}\n",
+            "pub struct Handle(u8);\n",
+        );
+        const EXTENDS: &str = concat!(
+            "impl Service {\n    fn NAME(&mut self) { self.turns += 1; }\n}\n",
+            "impl Phase {\n    fn NAME(&self) { self.turns; }\n}\n",
+            "impl Sealed {\n    fn NAME(&self) {}\n}\n",
+            "impl Handle {\n    fn NAME(&self) { self.turns; }\n}\n",
+        );
+        let extends = |name: &str| EXTENDS.replace("NAME", name);
+        let (queue, turns, titles, shares) = (
+            extends("enqueue"),
+            extends("next"),
+            extends("retitle"),
+            extends("attach"),
+        );
+        let files = [
+            ("lever/src/lib.rs", "mod service;\n"),
+            ("lever/src/service/mod.rs", OWN),
+            ("lever/src/service/queue.rs", queue.as_str()),
+            ("lever/src/service/turns.rs", turns.as_str()),
+            ("lever/src/service/titles.rs", titles.as_str()),
+            ("lever/src/service/shares.rs", shares.as_str()),
+        ];
+        let unlisted = |files: &[(&str, &str)], reach: &[(&str, &str)]| {
+            unlisted_reach_errors(&read_crates(&[("lever/src".to_owned(), sources(files))]), reach)
+        };
+        assert_eq!(
+            unlisted(&files, &[]),
+            [
+                "lever/src/service: `Service` has `impl` blocks in 4 of the modules directly inside, and FIELD_REACH names it neither there nor in a directory above: add `(\"lever/src/service\", \"Service\")` to FIELD_REACH in xtask/src/structs.rs, then print xtask/src/field_users.rs again with `cargo run -p xtask -- fields`"
+            ]
+        );
+        assert_eq!(
+            unlisted(&files, &[("lever/src/service", "Service")]),
+            Vec::<String>::new()
+        );
+        assert_eq!(unlisted(&files, &[("lever/src", "Service")]), Vec::<String>::new());
+        assert_eq!(unlisted(&files, &[("lever/src/serv", "Service")]).len(), 1);
+        assert_eq!(unlisted(&files, &[("lever/src/service/queue", "Service")]).len(), 1);
+        assert_eq!(unlisted(&files, &[("lever/src/service", "Sealed")]).len(), 1);
+        assert_eq!(unlisted(&files[..5], &[]), Vec::<String>::new());
+
+        let nested = [
+            (
+                "lever/src/lib.rs",
+                "mod service;\npub struct Service {\n    turns: u8,\n}\n",
+            ),
+            (
+                "lever/src/service/mod.rs",
+                "mod queue;\nmod turns;\nmod titles;\nmod shares;\nmod deep;\n",
+            ),
+            files[2],
+            files[3],
+            files[4],
+            files[5],
+            ("lever/src/service/deep/mod.rs", "mod a;\nmod b;\nmod c;\nmod d;\n"),
+            ("lever/src/service/deep/a.rs", queue.as_str()),
+            ("lever/src/service/deep/b.rs", turns.as_str()),
+            ("lever/src/service/deep/c.rs", titles.as_str()),
+            ("lever/src/service/deep/d.rs", shares.as_str()),
+        ];
+        let errors = unlisted(&nested, &[]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with("lever/src/service: `Service` has `impl` blocks in 5 of the modules"),
+            "{errors:?}"
+        );
+        assert_eq!(unlisted(&nested, &[("lever/src", "Service")]), Vec::<String>::new());
+        let errors = unlisted(&nested, &[("lever/src/service/deep", "Service")]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].starts_with("lever/src/service: `Service`"), "{errors:?}");
+    }
+
     fn reach(files: &[(&str, &str)], listed: &[(&str, &str)]) -> Vec<String> {
         let listed: Vec<(&str, &str, &str, &str)> = listed
             .iter()
             .map(|&(field, module)| ("lever/src/service", "Service", field, module))
             .collect();
-        let crates = [("lever/src".to_owned(), sources(files))];
+        let crates = read_crates(&[("lever/src".to_owned(), sources(files))]);
         let (users, missing) = field_users(&crates, &[("lever/src/service", "Service")]);
         assert_eq!(missing, Vec::<String>::new());
         field_reach_errors(&users, &listed)
@@ -1864,7 +2024,7 @@ mod tests {
     }
 
     fn named(files: &[(&str, &str)]) -> Vec<String> {
-        let crates = [("lever/src".to_owned(), sources(files))];
+        let crates = read_crates(&[("lever/src".to_owned(), sources(files))]);
         let (users, _) = field_users(&crates, &[("lever/src/service", "Service")]);
         users
             .into_iter()
@@ -2116,6 +2276,7 @@ mod tests {
                 ]),
             ),
         ];
+        let crates = read_crates(&crates);
         let reach = [("compositor/src", "State"), ("lever/src/service", "Service")];
         let (users, missing) = field_users(&crates, &reach);
         assert_eq!(missing, Vec::<String>::new());
