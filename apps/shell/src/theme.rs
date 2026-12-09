@@ -26,20 +26,22 @@ pub(crate) fn before_any_is_read() -> Preferences {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
-    pub(crate) canvas: u32,
-    pub(crate) surface: u32,
-    pub(crate) text: u32,
-    pub(crate) muted: u32,
-    pub(crate) line: u32,
-    pub(crate) accent: u32,
-    pub(crate) on_accent: u32,
-    pub(crate) focus: u32,
-    surface_elevated: u32,
-    danger: u32,
-    warning: u32,
-    success: u32,
+    pub(crate) ui: crowbar_ui::UiPalette,
     ansi: [u32; 16],
-    is_dark: bool,
+}
+
+impl std::ops::Deref for Palette {
+    type Target = crowbar_ui::UiPalette;
+
+    fn deref(&self) -> &Self::Target {
+        &self.ui
+    }
+}
+
+impl std::ops::DerefMut for Palette {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.ui
+    }
 }
 
 impl Palette {
@@ -47,20 +49,8 @@ impl Palette {
         let is_dark =
             crowbar_theme::contrast_ratio(0xffffff, c.canvas) >= crowbar_theme::contrast_ratio(0x000000, c.canvas);
         Self {
-            canvas: c.canvas,
-            surface: c.surface,
-            text: c.text,
-            muted: c.muted,
-            line: c.line,
-            accent: c.accent,
-            on_accent: c.on_accent,
-            focus: c.focus,
-            surface_elevated: c.surface_elevated,
-            danger: c.danger,
-            warning: c.warning,
-            success: c.success,
+            ui: crowbar_ui::UiPalette::from_colors(c, is_dark),
             ansi: c.ansi,
-            is_dark,
         }
     }
 
@@ -74,23 +64,23 @@ impl Palette {
 
     /// A surface raised over `surface`: a list above the message box.
     pub(crate) fn elevated(&self) -> u32 {
-        self.surface_elevated
+        self.ui.surface_elevated
     }
 
     pub(crate) fn danger(&self) -> u32 {
-        self.danger
+        self.ui.danger
     }
 
     pub(crate) fn warning(&self) -> u32 {
-        self.warning
+        self.ui.warning
     }
 
     pub(crate) fn success(&self) -> u32 {
-        self.success
+        self.ui.success
     }
 
     pub(crate) fn is_dark(&self) -> bool {
-        self.is_dark
+        self.ui.is_dark
     }
 
     /// One of the theme's eight terminal colours, as a terminal numbers
@@ -100,21 +90,7 @@ impl Palette {
     }
 
     pub(crate) fn to_ui_palette(self) -> crowbar_ui::UiPalette {
-        crowbar_ui::UiPalette {
-            canvas: self.canvas,
-            surface: self.surface,
-            surface_elevated: self.surface_elevated,
-            text: self.text,
-            muted: self.muted,
-            line: self.line,
-            accent: self.accent,
-            on_accent: self.on_accent,
-            focus: self.focus,
-            danger: self.danger,
-            warning: self.warning,
-            success: self.success,
-            is_dark: self.is_dark,
-        }
+        self.ui
     }
 }
 
@@ -177,5 +153,58 @@ mod tests {
         .to_ui_palette();
         let expected = crowbar_ui::UiPalette::from_theme(&crowbar_theme::builtin::nullkeel_light());
         assert_eq!(light, expected);
+    }
+
+    #[test]
+    fn palette_preserves_every_colour_across_builtin_themes_and_studio() {
+        let mut cases: Vec<(String, crowbar_theme::ThemeColors, bool)> = crowbar_theme::builtin::builtin_themes()
+            .into_iter()
+            .map(|theme| {
+                let dark = theme.appearance.is_dark();
+                (theme.id, theme.colors, dark)
+            })
+            .collect();
+        cases.push((
+            String::from("studio-neutral"),
+            crowbar_theme::ThemeColors::studio_neutral(),
+            true,
+        ));
+
+        for (id, colors, expected_dark) in cases {
+            let p = Palette::from_colors(&colors);
+            assert_eq!(p.canvas, colors.canvas, "{id} canvas");
+            assert_eq!(p.surface, colors.surface, "{id} surface");
+            assert_eq!(p.elevated(), colors.surface_elevated, "{id} surface_elevated");
+            assert_eq!(p.text, colors.text, "{id} text");
+            assert_eq!(p.muted, colors.muted, "{id} muted");
+            assert_eq!(p.line, colors.line, "{id} line");
+            assert_eq!(p.accent, colors.accent, "{id} accent");
+            assert_eq!(p.on_accent, colors.on_accent, "{id} on_accent");
+            assert_eq!(p.focus, colors.focus, "{id} focus");
+            assert_eq!(p.danger(), colors.danger, "{id} danger");
+            assert_eq!(p.warning(), colors.warning, "{id} warning");
+            assert_eq!(p.success(), colors.success, "{id} success");
+            assert_eq!(p.is_dark(), expected_dark, "{id} is_dark");
+            for (idx, &expected_ansi) in colors.ansi.iter().enumerate().take(8) {
+                assert_eq!(p.terminal(idx), expected_ansi, "{id} ansi[{idx}]");
+                assert_eq!(p.terminal(idx + 8), expected_ansi, "{id} ansi[{idx}] wrap");
+            }
+            assert_eq!(
+                p.to_ui_palette(),
+                crowbar_ui::UiPalette::from_colors(&colors, expected_dark),
+                "{id} to_ui_palette"
+            );
+        }
+
+        let mid_dark = crowbar_theme::ThemeColors {
+            canvas: 0x707070,
+            ..crowbar_theme::ThemeColors::studio_neutral()
+        };
+        assert!(Palette::from_colors(&mid_dark).is_dark());
+        let mid_light = crowbar_theme::ThemeColors {
+            canvas: 0x808080,
+            ..crowbar_theme::ThemeColors::studio_neutral()
+        };
+        assert!(!Palette::from_colors(&mid_light).is_dark());
     }
 }
