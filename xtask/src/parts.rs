@@ -34,8 +34,43 @@ use crate::source::{Token, group_end, read_code, read_sources, spells};
 const PART_STATE: &[(&str, &str, &str)] = &[
     (
         "compositor/src/model",
+        "Agent",
+        "which output the Agent was summoned on, whether it awaits the keyboard, and what held focus before it are updated together on summon, focus, and unfocus",
+    ),
+    (
+        "compositor/src/model",
+        "AgentOpsState",
+        "which clients watch context and ops, which holds each was told of, and the hold timer stay in step so a hold is ended once when a watcher or window goes",
+    ),
+    (
+        "compositor/src/model",
+        "AgentWorkspaces",
+        "the Agent's workspaces, their unique IDs, and which one the person is visiting are kept together so no visit names a workspace that is gone",
+    ),
+    (
+        "compositor/src/model",
         "Asks",
         "who is asked, in what order, and how long the person has looked decide whether root runs an act; a field changed from outside could answer an ask the person never saw",
+    ),
+    (
+        "compositor/src/model",
+        "Clipboard",
+        "who keeps clipboard history, its bounded items, and any selection capture with its fd and timer stay together so history clears and timers cancel when the owner leaves",
+    ),
+    (
+        "compositor/src/model",
+        "Controls",
+        "the shell and unlock-authority listeners, their connections, and connection IDs are tracked together so peer counts and output queues stay accurate",
+    ),
+    (
+        "compositor/src/model",
+        "DataDevices",
+        "data sources, offers, the current selection, and any active drag stay in step with their allocating counters and client cleanup",
+    ),
+    (
+        "compositor/src/model",
+        "HumanHolds",
+        "which app processes have active human presses and quiet deadlines decide when Agent input is held; only the person's own presses and releases may change them",
     ),
     (
         "compositor/src/model",
@@ -51,6 +86,11 @@ const PART_STATE: &[(&str, &str, &str)] = &[
         "compositor/src/model",
         "Shares",
         "what the person has let the Agent see, once or always, and under which session of the Agent, is the grant itself; only the steps that record the person's yes may add one",
+    ),
+    (
+        "compositor/src/model",
+        "ThreadSockets",
+        "the per-thread Wayland socket directory, allowed peer UID, and live thread sockets stay together so stale sockets are cleaned up and no thread socket outlives its owner",
     ),
     (
         "compositor/src/model",
@@ -94,8 +134,48 @@ const PART_STATE: &[(&str, &str, &str)] = &[
     ),
     (
         "lever/src/service",
+        "LaterWaits",
+        "live waits, their process descriptors, pending wakeups, retry deadlines, and stopped threads are coordinated inside the later-waits part alone",
+    ),
+    (
+        "lever/src/service",
+        "McpTools",
+        "each thread's MCP auth token and session mapping are issued and cleared together so no tool call crosses threads",
+    ),
+    (
+        "lever/src/service",
+        "PendingActions",
+        "background OS action workers, their wake pipe, and cancellation flags are tracked together so stopping a turn or dropping the service cancels active workers",
+    ),
+    (
+        "lever/src/service",
+        "RootAskCoordinator",
+        "pending root acts, their root-helper connections, in-turn deadlines, and wake channel stay together so Stop or drop withdraws every open ask",
+    ),
+    (
+        "lever/src/service",
+        "ShareLedger",
+        "waiting share cards, queued share payloads, pending audits, and turn fingerprints stay together so raw clipboard or selection text never leaks into SQLite",
+    ),
+    (
+        "lever/src/service",
         "TerminalReadTracker",
         "the terminal read in flight and the ones that wait are answered in order, by the terminal reads alone",
+    ),
+    (
+        "lever/src/service",
+        "TitleCoordinator",
+        "in-flight title runs, queued asks, and deadlines are scheduled together so at most two runs execute and unwanted runs are discarded cleanly",
+    ),
+    (
+        "lever/src/service",
+        "TreeBridgeState",
+        "the tree bridge worker handle and its bus factory are started and cleared together on Fulcrum reconnect",
+    ),
+    (
+        "lever/src/service",
+        "TurnTracker",
+        "active turns, subagents, waiting requests, pending steers, redactors, and desktop-context sequence floors stay in step through the turns part alone",
     ),
     (
         "lever/src/service",
@@ -109,7 +189,13 @@ const PART_STATE: &[(&str, &str, &str)] = &[
 /// here is checked as one of [`PART_STATE`] is, and must fail: one whose
 /// every field stays inside its part moves to [`PART_STATE`], so the list
 /// can only shrink.
-const PART_STATE_STILL_OPEN: &[(&str, &str)] = &[];
+const PART_STATE_STILL_OPEN: &[(&str, &str)] = &[
+    ("apps/shell/src/agent", "AgentState"),
+    ("compositor/src/model", "AgentInput"),
+    ("compositor/src/model", "Captures"),
+    ("compositor/src/model", "Seat"),
+    ("lever/src/service", "WriteBehindJournal"),
+];
 
 pub(crate) fn check_part_state(repo_root: &Path, errors: &mut Vec<String>) {
     let directories: BTreeSet<&str> = PART_STATE
@@ -712,6 +798,43 @@ mod tests {
             part_state_errors(&closed, &[], &[(service, "HarnessSlots")]),
             [
                 "PART_STATE_STILL_OPEN lists `HarnessSlots` in `lever/src/service`, but no file under `lever/src/service` declares a struct `HarnessSlots`"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_part_in_another_crate_is_checked_from_its_parent_directory() {
+        let agent = "apps/shell/src/agent";
+        let files = |fields: &str| {
+            sources(&[
+                ("apps/shell/src/agent/mod.rs", "pub(crate) mod state;\n"),
+                (
+                    "apps/shell/src/agent/state/mod.rs",
+                    &format!("mod events;\npub(crate) struct AgentState {{\n{fields}}}\n"),
+                ),
+                ("apps/shell/src/agent/state/events.rs", "impl super::AgentState {}\n"),
+            ])
+        };
+        let open = files("    pub(crate) list_view: bool,\n    connected: bool,\n");
+        assert_eq!(
+            part_state_errors(&open, &[], &[(agent, "AgentState")]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            part_state_errors(&open, &[(agent, "AgentState", WHY)], &[]),
+            [
+                "apps/shell/src/agent/state/mod.rs: `AgentState` keeps `list_view` as `pub(crate)`, which lets a module outside `apps/shell/src/agent/state` name it: what a part keeps is its own, so keep the field to the part and give the others a method"
+            ]
+        );
+        let closed = files("    list_view: bool,\n    pub(in crate::agent::state) connected: bool,\n");
+        assert_eq!(
+            part_state_errors(&closed, &[(agent, "AgentState", WHY)], &[]),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            part_state_errors(&closed, &[], &[(agent, "AgentState")]),
+            [
+                "PART_STATE_STILL_OPEN lists `AgentState` in `apps/shell/src/agent`, and every field of it stays inside its part now: move it to PART_STATE, with why what it keeps is its own"
             ]
         );
     }
