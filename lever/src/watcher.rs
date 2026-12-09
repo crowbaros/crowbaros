@@ -7,8 +7,7 @@
 //! directory and automatically promotes the watch as directories are created (or
 //! re-arms on an ancestor if a watched directory is removed).
 
-use crowbar_fs::inotify::{ANCESTOR_MASK, Inotify, deepest_existing_dir};
-use std::collections::HashMap;
+use crowbar_fs::dir_watcher::{DirWatcher, Target};
 use std::io;
 use std::os::fd::RawFd;
 use std::path::PathBuf;
@@ -38,20 +37,9 @@ impl WatchSpec {
     }
 }
 
-struct TargetState {
-    spec: WatchSpec,
-    /// Currently watched path (either `spec.dir` or its deepest existing ancestor).
-    watched_path: Option<PathBuf>,
-    /// True when `watched_path == Some(spec.dir)`.
-    at_target: bool,
-}
-
 /// Non-blocking Linux `inotify` watcher usable directly in `poll(2)`.
 pub struct StoreWatcher {
-    inotify: Inotify,
-    targets: Vec<TargetState>,
-    /// Maps an active `inotify` watch descriptor to the target indices using it.
-    by_wd: HashMap<i32, Vec<usize>>,
+    watcher: DirWatcher,
 }
 
 /// What changes a store. Closing a file written to is not watched: every
@@ -67,133 +55,25 @@ impl StoreWatcher {
         if specs.is_empty() {
             return Ok(None);
         }
-        let inotify = Inotify::new()?;
         let targets = specs
             .into_iter()
-            .map(|spec| TargetState {
-                spec,
-                watched_path: None,
-                at_target: false,
+            .map(|spec| Target {
+                dir: spec.dir,
+                filenames: spec.filenames,
             })
             .collect();
-        let mut watcher = Self {
-            inotify,
-            targets,
-            by_wd: HashMap::new(),
-        };
-        let _ = watcher.rearm_all();
-        Ok(Some(watcher))
+        let (watcher, _) = DirWatcher::replacing(targets, TARGET_MASK)?;
+        Ok(Some(Self { watcher }))
     }
 
     pub fn fd(&self) -> RawFd {
-        self.inotify.raw_fd()
+        self.watcher.raw_fd()
     }
 
     /// Drains all pending `inotify` events and returns `true` if any watched
     /// store changed (or a watched directory was newly created).
     pub fn drain_changed(&mut self) -> bool {
-        let mut changed = false;
-        let mut needs_rearm = false;
-
-        loop {
-            let batch = self.inotify.read(64 * 1024);
-            if batch.overflowed {
-                changed = true;
-                needs_rearm = true;
-            }
-            for event in &batch.events {
-                let Some(indices) = self.by_wd.get(&event.wd) else {
-                    continue;
-                };
-                for &idx in indices {
-                    let target = &self.targets[idx];
-                    let reaction = event.reaction(target.at_target, &target.spec.filenames);
-                    changed |= reaction.changed;
-                    needs_rearm |= reaction.rearm;
-                }
-            }
-            if !batch.more {
-                break;
-            }
-        }
-
-        if needs_rearm && self.rearm_all() {
-            changed = true;
-        }
-        changed
-    }
-
-    /// Ensures every target watches either its exact directory or the deepest
-    /// existing ancestor. Returns `true` if any target promoted to its exact
-    /// directory (which may already contain newly-created store files).
-    ///
-    /// Loops until the deepest existing directory after the watch is added
-    /// matches what was watched, closing the TOCTOU window where a nested
-    /// child directory is created between `deepest_existing_dir` and the
-    /// watch being added on its parent.
-    fn rearm_all(&mut self) -> bool {
-        let mut promoted = false;
-        for _ in 0..16 {
-            let mut desired: Vec<(usize, PathBuf, bool)> = Vec::with_capacity(self.targets.len());
-            for (idx, target) in self.targets.iter().enumerate() {
-                if let Some((path, at_target)) = deepest_existing_dir(&target.spec.dir) {
-                    desired.push((idx, path, at_target));
-                }
-            }
-
-            let mut new_wds: HashMap<PathBuf, (libc::c_int, u32)> = HashMap::new();
-            for &(idx, ref path, at_target) in &desired {
-                let mask = if at_target { TARGET_MASK } else { ANCESTOR_MASK };
-                let entry = new_wds.entry(path.clone()).or_insert((-1, 0));
-                entry.1 |= mask;
-                if at_target && !self.targets[idx].at_target {
-                    promoted = true;
-                }
-            }
-
-            let old_wds: Vec<libc::c_int> = self.by_wd.keys().copied().collect();
-            let mut active_wds: HashMap<libc::c_int, Vec<usize>> = HashMap::new();
-
-            for (path, (wd_slot, mask)) in &mut new_wds {
-                if let Ok(wd) = self.inotify.add_watch(path, *mask) {
-                    *wd_slot = wd;
-                }
-            }
-
-            for target in &mut self.targets {
-                target.watched_path = None;
-                target.at_target = false;
-            }
-
-            for (idx, path, at_target) in desired {
-                if let Some(&(wd, _)) = new_wds.get(&path)
-                    && wd >= 0
-                {
-                    let target = &mut self.targets[idx];
-                    target.watched_path = Some(path);
-                    target.at_target = at_target;
-                    active_wds.entry(wd).or_default().push(idx);
-                }
-            }
-
-            for old_wd in old_wds {
-                if !active_wds.contains_key(&old_wd) {
-                    self.inotify.rm_watch(old_wd);
-                }
-            }
-
-            self.by_wd = active_wds;
-
-            // Re-check deepest existing dir after adding watches to close the creation TOCTOU window.
-            let settled = self.targets.iter().all(|t| {
-                let current = deepest_existing_dir(&t.spec.dir).map(|(p, _)| p);
-                current == t.watched_path
-            });
-            if settled {
-                break;
-            }
-        }
-        promoted
+        self.watcher.drain().changed
     }
 }
 
@@ -262,12 +142,12 @@ mod tests {
             drop(held);
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while watcher.targets[0].at_target && std::time::Instant::now() < deadline {
+        while watcher.watcher.at_target(0) && std::time::Instant::now() < deadline {
             let _ = watcher.drain_changed();
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert!(
-            !watcher.targets[0].at_target,
+            !watcher.watcher.at_target(0),
             "the removed directory's watch must move to its parent"
         );
 
