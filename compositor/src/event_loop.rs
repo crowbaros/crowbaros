@@ -138,6 +138,9 @@ pub enum TimerKey {
     AskDwell(u64),
     /// Periodic repaint tick while an active ask's 500 ms wait fills its progress bar.
     AskProgress(u64),
+    /// A window asked to close through `crowbar_windows_v1` neither went
+    /// nor opened a dialog in time.
+    CloseWait(u64),
     /// A window's tree was asked of Lever's bridge, and has not come.
     TreeWait(u64),
     /// No thread has read a watched window's tree for a while.

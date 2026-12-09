@@ -7,11 +7,15 @@ use fulcrum_wire::protocol::wayland::wl_callback;
 use fulcrum_wire::{ArgReader, ConnectionError, Encode, Incoming, NewId};
 
 use super::door::{Door, resolve_door};
-use super::{Answer, Refusal, WindowInfo, WindowList, WindowOp, WindowsPort};
+use super::{Answer, CloseOutcome, Refusal, WindowInfo, WindowList, WindowOp, WindowsPort};
 use crate::error::ActionError;
 
-/// How long one call may take, from connecting to Fulcrum's answer.
+/// How long one call may take, from connecting to Fulcrum's answer. A close
+/// waits up to one and a half seconds on its window within it.
 const CALL_TIMEOUT: Duration = Duration::from_secs(4);
+/// The version of `crowbar_windows_v1` from which a close says what became
+/// of the window.
+const CLOSE_ANSWER_VERSION: u32 = 3;
 /// The most windows one list may hold.
 const MAX_LISTED_WINDOWS: usize = 4096;
 const WAIT_SLICE: Duration = Duration::from_millis(100);
@@ -118,7 +122,6 @@ impl WindowsPort for SocketWindows {
                 crowbar_windows_v1::Request::MoveWindow { id, window, workspace }
             }
             WindowOp::FocusWindow { window } => crowbar_windows_v1::Request::FocusWindow { id, window },
-            WindowOp::CloseWindow { window } => crowbar_windows_v1::Request::CloseWindow { id, window },
             WindowOp::StartingApp => {
                 if client.windows_version < 2 {
                     return Err(ActionError::unavailable(
@@ -136,6 +139,46 @@ impl WindowsPort for SocketWindows {
         let answer = match event {
             crowbar_windows_op_v1::Event::Done => Answer::Done(()),
             crowbar_windows_op_v1::Event::Refused { reason, message } => Answer::Refused(Refusal { reason, message }),
+            crowbar_windows_op_v1::Event::Closed | crowbar_windows_op_v1::Event::StillOpen { .. } => {
+                return Err(ActionError::unavailable(
+                    "Fulcrum answered an action with what became of a closed window.",
+                ));
+            }
+        };
+        client.finish(op_id, crowbar_windows_op_v1::Request::Destroy, windows);
+        Ok(answer)
+    }
+
+    fn close(&self, window: &str) -> Result<Answer<CloseOutcome>, ActionError> {
+        let door = self.door()?;
+        let mut client = Client::connect(door.path(), Instant::now() + CALL_TIMEOUT)?;
+        let windows = client.bind_windows()?;
+        if client.windows_version < CLOSE_ANSWER_VERSION {
+            return Err(ActionError::unavailable(
+                "Fulcrum is too old to say whether a window closed.",
+            ));
+        }
+        let op_id = client.session.alloc_id();
+        client.send(
+            windows,
+            crowbar_windows_v1::Request::CloseWindow {
+                id: NewId(op_id),
+                window: window.to_string(),
+            },
+        )?;
+        let msg = client.next_for(op_id)?;
+        let mut reader = ArgReader::new(&msg.body, client.session.fds());
+        let event = crowbar_windows_op_v1::Event::decode(msg.header.opcode, &mut reader)
+            .map_err(|e| ActionError::unavailable(format!("Fulcrum sent an answer that could not be read: {e}")))?;
+        let answer = match event {
+            crowbar_windows_op_v1::Event::Closed => Answer::Done(CloseOutcome::Closed),
+            crowbar_windows_op_v1::Event::StillOpen { dialog } => Answer::Done(CloseOutcome::StillOpen { dialog }),
+            crowbar_windows_op_v1::Event::Refused { reason, message } => Answer::Refused(Refusal { reason, message }),
+            crowbar_windows_op_v1::Event::Done => {
+                return Err(ActionError::unavailable(
+                    "Fulcrum answered a close without saying whether the window closed.",
+                ));
+            }
         };
         client.finish(op_id, crowbar_windows_op_v1::Request::Destroy, windows);
         Ok(answer)

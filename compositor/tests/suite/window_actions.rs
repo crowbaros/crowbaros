@@ -1,8 +1,8 @@
 //! The actions on windows and workspaces, `crowbar_windows_v1` (CrowbarOS
 //! ADR 0049, ADR 0057): who is offered them, each action, the refusal while
 //! the person types, the shell's surfaces out of reach, a locked desktop, a
-//! window brought onto a used display, and a thread's process on the
-//! person's actions socket.
+//! window brought onto a used display, a thread's process on the person's
+//! actions socket, and what a close says became of its window.
 
 use std::time::Duration;
 
@@ -20,6 +20,7 @@ use fulcrum_wire::protocol::{
     },
 };
 
+use super::focus::{close_window as close_app_window, open_child};
 use crate::common::{
     Compositor,
     agent_ops::LeverOpsHarness,
@@ -181,7 +182,11 @@ fn the_person_shows_moves_focuses_and_closes_windows() {
     assert!(window(&mut person, "one").focused);
     assert_eq!(listed(&mut person).0, 2);
 
-    assert_eq!(person.close_window(&two_id).unwrap(), Answer::Done);
+    compositor.with(|state| state.set_close_wait(QUIET));
+    assert_eq!(
+        person.close_window(&two_id).unwrap(),
+        Answer::StillOpen { dialog: None }
+    );
     app.roundtrip().unwrap();
     assert!(
         app.take_event(two.toplevel, "close").is_some(),
@@ -223,7 +228,7 @@ fn a_thread_never_moves_the_keyboard_while_the_person_types() {
                 assert_eq!(*r, reason::TYPING);
                 assert!(message.contains("typing"), "{message}");
             }
-            Answer::Done => panic!("a thread moved the keyboard while the person typed"),
+            other => panic!("a thread moved the keyboard while the person typed: {other:?}"),
         }
     }
     assert!(window(&mut person, "two").focused, "the keyboard moved");
@@ -654,4 +659,93 @@ fn without_a_thread_starting_an_app_a_new_window_takes_the_keyboard_while_the_pe
     opened.roundtrip().unwrap();
     compositor.key(KEY_A, false);
     assert_eq!(keys_heard(&mut opened), vec![KEY_A]);
+}
+
+#[test]
+fn a_close_is_answered_closed_when_the_window_goes() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let one = app.open_toplevel("one", "editor", (200, 120), 0xff20_4080).unwrap();
+    app.roundtrip().unwrap();
+    let mut person = person(&compositor);
+    let one_id = id_of(&mut person, "one");
+
+    let asked = person.ask_close(&one_id).unwrap();
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_event(one.toplevel, "close").is_some(),
+        "one was not asked to close"
+    );
+    close_app_window(&mut app, &one);
+
+    assert_eq!(person.answer(asked).unwrap(), Answer::Closed);
+    assert!(listed(&mut person).1.is_empty());
+}
+
+#[test]
+fn a_close_is_answered_still_open_with_the_dialog_its_app_opens() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let one = app.open_toplevel("one", "editor", (200, 120), 0xff20_4080).unwrap();
+    app.roundtrip().unwrap();
+    let mut person = person(&compositor);
+    let one_id = id_of(&mut person, "one");
+
+    let asked = person.ask_close(&one_id).unwrap();
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_event(one.toplevel, "close").is_some(),
+        "one was not asked to close"
+    );
+    open_child(&mut app, &one);
+
+    let answer = person.answer(asked).unwrap();
+    let dialog = listed(&mut person)
+        .1
+        .into_iter()
+        .find(|window| window.id != one_id)
+        .expect("the dialog is listed")
+        .id;
+    assert_eq!(answer, Answer::StillOpen { dialog: Some(dialog) });
+}
+
+#[test]
+fn a_close_is_answered_still_open_when_the_window_stays_past_its_wait() {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_close_wait(QUIET));
+    let mut app = compositor.app();
+    let one = app.open_toplevel("one", "editor", (200, 120), 0xff20_4080).unwrap();
+    app.roundtrip().unwrap();
+    let mut person = person(&compositor);
+    let one_id = id_of(&mut person, "one");
+
+    let started = std::time::Instant::now();
+    assert_eq!(
+        person.close_window(&one_id).unwrap(),
+        Answer::StillOpen { dialog: None }
+    );
+    assert!(started.elapsed() >= QUIET, "answered before the wait ran out");
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_event(one.toplevel, "close").is_some(),
+        "one was not asked to close"
+    );
+    assert_eq!(id_of(&mut person, "one"), one_id);
+}
+
+#[test]
+fn a_close_on_version_two_is_answered_done_at_once() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let one = app.open_toplevel("one", "editor", (200, 120), 0xff20_4080).unwrap();
+    app.roundtrip().unwrap();
+    let mut person = WindowsClient::connect_at(&compositor.person_actions_socket(), 2).unwrap();
+    let one_id = id_of(&mut person, "one");
+
+    assert_eq!(person.close_window(&one_id).unwrap(), Answer::Done);
+    app.roundtrip().unwrap();
+    assert!(
+        app.take_event(one.toplevel, "close").is_some(),
+        "one was not asked to close"
+    );
 }

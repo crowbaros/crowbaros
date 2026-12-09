@@ -43,6 +43,8 @@ pub(crate) enum Listed {
 pub(crate) enum Answer {
     Done,
     Refused { reason: u32, message: String },
+    Closed,
+    StillOpen { dialog: Option<String> },
 }
 
 impl Answer {
@@ -51,6 +53,8 @@ impl Answer {
         use crowbar_windows_op_v1::reason;
         match self {
             Answer::Done => "done",
+            Answer::Closed => "closed",
+            Answer::StillOpen { .. } => "still_open",
             Answer::Refused { reason: r, .. } => match *r {
                 reason::LOCKED => "locked",
                 reason::TYPING => "typing",
@@ -70,9 +74,14 @@ pub(crate) struct WindowsClient {
 impl WindowsClient {
     /// Connects, and binds `crowbar_windows_v1`.
     pub(crate) fn connect(path: &Path) -> Result<Self, WireFailure> {
+        Self::connect_at(path, crowbar_windows_v1::VERSION)
+    }
+
+    /// Connects, and binds `crowbar_windows_v1` at `version`.
+    pub(crate) fn connect_at(path: &Path, version: u32) -> Result<Self, WireFailure> {
         let mut raw = RawWayland::connect(path)?;
         Self::sync(&mut raw)?;
-        let windows = raw.bind_global(crowbar_windows_v1::NAME, crowbar_windows_v1::VERSION)?;
+        let windows = raw.bind_global(crowbar_windows_v1::NAME, version)?;
         Ok(Self { raw, windows })
     }
 
@@ -147,7 +156,8 @@ impl WindowsClient {
         }
     }
 
-    fn answer(&mut self, id: u32) -> Result<Answer, WireFailure> {
+    /// Reads the one answer to the action whose object is `id`.
+    pub(crate) fn answer(&mut self, id: u32) -> Result<Answer, WireFailure> {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -164,6 +174,8 @@ impl WindowsClient {
             return Ok(match event {
                 crowbar_windows_op_v1::Event::Done => Answer::Done,
                 crowbar_windows_op_v1::Event::Refused { reason, message } => Answer::Refused { reason, message },
+                crowbar_windows_op_v1::Event::Closed => Answer::Closed,
+                crowbar_windows_op_v1::Event::StillOpen { dialog } => Answer::StillOpen { dialog },
             });
         }
     }
@@ -205,7 +217,15 @@ impl WindowsClient {
         self.answer(id)
     }
 
+    /// Asks a window to close and waits for the answer. An app on the same
+    /// thread as the caller cannot answer meanwhile; use [`Self::ask_close`].
     pub(crate) fn close_window(&mut self, window: &str) -> Result<Answer, WireFailure> {
+        let id = self.ask_close(window)?;
+        self.answer(id)
+    }
+
+    /// Asks a window to close, and gives the object its answer comes on.
+    pub(crate) fn ask_close(&mut self, window: &str) -> Result<u32, WireFailure> {
         let id = self.raw.alloc_id();
         self.raw.send(
             self.windows,
@@ -214,7 +234,7 @@ impl WindowsClient {
                 window: window.to_string(),
             },
         )?;
-        self.answer(id)
+        Ok(id)
     }
 
     /// Says a thread is about to start an app (version 2).
