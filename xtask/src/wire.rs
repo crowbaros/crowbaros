@@ -53,8 +53,9 @@ const NOT_FRAMES: [(&str, &str, usize); 5] = [
 /// The files outside Lever's sources that are one end of a channel of
 /// frames, from the repository root: each is held, as Lever's carriers are,
 /// to build no frame from a `json!` literal and to read none by its key.
-const OTHER_ENDS: [&str; 6] = [
+const OTHER_ENDS: [&str; 7] = [
     "apps/lever-settings/src/backend.rs",
+    "apps/shell/src/control_server.rs",
     "apps/shell/src/launcher_client.rs",
     "apps/shell/src/notifications/link.rs",
     "base/helpers/src/unlock.rs",

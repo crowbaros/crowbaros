@@ -9,11 +9,10 @@
 //! each is written once, in `compositor/tests/fixtures/settings-bridge/`, and
 //! this module's tests hold these types to those files.
 //!
-//! A client builds a [`Request`] and serializes it. The shell refuses a
-//! request in words of its own, so it does not deserialize one: it takes
-//! each [`Op`]'s name and the [`Field`]s that op takes from here, and judges
-//! each value by its [`FieldKind`]. An op or a field added here is one the
-//! shell passes on.
+//! A client builds a [`Request`] and serializes it. The shell reads one with
+//! [`Request::read`], which judges each value by its [`FieldKind`] and names
+//! what it refused as a [`Refusal`], so the shell can refuse in words of its
+//! own. An op or a field added here is one the shell passes on.
 //!
 //! A `configure_*` request is a partial update. A field its caller left out
 //! is not written, and Fulcrum keeps what it had for it.
@@ -27,10 +26,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The key under which a request names its [`Op`].
-pub const OP_KEY: &str = "op";
+const OP_KEY: &str = "op";
 
 /// The key under which a reply names its [`ReplyKind`].
-pub const REPLY_KEY: &str = "reply";
+const REPLY_KEY: &str = "reply";
 
 const MESSAGE_KEY: &str = "message";
 
@@ -62,7 +61,7 @@ impl Op {
         Self::ConfigurePower,
     ];
 
-    /// The op's name on the wire, the value of [`OP_KEY`].
+    /// The op's name on the wire, the value of its `op` key.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Outputs => "outputs",
@@ -79,7 +78,7 @@ impl Op {
         Self::ALL.into_iter().find(|op| op.name() == name)
     }
 
-    /// The fields a request for this op may carry beside [`OP_KEY`], in the
+    /// The fields a request for this op may carry beside `op`, in the
     /// order they are written. A query takes none.
     pub const fn fields(self) -> &'static [Field] {
         match self {
@@ -103,6 +102,21 @@ impl Field {
         Self { name, kind }
     }
 
+    /// Whether `sent`, this field's value in a request or `None` where the
+    /// request leaves the field out, is one the field takes.
+    pub fn holds(self, sent: Option<&Value>) -> bool {
+        match (self.kind, sent) {
+            (FieldKind::OutputName, sent) => sent.and_then(Value::as_str).is_some_and(|name| !name.is_empty()),
+            (_, None) => true,
+            (FieldKind::LayoutName, Some(sent)) => sent
+                .as_str()
+                .is_some_and(|name| !name.is_empty() && name.len() <= MAX_LAYOUT_NAME_BYTES),
+            (FieldKind::WholeNumber, Some(sent)) => sent.as_i64().is_some(),
+            (FieldKind::NonNegativeInteger, Some(sent)) => sent.as_u64().is_some(),
+            (FieldKind::Boolean, Some(sent)) => sent.as_bool().is_some(),
+        }
+    }
+
     fn read<T: DeserializeOwned>(self, reply: &Value) -> Result<T, Self> {
         reply
             .get(self.name)
@@ -117,7 +131,8 @@ pub enum FieldKind {
     /// The name of the display a request is about, as text. A request with
     /// this field must carry it.
     OutputName,
-    /// A keyboard layout's name, as text.
+    /// A keyboard layout's name, as text of at most
+    /// [`MAX_LAYOUT_NAME_BYTES`] bytes.
     LayoutName,
     /// A whole number, negative or not.
     WholeNumber,
@@ -126,6 +141,9 @@ pub enum FieldKind {
     /// `true` or `false`.
     Boolean,
 }
+
+/// The longest keyboard layout name a request may carry, in bytes.
+pub const MAX_LAYOUT_NAME_BYTES: usize = 32;
 
 /// The keyboard and pointer settings, as `configure_input` takes them and
 /// the `input_config` reply carries them.
@@ -217,6 +235,77 @@ pub struct ConfigurePower {
     pub suspend_after_secs: Option<u64>,
 }
 
+/// Why [`Request::read`] refused a request, checked in this order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The request is not a JSON object.
+    NotAnObject,
+    /// The request names no op as text.
+    NoOp,
+    /// The request names an op the settings bridge does not carry.
+    UnknownOp,
+    /// A query carries a field beside its op.
+    QueryWithFields(Op),
+    /// The request carries a field its op does not take.
+    UnknownField(Op, String),
+    /// A field's value is not one the field takes, or a field the op needs
+    /// is missing. The first such field of [`Op::fields`].
+    BadValue(Op, Field),
+}
+
+impl Request {
+    /// Reads one request from a line of JSON, refusing a field its op does
+    /// not take and a value its [`FieldKind`] does not hold.
+    pub fn read(line: &str) -> Result<Self, Refusal> {
+        let Ok(Value::Object(sent)) = serde_json::from_str::<Value>(line) else {
+            return Err(Refusal::NotAnObject);
+        };
+        let name = sent.get(OP_KEY).and_then(Value::as_str).ok_or(Refusal::NoOp)?;
+        let op = Op::named(name).ok_or(Refusal::UnknownOp)?;
+        let fields = op.fields();
+        if fields.is_empty() && sent.len() != 1 {
+            return Err(Refusal::QueryWithFields(op));
+        }
+        if let Some(extra) = sent
+            .keys()
+            .find(|key| *key != OP_KEY && fields.iter().all(|field| field.name != *key))
+        {
+            return Err(Refusal::UnknownField(op, extra.clone()));
+        }
+        if let Some(field) = fields.iter().find(|field| !field.holds(sent.get(field.name))) {
+            return Err(Refusal::BadValue(op, *field));
+        }
+        let text = |name: &str| sent.get(name).and_then(Value::as_str).map(str::to_owned);
+        let whole = |name: &str| sent.get(name).and_then(Value::as_i64);
+        let count = |name: &str| sent.get(name).and_then(Value::as_u64);
+        Ok(match op {
+            Op::Outputs => Self::Outputs,
+            Op::InputConfig => Self::InputConfig,
+            Op::PowerConfig => Self::PowerConfig,
+            Op::ConfigureOutput => Self::ConfigureOutput(ConfigureOutput {
+                name: text("name").unwrap_or_default(),
+                width: whole("width"),
+                height: whole("height"),
+                refresh: whole("refresh"),
+                x: whole("x"),
+                y: whole("y"),
+                scale: whole("scale"),
+            }),
+            Op::ConfigureInput => Self::ConfigureInput(ConfigureInput {
+                layout: text("layout"),
+                repeat_rate: whole("repeat_rate"),
+                repeat_delay: whole("repeat_delay"),
+                pointer_speed: whole("pointer_speed"),
+                natural_scroll: sent.get("natural_scroll").and_then(Value::as_bool),
+            }),
+            Op::ConfigurePower => Self::ConfigurePower(ConfigurePower {
+                lock_after_secs: count("lock_after_secs"),
+                suspend_after_secs: count("suspend_after_secs"),
+            }),
+        })
+    }
+}
+
 /// One reply on the settings bridge.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
@@ -232,7 +321,7 @@ pub enum Reply {
     PowerConfig(PowerConfig),
 }
 
-/// Which reply a message is, the value of [`REPLY_KEY`].
+/// Which reply a message is, the value of its `reply` key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReplyKind {
     Ok,
@@ -461,6 +550,71 @@ mod tests {
                 exchange.op.name()
             );
         }
+    }
+
+    #[test]
+    fn a_request_the_contract_writes_is_read_as_serde_reads_it() {
+        for exchange in &CONTRACT {
+            let deserialized: Request = serde_json::from_str(exchange.request).unwrap();
+            assert_eq!(
+                Request::read(exchange.request),
+                Ok(deserialized),
+                "{}",
+                exchange.request
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_is_refused_for_the_first_thing_wrong_with_it() {
+        let output_name = ConfigureOutput::FIELDS[0];
+        let layout = INPUT_SETTINGS[0];
+        let repeat_rate = INPUT_SETTINGS[1];
+        let lock_after = POWER_SETTINGS[0];
+        let long_layout = format!(
+            r#"{{"op":"configure_input","layout":"{}"}}"#,
+            "a".repeat(MAX_LAYOUT_NAME_BYTES + 1)
+        );
+        let cases: [(&str, Refusal); 12] = [
+            ("not json", Refusal::NotAnObject),
+            (r#"["op","outputs"]"#, Refusal::NotAnObject),
+            (r#"{"op":7}"#, Refusal::NoOp),
+            (r#"{"op":"unlock"}"#, Refusal::UnknownOp),
+            (r#"{"op":"outputs","extra":1}"#, Refusal::QueryWithFields(Op::Outputs)),
+            (
+                r#"{"op":"configure_power","lock_after_secs":-1,"extra":1}"#,
+                Refusal::UnknownField(Op::ConfigurePower, "extra".to_owned()),
+            ),
+            (
+                r#"{"op":"configure_output"}"#,
+                Refusal::BadValue(Op::ConfigureOutput, output_name),
+            ),
+            (
+                r#"{"op":"configure_output","name":""}"#,
+                Refusal::BadValue(Op::ConfigureOutput, output_name),
+            ),
+            (
+                r#"{"op":"configure_input","layout":"","repeat_rate":"fast"}"#,
+                Refusal::BadValue(Op::ConfigureInput, layout),
+            ),
+            (&long_layout, Refusal::BadValue(Op::ConfigureInput, layout)),
+            (
+                r#"{"op":"configure_input","repeat_rate":1.5}"#,
+                Refusal::BadValue(Op::ConfigureInput, repeat_rate),
+            ),
+            (
+                r#"{"op":"configure_power","lock_after_secs":-1}"#,
+                Refusal::BadValue(Op::ConfigurePower, lock_after),
+            ),
+        ];
+        for (line, refusal) in cases {
+            assert_eq!(Request::read(line), Err(refusal), "{line}");
+        }
+        let longest = format!(
+            r#"{{"op":"configure_input","layout":"{}"}}"#,
+            "a".repeat(MAX_LAYOUT_NAME_BYTES)
+        );
+        assert!(Request::read(&longest).is_ok());
     }
 
     #[test]

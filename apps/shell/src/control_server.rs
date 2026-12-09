@@ -7,7 +7,7 @@ use crowbar_actions::fulcrum::{SOCKET_ENV, configure_input_request, configure_po
 use crowbar_actions::input::{INPUT_SCHEMA_VERSION, InputSettings};
 use crowbar_actions::power::{POWER_SCHEMA_VERSION, PowerSettings};
 use crowbar_ipc::line::read_bounded_line;
-use crowbar_protocol::settings_bridge::{Field, FieldKind, OP_KEY, Op, Reply, ReplyKind};
+use crowbar_protocol::settings_bridge::{FieldKind, Refusal, Reply, ReplyKind, Request};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs::{self, File, OpenOptions},
@@ -103,24 +103,19 @@ fn same_user(stream: &UnixStream) -> bool {
 /// Only display, input, and power configuration cross this seam; window,
 /// workspace, launcher, and lock operations are always refused.
 fn handle_display_request(line: &str, adapter: &dyn Adapter) -> serde_json::Value {
-    let Ok(serde_json::Value::Object(sent)) = serde_json::from_str::<serde_json::Value>(line) else {
-        return refusal("Display request must be a JSON object");
+    let request = match Request::read(line) {
+        Ok(request) => request,
+        Err(refused) => return refusal(&refusal_text(&refused)),
     };
-    let Some(op) = sent.get(OP_KEY).and_then(|v| v.as_str()) else {
-        return refusal("Display request must name its op");
+    let answer = match &request {
+        Request::Outputs => adapter.outputs(),
+        Request::InputConfig => adapter.input_config(),
+        Request::PowerConfig => adapter.power_config(),
+        Request::ConfigureOutput(_) => configure(&request, |sent| adapter.configure_output(sent)),
+        Request::ConfigureInput(_) => configure(&request, |sent| adapter.configure_input(sent)),
+        Request::ConfigurePower(_) => configure(&request, |sent| adapter.configure_power(sent)),
     };
-    let Some(op) = Op::named(op) else {
-        return refusal("Only display, input, and power configuration ops are allowed");
-    };
-    let answer = match op {
-        Op::Outputs => query(op, &sent, || adapter.outputs()),
-        Op::ConfigureOutput => configure(op, &sent, |clean| adapter.configure_output(clean)),
-        Op::InputConfig => query(op, &sent, || adapter.input_config()),
-        Op::ConfigureInput => configure(op, &sent, |clean| adapter.configure_input(clean)),
-        Op::PowerConfig => query(op, &sent, || adapter.power_config()),
-        Op::ConfigurePower => configure(op, &sent, |clean| adapter.configure_power(clean)),
-    };
-    answer.unwrap_or_else(|message| refusal(&message))
+    answer.unwrap_or_else(|e| refusal(&e.to_string()))
 }
 
 fn refusal(message: &str) -> serde_json::Value {
@@ -129,65 +124,29 @@ fn refusal(message: &str) -> serde_json::Value {
     })
 }
 
-type JsonObject = serde_json::Map<String, serde_json::Value>;
-
-fn query(
-    op: Op,
-    sent: &JsonObject,
-    ask: impl FnOnce() -> Result<serde_json::Value>,
-) -> Result<serde_json::Value, String> {
-    if sent.len() != 1 {
-        return Err(format!("{} takes no additional fields", op.name()));
-    }
-    ask().map_err(|e| e.to_string())
-}
-
-fn configure(
-    op: Op,
-    sent: &JsonObject,
-    apply: impl FnOnce(serde_json::Value) -> Result<()>,
-) -> Result<serde_json::Value, String> {
-    let fields = op.fields();
-    if let Some(extra) = sent
-        .keys()
-        .find(|key| *key != OP_KEY && fields.iter().all(|field| field.name != *key))
-    {
-        return Err(format!("{} takes no field {extra:?}", op.name()));
-    }
-    let mut clean = JsonObject::new();
-    clean.insert(OP_KEY.into(), serde_json::Value::String(op.name().into()));
-    for field in fields {
-        if let Some(value) = clean_value(op, field, sent.get(field.name))? {
-            clean.insert(field.name.into(), value);
-        }
-    }
-    apply(serde_json::Value::Object(clean)).map_err(|e| e.to_string())?;
+fn configure(request: &Request, apply: impl FnOnce(serde_json::Value) -> Result<()>) -> Result<serde_json::Value> {
+    apply(serde_json::to_value(request)?)?;
     Ok(serde_json::json!(Reply::Ok))
 }
 
-const MAX_LAYOUT_NAME_BYTES: usize = 32;
-
-fn clean_value(op: Op, field: &Field, sent: Option<&serde_json::Value>) -> Result<Option<serde_json::Value>, String> {
-    let text = |s: &str| serde_json::Value::String(s.into());
-    let value = match (field.kind, sent) {
-        (FieldKind::OutputName, sent) => sent.and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(text),
-        (_, None) => return Ok(None),
-        (FieldKind::LayoutName, Some(sent)) => sent
-            .as_str()
-            .filter(|s| !s.is_empty() && s.len() <= MAX_LAYOUT_NAME_BYTES)
-            .map(text),
-        (FieldKind::WholeNumber, Some(sent)) => sent.as_i64().map(|n| serde_json::Value::Number(n.into())),
-        (FieldKind::NonNegativeInteger, Some(sent)) => sent.as_u64().map(|n| serde_json::Value::Number(n.into())),
-        (FieldKind::Boolean, Some(sent)) => sent.as_bool().map(serde_json::Value::Bool),
-    };
-    let name = field.name;
-    value.map(Some).ok_or_else(|| match field.kind {
-        FieldKind::OutputName => format!("{} requires a non-empty output name", op.name()),
-        FieldKind::LayoutName => format!("{name} must be a non-empty layout name"),
-        FieldKind::WholeNumber => format!("{name} must be a whole number"),
-        FieldKind::NonNegativeInteger => format!("{name} must be a non-negative integer"),
-        FieldKind::Boolean => format!("{name} must be a boolean"),
-    })
+fn refusal_text(refused: &Refusal) -> String {
+    match refused {
+        Refusal::NotAnObject => "Display request must be a JSON object".into(),
+        Refusal::NoOp => "Display request must name its op".into(),
+        Refusal::UnknownOp => "Only display, input, and power configuration ops are allowed".into(),
+        Refusal::QueryWithFields(op) => format!("{} takes no additional fields", op.name()),
+        Refusal::UnknownField(op, extra) => format!("{} takes no field {extra:?}", op.name()),
+        Refusal::BadValue(op, field) => {
+            let name = field.name;
+            match field.kind {
+                FieldKind::OutputName => format!("{} requires a non-empty output name", op.name()),
+                FieldKind::LayoutName => format!("{name} must be a non-empty layout name"),
+                FieldKind::WholeNumber => format!("{name} must be a whole number"),
+                FieldKind::NonNegativeInteger => format!("{name} must be a non-negative integer"),
+                FieldKind::Boolean => format!("{name} must be a boolean"),
+            }
+        }
+    }
 }
 
 /// Restores a preference saved at the actions library's schema version

@@ -1092,14 +1092,17 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   decodes Fulcrum's messages into `IncomingMessage`, `WireEvent`,
   `IncomingReply`, and their payload types, held to the `shell-control`
   fixtures, with hand-written readers where lenient decoding is required.
-  The six other channel ends in `OTHER_ENDS` (Lever Settings' backend, the
-  shell's launcher client and notification link, the unlock helper in
+  The seven other channel ends in `OTHER_ENDS` (Lever Settings' backend, the
+  shell's settings-bridge relay in
+  [`apps/shell/src/control_server.rs`](../apps/shell/src/control_server.rs),
+  its launcher client and notification link, the unlock helper in
   [`base/helpers/src/unlock.rs`](../base/helpers/src/unlock.rs), the
   notification service's link, and `crowbar-agent`'s connection) are held to
-  both; the shell's control server
-  ([`apps/shell/src/control_server.rs`](../apps/shell/src/control_server.rs))
-  still reads the settings bridge's requests by key and is not in
-  `OTHER_ENDS`. The frame that states a version is built by
+  both. The relay reads each request with
+  `crowbar_protocol::settings_bridge::Request::read`, which names what it
+  refused as a `Refusal` for the shell to put in its own words; the keys a
+  settings-bridge frame names its op and reply by are private to that
+  module. The frame that states a version is built by
   `crowbar_ipc::frames::version_frame` alone, in every crate.
   `STILL_FROM_JSON` is empty, and `READS_KEPT` names the two reads by key
   that stay, each with its reason: the reader of the unlock authority's
