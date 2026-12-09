@@ -33,9 +33,19 @@ use crate::source::{Token, group_end, read_code, read_sources, spells};
 /// field made private cannot be opened again.
 const PART_STATE: &[(&str, &str, &str)] = &[
     (
+        "apps/shell/src/agent",
+        "AgentState",
+        "the shell's threads, active turn, mark, Model and mode picks, and share state are updated together from Lever events and drawer actions so the drawer and mark stay in step",
+    ),
+    (
         "compositor/src/model",
         "Agent",
         "which output the Agent was summoned on, whether it awaits the keyboard, and what held focus before it are updated together on summon, focus, and unfocus",
+    ),
+    (
+        "compositor/src/model",
+        "AgentInput",
+        "per-thread virtual devices, window ownership, focus holders, input serials, paced ops, and the global stop latch stay together so stop, lock, and step-in release every held key and button",
     ),
     (
         "compositor/src/model",
@@ -51,6 +61,11 @@ const PART_STATE: &[(&str, &str, &str)] = &[
         "compositor/src/model",
         "Asks",
         "who is asked, in what order, and how long the person has looked decide whether root runs an act; a field changed from outside could answer an ask the person never saw",
+    ),
+    (
+        "compositor/src/model",
+        "Captures",
+        "foreign toplevel lists, capture sources, sessions, frames, stream timers, and frame counters stay in step so stopped sessions cancel timers and drop outlines cleanly",
     ),
     (
         "compositor/src/model",
@@ -81,6 +96,11 @@ const PART_STATE: &[(&str, &str, &str)] = &[
         "compositor/src/model",
         "Redraws",
         "which outputs and hidden workspaces are due a draw is kept in step with the timers that pace them; a draw queued or dropped from outside leaves a timer with nothing to do or a frame never drawn",
+    ),
+    (
+        "compositor/src/model",
+        "Seat",
+        "the human keyboard, focus history, held keys and buttons, withheld shortcuts, and pointer state are updated together so input grabs and releases never get out of sync",
     ),
     (
         "compositor/src/model",
@@ -182,6 +202,11 @@ const PART_STATE: &[(&str, &str, &str)] = &[
         "WaitCoordinator",
         "which events a thread has seen, and which each wait has taken, are counted together so no event is delivered twice",
     ),
+    (
+        "lever/src/service",
+        "WriteBehindJournal",
+        "unsaved turn, subagent, and request endings are queued, retried, and overlaid on reads together so peers never observe stale active state after a SQLite write failure",
+    ),
 ];
 
 /// Types that hold a part's state and still open a field to another part,
@@ -189,13 +214,7 @@ const PART_STATE: &[(&str, &str, &str)] = &[
 /// here is checked as one of [`PART_STATE`] is, and must fail: one whose
 /// every field stays inside its part moves to [`PART_STATE`], so the list
 /// can only shrink.
-const PART_STATE_STILL_OPEN: &[(&str, &str)] = &[
-    ("apps/shell/src/agent", "AgentState"),
-    ("compositor/src/model", "AgentInput"),
-    ("compositor/src/model", "Captures"),
-    ("compositor/src/model", "Seat"),
-    ("lever/src/service", "WriteBehindJournal"),
-];
+const PART_STATE_STILL_OPEN: &[(&str, &str)] = &[];
 
 pub(crate) fn check_part_state(repo_root: &Path, errors: &mut Vec<String>) {
     let directories: BTreeSet<&str> = PART_STATE
