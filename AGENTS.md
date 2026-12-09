@@ -14,11 +14,6 @@ sides hold.
   add a crate or a dependency between crates, a socket or a message, an act on
   the machine, a call to an outside program, a name another program reads, or
   code that only tests use.
-- Work does not wait on a question. When a choice is the person's and they have
-  not made it, take the path that is easiest to undo, keep going, and put the
-  choice to them in the pull request: what you chose, why, and what the other
-  path would take. Stop only for what cannot be undone, and for what this file
-  says to ask first.
 - Write with the terms in the [glossary](GLOSSARY.md). Call the project
   CrowbarOS and the earlier plans "the Fedora blueprint" and "the substrate
   vision".
