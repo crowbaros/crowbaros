@@ -316,6 +316,22 @@ class Changes(unittest.TestCase):
             _, rev_deps, _ = mod.load_workspace_graph(root)
             self.assertEqual(rev_deps['a'], {'b'})
 
+    def test_a_workspace_member_written_as_a_pattern_is_every_crate_it_matches(self):
+        mod = load_classify()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'Cargo.toml').write_text('[workspace]\nmembers = ["apps/*", "lib"]\n')
+            for folder, name, deps in (
+                ('apps/one', 'one', 'lib = { path = "../../lib" }\n'),
+                ('apps/two', 'two', ''),
+                ('lib', 'lib', ''),
+            ):
+                (root / folder).mkdir(parents=True)
+                (root / folder / 'Cargo.toml').write_text(f'[package]\nname = "{name}"\n[dependencies]\n{deps}')
+            dir_to_pkg, rev_deps, _ = mod.load_workspace_graph(root)
+            self.assertEqual(dir_to_pkg, {'apps/one': 'one', 'apps/two': 'two', 'lib': 'lib'})
+            self.assertEqual(rev_deps['lib'], {'one'})
+
     def test_a_dependency_taken_from_the_workspace_table_keeps_its_package_name(self):
         mod = load_classify()
         with tempfile.TemporaryDirectory() as tmp:

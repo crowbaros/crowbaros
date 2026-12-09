@@ -154,10 +154,12 @@ def load_workspace_graph(repo_root):
     dir_to_pkg = {}
     pkg_to_dir = {}
     raw_manifests = {}
-    for member in members:
-        manifest_path = repo_root / member / "Cargo.toml"
+    member_dirs = sorted({path for member in members for path in repo_root.glob(member)})
+    for member_dir in member_dirs:
+        manifest_path = member_dir / "Cargo.toml"
         if not manifest_path.exists():
             continue
+        member = member_dir.relative_to(repo_root).as_posix()
         data = tomllib.loads(manifest_path.read_text())
         pkg = data.get("package", {}).get("name")
         if not pkg:
