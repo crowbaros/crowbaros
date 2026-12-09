@@ -96,7 +96,7 @@ impl AgentController {
         }
 
         if let Some(stashed_opt) = self.asks.take_pending_question(&mut self.composer.drafts, false) {
-            if !self.state.list_view {
+            if !self.state.list_view() {
                 let key = draft_key(&self.state);
                 let restored = match stashed_opt {
                     Some((stash_key, stashed)) if stash_key == key => stashed,

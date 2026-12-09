@@ -410,7 +410,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = &controller.state;
-        let free = state.connected() && !state.loading && !state.sending;
+        let free = state.connected() && !state.loading() && !state.sending();
         let home = controller.project.browse_home.as_deref();
         let now = agent::unix_now();
         let query = self.filter_input.read(cx).text().trim().to_string();
@@ -448,7 +448,7 @@ impl AgentSurface {
             .flex_col()
             .gap(px(2.));
         for (thread, folder) in listed {
-            let current = state.thread.as_deref() == Some(thread.thread.as_str()) && !state.list_view;
+            let current = state.thread() == Some(thread.thread.as_str()) && !state.list_view();
             let model_name = thread
                 .model
                 .as_deref()
@@ -526,7 +526,7 @@ impl AgentSurface {
             .read(cx)
             .agent
             .state()
-            .threads
+            .threads()
             .iter()
             .find(|thread| thread.thread == menu.thread)
             .cloned()
@@ -700,7 +700,7 @@ impl AgentSurface {
     ) -> Option<Deferred> {
         let menu = self.thread_menu.as_ref()?;
         let state = &controller.state;
-        let thread = state.threads.iter().find(|thread| thread.thread == menu.thread)?;
+        let thread = state.threads().iter().find(|thread| thread.thread == menu.thread)?;
         let groups = rows::thread_menu(thread, state.connected());
         let copies = rows::copy_menu(thread, state.connected());
         let viewport = window.viewport_size();
@@ -784,7 +784,7 @@ impl AgentSurface {
             .read(cx)
             .agent
             .state()
-            .threads
+            .threads()
             .iter()
             .find(|t| t.thread == thread)
             .map(|t| t.title.clone());

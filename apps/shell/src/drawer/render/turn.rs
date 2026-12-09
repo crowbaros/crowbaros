@@ -889,7 +889,11 @@ impl AgentSurface {
             turn_col = turn_col.child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(ended));
         }
         if let agent::TurnState::Failed(err) = &turn.state {
-            let newest = controller.state.turns.last().is_some_and(|last| last.turn == turn.turn);
+            let newest = controller
+                .state
+                .turns()
+                .last()
+                .is_some_and(|last| last.turn == turn.turn);
             let again = offers_send_again(
                 turn,
                 newest,

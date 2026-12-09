@@ -22,7 +22,7 @@ impl Shares {
     ) {
         self.share_menu = None;
         state.clear_error();
-        match (state.thread.clone(), mode) {
+        match (state.thread().map(str::to_string), mode) {
             (None, ClipboardShareMode::Off) => {
                 self.new_thread_clipboard = ClipboardShareMode::Off;
             }
@@ -64,7 +64,7 @@ impl Shares {
     ) {
         self.share_menu = None;
         state.clear_error();
-        match state.thread.clone() {
+        match state.thread().map(str::to_string) {
             None => {
                 self.new_thread_clipboard = ClipboardShareMode::Off;
             }
@@ -140,7 +140,7 @@ impl Shares {
             state.show_error(msg);
             effects.push(AgentEffect::Focus(FocusTarget::Composer));
         } else {
-            match (state.thread.clone(), scope) {
+            match (state.thread().map(str::to_string), scope) {
                 (None, ShareScope::Once) => {
                     self.new_thread_visual = VisualShareMode::Once(target);
                 }
@@ -181,7 +181,7 @@ impl Shares {
         self.share_menu = None;
         self.visual_picker_target = None;
         state.clear_error();
-        match state.thread.clone() {
+        match state.thread().map(str::to_string) {
             None => {
                 self.new_thread_visual = VisualShareMode::Off;
             }
@@ -200,7 +200,7 @@ impl Shares {
         effects: &mut Vec<AgentEffect>,
     ) {
         state.clear_error();
-        match state.thread.clone() {
+        match state.thread().map(str::to_string) {
             None => {
                 if self.new_thread_visual.target() == Some(&target) {
                     self.new_thread_visual = VisualShareMode::Off;
@@ -298,7 +298,7 @@ impl Shares {
             state.show_error(msg);
             effects.push(AgentEffect::Focus(FocusTarget::Composer));
         } else {
-            match (state.thread.clone(), scope) {
+            match (state.thread().map(str::to_string), scope) {
                 (None, ShareScope::Once) => {
                     self.new_thread_use = VisualShareMode::Once(target);
                 }
@@ -339,7 +339,7 @@ impl Shares {
         self.share_menu = None;
         self.visual_picker_target = None;
         state.clear_error();
-        match state.thread.clone() {
+        match state.thread().map(str::to_string) {
             None => {
                 self.new_thread_use = VisualShareMode::Off;
             }
@@ -358,7 +358,7 @@ impl Shares {
         effects: &mut Vec<AgentEffect>,
     ) {
         state.clear_error();
-        match state.thread.clone() {
+        match state.thread().map(str::to_string) {
             None => {
                 if self.new_thread_use.target() == Some(&target) {
                     self.new_thread_use = VisualShareMode::Off;

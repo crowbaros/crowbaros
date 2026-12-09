@@ -232,7 +232,7 @@ impl Asks {
 
     pub(super) fn forget_what_is_settled(&mut self, state: &AgentState) {
         self.saved_question_progress.retain(|req_id, _| {
-            !state.turns.iter().any(|turn| {
+            !state.turns().iter().any(|turn| {
                 turn.requests.iter().any(|r| {
                     &r.id == req_id
                         && !matches!(
@@ -258,11 +258,11 @@ impl Asks {
 }
 
 pub(super) fn active_ask_queue(state: &AgentState) -> Vec<QueuedAsk<'_>> {
-    if state.list_view {
+    if state.list_view() {
         return Vec::new();
     }
     let mut queue = Vec::new();
-    for turn in &state.turns {
+    for turn in state.turns() {
         for req in &turn.requests {
             let sending = match request_view(&turn.state, req) {
                 RequestView::Waiting => None,
@@ -280,7 +280,7 @@ pub(super) fn active_ask_queue(state: &AgentState) -> Vec<QueuedAsk<'_>> {
             });
         }
     }
-    for turn in &state.turns {
+    for turn in state.turns() {
         for req in &turn.share_requests {
             let sending = match share_request_view(&turn.state, req) {
                 RequestView::Waiting => None,

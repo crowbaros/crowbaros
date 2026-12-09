@@ -36,7 +36,7 @@ impl AgentController {
                 | ThreadAction::MarkUnread(_)
                 | ThreadAction::Copy { .. }
         );
-        if (self.state.sending || self.state.loading) && !allowed_while_busy {
+        if self.state.is_busy() && !allowed_while_busy {
             return false;
         }
         match action {
@@ -89,7 +89,7 @@ impl AgentController {
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::AskMakeProject => {
-                let can_open = self.state.thread.is_some() && self.state.connected() && !self.state.mode_locked();
+                let can_open = self.state.thread().is_some() && self.state.connected() && !self.state.mode_locked();
                 if !can_open {
                     return false;
                 }
@@ -175,7 +175,7 @@ impl AgentController {
                 if self.state.connected()
                     && !self.state.mode_locked()
                     && self.state.configured()
-                    && let Some(thread) = self.state.thread.clone()
+                    && let Some(thread) = self.state.thread().map(str::to_string)
                 {
                     self.state.begin_loading();
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::MakeProject {
@@ -196,13 +196,13 @@ impl AgentController {
                 self.shares.close_share_menu_keeping_its_target();
                 // Use `delete_target: None` when confirming the open thread to match `AskDelete`.
                 self.in_hand
-                    .ask_delete((self.state.thread.as_deref() != Some(thread.as_str())).then_some(thread));
+                    .ask_delete((self.state.thread() != Some(thread.as_str())).then_some(thread));
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::CancelDelete => {
                 self.in_hand.cancel_delete();
                 effects.push(AgentEffect::Focus(
-                    if self.state.list_view || self.state.thread.is_none() {
+                    if self.state.list_view() || self.state.thread().is_none() {
                         FocusTarget::Surface
                     } else {
                         FocusTarget::Composer
@@ -215,7 +215,7 @@ impl AgentController {
                     .in_hand
                     .take_delete_target()
                     .filter(|_| delete)
-                    .or_else(|| self.state.thread.clone());
+                    .or_else(|| self.state.thread().map(str::to_string));
                 if let Some(thread) = target {
                     self.end_thread(thread, delete, effects);
                 }
@@ -226,7 +226,7 @@ impl AgentController {
                 let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
                 let named = self
                     .state
-                    .threads
+                    .threads()
                     .iter()
                     .find(|t| t.thread == thread)
                     .map(|t| t.title.as_str());
@@ -245,7 +245,7 @@ impl AgentController {
             }
             ThreadAction::MarkUnread(thread) => {
                 if self.state.configured() {
-                    if self.state.thread.as_deref() == Some(thread.as_str()) {
+                    if self.state.thread() == Some(thread.as_str()) {
                         self.in_hand.keep_unread(thread.clone());
                     }
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::MarkUnread {
@@ -259,7 +259,7 @@ impl AgentController {
                 CopyWhat::Path => {
                     let folder = self
                         .state
-                        .threads
+                        .threads()
                         .iter()
                         .find(|t| t.thread == thread)
                         .map(|t| t.cwd.clone())
@@ -279,7 +279,7 @@ impl AgentController {
             },
             ThreadAction::Unqueue(id) => {
                 if self.state.configured()
-                    && let Some(thread) = self.state.thread.clone()
+                    && let Some(thread) = self.state.thread().map(str::to_string)
                 {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::Unqueue {
                         thread,
@@ -349,7 +349,7 @@ impl AgentController {
     }
 
     fn end_thread(&mut self, thread: String, delete: bool, effects: &mut Vec<AgentEffect>) {
-        let in_front = self.state.thread.as_deref() == Some(thread.as_str());
+        let in_front = self.state.thread() == Some(thread.as_str());
         if !self.state.configured() || (delete && in_front && self.state.can_stop()) {
             return;
         }

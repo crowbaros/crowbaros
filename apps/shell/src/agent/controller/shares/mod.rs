@@ -124,7 +124,7 @@ impl Shares {
 
     /// Active clipboard share mode for the currently open thread (or new thread).
     pub(super) fn current_clipboard_share(&self, state: &AgentState) -> ClipboardShareMode {
-        match state.thread.as_deref() {
+        match state.thread() {
             Some(tid) => {
                 if state.has_clipboard_allowance(tid) || self.pending_clipboard_allowance.contains(tid) {
                     ClipboardShareMode::Allowance
@@ -140,7 +140,7 @@ impl Shares {
 
     /// Active visual (Window or Display) share mode for the currently open thread (or new thread).
     pub(super) fn current_visual_share(&self, state: &AgentState) -> VisualShareMode {
-        match state.thread.as_deref() {
+        match state.thread() {
             Some(tid) => {
                 if let Some(target) = self.pending_visual_allowance.get(tid) {
                     VisualShareMode::Allowance(target.clone())
@@ -160,7 +160,7 @@ impl Shares {
 
     /// All live (or in-flight) visual Allowances on the currently open thread.
     pub(super) fn active_visual_allowances(&self, state: &AgentState) -> Vec<VisualShareTarget> {
-        match state.thread.as_deref() {
+        match state.thread() {
             Some(tid) => {
                 let mut out: Vec<VisualShareTarget> = state
                     .visual_allowances(tid)
@@ -183,7 +183,7 @@ impl Shares {
 
     /// Staged or active use share mode for the currently open thread (or new thread).
     pub(super) fn current_use_share(&self, state: &AgentState) -> VisualShareMode {
-        match state.thread.as_deref() {
+        match state.thread() {
             Some(tid) => {
                 if let Some(target) = self.pending_use_allowance.get(tid) {
                     VisualShareMode::Allowance(target.clone())
@@ -207,7 +207,7 @@ impl Shares {
 
     /// All live (or in-flight) use Allowances on the currently open thread.
     pub(super) fn active_use_allowances(&self, state: &AgentState) -> Vec<VisualShareTarget> {
-        match state.thread.as_deref() {
+        match state.thread() {
             Some(tid) => {
                 let mut out: Vec<VisualShareTarget> = state
                     .use_allowances(tid)
@@ -230,7 +230,7 @@ impl Shares {
 
     /// All live turn-scoped (`once`) use shares confirmed in Fulcrum for the open thread.
     pub(super) fn active_live_turn_uses(&self, state: &AgentState) -> Vec<VisualShareTarget> {
-        let Some(tid) = state.thread.as_deref() else {
+        let Some(tid) = state.thread() else {
             return Vec::new();
         };
         let allowances = self.active_use_allowances(state);
@@ -246,7 +246,7 @@ impl Shares {
     /// kept independent of `current_use_share()` so it stays visible and
     /// clearable even when the thread already holds a use Allowance.
     pub(super) fn staged_once_use(&self, state: &AgentState) -> Option<VisualShareTarget> {
-        match state.thread.as_deref() {
+        match state.thread() {
             Some(tid) => self.pending_once_use.get(tid).cloned(),
             None => match &self.new_thread_use {
                 VisualShareMode::Once(target) => Some(target.clone()),

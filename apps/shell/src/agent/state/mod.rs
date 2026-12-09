@@ -20,9 +20,9 @@ use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance};
 /// The shell's held state for the Agent drawer and mark.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct AgentState {
-    pub(crate) list_view: bool,
-    pub(crate) loading: bool,
-    pub(crate) threads: Vec<ThreadSummary>,
+    list_view: bool,
+    loading: bool,
+    threads: Vec<ThreadSummary>,
     #[serde(skip)]
     list_received: bool,
 
@@ -73,17 +73,17 @@ pub(crate) struct AgentState {
     /// signed-in/configured provider).
     models_chosen: bool,
     no_harness: bool,
-    pub(crate) sending: bool,
+    sending: bool,
     model: Option<String>,
     missing_model: Option<String>,
-    pub(crate) thread: Option<String>,
-    pub(crate) title: Option<String>,
+    thread: Option<String>,
+    title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) cwd: Option<String>,
+    cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) active_turn: Option<u64>,
-    pub(crate) turns: Vec<Turn>,
-    pub(crate) error: Option<String>,
+    active_turn: Option<u64>,
+    turns: Vec<Turn>,
+    error: Option<String>,
     /// The mark across every thread: `waiting` while any request waits,
     /// else `working` while any thread works, else `done` until the drawer
     /// is summoned or put away after a turn ended, else `idle`.
@@ -576,7 +576,7 @@ impl AgentState {
     }
 
     pub(crate) fn select_thread(&mut self, thread: Option<String>) -> bool {
-        if self.sending || self.loading {
+        if self.is_busy() {
             return false;
         }
         let prev_active = self.active_instance().map(str::to_string);
@@ -623,6 +623,46 @@ impl AgentState {
         }
         self.refresh_mark();
         self.mark != before
+    }
+
+    pub(crate) fn list_view(&self) -> bool {
+        self.list_view
+    }
+
+    pub(crate) fn loading(&self) -> bool {
+        self.loading
+    }
+
+    pub(crate) fn sending(&self) -> bool {
+        self.sending
+    }
+
+    pub(crate) fn is_busy(&self) -> bool {
+        self.sending || self.loading
+    }
+
+    pub(crate) fn threads(&self) -> &[ThreadSummary] {
+        &self.threads
+    }
+
+    pub(crate) fn thread(&self) -> Option<&str> {
+        self.thread.as_deref()
+    }
+
+    pub(crate) fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    pub(crate) fn cwd(&self) -> Option<&str> {
+        self.cwd.as_deref()
+    }
+
+    pub(crate) fn turns(&self) -> &[Turn] {
+        &self.turns
+    }
+
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     pub(crate) fn configured(&self) -> bool {

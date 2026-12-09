@@ -784,7 +784,7 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
     snap.visual_picker_target = Some(w2.clone());
     assert_eq!(initial_visual_share_row(&snap, &targets), 1);
 
-    snap.state.turns.push(Turn {
+    snap.state.push_turn_for_test(Turn {
         turn: 1,
         message: "check display".into(),
         context: None,
@@ -840,7 +840,7 @@ fn send_again_is_hidden_while_structured_question_is_pending() {
     use crowbar_protocol::lever::{RequestQuestion, RequestQuestionOption};
 
     let mut snap = crate::agent::AgentController::new(true).render_snapshot();
-    snap.state.thread = Some("t-1".into());
+    snap.state.set_thread_for_test(Some("t-1".into()));
     snap.state.set_connected_for_test(true);
     snap.state.set_models_chosen_for_test(true);
     assert!(can_offer_send_again(true, &snap));

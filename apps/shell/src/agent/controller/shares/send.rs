@@ -6,7 +6,7 @@ impl Shares {
         self.pending_once_sends.clear();
         self.unsent_attach = None;
         if let Some(pending) = self.pending_new_thread_shares.take()
-            && let Some(thread) = state.thread.clone()
+            && let Some(thread) = state.thread().map(str::to_string)
         {
             let mut any_bind = false;
             for (kind, target, is_allowance) in pending.grants {

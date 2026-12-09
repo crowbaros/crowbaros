@@ -255,7 +255,7 @@ impl AgentController {
 
     pub(super) fn enter(&mut self, effects: &mut Vec<AgentEffect>) {
         if self.state.needs_first_run_card()
-            || self.state.list_view
+            || self.state.list_view()
             || self.in_hand.confirm_delete()
             || self.project_form_open()
         {
@@ -302,7 +302,7 @@ impl AgentController {
         if !self.state.can_send() || !self.state.configured() {
             return;
         }
-        let thread = self.state.thread.clone();
+        let thread = self.state.thread().map(str::to_string);
         // Validate staged visual targets before consuming them so workspace switches preserve them for retry.
         let staged_visual_to_attach = self.shares.staged_visual_to_attach(&self.state, &self.desktop, &thread);
         if let Some(target) = staged_visual_to_attach.as_ref()
@@ -318,7 +318,7 @@ impl AgentController {
             self.refuse(msg, effects);
             return;
         }
-        let has_queued_or_steering = self.state.turns.iter().any(|t| {
+        let has_queued_or_steering = self.state.turns().iter().any(|t| {
             t.queued
                 .iter()
                 .any(|q| matches!(q.state, QueuedState::Queued | QueuedState::Steering))
@@ -389,7 +389,7 @@ impl AgentController {
 
     pub(super) fn stop_turn(&self, effects: &mut Vec<AgentEffect>) {
         if self.state.configured()
-            && let Some(thread) = self.state.thread.clone()
+            && let Some(thread) = self.state.thread().map(str::to_string)
         {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::Stop {
                 thread,

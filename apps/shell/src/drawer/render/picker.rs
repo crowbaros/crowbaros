@@ -622,7 +622,7 @@ impl AgentSurface {
             })
             .or_else(|| providers.first().map(|each| each.id.clone()))
             .unwrap_or_default();
-        let names_harness = state.thread.is_none() && offering.len() > 1;
+        let names_harness = state.thread().is_none() && offering.len() > 1;
         let pick = |instance: Option<&str>, model: &str| match instance {
             Some(instance) if names_harness => Run::PickInstanceModel {
                 instance: instance.to_string(),

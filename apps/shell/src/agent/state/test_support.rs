@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::AgentState;
-use crate::agent::types::{CommandInfo, EffortInfo, Mark, ModeInfo, ModelInfo, WaitWire};
+use crate::agent::types::{CommandInfo, EffortInfo, Mark, ModeInfo, ModelInfo, ThreadSummary, Turn, WaitWire};
 
 impl AgentState {
     pub(crate) fn working_threads(&self) -> &[String] {
@@ -165,5 +165,29 @@ impl AgentState {
 
     pub(crate) fn set_thread_commands_for_test(&mut self, commands: Option<Vec<CommandInfo>>) {
         self.thread_commands = commands;
+    }
+
+    pub(crate) fn set_list_view_for_test(&mut self, list_view: bool) {
+        self.list_view = list_view;
+    }
+
+    pub(crate) fn set_sending_for_test(&mut self, sending: bool) {
+        self.sending = sending;
+    }
+
+    pub(crate) fn set_thread_for_test(&mut self, thread: Option<String>) {
+        self.thread = thread;
+    }
+
+    pub(crate) fn set_active_turn_for_test(&mut self, turn: Option<u64>) {
+        self.active_turn = turn;
+    }
+
+    pub(crate) fn push_thread_for_test(&mut self, summary: ThreadSummary) {
+        self.threads.push(summary);
+    }
+
+    pub(crate) fn push_turn_for_test(&mut self, turn: Turn) {
+        self.turns.push(turn);
     }
 }

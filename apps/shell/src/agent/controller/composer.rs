@@ -42,7 +42,7 @@ impl Composer {
 /// The key a thread's unsent words are kept under: its ID, or nothing for
 /// the thread that has not begun.
 pub(super) fn draft_key(state: &AgentState) -> String {
-    state.thread.clone().unwrap_or_default()
+    state.thread().map(str::to_string).unwrap_or_default()
 }
 
 /// Reconciles `drafts` when Lever acknowledges `Sent` for

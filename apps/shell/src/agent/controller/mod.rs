@@ -137,7 +137,7 @@ impl AgentController {
     }
 
     pub(crate) fn project_form_open(&self) -> bool {
-        self.project.making && self.state.thread.is_some() && !self.state.list_view
+        self.project.making && self.state.thread().is_some() && !self.state.list_view()
     }
 
     pub(crate) fn current_clipboard_share(&self) -> ClipboardShareMode {
@@ -181,7 +181,7 @@ impl AgentController {
     pub(crate) fn menu(&self) -> Option<Menu> {
         if self.asks.pending_question.is_some()
             || self.state.needs_first_run_card()
-            || self.state.list_view
+            || self.state.list_view()
             || self.in_hand.confirm_delete()
             || self.project_form_open()
         {

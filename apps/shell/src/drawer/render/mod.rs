@@ -87,11 +87,11 @@ impl Render for AgentSurface {
         let state = &controller.state;
         self.reachable = state.configured() && state.connected();
         self.home = controller.project.browse_home.clone();
-        self.act_outcomes = act_outcomes(&state.turns);
+        self.act_outcomes = act_outcomes(state.turns());
         self.app_names = {
             let apps = &self.model.read(cx).apps;
             state
-                .turns
+                .turns()
                 .iter()
                 .flat_map(|t| &t.requests)
                 .filter_map(|r| {
@@ -101,8 +101,8 @@ impl Render for AgentSurface {
                 })
                 .collect()
         };
-        if self.code_thread != state.thread {
-            self.code_thread = state.thread.clone();
+        if self.code_thread.as_deref() != state.thread() {
+            self.code_thread = state.thread().map(str::to_string);
             self.unwrapped_code.clear();
             self.copied_code = None;
         }
@@ -142,7 +142,7 @@ impl Render for AgentSurface {
             View::Form
         } else if needs_choice {
             View::Choice
-        } else if state.list_view {
+        } else if state.list_view() {
             View::List
         } else {
             View::Thread
@@ -174,11 +174,16 @@ impl Render for AgentSurface {
             }));
 
         if controller.confirm_delete {
-            let target = controller.delete_target.as_deref().or(state.thread.as_deref());
+            let target = controller.delete_target.as_deref().or(state.thread());
             let named = target
-                .and_then(|id| state.threads.iter().find(|t| t.thread == id))
+                .and_then(|id| state.threads().iter().find(|t| t.thread == id))
                 .map(|t| rows::row_title_or_untitled(&t.title))
-                .or_else(|| state.title.clone().filter(|_| controller.delete_target.is_none()));
+                .or_else(|| {
+                    state
+                        .title()
+                        .map(str::to_string)
+                        .filter(|_| controller.delete_target.is_none())
+                });
             let in_front = controller.delete_target.is_none();
             body = body
                 .child(
@@ -285,9 +290,9 @@ impl Render for AgentSurface {
                         ),
                 ),
             );
-        } else if state.list_view {
+        } else if state.list_view() {
             if split {
-                let free = state.connected() && !state.loading && !state.sending;
+                let free = state.connected() && !state.loading() && !state.sending();
                 body = body.child(
                     div()
                         .pt(px(12.))
@@ -323,15 +328,15 @@ impl Render for AgentSurface {
                     .child(div().px(px(10.)).child(self.filter_field(p, window, cx)));
                 body = body.child(self.thread_rows(&controller, true, p, cx));
             }
-        } else if state.loading && state.turns.is_empty() {
+        } else if state.loading() && state.turns().is_empty() {
             body = body.child(
                 div()
                     .text_size(px(style::UI))
                     .text_color(rgb(p.muted))
                     .child("Opening thread…"),
             );
-        } else if !state.turns.is_empty() {
-            for turn in &state.turns {
+        } else if !state.turns().is_empty() {
+            for turn in state.turns() {
                 body = body.child(self.turn(&controller, turn, layout == Layout::Single, now, p, cx));
             }
         } else {
@@ -498,12 +503,12 @@ impl Render for AgentSurface {
             );
         }
 
-        let show_newest = in_thread && !state.turns.is_empty() && !self.near_bottom();
+        let show_newest = in_thread && !state.turns().is_empty() && !self.near_bottom();
         let error = if showing_project_form {
             None
         } else {
-            state.error.clone().or_else(|| {
-                if state.turns.is_empty() {
+            state.error().map(str::to_string).or_else(|| {
+                if state.turns().is_empty() {
                     None
                 } else if !state.configured() || !state.connected() {
                     Some("The Agent is not reachable. Reconnecting automatically.".into())
@@ -765,7 +770,7 @@ impl Render for AgentSurface {
                     (
                         a.state().needs_first_run_card(),
                         a.project_form_open(),
-                        a.state().list_view,
+                        a.state().list_view(),
                         a.confirm_delete(),
                     )
                 };

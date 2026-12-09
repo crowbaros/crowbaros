@@ -144,7 +144,7 @@ impl Shares {
                     token: None,
                 });
             }
-            let failed_tid = thread.as_deref().or(state.thread.as_deref()).map(str::to_string);
+            let failed_tid = thread.as_deref().or(state.thread()).map(str::to_string);
             if let Some(tid) = failed_tid {
                 let affects_clip = kind.is_none() || kind == Some(ShareKind::Clipboard);
                 let affects_vis = kind.is_none() || matches!(kind, Some(ShareKind::Window | ShareKind::Display));

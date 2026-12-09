@@ -423,7 +423,7 @@ mod tests {
                     // ThreadMenu and Rename are view-local; verify the target thread exists without controller dispatch.
                     Then::ThreadMenu { thread, .. } | Then::Rename(thread) => {
                         assert!(
-                            controller.state().threads.iter().any(|t| t.thread == thread),
+                            controller.state().threads().iter().any(|t| t.thread == thread),
                             "{name}: {thread} is listed"
                         );
                         continue;
@@ -435,7 +435,7 @@ mod tests {
             match name {
                 "first-run" => assert!(state.needs_first_run_card() && state.needs_model_choice(), "{name}"),
                 "first-run-no-harness" => assert!(state.needs_first_run_card() && state.no_harness(), "{name}"),
-                "list" | "list-menu" | "list-menu-copy" | "list-rename" => assert!(state.list_view, "{name}"),
+                "list" | "list-menu" | "list-menu-copy" | "list-rename" => assert!(state.list_view(), "{name}"),
                 "list-delete" => {
                     assert!(controller.confirm_delete(), "{name}");
                     assert_eq!(
@@ -447,10 +447,10 @@ mod tests {
                 "waits" => assert_eq!(state.waits_of("t-site").len(), 3, "{name}"),
                 "waits-many" => assert_eq!(state.waits_of("t-site").len(), 8, "{name}"),
                 "waits-list" => {
-                    assert!(state.list_view, "{name}");
+                    assert!(state.list_view(), "{name}");
                     assert_eq!(state.waits_note("t-site").as_deref(), Some("3 waits, 1 held"), "{name}");
                 }
-                "empty" | "share-clipboard-menu" => assert!(state.turns.is_empty() && !state.list_view, "{name}"),
+                "empty" | "share-clipboard-menu" => assert!(state.turns().is_empty() && !state.list_view(), "{name}"),
                 "offline" => assert!(!state.connected(), "{name}"),
                 "commands" | "models" => assert!(controller.menu().is_some(), "{name}"),
                 "picker" => assert_eq!(state.shown_mode().as_deref(), Some("full-access"), "{name}"),
@@ -460,7 +460,7 @@ mod tests {
                     assert_eq!(state.modes().len(), 5, "{name}");
                 }
                 "request-question" => {
-                    let req = &state.turns[0].requests[0];
+                    let req = &state.turns()[0].requests[0];
                     assert_eq!(req.kind, "question", "{name}");
                     assert_eq!(req.questions.len(), 2, "{name}");
                     let pq = controller.render_snapshot().pending_question.expect("pending question");
@@ -473,11 +473,11 @@ mod tests {
                     assert!(pq.is_complete);
                 }
                 "request-plan" => {
-                    let req = &state.turns[0].requests[0];
+                    let req = &state.turns()[0].requests[0];
                     assert_eq!(req.kind, "plan", "{name}");
                 }
                 "request-act" => {
-                    let req = &state.turns[0].requests[0];
+                    let req = &state.turns()[0].requests[0];
                     let card = crate::agent::action_request(&req.title, &req.detail, |_| None).expect("an action");
                     assert_eq!(card.fields.len(), 1, "{name}");
                 }
@@ -485,7 +485,7 @@ mod tests {
                     assert!(controller.project_form_open(), "{name}");
                 }
                 "delete" => assert!(controller.confirm_delete(), "{name}"),
-                _ => assert!(!state.turns.is_empty(), "{name}"),
+                _ => assert!(!state.turns().is_empty(), "{name}"),
             }
         }
     }

@@ -170,7 +170,7 @@ impl AgentSurface {
 
     /// The mark and a name, at the start of a bar.
     fn brand(&self, name: &'static str, state: &agent::AgentState, mark: ImageSource, p: Palette) -> Div {
-        let waiting = state.threads.iter().filter(|t| t.waiting && !t.archived).count();
+        let waiting = state.threads().iter().filter(|t| t.waiting && !t.archived).count();
         let trouble = if !state.configured() || !state.connected() {
             Some("Not reachable")
         } else if state.no_harness() {
@@ -238,7 +238,7 @@ impl AgentSurface {
             palette: p,
         } = meta;
         let state = &controller.state;
-        let free = state.connected() && !state.loading && !state.sending;
+        let free = state.connected() && !state.loading() && !state.sending();
         let split = layout == Layout::Split;
         let titled = matches!(view, View::Thread | View::Form);
         // Beside the list, the title starts at the thread column's edge.
@@ -308,12 +308,12 @@ impl AgentSurface {
                 .delete_target
                 .as_deref()
                 .filter(|_| controller.confirm_delete)
-                .and_then(|id| state.threads.iter().find(|t| t.thread == id));
+                .and_then(|id| state.threads().iter().find(|t| t.thread == id));
             let (title, cwd) = match asked {
                 Some(thread) => (rows::row_title_or_untitled(&thread.title), Some(thread.cwd.as_str())),
                 None => (
-                    state.title.clone().unwrap_or_else(|| "New thread".into()),
-                    state.cwd.as_deref(),
+                    state.title().map(str::to_string).unwrap_or_else(|| "New thread".into()),
+                    state.cwd(),
                 ),
             };
             // Omit "~" subtitle because non-project threads run in home.
@@ -357,10 +357,10 @@ impl AgentSurface {
             bar = bar.child(self.new_thread_button(free, p, cx));
         }
         let workspace_thread = state
-            .thread
-            .clone()
+            .thread()
             .filter(|_| view == View::Thread)
-            .filter(|thread| crate::agent_workspaces::thread_has_windows(&self.model.read(cx).snapshot, thread));
+            .filter(|thread| crate::agent_workspaces::thread_has_windows(&self.model.read(cx).snapshot, thread))
+            .map(str::to_string);
         if let Some(thread) = workspace_thread {
             bar = bar.child(
                 style::icon_button("agent-workspace", "display", "Go to the Agent's workspace", true, p)
@@ -371,10 +371,10 @@ impl AgentSurface {
                     })),
             );
         }
-        if view == View::Thread && state.thread.is_some() {
+        if view == View::Thread && state.thread().is_some() {
             bar = bar.child(self.root_allowance_control(state, p, cx));
         }
-        if view == View::Thread && state.thread.is_some() {
+        if view == View::Thread && state.thread().is_some() {
             let can_project = state.connected() && !state.mode_locked();
             bar = bar.child(
                 style::icon_button(
@@ -558,7 +558,7 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let thread = state.thread.clone().unwrap_or_default();
+        let thread = state.thread().map(str::to_string).unwrap_or_default();
         if state.thread_has_root_allowance() {
             let amber = yolo_amber(p);
             let ground = style::mix(p.canvas, amber, 0.16);
@@ -623,7 +623,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
-        let free = state.connected() && !state.loading && !state.sending && !state.needs_first_run_card();
+        let free = state.connected() && !state.loading() && !state.sending() && !state.needs_first_run_card();
         let fill = if p.is_dark() {
             style::mix(p.canvas, p.surface, 0.3)
         } else {
@@ -729,7 +729,7 @@ impl AgentSurface {
         let step = self.project_step;
         let query = self.project_search.read(cx).text().trim().to_lowercase();
         let rule = style::hairline(p);
-        let busy = state.loading;
+        let busy = state.loading();
         let label = |text: &'static str| {
             div()
                 .text_size(px(style::SMALL))
@@ -1075,7 +1075,7 @@ impl AgentSurface {
                 }
             }
         }
-        if let Some(err) = proj.error.clone().or_else(|| state.error.clone()) {
+        if let Some(err) = proj.error.clone().or_else(|| state.error().map(str::to_string)) {
             card = card.child(div().w_full().px(px(12.)).pb(px(12.)).child(failure_card(err, p)));
         }
         card = card.child(
@@ -1121,7 +1121,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let state = &controller.state;
-        let waits = state.waits_of(state.thread.as_deref()?);
+        let waits = state.waits_of(state.thread()?);
         if waits.is_empty() {
             return None;
         }

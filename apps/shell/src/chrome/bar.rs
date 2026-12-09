@@ -60,7 +60,7 @@ impl Render for Bar {
             .collect();
         let workspaces = bar_workspaces(active, &m.snapshot.clients);
         let agent_chips =
-            agent_workspaces::agent_chips(&m.snapshot, &m.agent.state().threads, m.agent.state().active_uses());
+            agent_workspaces::agent_chips(&m.snapshot, m.agent.state().threads(), m.agent.state().active_uses());
         let chip_mark = mark.clone();
         let calendar_open = m.popover::<calendar::CalendarPopover>().is_some();
         let quick_settings_open = m.popover::<quick_settings::QuickSettingsPopover>().is_some();

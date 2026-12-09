@@ -203,13 +203,13 @@ impl CatalogFetches {
             if menu.kind == MenuKind::Commands
                 && state.connected()
                 && !state.no_harness()
-                && self.asked_commands.as_ref() != Some(&state.thread)
+                && self.asked_commands.as_ref().map(Option::as_deref) != Some(state.thread())
             {
-                self.asked_commands = Some(state.thread.clone());
+                self.asked_commands = Some(state.thread().map(str::to_string));
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchCommands {
-                    thread: state.thread.clone(),
+                    thread: state.thread().map(str::to_string),
                     instance: state
-                        .thread
+                        .thread()
                         .is_none()
                         .then(|| state.active_instance().map(str::to_string))
                         .flatten(),

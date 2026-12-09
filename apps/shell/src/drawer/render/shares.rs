@@ -930,7 +930,7 @@ impl AgentSurface {
         use_mode: bool,
     ) -> Vec<VisualShareTarget> {
         let mut out = Vec::new();
-        for turn in &controller.state.turns {
+        for turn in controller.state.turns() {
             for req in &turn.share_requests {
                 if agent::share_request_view(&turn.state, req) != agent::RequestView::Waiting {
                     continue;

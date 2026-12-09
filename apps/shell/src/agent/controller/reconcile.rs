@@ -7,7 +7,7 @@ impl AgentController {
         let text = text.into();
         self.composer.current_draft = text.clone();
         self.slash_menu.forget_dismissal_unless_for(&text);
-        if !self.state.list_view {
+        if !self.state.list_view() {
             let key = draft_key(&self.state);
             if text.trim().is_empty() || slash::is_drawer_command(&text) {
                 self.composer.drafts.remove(&key);
@@ -30,7 +30,7 @@ impl AgentController {
         let needs_choice = self.state.needs_first_run_card();
         if self.was_choosing && !needs_choice {
             self.was_choosing = false;
-            if !self.state.list_view {
+            if !self.state.list_view() {
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             effects.push(AgentEffect::AgentKeyboard(true));
@@ -40,7 +40,7 @@ impl AgentController {
         }
 
         if let Some(model) = self.slash_menu.effort_after.clone() {
-            if self.state.error.is_some() {
+            if self.state.error().is_some() {
                 self.slash_menu.effort_after = None;
             } else if self.state.shown_model().as_deref() == Some(model.as_str())
                 && let Some(levels) = self.state.efforts_for(&model)

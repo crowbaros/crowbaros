@@ -96,7 +96,7 @@ impl AgentController {
         let was_sign_in_launched = self.state.sign_in_launched();
         let changed = self.state.apply(event, self.drawer_up);
         let sign_in_finished =
-            self.drawer_up && was_sign_in_launched && !self.state.sign_in_launched() && self.state.error.is_none();
+            self.drawer_up && was_sign_in_launched && !self.state.sign_in_launched() && self.state.error().is_none();
         let needs_status_refresh = changed && (turn_ended || (is_sent && !self.state.harness_started()));
         if needs_status_refresh && self.state.configured() {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));
@@ -118,10 +118,10 @@ impl AgentController {
 
         let mut notify_drawer = false;
         if self.drawer_up {
-            if (self.state.list_view || self.state.thread.is_none()) && self.project.close() {
+            if (self.state.list_view() || self.state.thread().is_none()) && self.project.close() {
                 notify_drawer = true;
             }
-            if is_lifecycle && self.state.list_view {
+            if is_lifecycle && self.state.list_view() {
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             if (is_disconnected || (is_error && error_request.is_none())) && self.project.on_agent_error() {
@@ -222,10 +222,10 @@ impl AgentController {
                     effects.push(AgentEffect::SetComposerText(draft));
                 }
                 self.sync_pending_question(&mut effects);
-                if !self.state.turns.is_empty() {
+                if !self.state.turns().is_empty() {
                     effects.push(AgentEffect::ScrollToBottom);
                 }
-                let target = if self.state.list_view || self.state.needs_first_run_card() {
+                let target = if self.state.list_view() || self.state.needs_first_run_card() {
                     FocusTarget::Surface
                 } else {
                     FocusTarget::Composer
@@ -254,7 +254,7 @@ impl AgentController {
                 effects.push(AgentEffect::RefreshWindows);
             }
             AgentIntent::TakeKeyboard => {
-                let target = if self.state.list_view || self.state.needs_first_run_card() {
+                let target = if self.state.list_view() || self.state.needs_first_run_card() {
                     FocusTarget::Surface
                 } else {
                     FocusTarget::Composer
@@ -270,7 +270,7 @@ impl AgentController {
                     let req_id = pq.request_id.clone();
                     let active_qid = self
                         .state
-                        .turns
+                        .turns()
                         .iter()
                         .flat_map(|t| t.requests.iter())
                         .find(|r| r.id == req_id)
@@ -287,7 +287,7 @@ impl AgentController {
                 let text_changed = text != self.composer.current_draft;
                 self.composer.current_draft = text.clone();
                 self.slash_menu.forget_dismissal_unless_for(&text);
-                if !self.state.list_view {
+                if !self.state.list_view() {
                     if text_changed && self.composer.said_of.as_deref() != Some(text.as_str()) {
                         self.composer.said_of = None;
                         self.state.clear_error();
@@ -456,7 +456,7 @@ impl AgentController {
                 }));
             }
             AgentIntent::SwitchRootAllowance(on) => {
-                if let Some(thread) = self.state.thread.clone() {
+                if let Some(thread) = self.state.thread().map(str::to_string) {
                     effects.push(AgentEffect::Root(if on {
                         RootOp::AskRootAllowance(thread)
                     } else {

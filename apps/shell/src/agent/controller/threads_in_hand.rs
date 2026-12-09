@@ -81,7 +81,7 @@ impl ThreadsInHand {
     ) {
         let unread = |id: &str, threads: &[ThreadSummary]| threads.iter().any(|t| t.thread == id && t.unread);
         if let Some(sent) = self.seen_sent.as_deref()
-            && !unread(sent, &state.threads)
+            && !unread(sent, state.threads())
         {
             self.seen_sent = None;
         }
@@ -91,7 +91,7 @@ impl ThreadsInHand {
         let Some(thread) = self.looked_at(state).map(str::to_string) else {
             return;
         };
-        if !unread(&thread, &state.threads) || self.seen_sent.as_deref() == Some(thread.as_str()) {
+        if !unread(&thread, state.threads()) || self.seen_sent.as_deref() == Some(thread.as_str()) {
             return;
         }
         self.seen_sent = Some(thread.clone());
@@ -106,9 +106,9 @@ impl ThreadsInHand {
     /// that could not be opened never is, and one the person marked unread
     /// while it was in front stays unread until they leave it.
     pub(super) fn looked_at<'a>(&self, state: &'a AgentState) -> Option<&'a str> {
-        let thread = state.thread.as_deref()?;
+        let thread = state.thread()?;
         // The question before a delete takes the thread's place on screen.
-        (!state.list_view
+        (!state.list_view()
             && !self.confirm_delete
             && self.opened.as_deref() == Some(thread)
             && self.kept_unread.as_deref() != Some(thread))

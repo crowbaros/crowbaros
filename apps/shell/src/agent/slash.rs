@@ -98,7 +98,7 @@ impl Own {
     fn offered(self, state: &AgentState) -> bool {
         match self {
             Own::Stop => state.can_stop(),
-            Own::Project | Own::Archive | Own::Delete => state.thread.is_some(),
+            Own::Project | Own::Archive | Own::Delete => state.thread().is_some(),
             _ => true,
         }
     }
@@ -122,14 +122,12 @@ impl Own {
                     .then(|| format!("{} has no effort levels.", state.model_label(&model)))
             }
             Own::Stop if !state.can_stop() => Some("Nothing is working.".into()),
-            Own::Project | Own::Archive | Own::Delete if state.thread.is_none() => {
+            Own::Project | Own::Archive | Own::Delete if state.thread().is_none() => {
                 Some("This thread has not begun.".into())
             }
             Own::Project if state.mode_locked() => Some(WORKING.into()),
             Own::Delete if state.can_stop() => Some("Stop the turn before deleting the thread.".into()),
-            Own::New | Own::Threads if state.sending || state.loading => {
-                Some("One moment: the thread is still opening.".into())
-            }
+            Own::New | Own::Threads if state.is_busy() => Some("One moment: the thread is still opening.".into()),
             _ => None,
         }
     }
@@ -737,7 +735,7 @@ mod tests {
     fn ready() -> AgentState {
         let mut state = AgentState::new(true);
         state.set_connected_for_test(true);
-        state.list_view = false;
+        state.set_list_view_for_test(false);
         state.set_harnesses_for_test(vec!["OpenCode".into()]);
         state.set_offer_known_for_test(true);
         state.set_modes_for_test(
@@ -882,7 +880,7 @@ mod tests {
     #[test]
     fn a_thread_offers_what_it_can_take_and_says_why_it_cannot() {
         let mut state = ready();
-        state.thread = Some("t-1".into());
+        state.set_thread_for_test(Some("t-1".into()));
         state.set_mode_for_test(Some("ask-first".into()));
         let idle = menu("/", &state, None).unwrap();
         assert!(
@@ -892,7 +890,7 @@ mod tests {
         );
         assert!(!labels(&idle).contains(&"/stop"));
 
-        state.sending = true;
+        state.set_sending_for_test(true);
         let working = menu("/", &state, None).unwrap();
         let refused: Vec<&str> = working
             .items
@@ -907,7 +905,7 @@ mod tests {
             Resolve::Refuse(Own::Mode.refusal(&state).unwrap())
         );
 
-        state.sending = false;
+        state.set_sending_for_test(false);
         state.set_connected_for_test(false);
         let away = menu("/", &state, None).unwrap();
         let own = away.items.iter().filter(|item| item.tag.is_none());
@@ -922,7 +920,7 @@ mod tests {
     #[test]
     fn the_harness_s_commands_are_the_threads_own_once_lever_has_said_them() {
         let mut state = ready();
-        state.thread = Some("t-1".into());
+        state.set_thread_for_test(Some("t-1".into()));
         state.set_thread_commands_for_test(Some(vec![
             CommandInfo {
                 name: "deploy".into(),
@@ -1032,7 +1030,7 @@ mod tests {
     #[test]
     fn mode_and_default_mode_list_what_the_harness_offers() {
         let mut state = ready();
-        state.thread = Some("t-1".into());
+        state.set_thread_for_test(Some("t-1".into()));
         state.set_mode_for_test(Some("plan".into()));
         let list = menu("/mode ", &state, None).unwrap();
         assert_eq!(
@@ -1063,7 +1061,7 @@ mod tests {
     #[test]
     fn a_command_typed_whole_needs_no_list() {
         let mut state = ready();
-        state.thread = Some("t-1".into());
+        state.set_thread_for_test(Some("t-1".into()));
         state.set_mode_for_test(Some("ask-first".into()));
         assert_eq!(resolve("hello there", &state), Resolve::Send);
         assert_eq!(

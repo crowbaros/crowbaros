@@ -1095,8 +1095,8 @@ mod tests {
     fn list_for_key_changes_when_async_choices_arrive() {
         let mut state = AgentState::new(true);
         state.set_connected_for_test(true);
-        state.list_view = false;
-        state.thread = Some("t-1".into());
+        state.set_list_view_for_test(false);
+        state.set_thread_for_test(Some("t-1".into()));
         state.set_mode_for_test(Some("plan".into()));
         let loading = slash::menu("/mode ", &state, None).unwrap();
         assert!(loading.items.is_empty());
