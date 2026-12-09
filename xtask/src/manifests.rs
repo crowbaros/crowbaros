@@ -265,13 +265,105 @@ fn is_test_feature_name(feature: &str) -> bool {
 
 pub(crate) fn check_test_feature_names(repo_root: &Path, manifests: &[PathBuf], errors: &mut Vec<String>) {
     let mut read = Vec::new();
+    let mut seen = BTreeSet::new();
     for manifest_path in manifests {
         if let Ok(table) = read_toml(manifest_path) {
             let rel = manifest_path.strip_prefix(repo_root).unwrap_or(manifest_path);
-            read.push((rel.to_string_lossy().replace('\\', "/"), table));
+            let key = rel.to_string_lossy().replace('\\', "/");
+            seen.insert(key.clone());
+            read.push((key, table));
         }
     }
     errors.extend(test_feature_errors(&read, TEST_FEATURES_STILL_NAMED_OTHERWISE));
+    for root_manifest in ["Cargo.toml", "compositor/Cargo.toml"] {
+        if !seen.contains(root_manifest)
+            && let Ok(table) = read_toml(&repo_root.join(root_manifest))
+        {
+            read.push((root_manifest.to_owned(), table));
+        }
+    }
+    errors.extend(default_test_feature_errors(&read));
+}
+
+fn non_dev_dependency_tables(manifest: &toml::Table) -> Vec<(String, &toml::Table)> {
+    const SECTIONS: [&str; 2] = ["dependencies", "build-dependencies"];
+    let mut tables = Vec::new();
+    if let Some(ws_deps) = manifest
+        .get("workspace")
+        .and_then(toml::Value::as_table)
+        .and_then(|ws| ws.get("dependencies"))
+        .and_then(toml::Value::as_table)
+    {
+        tables.push(("workspace.dependencies".to_owned(), ws_deps));
+    }
+    for section in SECTIONS {
+        if let Some(table) = manifest.get(section).and_then(toml::Value::as_table) {
+            tables.push((section.to_owned(), table));
+        }
+    }
+    if let Some(targets) = manifest.get("target").and_then(toml::Value::as_table) {
+        for (target, table) in targets {
+            let Some(target_table) = table.as_table() else {
+                continue;
+            };
+            for section in SECTIONS {
+                if let Some(deps) = target_table.get(section).and_then(toml::Value::as_table) {
+                    tables.push((format!("target.{target}.{section}"), deps));
+                }
+            }
+        }
+    }
+    tables
+}
+
+/// Errors for any manifest whose `[features].default` enables [`TEST_FEATURE`]
+/// (directly or through another feature, on itself or on a dependency), or
+/// whose non-dev dependency entry enables [`TEST_FEATURE`].
+fn default_test_feature_errors(manifests: &[(String, toml::Table)]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (path, manifest) in manifests {
+        if let Some(features) = manifest.get("features").and_then(toml::Value::as_table)
+            && let Some(defaults) = features.get("default").and_then(toml::Value::as_array)
+        {
+            let mut visited = BTreeSet::from(["default"]);
+            let mut queue: Vec<&str> = defaults.iter().filter_map(toml::Value::as_str).collect();
+            let mut enabled = BTreeSet::new();
+            while let Some(item) = queue.pop() {
+                let turns_on_test_support =
+                    item == TEST_FEATURE || item.split_once('/').is_some_and(|(_, feat)| feat == TEST_FEATURE);
+                if turns_on_test_support {
+                    enabled.insert(item);
+                    continue;
+                }
+                if visited.insert(item)
+                    && let Some(next) = features.get(item).and_then(toml::Value::as_array)
+                {
+                    queue.extend(next.iter().filter_map(toml::Value::as_str));
+                }
+            }
+            for item in enabled {
+                errors.push(format!(
+                    "{path}: `[features].default` enables `{item}`: `{TEST_FEATURE}` must stay off in what ships"
+                ));
+            }
+        }
+
+        for (section, deps) in non_dev_dependency_tables(manifest) {
+            for (dep_key, spec) in deps {
+                let turns_on = spec
+                    .as_table()
+                    .and_then(|t| t.get("features"))
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(TEST_FEATURE)));
+                if turns_on {
+                    errors.push(format!(
+                        "{path}: `{section}.{dep_key}` enables `{TEST_FEATURE}`: only `[dev-dependencies]` may turn `{TEST_FEATURE}` on"
+                    ));
+                }
+            }
+        }
+    }
+    errors
 }
 
 /// The errors for each feature for tests a manifest declares under a name
@@ -688,6 +780,83 @@ mod tests {
             test_feature_errors(&manifests[..2], &still),
             [
                 "TEST_FEATURES_STILL_NAMED_OTHERWISE lists `test-stop-points` in `libs/crowbar-actions/cli/Cargo.toml`, but the manifest no longer declares it: remove the entry"
+            ]
+        );
+    }
+
+    #[test]
+    fn default_features_and_non_dev_dependencies_never_enable_test_support() {
+        let manifest = |text: &str| -> toml::Table { toml::from_str(text).unwrap() };
+        let clean = [
+            (
+                "libs/a/Cargo.toml".to_owned(),
+                manifest(concat!(
+                    "[features]\n",
+                    "default = [\"ui\"]\n",
+                    "ui = [\"dep:gpui\"]\n",
+                    "test-support = [\"gpui/test-support\"]\n",
+                    "[dependencies]\n",
+                    "gpui = { version = \"1\", optional = true }\n",
+                    "[dev-dependencies]\n",
+                    "gpui = { version = \"1\", features = [\"test-support\"] }\n",
+                    "[target.'cfg(unix)'.dev-dependencies]\n",
+                    "other = { version = \"1\", features = [\"test-support\"] }\n",
+                )),
+            ),
+            (
+                "Cargo.toml".to_owned(),
+                manifest("[workspace.dependencies]\ngpui = { version = \"1\", default-features = false }\n"),
+            ),
+        ];
+        assert_eq!(default_test_feature_errors(&clean), Vec::<String>::new());
+
+        let bad = [
+            (
+                "direct/Cargo.toml".to_owned(),
+                manifest("[features]\ndefault = [\"test-support\"]\ntest-support = []\n"),
+            ),
+            (
+                "transitive/Cargo.toml".to_owned(),
+                manifest(concat!(
+                    "[features]\n",
+                    "default = [\"a\"]\n",
+                    "a = [\"b\"]\n",
+                    "b = [\"a\", \"test-support\", \"other/test-support\", \"opt?/test-support\"]\n",
+                    "test-support = []\n",
+                )),
+            ),
+            (
+                "deps/Cargo.toml".to_owned(),
+                manifest(concat!(
+                    "[dependencies]\n",
+                    "foo = { path = \"../foo\", features = [\"test-support\"] }\n",
+                    "[build-dependencies]\n",
+                    "bar = { path = \"../bar\", features = [\"test-support\"] }\n",
+                    "[target.'cfg(unix)'.dependencies]\n",
+                    "baz = { path = \"../baz\", features = [\"test-support\"] }\n",
+                    "[target.'cfg(unix)'.build-dependencies]\n",
+                    "qux = { path = \"../qux\", features = [\"test-support\"] }\n",
+                )),
+            ),
+            (
+                "Cargo.toml".to_owned(),
+                manifest(
+                    "[workspace.dependencies]\nshared = { path = \"libs/shared\", features = [\"test-support\"] }\n",
+                ),
+            ),
+        ];
+        assert_eq!(
+            default_test_feature_errors(&bad),
+            [
+                "direct/Cargo.toml: `[features].default` enables `test-support`: `test-support` must stay off in what ships",
+                "transitive/Cargo.toml: `[features].default` enables `opt?/test-support`: `test-support` must stay off in what ships",
+                "transitive/Cargo.toml: `[features].default` enables `other/test-support`: `test-support` must stay off in what ships",
+                "transitive/Cargo.toml: `[features].default` enables `test-support`: `test-support` must stay off in what ships",
+                "deps/Cargo.toml: `dependencies.foo` enables `test-support`: only `[dev-dependencies]` may turn `test-support` on",
+                "deps/Cargo.toml: `build-dependencies.bar` enables `test-support`: only `[dev-dependencies]` may turn `test-support` on",
+                "deps/Cargo.toml: `target.cfg(unix).dependencies.baz` enables `test-support`: only `[dev-dependencies]` may turn `test-support` on",
+                "deps/Cargo.toml: `target.cfg(unix).build-dependencies.qux` enables `test-support`: only `[dev-dependencies]` may turn `test-support` on",
+                "Cargo.toml: `workspace.dependencies.shared` enables `test-support`: only `[dev-dependencies]` may turn `test-support` on",
             ]
         );
     }
