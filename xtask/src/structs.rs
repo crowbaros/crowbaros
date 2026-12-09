@@ -48,7 +48,7 @@ const FIELD_REACH: &[(&str, &str)] = &[
 /// too until the ceiling is lowered to the new count, so the number here is
 /// always the true one.
 const FIELD_REACH_CEILINGS: &[(&str, &str, usize)] =
-    &[("compositor/src", "State", 216), ("lever/src/service", "Service", 118)];
+    &[("compositor/src", "State", 216), ("lever/src/service", "Service", 108)];
 
 /// How many of the modules directly inside one directory hold `impl` blocks
 /// of a struct before [`FIELD_REACH`] must name it.

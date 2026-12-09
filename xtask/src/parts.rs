@@ -129,6 +129,16 @@ const PART_STATE: &[(&str, &str, &str)] = &[
     ),
     (
         "lever/src/service",
+        "FulcrumLink",
+        "Lever's Wayland connection to Fulcrum and the count of times it was made are kept and changed by the link alone",
+    ),
+    (
+        "lever/src/service",
+        "PeerState",
+        "the connected peers, what is kept to send them, and which peer a request came from are changed by the dispatch alone",
+    ),
+    (
+        "lever/src/service",
         "CaptureCoordinator",
         "the capture jobs on their way and who waits on each are answered once, by the captures alone",
     ),
