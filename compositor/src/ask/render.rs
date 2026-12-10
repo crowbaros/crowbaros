@@ -869,13 +869,9 @@ struct Drawn {
 
 /// Fades what scrolls into the card's ground over `height` pixels from the
 /// edge at `y`, downwards when `down`.
-fn fade(image: &mut Image, x: i32, width: i32, y: i32, height: i32, solid: i32, down: bool) {
+fn fade(image: &mut Image, x: i32, width: i32, y: i32, height: i32, down: bool) {
     for step in 0..height.max(0) {
-        let strength = if step < solid {
-            1.0
-        } else {
-            1.0 - (step - solid) as f32 / (height - solid).max(1) as f32
-        };
+        let strength = 1.0 - (step as f32 + 0.5) / height as f32;
         let alpha = (strength * 255.0).round() as u32;
         let row = if down { y + step } else { y - 1 - step };
         let ground = colour::CARD & 0x00ff_ffff;
@@ -964,9 +960,9 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         );
     }
     if now.max_scroll > 0 {
-        let (reach, solid) = (px(look::FADE), px(look::FADE_SOLID));
+        let reach = px(look::FADE);
         if now.scroll_y > 0 {
-            fade(&mut image, content.x, content.width, viewport.y, reach, solid, true);
+            fade(&mut image, content.x, content.width, viewport.y, reach, true);
             if !banded && !layout.head_scrolls {
                 image.fill(Rect::new(edge, viewport.y, width - 2 * edge, edge), colour::DIVIDER);
             }
@@ -978,7 +974,6 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
                 content.width,
                 viewport.y + viewport.height,
                 reach,
-                solid,
                 false,
             );
         }

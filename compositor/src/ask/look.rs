@@ -218,9 +218,6 @@ pub(crate) const ALLOW_PAD: i32 = 10;
 pub(crate) const ALLOW_RADIUS: i32 = 6;
 /// How far the fades at the scrolling act's edges reach.
 pub(crate) const FADE: i32 = 24;
-/// How much of the fade, at the edge, hides what scrolls entirely, so no
-/// text meets the line at the edge.
-pub(crate) const FADE_SOLID: i32 = 4;
 /// The scroll thumb's width.
 pub(crate) const THUMB_WIDTH: i32 = 6;
 pub(crate) const THUMB_MIN: i32 = 24;
