@@ -283,7 +283,7 @@ def yes_fill(path):
     rightmost outline in the lower right of the display. None when no dim
     Yes shows."""
     width, height, rows = guest.png_pixels(path)
-    bar, outline = bytes((0x2F, 0xBF, 0x85)), bytes((0x3E, 0x4C, 0x59))
+    bar, outline = bytes((0x2F, 0xBF, 0x85)), bytes((0x26, 0x2D, 0x38))
 
     def runs(row, colour):
         found, start = [], None

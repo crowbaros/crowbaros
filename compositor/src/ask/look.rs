@@ -8,7 +8,7 @@ pub(crate) mod colour {
     /// What dims a display, or the Agent's surface, behind an ask.
     pub(crate) const SCRIM: u32 = 0xb800_0000;
     /// The card's shadow, at its darkest.
-    pub(crate) const SHADOW: u32 = 0x0f00_0000;
+    pub(crate) const SHADOW: u32 = 0x0900_0000;
     /// The card's ground.
     pub(crate) const CARD: u32 = 0xff10_161c;
     /// The card's edge, and the edge of a card that turns asks off.
@@ -52,16 +52,19 @@ pub(crate) mod colour {
     pub(crate) const YES_HOVER: u32 = 0xff13_5c3e;
     pub(crate) const YES_TEXT: u32 = 0xffff_ffff;
     pub(crate) const YES_KEY: u32 = 0xffcf_eedf;
-    /// Yes before the wait ends: an outline, with a bar along its foot that
-    /// fills as the wait runs, green on a one-off act and amber on an ask
-    /// that turns asks off.
-    pub(crate) const YES_DIM_TEXT: u32 = 0xffb4_c3ce;
+    /// Yes before the wait ends: a faint wash of its own colour in a faint
+    /// outline, with a bar along its foot that fills as the wait runs, green
+    /// on a one-off act and amber on an ask that turns asks off.
+    pub(crate) const YES_DIM_TEXT: u32 = 0xff8f_9aa8;
+    pub(crate) const YES_DIM_EDGE: u32 = 0xff26_2d38;
+    pub(crate) const YES_WASH: u32 = 0xff11_221f;
+    pub(crate) const HEAVY_YES_WASH: u32 = 0xff2a_271f;
     pub(crate) const YES_FILL: u32 = 0xff2f_bf85;
     /// Yes on an ask that turns asks off: amber, ready.
     pub(crate) const HEAVY_YES: u32 = 0xffe8_a838;
     pub(crate) const HEAVY_YES_HOVER: u32 = 0xfff2_b850;
     pub(crate) const HEAVY_YES_TEXT: u32 = 0xff1a_1206;
-    pub(crate) const HEAVY_YES_KEY: u32 = 0xff4a_3610;
+    pub(crate) const HEAVY_YES_KEY: u32 = 0xff2a_1e05;
     pub(crate) const HEAVY_YES_FILL: u32 = 0xffe8_a838;
 }
 
@@ -89,7 +92,7 @@ pub(crate) const NARROW_TITLE: Type = sans(16.0, 22.0, Weight::BOLD);
 pub(crate) const ASKED_FOR: Type = sans(13.0, 18.0, Weight::NORMAL);
 pub(crate) const NARROW_ASKED_FOR: Type = sans(12.0, 16.0, Weight::NORMAL);
 /// The first sentence of an ask that turns asks off.
-pub(crate) const LEAD: Type = sans(15.0, 22.0, Weight::NORMAL);
+pub(crate) const LEAD: Type = sans(16.0, 24.0, Weight::NORMAL);
 pub(crate) const SENTENCE: Type = sans(14.0, 21.0, Weight::NORMAL);
 pub(crate) const HEADING: Type = sans(14.0, 20.0, Weight::SEMIBOLD);
 pub(crate) const LABEL: Type = sans(12.0, 19.0, Weight::SEMIBOLD);
@@ -135,15 +138,16 @@ pub(crate) const NARROW_HEAD_TOP: i32 = 10;
 pub(crate) const TITLE_GAP: i32 = 4;
 /// Below the line beneath the title, before the act, and on a narrow card.
 pub(crate) const HEAD_BOTTOM: i32 = 16;
-pub(crate) const NARROW_HEAD_BOTTOM: i32 = 10;
+pub(crate) const NARROW_HEAD_BOTTOM: i32 = 8;
 /// Above the act, under the band of a card that turns asks off.
 pub(crate) const BAND_GAP: i32 = 16;
 /// Between the line beneath the title and the count of asks waiting.
 pub(crate) const COUNT_GAP: i32 = 12;
 /// Between a sentence and the rows under it.
 pub(crate) const SENTENCE_GAP: i32 = 12;
-/// Inside the ground of the rows.
+/// Inside the ground of the rows, and on a narrow card.
 pub(crate) const ROWS_PAD: i32 = 12;
+pub(crate) const NARROW_ROWS_PAD: i32 = 8;
 pub(crate) const ROWS_RADIUS: i32 = 8;
 /// Between rows.
 pub(crate) const ROW_GAP: i32 = 6;
@@ -153,6 +157,9 @@ pub(crate) const STACK_GAP: i32 = 2;
 /// labels' column.
 pub(crate) const LABEL_GAP: i32 = 16;
 pub(crate) const LABEL_COLUMN: i32 = 80;
+/// How far a label beside its value sits below the value's top, so the
+/// two share a baseline.
+pub(crate) const LABEL_DROP: i32 = 1;
 /// Below this width of rows, a label stacks above its value.
 pub(crate) const ROWS_SIDE_BY_SIDE: i32 = 300;
 /// Between the acts of a batch, and between sections.
@@ -164,30 +171,37 @@ pub(crate) const HEADING_GAP: i32 = 6;
 pub(crate) const LINE_GAP: i32 = 4;
 /// From a bullet to its line.
 pub(crate) const BULLET_INDENT: i32 = 16;
-/// Below the act, inside the part of the card that scrolls.
+/// Below the act, inside the part of the card that scrolls, and on a
+/// narrow card.
 pub(crate) const BODY_BOTTOM: i32 = 20;
+pub(crate) const NARROW_BODY_BOTTOM: i32 = 8;
 /// The least height of the part of the card that scrolls.
 pub(crate) const MIN_BODY: i32 = 48;
 /// Around the foot, and on a narrow card.
 pub(crate) const FOOT_PAD: i32 = 16;
-pub(crate) const NARROW_FOOT_PAD: i32 = 10;
+pub(crate) const NARROW_FOOT_PAD: i32 = 8;
 /// Between the hint and the buttons, and between rows of buttons, and on a
 /// narrow card.
 pub(crate) const FOOT_GAP: i32 = 10;
 pub(crate) const NARROW_FOOT_GAP: i32 = 6;
 pub(crate) const BUTTON_HEIGHT: i32 = 36;
 /// A button whose key is set under its word, on a narrow card.
-pub(crate) const TALL_BUTTON_HEIGHT: i32 = 40;
+pub(crate) const TALL_BUTTON_HEIGHT: i32 = 38;
 /// The side padding of a button whose key is under its word.
 pub(crate) const TALL_BUTTON_PAD: i32 = 8;
+/// The least share of a narrow foot No takes, in hundredths; Yes, with
+/// its longer key, takes the rest.
+pub(crate) const NARROW_NO_SHARE: i32 = 38;
 pub(crate) const BUTTON_RADIUS: i32 = 8;
 pub(crate) const BUTTON_PAD: i32 = 16;
 /// Between a button's word and its key.
 pub(crate) const KEY_GAP: i32 = 8;
 /// Between buttons side by side.
 pub(crate) const BUTTON_GAP: i32 = 10;
-/// "Let this thread act as root…": its height, and its side padding.
+/// "Let this thread act as root…": its height, its side padding, and how
+/// far its underline sits above the foot of its line.
 pub(crate) const ALLOW_HEIGHT: i32 = 28;
+pub(crate) const ALLOW_UNDERLINE: i32 = 1;
 pub(crate) const ALLOW_PAD: i32 = 10;
 pub(crate) const ALLOW_RADIUS: i32 = 6;
 /// How far the fades at the scrolling act's edges reach.
@@ -283,7 +297,8 @@ mod tests {
                 ("Yes, hovered", YES_TEXT, YES_HOVER),
                 ("Yes's key", YES_KEY, YES),
                 ("Yes's key, hovered", YES_KEY, YES_HOVER),
-                ("Yes, dim", YES_DIM_TEXT, CARD),
+                ("Yes, dim", YES_DIM_TEXT, YES_WASH),
+                ("the heavier Yes, dim", YES_DIM_TEXT, HEAVY_YES_WASH),
                 ("the line beneath the title, its count too", ASKED_FOR, CARD),
                 (
                     "the line beneath the title over the band, its count too",

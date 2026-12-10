@@ -283,8 +283,8 @@ fn a_threads_ask_at_the_narrowest_region_holds_its_floors_and_stacks_its_rows_at
             let case = format!("{name} at the narrowest, at {scale}");
             holds(&shown, &case);
             assert!(
-                shown.allow_rect.is_some() || shown.scrollable,
-                "{case}: no Let this thread act as root…, though the act has room"
+                shown.allow_rect.is_none() || !shown.scrollable,
+                "{case}: Let this thread act as root… takes the room the act needs"
             );
             let rows: Vec<_> = shown
                 .texts
@@ -305,6 +305,20 @@ fn a_threads_ask_at_the_narrowest_region_holds_its_floors_and_stacks_its_rows_at
             assert!(rh.recv().contains(r#""decision":"no""#));
             wait_for_no_ask(&compositor);
         }
+    }
+}
+
+#[test]
+fn a_two_row_act_fits_the_narrowest_region_without_scrolling_at_1x_and_2x() {
+    for scale in [120, 240] {
+        let (compositor, socket) = start_with_root_helper(own_uid());
+        set_scale(&compositor, scale);
+        let _shell = agents_surface(&compositor, (240, 300));
+        let mut rh = RootHelperClient::connect(&socket);
+        send_thread_ask(&mut rh, "install", THREAD, &install_act("ripgrep fd"));
+        let shown = wait_for_ask(&compositor);
+        assert!(!shown.scrollable, "at {scale}: {:?}", shown.card_rect);
+        assert_eq!(shown.hint_rect.height, 0, "at {scale}");
     }
 }
 

@@ -423,20 +423,31 @@ fn lay_out_card(shaper: &mut Shaper, active: &ActiveAsk, region: Rect, waiting: 
         look::HEAD_BOTTOM
     };
 
-    let column = label_column(shaper, &active.act, inner);
+    let rows_pad = if narrow { look::NARROW_ROWS_PAD } else { look::ROWS_PAD };
+    let column = label_column(shaper, &active.act, inner, rows_pad);
     let mut body = Body {
         shaper,
         texts: Vec::new(),
         panels: Vec::new(),
         y: if heavy { look::BAND_GAP } else { 0 },
         column,
+        rows_pad,
     };
     body.act(&active.act, pad, inner);
-    let content_height = body.y + look::BODY_BOTTOM;
+    let content_height = body.y
+        + if narrow {
+            look::NARROW_BODY_BOTTOM
+        } else {
+            look::BODY_BOTTOM
+        };
     let (mut body_texts, mut panels) = (body.texts, body.panels);
 
-    let allow = thread && active.own.is_none();
-    let unscrolled_foot = lay_out_foot(shaper, width, pad, narrow, allow, false);
+    let mut allow = thread && active.own.is_none();
+    let mut unscrolled_foot = lay_out_foot(shaper, width, pad, narrow, allow, false);
+    if narrow && allow && head_height + content_height + unscrolled_foot.height > max_height {
+        allow = false;
+        unscrolled_foot = lay_out_foot(shaper, width, pad, narrow, allow, false);
+    }
     let natural = head_height + content_height + unscrolled_foot.height;
     let (height, foot, viewport, head_scrolls, content_height) = if natural <= max_height {
         let viewport = Rect::new(0, head_height, width, content_height);
@@ -500,8 +511,8 @@ fn lay_out_card(shaper: &mut Shaper, active: &ActiveAsk, region: Rect, waiting: 
 /// How far from the rows' inner edge every value starts, one column for the
 /// whole card so values line up from act to act, or `None` where the rows
 /// are too narrow and each label stacks above its value.
-fn label_column(shaper: &mut Shaper, act: &AskAct, width: i32) -> Option<i32> {
-    let inner = (width - look::ROWS_PAD * 2).max(1);
+fn label_column(shaper: &mut Shaper, act: &AskAct, width: i32, rows_pad: i32) -> Option<i32> {
+    let inner = (width - rows_pad * 2).max(1);
     if inner < look::ROWS_SIDE_BY_SIDE {
         return None;
     }
@@ -531,6 +542,7 @@ struct Body<'s, 'f> {
     panels: Vec<Rect>,
     y: i32,
     column: Option<i32>,
+    rows_pad: i32,
 }
 
 impl Body<'_, '_> {
@@ -576,9 +588,9 @@ impl Body<'_, '_> {
             self.y += look::SENTENCE_GAP;
         }
         let top = self.y;
-        self.y += look::ROWS_PAD;
-        let inner = (width - look::ROWS_PAD * 2).max(1);
-        let left = x + look::ROWS_PAD;
+        self.y += self.rows_pad;
+        let inner = (width - self.rows_pad * 2).max(1);
+        let left = x + self.rows_pad;
         for (index, row) in act.rows.iter().enumerate() {
             if index > 0 {
                 self.y += look::ROW_GAP;
@@ -598,7 +610,9 @@ impl Body<'_, '_> {
                         colour::MUTED,
                     );
                     let value = self.shaper.text(&row.value, face, kind, inner - column, colour::VALUE);
-                    let label_height = self.push(label, left);
+                    let drop = if row.machine { 0 } else { look::LABEL_DROP };
+                    let label_height = label.size.1 + drop;
+                    self.texts.push(placed(label, left, self.y + drop));
                     let value_height = self.push(value, left + column);
                     self.y += label_height.max(value_height);
                 }
@@ -612,7 +626,7 @@ impl Body<'_, '_> {
                 }
             }
         }
-        self.y += look::ROWS_PAD;
+        self.y += self.rows_pad;
         self.panels.push(Rect::new(x, top, width, self.y - top));
     }
 
@@ -720,8 +734,8 @@ fn button(rect: Rect, texts: Vec<CardText>) -> CardButton {
 /// there is room, the hint while the act scrolls, or else "Let this thread
 /// act as root…"; and what has no room there on a row of its own, the hint
 /// above the answers and "Let this thread act as root…" below them. A
-/// narrow card whose act scrolls goes without "Let this thread act as
-/// root…", which the thread's header offers too, so its act keeps the room.
+/// narrow card goes without "Let this thread act as root…", which the
+/// thread's header offers too, wherever it would make the act scroll.
 fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: bool, scrolls: bool) -> Foot {
     let inner = (width - pad * 2).max(1);
     let foot_pad = if narrow { look::NARROW_FOOT_PAD } else { look::FOOT_PAD };
@@ -775,8 +789,8 @@ fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: 
             look::BUTTON_HEIGHT,
         )
     } else if no_under + look::BUTTON_GAP + yes_under <= inner {
-        let half = (inner - look::BUTTON_GAP) / 2;
-        let no_w = no_under.max(half).min(inner - look::BUTTON_GAP - yes_under);
+        let share = inner * look::NARROW_NO_SHARE / 100;
+        let no_w = no_under.max(share).min(inner - look::BUTTON_GAP - yes_under);
         let yes_w = inner - look::BUTTON_GAP - no_w;
         let no_rect = Rect::new(pad, y, no_w, look::TALL_BUTTON_HEIGHT);
         let yes_rect = Rect::new(pad + no_w + look::BUTTON_GAP, y, yes_w, look::TALL_BUTTON_HEIGHT);
@@ -980,8 +994,11 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         if now.hovered == Some(AskButton::Allow) {
             image.fill_rounded(rect, px(look::ALLOW_RADIUS), colour::NO_HOVER);
         }
-        image.stroke_rounded(rect, px(look::ALLOW_RADIUS), edge, colour::NO_EDGE);
         draw_texts(fonts, &mut image, &allow.texts, &px, card, None);
+        for text in &allow.texts {
+            let under = px(text.at.1 + text.size.1 - look::ALLOW_UNDERLINE);
+            image.fill(Rect::new(px(text.at.0), under, px(text.size.0), edge), text.colour);
+        }
     }
     let no = on_card(layout.no.rect);
     let no_ground = if now.hovered == Some(AskButton::No) {
@@ -996,11 +1013,12 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
     let yes = on_card(layout.yes.rect);
     let ready = now.at_end && now.ready;
     let hovered = now.hovered == Some(AskButton::Yes);
-    let (ground, hover, fill, text, key) = if layout.heavy {
+    let (ground, hover, fill, wash, text, key) = if layout.heavy {
         (
             colour::HEAVY_YES,
             colour::HEAVY_YES_HOVER,
             colour::HEAVY_YES_FILL,
+            colour::HEAVY_YES_WASH,
             colour::HEAVY_YES_TEXT,
             colour::HEAVY_YES_KEY,
         )
@@ -1009,6 +1027,7 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
             colour::YES,
             colour::YES_HOVER,
             colour::YES_FILL,
+            colour::YES_WASH,
             colour::YES_TEXT,
             colour::YES_KEY,
         )
@@ -1017,7 +1036,8 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         image.fill_rounded(yes, button_radius, if hovered { hover } else { ground });
         draw_texts(fonts, &mut image, &layout.yes.texts, &px, card, Some((text, key)));
     } else {
-        image.stroke_rounded(yes, button_radius, edge, colour::NO_EDGE);
+        image.fill_rounded(yes, button_radius, wash);
+        image.stroke_rounded(yes, button_radius, edge, colour::YES_DIM_EDGE);
         if now.progress > 0.0 {
             let filled = (yes.width as f32 * now.progress).round() as i32;
             let bar = px(look::WAIT_BAR).max(2);
