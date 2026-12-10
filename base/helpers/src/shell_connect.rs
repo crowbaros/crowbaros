@@ -4,15 +4,18 @@
 //! It runs as the shell's account, connects to the compositor's Wayland
 //! socket and its control channel, makes sure the compositor's account serves
 //! both, and becomes the shell with the two connections, as WAYLAND_SOCKET
-//! and CROWBAR_SHELL_CONTROL_FD.
+//! and CROWBAR_SHELL_CONTROL_FD, and with what keeps NVIDIA's driver out of
+//! the shell on a machine with no NVIDIA display device.
 
 use crate::sys;
 use crowbar_ipc::shell_control;
+use crowbar_person::graphics_drivers::driver_environment;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 const DIRECTORY: &str = "/run/crowbar-trusted/compositor";
@@ -46,6 +49,17 @@ fn connect(path: &Path, compositor_uid: u32, attempts: u32, delay: Duration) -> 
     ))
 }
 
+/// The shell, with its two connections and the drivers' environment.
+fn shell(wayland: &UnixStream, control: &UnixStream, drivers: Vec<(String, String)>) -> Command {
+    let mut command = Command::new(SHELL_PROGRAM);
+    command
+        .arg0("crowbaros-shell")
+        .env("WAYLAND_SOCKET", wayland.as_raw_fd().to_string())
+        .env(shell_control::FD_ENV, control.as_raw_fd().to_string())
+        .envs(drivers);
+    command
+}
+
 /// `crowbar-shell-connect`, as the shell's runit service starts it.
 pub(crate) fn main(args: &[String]) -> Result<(), String> {
     if !args.is_empty() {
@@ -64,11 +78,7 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
         sys::keep_across_exec(&channel).map_err(|e| e.to_string())?;
         channels.push(channel);
     }
-    let error = std::process::Command::new(SHELL_PROGRAM)
-        .arg0("crowbaros-shell")
-        .env("WAYLAND_SOCKET", channels[0].as_raw_fd().to_string())
-        .env(shell_control::FD_ENV, channels[1].as_raw_fd().to_string())
-        .exec();
+    let error = shell(&channels[0], &channels[1], driver_environment()).exec();
     Err(format!("{SHELL_PROGRAM}: {error}"))
 }
 
@@ -86,6 +96,28 @@ mod tests {
         let path = dir.path().join("wayland");
         let _listener = UnixListener::bind(&path).unwrap();
         assert!(connect(&path, crate::sys::uid(), 3, QUICK).is_ok());
+    }
+
+    #[test]
+    fn the_shell_gets_its_connections_and_the_drivers_environment() {
+        let (wayland, control) = UnixStream::pair().unwrap();
+        let drivers = vec![("VK_LOADER_DRIVERS_DISABLE".to_string(), "nvidia_icd.json".to_string())];
+        let command = shell(&wayland, &control, drivers);
+        let env: Vec<(String, String)> = command
+            .get_envs()
+            .map(|(k, v)| (k.to_str().unwrap().into(), v.unwrap().to_str().unwrap().into()))
+            .collect();
+        assert_eq!(command.get_program(), SHELL_PROGRAM);
+        for pair in [
+            ("WAYLAND_SOCKET", wayland.as_raw_fd().to_string()),
+            (shell_control::FD_ENV, control.as_raw_fd().to_string()),
+            ("VK_LOADER_DRIVERS_DISABLE", "nvidia_icd.json".to_string()),
+        ] {
+            assert!(
+                env.contains(&(pair.0.to_string(), pair.1.clone())),
+                "{pair:?} is missing from {env:?}"
+            );
+        }
     }
 
     #[test]

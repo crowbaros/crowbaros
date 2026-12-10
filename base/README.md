@@ -105,6 +105,15 @@ to keep one image.
 - **Where there is no NVIDIA card, the module does not load,** and Mesa draws.
   The package blacklists `nouveau`. The kernel's NVIDIA settings do nothing
   where `nvidia-drm` never loads.
+- **Where there is no NVIDIA card, apps and the shell load none of NVIDIA's
+  user-space driver.** Its Vulkan and EGL manifests sit beside Mesa's, so
+  every program that draws would load NVIDIA's libraries and run the setuid
+  `nvidia-modprobe` to look for a device, which slows each app's start. The
+  launcher and `crowbar-shell-connect` give the programs they start
+  `VK_LOADER_DRIVERS_DISABLE` and `__EGL_VENDOR_LIBRARY_FILENAMES`, which
+  leave NVIDIA's manifests out, when no PCI device is NVIDIA's display
+  controller ([`person/`](person/README.md)). Fulcrum and a login over SSH
+  are not given them, and a setuid program ignores them.
 - **The compiler stays in the image.** DKMS, the kernel headers, and GCC are
   installed with the driver, so the image is larger by them. They are what a
   later kernel update would need to build the module again.
