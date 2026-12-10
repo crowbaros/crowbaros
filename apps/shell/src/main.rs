@@ -556,6 +556,7 @@ fn run() -> anyhow::Result<()> {
                     hovered: None,
                     width: dock_width,
                     drawn: false,
+                    pulse_redraw: None,
                 })
             },
         )
