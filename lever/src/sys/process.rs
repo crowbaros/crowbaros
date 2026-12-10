@@ -178,22 +178,35 @@ pub struct ReapedOrphan {
     pub status: ProcessExitStatus,
 }
 
-/// Waits for each child of Lever's that has ended, other than PIDs in `keep`,
-/// whose end is their own to wait for, returning metadata and exit status for
-/// every reaped orphan.
+/// Waits for each orphan of Lever's that has ended, returning metadata and
+/// exit status for every one reaped.
+///
+/// An orphan is a child that came to Lever when its parent ended. Every
+/// process a harness leaves runs outside Lever's own process group, because
+/// each harness and worker child starts in a group of its own. So a child in
+/// Lever's group is one Lever started, and is left for the code that started
+/// it to wait for, as are the harnesses in `keep` and the worker children.
 pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
     // Hold WORKER_CHILDREN lock across reaping so newly spawned worker children are not misclassified.
     let workers = worker_children();
+    // SAFETY: `getpgrp` cannot fail.
+    let own_group = unsafe { libc::getpgrp() } as u32;
     let mut reaped = Vec::new();
     for pid in own_children() {
         if keep.contains(&pid) || workers.contains(&pid) {
             continue;
         }
         // Snapshot /proc/<pid> before waitpid(WNOHANG) while the process is still a zombie so metadata remains readable.
-        let command = process_command(pid);
         let stat = read_stat(pid);
         let fields = stat.as_deref().and_then(stat_fields_from);
-        let pgrp = fields.as_ref().and_then(|f| f.get(2)).and_then(|p| p.parse().ok());
+        let pgrp = fields
+            .as_ref()
+            .and_then(|f| f.get(2))
+            .and_then(|p| p.parse::<u32>().ok());
+        if pgrp.is_none_or(|group| group == own_group) {
+            continue;
+        }
+        let command = process_command(pid);
         let started = stat.as_deref().and_then(crowbar_ipc::process::start_time_from);
         let proc_cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok();
 
@@ -214,8 +227,8 @@ pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
     reaped
 }
 
-/// Waits for each child of Lever's that has ended, other than PIDs in `keep`,
-/// whose end is their own to wait for. What a harness left behind comes to
+/// Waits for each orphan of Lever's that has ended, as
+/// [`reap_orphans_with_info`] does. What a harness left behind comes to
 /// Lever, and is taken when it ends.
 pub fn reap_orphans(keep: &[u32]) {
     let _ = reap_orphans_with_info(keep);
@@ -783,23 +796,27 @@ mod tests {
             );
             return;
         }
-        let mut child = Command::new("sh").args(["-c", "sleep 0.05; exit 9"]).spawn().unwrap();
-        let pid = child.id();
-        let expected_pgrp = process_group(pid);
+        become_subreaper().unwrap();
+        let mut harness =
+            crate::sys::spawn_harness("sh", &["-c".into(), "(sleep 0.3; exit 9) & echo $!".into()], &[], &[]).unwrap();
+        let harness_pid = harness.id();
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(harness.stdout.take().unwrap()), &mut line).unwrap();
+        let pid: u32 = line.trim().parse().unwrap();
         let expected_start = start_time(pid);
         assert!(expected_start.is_some());
+        assert!(harness.wait().unwrap().success());
         let deadline = Instant::now() + Duration::from_secs(5);
         while process_state(pid) != Some('Z') && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(process_state(pid), Some('Z'));
         let reaped = reap_orphans_with_info(&[]);
-        let _ = child.try_wait();
         let orphan = reaped
             .into_iter()
             .find(|r| r.pid == pid)
             .expect("orphan child should be reaped");
-        assert_eq!(orphan.pgrp, expected_pgrp);
+        assert_eq!(orphan.pgrp, Some(harness_pid));
         assert_eq!(orphan.start_time, expected_start);
         assert_eq!(orphan.status.exit_code, Some(9));
         assert_eq!(orphan.status.signal, None);

@@ -21,6 +21,19 @@ fn the_reaper_and_the_harness_stop_leave_a_workers_child_alone() {
 }
 
 #[test]
+fn the_reaper_leaves_a_child_lever_started_for_its_own_wait() {
+    let mut child = Command::new("sh").args(["-c", "exit 5"]).spawn().unwrap();
+    let pid = child.id();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process_state(pid) != Some('Z') && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(process_state(pid), Some('Z'));
+    assert!(!reap_orphans_with_info(&[]).iter().any(|r| r.pid == pid));
+    assert_eq!(child.wait().unwrap().code(), Some(5));
+}
+
+#[test]
 fn a_running_workers_child_is_not_the_harnesss() {
     let mut cmd = Command::new("sleep");
     cmd.arg("5");
