@@ -536,6 +536,9 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
     if let Some(keyring_signal) = KeyringSignal::spawn_dbus_watcher() {
         service.set_keyring_signal(keyring_signal);
     }
+    if let Some(skills_sync) = crate::skills::SkillsSync::from_env() {
+        service.set_skills_sync(skills_sync, log);
+    }
     service.set_cgroups(cgroups);
     if let Some(path) = options.services_report {
         service.set_services_report(path);

@@ -621,6 +621,40 @@ pub type LocalSignInDetector = fn(&[(String, String)], &[String]) -> Option<Opti
 pub type AccountProber = fn(&Path, &[String], &[(String, String)], Duration) -> Option<AccountProbe>;
 /// Spawns a live [`Harness`] process for a configured instance of a kind.
 pub type HarnessSpawner = fn(&HarnessConfig, HarnessLaunchOptions) -> Result<Box<dyn Harness>, HarnessSpawnError>;
+/// Resolves the skills directory for a configured instance of a kind, given
+/// the instance configuration, the person's home directory, and their XDG
+/// config directory.
+pub type SkillsDirResolver = fn(&HarnessInstanceConfig, &Path, &Path) -> Option<PathBuf>;
+
+/// Expands a leading `~` or `~/` against `home_dir`.
+pub(crate) fn expand_tilde_in(raw: &str, home_dir: &Path) -> PathBuf {
+    if raw == "~" {
+        home_dir.to_path_buf()
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        home_dir.join(rest)
+    } else {
+        PathBuf::from(raw)
+    }
+}
+
+/// Resolves an instance's explicit configuration directory from `config_dir`
+/// or, failing that, `env_key` in `instance.env`, expanding a leading `~`
+/// against `home_dir`.
+pub(crate) fn instance_config_dir(
+    instance: &HarnessInstanceConfig,
+    env_key: Option<&str>,
+    home_dir: &Path,
+) -> Option<PathBuf> {
+    if let Some(dir) = instance.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(expand_tilde_in(dir, home_dir));
+    }
+    if let Some(key) = env_key
+        && let Some(dir) = instance.env.get(key).map(|s| s.trim()).filter(|s| !s.is_empty())
+    {
+        return Some(expand_tilde_in(dir, home_dir));
+    }
+    None
+}
 
 /// Static description of one harness kind, owned by its adapter module.
 pub struct HarnessKindSpec {
@@ -663,6 +697,8 @@ pub struct HarnessKindSpec {
     /// Removes what an earlier Lever left behind for this kind, run once at
     /// Lever's start, or `None` when the kind leaves nothing.
     pub sweep_at_start: Option<fn()>,
+    /// Resolves the skills directory for a configured instance of this kind.
+    pub skills_dir: SkillsDirResolver,
 }
 
 impl HarnessKindSpec {

@@ -15,8 +15,11 @@ use crate::harness::{
     FirstTitleTiming, Harness, HarnessConfig, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
 };
 use crate::keyring::Keyring;
-use crowbar_protocol::lever::{DEFAULT_OPENCODE_PROGRAM, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig};
+use crowbar_protocol::lever::{
+    DEFAULT_OPENCODE_PROGRAM, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, OPENCODE_CONFIG_DIR_ENV,
+};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -70,6 +73,12 @@ fn spawn_opencode(
     )?))
 }
 
+fn opencode_skills_dir(instance: &HarnessInstanceConfig, home_dir: &Path, xdg_config_dir: &Path) -> Option<PathBuf> {
+    let base = crate::harness::instance_config_dir(instance, Some(OPENCODE_CONFIG_DIR_ENV), home_dir)
+        .unwrap_or_else(|| xdg_config_dir.join("opencode"));
+    Some(base.join("skills"))
+}
+
 /// Description of the OpenCode harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     default_accent: HarnessKind::OpenCode.default_accent(),
@@ -91,6 +100,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     first_title_timing: FirstTitleTiming::HarnessOwned,
     spawn: spawn_opencode,
     sweep_at_start: None,
+    skills_dir: opencode_skills_dir,
 };
 
 const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::OpenCode.has_small_title_model());

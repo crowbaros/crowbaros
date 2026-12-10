@@ -11,6 +11,7 @@ use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringError, KeyringSignal
 use crate::log::{Event, Log};
 use crate::probe::{InstanceProber, ProbeBatchResults, ProbeResult, ProbeRunner};
 use crate::settings::{self, LeverSettings, ReloadOutcome, SettingsManager};
+use crate::skills::SkillsSync;
 use crowbar_protocol::lever::{
     ErrorCode, HarnessInstanceConfig, InstanceState, InstancesSnapshot, LastPick, Reply as WireReply, SecretValue,
 };
@@ -43,6 +44,9 @@ pub(super) struct InstanceCoordinator {
     /// settings (true in production and settings-file runs; false when a test
     /// injects a single fake discoverer via `Service::new`).
     dynamic_discovery: bool,
+    /// Optional synchronizer keeping read-only OS skill symlinks in sync with
+    /// configured harness instances.
+    skills_sync: Option<SkillsSync>,
 }
 
 impl InstanceCoordinator {
@@ -93,6 +97,7 @@ impl InstanceCoordinator {
             settings_probe_gen,
             last_pick,
             dynamic_discovery,
+            skills_sync: None,
         }
     }
 
@@ -228,6 +233,22 @@ impl Service {
     /// unlocks, locks, or changes.
     pub fn set_keyring_signal(&mut self, signal: KeyringSignal) {
         self.instances.keyring_signal = Some(signal);
+    }
+
+    /// Configures the OS-skill symlink synchronizer and performs an initial
+    /// sync for the active harness instances.
+    pub fn set_skills_sync(&mut self, sync: SkillsSync, log: &mut Log) {
+        self.instances.skills_sync = Some(sync);
+        self.sync_system_skills(log);
+    }
+
+    fn sync_system_skills(&self, log: &mut Log) {
+        let Some(sync) = self.instances.skills_sync.as_ref() else {
+            return;
+        };
+        for warning in sync.sync(&self.instances.settings.settings().instances) {
+            let _ = log.write(Event::Error, &warning);
+        }
     }
 
     /// Pollable self-pipe descriptor woken when the person's keyring changes.
@@ -607,6 +628,7 @@ impl Service {
         if self.instances.dynamic_discovery {
             self.reconcile_discovery();
         }
+        self.sync_system_skills(log);
 
         Effects {
             broadcasts: vec![self.instances_broadcast()],

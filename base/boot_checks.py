@@ -1379,12 +1379,40 @@ OPENCODE_STUB_CHECK = (
 
 
 DEBUGGING_TOOLS = ("strace", "gdb", "lsof", "lspci", "lsusb", "perf")
+AGENT_CLI_TOOLS = ("gh", "curl", "jq", "fd", "unzip", "zip", "zstd", "patch", "rsync", "tree", "python3")
+GH_GIT_CREDENTIAL_HELPER = "!/usr/bin/gh auth git-credential"
+SYSTEM_SKILLS_DIR = "/usr/share/crowbaros/skills"
 
 
 def debugging_tools_installed(out):
     """Whether the person finds every one of Base's debugging tools."""
     found = {line.split()[1] for line in out.splitlines() if line.startswith("found ")}
     return found == set(DEBUGGING_TOOLS)
+
+
+def agent_cli_tools_and_git_gh_ready(out):
+    """Whether the person finds every agent CLI tool on PATH, `/etc/gitconfig`
+    wires GitHub and Gist HTTPS credentials to `gh`, and `user.name`/`user.email`
+    are left unset."""
+    lines = labelled(out)
+    found = set(lines.get("found", []))
+    return (found == set(AGENT_CLI_TOOLS)
+            and GH_GIT_CREDENTIAL_HELPER in lines.get("github-helper", [])
+            and GH_GIT_CREDENTIAL_HELPER in lines.get("gist-helper", [])
+            and only(lines, "user-name-rc") == "1"
+            and only(lines, "user-email-rc") == "1")
+
+
+def crowbaros_skill_installed(out):
+    """Whether `/usr/share/crowbaros/skills/crowbaros/` ships `SKILL.md` and
+    `github.md` owned by root, and both `~/.agents/skills/crowbaros` and
+    `~/.config/opencode/skills/crowbaros` link to it."""
+    lines = labelled(out)
+    expected_target = f"{SYSTEM_SKILLS_DIR}/crowbaros"
+    return (only(lines, "skill-md") == "root root 644"
+            and only(lines, "github-md") == "root root 644"
+            and only(lines, "agents-link") == expected_target
+            and only(lines, "opencode-link") == expected_target)
 
 
 LOGGED_SERVICES = ("compositor", "shell", "launcher", "unlock", "ctrl-alt-del", "root-helper",
@@ -2018,6 +2046,20 @@ CHECKS = [
     ("Base has its debugging tools",
      f"for c in {' '.join(DEBUGGING_TOOLS)}; do command -v \"$c\" >/dev/null && echo \"found $c\"; done; true",
      lambda out: debugging_tools_installed(out), "person"),
+    ("Base has its agent CLI tools and wires git to gh",
+     f"for c in {' '.join(AGENT_CLI_TOOLS)}; do command -v \"$c\" >/dev/null && echo \"found $c\"; done; "
+     "git config --get-all credential.https://github.com.helper 2>/dev/null | sed 's/^/github-helper /'; "
+     "git config --get-all credential.https://gist.github.com.helper 2>/dev/null | sed 's/^/gist-helper /'; "
+     "git config --get user.name >/dev/null 2>&1; echo \"user-name-rc $?\"; "
+     "git config --get user.email >/dev/null 2>&1; echo \"user-email-rc $?\"",
+     lambda out: agent_cli_tools_and_git_gh_ready(out), "person"),
+    ("Base installs the crowbaros OS skill and links it for agents",
+     f"stat -c 'skill-md %U %G %a' {SYSTEM_SKILLS_DIR}/crowbaros/SKILL.md 2>/dev/null; "
+     f"stat -c 'github-md %U %G %a' {SYSTEM_SKILLS_DIR}/crowbaros/github.md 2>/dev/null; "
+     "echo \"agents-link $(readlink \"$HOME/.agents/skills/crowbaros\" 2>/dev/null)\"; "
+     + wait_in_guest("[ -L \"$HOME/.config/opencode/skills/crowbaros\" ]", 10)
+     + "echo \"opencode-link $(readlink \"$HOME/.config/opencode/skills/crowbaros\" 2>/dev/null)\"",
+     lambda out: crowbaros_skill_installed(out), "person"),
     ("svlogd keeps the desktop's logs, and the person reads all but the root helper's",
      f"for s in {' '.join(LOGGED_SERVICES)}; do "
      "if [ -r /var/log/crowbar-$s/current ]; then echo \"reads $s\"; else echo \"denied $s\"; fi; "
