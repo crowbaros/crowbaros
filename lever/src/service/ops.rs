@@ -997,12 +997,19 @@ impl Service {
         }
 
         let handoff_prompt = if target.needs_handoff && !target.new_thread {
+            let att_dir = self.recorded().attachments_dir(&target.thread_id);
             self.recorded()
                 .as_stored(&target.thread_id)
                 .ok()
                 .flatten()
                 .and_then(|rec| {
-                    handoff::render_thread_handoff(&rec, &target.cwd, Some(turn), handoff::MAX_HANDOFF_BYTES)
+                    handoff::render_thread_handoff_at(
+                        &rec,
+                        &target.cwd,
+                        Some(turn),
+                        handoff::MAX_HANDOFF_BYTES,
+                        att_dir.as_deref(),
+                    )
                 })
         } else {
             None

@@ -29,11 +29,22 @@ const MAX_SUBAGENT_ANSWER_BYTES: usize = 1024;
 /// block for a new harness session starting in `new_cwd`.
 ///
 /// Returns `None` when there are no prior turns to hand off.
-pub(crate) fn render_thread_handoff(
+#[cfg(test)]
+fn render_thread_handoff(
     record: &ThreadRecord,
     new_cwd: &str,
     before_turn: Option<u64>,
     max_bytes: usize,
+) -> Option<String> {
+    render_thread_handoff_at(record, new_cwd, before_turn, max_bytes, None)
+}
+
+pub(crate) fn render_thread_handoff_at(
+    record: &ThreadRecord,
+    new_cwd: &str,
+    before_turn: Option<u64>,
+    max_bytes: usize,
+    attachments_dir: Option<&std::path::Path>,
 ) -> Option<String> {
     let prior: Vec<&TurnRecord> = record
         .turns
@@ -63,7 +74,7 @@ pub(crate) fn render_thread_handoff(
     }
     let mut remaining = max_bytes - fixed_len;
 
-    let rendered: Vec<String> = prior.iter().map(|t| format_turn(t)).collect();
+    let rendered: Vec<String> = prior.iter().map(|t| format_turn(t, attachments_dir)).collect();
     let mut selected = vec![false; prior.len()];
 
     // Keep turn 1 and the newest turn (preserving its prompt) before filling backwards.
@@ -77,7 +88,7 @@ pub(crate) fn render_thread_handoff(
             selected[0] = true;
             entries[0] = Some(rendered[0].clone());
         } else if remaining > newest_sep + 32 {
-            let fitted = fit_turn_in_budget(prior[0], remaining - newest_sep);
+            let fitted = fit_turn_in_budget(prior[0], remaining - newest_sep, attachments_dir);
             remaining = 0;
             selected[0] = true;
             entries[0] = Some(fitted);
@@ -96,13 +107,13 @@ pub(crate) fn render_thread_handoff(
             let pair_budget = remaining.saturating_sub(first_sep + newest_sep);
             if pair_budget > 64 {
                 let default_first = (pair_budget / 3).max(128).min(pair_budget / 2);
-                let (first_head, _) = format_turn_parts(prior[0], None);
+                let (first_head, _) = format_turn_parts(prior[0], None, attachments_dir);
                 let first_min = first_head.len().min(default_first).max(64.min(pair_budget / 2));
                 let first_cap = if rendered[newest].len() <= pair_budget {
                     let spare = pair_budget - rendered[newest].len();
                     rendered[0].len().min(spare.max(first_min))
                 } else {
-                    let (newest_head, newest_body) = format_turn_parts(prior[newest], None);
+                    let (newest_head, newest_body) = format_turn_parts(prior[newest], None, attachments_dir);
                     let newest_min_body = if newest_body.is_empty() {
                         0
                     } else {
@@ -115,13 +126,13 @@ pub(crate) fn render_thread_handoff(
                 let first_entry = if rendered[0].len() <= first_cap {
                     rendered[0].clone()
                 } else {
-                    fit_turn_in_budget(prior[0], first_cap)
+                    fit_turn_in_budget(prior[0], first_cap, attachments_dir)
                 };
                 let newest_cap = pair_budget.saturating_sub(first_entry.len());
                 let newest_entry = if rendered[newest].len() <= newest_cap {
                     rendered[newest].clone()
                 } else {
-                    fit_turn_in_budget(prior[newest], newest_cap)
+                    fit_turn_in_budget(prior[newest], newest_cap, attachments_dir)
                 };
                 remaining = pair_budget.saturating_sub(first_entry.len() + newest_entry.len());
                 selected[0] = true;
@@ -129,7 +140,7 @@ pub(crate) fn render_thread_handoff(
                 selected[newest] = true;
                 entries[newest] = Some(newest_entry);
             } else if remaining > first_sep + 32 {
-                let fitted = fit_turn_in_budget(prior[newest], remaining - first_sep);
+                let fitted = fit_turn_in_budget(prior[newest], remaining - first_sep, attachments_dir);
                 remaining = 0;
                 selected[newest] = true;
                 entries[newest] = Some(fitted);
@@ -192,7 +203,33 @@ pub(crate) fn render_thread_handoff(
     Some(out)
 }
 
-fn format_turn_parts(turn: &TurnRecord, max_prompt_bytes: Option<usize>) -> (String, String) {
+fn format_handoff_images(
+    images: &[crowbar_protocol::lever::ImageAttachmentWire],
+    attachments_dir: Option<&std::path::Path>,
+) -> Vec<String> {
+    images
+        .iter()
+        .map(|att| {
+            let line = match attachments_dir {
+                Some(dir) if crate::attachments::is_plain_attachment_id(&att.id) => {
+                    let path = dir.join(format!("{}.png", att.id));
+                    crate::attachments::format_attached_image_path(att.label.as_deref(), &att.mime_type, &path)
+                }
+                _ => match att.label.as_deref().filter(|l| !l.is_empty()) {
+                    Some(l) => format!("[Attached image ({l}, {})]", att.mime_type),
+                    None => format!("[Attached image ({})]", att.mime_type),
+                },
+            };
+            neutralize_tags(&line)
+        })
+        .collect()
+}
+
+fn format_turn_parts(
+    turn: &TurnRecord,
+    max_prompt_bytes: Option<usize>,
+    attachments_dir: Option<&std::path::Path>,
+) -> (String, String) {
     let mut head = Vec::new();
     head.push(format!("[Turn {}]", turn.turn));
     if turn.origin == Some(TurnOrigin::Harness) {
@@ -204,6 +241,11 @@ fn format_turn_parts(turn: &TurnRecord, max_prompt_bytes: Option<usize>) -> (Str
             None => text,
         };
         head.push(format!("Person: {text}"));
+    } else if !turn.images.is_empty() {
+        head.push("Person: (attached image)".to_string());
+    }
+    for line in format_handoff_images(&turn.images, attachments_dir) {
+        head.push(line);
     }
     for steer in &turn.steered {
         if !steer.text.trim().is_empty() {
@@ -213,6 +255,11 @@ fn format_turn_parts(turn: &TurnRecord, max_prompt_bytes: Option<usize>) -> (Str
                 None => text,
             };
             head.push(format!("Person (steered): {text}"));
+        } else if !steer.images.is_empty() {
+            head.push("Person (steered): (attached image)".to_string());
+        }
+        for line in format_handoff_images(&steer.images, attachments_dir) {
+            head.push(line);
         }
     }
 
@@ -270,8 +317,8 @@ fn format_turn_parts(turn: &TurnRecord, max_prompt_bytes: Option<usize>) -> (Str
     (head.join("\n"), body.join("\n"))
 }
 
-fn format_turn(turn: &TurnRecord) -> String {
-    let (head, body) = format_turn_parts(turn, None);
+fn format_turn(turn: &TurnRecord, attachments_dir: Option<&std::path::Path>) -> String {
+    let (head, body) = format_turn_parts(turn, None, attachments_dir);
     if body.is_empty() {
         head
     } else {
@@ -282,12 +329,12 @@ fn format_turn(turn: &TurnRecord) -> String {
 /// Fits a single turn within `max_bytes`, keeping its `[Turn N]` header and
 /// `Person:` message intact (only capping the prompt if it would leave less
 /// than a small tail for the answer body) ahead of a tail-truncated body.
-fn fit_turn_in_budget(turn: &TurnRecord, max_bytes: usize) -> String {
-    let full = format_turn(turn);
+fn fit_turn_in_budget(turn: &TurnRecord, max_bytes: usize, attachments_dir: Option<&std::path::Path>) -> String {
+    let full = format_turn(turn, attachments_dir);
     if full.len() <= max_bytes {
         return full;
     }
-    let (full_head, body) = format_turn_parts(turn, None);
+    let (full_head, body) = format_turn_parts(turn, None, attachments_dir);
     let min_body = if body.is_empty() {
         0
     } else {
@@ -297,7 +344,7 @@ fn fit_turn_in_budget(turn: &TurnRecord, max_bytes: usize) -> String {
         full_head
     } else {
         let prompt_cap = max_bytes.saturating_sub(min_body + 32).max((max_bytes / 2).max(64));
-        format_turn_parts(turn, Some(prompt_cap)).0
+        format_turn_parts(turn, Some(prompt_cap), attachments_dir).0
     };
     if head.len() >= max_bytes {
         return truncate_head(&head, max_bytes);
@@ -632,5 +679,28 @@ mod tests {
         assert!(rendered_short.contains("PROMPT26_START"));
         assert!(rendered_short.contains("PROMPT26_END"));
         assert!(rendered_short.contains("SHORT_TAIL"));
+    }
+
+    #[test]
+    fn handoff_preserves_image_attachment_paths_for_image_only_turns_and_steers() {
+        let mut t1 = sample_turn(1, "", "I see the chart.");
+        t1.images.push(crowbar_protocol::lever::ImageAttachmentWire {
+            id: "img-abc123".into(),
+            mime_type: "image/png".into(),
+            width: 320,
+            height: 200,
+            label: Some("chart.png".into()),
+            thumbnail_base64: None,
+        });
+        let rec = sample_record(vec![t1]);
+        let dir = std::path::Path::new("/tmp/lever/attachments/t-1");
+        let rendered =
+            render_thread_handoff_at(&rec, "/home/person/Projects/demo", None, MAX_HANDOFF_BYTES, Some(dir)).unwrap();
+        assert!(rendered.contains("Person: (attached image)"), "{rendered}");
+        assert!(rendered.contains("chart.png"), "{rendered}");
+        assert!(
+            rendered.contains("/tmp/lever/attachments/t-1/img-abc123.png"),
+            "{rendered}"
+        );
     }
 }

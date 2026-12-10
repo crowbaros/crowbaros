@@ -157,12 +157,6 @@ impl Render for GlobalQuotePopover {
         let ui_palette = p;
         self.comment_input.update(cx, |input, _| input.palette = ui_palette);
         let viewport = window.viewport_size();
-        let (left, top) = place_popover(
-            self.pointer,
-            (viewport.width.into(), viewport.height.into()),
-            POPOVER_WIDTH,
-            POPOVER_EST_HEIGHT,
-        );
         let source_label = self.source.card_label();
         let options = self.model.read(cx).agent.quote_target_options();
         let target_label = self.target_label.clone();
@@ -171,6 +165,18 @@ impl Render for GlobalQuotePopover {
         let has_images = !self.images.is_empty();
         let can_confirm = !self.text.trim().is_empty() || has_images;
         let menu_open = self.target_menu_open;
+        let max_card_h = (f32::from(viewport.height) - VIEWPORT_PAD * 2.).max(160.);
+        let est_height = (POPOVER_EST_HEIGHT
+            + if menu_open { 160. } else { 0. }
+            + if has_images { 68. } else { 0. }
+            + if has_preview { 48. } else { 0. })
+        .min(max_card_h);
+        let (left, top) = place_popover(
+            self.pointer,
+            (viewport.width.into(), viewport.height.into()),
+            POPOVER_WIDTH,
+            est_height,
+        );
 
         let mut thumbs = div().flex().flex_wrap().items_center().gap(px(6.));
         for img_item in &self.images {
@@ -210,10 +216,13 @@ impl Render for GlobalQuotePopover {
         }
 
         let mut card = div()
+            .id("global-quote-card")
             .absolute()
             .left(px(left))
             .top(px(top))
             .w(px(POPOVER_WIDTH))
+            .max_h(px(max_card_h))
+            .overflow_y_scroll()
             .p(px(12.))
             .rounded(px(10.))
             .bg(rgb(p.elevated()))
