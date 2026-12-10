@@ -33,8 +33,14 @@ CRX3_SIGNED_DATA_PREFIX = b"CRX3 SignedData\x00"
 EXTENSION_SHARE_DIR = "/usr/share/crowbaros/chromium-quote"
 NATIVE_HOST_NAME = "com.crowbaros.quote"
 NATIVE_HOST_PATH = "/usr/local/lib/crowbaros/crowbar-quote-native-host"
-MANAGED_POLICY_REL = "etc/chromium/policies/managed/crowbaros-quote.json"
-NATIVE_MANIFEST_REL = f"etc/chromium/native-messaging-hosts/{NATIVE_HOST_NAME}.json"
+MANAGED_POLICY_RELS = (
+    "etc/chromium/policies/managed/crowbaros-quote.json",
+    "etc/opt/chrome/policies/managed/crowbaros-quote.json",
+)
+NATIVE_MANIFEST_RELS = (
+    f"etc/chromium/native-messaging-hosts/{NATIVE_HOST_NAME}.json",
+    f"etc/opt/chrome/native-messaging-hosts/{NATIVE_HOST_NAME}.json",
+)
 
 
 def _point_add(p1, p2):
@@ -316,19 +322,19 @@ def install_into_root(source_dir, root_dir, private_key=None):
     update_path.write_text(update_xml, encoding="utf-8")
     update_path.chmod(0o644)
 
-    policy_path = root / MANAGED_POLICY_REL
-    policy_path.parent.mkdir(parents=True, exist_ok=True)
     policy = {
         "ExtensionInstallForcelist": [
             f"{ext_id};file://{EXTENSION_SHARE_DIR}/update.xml",
         ],
         "NativeMessagingAllowlist": [NATIVE_HOST_NAME],
     }
-    policy_path.write_text(json.dumps(policy, indent=2) + "\n", encoding="utf-8")
-    policy_path.chmod(0o644)
+    policy_text = json.dumps(policy, indent=2) + "\n"
+    for rel in MANAGED_POLICY_RELS:
+        policy_path = root / rel
+        policy_path.parent.mkdir(parents=True, exist_ok=True)
+        policy_path.write_text(policy_text, encoding="utf-8")
+        policy_path.chmod(0o644)
 
-    native_path = root / NATIVE_MANIFEST_REL
-    native_path.parent.mkdir(parents=True, exist_ok=True)
     native_manifest = {
         "name": NATIVE_HOST_NAME,
         "description": "CrowbarOS shell quote intake bridge",
@@ -336,8 +342,12 @@ def install_into_root(source_dir, root_dir, private_key=None):
         "type": "stdio",
         "allowed_origins": [f"chrome-extension://{ext_id}/"],
     }
-    native_path.write_text(json.dumps(native_manifest, indent=2) + "\n", encoding="utf-8")
-    native_path.chmod(0o644)
+    native_text = json.dumps(native_manifest, indent=2) + "\n"
+    for rel in NATIVE_MANIFEST_RELS:
+        native_path = root / rel
+        native_path.parent.mkdir(parents=True, exist_ok=True)
+        native_path.write_text(native_text, encoding="utf-8")
+        native_path.chmod(0o644)
     return ext_id, version
 
 

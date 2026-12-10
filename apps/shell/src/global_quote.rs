@@ -805,7 +805,9 @@ pub(crate) fn enrich_quote_source(
         None
     };
 
-    let enriched_app = app.or_else(|| matched_client.and_then(|c| clean_opt(Some(&c.class), MAX_APP_CHARS)));
+    let enriched_app = matched_client
+        .and_then(|c| clean_opt(Some(&c.class), MAX_APP_CHARS))
+        .or(app);
     if window_id.is_none() {
         window_id = matched_client.and_then(|c| clean_opt(Some(&c.address), MAX_WINDOW_ID_CHARS));
     }
@@ -1064,6 +1066,37 @@ mod tests {
         assert_eq!(output, "HDMI-A-1");
         assert_eq!(source.window_id.as_deref(), Some("0x77"));
         assert_eq!(source.workspace, Some(2));
+    }
+
+    #[test]
+    fn enriches_google_chrome_window_with_chrome_app_id_and_label() {
+        let chrome = Client {
+            address: "0x91".into(),
+            class: "google-chrome".into(),
+            title: "Docs - Google Chrome".into(),
+            workspace: Workspace { id: 4 },
+            output: "DP-2".into(),
+            ..Default::default()
+        };
+        let snapshot = Snapshot {
+            workspace: 4,
+            active: chrome.clone(),
+            clients: vec![chrome],
+            connected: true,
+            ..Default::default()
+        };
+        let meta = QuoteMetadata {
+            app: Some("chromium".into()),
+            title: Some("Docs".into()),
+            url: Some("https://example.org/docs".into()),
+            ..Default::default()
+        };
+        let (source, output) = enrich_quote_source(&meta, &snapshot, &["DP-1".into()]);
+        assert_eq!(output, "DP-2");
+        assert_eq!(source.app_id.as_deref(), Some("google-chrome"));
+        assert_eq!(source.window_id.as_deref(), Some("0x91"));
+        assert_eq!(source.workspace, Some(4));
+        assert_eq!(source.card_label(), "Chrome · Docs");
     }
 
     #[test]

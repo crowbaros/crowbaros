@@ -245,8 +245,11 @@ impl QuoteSource {
             return None;
         }
         let lower = raw.to_ascii_lowercase();
-        if lower.contains("chromium") || lower.contains("chrome") {
+        if lower.contains("chromium") {
             return Some("Chromium".to_string());
+        }
+        if lower.contains("chrome") {
+            return Some("Chrome".to_string());
         }
         if lower == "foot" || lower == "footclient" {
             return Some("Terminal".to_string());
@@ -266,6 +269,7 @@ impl QuoteSource {
             .strip_suffix(" - Chromium")
             .or_else(|| raw.strip_suffix(" — Chromium"))
             .or_else(|| raw.strip_suffix(" - Google Chrome"))
+            .or_else(|| raw.strip_suffix(" — Google Chrome"))
             .unwrap_or(&raw)
             .trim();
         (!stripped.is_empty()).then(|| stripped.to_string())

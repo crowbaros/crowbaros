@@ -3844,20 +3844,26 @@ class StatedInSeveralPlaces(unittest.TestCase):
             self.assertIn("codebase='file:///usr/share/crowbaros/chromium-quote/extension.crx'", update_xml)
             self.assertIn(f"version='{version}'", update_xml)
 
-            policy = json.loads((root / 'etc/chromium/policies/managed/crowbaros-quote.json').read_text(encoding='utf-8'))
-            self.assertEqual(
-                policy['ExtensionInstallForcelist'],
-                [f'{ext_id};file:///usr/share/crowbaros/chromium-quote/update.xml'],
-            )
-            self.assertEqual(policy['NativeMessagingAllowlist'], ['com.crowbaros.quote'])
+            for policy_rel in (
+                'etc/chromium/policies/managed/crowbaros-quote.json',
+                'etc/opt/chrome/policies/managed/crowbaros-quote.json',
+            ):
+                policy = json.loads((root / policy_rel).read_text(encoding='utf-8'))
+                self.assertEqual(
+                    policy['ExtensionInstallForcelist'],
+                    [f'{ext_id};file:///usr/share/crowbaros/chromium-quote/update.xml'],
+                )
+                self.assertEqual(policy['NativeMessagingAllowlist'], ['com.crowbaros.quote'])
 
-            native = json.loads(
-                (root / 'etc/chromium/native-messaging-hosts/com.crowbaros.quote.json').read_text(encoding='utf-8')
-            )
-            self.assertEqual(native['name'], 'com.crowbaros.quote')
-            self.assertEqual(native['path'], '/usr/local/lib/crowbaros/crowbar-quote-native-host')
-            self.assertEqual(native['type'], 'stdio')
-            self.assertEqual(native['allowed_origins'], [f'chrome-extension://{ext_id}/'])
+            for native_rel in (
+                'etc/chromium/native-messaging-hosts/com.crowbaros.quote.json',
+                'etc/opt/chrome/native-messaging-hosts/com.crowbaros.quote.json',
+            ):
+                native = json.loads((root / native_rel).read_text(encoding='utf-8'))
+                self.assertEqual(native['name'], 'com.crowbaros.quote')
+                self.assertEqual(native['path'], '/usr/local/lib/crowbaros/crowbar-quote-native-host')
+                self.assertEqual(native['type'], 'stdio')
+                self.assertEqual(native['allowed_origins'], [f'chrome-extension://{ext_id}/'])
 
         host_script = (rootfs.HERE / 'desktop/crowbar-quote-native-host').read_text(encoding='utf-8')
         self.assertIn('exec /usr/local/bin/crowbar quote --native-messaging', host_script)
