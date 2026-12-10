@@ -31,7 +31,7 @@ default terminal for Super+Enter. The launcher reads the default apps for
 `x-scheme-handler/terminal` from the person's `~/.config/mimeapps.list`, which
 Studio Settings writes, and then from `/etc/xdg/mimeapps.list`, and starts the
 first that is among the launcher entries the shell's catalog would list.
-When none is, it starts the system's `foot.desktop`, even when the person has
+When none is, it starts `foot.desktop`: the system's when the person has
 hidden foot from the launcher. Only `~/.config/mimeapps.list` is read, never a
 file `XDG_CONFIG_HOME` names, and with the same checks as the person's own
 launcher entries: a regular file they own, with no link along its path. A file

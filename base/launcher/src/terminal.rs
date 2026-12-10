@@ -60,7 +60,7 @@ fn personal_mimeapps(places: &Places) -> Option<String> {
     let text = actions_apps::read_personal_entry_text(&places.home, relative, places.uid);
     if text.is_none() && std::fs::symlink_metadata(places.home.join(relative)).is_ok() {
         eprintln!(
-            "crowbar-launcher: ~/{} is not a regular file of the person's own, so the default terminal is not read from it",
+            "crowbar-launcher: ~/{} could not be read safely, so it names no default terminal",
             actions_apps::PERSONAL_MIMEAPPS
         );
     }
