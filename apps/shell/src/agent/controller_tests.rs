@@ -6441,9 +6441,7 @@ fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_send
         title: Some("Rust docs - Chromium".into()),
         window_id: Some("0x1f".into()),
         workspace: Some(2),
-        url: None,
-        file_path: None,
-        from_clipboard: false,
+        ..Default::default()
     };
     let image = StagedImage {
         id: 1,
@@ -6592,9 +6590,7 @@ fn global_quotes_assign_unique_image_ids_refuse_over_six_images_guard_deleted_th
             title: Some("Line one\r\nLine two".into()),
             window_id: Some("0x2a".into()),
             workspace: Some(1),
-            url: None,
-            file_path: None,
-            from_clipboard: false,
+            ..Default::default()
         }),
         images: Vec::new(),
     })));
@@ -6609,13 +6605,73 @@ fn global_quotes_assign_unique_image_ids_refuse_over_six_images_guard_deleted_th
         title: Some("Line one\r\nLine two".into()),
         window_id: Some("0x2a".into()),
         workspace: Some(1),
-        url: None,
-        file_path: None,
-        from_clipboard: false,
+        ..Default::default()
     }
     .markdown_header()
     .unwrap();
     assert!(!header.contains('\n') && !header.contains('\r'), "{header:?}");
+
+    let file_source = QuoteSource {
+        app_id: Some("com.crowbaros.Editor".into()),
+        file_path: Some("/home/person/main.rs".into()),
+        line_start: Some(12),
+        line_end: Some(24),
+        ..Default::default()
+    };
+    assert_eq!(file_source.card_label(), "Editor · main.rs:12-24");
+    assert_eq!(
+        file_source.markdown_header().as_deref(),
+        Some("From Editor (app_id: com.crowbaros.Editor, file: /home/person/main.rs:12-24):")
+    );
+
+    let pdf_source = QuoteSource {
+        app_id: Some("com.crowbaros.Viewer".into()),
+        file_path: Some("/home/person/spec.pdf".into()),
+        page: Some(7),
+        ..Default::default()
+    };
+    assert_eq!(pdf_source.card_label(), "Viewer · spec.pdf p.7");
+    assert_eq!(
+        pdf_source.markdown_header().as_deref(),
+        Some("From Viewer (app_id: com.crowbaros.Viewer, file: /home/person/spec.pdf, page: 7):")
+    );
+
+    let webapp_source = QuoteSource {
+        app_id: Some("chrome-abcdef-Default".into()),
+        title: Some("Calendar".into()),
+        ..Default::default()
+    };
+    assert_eq!(webapp_source.card_label(), "Chromium · Calendar");
+
+    let chrome_source = QuoteSource {
+        app_id: Some("google-chrome".into()),
+        title: Some("Guide — Google Chrome".into()),
+        ..Default::default()
+    };
+    assert_eq!(chrome_source.card_label(), "Chrome · Guide");
+
+    let dir_source = QuoteSource {
+        app_id: Some("com.crowbaros.Files".into()),
+        file_path: Some("/home/person/docs/".into()),
+        ..Default::default()
+    };
+    assert_eq!(dir_source.card_label(), "Files · docs");
+
+    let long_url = format!(
+        "https://example.org/docs/{}/reference?section=quote-intake&tab=full#heading-provenance",
+        "segment-".repeat(24)
+    );
+    let long_title = "Very Long Documentation Page Title Describing Global Quote Provenance Without Losing Context In The Agent Header";
+    let long_url_source = QuoteSource {
+        app_id: Some("google-chrome".into()),
+        title: Some(long_title.into()),
+        url: Some(long_url.clone()),
+        ..Default::default()
+    };
+    assert!(long_url_source.card_label().chars().count() <= 64);
+    let long_header = long_url_source.markdown_header().unwrap();
+    assert!(long_header.contains(&long_url), "{long_header}");
+    assert!(long_header.contains(long_title), "{long_header}");
 }
 
 #[test]

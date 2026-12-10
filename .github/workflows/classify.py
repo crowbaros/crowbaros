@@ -96,6 +96,7 @@ DOCS_TESTS_READ = {
 SCRIPT_TEST_SOURCES = {
     b"apps/shell/src/control_server.rs",
     b"apps/shell/src/notifications/link.rs",
+    b"apps/shell/src/quote_intake.rs",
     b"apps/shell/src/unlock.rs",
     b"base/helpers/src/ctrl_alt_del.rs",
     b"base/helpers/src/root_helper/mod.rs",
@@ -113,6 +114,7 @@ SCRIPT_TEST_SOURCES = {
     b"libs/crowbar-protocol/src/launcher.rs",
     b"libs/crowbar-protocol/src/lever/desktop.rs",
     b"libs/crowbar-protocol/src/notifications.rs",
+    b"libs/crowbar-protocol/src/quote.rs",
     b"libs/crowbar-theme/src/builtin.rs",
 }
 

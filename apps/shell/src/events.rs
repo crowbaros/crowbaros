@@ -13,6 +13,8 @@ pub(crate) enum Event {
     Summon(crate::compositor::Summon),
     /// The person pressed `Super+Q` to quote from the focused window or clipboard.
     Quote(crate::compositor::QuoteGesture),
+    /// An external app, extension, or `crowbar quote` submitted a quote over the quote intake socket.
+    QuoteIntake(crate::quote_intake::QuoteIntake),
     /// The person pressed the global stop key binding (`Super+Escape`) in Fulcrum.
     StopAgent,
     /// A window is opening where the drawer would cover it, and Fulcrum
@@ -156,6 +158,12 @@ impl From<Option<crate::wallpaper::CustomWallpaper>> for Event {
 impl From<crate::theme::ThemeCatalog> for Event {
     fn from(catalog: crate::theme::ThemeCatalog) -> Self {
         Event::Themes(catalog)
+    }
+}
+
+impl From<crate::quote_intake::QuoteIntake> for Event {
+    fn from(intake: crate::quote_intake::QuoteIntake) -> Self {
+        Event::QuoteIntake(intake)
     }
 }
 

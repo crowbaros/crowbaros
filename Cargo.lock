@@ -1461,8 +1461,10 @@ name = "crowbar-cli"
 version = "0.1.0"
 dependencies = [
  "backhand",
+ "base64 0.23.1",
  "crowbar-actions",
  "crowbar-ipc",
+ "crowbar-protocol",
  "crowbar-vendor-apps",
  "flate2",
  "fulcrum-wire",
@@ -1470,6 +1472,7 @@ dependencies = [
  "liblzma",
  "rustix",
  "ruzstd",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "tar",

@@ -1029,6 +1029,7 @@ class Account(BuildFixture):
         self.assertIn(f'getent passwd {uid}', shell_run)
         self.assertIn(f'CROWBAR_DISPLAY_UID={uid}', shell_run)
         self.assertIn(f'CROWBAR_NOTIFY_UID={uid}', shell_run)
+        self.assertIn(f'CROWBAR_QUOTE_UID={uid}', shell_run)
 
     def test_an_account_file_that_would_break_the_image_is_refused(self):
         for account in [dict(name='jim'), dict(name='jim', password_hash='plain text'),
@@ -3657,6 +3658,7 @@ class StatedInSeveralPlaces(unittest.TestCase):
                 said(shell_run, r'getent passwd (\d+)'),
                 said(shell_run, r'CROWBAR_DISPLAY_UID=(\d+)'),
                 said(shell_run, r'CROWBAR_NOTIFY_UID=(\d+)'),
+                said(shell_run, r'CROWBAR_QUOTE_UID=(\d+)'),
                 *(said(f'base/checks/{name}', default_uid)
                   for name in ('keyring_check.sh', 'lever_sensitive_env_check.sh', 'opencode_stub_check.sh')),
             ],
@@ -3727,6 +3729,10 @@ class StatedInSeveralPlaces(unittest.TestCase):
                 const('base/notify/src/main.rs', 'SHELL_SOCKET'),
                 python('NOTIFY_DIRECTORY', f'{boot_checks.NOTIFY_DIRECTORY}/socket'),
             ],
+            'the quote intake socket': [
+                said(shell_run, r'CROWBAR_QUOTE_SOCKET=(\S+)'),
+                const('libs/crowbar-protocol/src/quote.rs', 'DEFAULT_SOCKET_PATH'),
+            ],
             "Lever's socket for the shell": [
                 said(lever_run, r'--surface-socket (\S+)'),
                 said(shell_run, r'CROWBAR_LEVER_SOCKET=(\S+)'),
@@ -3772,11 +3778,13 @@ class StatedInSeveralPlaces(unittest.TestCase):
             "the person's user ID": [
                 said('apps/shell/src/control_server.rs', read_from_the_environment),
                 said('apps/shell/src/notifications/link.rs', read_from_the_environment),
+                said('apps/shell/src/quote_intake.rs', read_from_the_environment),
             ],
             "the unlock helper's socket": [said('apps/shell/src/unlock.rs', read_from_the_environment)],
             "the launcher's socket for the shell": [const(launcher_rs, 'SOCKET_ENV')],
             'the settings bridge socket': [const('libs/crowbar-ipc/src/settings_bridge.rs', 'SOCKET_ENV')],
             'the notification socket': [const('libs/crowbar-protocol/src/notifications.rs', 'SOCKET_ENV')],
+            'the quote intake socket': [const('libs/crowbar-protocol/src/quote.rs', 'SOCKET_ENV')],
             "Lever's socket for the shell": [const(lever_rs, 'LEVER_SOCKET_ENV')],
         }
         held = set()
@@ -3793,7 +3801,7 @@ class StatedInSeveralPlaces(unittest.TestCase):
             compositor_run: ["the shell's Wayland socket", "the shell's control socket", "the apps' Wayland socket",
                              "the person's actions socket", "the Agent's Wayland socket",
                              "the compositor's unlock socket", "the root helper's ask socket"],
-            shell_run: ['the settings bridge socket', 'the notification socket'],
+            shell_run: ['the settings bridge socket', 'the notification socket', 'the quote intake socket'],
             lever_run: ["Lever's socket for the shell"],
             root_helper_run: ["the root helper's socket"],
             launcher_run: ["the launcher's socket for the shell"],
@@ -3804,6 +3812,66 @@ class StatedInSeveralPlaces(unittest.TestCase):
             made = re.findall(r'^install -d .* (/run/\S+)$', (rootfs.ROOT / script).read_text(), re.MULTILINE)
             for what in sockets:
                 self.assertIn(str(Path(agreed[what]).parent), made, f'{script} does not make the directory of {what}')
+
+    def test_chromium_quote_extension_packs_valid_crx3_and_managed_policies(self):
+        spec = importlib.util.spec_from_file_location('pack_crx3', rootfs.HERE / 'host/pack-crx3.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        ext_dir = rootfs.HERE / 'desktop/chromium-quote'
+        manifest = json.loads((ext_dir / 'manifest.json').read_text(encoding='utf-8'))
+        self.assertEqual(manifest['manifest_version'], 3)
+        self.assertIn('contextMenus', manifest['permissions'])
+        self.assertIn('nativeMessaging', manifest['permissions'])
+        self.assertIn('scripting', manifest['permissions'])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ext_id, version = mod.install_into_root(ext_dir, root, private_key=123456789)
+            self.assertRegex(ext_id, r'^[a-p]{32}$')
+            self.assertEqual(version, manifest['version'])
+
+            crx_bytes = (root / 'usr/share/crowbaros/chromium-quote/extension.crx').read_bytes()
+            verified_id, names = mod.verify_crx3(crx_bytes)
+            self.assertEqual(verified_id, ext_id)
+            self.assertEqual(names, {'manifest.json', 'background.js', 'content.js'})
+
+            tampered = bytearray(crx_bytes)
+            tampered[-1] ^= 0x01
+            with self.assertRaises(ValueError):
+                mod.verify_crx3(bytes(tampered))
+
+            update_xml = (root / 'usr/share/crowbaros/chromium-quote/update.xml').read_text(encoding='utf-8')
+            self.assertIn(f"appid='{ext_id}'", update_xml)
+            self.assertIn("codebase='file:///usr/share/crowbaros/chromium-quote/extension.crx'", update_xml)
+            self.assertIn(f"version='{version}'", update_xml)
+
+            for policy_rel in (
+                'etc/chromium/policies/managed/crowbaros-quote.json',
+                'etc/opt/chrome/policies/managed/crowbaros-quote.json',
+            ):
+                policy = json.loads((root / policy_rel).read_text(encoding='utf-8'))
+                self.assertEqual(
+                    policy['ExtensionInstallForcelist'],
+                    [f'{ext_id};file:///usr/share/crowbaros/chromium-quote/update.xml'],
+                )
+                self.assertEqual(policy['NativeMessagingAllowlist'], ['com.crowbaros.quote'])
+
+            for native_rel in (
+                'etc/chromium/native-messaging-hosts/com.crowbaros.quote.json',
+                'etc/opt/chrome/native-messaging-hosts/com.crowbaros.quote.json',
+            ):
+                native = json.loads((root / native_rel).read_text(encoding='utf-8'))
+                self.assertEqual(native['name'], 'com.crowbaros.quote')
+                self.assertEqual(native['path'], '/usr/local/lib/crowbaros/crowbar-quote-native-host')
+                self.assertEqual(native['type'], 'stdio')
+                self.assertEqual(native['allowed_origins'], [f'chrome-extension://{ext_id}/'])
+
+        host_script = (rootfs.HERE / 'desktop/crowbar-quote-native-host').read_text(encoding='utf-8')
+        self.assertIn('exec /usr/local/bin/crowbar quote --native-messaging', host_script)
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text(encoding='utf-8')
+        self.assertIn('pack-crx3.py" --source "$DESKTOP/chromium-quote" --root "$R"', image_sh)
+        self.assertIn('"$DESKTOP/crowbar-quote-native-host" "$R/usr/local/lib/crowbaros/crowbar-quote-native-host"', image_sh)
 
 
 if __name__ == '__main__':
