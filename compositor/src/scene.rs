@@ -235,15 +235,17 @@ impl State {
             }
         }
         // Draw trusted asks last above everything except the human cursor, and exclude them from captures (ADR 0054).
-        if let Some((scrim_rect, card_rect, serial)) = self.ask_scene_elements(number) {
+        if let Some((scrim_rect, card)) = self.ask_scene_elements(number) {
             elements.push(Element::Scrim {
                 rect: scrim_rect,
                 colour: crate::ask::ASK_SCRIM,
             });
-            elements.push(Element::Ask {
-                rect: card_rect,
-                serial,
-            });
+            if let Some((card_rect, serial)) = card {
+                elements.push(Element::Ask {
+                    rect: card_rect,
+                    serial,
+                });
+            }
         }
         Some(Scene {
             size: output_logical,

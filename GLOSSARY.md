@@ -199,11 +199,11 @@ A harness's own question to the person before an act, by the rules of the thread
 _Avoid_: Approval, permission prompt
 
 **Ask**:
-A request for a yes to an act CrowbarOS guards — an act as root on the real system, an ordered list of them, a thread's root allowance, or turning YOLO mode on — drawn by the compositor itself with the exact act it will carry out. Its title names the act, the line beneath says who asked, and an act as root shows the sentence and rows the root helper words it in; a batch is titled by its count, with each act numbered. A thread's ask draws over the Agent's surface, waits through a restart, never brings the surface up, and shows in the mark; the person's own act as root on the desktop draws at once as a centered overlay and dims every display. One ask shows at a time, and it says how many wait behind it. One yes answers one ask. What the Agent types into a shell under a use share raises no ask.
+A request for a yes to an act CrowbarOS guards — an act as root on the real system, an ordered list of them, a thread's root allowance, or turning YOLO mode on — drawn by the compositor itself with the exact act it will carry out. Its title names the act, the line beneath says who asked, naming a thread by its title beside its ID, and an act as root shows the sentence and rows the root helper words it in; a batch is titled by its count, with each act numbered. A thread's ask draws over the Agent's surface, waits through a restart, never brings the surface up, and shows in the mark; the person's own act as root on the desktop draws at once as a centered overlay and dims every display. One ask shows at a time, and it says how many wait behind it. One yes answers one ask. What the Agent types into a shell under a use share raises no ask.
 _Avoid_: Prompt, approval, confirmation dialog
 
 **Yes**:
-The person's answer that lets an ask's act run: the confirm chord, or a click on the ask's Yes button that the compositor saw come from a real pointer. It counts only after the ask — and, for a scrolling ask, its end — has been shown, unchanged and uncovered, for half a second. Escape or the ask's No button is a no. Nothing an app or the Agent's pointer does counts.
+The person's answer that lets an ask's act run: the confirm chord, or a click on the ask's Yes button that the compositor saw come from a real pointer. It counts only after the ask has been shown, unchanged and uncovered, for half a second, wherever a long act is scrolled to. Escape or the ask's No button is a no. Nothing an app or the Agent's pointer does counts.
 _Avoid_: Approval, consent
 
 **Confirm chord**:

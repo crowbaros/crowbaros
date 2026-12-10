@@ -734,14 +734,17 @@ pub(crate) enum AgentIntent {
 }
 
 /// What the shell asks of Fulcrum for YOLO mode and a thread's root
-/// allowance (ADR 0054). Each turns on only through Fulcrum's own ask, and
-/// off with one act.
+/// allowance (ADR 0054), and what it tells Fulcrum of a thread its asks
+/// name. Each turns on only through Fulcrum's own ask, and off with one
+/// act.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RootOp {
     AskYoloMode(YoloDuration),
     YoloModeOff,
     AskRootAllowance(String),
     EndRootAllowance(String),
+    /// A thread's title, or an empty one where it has none (ADR 0076).
+    ThreadTitle(String, String),
 }
 
 /// Declarative side effects returned by [`AgentController`] for the shell

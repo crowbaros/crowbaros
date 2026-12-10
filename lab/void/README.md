@@ -266,3 +266,14 @@ row before, at the confirm, during, and after are in the run's directory, as
 `lever-settings-install-*.png`.
 
 The focused `lab/void/desktop_check.py --only snapshots` check creates a named system snapshot, changes system and personal files, stages a restore and boots it. It checks that edits, additions and deletions in the person’s home all survive.
+
+## The ask card's captures
+
+`lab/void/ask_captures.py` captures each of [#707](https://github.com/crowbaros/crowbaros/issues/707)'s twelve asks, so a design change to the ask card can be judged on the same shots every time. It needs the windowed VM, with this checkout's Fulcrum and shell pushed into it:
+
+```sh
+base/void_base.py boot --window
+python3 lab/void/ask_captures.py <folder> --unlock
+```
+
+It takes the shots through QEMU's screendump, since a screencopy leaves an ask out. It raises the person's asks on Fulcrum's root helper socket as root. It asks for YOLO mode and a root allowance as the shell does, after a press through a tablet the guest's kernel sees as real. Every act, and each thread's title, is fixed in the script. `--only` takes the names of the shots to take again.

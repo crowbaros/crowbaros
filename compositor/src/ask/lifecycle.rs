@@ -34,10 +34,9 @@ impl State {
             no_rect_desktop: Rect::default(),
             allow_rect_desktop: None,
             act_box_desktop: Rect::default(),
-            hint_height: HINT_LINE,
             scrollbar_rect_desktop: None,
-            body: None,
-            chrome: None,
+            card: None,
+            waiting: 0,
             cached_image: None,
             serial,
         });
@@ -115,6 +114,7 @@ impl State {
     /// one that shows back to wait when the surface goes, and lays it out
     /// again, with its half second afresh, when the surface moves or resizes.
     pub(crate) fn ask_track_agent_surface(&mut self) {
+        self.ask_count_follows_the_queue();
         match self.asks.active() {
             Some(active) if active.caller.is_thread() => {
                 let Some(info) = self.active_ask_output_info() else {
@@ -136,6 +136,21 @@ impl State {
             }
             Some(_) => {}
             None => self.ask_pick_next(),
+        }
+    }
+
+    /// The card that shows says how many asks wait behind it: when that
+    /// changes, it is laid out again.
+    fn ask_count_follows_the_queue(&mut self) {
+        let waiting = self.asks.person_asks_waiting() + self.asks.thread_asks_waiting();
+        if self.asks.active().is_some_and(|active| active.waiting != waiting) {
+            let shown_on = self.asks.active().and_then(|active| active.output_number);
+            self.rebuild_active_ask_layout_and_render();
+            if self.asks.active().and_then(|active| active.output_number) != shown_on {
+                self.reset_active_ask_dwell();
+                self.reconcile_ask_dwell();
+            }
+            self.queue_redraw_all();
         }
     }
 
@@ -176,13 +191,13 @@ impl State {
     }
 
     /// Starts or updates the half-second wait when the active ask is visible,
-    /// unchanged, uncovered, and scrolled to its end.
+    /// unchanged, and uncovered, wherever its act is scrolled to.
     pub(super) fn reconcile_ask_dwell(&mut self) {
         let visible = !self.locked() && !self.asks.covered();
         let Some(active) = self.asks.active_mut() else {
             return;
         };
-        let can_dwell = visible && active.output_number.is_some() && active.scroll_y >= active.max_scroll;
+        let can_dwell = visible && active.output_number.is_some();
         if !can_dwell {
             self.reset_active_ask_dwell();
             self.render_active_ask_card(Instant::now());
@@ -311,7 +326,6 @@ impl State {
             return false;
         };
         active.output_number.is_some()
-            && active.scroll_y >= active.max_scroll
             && active
                 .dwell_started
                 .is_some_and(|start| now.saturating_duration_since(start) >= ASK_DWELL)
@@ -390,6 +404,11 @@ impl State {
     #[doc(hidden)]
     pub fn ask_test_state(&self) -> Option<AskTestState> {
         let active = self.asks.active()?;
+        let card = active.card.as_ref();
+        let head_text = |face: AskFace| {
+            card.and_then(|card| card.head.iter().find(|text| text.face == face))
+                .map(|text| text.shaped.text())
+        };
         Some(AskTestState {
             id: active.id.clone(),
             thread: match &active.caller {
@@ -397,14 +416,19 @@ impl State {
                 AskCaller::Thread(thread) => Some(thread.clone()),
             },
             act: active.act.sent().map(Sent::json),
-            title: active.chrome.as_ref().map_or_default(|chrome| chrome.title.text()),
-            asked_for: active.chrome.as_ref().map_or_default(|chrome| chrome.subtitle.text()),
-            body: active.body.as_ref().map_or_default(|body| {
-                body.pieces
+            title: head_text(AskFace::Title).unwrap_or_default(),
+            asked_for: card.map_or_default(|card| {
+                card.head
                     .iter()
-                    .map(|piece| (piece.face, piece.shaped.text()))
-                    .collect()
+                    .filter(|text| text.face == AskFace::AskedFor)
+                    .map(|text| text.shaped.text())
+                    .collect::<Vec<_>>()
+                    .join(" \u{b7} ")
             }),
+            count: head_text(AskFace::Count),
+            heavy: card.is_some_and(|card| card.heavy),
+            body: card.map_or_default(|card| card.body.iter().map(|text| (text.face, text.shaped.text())).collect()),
+            texts: card.map_or_default(|card| self.ask_texts(active, card)),
             ready: active.ready && self.ask_is_ready(Instant::now()),
             scrollable: active.max_scroll > 0,
             scroll_y: active.scroll_y,
@@ -421,13 +445,44 @@ impl State {
                 active.region_local.width,
                 active.region_local.height,
             ),
-            hint_rect: Rect::new(
-                active.card_rect_desktop.x + 20,
-                active.act_box_desktop.y + active.act_box_desktop.height + 10,
-                active.card_rect_desktop.width - 40,
-                active.hint_height,
-            ),
         })
+    }
+
+    /// Every text the card shows now, where it shows on the desktop.
+    #[cfg(any(test, feature = "test-support"))]
+    fn ask_texts(&self, active: &ActiveAsk, card: &crate::model::ask::CardLayout) -> Vec<AskText> {
+        let origin = (active.card_rect_desktop.x, active.card_rect_desktop.y);
+        let at = |text: &crate::model::ask::CardText, scroll: i32, scrolls: bool| AskText {
+            face: text.face,
+            text: text.shaped.text(),
+            rect: Rect::new(
+                origin.0 + text.at.0,
+                origin.1 + text.at.1 - scroll + if scrolls { card.viewport.y } else { 0 },
+                text.size.0,
+                text.size.1,
+            ),
+            font_size: text.font_size,
+            scrolls,
+        };
+        let mut texts: Vec<AskText> = card
+            .head
+            .iter()
+            .map(|text| {
+                if card.head_scrolls {
+                    at(text, active.scroll_y, true)
+                } else {
+                    at(text, 0, false)
+                }
+            })
+            .collect();
+        texts.extend(card.body.iter().map(|text| at(text, active.scroll_y, true)));
+        for button in [Some(&card.no), Some(&card.yes), card.allow.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            texts.extend(button.texts.iter().map(|text| at(text, 0, false)));
+        }
+        texts
     }
 
     /// The thread IDs whose asks wait or show, for tests.

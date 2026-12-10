@@ -371,17 +371,20 @@ fn the_ask_for_yolo_mode_says_what_it_opens_and_when_it_ends_in_the_words_of_its
             [
                 (AskFace::Words, "For the whole machine. While it is on, nothing asks."),
                 (AskFace::Heading, "Opens"),
+                (AskFace::Words, "\u{2022}"),
                 (
                     AskFace::Words,
-                    "\u{2022} Every thread and every program of yours may act as root."
+                    "Every thread and every program of yours may act as root."
                 ),
+                (AskFace::Words, "\u{2022}"),
                 (
                     AskFace::Words,
-                    "\u{2022} sudo takes no password, at a console and over SSH. Anything running as you has full root."
+                    "sudo takes no password, at a console and over SSH. Anything running as you has full root."
                 ),
+                (AskFace::Words, "\u{2022}"),
                 (
                     AskFace::Words,
-                    "\u{2022} The Agent may take the clipboard and captures, and use any app's window, with no share."
+                    "The Agent may take the clipboard and captures, and use any app's window, with no share."
                 ),
                 (AskFace::Heading, "Still shown"),
                 (

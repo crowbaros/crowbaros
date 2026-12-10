@@ -86,43 +86,59 @@ pub(crate) struct PendingAsk {
     pub(crate) own: Option<OwnAsk>,
 }
 
-pub(crate) struct AskChrome {
-    pub(crate) title: ShapedText,
-    /// Where the title starts, in logical pixels from the card's top.
-    pub(crate) title_top: i32,
-    pub(crate) allow_label: Option<ShapedText>,
-    /// The line beneath the title, who asked.
-    pub(crate) subtitle: ShapedText,
-    /// Where the line beneath the title starts, in logical pixels from the
-    /// card's top.
-    pub(crate) subtitle_top: i32,
-    /// The height of the head of the card, in logical pixels: the act box
-    /// starts there.
-    pub(crate) header: i32,
-    pub(crate) hint_scroll: ShapedText,
-    pub(crate) hint_wait: ShapedText,
-    pub(crate) hint_ready: ShapedText,
-    pub(crate) no_label: ShapedText,
-    pub(crate) yes_scroll: ShapedText,
-    pub(crate) yes_wait: ShapedText,
-    pub(crate) yes_ready: ShapedText,
-}
-
-/// One word of the act laid out in the act box: where it starts, in
-/// physical pixels from the box's text origin, the face it is set in, and
-/// its text, escaped and shaped.
-pub(crate) struct BodyPiece {
-    pub(crate) x: i32,
-    pub(crate) y: i32,
+/// One run of text on the card, shaped, and where it sits in logical
+/// pixels: from the card's corner in its head and foot, or from the top of
+/// what scrolls in its body.
+pub(crate) struct CardText {
+    pub(crate) at: (i32, i32),
+    pub(crate) size: (i32, i32),
     pub(crate) face: AskFace,
+    pub(crate) colour: u32,
+    /// Its type size, in logical pixels, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) font_size: f32,
     pub(crate) shaped: ShapedText,
 }
 
-/// The act laid out in the act box, its pieces in order.
-pub(crate) struct AskBody {
-    pub(crate) pieces: Vec<BodyPiece>,
-    /// Its height in physical pixels.
-    pub(crate) height: i32,
+/// A button of the foot: where it sits on the card, and its word and key.
+pub(crate) struct CardButton {
+    pub(crate) rect: Rect,
+    pub(crate) texts: Vec<CardText>,
+}
+
+/// The card laid out, in logical pixels from its corner.
+pub(crate) struct CardLayout {
+    /// Whether the ask turns asks off: YOLO mode's or a root allowance's.
+    pub(crate) heavy: bool,
+    /// The card's side padding.
+    pub(crate) pad: i32,
+    /// The card's shadow, drawn once for its size and scale, with room for
+    /// the card in the middle.
+    pub(crate) shadow: Image,
+    /// Where the authority mark sits, at the head's right.
+    pub(crate) authority: Rect,
+    /// The title, the line beneath it, and the count of asks waiting.
+    pub(crate) head: Vec<CardText>,
+    /// The chip the count of asks waiting sits on, placed as the head is.
+    pub(crate) count_chip: Option<Rect>,
+    /// Whether the head scrolls with the act, on a card too short to hold
+    /// it apart.
+    pub(crate) head_scrolls: bool,
+    /// How far down the card the head's ground goes.
+    pub(crate) head_height: i32,
+    /// The act, from the top of what scrolls.
+    pub(crate) body: Vec<CardText>,
+    /// The grounds of the act's rows, from the top of what scrolls.
+    pub(crate) panels: Vec<Rect>,
+    /// The part of the card that scrolls.
+    pub(crate) viewport: Rect,
+    /// How tall what scrolls is.
+    pub(crate) content_height: i32,
+    /// Where the foot starts.
+    pub(crate) foot_top: i32,
+    pub(crate) no: CardButton,
+    pub(crate) yes: CardButton,
+    pub(crate) allow: Option<CardButton>,
 }
 
 pub(crate) struct ActiveAsk {
@@ -164,17 +180,18 @@ pub(crate) struct ActiveAsk {
     /// "Allow this thread…", on a thread's ask alone.
     pub(crate) allow_rect_desktop: Option<Rect>,
     pub(crate) act_box_desktop: Rect,
-    /// The hint's height in logical pixels, every line of it.
-    pub(crate) hint_height: i32,
     pub(crate) scrollbar_rect_desktop: Option<Rect>,
-    /// The act laid out in the act box (rebuilt only when the act or the
-    /// display's layout changes).
-    pub(crate) body: Option<AskBody>,
-    /// Cached shaped static chrome labels (rebuilt only on layout/scale change).
-    pub(crate) chrome: Option<AskChrome>,
+    /// The card laid out (rebuilt only when the act, the count of asks
+    /// waiting, or the display's layout changes).
+    pub(crate) card: Option<CardLayout>,
+    /// How many asks waited behind this one when its card was laid out.
+    pub(crate) waiting: usize,
     pub(crate) cached_image: Option<Image>,
     pub(crate) serial: u64,
 }
+
+/// The most threads' titles Fulcrum keeps.
+pub(crate) const MAX_THREAD_TITLES: usize = 64;
 
 /// Maximum queued outbound bytes per root helper connection.
 pub const MAX_ASK_PENDING: usize = 2 * 1024 * 1024;
@@ -198,6 +215,8 @@ pub(crate) struct Asks {
     fonts: Option<TrustedFonts>,
     /// The threads that hold a root allowance, in Fulcrum's memory alone.
     root_allowances: std::collections::BTreeSet<String>,
+    /// Threads' titles as the shell last told them, the newest last.
+    thread_titles: VecDeque<(String, String)>,
 }
 
 impl Asks {
@@ -412,6 +431,47 @@ impl Asks {
         !self.root_allowances.is_empty()
     }
 
+    /// `thread`'s title as the shell last told it.
+    pub(crate) fn thread_title(&self, thread: &str) -> Option<&str> {
+        self.thread_titles
+            .iter()
+            .find(|(named, _)| named == thread)
+            .map(|(_, title)| title.as_str())
+    }
+
+    /// Keeps `title` as `thread`'s, or forgets the thread's title when
+    /// `title` is empty, keeping no more than [`MAX_THREAD_TITLES`]. Whether
+    /// the thread's title changed.
+    pub(crate) fn set_thread_title(&mut self, thread: &str, title: &str) -> bool {
+        let changed = self.thread_title(thread) != Some(title).filter(|title| !title.is_empty());
+        self.thread_titles.retain(|(named, _)| named != thread);
+        if !title.is_empty() {
+            if self.thread_titles.len() >= MAX_THREAD_TITLES {
+                self.thread_titles.pop_front();
+            }
+            self.thread_titles.push_back((thread.to_string(), title.to_string()));
+        }
+        changed
+    }
+
+    /// Gives every ask for `thread`'s root allowance, the one that shows and
+    /// those waiting, the act `act`. Whether the one that shows is one.
+    pub(crate) fn reword_root_allowance(&mut self, thread: &str, act: &AskAct) -> bool {
+        let is_for = |own: &Option<OwnAsk>| matches!(own, Some(OwnAsk::RootAllowance { thread: t, .. }) if t == thread);
+        for pending in &mut self.queue {
+            if is_for(&pending.own) {
+                pending.act = act.clone();
+            }
+        }
+        match self.active.as_mut() {
+            Some(active) if is_for(&active.own) => {
+                active.act = act.clone();
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn give_root_allowance(&mut self, thread: String) {
         self.root_allowances.insert(thread);
     }
@@ -506,6 +566,10 @@ impl Asks {
         self.active.as_ref().is_some_and(|a| a.conn_id == id)
     }
 }
+
+/// The room around the card its shadow takes, in logical pixels: the card's
+/// image is this much larger on every side.
+pub(crate) const CARD_SHADOW: i32 = 24;
 
 pub(crate) fn rect_contains(rect: Rect, x: i32, y: i32) -> bool {
     x >= rect.x && y >= rect.y && x < rect.x.saturating_add(rect.width) && y < rect.y.saturating_add(rect.height)

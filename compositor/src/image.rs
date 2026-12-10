@@ -106,7 +106,6 @@ impl Image {
 
     /// Draws `source` over this image with its top-left corner at `at`,
     /// clipped to this image.
-    #[cfg(any(test, feature = "test-support"))]
     pub fn draw(&mut self, source: &Image, at: (i32, i32)) {
         for sy in 0..source.height {
             let y = at.1.saturating_add(sy);
@@ -176,6 +175,83 @@ impl Image {
             }
         }
     }
+
+    /// Fills `rect` with its corners rounded to `radius`, its edges
+    /// smoothed by how much of each pixel the shape covers.
+    pub(crate) fn fill_rounded(&mut self, rect: Rect, radius: i32, argb: u32) {
+        self.paint_rounded(rect, rect, radius, argb, |coverage, _, _| coverage);
+    }
+
+    /// Fills `rect` with its corners rounded to `radius`, only where it is
+    /// inside `clip`.
+    pub(crate) fn fill_rounded_in(&mut self, rect: Rect, radius: i32, argb: u32, clip: Rect) {
+        self.paint_rounded(rect, rect.intersection(&clip), radius, argb, |coverage, _, _| coverage);
+    }
+
+    /// Draws a border `width` thick just inside `rect`, its corners rounded
+    /// to `radius`.
+    pub(crate) fn stroke_rounded(&mut self, rect: Rect, radius: i32, width: i32, argb: u32) {
+        let inner = Rect::new(
+            rect.x + width,
+            rect.y + width,
+            rect.width - 2 * width,
+            rect.height - 2 * width,
+        );
+        let inner_radius = (radius - width).max(0);
+        self.paint_rounded(rect, rect, radius, argb, |coverage, x, y| {
+            coverage * (1.0 - rounded_coverage(inner, inner_radius, x, y))
+        });
+    }
+
+    fn paint_rounded(
+        &mut self,
+        rect: Rect,
+        within: Rect,
+        radius: i32,
+        argb: u32,
+        coverage: impl Fn(f32, f32, f32) -> f32,
+    ) {
+        for y in within.y.max(0)..(within.y.saturating_add(within.height)).min(self.height) {
+            for x in within.x.max(0)..(within.x.saturating_add(within.width)).min(self.width) {
+                let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let covered = coverage(rounded_coverage(rect, radius, cx, cy), cx, cy);
+                if covered <= 0.0 {
+                    continue;
+                }
+                let d = &mut self.pixels[(y * self.width + x) as usize];
+                *d = over(scaled(argb, covered), *d);
+            }
+        }
+    }
+}
+
+/// How much of the pixel centred at (`x`, `y`) a rectangle with corners
+/// rounded to `radius` covers, from 0 to 1.
+fn rounded_coverage(rect: Rect, radius: i32, x: f32, y: f32) -> f32 {
+    if rect.width <= 0 || rect.height <= 0 {
+        return 0.0;
+    }
+    let radius = radius.clamp(0, rect.width.min(rect.height) / 2) as f32;
+    let half_w = rect.width as f32 / 2.0;
+    let half_h = rect.height as f32 / 2.0;
+    let qx = (x - (rect.x as f32 + half_w)).abs() - (half_w - radius);
+    let qy = (y - (rect.y as f32 + half_h)).abs() - (half_h - radius);
+    let outside = qx.max(0.0).hypot(qy.max(0.0));
+    let distance = outside + qx.max(qy).min(0.0) - radius;
+    (0.5 - distance).clamp(0.0, 1.0)
+}
+
+/// A premultiplied colour with every channel scaled by `by`.
+fn scaled(argb: u32, by: f32) -> u32 {
+    if by >= 1.0 {
+        return argb;
+    }
+    let mut out = 0;
+    for shift in [0, 8, 16, 24] {
+        let channel = ((argb >> shift) & 0xff) as f32;
+        out |= ((channel * by).round() as u32).min(255) << shift;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -186,6 +262,27 @@ mod tests {
     fn an_opaque_pixel_replaces_and_a_transparent_one_keeps() {
         assert_eq!(over(0xff10_2030, 0xff40_5060), 0xff10_2030);
         assert_eq!(over(0x0000_0000, 0xff40_5060), 0xff40_5060);
+    }
+
+    #[test]
+    fn a_rounded_fill_covers_its_middle_and_leaves_its_corners_and_smooths_its_edge() {
+        let mut image = Image::new(20, 20);
+        image.fill_rounded(Rect::new(0, 0, 20, 20), 8, 0xff40_8020);
+        assert_eq!(image.pixel(10, 10), Some(0xff40_8020));
+        assert_eq!(image.pixel(10, 0), Some(0xff40_8020));
+        assert_eq!(image.pixel(0, 0), Some(0));
+        let edge = image.pixel(2, 2).unwrap() >> 24;
+        assert!(edge > 0 && edge < 255, "{edge:#x}");
+    }
+
+    #[test]
+    fn a_rounded_border_leaves_its_inside_as_it_was() {
+        let mut image = Image::new(20, 20);
+        image.stroke_rounded(Rect::new(0, 0, 20, 20), 6, 2, 0xffff_ffff);
+        assert_eq!(image.pixel(10, 10), Some(0));
+        assert_eq!(image.pixel(10, 0), Some(0xffff_ffff));
+        assert_eq!(image.pixel(10, 1), Some(0xffff_ffff));
+        assert_eq!(image.pixel(10, 2), Some(0));
     }
 
     #[test]

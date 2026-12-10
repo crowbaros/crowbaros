@@ -158,6 +158,10 @@ impl CompositorClient {
         self.adapter()?.end_root_allowance(thread)
     }
 
+    pub(crate) fn thread_title(&self, thread: &str, title: &str) -> Result<()> {
+        self.adapter()?.thread_title(thread, title)
+    }
+
     pub(crate) fn list_shares(&self) -> Result<SharesSnapshot> {
         self.adapter()?.list_shares()
     }

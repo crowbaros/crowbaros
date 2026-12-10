@@ -3,6 +3,53 @@ use super::*;
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, Snapshot};
 
 impl AgentController {
+    /// Forgets what Fulcrum was told of threads' titles, so each is told
+    /// again.
+    pub(super) fn forget_told_titles(&mut self) {
+        self.told_titles.clear();
+    }
+
+    /// Tells Fulcrum the title of each thread whose ask waits, and of
+    /// `also`, where it differs from what Fulcrum was last told, so the asks
+    /// that name a thread name it by its title too.
+    pub(super) fn tell_thread_titles(&mut self, also: Option<&str>, effects: &mut Vec<AgentEffect>) {
+        let threads: Vec<String> = self
+            .state
+            .ask_threads()
+            .iter()
+            .map(String::as_str)
+            .chain(also)
+            .map(str::to_string)
+            .collect();
+        for thread in threads {
+            let title = self.thread_title(&thread);
+            if self.told_titles.get(&thread).map_or("", String::as_str) != title {
+                self.told_titles.insert(thread.clone(), title.clone());
+                effects.push(AgentEffect::Root(RootOp::ThreadTitle(thread, title)));
+            }
+        }
+    }
+
+    /// `thread`'s title, or an empty one where it has none yet.
+    fn thread_title(&self, thread: &str) -> String {
+        let listed = self
+            .state
+            .threads()
+            .iter()
+            .find(|listed| listed.thread == thread)
+            .map(|listed| listed.title.as_str());
+        let open = (self.state.thread() == Some(thread))
+            .then(|| self.state.title())
+            .flatten();
+        listed
+            .into_iter()
+            .chain(open)
+            .map(str::trim)
+            .find(|title| !title.is_empty())
+            .unwrap_or_default()
+            .to_string()
+    }
+
     pub(super) fn apply_shares_state(
         &mut self,
         allowances: Vec<ShareAllowance>,

@@ -265,11 +265,10 @@ fn a_threads_root_allowance_lets_its_own_acts_through_and_no_other_threads() {
                 format!("A root allowance for this one thread. While it is on, thread {THREAD} acts as root with no ask.")
             ),
             (AskFace::Heading, "Unchanged".into()),
-            (AskFace::Words, "\u{2022} Other threads still ask.".into()),
-            (
-                AskFace::Words,
-                "\u{2022} Captures, the clipboard, and use of your windows keep their own shares.".into()
-            ),
+            (AskFace::Words, "\u{2022}".into()),
+            (AskFace::Words, "Other threads still ask.".into()),
+            (AskFace::Words, "\u{2022}".into()),
+            (AskFace::Words, "Captures, the clipboard, and use of your windows keep their own shares.".into()),
             (AskFace::Heading, "While locked".into()),
             (AskFace::Words, "It stays on.".into()),
             (AskFace::Heading, "Ends".into()),
@@ -412,16 +411,9 @@ fn allow_this_thread_on_a_waiting_ask_raises_fulcrums_ask_and_its_yes_lets_the_a
     send_thread_ask(&mut rh, "t-1", THREAD, THREAD_ACT);
     let shown = wait_for_ask(&compositor);
     let allow = shown.allow_rect.expect("a thread's ask offers its root allowance");
-    assert!(
-        allow.y + allow.height <= shown.yes_rect.y,
-        "{allow:?} {:?}",
-        shown.yes_rect
-    );
-    assert!(
-        shown.hint_rect.y + shown.hint_rect.height <= allow.y,
-        "{:?} {allow:?}",
-        shown.hint_rect
-    );
+    for answer in [shown.yes_rect, shown.no_rect] {
+        assert!(!allow.overlaps(&answer), "{allow:?} {answer:?}");
+    }
 
     click_rect(&compositor, allow, InputSource::Agent);
     thread::sleep(Duration::from_millis(50));
@@ -543,7 +535,7 @@ fn a_root_allowance_lets_a_thread_act_as_root_and_nothing_else() {
 }
 
 #[test]
-fn a_threads_ask_on_a_surface_too_short_for_allow_this_thread_shows_without_it() {
+fn a_threads_ask_on_a_short_surface_keeps_let_this_thread_act_as_root_clear_of_the_answers() {
     use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
         anchor::{RIGHT, TOP},
         keyboard_interactivity::ON_DEMAND,
@@ -569,7 +561,99 @@ fn a_threads_ask_on_a_surface_too_short_for_allow_this_thread_shows_without_it()
     send_thread_ask(&mut rh, "t-short", THREAD, THREAD_ACT);
     let shown = wait_for_ask(&compositor);
     assert_eq!(shown.region.height, 320);
-    assert_eq!(shown.allow_rect, None, "no room for Allow this thread…");
+    let allow = shown.allow_rect.expect("a thread's ask offers its root allowance");
+    assert!(
+        !allow.overlaps(&shown.yes_rect) && !allow.overlaps(&shown.no_rect),
+        "{allow:?}"
+    );
     assert!(shown.card_rect.y + shown.card_rect.height <= shown.region.y + shown.region.height);
-    assert!(shown.hint_rect.y + shown.hint_rect.height <= shown.yes_rect.y);
+    assert!(
+        allow.y + allow.height <= shown.card_rect.y + shown.card_rect.height,
+        "{allow:?}"
+    );
+}
+
+#[test]
+fn a_thread_is_named_by_its_title_and_its_id_and_a_new_title_starts_the_wait_afresh() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut control = Control::connect(&compositor);
+    let _lever = compositor.lever_wayland();
+    let _shell = open_drawer(&compositor);
+    let title = |thread: &str, title: &str| format!(r#"{{"op":"thread_title","thread":"{thread}","title":"{title}"}}"#);
+
+    let refused = control_reply(&mut control, &title("t 1", "Tidy"));
+    assert!(refused.contains("thread's ID"), "{refused}");
+    let refused = control_reply(&mut control, &title(THREAD, &"a".repeat(201)));
+    assert!(refused.contains("at most 200"), "{refused}");
+    assert_eq!(
+        control_reply(&mut control, &title(OTHER_THREAD, &"a".repeat(200))),
+        r#"{"reply":"ok"}"#,
+        "a name the person gives a thread is as long as 200 characters"
+    );
+    assert_eq!(
+        control_reply(&mut control, &title(THREAD, "Set up  the \u{201c}printer\u{201d}")),
+        r#"{"reply":"ok"}"#
+    );
+
+    let mut rh = RootHelperClient::connect(&socket);
+    send_thread_ask(&mut rh, "t-ask", THREAD, THREAD_ACT);
+    let shown = wait_for_ask(&compositor);
+    assert_eq!(
+        shown.asked_for,
+        format!("Asked for by the Agent, in thread \u{201c}Set up the \"printer\"\u{201d} \u{b7} {THREAD}")
+    );
+    wait_for_ask_ready(&compositor);
+    assert_eq!(
+        control_reply(&mut control, &title(THREAD, "Print a test page")),
+        r#"{"reply":"ok"}"#
+    );
+    let renamed = compositor.with(|s| s.ask_test_state().unwrap());
+    assert_eq!(
+        renamed.asked_for,
+        format!("Asked for by the Agent, in thread \u{201c}Print a test page\u{201d} \u{b7} {THREAD}")
+    );
+    assert!(!renamed.ready, "the card changed, so its wait starts afresh");
+    assert_eq!(
+        control_reply(&mut control, &title(OTHER_THREAD, "Something else")),
+        r#"{"reply":"ok"}"#
+    );
+    wait_for_ask_ready(&compositor);
+    assert_eq!(
+        control_reply(&mut control, &title(OTHER_THREAD, "Something new")),
+        r#"{"reply":"ok"}"#
+    );
+    assert!(
+        compositor.with(|s| s.ask_test_state().unwrap().ready),
+        "another thread's title leaves this ask as it is"
+    );
+    click_rect(&compositor, shown.no_rect, InputSource::Human);
+    assert!(rh.recv().contains(r#""decision":"no""#));
+    wait_for_no_ask(&compositor);
+
+    press_on_drawer(&compositor);
+    assert_eq!(
+        control_reply(
+            &mut control,
+            &format!(r#"{{"op":"ask_root_allowance","thread":"{THREAD}"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let allowance = wait_for_ask(&compositor);
+    assert_eq!(
+        allowance.title,
+        "Let thread \u{201c}Print a test page\u{201d} act as root"
+    );
+    assert!(
+        allowance
+            .body
+            .iter()
+            .any(|(_, words)| words.contains(&format!("thread {THREAD} acts as root"))),
+        "{:?}",
+        allowance.body
+    );
+    assert_eq!(control_reply(&mut control, &title(THREAD, "")), r#"{"reply":"ok"}"#);
+    assert_eq!(
+        compositor.with(|s| s.ask_test_state().unwrap().title),
+        format!("Let thread {THREAD} act as root")
+    );
 }

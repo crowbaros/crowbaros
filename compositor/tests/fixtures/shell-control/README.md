@@ -67,6 +67,7 @@ more. The last column says what such a reply is written for.
 | `resume_agent` | [`resume_agent.request.json`](resume_agent.request.json) | [`resume_agent.reply.json`](resume_agent.reply.json) | Ends the stop |  |
 | `ask_yolo_mode` | [`ask_yolo_mode.request.json`](ask_yolo_mode.request.json) | [`ask_yolo_mode.reply.json`](ask_yolo_mode.reply.json) | Raises Fulcrum's own ask to turn YOLO mode on for the `duration` it names: `15-minutes`, `1-hour`, `1-day`, or `until-off`. It names one, and comes within 5 seconds of the person's real press on one of the shell's surfaces |  |
 | `yolo_mode_off` | [`yolo_mode_off.request.json`](yolo_mode_off.request.json) | [`yolo_mode_off.reply.json`](yolo_mode_off.reply.json) | Turns YOLO mode off |  |
+| `thread_title` | [`thread_title.request.json`](thread_title.request.json) | [`thread_title.reply.json`](thread_title.reply.json) | Tells Fulcrum a thread's title, for the asks that name the thread. An empty title says it has none |  |
 | `ask_root_allowance` | [`ask_root_allowance.request.json`](ask_root_allowance.request.json) | [`ask_root_allowance.reply.json`](ask_root_allowance.reply.json) | Raises Fulcrum's own ask to give a thread a root allowance |  |
 | `end_root_allowance` | [`end_root_allowance.request.json`](end_root_allowance.request.json) | [`end_root_allowance.reply.json`](end_root_allowance.reply.json) | Ends a thread's root allowance |  |
 

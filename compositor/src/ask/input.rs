@@ -73,8 +73,7 @@ impl State {
             return;
         }
         active.scroll_y = next;
-        self.reset_active_ask_dwell();
-        self.reconcile_ask_dwell();
+        self.render_active_ask_card(Instant::now());
         self.queue_redraw_all();
     }
 
@@ -91,8 +90,7 @@ impl State {
             return;
         }
         active.scroll_y = next;
-        self.reset_active_ask_dwell();
-        self.reconcile_ask_dwell();
+        self.render_active_ask_card(Instant::now());
         self.queue_redraw_all();
     }
 

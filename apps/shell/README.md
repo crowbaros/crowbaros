@@ -463,7 +463,9 @@ historical behavior evidence, not a current Fedora workflow.
   a shield that asks Fulcrum for its ask (`ask_root_allowance`), or, while
   the thread holds one, an amber **Root ✕** chip that ends it at once
   (`end_root_allowance`). Fulcrum's ask for a thread's act also offers
-  **Allow this thread…**. Fulcrum's `root` event says what is on; the shell
+  **Allow this thread…**. The shell tells Fulcrum the title of each thread
+  whose ask waits, and of a thread before its allowance is asked for
+  (`thread_title`), so the ask names the thread by its title beside its ID. Fulcrum's `root` event says what is on; the shell
   never turns either on itself, and an ask Fulcrum would not raise is said in
   the drawer. Over a fullscreen window, where the bar is hidden, a filled
   amber **YOLO ✕** beside the mark shows the whole time YOLO mode is on,

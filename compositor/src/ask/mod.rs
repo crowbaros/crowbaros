@@ -34,8 +34,7 @@ use crate::{
     geometry::Rect,
     json::quote,
     model::ask::{
-        ActiveAsk, AskBody, AskButton, AskCaller, AskChrome, BodyPiece, OwnAsk, PendingAsk, RootHelperConnection,
-        RootHelperListener, rect_contains,
+        ActiveAsk, AskButton, AskCaller, OwnAsk, PendingAsk, RootHelperConnection, RootHelperListener, rect_contains,
     },
     model::ask_act::{AskAct, Sent, root_allowance_words, yolo_words},
     model::yolo::{Recorded, Yolo, YoloDuration},
@@ -44,6 +43,7 @@ use crate::{
 mod authority;
 mod input;
 mod lifecycle;
+mod look;
 mod render;
 mod socket;
 
@@ -70,55 +70,27 @@ pub const MAX_QUEUED_THREAD_ASKS: usize = 32;
 const MAX_ID_BYTES: usize = 128;
 /// Logical scroll step per keyboard arrow or wheel tick.
 const SCROLL_STEP_LOGICAL: i32 = 36;
-/// The hint under the act until its end has been scrolled into view.
-const HINT_SCROLL: &str = "Scroll to the bottom to review the entire act before confirming.";
-/// The hint during the half-second wait.
-const HINT_WAIT: &str = "Review the exact act above. Yes enables after half a second.";
-/// The hint once a yes counts.
-const HINT_READY: &str = "Press Ctrl+Alt+Enter or click Yes to allow. Press Escape or click No to refuse.";
-/// The logical height of one line of the hint.
-const HINT_LINE: i32 = 15;
 /// Evdev button code for the left pointer button.
 const BTN_LEFT: u32 = 0x110;
 
-// Fixed high-contrast unthemed palette for trusted asks (DESIGN.md, ADR 0054).
-/// Semi-transparent backdrop scrim over the active display (55% black, premultiplied).
-pub const ASK_SCRIM: u32 = 0x8c00_0000;
-/// Opaque card ground.
-pub const ASK_CARD_BG: u32 = 0xff11_161c;
-/// Crisp high-contrast outer card border.
-pub const ASK_CARD_BORDER: u32 = 0xfff5_fafc;
-/// Top authority stripe (amber/gold, visually distinct from desktop Ice).
-pub const ASK_AUTHORITY_STRIPE: u32 = 0xffe8_a838;
-const ASK_TITLE_TEXT: u32 = 0xfff5_fafc;
-const ASK_SUBTITLE_TEXT: u32 = 0xffb8_c7d4;
-/// Recessed act box ground.
-pub const ASK_ACT_BG: u32 = 0xff0a_0e12;
-const ASK_ACT_BORDER: u32 = 0xff3b_4a58;
-const ASK_ACT_TEXT: u32 = 0xffe6_f0f5;
-const ASK_HINT_TEXT: u32 = 0xff9f_b2c2;
-const ASK_SCROLL_TRACK: u32 = 0xff1b_232c;
-const ASK_SCROLL_THUMB: u32 = 0xff6e_8294;
-/// No button ground.
-pub const ASK_NO_BG: u32 = 0xff22_2b35;
-const ASK_NO_HOVER_BG: u32 = 0xff2e_3a47;
-const ASK_NO_BORDER: u32 = 0xff5a_6d7e;
-const ASK_NO_TEXT: u32 = 0xfff5_fafc;
-/// Yes button disabled/waiting ground.
-pub const ASK_YES_DISABLED_BG: u32 = 0xff1d_242c;
-const ASK_YES_PROGRESS_BG: u32 = 0xff23_5242;
-const ASK_YES_DISABLED_BORDER: u32 = 0xff38_4654;
-const ASK_YES_DISABLED_TEXT: u32 = 0xff8f_a3b4;
-/// Yes button armed/ready ground.
-pub const ASK_YES_READY_BG: u32 = 0xff21_8a62;
-const ASK_YES_READY_HOVER_BG: u32 = 0xff29_a676;
-const ASK_YES_READY_BORDER: u32 = 0xff6b_e0b2;
-const ASK_YES_READY_TEXT: u32 = 0xffff_ffff;
+/// What dims a display, or the Agent's surface, behind an ask.
+pub const ASK_SCRIM: u32 = look::colour::SCRIM;
+/// The card's ground, which no theme changes.
+pub const ASK_CARD_BG: u32 = look::colour::CARD;
+/// The card's edge.
+pub const ASK_CARD_EDGE: u32 = look::colour::EDGE;
+/// The authority mark across the head of the card.
+pub const ASK_AUTHORITY_MARK: u32 = look::colour::AMBER;
+/// The ground of an act's rows.
+pub const ASK_ROWS_BG: u32 = look::colour::ROWS;
+/// The room around the card its shadow takes, in logical pixels: the card's
+/// image is this much larger on every side.
+pub const ASK_SHADOW: i32 = look::SHADOW;
 
 /// Test snapshot of the currently active ask card.
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AskTestState {
     pub id: String,
     /// The thread that asked, or `None` for the person's own ask.
@@ -130,9 +102,15 @@ pub struct AskTestState {
     pub title: String,
     /// The line beneath the title, as drawn.
     pub asked_for: String,
-    /// Every piece of the act box, in order, with the face it is set in,
-    /// as drawn.
+    /// "N more waiting", as drawn, while asks wait behind this one.
+    pub count: Option<String>,
+    /// Whether the ask turns asks off, and so carries the heavier weight.
+    pub heavy: bool,
+    /// Every piece of the act, in order, with the face it is set in, as
+    /// drawn.
     pub body: Vec<(AskFace, String)>,
+    /// Every text the card shows now, where it shows on the desktop.
+    pub texts: Vec<AskText>,
     pub ready: bool,
     pub scrollable: bool,
     pub scroll_y: i32,
@@ -147,8 +125,20 @@ pub struct AskTestState {
     /// The desktop rectangle the ask darkens and draws in: the whole display
     /// for the person's ask, the Agent's surface for a thread's.
     pub region: Rect,
-    /// Where the hint under the act is laid out, every line of it.
-    pub hint_rect: Rect,
+}
+
+/// One text on the card, for tests: what it is and says, where it shows on
+/// the desktop in logical pixels, its type size, and whether it scrolls
+/// with the act.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct AskText {
+    pub face: AskFace,
+    pub text: String,
+    pub rect: Rect,
+    pub font_size: f32,
+    pub scrolls: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,15 +153,8 @@ struct AskOutputInfo {
 
 /// The least of the Agent's surface, on its display, a thread's ask shows
 /// in: the narrowest card the layout makes (240), and the height of its
-/// header, an act box, a hint of two lines, and the buttons, with margins.
+/// header, an act box, and the buttons, with margins.
 const MIN_THREAD_REGION: (i32, i32) = (240, 300);
-
-/// The row "Allow this thread…" takes on a thread's ask: its button, and the
-/// room above it. Where the Agent's surface is too short for it too, the
-/// card goes without it; once the act is answered, the thread's header
-/// offers the allowance.
-const ALLOW_ROW: i32 = 44;
-const ALLOW_BUTTON_H: i32 = 30;
 
 /// Longest thread ID Fulcrum takes in an ask.
 const MAX_THREAD_ID_BYTES: usize = 64;
@@ -194,14 +177,34 @@ const OWN_ASK_CONN: u64 = u64::MAX;
 const OWN_YOLO_ID: &str = "yolo-mode";
 const OWN_ALLOWANCE_ID: &str = "root-allowance";
 
-/// The line beneath the title: who asked.
-fn asked_for(own: Option<&OwnAsk>, caller: &AskCaller) -> String {
-    match (own, caller) {
-        (Some(OwnAsk::YoloMode(_)), _) => "Asked for from the bar".to_string(),
-        (Some(OwnAsk::RootAllowance { .. }), _) => "Asked for from the Agent's surface".to_string(),
-        (None, AskCaller::Person) => "Asked for by your desktop".to_string(),
-        (None, AskCaller::Thread(thread)) => format!("Asked for by the Agent, in thread {thread}"),
+/// The line beneath the title: who asked, naming a thread by `title` and
+/// its ID where the shell has told Fulcrum its title.
+fn asked_for(own: Option<&OwnAsk>, caller: &AskCaller, title: Option<&str>) -> String {
+    match (own, caller, title) {
+        (Some(OwnAsk::YoloMode(_)), ..) => "Asked for from the bar".to_string(),
+        (Some(OwnAsk::RootAllowance { .. }), ..) => "Asked for from the Agent's surface".to_string(),
+        (None, AskCaller::Person, _) => "Asked for by your desktop".to_string(),
+        (None, AskCaller::Thread(thread), Some(title)) => {
+            format!("Asked for by the Agent, in thread \u{201c}{title}\u{201d} \u{b7} {thread}")
+        }
+        (None, AskCaller::Thread(thread), None) => format!("Asked for by the Agent, in thread {thread}"),
     }
+}
+
+/// The longest thread title Fulcrum takes, in characters: the longest
+/// Lever takes, which is a person's own name for a thread.
+const MAX_THREAD_TITLE_CHARS: usize = 200;
+
+/// A thread's title as the card sets it: its runs of white space made one
+/// space, its curly double quotes made straight, so only the card's own
+/// quotes are curly. Empty for no title, and `None` for one too long.
+fn thread_title_words(title: &str) -> Option<String> {
+    let words = title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(['\u{201c}', '\u{201d}'], "\"");
+    (words.chars().count() <= MAX_THREAD_TITLE_CHARS).then_some(words)
 }
 
 /// Fulcrum's answer to an ask: the `id` and the exact `act` it was for.
@@ -225,13 +228,17 @@ mod tests {
     #[test]
     fn the_line_beneath_the_title_says_who_asked_in_one_form() {
         let thread = AskCaller::Thread("t-0123456789ab".into());
-        assert_eq!(asked_for(None, &AskCaller::Person), "Asked for by your desktop");
+        assert_eq!(asked_for(None, &AskCaller::Person, None), "Asked for by your desktop");
         assert_eq!(
-            asked_for(None, &thread),
+            asked_for(None, &thread, None),
             "Asked for by the Agent, in thread t-0123456789ab"
         );
         assert_eq!(
-            asked_for(Some(&OwnAsk::YoloMode(YoloDuration::OneHour)), &AskCaller::Person),
+            asked_for(None, &thread, Some("Set up the printer")),
+            "Asked for by the Agent, in thread \u{201c}Set up the printer\u{201d} \u{b7} t-0123456789ab"
+        );
+        assert_eq!(
+            asked_for(Some(&OwnAsk::YoloMode(YoloDuration::OneHour)), &AskCaller::Person, None),
             "Asked for from the bar"
         );
         assert_eq!(
@@ -240,10 +247,22 @@ mod tests {
                     thread: "t-0123456789ab".into(),
                     session: 1
                 }),
-                &AskCaller::Person
+                &AskCaller::Person,
+                Some("Set up the printer")
             ),
             "Asked for from the Agent's surface"
         );
+    }
+
+    #[test]
+    fn a_thread_title_is_set_in_one_line_with_straight_quotes_and_no_longer_than_lever_writes() {
+        assert_eq!(
+            thread_title_words("  Set up\tthe \u{201c}printer\u{201d}\n").as_deref(),
+            Some("Set up the \"printer\"")
+        );
+        assert_eq!(thread_title_words(" ").as_deref(), Some(""));
+        assert!(thread_title_words(&"a".repeat(MAX_THREAD_TITLE_CHARS)).is_some());
+        assert_eq!(thread_title_words(&"a".repeat(MAX_THREAD_TITLE_CHARS + 1)), None);
     }
 
     #[test]

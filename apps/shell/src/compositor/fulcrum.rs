@@ -348,6 +348,10 @@ impl Adapter for Compositor {
         self.request(&ControlRequest::EndRootAllowance { thread }).map(drop)
     }
 
+    fn thread_title(&self, thread: &str, title: &str) -> Result<()> {
+        self.request(&ControlRequest::ThreadTitle { thread, title }).map(drop)
+    }
+
     fn pump(&self) {
         let Ok(mut guard) = self.channel.lock() else {
             return;

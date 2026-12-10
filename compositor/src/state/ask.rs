@@ -2,7 +2,12 @@
 //! it is, whether it has the keyboard or the pointer, and what of it is
 //! drawn.
 
-use crate::{State, geometry::Rect, image::Image, model::ask::rect_contains};
+use crate::{
+    State,
+    geometry::Rect,
+    image::Image,
+    model::ask::{CARD_SHADOW, rect_contains},
+};
 
 impl State {
     /// Whether an ask can be answered now: the person's, open on the
@@ -67,17 +72,36 @@ impl State {
         self.asks.active().is_some_and(|a| a.caller.is_thread())
     }
 
-    /// Returns the ask scene elements (backdrop scrim + card) for `output_number`,
-    /// if the active ask is shown on that output and unlocked/uncovered.
-    pub(crate) fn ask_scene_elements(&self, output_number: u64) -> Option<(Rect, Rect, u64)> {
+    /// What an ask draws on the display `output_number`, while one shows on
+    /// the unlocked desktop: what it dims, and the card and its serial on the
+    /// display it shows on. The person's own ask dims every display; a
+    /// thread's dims the Agent's surface alone.
+    pub(crate) fn ask_scene_elements(&self, output_number: u64) -> Option<(Rect, Option<(Rect, u64)>)> {
         if self.locked() || self.asks.covered() {
             return None;
         }
         let active = self.asks.active()?;
-        if active.output_number != Some(output_number) {
+        let shown_on = active.output_number?;
+        if shown_on == output_number {
+            let card = active.card_rect_local;
+            let shadow = CARD_SHADOW;
+            let image = Rect::new(
+                card.x - shadow,
+                card.y - shadow,
+                card.width + 2 * shadow,
+                card.height + 2 * shadow,
+            );
+            return Some((active.region_local, Some((image, active.serial))));
+        }
+        if active.caller.is_thread() {
             return None;
         }
-        Some((active.region_local, active.card_rect_local, active.serial))
+        let (width, height) = self
+            .outputs()
+            .iter()
+            .find(|output| output.number == output_number)?
+            .logical_size();
+        Some((Rect::new(0, 0, width, height), None))
     }
 
     /// Returns the current rendered physical-pixel card image for CPU/GLES drawing.

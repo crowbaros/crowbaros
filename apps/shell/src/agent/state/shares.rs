@@ -187,6 +187,11 @@ impl AgentState {
 
     /// Sets the threads whose asks wait over the Agent's surface. Returns
     /// whether anything the person sees changed.
+    /// The threads whose asks wait over the Agent's surface.
+    pub(crate) fn ask_threads(&self) -> &[String] {
+        &self.ask_threads
+    }
+
     pub(crate) fn set_ask_threads(&mut self, threads: Vec<String>) -> bool {
         let before_mark = self.mark;
         let changed = self.ask_threads != threads;

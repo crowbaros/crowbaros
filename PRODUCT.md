@@ -65,9 +65,9 @@ Constraints from the vision that every interface must meet:
   there are too many, so each one must be short, specific, and rare.
 - **A visible indicator shows whenever the OS is listening or watching.**
 
-Not designed yet: trusted asks and the confirm gesture, preview and promote, the
-outbox, the powerbox, point and say, the task view and stop switch, and the
-recovery screen.
+The ask card is designed, in [DESIGN.md](DESIGN.md#trusted-surfaces). Not
+designed yet: preview and promote, the outbox, the powerbox, point and say, the
+task view and stop switch, and the recovery screen.
 
 ## Evidence on hand
 

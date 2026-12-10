@@ -105,6 +105,7 @@ impl ShapedText {
             .map(cosmic_text::BufferLine::text)
             .collect::<Vec<_>>()
             .join("\n")
+            .replace(KEEP_TOGETHER, "")
     }
 }
 
@@ -224,6 +225,34 @@ fn verify_root_dir(fd: &rustix::fd::OwnedFd, path: &Path) -> Result<(), String> 
         ));
     }
     Ok(())
+}
+
+/// What Fulcrum sets after a character a line may otherwise break after, so
+/// a line of machine text breaks at its spaces and slashes first. A word on
+/// the card never holds it: [`sanitize_for_ask`] escapes it.
+pub(crate) const KEEP_TOGETHER: char = '\u{2060}';
+
+/// `text`, escaped, set to wrap at its spaces: each run between spaces of
+/// no more than `line_chars` characters, a line of monospace, is kept
+/// whole, and a longer one wraps where it must, at a `/` rather than at a
+/// `-`.
+pub(crate) fn machine_text(text: &str, line_chars: usize) -> String {
+    let text = sanitize_for_ask(text);
+    let mut out = String::with_capacity(text.len() * 2);
+    for (index, token) in text.split(' ').enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        let whole = token.chars().count() <= line_chars;
+        let mut chars = token.chars().peekable();
+        while let Some(ch) = chars.next() {
+            out.push(ch);
+            if chars.peek().is_some() && (whole || ch == '-') {
+                out.push(KEEP_TOGETHER);
+            }
+        }
+    }
+    out
 }
 
 /// Escapes control characters, line breaks and tabs among them, Unicode
@@ -433,16 +462,38 @@ impl TrustedFonts {
         mono: bool,
         weight: Weight,
     ) -> ShapedText {
+        self.shape_spans(&[(text, mono)], font_size, line_height, max_width, weight)
+    }
+
+    /// Shapes runs of text one after another as one paragraph, each in
+    /// monospace or not, wrapped as `shape` wraps.
+    pub(crate) fn shape_spans(
+        &mut self,
+        spans: &[(&str, bool)],
+        font_size: f32,
+        line_height: f32,
+        max_width: f32,
+        weight: Weight,
+    ) -> ShapedText {
         let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(font_size, line_height));
         buffer.set_wrap(&mut self.font_system, Wrap::WordOrGlyph);
         buffer.set_size(&mut self.font_system, Some(max_width.max(1.0)), None);
-        let family = if mono {
-            self.mono_family.map_or(Family::Monospace, Family::Name)
-        } else {
-            self.sans_family.map_or(Family::SansSerif, Family::Name)
+        let mono = self.mono_family.map_or(Family::Monospace, Family::Name);
+        let sans = self.sans_family.map_or(Family::SansSerif, Family::Name);
+        let attrs = |is_mono: bool| {
+            if is_mono {
+                Attrs::new().family(mono).weight(Weight::NORMAL)
+            } else {
+                Attrs::new().family(sans).weight(weight)
+            }
         };
-        let attrs = Attrs::new().family(family).weight(weight);
-        buffer.set_text(&mut self.font_system, text, &attrs, Shaping::Advanced);
+        buffer.set_rich_text(
+            &mut self.font_system,
+            spans.iter().map(|(text, is_mono)| (*text, attrs(*is_mono))),
+            &attrs(false),
+            Shaping::Advanced,
+            None,
+        );
         buffer.shape_until_scroll(&mut self.font_system, false);
 
         let mut max_bottom = 0.0f32;
@@ -597,6 +648,22 @@ fn blend_over(source: u32, destination: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn machine_text_keeps_a_run_that_fits_a_line_whole_and_lets_a_longer_one_wrap_at_a_slash() {
+        let kept = machine_text("ls /var/cache/xbps -y", 16);
+        assert_eq!(kept.replace(KEEP_TOGETHER, ""), "ls /var/cache/xbps -y");
+        for token in kept.split(' ') {
+            let chars: Vec<char> = token.chars().filter(|&ch| ch != KEEP_TOGETHER).collect();
+            assert_eq!(
+                token.matches(KEEP_TOGETHER).count(),
+                chars.len() - 1,
+                "{token:?} is not kept whole"
+            );
+        }
+        let long = machine_text("/run/media/backup-disk", 8);
+        assert_eq!(long, format!("/run/media/backup-{KEEP_TOGETHER}disk"));
+    }
     use std::os::unix::fs::symlink;
 
     #[test]

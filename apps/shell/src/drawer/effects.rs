@@ -337,6 +337,12 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
             };
             // Serialize on the share worker so root asks stay ordered behind prior share grants.
             enqueue_share_work(move || {
+                if let agent::RootOp::ThreadTitle(thread, title) = &op {
+                    if let Err(err) = compositor.thread_title(thread, title) {
+                        log::warn!("Could not tell Fulcrum the title of {thread}: {err}");
+                    }
+                    return;
+                }
                 let (result, what) = match &op {
                     agent::RootOp::AskYoloMode(duration) => (compositor.ask_yolo_mode(*duration), "ask for YOLO mode"),
                     agent::RootOp::YoloModeOff => (compositor.yolo_mode_off(), "turn YOLO mode off"),
@@ -348,6 +354,7 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
                         compositor.end_root_allowance(thread),
                         "end this thread's root allowance",
                     ),
+                    agent::RootOp::ThreadTitle(..) => return,
                 };
                 log::info!("SHELL root op={op:?} ok={}", result.is_ok());
                 if let Err(err) = result {
