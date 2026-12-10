@@ -621,6 +621,47 @@ pub type LocalSignInDetector = fn(&[(String, String)], &[String]) -> Option<Opti
 pub type AccountProber = fn(&Path, &[String], &[(String, String)], Duration) -> Option<AccountProbe>;
 /// Spawns a live [`Harness`] process for a configured instance of a kind.
 pub type HarnessSpawner = fn(&HarnessConfig, HarnessLaunchOptions) -> Result<Box<dyn Harness>, HarnessSpawnError>;
+/// Resolves the skills directory for a configured instance of a kind, given
+/// the instance configuration, the person's home directory, and their XDG
+/// config directory.
+pub type SkillsDirResolver = fn(&HarnessInstanceConfig, &Path, &Path) -> Option<PathBuf>;
+
+/// Resolves the effective home directory for `instance`: an explicit absolute
+/// `HOME` in `instance.env`, falling back to `home_dir`.
+pub(crate) fn instance_home_dir<'a>(
+    instance: &HarnessInstanceConfig,
+    home_dir: &'a Path,
+) -> std::borrow::Cow<'a, Path> {
+    if let Some(raw) = instance.env.get("HOME").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let candidate = PathBuf::from(raw);
+        if candidate.is_absolute() {
+            return std::borrow::Cow::Owned(candidate);
+        }
+    }
+    std::borrow::Cow::Borrowed(home_dir)
+}
+
+/// Resolves an instance's explicit configuration directory with the same
+/// precedence as [`HarnessInstanceConfig::effective_env`]: an explicit
+/// `env_key` in `instance.env` wins over `instance.config_dir`, expanding a
+/// leading `~` against `home_dir`.
+pub(crate) fn instance_config_dir(
+    instance: &HarnessInstanceConfig,
+    env_key: Option<&str>,
+    home_dir: &Path,
+) -> Option<PathBuf> {
+    let effective_home = instance_home_dir(instance, home_dir);
+    let home = Some(effective_home.as_os_str());
+    if let Some(key) = env_key
+        && let Some(dir) = instance.env.get(key).map(|s| s.trim()).filter(|s| !s.is_empty())
+    {
+        return Some(crowbar_protocol::lever::expand_tilde_from(dir, home));
+    }
+    if let Some(dir) = instance.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(crowbar_protocol::lever::expand_tilde_from(dir, home));
+    }
+    None
+}
 
 /// Static description of one harness kind, owned by its adapter module.
 pub struct HarnessKindSpec {
@@ -663,6 +704,8 @@ pub struct HarnessKindSpec {
     /// Removes what an earlier Lever left behind for this kind, run once at
     /// Lever's start, or `None` when the kind leaves nothing.
     pub sweep_at_start: Option<fn()>,
+    /// Resolves the skills directory for a configured instance of this kind.
+    pub skills_dir: SkillsDirResolver,
 }
 
 impl HarnessKindSpec {

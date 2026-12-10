@@ -45,12 +45,12 @@ help or by hand.
 
 | Part | What it is |
 | --- | --- |
-| Base | Void Linux, with runit and xbps, kept small |
+| Base | Void Linux, with runit and xbps, kept small, with everyday CLI tools (`git`, `gh`, `rg`, `fd`, `jq`, `curl`, `python3`, and standard archive/file utilities) and debugging tools ready for the person and the Agent |
 | Compositor | Ours: a Wayland compositor named [Fulcrum](../compositor/README.md), written from the ground up with Smithay as its reference ([ADR 0015](adr/0015-our-own-compositor-on-smithay.md), [ADR 0028](adr/0028-the-compositor-is-written-from-the-ground-up.md), [ADR 0031](adr/0031-the-compositor-is-built-in-this-repository-again.md)) |
 | Shell | The bar, launcher, dock, and wallpaper, from Jason Alexander's [design system](../DESIGN.md) and [shell](../apps/shell/README.md) |
 | CrowbarOS apps | [Studio Settings](../apps/studio-settings/README.md) configures the desktop and hardware. [Files](../apps/files/README.md) manages files and archives, [Editor](../apps/editor/README.md) edits text, and [Viewer](../apps/viewer/README.md) opens images and PDFs. [Monitor](../apps/monitor/README.md) shows resource use, processes, and services. [Calculator](../apps/calc/README.md) does arithmetic, [Packages](../apps/software/README.md) manages Void software, and [Theme Studio](../apps/theme-studio/README.md) creates and switches themes |
 | Upstream apps | Chromium browses the web, `foot` opens a terminal, and `mpv` plays video and audio |
-| The Agent | Running from boot, one gesture away: Lever, the service that drives the harnesses, Lever Settings, where the person sets them up, and one harness, OpenCode, so the Agent works before the person installs another |
+| The Agent | Running from boot, one gesture away: Lever, the service that drives the harnesses, Lever Settings, where the person sets them up, a read-only `crowbaros` OS skill linked into each harness, and one harness, OpenCode, so the Agent works before the person installs another |
 
 Nothing else is installed.
 

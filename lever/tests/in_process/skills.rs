@@ -1,0 +1,142 @@
+//! In-process integration tests for Lever's OS-skill symlink synchronizer
+//! across startup and live harness-instance mutations.
+
+use crate::common;
+
+use common::TempDir;
+use common::fake_harness::FakeHarnessHandle;
+use crowbar_lever::keyring::{Keyring, MemoryKeyring};
+use crowbar_lever::log::Log;
+use crowbar_lever::probe::{InstanceProber, KeyringProbe, ProbeResult};
+use crowbar_lever::service::{Service, unix_now};
+use crowbar_lever::settings::SettingsManager;
+use crowbar_lever::skills::SkillsSync;
+use crowbar_lever::store::Store;
+use crowbar_protocol::lever::{HarnessInstanceConfig, InstanceState};
+use serde_json::json;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+struct StubProber;
+
+impl InstanceProber for StubProber {
+    fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
+        ProbeResult {
+            installed: true,
+            state: if instance.enabled {
+                InstanceState::Ready
+            } else {
+                InstanceState::Off
+            },
+            version: None,
+            signed_in_as: None,
+            state_detail: None,
+            sensitive_env_set: Vec::new(),
+            keyring_locked: false,
+            keyring_probed: true,
+        }
+    }
+
+    fn probe_keyring_only(&self, _instance: &HarnessInstanceConfig) -> KeyringProbe {
+        KeyringProbe {
+            sensitive_env_set: Vec::new(),
+            keyring_locked: false,
+            keyring_probed: true,
+            locked_detail: None,
+            local_signin: None,
+        }
+    }
+
+    fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
+        self.probe(instance)
+    }
+}
+
+fn write_skill(root: &Path, name: &str) -> std::path::PathBuf {
+    let dir = root.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\n---\n")).unwrap();
+    dir
+}
+
+#[test]
+fn service_syncs_system_skills_at_start_and_when_instances_change() {
+    let dir = TempDir::new();
+    let sys_skills = dir.0.join("usr-share-skills");
+    let home = dir.0.join("home");
+    let xdg = home.join(".config");
+    let crowbaros = write_skill(&sys_skills, "crowbaros");
+
+    let store = Store::open(&dir.0.join("lever.db"), unix_now()).unwrap();
+    let mut log = Log::open(dir.0.join("lever.log")).unwrap();
+    let settings_mgr = SettingsManager::from_file(dir.0.join("lever.json"));
+    let keyring: Arc<dyn Keyring> = MemoryKeyring::unlocked();
+    let factory = FakeHarnessHandle::new(Default::default()).factory();
+
+    let mut svc = Service::with_settings(
+        store,
+        settings_mgr,
+        Box::new(factory),
+        Box::new(StubProber),
+        keyring,
+        None,
+        dir.0.join("tool.sock"),
+        Duration::from_secs(60),
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+        Duration::from_millis(50),
+    );
+    svc.set_skills_sync(SkillsSync::new(sys_skills, home.clone(), xdg.clone()), &mut log);
+
+    assert_eq!(fs::read_link(home.join(".agents/skills/crowbaros")).unwrap(), crowbaros);
+    assert_eq!(fs::read_link(xdg.join("opencode/skills/crowbaros")).unwrap(), crowbaros);
+    assert!(!home.join(".claude").exists());
+
+    let added = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({
+            "op": "add-instance",
+            "instance": {
+                "id": "claude-work",
+                "kind": "claude-code",
+                "name": "Claude Work",
+                "enabled": true,
+                "program": "/bin/true",
+                "config_dir": "~/.config/crowbaros/harnesses/claude-work"
+            }
+        }),
+        &mut log,
+    );
+    let reply = added.reply.expect("add-instance reply");
+    assert_eq!(reply["reply"], "instance", "unexpected reply: {reply}");
+    svc.flush_skills_sync();
+    assert_eq!(
+        fs::read_link(home.join(".config/crowbaros/harnesses/claude-work/skills/crowbaros")).unwrap(),
+        crowbaros
+    );
+
+    let updated = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({
+            "op": "update-instance",
+            "instance": {
+                "id": "claude-code",
+                "kind": "claude-code",
+                "name": "Claude Code",
+                "enabled": true,
+                "program": "~/.local/bin/claude"
+            }
+        }),
+        &mut log,
+    );
+    let reply = updated.reply.expect("update-instance reply");
+    assert_eq!(reply["reply"], "instance", "unexpected reply: {reply}");
+    svc.flush_skills_sync();
+    assert_eq!(fs::read_link(home.join(".claude/skills/crowbaros")).unwrap(), crowbaros);
+}

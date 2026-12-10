@@ -28,6 +28,7 @@ pub mod server;
 pub mod service;
 pub(crate) mod service_report;
 pub mod settings;
+pub mod skills;
 pub mod store;
 pub mod sys;
 pub mod terminal_pipe;

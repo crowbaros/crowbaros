@@ -52,13 +52,13 @@ use agent_client_protocol_schema::v1::{
     SetSessionConfigOptionRequest, SubagentCapabilities,
 };
 use crowbar_fs::dir_watcher::Target;
-use crowbar_protocol::lever::HarnessKind;
+use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind};
 use format::{prompt_blocks, to_acp_mcp_servers};
 use history::HistoryBuilder;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use transport::AcpTransport;
 
@@ -72,6 +72,10 @@ fn spawn_acp(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Bo
         options,
         Box::new(GenericAcpDialect),
     )?))
+}
+
+fn acp_skills_dir(_instance: &HarnessInstanceConfig, _home_dir: &Path, _xdg_config_dir: &Path) -> Option<PathBuf> {
+    None
 }
 
 /// Description of the generic Agent Client Protocol harness kind.
@@ -95,6 +99,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     first_title_timing: FirstTitleTiming::OnFirstTurnDoneIfUntitled,
     spawn: spawn_acp,
     sweep_at_start: None,
+    skills_dir: acp_skills_dir,
 };
 
 const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::Acp.has_small_title_model());

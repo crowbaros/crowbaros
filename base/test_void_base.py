@@ -789,7 +789,8 @@ class Desktop(BuildFixture):
         self.assertIn('exec /usr/local/bin/crowbar-launcher\n', (rootfs.HERE / 'desktop/launcher-run').read_text())
 
     def test_check_tools_are_only_in_an_image_built_for_the_lab_checks(self):
-        self.assertNotIn('python3', rootfs.CFG['packages'])
+        self.assertIn('python3', rootfs.CFG['packages'])
+        self.assertNotIn('python3', rootfs.CFG['lab_packages'])
         self.assertNotIn('wl-clipboard', rootfs.CFG['packages'])
         self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
         image.build()
@@ -803,7 +804,7 @@ class Desktop(BuildFixture):
         image.build(lab_account=True)
         _, lab = self.image_step()
         self.assertEqual(lab['LAB_PACKAGES'].split(),
-                         ['python3', 'wl-clipboard', 'libadwaita-demo', 'squashfs-tools',
+                         ['wl-clipboard', 'libadwaita-demo', 'squashfs-tools',
                       'python3-gobject', 'gtk4', 'python3-pyqt6-gui', 'python3-pyqt6-widgets', 'qt6-wayland-client'])
         self.assertEqual(lab['APPIMAGE_RUNTIME'], '/appimage-runtime')
         self.assertEqual(lab['XBPS'], '/xbps-static/usr/bin')
@@ -813,12 +814,46 @@ class Desktop(BuildFixture):
     def test_opencode_ripgrep_and_git_are_bundled_in_base(self):
         self.assertIn('ripgrep', rootfs.CFG['packages'])
         self.assertIn('git', rootfs.CFG['packages'])
+        for pkg in ('github-cli', 'curl', 'jq', 'fd', 'unzip', 'zip', 'zstd', 'patch', 'rsync', 'tree', 'python3'):
+            self.assertIn(pkg, rootfs.CFG['packages'])
         self.assertTrue(rootfs.CFG['opencode_version'].startswith('2.'))
         self.assertEqual(len(rootfs.CFG['opencode_sha256']), 64)
         self.assertIn(f"v{rootfs.CFG['opencode_version']}", rootfs.CFG['opencode_url'])
         image_sh = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"', image_sh)
         self.assertIn('install -D -m 755 "$STUB_MODEL" "$R/usr/local/lib/crowbar-lab/stub-model.py"', image_sh)
+
+    def test_base_ships_gitconfig_for_gh_and_crowbaros_skill(self):
+        gitconfig = (rootfs.HERE / 'system/gitconfig').read_text()
+        for host in ('https://github.com', 'https://gist.github.com'):
+            section = re.search(rf'\[credential "{re.escape(host)}"\](.*?)(?=\n\[|\Z)', gitconfig, re.S)
+            self.assertIsNotNone(section, f'missing credential section for {host}')
+            helpers = re.findall(r'^[ \t]*helper[ \t]*=[ \t]*(.*)$', section[1], re.M)
+            self.assertEqual(helpers, ['', boot_checks.GH_GIT_CREDENTIAL_HELPER])
+        self.assertNotIn('user.name', gitconfig)
+        self.assertNotIn('user.email', gitconfig)
+
+        skill_md = (rootfs.HERE / 'desktop/skills/crowbaros/SKILL.md').read_text()
+        github_md = (rootfs.HERE / 'desktop/skills/crowbaros/github.md').read_text()
+        self.assertIn('name: crowbaros', skill_md)
+        self.assertIn('crowbar describe', skill_md)
+        self.assertIn('github.md', skill_md)
+        self.assertNotIn('xbps-install', skill_md)
+        self.assertIn('gh auth status', github_md)
+        self.assertIn('CROWBAR_THREAD_ID', github_md)
+        self.assertIn('gh auth login', github_md)
+
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('install -D -m 644 "$REPO_ROOT/base/system/gitconfig" "$R/etc/gitconfig"', image_sh)
+        self.assertIn('install -d -m 755 "$R/usr/share/crowbaros/skills"', image_sh)
+        self.assertIn('cp -a "$skill/." "$R/usr/share/crowbaros/skills/$skill_name/"', image_sh)
+        self.assertIn('chroot "$R" chown -Rh "$PERSON:$PERSON" "/home/$PERSON/.agents"', image_sh)
+        self.assertIn('ln -sfn "/usr/share/crowbaros/skills/$skill_name" "$R/home/$PERSON/.agents/skills/$skill_name"',
+                      image_sh)
+        self.assertLess(
+            image_sh.index('ln -sfn "/usr/share/crowbaros/skills/$skill_name"'),
+            image_sh.index('.crowbar-factory-home.tar'),
+        )
 
     def test_the_image_step_has_a_mount_namespace_to_lend_the_lab_packages_dev(self):
         self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
@@ -1511,6 +1546,36 @@ class LeverChecks(unittest.TestCase):
         self.assertTrue(boot_checks.opencode_and_tools_installed(tools_ok))
         self.assertFalse(boot_checks.opencode_and_tools_installed(tools_ok.replace(rootfs.CFG['opencode_version'], '0.0.0')))
         self.assertFalse(boot_checks.opencode_and_tools_installed(tools_ok.replace('/usr/bin/rg', '')))
+
+        cli_ok = '\n'.join(
+            [f'found {tool}' for tool in boot_checks.AGENT_CLI_TOOLS]
+            + [
+                'github-helper ',
+                f'github-helper {boot_checks.GH_GIT_CREDENTIAL_HELPER}',
+                'gist-helper ',
+                f'gist-helper {boot_checks.GH_GIT_CREDENTIAL_HELPER}',
+                'user-name-rc 1',
+                'user-email-rc 1',
+            ]
+        ) + '\n'
+        self.assertTrue(boot_checks.agent_cli_tools_and_git_gh_ready(cli_ok))
+        self.assertFalse(boot_checks.agent_cli_tools_and_git_gh_ready(cli_ok.replace('found gh\n', '')))
+        self.assertFalse(boot_checks.agent_cli_tools_and_git_gh_ready(
+            cli_ok.replace(f'github-helper {boot_checks.GH_GIT_CREDENTIAL_HELPER}', 'github-helper cache')
+        ))
+        self.assertFalse(boot_checks.agent_cli_tools_and_git_gh_ready(cli_ok + 'github-helper \n'))
+        self.assertFalse(boot_checks.agent_cli_tools_and_git_gh_ready(cli_ok.replace('user-name-rc 1', 'user-name-rc 0')))
+
+        skill_ok = '\n'.join([
+            'skill-md root root 644',
+            'github-md root root 644',
+            f'agents-link {boot_checks.SYSTEM_SKILLS_DIR}/crowbaros',
+            f'opencode-link {boot_checks.SYSTEM_SKILLS_DIR}/crowbaros',
+        ]) + '\n'
+        self.assertTrue(boot_checks.crowbaros_skill_installed(skill_ok))
+        self.assertFalse(boot_checks.crowbaros_skill_installed(skill_ok.replace('skill-md root root 644', 'skill-md crowbar crowbar 644')))
+        self.assertFalse(boot_checks.crowbaros_skill_installed(skill_ok.replace('agents-link ', 'agents-link /wrong')))
+        self.assertFalse(boot_checks.crowbaros_skill_installed(skill_ok.replace('opencode-link ', 'opencode-link /wrong')))
 
         stub_ok = '\n'.join([
             'person crowbar',

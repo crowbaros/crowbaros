@@ -15,8 +15,11 @@ use crate::harness::{
     FirstTitleTiming, Harness, HarnessConfig, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
 };
 use crate::keyring::Keyring;
-use crowbar_protocol::lever::{DEFAULT_OPENCODE_PROGRAM, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig};
+use crowbar_protocol::lever::{
+    DEFAULT_OPENCODE_PROGRAM, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, OPENCODE_CONFIG_DIR_ENV,
+};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -70,6 +73,29 @@ fn spawn_opencode(
     )?))
 }
 
+fn opencode_skills_dir(instance: &HarnessInstanceConfig, home_dir: &Path, xdg_config_dir: &Path) -> Option<PathBuf> {
+    let base =
+        crate::harness::instance_config_dir(instance, Some(OPENCODE_CONFIG_DIR_ENV), home_dir).unwrap_or_else(|| {
+            let effective_home = crate::harness::instance_home_dir(instance, home_dir);
+            let xdg = instance
+                .env
+                .get("XDG_CONFIG_HOME")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|raw| crowbar_protocol::lever::expand_tilde_from(raw, Some(effective_home.as_os_str())))
+                .filter(|p| p.is_absolute())
+                .unwrap_or_else(|| {
+                    if effective_home.as_ref() == home_dir {
+                        xdg_config_dir.to_path_buf()
+                    } else {
+                        effective_home.join(".config")
+                    }
+                });
+            xdg.join("opencode")
+        });
+    Some(base.join("skills"))
+}
+
 /// Description of the OpenCode harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     default_accent: HarnessKind::OpenCode.default_accent(),
@@ -91,6 +117,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     first_title_timing: FirstTitleTiming::HarnessOwned,
     spawn: spawn_opencode,
     sweep_at_start: None,
+    skills_dir: opencode_skills_dir,
 };
 
 const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::OpenCode.has_small_title_model());

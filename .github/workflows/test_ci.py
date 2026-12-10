@@ -125,6 +125,15 @@ class Changes(unittest.TestCase):
             'boot': 'false', 'rust_packages': '', 'interface_packages': '',
         })
 
+    def test_shipped_skill_markdown_runs_lab_scripts_and_boot(self):
+        head = self.commit({
+            'base/desktop/skills/crowbaros/SKILL.md': '---\nname: crowbaros\n---\n',
+        })
+        self.assertEqual(self.needs(base=self.first, head=head), {
+            'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
+            'boot': 'true', 'rust_packages': '', 'interface_packages': '',
+        })
+
     def test_a_lab_script_runs_lab_scripts_alone(self):
         head = self.commit({'lab/void/guest.py': 'print("another guest")\n'})
         self.assertEqual(self.needs(base=self.first, head=head), {

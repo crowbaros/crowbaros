@@ -12,5 +12,6 @@ mod os_actions;
 mod root_asks;
 mod sensitive_env;
 mod service_in_process;
+mod skills;
 mod thread_titles;
 mod wire_requests;

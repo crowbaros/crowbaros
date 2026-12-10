@@ -79,6 +79,12 @@ fn spawn_claude(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result
     Ok(Box::new(ClaudeHarness::spawn_with_options(config, options)?))
 }
 
+fn claude_skills_dir(instance: &HarnessInstanceConfig, home_dir: &Path, _xdg_config_dir: &Path) -> Option<PathBuf> {
+    let base = crate::harness::instance_config_dir(instance, Some(CLAUDE_CONFIG_DIR_ENV), home_dir)
+        .unwrap_or_else(|| crate::harness::instance_home_dir(instance, home_dir).join(".claude"));
+    Some(base.join("skills"))
+}
+
 /// Description of the Claude Code harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     default_accent: HarnessKind::ClaudeCode.default_accent(),
@@ -100,6 +106,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     first_title_timing: FirstTitleTiming::OnFirstMessage,
     spawn: spawn_claude,
     sweep_at_start: Some(transport::sweep_stale_mcp_configs),
+    skills_dir: claude_skills_dir,
 };
 
 const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::ClaudeCode.has_small_title_model());

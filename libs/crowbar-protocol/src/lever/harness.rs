@@ -318,7 +318,9 @@ pub fn is_valid_instance_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-pub(super) fn expand_tilde_from(raw: &str, home: Option<&OsStr>) -> PathBuf {
+/// Expands a leading `~` or `~/` in `raw` against `home`, trimming outer
+/// whitespace. Unexpanded paths and `~other/...` forms are returned verbatim.
+pub fn expand_tilde_from(raw: &str, home: Option<&OsStr>) -> PathBuf {
     let trimmed = raw.trim();
     if let Some(home) = home.filter(|v| !v.is_empty()) {
         if trimmed == "~" {
