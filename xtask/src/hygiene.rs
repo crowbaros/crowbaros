@@ -270,6 +270,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["base/launcher"],
     },
     OutsideInterface {
+        name: "dd",
+        spelled_by: &[],
+        started_by: &["base/helpers"],
+    },
+    OutsideInterface {
         name: "df",
         spelled_by: &[],
         started_by: &["apps/studio-settings"],
@@ -295,9 +300,19 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["apps/lever-settings", "base/launcher"],
     },
     OutsideInterface {
+        name: "install",
+        spelled_by: &[],
+        started_by: &["base/helpers"],
+    },
+    OutsideInterface {
         name: "ip",
         spelled_by: &[],
         started_by: &["apps/studio-settings"],
+    },
+    OutsideInterface {
+        name: "mv",
+        spelled_by: &[],
+        started_by: &["base/helpers"],
     },
     OutsideInterface {
         name: "nvidia-smi",
@@ -323,6 +338,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         name: "pdftotext",
         spelled_by: &[],
         started_by: &["apps/viewer"],
+    },
+    OutsideInterface {
+        name: "rm",
+        spelled_by: &[],
+        started_by: &["base/helpers"],
     },
     OutsideInterface {
         name: "xdg-open",

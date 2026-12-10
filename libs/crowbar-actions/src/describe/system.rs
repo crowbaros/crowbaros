@@ -1,6 +1,6 @@
 use super::{ActionDescriptor, ActionId, empty_input_schema};
 use crate::software::{MAX_QUERY_CHARS, MAX_SEARCH_LIMIT};
-use crowbar_ipc::root_helper::PowerAct;
+use crowbar_ipc::root_helper::{CORES_DIR, CORES_IN_HOME, PowerAct};
 use serde_json::{Value, json};
 
 #[derive(PartialEq, Eq)]
@@ -21,6 +21,7 @@ pub(super) enum Action {
     ServicesStart,
     ServicesStop,
     ServicesRestart,
+    DiagnosticsCore,
 }
 
 /// What every action on a service says about the services Base keeps up.
@@ -488,5 +489,39 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 }),
             }
         }
+        Action::DiagnosticsCore => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Copy a core dump to the person.".to_string(),
+            description: format!(
+                "Copy one core dump from {CORES_DIR}, where Base keeps them for root alone, to ~/{CORES_IN_HOME}/<name>, written by the person's own account, which every program running as the person can read, the Agent among them, via Base's root helper behind Fulcrum's ask. The ask names the core, the program that dumped it, its size, and where the copy goes, and says that a core holds what its program held: a core of the shell, the unlock helper, or the root helper may hold the person's password, and one of Lever, a harness, or the keyring's daemon values from the keyring. The socklog group, the person among it, may list {CORES_DIR}, and the system's log says when a program dumped core and where. A name that is not core.<program>.<process>.<time>, or a core that is not there, is invalid input, refused before any ask."
+            ),
+            mutates: true,
+            needs_root: true,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "description": "The core's name in the cores directory, as the system's log gives it: core.<program>.<process>.<time>."
+                    }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "core": { "type": "string", "description": "The core's name." },
+                    "program": { "type": "string", "description": "The program that dumped it, as its name says." },
+                    "path": { "type": "string", "description": "Where the person's copy is." },
+                    "bytes": { "type": "integer", "minimum": 0, "description": "How many bytes were copied." }
+                },
+                "required": ["core", "program", "path", "bytes"],
+                "additionalProperties": false
+            }),
+        },
     }
 }

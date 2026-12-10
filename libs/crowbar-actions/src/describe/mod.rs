@@ -55,11 +55,12 @@ pub enum ActionId {
     VendorAppsInstall,
     VendorAppsRemove,
     VendorAppsUpdate,
+    DiagnosticsCore,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 35;
+    pub const COUNT: usize = 36;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -98,6 +99,7 @@ impl ActionId {
         Self::VendorAppsInstall,
         Self::VendorAppsRemove,
         Self::VendorAppsUpdate,
+        Self::DiagnosticsCore,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -138,6 +140,7 @@ impl ActionId {
             Self::VendorAppsInstall => 32,
             Self::VendorAppsRemove => 33,
             Self::VendorAppsUpdate => 34,
+            Self::DiagnosticsCore => 35,
         }
     }
 
@@ -166,6 +169,7 @@ impl ActionId {
             | Self::VendorAppsInstall
             | Self::VendorAppsRemove
             | Self::VendorAppsUpdate => "vendor-apps",
+            Self::DiagnosticsCore => "diagnostics",
         }
     }
 
@@ -192,6 +196,7 @@ impl ActionId {
             Self::WindowsMove => "move",
             Self::WindowsFocus => "focus",
             Self::WindowsClose => "close",
+            Self::DiagnosticsCore => "core",
         }
     }
 
@@ -258,6 +263,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::VendorAppsInstall => vendor_apps::describe(id, vendor_apps::Action::Install),
         ActionId::VendorAppsRemove => vendor_apps::describe(id, vendor_apps::Action::Remove),
         ActionId::VendorAppsUpdate => vendor_apps::describe(id, vendor_apps::Action::Update),
+        ActionId::DiagnosticsCore => system::describe(id, system::Action::DiagnosticsCore),
     }
 }
 

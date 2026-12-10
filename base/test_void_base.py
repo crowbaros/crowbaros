@@ -3491,6 +3491,14 @@ class CrowbarActionsChecks(unittest.TestCase):
                 'input_schema': {'type': 'object'},
                 'output_schema': {'type': 'object'},
             },
+            {
+                'thing': 'diagnostics',
+                'act': 'core',
+                'mutates': True,
+                'needs_root': True,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
         ],
     }
 

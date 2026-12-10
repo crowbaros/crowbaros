@@ -27,7 +27,7 @@ pub const ARG_SYNC: &str = "sync";
 pub const ARG_LABEL: &str = "label";
 
 /// The service's name for `services start`, `services stop`, and `services
-/// restart`: a string.
+/// restart`, and the core's for `diagnostics core`: a string.
 pub const ARG_NAME: &str = "name";
 
 /// One of the machine's power acts, each carried out as root behind the ask.
@@ -96,11 +96,12 @@ pub enum RootAction {
     SnapshotsCreate,
     SnapshotsRestore,
     Service(ServiceAct),
+    DiagnosticsCore,
 }
 
 impl RootAction {
     /// Every action the root helper knows.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::SoftwareInstall,
         Self::SoftwareRemove,
         Self::SoftwareUpdate,
@@ -113,6 +114,7 @@ impl RootAction {
         Self::Service(ServiceAct::Start),
         Self::Service(ServiceAct::Stop),
         Self::Service(ServiceAct::Restart),
+        Self::DiagnosticsCore,
     ];
 
     /// The first word of the action's name: what it acts on.
@@ -122,6 +124,7 @@ impl RootAction {
             Self::Power(_) => "power",
             Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
             Self::Service(_) => "services",
+            Self::DiagnosticsCore => "diagnostics",
         }
     }
 
@@ -136,6 +139,7 @@ impl RootAction {
             Self::SnapshotsCreate => "create",
             Self::SnapshotsRestore => "restore",
             Self::Service(act) => act.name(),
+            Self::DiagnosticsCore => "core",
         }
     }
 
@@ -208,6 +212,12 @@ impl RootAct {
     pub fn service(act: ServiceAct, name: &str) -> Self {
         RootAction::Service(act).with(one_argument(ARG_NAME, Value::from(name)))
     }
+
+    /// `diagnostics core` of the core named `name` in
+    /// [`super::CORES_DIR`].
+    pub fn diagnostics_core(name: &str) -> Self {
+        RootAction::DiagnosticsCore.with(one_argument(ARG_NAME, Value::from(name)))
+    }
 }
 
 /// One read-only Btrfs system snapshot reported by Base's root helper.
@@ -240,6 +250,18 @@ pub struct ServiceActResult {
     pub action: String,
     pub service: String,
     pub exit_code: i32,
+}
+
+/// Answer after `diagnostics core` copied a core to the person: the core's
+/// name, the program that dumped it, where the copy is, and how many bytes
+/// it holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreCopy {
+    pub core: String,
+    pub program: String,
+    pub path: String,
+    pub bytes: u64,
 }
 
 /// Answer after a power act's command ran as root.
@@ -333,6 +355,10 @@ mod tests {
                 RootAct::service(ServiceAct::Restart, "sshd"),
                 r#"{"op":"act","act":{"kind":"action","thing":"services","act":"restart","args":{"name":"sshd"}}}"#,
             ),
+            (
+                RootAct::diagnostics_core("core.crowbar-lever.812.1765300000"),
+                r#"{"op":"act","act":{"kind":"action","thing":"diagnostics","act":"core","args":{"name":"core.crowbar-lever.812.1765300000"}}}"#,
+            ),
         ] {
             assert_eq!(request(act), written);
         }
@@ -359,6 +385,7 @@ mod tests {
                 "services start",
                 "services stop",
                 "services restart",
+                "diagnostics core",
             ]
         );
         for action in RootAction::ALL {

@@ -74,6 +74,7 @@ jobs:
           sh -n base/checks/opencode_stub_check.sh
           sh -n base/checks/vendor_apps_check.sh
           sh -n base/checks/appimage_check.sh
+          sh -n base/checks/core_copy_check.sh
           sh -n base/checks/keyring_check.sh
           sh -n base/checks/lever_sensitive_env_check.sh
           sh -n base/checks/root_helper_password_check.sh

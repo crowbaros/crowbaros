@@ -13,7 +13,8 @@
 //! Read-only root queries (`snapshots list` and `status`) run with no ask.
 //! For system-changing acts (`software install`, `software remove`,
 //! `software update`, `power restart`, `power off`, `power sleep`,
-//! `snapshots create`, `snapshots restore`, an explicit root command of
+//! `snapshots create`, `snapshots restore`, `services start`, `services stop`,
+//! `services restart`, `diagnostics core`, an explicit root command of
 //! `argv` and a working directory, and ordered lists of them), the helper
 //! builds the exact canonical act, sends it to Fulcrum's root-only ask socket
 //! marked as the person's or as a thread's, carries it out only on Fulcrum's
@@ -57,8 +58,8 @@ use crowbar_ipc::cgroup::{
 };
 use crowbar_ipc::peer::peer_cred;
 use crowbar_ipc::root_helper::{
-    CallerIdentity, DEFAULT_FULCRUM_ASK_SOCKET, DEFAULT_SOCKET_PATH, MAX_BATCH_ACTS, OutputStream, RootErrorCode,
-    SERVICE_DIR, SnapshotInventory, is_valid_service_name,
+    CORES_DIR, CallerIdentity, DEFAULT_FULCRUM_ASK_SOCKET, DEFAULT_SOCKET_PATH, MAX_BATCH_ACTS, OutputStream,
+    RootErrorCode, SERVICE_DIR, SnapshotInventory, core_program, is_valid_service_name,
 };
 use fulcrum::{AskOutcome, ask_fulcrum_on_socket};
 use serde_json::Value;
@@ -202,6 +203,11 @@ trait Backend: Send + Sync {
     fn needs_xbps_index(&self) -> bool;
     /// Whether a service named `name` is enabled in [`SERVICE_DIR`].
     fn service_exists(&self, name: &str) -> bool;
+    /// The size of the core named `name` in [`CORES_DIR`], or `None` when
+    /// there is no such core.
+    fn core_bytes(&self, name: &str) -> Option<u64>;
+    /// The person's home, where their copy of a core goes.
+    fn person_home(&self) -> PathBuf;
     /// Consults Fulcrum's root-only ask socket once for `canonical_act`,
     /// marked as `caller`'s.
     fn ask_fulcrum(&self, caller_closed: &dyn Fn() -> bool, canonical_act: &str, caller: &CallerIdentity)
@@ -225,6 +231,7 @@ trait Backend: Send + Sync {
 
 struct SystemBackend {
     thread_acts: AtomicUsize,
+    person: sys::Account,
     person_account: String,
     cgroup_dir: PathBuf,
     lever_subtree: String,
@@ -287,6 +294,18 @@ impl Backend for SystemBackend {
         is_valid_service_name(name) && Path::new(SERVICE_DIR).join(name).is_dir()
     }
 
+    fn core_bytes(&self, name: &str) -> Option<u64> {
+        core_program(name)?;
+        std::fs::symlink_metadata(Path::new(CORES_DIR).join(name))
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+            .map(|meta| meta.len())
+    }
+
+    fn person_home(&self) -> PathBuf {
+        self.person.dir.clone()
+    }
+
     fn ask_fulcrum(
         &self,
         caller_closed: &dyn Fn() -> bool,
@@ -307,6 +326,9 @@ impl Backend for SystemBackend {
                 snapshots::change(change.change(), change.label())?;
                 exec::result_value(&change.result())
             }
+            ResolvedAct::Core(core) => exec::copy_core(core, Path::new(CORES_DIR), &|command| {
+                sys::run_as_alone(command, &self.person)
+            }),
             _ => exec::run_root_act(act, caller_gone, on_output),
         }
     }
@@ -392,6 +414,7 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
     start_yolo_link(cfg.fulcrum_socket.clone(), Arc::clone(&yolo))?;
     let backend: Arc<dyn Backend> = Arc::new(SystemBackend {
         thread_acts: AtomicUsize::new(0),
+        person: person.clone(),
         person_account: person.name.clone(),
         cgroup_dir: cfg.cgroup_dir,
         lever_subtree: cfg.lever_subtree,

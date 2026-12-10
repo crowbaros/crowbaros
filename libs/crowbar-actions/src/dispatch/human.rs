@@ -1,6 +1,7 @@
 use crate::appearance::Appearance;
 use crate::apps::{self, AppList, AppStartResult};
 use crate::describe::ActionId;
+use crate::diagnostics::CoreCopy;
 use crate::input::Input;
 use crate::power::{self, Power, PowerActResult};
 use crate::services::{self, Service, ServiceActResult, ServiceList};
@@ -210,6 +211,13 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 _ => serde_json::to_string_pretty(output).unwrap_or_default(),
             }
         }
+        ActionId::DiagnosticsCore => match serde_json::from_value::<CoreCopy>(output.clone()) {
+            Ok(copy) => format!(
+                "Copied {}, which {} dumped, to {} ({} bytes).",
+                copy.core, copy.program, copy.path, copy.bytes
+            ),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
         ActionId::WindowsList => match serde_json::from_value::<WindowList>(output.clone()) {
             Ok(list) => format_window_list(&list),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
