@@ -1,4 +1,4 @@
-use super::acts::{ResolvedAct, ResolvedPlan, check_service_is_there, refused_before_ask, sanitize_token};
+use super::acts::{ResolvedAct, ResolvedPlan, against_the_system, refused_before_ask, sanitize_token};
 use super::exec::{result_value, run_approved_plan};
 use super::fulcrum::{AskOutcome, ask_fulcrum_waiting_for_thread, is_protocol_refusal};
 use super::{
@@ -144,7 +144,7 @@ fn handle_request(
                     RootAct::Command { .. } => "act:command".to_string(),
                 };
                 let resolved = match ResolvedAct::resolve(&other, &|| backend.needs_xbps_index())
-                    .and_then(|resolved| check_service_is_there(&resolved, backend).map(|()| resolved))
+                    .and_then(|resolved| against_the_system(resolved, backend))
                 {
                     Ok(resolved) => resolved,
                     Err((code, message)) => {
@@ -178,9 +178,7 @@ fn handle_request(
             let cached_needs_index = std::cell::OnceCell::new();
             let needs_index = || *cached_needs_index.get_or_init(|| backend.needs_xbps_index());
             for act in &acts {
-                match ResolvedAct::resolve(act, &needs_index)
-                    .and_then(|r| check_service_is_there(&r, backend).map(|()| r))
-                {
+                match ResolvedAct::resolve(act, &needs_index).and_then(|r| against_the_system(r, backend)) {
                     Ok(r) => resolved.push(r),
                     Err((code, message)) => {
                         let outcome = refused_before_ask(act, code, "refused:batch_unsupported_act");

@@ -34,8 +34,8 @@ mod ask;
 mod exchange;
 
 pub use actions::{
-    ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, PowerAct, PowerActResult, RootAction, ServiceAct, ServiceActResult,
-    Snapshot, SnapshotChange, SnapshotInventory, SoftwareResult, SoftwareUpdateResult,
+    ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, CoreCopy, PowerAct, PowerActResult, RootAction, ServiceAct,
+    ServiceActResult, Snapshot, SnapshotChange, SnapshotInventory, SoftwareResult, SoftwareUpdateResult,
 };
 pub use ask::{AskRefusal, ask_refusal};
 pub use exchange::{BeginError, Exchange};
@@ -116,6 +116,31 @@ pub fn is_valid_snapshot_label(label: &str) -> bool {
         && label
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Where Base keeps core dumps, root's alone to read: each is
+/// `core.<program>.<process>.<time>`, as Base's core dump handler names it.
+pub const CORES_DIR: &str = "/var/log/crowbar-cores";
+
+/// Where `diagnostics core` puts the person's copy of a core, under their
+/// home.
+pub const CORES_IN_HOME: &str = ".cache/crowbaros/cores";
+
+/// The program a core dump came from, by its name, or `None` when `name` is
+/// not one Base's core dump handler gives: `core.`, the program's name of 1
+/// to 32 ASCII letters, digits, dots, hyphens, underscores, or `+`, then the
+/// process ID and the time, each in digits. Such a name holds no `/`, so it
+/// never leaves [`CORES_DIR`], and no half-written core ends in digits.
+pub fn core_program(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix("core.")?;
+    let (rest, time) = rest.rsplit_once('.')?;
+    let (program, pid) = rest.rsplit_once('.')?;
+    let digits = |s: &str| (1..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    let program_ok = (1..=32).contains(&program.len())
+        && program
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
+    (digits(pid) && digits(time) && program_ok).then_some(program)
 }
 
 /// Where Base's enabled runit services are, each a directory (or a link to
@@ -550,6 +575,37 @@ pub enum FulcrumAskReply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_core_is_named_for_its_program_and_no_name_leaves_the_cores() {
+        for (name, program) in [
+            ("core.crowbar-lever.812.1765300000", "crowbar-lever"),
+            ("core.gnome-keyring-d.31.1765300001", "gnome-keyring-d"),
+            ("core.my.app+1.4.5", "my.app+1"),
+            ("core..._.._etc_x_y.42.1765300000", ".._.._etc_x_y"),
+            ("core.unnamed.1.2", "unnamed"),
+        ] {
+            assert_eq!(core_program(name), Some(program), "{name}");
+        }
+        for name in [
+            "",
+            "core",
+            "core.",
+            "core.sleep.812",
+            "core.sleep.812.1765300000.part",
+            "core.sleep.x.1765300000",
+            "core.sleep.812.",
+            "core..812.1765300000",
+            "core.a/b.812.1765300000",
+            "core.../../etc/shadow.1.2",
+            "core.sl eep.812.1765300000",
+            "lock.sleep.812.1765300000",
+            "core.abcdefghijklmnopqrstuvwxyz0123456.1.2",
+            "core.sleep.812.123456789012345678901",
+        ] {
+            assert_eq!(core_program(name), None, "{name:?}");
+        }
+    }
     use serde_json::json;
 
     #[test]

@@ -12,6 +12,7 @@ use human::format_window_list;
 use crate::appearance::{self, AppearanceGetArgs, AppearancePaths, AppearanceSetArgs};
 use crate::apps::{self, AppsListArgs, AppsStartArgs};
 use crate::describe::ActionId;
+use crate::diagnostics::{self, CoreNameArgs};
 use crate::error::ActionError;
 use crate::fulcrum::FulcrumBridge;
 #[cfg(test)]
@@ -256,6 +257,12 @@ pub fn run_json_streaming_in(
             let parsed: ServiceNameArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for services show: {e}")))?;
             let result = services::show(&parsed.name)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::DiagnosticsCore => {
+            let parsed: CoreNameArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for diagnostics core: {e}")))?;
+            let result = diagnostics::core_at(ctx.root_helper_socket, &parsed.name, on_output)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {

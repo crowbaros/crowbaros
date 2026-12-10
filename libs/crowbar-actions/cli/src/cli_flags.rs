@@ -147,6 +147,10 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                 ))),
             }
         }
+        ActionId::DiagnosticsCore => match flags {
+            [name] if !name.starts_with('-') => Ok(json!({ "name": name })),
+            _ => Err(ActionError::invalid_input("Usage: crowbar diagnostics core <name>")),
+        },
         ActionId::SoftwareRemove => {
             let mut packages = Vec::new();
             for arg in flags {

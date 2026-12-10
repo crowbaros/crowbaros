@@ -105,6 +105,10 @@ pub(crate) fn action_help(id: ActionId) -> String {
                 desc.description
             )
         }
+        ActionId::DiagnosticsCore => format!(
+            "Usage: crowbar diagnostics core <name> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
         ActionId::WorkspacesShow => format!(
             "Usage: crowbar workspaces show <1..9> [--json]\n\
              \x20      crowbar workspaces show --workspace <1..9> [--json] [--input <json|->]\n\n{}\n",

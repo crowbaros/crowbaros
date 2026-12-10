@@ -1,6 +1,7 @@
 use super::*;
 use crate::appearance::{AppearanceGetArgs, AppearanceSetArgs};
 use crate::apps::{AppsListArgs, AppsStartArgs};
+use crate::diagnostics::CoreNameArgs;
 use crate::input::{InputGetArgs, InputSetArgs};
 use crate::power::{PowerActArgs, PowerGetArgs, PowerSetArgs};
 use crate::services::{ServiceNameArgs, ServicesListArgs};
@@ -63,6 +64,7 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::VendorAppsInstall => args_type::<VendorAppsInstallArgs>(),
         ActionId::VendorAppsRemove => args_type::<VendorAppsRemoveArgs>(),
         ActionId::VendorAppsUpdate => args_type::<VendorAppsUpdateArgs>(),
+        ActionId::DiagnosticsCore => args_type::<CoreNameArgs>(),
     }
 }
 

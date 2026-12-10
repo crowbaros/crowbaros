@@ -131,6 +131,11 @@ conventions:
        through Base's root helper behind Fulcrum's ask
        (`crowbar services <start|stop|restart> <name>`). Stopping or
        restarting a service Base keeps up is refused before any ask.
+   - `diagnostics core` (`mutates: true`, `needs_root: true`) — copies one
+     core dump from `/var/log/crowbar-cores`, where Base keeps them for root
+     alone, to `~/.cache/crowbaros/cores/<name>`, through Base's root helper
+     behind Fulcrum's ask (`crowbar diagnostics core <name>`; see
+     [Diagnostics](#diagnostics) below).
    - Window and workspace actions ([ADR 0057](../../docs/adr/0057-arranging-the-persons-windows-needs-no-share-and-never-moves-the-keyboard-while-they-type.md)),
      each one request on Fulcrum's `crowbar_windows_v1` (see
      [Windows and workspaces](#windows-and-workspaces) below):
@@ -339,6 +344,27 @@ before it connects, and the root helper refuses it again on its own, which
 covers Lever's calls straight to the root helper. `services list` marks each in
 `kept_up`, and every service action's description names them, so a thread
 sees the rule before it calls.
+
+## Diagnostics
+
+`diagnostics core` ([`src/diagnostics.rs`](src/diagnostics.rs)) sends
+`{"name": "<core>"}` to Base's root helper. A core holds what its program
+held: a core of the shell, the unlock helper, or the root helper may hold the
+person's password, and one of Lever, a harness, or the keyring's daemon values
+from the keyring, so Base keeps cores for root alone
+([Base's README](../../base/README.md#when-something-fails)). The `socklog`
+group, the person among it, lists `/var/log/crowbar-cores`, and the system's
+log says when a program dumped core and where. The name is the one Base's core dump handler gave,
+`core.<program>.<process>.<time>`, and any other is `invalid-input` before
+anything is sent; a core that is not there is `invalid-input` at the root
+helper, before any ask. The ask names the core, its program, its size, and
+where the copy goes, and says what a core holds. On a yes the root helper
+reads the core, never through a link, and the person's own account writes
+the copy beside its place, checks it holds as many bytes as the ask showed,
+and moves it in whole, so nothing is written in their home as root and no
+part of a core is left at the copy's path. Programs running as the person,
+the Agent among them, can read the copy. It answers the core, its program,
+the copy's path, and how many bytes it holds.
 
 ## Software
 

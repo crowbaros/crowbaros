@@ -76,7 +76,7 @@ class KeepCore(unittest.TestCase):
         self.assertEqual(core.read_bytes(), b'\x7fELF' + b'x' * 12)
         self.assertEqual(stat.S_IMODE(core.stat().st_mode), 0o600)
         self.assertEqual(self.said(), [
-            f'install -d -o root -g root -m 0700 {self.cores}',
+            f'install -d -o root -g socklog -m 0750 {self.cores}',
             f'logger crowbaros-shell (process 42, user 1003) dumped core on signal 6: {core}'])
 
     def test_a_name_never_leaves_the_directory(self):
@@ -271,6 +271,7 @@ class KeepPanicRecords(unittest.TestCase):
         hook = (HERE / 'system/98-crowbar-diagnostics.sh').read_text()
         self.assertIn('/usr/local/sbin/crowbar-keep-panic-records || msg_warn', hook)
         self.assertIn('chgrp socklog /var/log/dmesg.log && chmod 0640 /var/log/dmesg.log', hook)
+        self.assertIn('chgrp socklog /var/log/crowbar-cores && chmod 0750 /var/log/crowbar-cores', hook)
         self.assertGreater('98-crowbar-diagnostics.sh', '97-dmesg.sh')
         self.assertIn('efi_pstore.pstore_disable=0', rootfs.CFG['kernel_args'])
 
@@ -455,7 +456,7 @@ class Checks(unittest.TestCase):
         self.assertFalse(ok(self.LOGS.replace('old \n', 'old /var/log/crowbar-shell.log\n')))
 
     CORES = ('person-pid 812\nperson-core /var/log/crowbar-cores/core.sleep.812.1765300000\n'
-             'person-owner root root 600\nperson-core-is ELF\nperson-reads no\n'
+             'person-owner root root 600\nperson-core-is ELF\nperson-reads no\nperson-lists 1\n'
              'service-pid 640\nservice-core /var/log/crowbar-cores/core.crowbar-ctrl-al.640.1765300001\n'
              'service-owner root root 600\nservice-again 3021\nlogged 2\n')
 
@@ -463,6 +464,7 @@ class Checks(unittest.TestCase):
         ok = self.checks['a crash leaves a core dump only root reads']
         self.assertTrue(ok(self.CORES))
         self.assertFalse(ok(self.CORES.replace('person-reads no', 'person-reads yes')))
+        self.assertFalse(ok(self.CORES.replace('person-lists 1', 'person-lists 0')))
         self.assertFalse(ok(self.CORES.replace('person-core-is ELF', 'person-core-is ')))
         self.assertFalse(ok(self.CORES.replace('service-owner root root 600', 'service-owner root root 644')))
         self.assertFalse(ok(self.CORES.replace('person-owner root root 600',
@@ -473,6 +475,39 @@ class Checks(unittest.TestCase):
         self.assertFalse(ok(self.CORES.replace('logged 2', 'logged 1')))
         self.assertFalse(ok(self.CORES.replace('service-again 3021', 'service-again 640')))
         self.assertFalse(ok(self.CORES.replace('service-again 3021', 'service-again ')))
+
+    COPY = ('core core.sleep.812.1765300000\nno-terminal-rc 4\nasked 1\nrc 0\n'
+            'said This act as root takes your password:\n'
+            'said action: diagnostics core\nsaid core: core.sleep.812.1765300000\nsaid program: sleep\n'
+            'said size: 380.0 KiB (389120 bytes)\n'
+            'said copy: /home/crowbar/.cache/crowbaros/cores/core.sleep.812.1765300000, which programs running as you can read, the Agent among them\n'
+            "said effect: a core holds what its program held: one of the shell, the unlock helper, "
+            "or the root helper may hold your password, and one of Lever, a harness, "
+            "or the keyring's daemon values from the keyring\n"
+            'said Password for crowbar:\n'
+            'said Copied core.sleep.812.1765300000, which sleep dumped, to '
+            '/home/crowbar/.cache/crowbaros/cores/core.sleep.812.1765300000 (389120 bytes).\n'
+            f"copy {image.LAB_ACCOUNT['name']} 600\nbytes 389120\nparts 0\n"
+            f"folder {image.LAB_ACCOUNT['name']} 700\nis ELF\n")
+
+    def test_the_person_takes_a_core(self):
+        ok = self.checks['over SSH, the person takes a core with their password at the terminal']
+        self.assertTrue(ok(self.COPY))
+        self.assertFalse(ok(self.COPY.replace('no-terminal-rc 4', 'no-terminal-rc 0')))
+        self.assertFalse(ok(self.COPY.replace('rc 0\n', 'rc 1\n')))
+        self.assertFalse(ok(self.COPY.replace("said effect: a core holds", "said effect: it holds")))
+        self.assertFalse(ok(self.COPY.replace('said program: sleep\n', '')))
+        self.assertFalse(ok(self.COPY.replace(f"copy {image.LAB_ACCOUNT['name']} 600", f"copy {image.LAB_ACCOUNT['name']} 644")))
+        self.assertFalse(ok(self.COPY.replace(f"folder {image.LAB_ACCOUNT['name']} 700", 'folder root 755')))
+        self.assertFalse(ok(self.COPY.replace('is ELF', 'is ')))
+        self.assertFalse(ok(self.COPY.replace('bytes 389120', 'bytes 4096')))
+        self.assertFalse(ok(self.COPY.replace('parts 0', 'parts 1')))
+        users = {name: user for name, user, *_ in boot_checks.boot_checks()}
+        self.assertEqual(users['over SSH, the person takes a core with their password at the terminal'],
+                         image.LAB_ACCOUNT['name'])
+        names = [name for name, *_ in boot_checks.CHECKS]
+        self.assertLess(names.index('a crash leaves a core dump only root reads'),
+                        names.index('over SSH, the person takes a core with their password at the terminal'))
 
     def test_panic(self):
         root = self.checks["the boot after a kernel panic keeps the panic's records"]

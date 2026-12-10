@@ -25,6 +25,22 @@ pub(crate) fn run_as(command: &mut Command, account: &Account) -> io::Result<()>
     Ok(())
 }
 
+/// Has the command run as this account, with its groups, and with every file
+/// and folder it makes its account's alone (umask `077`), while this process
+/// stays as it is.
+pub(crate) fn run_as_alone(command: &mut Command, account: &Account) -> io::Result<()> {
+    let groups = groups_of(account)?;
+    let (uid, gid) = (account.uid, account.gid);
+    // SAFETY: umask and take_account make only system calls, as pre_exec requires.
+    unsafe {
+        command.pre_exec(move || {
+            libc::umask(0o077);
+            take_account(uid, gid, &groups)
+        });
+    }
+    Ok(())
+}
+
 /// Sends init SIGINT, as the kernel does for Ctrl+Alt+Del on a console.
 pub(crate) fn ctrl_alt_del_to_init() {
     // SAFETY: a plain system call.

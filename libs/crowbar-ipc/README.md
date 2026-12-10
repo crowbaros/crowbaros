@@ -71,14 +71,16 @@ both, [the layers](../../docs/architecture.md)).
   the root helper's frames to Fulcrum, `FulcrumAskRequest` (`ask`, marked
   `caller` `person` or `thread` with the thread's ID, and `cancel`) and
   `FulcrumAskReply`. It holds the argument rules both ends check: package
-  names, snapshot labels, and service names (`is_valid_service_name`), and
+  names, snapshot labels, service names (`is_valid_service_name`), and the
+  names Base gives core dumps (`core_program`, with `CORES_DIR` and
+  `CORES_IN_HOME`), and
   the services Base keeps up (`KEPT_UP_SERVICES`, `service_act_refusal`),
   which `services start` may start and `services stop` and
   `services restart` refuse. It also holds each named act once, for the
-  helper and its callers alike: `RootAction` (the twelve thing and act
+  helper and its callers alike: `RootAction` (the thirteen thing and act
   pairs), the argument keys, the `RootAct` constructors that build each
   request, and the result each act answers with (`Snapshot`,
-  `SnapshotInventory`, `SnapshotChange`, `ServiceActResult`,
+  `SnapshotInventory`, `SnapshotChange`, `ServiceActResult`, `CoreCopy`,
   `PowerActResult`, `SoftwareResult`, `SoftwareUpdateResult`), and
   `STORAGE_TOP`, where the snapshot helper mounts the whole of the person's
   storage, which Studio Settings leaves out of the volumes it lists. A caller's

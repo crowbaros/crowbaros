@@ -522,6 +522,14 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Diagnostics — a core copied to the person",
+        actions: &["DiagnosticsCore"],
+        required_calls: &[],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, &["/var/log/crowbar-cores"])],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "The shell's theme switcher",
         actions: &[],
         required_calls: &[(

@@ -1,13 +1,16 @@
 use super::Backend;
-use super::acts::{ResolvedAct, ResolvedPlan, SoftwareAct};
+use super::acts::{CoreAct, ResolvedAct, ResolvedPlan, SoftwareAct};
 use crate::sys;
 use crowbar_ipc::root_helper::{
-    OutputStream, PowerActResult, RootAction, RootErrorCode, RootReply, ServiceActResult, SoftwareResult,
+    CoreCopy, OutputStream, PowerActResult, RootAction, RootErrorCode, RootReply, ServiceActResult, SoftwareResult,
     SoftwareUpdateResult,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::fs::OpenOptions;
 use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -15,6 +18,12 @@ use std::time::{Duration, Instant};
 const MAX_STDERR_TAIL_BYTES: usize = 4096;
 /// How long the rest of an act's output is read once its program has exited.
 const OUTPUT_DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
+/// How long a core's copy may run, all its steps together, before what it
+/// began is ended: the person's own programs could stop a step, and the copy
+/// holds the act lock.
+pub(super) const CORE_COPY_DEADLINE: Duration = Duration::from_secs(120);
+/// How long clearing a copy's part after it failed may take.
+const CORE_PART_CLEAR_DEADLINE: Duration = Duration::from_secs(5);
 /// The `PATH` an explicit root command runs with.
 const ROOT_COMMAND_ENV_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
@@ -356,10 +365,163 @@ pub(super) fn ran_result(act: &ResolvedAct) -> Result<Value, (RootErrorCode, Str
             service: name.clone(),
             exit_code: 0,
         }),
-        ResolvedAct::Snapshots(_) => Err((RootErrorCode::Internal, "This act runs no command.".into())),
+        ResolvedAct::Snapshots(_) | ResolvedAct::Core(_) => {
+            Err((RootErrorCode::Internal, "This act runs no command.".into()))
+        }
         ResolvedAct::Command { program, args, cwd } => Ok(
             json!({ "command": std::iter::once(program).chain(args).collect::<Vec<_>>(), "cwd": cwd, "exit_code": 0 }),
         ),
+    }
+}
+
+/// Copies a core from `cores` to the person: root reads it, never through a
+/// link, and the person's own account, as `as_person` has a command run,
+/// makes the folder (`install -d`), writes a new file beside the copy from
+/// the core root opened, once it holds as many bytes as the ask showed (`dd`,
+/// which makes the file afresh and follows no link to it), and puts it in the
+/// copy's place (`mv`), so nothing is written in the person's home as root and no part
+/// of a core is ever left at the copy's path. `as_person` gives the copy and
+/// the folder to the person's account alone.
+pub(super) fn copy_core(
+    core: &CoreAct,
+    cores: &Path,
+    as_person: &dyn Fn(&mut Command) -> io::Result<()>,
+) -> Result<Value, (RootErrorCode, String)> {
+    let gone = |e: io::Error| {
+        (
+            RootErrorCode::InvalidInput,
+            format!("The core '{}' could not be read: {e}", core.name),
+        )
+    };
+    let source = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(cores.join(&core.name))
+        .map_err(gone)?;
+    let meta = source.metadata().map_err(gone)?;
+    if !meta.is_file() {
+        return Err((
+            RootErrorCode::InvalidInput,
+            format!("'{}' in the cores is not a core.", core.name),
+        ));
+    }
+    if meta.len() != core.bytes {
+        return Err((
+            RootErrorCode::Conflict,
+            format!(
+                "The core was not copied: it holds {} bytes, and the ask showed {}.",
+                meta.len(),
+                core.bytes
+            ),
+        ));
+    }
+    let folder = Path::new(&core.copy)
+        .parent()
+        .ok_or_else(|| (RootErrorCode::Internal, "The copy has no folder.".to_string()))?;
+    let part = folder.join(format!(".{}.part", core.name));
+    let give_up_at = Instant::now() + CORE_COPY_DEADLINE;
+    let left = || give_up_at.saturating_duration_since(Instant::now());
+    let mut make_folder = Command::new("/usr/bin/install");
+    make_folder.args(["-d", "-m", "0700"]).arg(folder);
+    run_as_person(make_folder, None, as_person, left())?;
+    let clear_part = |deadline: Duration| {
+        let mut clear = Command::new("/usr/bin/rm");
+        clear.arg("-f").arg("--").arg(&part);
+        run_as_person(clear, None, as_person, deadline)
+    };
+    clear_part(left())?;
+    let mut write_part = Command::new("/usr/bin/dd");
+    write_part
+        .arg(format!("of={}", part.display()))
+        .args(["conv=excl,fsync", "bs=1M", "status=none"]);
+    if let Err(err) = run_as_person(write_part, Some(source), as_person, left()) {
+        let _ = clear_part(CORE_PART_CLEAR_DEADLINE);
+        return Err(err);
+    }
+    let mut publish = Command::new("/usr/bin/mv");
+    publish.arg("-fT").arg("--").arg(&part).arg(&core.copy);
+    if let Err(err) = run_as_person(publish, None, as_person, left()) {
+        let _ = clear_part(CORE_PART_CLEAR_DEADLINE);
+        return Err(err);
+    }
+    result_value(&CoreCopy {
+        core: core.name.clone(),
+        program: core.program.clone(),
+        path: core.copy.clone(),
+        bytes: core.bytes,
+    })
+}
+
+/// Runs `command` as the person, `as_person` says how, in a process group of
+/// its own, with `input`, if any, as its standard input. Past `deadline` the
+/// group is ended. No pipe of its own is left for the person's other
+/// programs to hold open: its input is a file root opened, and its errors are
+/// read on a thread of their own, waited for at most
+/// [`OUTPUT_DRAIN_AFTER_EXIT`] once it has exited.
+pub(super) fn run_as_person(
+    mut command: Command,
+    input: Option<std::fs::File>,
+    as_person: &dyn Fn(&mut Command) -> io::Result<()>,
+    deadline: Duration,
+) -> Result<(), (RootErrorCode, String)> {
+    let program = Path::new(command.get_program())
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    command
+        .stdin(input.map_or_else(Stdio::null, Stdio::from))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .env_clear()
+        .env("LC_ALL", "C");
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    as_person(&mut command).map_err(|e| (RootErrorCode::Internal, format!("Could not act as the person: {e}")))?;
+    let mut child = command
+        .spawn()
+        .map_err(|e| (RootErrorCode::IoError, format!("Failed starting {program}: {e}")))?;
+    let (said_tx, said_rx) = std::sync::mpsc::channel::<String>();
+    if let Some(mut stderr) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = (&mut stderr).take(MAX_STDERR_TAIL_BYTES as u64).read_to_end(&mut bytes);
+            let _ = said_tx.send(String::from_utf8_lossy(&bytes).trim().to_string());
+        });
+    }
+    let give_up_at = Instant::now() + deadline;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() >= give_up_at => {
+                sys::kill_process_group(child.id());
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => return Err((RootErrorCode::IoError, format!("{program} did not finish: {e}"))),
+        }
+    };
+    match status {
+        None => Err((
+            RootErrorCode::IoError,
+            format!(
+                "The core was not copied: {program} ran past {} seconds and was ended.",
+                deadline.as_secs()
+            ),
+        )),
+        Some(status) if !status.success() => {
+            let said = said_rx.recv_timeout(OUTPUT_DRAIN_AFTER_EXIT).unwrap_or_default();
+            Err((
+                RootErrorCode::IoError,
+                format!(
+                    "The core was not copied: {}",
+                    if said.is_empty() {
+                        format!("{program} failed")
+                    } else {
+                        said
+                    }
+                ),
+            ))
+        }
+        Some(_) => Ok(()),
     }
 }
 

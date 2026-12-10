@@ -1,9 +1,9 @@
 use super::Backend;
 use crate::snapshots::Change;
 use crowbar_ipc::root_helper::{
-    ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, MAX_PACKAGES_PER_ACT,
-    RootAct, RootAction, RootErrorCode, SERVICE_DIR, SnapshotChange, is_valid_service_name, is_valid_snapshot_label,
-    is_valid_xbps_package_name, service_act_refusal,
+    ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, CORES_DIR, CORES_IN_HOME, MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS,
+    MAX_PACKAGES_PER_ACT, RootAct, RootAction, RootErrorCode, SERVICE_DIR, SnapshotChange, core_program,
+    is_valid_service_name, is_valid_snapshot_label, is_valid_xbps_package_name, service_act_refusal,
 };
 pub(super) use crowbar_ipc::root_helper::{PowerAct, ServiceAct};
 use serde_json::Value;
@@ -45,6 +45,19 @@ pub(super) enum ResolvedAct {
         args: Vec<String>,
         cwd: String,
     },
+    /// A core in [`CORES_DIR`] copied to the person.
+    Core(CoreAct),
+}
+
+/// A core the person asked for: its name, the program that dumped it, and,
+/// once [`against_the_system`] has found it, its size and where the
+/// person's copy goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CoreAct {
+    pub(super) name: String,
+    pub(super) program: String,
+    pub(super) bytes: u64,
+    pub(super) copy: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,7 +102,8 @@ impl SnapshotAct {
 
 impl ResolvedAct {
     /// Exact executable path and argv spawned as root on yes, or `None` for a
-    /// snapshot change, which the root helper makes itself.
+    /// snapshot change, which the root helper makes itself, or a core's copy,
+    /// which the person's account makes.
     pub(super) fn command_spec(&self) -> Option<(String, Vec<String>)> {
         let (program, args) = match self {
             Self::Software(SoftwareAct::Install { packages, sync }) => {
@@ -111,7 +125,7 @@ impl ResolvedAct {
             Self::Power(act) => (act.program(), Vec::new()),
             // sv waits up to 7s for the service to reach its target state and exits nonzero otherwise.
             Self::Service { verb, name } => ("/usr/bin/sv", vec![verb.name().into(), format!("{SERVICE_DIR}/{name}")]),
-            Self::Snapshots(_) => return None,
+            Self::Snapshots(_) | Self::Core(_) => return None,
         };
         Some((program.to_string(), args))
     }
@@ -146,6 +160,7 @@ impl ResolvedAct {
                 ServiceAct::Restart => "act:services.restart",
             },
             Self::Command { .. } => "act:command",
+            Self::Core(_) => "act:diagnostics.core",
         }
     }
 
@@ -209,6 +224,14 @@ impl ResolvedAct {
                     ServiceAct::Restart => "effect: the service stops and starts again".into(),
                 },
                 format!("command: {command}"),
+            ],
+            Self::Core(core) => vec![
+                "action: diagnostics core".into(),
+                format!("core: {}", core.name),
+                format!("program: {}", core.program),
+                format!("size: {}", size_words(core.bytes)),
+                format!("copy: {}, which programs running as you can read, the Agent among them", quote_word(&core.copy)),
+                "effect: a core holds what its program held: one of the shell, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring".into(),
             ],
         }
     }
@@ -300,14 +323,33 @@ impl ResolvedAct {
                 }
                 Ok(Self::Service { verb, name })
             }
+            Some(RootAction::DiagnosticsCore) => {
+                let (name, program) = parse_core_name(args)?;
+                Ok(Self::Core(CoreAct {
+                    name,
+                    program,
+                    bytes: 0,
+                    copy: String::new(),
+                }))
+            }
             Some(RootAction::SnapshotsList) | None => Err((
                 RootErrorCode::PermissionDenied,
                 format!(
-                    "The root helper does not carry out system-changing or unsupported action '{thing} {act}' yet; only read-only root queries and the software, power, snapshot, and service actions are allowed."
+                    "The root helper does not carry out system-changing or unsupported action '{thing} {act}' yet; only read-only root queries and the software, power, snapshot, service, and diagnostics actions are allowed."
                 ),
             )),
         }
     }
+}
+
+/// A size as the ask gives it: in the largest of bytes, KiB, MiB, or GiB
+/// that keeps it at 1 or more, with the exact count of bytes beside it.
+fn size_words(bytes: u64) -> String {
+    const UNITS: [(&str, u64); 3] = [("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)];
+    UNITS.iter().find(|(_, size)| bytes >= *size).map_or_else(
+        || format!("{bytes} bytes"),
+        |(unit, size)| format!("{:.1} {unit} ({bytes} bytes)", bytes as f64 / *size as f64),
+    )
 }
 
 /// Quotes one word of a command for the ask so the person sees exactly where
@@ -458,14 +500,58 @@ fn parse_service_name(args: &Value, act: &str) -> Result<String, (RootErrorCode,
     Ok(name.to_string())
 }
 
-/// Refuses, before any ask, a service act on a service Base does not have.
-pub(super) fn check_service_is_there(act: &ResolvedAct, backend: &dyn Backend) -> Result<(), (RootErrorCode, String)> {
+/// The core's name and the program that dumped it.
+fn parse_core_name(args: &Value) -> Result<(String, String), (RootErrorCode, String)> {
+    let invalid = |message: String| (RootErrorCode::InvalidInput, message);
+    let obj = args
+        .as_object()
+        .ok_or_else(|| invalid("Action 'diagnostics core' requires a JSON object of arguments.".into()))?;
+    if let Some(key) = obj.keys().find(|key| *key != ARG_NAME) {
+        return Err(invalid(format!(
+            "Action 'diagnostics core' does not accept argument '{key}'."
+        )));
+    }
+    let name = obj
+        .get(ARG_NAME)
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid(format!("Action 'diagnostics core' requires a '{ARG_NAME}' string.")))?;
+    let program = core_program(name).ok_or_else(|| {
+        invalid(format!(
+            "Invalid core name '{}': use a name from {CORES_DIR}, core.<program>.<process>.<time>.",
+            name.escape_default()
+        ))
+    })?;
+    Ok((name.to_string(), program.to_string()))
+}
+
+/// What the system says of an act before its ask: a service act on a
+/// service Base does not have, or a core Base does not have, is refused,
+/// and a core is given its size and where the person's copy goes, which the
+/// ask shows.
+pub(super) fn against_the_system(
+    act: ResolvedAct,
+    backend: &dyn Backend,
+) -> Result<ResolvedAct, (RootErrorCode, String)> {
     match act {
-        ResolvedAct::Service { name, .. } if !backend.service_exists(name) => Err((
+        ResolvedAct::Service { name, .. } if !backend.service_exists(&name) => Err((
             RootErrorCode::InvalidInput,
             format!("No service named '{name}' is enabled in {SERVICE_DIR}."),
         )),
-        _ => Ok(()),
+        ResolvedAct::Core(core) => {
+            let bytes = backend.core_bytes(&core.name).ok_or_else(|| {
+                (
+                    RootErrorCode::InvalidInput,
+                    format!("No core named '{}' is in {CORES_DIR}.", core.name),
+                )
+            })?;
+            let copy = backend.person_home().join(CORES_IN_HOME).join(&core.name);
+            Ok(ResolvedAct::Core(CoreAct {
+                bytes,
+                copy: copy.to_string_lossy().into_owned(),
+                ..core
+            }))
+        }
+        act => Ok(act),
     }
 }
 

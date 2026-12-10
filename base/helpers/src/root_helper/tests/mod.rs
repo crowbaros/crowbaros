@@ -1,5 +1,6 @@
 mod auth;
 mod commands;
+mod cores;
 mod fulcrum_batch;
 mod fulcrum_contract;
 mod password;
@@ -28,6 +29,7 @@ use std::time::{Duration, Instant};
 pub(super) const SHELL_UID: u32 = 1001;
 pub(super) const PERSON_UID: u32 = crate::PERSON_UID;
 pub(super) const OTHER_UID: u32 = 1002;
+pub(super) const PERSON_HOME: &str = "/home/crowbar";
 /// The person's password in these tests alone.
 pub(super) const TEST_PASSWORD: &[u8] = b"test-only-pw";
 
@@ -59,6 +61,8 @@ pub(super) struct FakeBackend {
     pub(super) password_pauses: AtomicUsize,
     /// Whether YOLO mode's record says it is on.
     pub(super) yolo_on: bool,
+    /// The cores in the stand-in's cores directory, with their sizes.
+    pub(super) cores: Vec<(&'static str, u64)>,
 }
 
 impl FakeBackend {
@@ -94,6 +98,7 @@ impl FakeBackend {
             stored_hash: crate::crypt::hash(TEST_PASSWORD).unwrap(),
             password_pauses: AtomicUsize::new(0),
             yolo_on: false,
+            cores: vec![("core.crowbar-lever.812.1765300000", 3 << 20)],
         }
     }
 
@@ -154,6 +159,17 @@ impl Backend for FakeBackend {
 
     fn service_exists(&self, name: &str) -> bool {
         self.services.contains(&name)
+    }
+
+    fn core_bytes(&self, name: &str) -> Option<u64> {
+        self.cores
+            .iter()
+            .find(|(core, _)| *core == name)
+            .map(|(_, bytes)| *bytes)
+    }
+
+    fn person_home(&self) -> PathBuf {
+        PathBuf::from(PERSON_HOME)
     }
 
     fn ask_fulcrum(

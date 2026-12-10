@@ -992,6 +992,7 @@ def crowbar_describes_its_actions(out):
         (("vendor-apps", "install"), True, False),
         (("vendor-apps", "remove"), True, False),
         (("vendor-apps", "update"), True, False),
+        (("diagnostics", "core"), True, True),
     ]
     for key, mutates, needs_root in expected:
         entry = by_name.get(key)
@@ -1419,7 +1420,8 @@ def crashes_leave_cores(out):
     """Whether a program of the person's and a service as root, each sent
     SIGABRT, left a core dump, an ELF core kept whole before it was named,
     each named for its program and process and read by root alone, the
-    person's too, which may hold what their keyring keeps; whether the
+    person's too, which may hold what their keyring keeps, though the person
+    lists them; whether the
     system's log says where each went; and whether runit started the service
     again as a new process."""
     lines = labelled(out)
@@ -1432,6 +1434,7 @@ def crashes_leave_cores(out):
             and only(lines, "person-owner") == "root root 600"
             and only(lines, "person-core-is") == "ELF"
             and only(lines, "person-reads") == "no"
+            and only(lines, "person-lists") == "1"
             and service_core.startswith(f"{CORES}/core.{CRASHED_SERVICE[:15]}.{service_pid}.")
             and only(lines, "service-owner") == "root root 600"
             and only(lines, "logged") == "2"
@@ -1451,6 +1454,45 @@ def logs_outside_snapshots(out):
             and only(lines, "running") == "yes"
             and only(lines, "snapshot") not in (None, "")
             and only(lines, "in-snapshot") == "no")
+
+
+CORE_COPY_CHECK = (
+    f"PASSWORD={shlex.quote(image.LAB_ACCOUNT['password'])}\n"
+    + (rootfs.HERE / "checks/core_copy_check.sh").read_text()
+)
+CORE_COPY_READERS = "which programs running as you can read, the Agent among them"
+CORE_ASK_LINES = (
+    "action: diagnostics core",
+    "program: sleep",
+    "effect: a core holds what its program held: one of the shell, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring",
+)
+
+
+def person_copies_a_core(out):
+    """Whether the person, over SSH, was told `diagnostics core` needs a
+    terminal when it had none (`unavailable`, exit 4), and at a terminal was
+    shown the act, naming the core, its program, where the copy goes, and
+    what a core holds, gave their password, and got the core: a copy their
+    account's alone, in a folder their account's alone, that is an ELF core
+    of as many bytes as the ask showed, with nothing half-written beside it."""
+    lines = labelled(out)
+    core = only(lines, "core") or ""
+    said = lines.get("said", [])
+    name = image.LAB_ACCOUNT["name"]
+    size = next((line for line in said if line.startswith("size: ")), "")
+    shown = re.search(r"\((\d+) bytes\)$", size) or re.fullmatch(r"size: (\d+) bytes", size)
+    return (core.startswith("core.sleep.")
+            and only(lines, "no-terminal-rc") == "4"
+            and only(lines, "asked") == "1" and only(lines, "rc") == "0"
+            and all(line in said for line in CORE_ASK_LINES)
+            and f"core: {core}" in said
+            and any(line.startswith("copy: /home/")
+                    and line.endswith(f"/.cache/crowbaros/cores/{core}, {CORE_COPY_READERS}")
+                    for line in said)
+            and only(lines, "copy") == f"{name} 600" and only(lines, "folder") == f"{name} 700"
+            and shown is not None and only(lines, "bytes") == shown.group(1)
+            and only(lines, "parts") == "0"
+            and only(lines, "is") == "ELF")
 
 
 PANIC_RECORDS = "/var/log/crowbar-pstore"
@@ -1996,7 +2038,9 @@ CHECKS = [
      + "c=$(kept sleep.$p); "
      "echo \"person-pid $p\"; echo \"person-core $c\"; stat -c 'person-owner %U %G %a' \"$c\"; "
      "echo \"person-core-is $(head -c 4 \"$c\" | tail -c 3)\"; "
-     "if chpst -u \"$u\" head -c 4 \"$c\" >/dev/null 2>&1; then echo 'person-reads yes'; else echo 'person-reads no'; fi; "
+     "g=\"$u:$(id -Gn \"$u\" | tr ' ' ':')\"; "
+     "if chpst -u \"$g\" head -c 4 \"$c\" >/dev/null 2>&1; then echo 'person-reads yes'; else echo 'person-reads no'; fi; "
+     f"echo \"person-lists $(chpst -u \"$g\" ls {CORES} | grep -cxF \"${{c##*/}}\")\"; "
      f"s=$(sv status /var/service/{CRASHED_SERVICE} | sed -n 's/^run: [^(]*(pid \\([0-9]*\\)).*/\\1/p'); "
      "kill -ABRT \"$s\"; "
      + wait_in_guest(f"[ -n \"$(kept {CRASHED_SERVICE[:15]}.$s)\" ]")
@@ -2009,6 +2053,9 @@ CHECKS = [
      + wait_in_guest("[ \"$(logged)\" -ge 2 ]")
      + "echo \"logged $(logged)\"",
      lambda out: crashes_leave_cores(out)),
+    ("over SSH, the person takes a core with their password at the terminal",
+     CORE_COPY_CHECK,
+     lambda out: person_copies_a_core(out), "person"),
     ("no failed kernel messages", "dmesg --level=emerg,alert,crit",
      lambda out: out.strip() == ""),
 ]

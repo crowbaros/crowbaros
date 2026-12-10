@@ -10,7 +10,7 @@ pid=$1 uid=$2 signal=$3 time=$4
 shift 4
 name=$(printf '%s' "$*" | tr -c 'A-Za-z0-9._+-' '_' | cut -c1-32)
 [ -n "$name" ] || name=unnamed
-install -d -o root -g root -m 0700 "$CORES"
+install -d -o root -g socklog -m 0750 "$CORES"
 exec 9>"$CORES/.lock"
 flock 9
 find "$CORES" -maxdepth 1 -name 'core.*.part' -delete

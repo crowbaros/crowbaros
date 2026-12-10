@@ -238,8 +238,10 @@ that svlogd keeps each desktop service's
 log, timestamped, with the size and number of files it rotates at, that the
 person reads each but the root helper's, the apps' log, and the kernel's
 messages from the boot, that a program of the person's and a service as root,
-each sent `SIGABRT`, leave a core dump only root reads, with a line in the
-system's log, and that the kernel
+each sent `SIGABRT`, leave a core dump only root reads and the `socklog` group, the person among it, lists,
+with a line in the system's log, that over SSH the person takes a core with
+their password at the terminal, the act naming the core, its program, where
+the copy goes, and what a core holds, and gets a whole copy their account alone may read, and that the kernel
 logged nothing critical. Then it forces a kernel panic (`echo c >
 /proc/sysrq-trigger`), waits for the guest to restart and come back to a login
 prompt, and checks that the boot after it kept the panic's records and freed
@@ -276,7 +278,7 @@ the system's root, and says so.
 | The system's log and the kernel's messages | `/var/log/socklog`, as above | The `socklog` group |
 | The kernel's messages from this boot | `/var/log/dmesg.log`, which Void writes at the end of stage 1 | The `socklog` group. Void makes it root's alone, as `kernel.dmesg_restrict` is set, and Base opens it to the group that already reads the kernel's messages in `socklog/kernel` |
 | The last kernel messages before a panic | `/var/log/crowbar-pstore/<time>/`, one directory for each boot that found records, the newest twenty kept. A directory may hold an oops the kernel recorded as well as the panic | The `socklog` group |
-| Core dumps | `/var/log/crowbar-cores/core.<program>.<process>.<time>`, the newest five kept | Root alone. A core holds whatever its program held, which for Lever, a harness, or the keyring's daemon is what the keyring keeps |
+| Core dumps | `/var/log/crowbar-cores/core.<program>.<process>.<time>`, the newest five kept | Root alone, though the `socklog` group, the person among it, lists them. A core holds whatever its program held, which for the shell, the unlock helper, or the root helper may be the person's password, and for Lever, a harness, or the keyring's daemon values from the keyring. `crowbar diagnostics core <name>` copies one to the person's `~/.cache/crowbaros/cores/`, their account's alone, behind Fulcrum's ask |
 
 - **A panic.** The kernel's `efi_pstore` backend writes up to the last 10 KiB
   of its messages into UEFI variables as it panics, where the firmware takes
@@ -309,9 +311,10 @@ the system's root, and says so.
 - **Magic SysRq.** Void's kernel turns on every SysRq key
   (`CONFIG_MAGIC_SYSRQ_DEFAULT_ENABLE=0x1`), and Base keeps that.
 
-What only root reads, the root helper's log, the cores, and the kernel's
-debug files, the agent does not yet reach. The system's log says when a
-program dumped core.
+The agent reaches a core through `crowbar diagnostics core`, and anything
+else only root reads, such as the root helper's log or the kernel's debug
+files, through an explicit root command, which the ask shows as the command
+it is. Both wait for the person's yes.
 
 ## The desktop's accounts
 
@@ -458,8 +461,9 @@ says. Nothing in the desktop runs as root to start an app.
   and serves read-only root queries (`snapshots list`, `status`) with no ask.
   Software, power (`power restart`, `power off`, `power sleep`), snapshot
   (`snapshots create`, `snapshots restore`), and service (`services start`,
-  `services stop`, `services restart`) acts, and a thread's explicit
-  commands, run only on the person's yes at Fulcrum's ask. Its `services stop`
+  `services stop`, `services restart`) acts, `diagnostics core`, which
+  copies a core to the person, and a thread's explicit commands, run only on
+  the person's yes at Fulcrum's ask. Its `services stop`
   and `services restart` refuse a service Base keeps up: the desktop's own and
   what they stand on, listed in
   [its README](helpers/README.md#the-services-base-keeps-up). The person's own
