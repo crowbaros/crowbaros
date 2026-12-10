@@ -161,7 +161,6 @@ impl State {
         active.card_rect_local = card_local;
         active.card_rect_desktop = card_desktop;
         active.act_box_desktop = on_desktop(layout.viewport);
-        active.hint_height = layout.hint.as_ref().map_or(0, |hint| hint.size.1);
         active.scrollbar_rect_desktop = (max_scroll > 0).then(|| on_desktop(thumb_track(&layout, card_w)));
         active.yes_rect_desktop = on_desktop(layout.yes.rect);
         active.no_rect_desktop = on_desktop(layout.no.rect);
@@ -190,14 +189,14 @@ impl State {
             return;
         }
         let at_end = active.scroll_y >= active.max_scroll;
-        let progress = if !is_locked && !is_covered && at_end {
+        let progress = if !is_locked && !is_covered {
             active.dwell_started.map_or(0.0, |start| {
                 (now.saturating_duration_since(start).as_secs_f32() / ASK_DWELL.as_secs_f32()).clamp(0.0, 1.0)
             })
         } else {
             0.0
         };
-        let ready = !is_locked && !is_covered && at_end && progress >= 1.0;
+        let ready = !is_locked && !is_covered && progress >= 1.0;
         active.ready = ready;
         let fonts = font_store.get_or_insert_with(TrustedFonts::load_system);
         let image = draw_card(
@@ -442,36 +441,32 @@ fn lay_out_card(shaper: &mut Shaper, active: &ActiveAsk, region: Rect, waiting: 
         };
     let (mut body_texts, mut panels) = (body.texts, body.panels);
 
-    let mut allow = thread && active.own.is_none();
-    let mut unscrolled_foot = lay_out_foot(shaper, width, pad, narrow, allow, false);
-    if narrow && allow && head_height + content_height + unscrolled_foot.height > max_height {
-        allow = false;
-        unscrolled_foot = lay_out_foot(shaper, width, pad, narrow, allow, false);
+    let allow = thread && active.own.is_none();
+    let mut foot = lay_out_foot(shaper, width, pad, narrow, allow);
+    if narrow && allow && head_height + content_height + foot.height > max_height {
+        foot = lay_out_foot(shaper, width, pad, narrow, false);
     }
-    let natural = head_height + content_height + unscrolled_foot.height;
+    let natural = head_height + content_height + foot.height;
     let (height, foot, viewport, head_scrolls, content_height) = if natural <= max_height {
         let viewport = Rect::new(0, head_height, width, content_height);
-        (natural, unscrolled_foot, viewport, false, content_height)
+        (natural, foot, viewport, false, content_height)
+    } else if head_height + look::MIN_BODY + foot.height <= max_height {
+        let viewport = Rect::new(0, head_height, width, max_height - head_height - foot.height);
+        (max_height, foot, viewport, false, content_height)
     } else {
-        let foot = lay_out_foot(shaper, width, pad, narrow, allow, true);
-        if head_height + look::MIN_BODY + foot.height <= max_height {
-            let viewport = Rect::new(0, head_height, width, max_height - head_height - foot.height);
-            (max_height, foot, viewport, false, content_height)
-        } else {
-            let height = max_height.max(mark + look::MIN_BODY + foot.height);
-            let viewport = Rect::new(0, mark, width, height - mark - foot.height);
-            for text in &mut head {
-                text.at.1 -= mark;
-            }
-            let shift = head_height - mark;
-            for text in &mut body_texts {
-                text.at.1 += shift;
-            }
-            for panel in &mut panels {
-                panel.y += shift;
-            }
-            (height, foot, viewport, true, content_height + shift)
+        let height = max_height.max(mark + look::MIN_BODY + foot.height);
+        let viewport = Rect::new(0, mark, width, height - mark - foot.height);
+        for text in &mut head {
+            text.at.1 -= mark;
         }
+        let shift = head_height - mark;
+        for text in &mut body_texts {
+            text.at.1 += shift;
+        }
+        for panel in &mut panels {
+            panel.y += shift;
+        }
+        (height, foot, viewport, true, content_height + shift)
     };
     let foot_top = height - foot.height;
     let shift = |mut button: CardButton| {
@@ -496,10 +491,6 @@ fn lay_out_card(shaper: &mut Shaper, active: &ActiveAsk, region: Rect, waiting: 
             panels,
             viewport,
             content_height,
-            hint: foot.hint.map(|mut hint| {
-                hint.at.1 += foot_top;
-                hint
-            }),
             foot_top,
             no: shift(foot.no),
             yes: shift(foot.yes),
@@ -671,11 +662,10 @@ impl Body<'_, '_> {
     }
 }
 
-/// The foot laid out from its own top: the hint, "Let this thread act as
-/// root…", No, and Yes.
+/// The foot laid out from its own top: "Let this thread act as root…", No,
+/// and Yes.
 struct Foot {
     height: i32,
-    hint: Option<CardText>,
     no: CardButton,
     yes: CardButton,
     allow: Option<CardButton>,
@@ -730,13 +720,10 @@ fn button(rect: Rect, texts: Vec<CardText>) -> CardButton {
 }
 
 /// The foot: No and Yes at its right, each key beside its word, or under it
-/// where they cannot sit side by side so; at its left, on the same row where
-/// there is room, the hint while the act scrolls, or else "Let this thread
-/// act as root…"; and what has no room there on a row of its own, the hint
-/// above the answers and "Let this thread act as root…" below them. A
-/// narrow card goes without "Let this thread act as root…", which the
-/// thread's header offers too, wherever it would make the act scroll.
-fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: bool, scrolls: bool) -> Foot {
+/// where they cannot sit side by side so; and "Let this thread act as
+/// root…" at its left, on the same row where there is room, or else on a
+/// row of its own below the answers.
+fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: bool) -> Foot {
     let inner = (width - pad * 2).max(1);
     let foot_pad = if narrow { look::NARROW_FOOT_PAD } else { look::FOOT_PAD };
     let gap = if narrow { look::NARROW_FOOT_GAP } else { look::FOOT_GAP };
@@ -751,8 +738,7 @@ fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: 
     } else {
         0
     };
-    let hint = scrolls.then(|| shaper.text(look::HINT, AskFace::Hint, look::HINT_TYPE, inner, colour::TEXT));
-    let allow_text = (allow && !(narrow && scrolls)).then(|| {
+    let allow_text = allow.then(|| {
         shaper.text(
             look::ALLOW,
             AskFace::Button,
@@ -761,20 +747,11 @@ fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: 
             colour::ALLOW_TEXT,
         )
     });
-    let hint_beside = hint.as_ref().is_some_and(|hint| hint.size.0 <= room);
-    let allow_beside = !hint_beside
-        && allow_text
-            .as_ref()
-            .is_some_and(|text| text.size.0 + look::ALLOW_PAD * 2 <= room);
+    let allow_beside = allow_text
+        .as_ref()
+        .is_some_and(|text| text.size.0 + look::ALLOW_PAD * 2 <= room);
 
     let mut y = foot_pad;
-    let (mut hint_above, hint_row) = if hint_beside { (None, hint) } else { (hint, None) };
-    let mut placed_hint = None;
-    if let Some(hint) = hint_above.take() {
-        let height = hint.size.1;
-        placed_hint = Some(placed(hint, pad, y));
-        y += height + gap;
-    }
     let (no, yes, row_height) = if side_by_side {
         let yes_rect = Rect::new(pad + inner - yes_width, y, yes_width, look::BUTTON_HEIGHT);
         let no_rect = Rect::new(
@@ -808,10 +785,6 @@ fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: 
             look::BUTTON_HEIGHT * 2 + gap,
         )
     };
-    if let Some(hint) = hint_row {
-        let at = y + (row_height - hint.size.1) / 2;
-        placed_hint = Some(placed(hint, pad, at));
-    }
     let mut allow_button = None;
     if let Some(text) = allow_text {
         let rect_width = (text.size.0 + look::ALLOW_PAD * 2).min(inner);
@@ -830,7 +803,6 @@ fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: 
     y += row_height;
     Foot {
         height: y + foot_pad,
-        hint: placed_hint,
         no,
         yes,
         allow: allow_button,
@@ -978,16 +950,6 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         Rect::new(edge, px(layout.foot_top), width - 2 * edge, edge),
         colour::DIVIDER,
     );
-    if let Some(hint) = layout.hint.as_ref().filter(|_| !now.at_end) {
-        fonts.draw(
-            &mut image,
-            &hint.shaped,
-            (px(hint.at.0), px(hint.at.1)),
-            card,
-            0,
-            hint.colour,
-        );
-    }
     let button_radius = px(look::BUTTON_RADIUS);
     if let Some(allow) = &layout.allow {
         let rect = on_card(allow.rect);
@@ -1011,7 +973,7 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
     draw_texts(fonts, &mut image, &layout.no.texts, &px, card, None);
 
     let yes = on_card(layout.yes.rect);
-    let ready = now.at_end && now.ready;
+    let ready = now.ready;
     let hovered = now.hovered == Some(AskButton::Yes);
     let (ground, hover, fill, wash, text, key) = if layout.heavy {
         (

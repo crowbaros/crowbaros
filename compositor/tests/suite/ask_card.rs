@@ -2,7 +2,7 @@
 //! narrowest region, nothing overlaps, nothing is clipped, no text is under
 //! 12 logical pixels, and rows stack on a narrow card. The person's own ask
 //! dims every display, the card counts the asks waiting, Yes always reads
-//! "Yes", and the hint shows only while the end of the act is out of view.
+//! "Yes".
 
 use std::{
     thread,
@@ -22,7 +22,6 @@ use super::{
 };
 use crate::common::{Compositor, control::Control, own_uid};
 
-const KEY_END: u32 = 107;
 const KEY_ESC: u32 = 1;
 const OVERLAY_LAYER: u32 = 3;
 
@@ -171,12 +170,6 @@ fn holds(shown: &AskTestState, case: &str) {
             "{case}: {text:?} is not inside its button"
         );
     }
-    for text in shown.texts.iter().filter(|text| text.face == AskFace::Hint) {
-        assert!(
-            buttons.iter().all(|button| !text.rect.overlaps(button)),
-            "{case}: the hint {text:?} runs under a button"
-        );
-    }
 }
 
 fn set_scale(compositor: &Compositor, scale_120: u32) {
@@ -318,7 +311,6 @@ fn a_two_row_act_fits_the_narrowest_region_without_scrolling_at_1x_and_2x() {
         send_thread_ask(&mut rh, "install", THREAD, &install_act("ripgrep fd"));
         let shown = wait_for_ask(&compositor);
         assert!(!shown.scrollable, "at {scale}: {:?}", shown.card_rect);
-        assert_eq!(shown.hint_rect.height, 0, "at {scale}");
     }
 }
 
@@ -435,16 +427,8 @@ fn yes_word(shown: &AskTestState) -> Vec<String> {
         .collect()
 }
 
-fn hint(shown: &AskTestState) -> Option<String> {
-    shown
-        .texts
-        .iter()
-        .find(|text| text.face == AskFace::Hint)
-        .map(|text| text.text.clone())
-}
-
 #[test]
-fn yes_reads_yes_in_every_state_and_the_hint_shows_only_while_the_end_is_out_of_view() {
+fn yes_reads_yes_through_the_wait_and_a_long_act_is_answered_from_its_top() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     set_scale(&compositor, 240);
     let mut rh = RootHelperClient::connect(&socket);
@@ -452,23 +436,7 @@ fn yes_reads_yes_in_every_state_and_the_hint_shows_only_while_the_end_is_out_of_
     let top = wait_for_ask(&compositor);
     assert!(top.scrollable && !top.ready);
     assert_eq!(yes_word(&top), ["Yes"]);
-    assert_eq!(hint(&top).as_deref(), Some("Scroll to the end to answer."));
-
-    press_confirm_chord(&compositor, InputSource::Human);
-    assert!(
-        rh.try_recv(Duration::from_millis(100)).is_none(),
-        "a yes before the end counts for nothing"
-    );
-
-    compositor.with(|state| {
-        state.handle_key_from(InputSource::Human, KEY_END, true, 1);
-        state.handle_key_from(InputSource::Human, KEY_END, false, 2);
-    });
-    let end = wait_for_ask(&compositor);
-    assert_eq!(end.scroll_y, end.max_scroll);
-    assert_eq!(hint(&end), None, "the hint is gone once the end is in view");
-    assert_eq!(yes_word(&end), ["Yes"]);
-    if !end.ready {
+    if !top.ready {
         press_confirm_chord(&compositor, InputSource::Human);
         assert!(
             rh.try_recv(Duration::from_millis(50)).is_none(),
@@ -477,14 +445,17 @@ fn yes_reads_yes_in_every_state_and_the_hint_shows_only_while_the_end_is_out_of_
     }
 
     let ready = wait_for_ask_ready(&compositor);
+    assert_eq!(ready.scroll_y, 0);
     assert_eq!(yes_word(&ready), ["Yes"]);
-    assert_eq!(hint(&ready), None);
+    press_confirm_chord(&compositor, InputSource::Human);
+    let reply = rh.recv();
+    assert!(
+        reply.contains(r#""id":"long""#) && reply.contains(r#""decision":"yes""#),
+        "{reply}"
+    );
 
     rh.send(&person_ask("short", &install_act("htop")));
-    press_confirm_chord(&compositor, InputSource::Human);
-    assert!(rh.recv().contains(r#""id":"long""#));
     let short = wait_for_ask(&compositor);
     assert!(!short.scrollable);
-    assert_eq!(hint(&short), None, "an act that fits needs no hint");
     assert_eq!(yes_word(&short), ["Yes"]);
 }

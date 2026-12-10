@@ -391,7 +391,7 @@ fn covered_locked_or_changed_ask_restarts_the_half_second_wait() {
 }
 
 #[test]
-fn long_scrolling_ask_needs_end_in_view_before_wait_starts() {
+fn a_long_act_is_answered_without_scrolling_and_scrolling_keeps_the_wait() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut rh = RootHelperClient::connect(&socket);
     let act = batch_json(
@@ -404,59 +404,32 @@ fn long_scrolling_ask_needs_end_in_view_before_wait_starts() {
     assert!(shown.scrollable, "a batch of 30 acts should require scrolling");
     assert!(shown.max_scroll > 0);
     assert_eq!(shown.scroll_y, 0);
-
-    thread::sleep(ASK_DWELL + Duration::from_millis(100));
-    assert!(!compositor.with(|s| s.ask_test_state().unwrap().ready));
+    assert!(!shown.ready);
     press_confirm_chord(&compositor, InputSource::Human);
-    click_rect(&compositor, shown.yes_rect, InputSource::Human);
     assert!(
-        rh.try_recv(Duration::from_millis(80)).is_none(),
-        "scrolling ask confirmed before end was seen"
+        rh.try_recv(Duration::from_millis(50)).is_none(),
+        "a yes before the half-second wait counts for nothing"
     );
 
     compositor.with(|s| s.pointer_axis_from(InputSource::Agent, 0.0, 500.0, 1));
     compositor.with(|s| s.pointer_axis_from(InputSource::Virtual, 0.0, 500.0, 2));
     assert_eq!(compositor.with(|s| s.ask_test_state().unwrap().scroll_y), 0);
 
-    let at_end = compositor.with(|s| {
+    let ready = wait_for_ask_ready(&compositor);
+    assert_eq!(ready.scroll_y, 0, "Yes is ready with the act at its top");
+
+    compositor.with(|s| {
         s.handle_key_from(InputSource::Human, KEY_END, true, 3);
         s.handle_key_from(InputSource::Human, KEY_END, false, 4);
         let at_end = s.ask_test_state().unwrap();
         assert_eq!(at_end.scroll_y, at_end.max_scroll);
-        assert!(!at_end.ready, "must still wait 500 ms after reaching end");
-        s.handle_key_from(InputSource::Human, KEY_CTRL, true, 10);
-        s.handle_key_from(InputSource::Human, KEY_ALT, true, 11);
-        s.handle_key_from(InputSource::Human, KEY_ENTER, true, 12);
-        s.handle_key_from(InputSource::Human, KEY_ENTER, false, 13);
-        s.handle_key_from(InputSource::Human, KEY_ALT, false, 14);
-        s.handle_key_from(InputSource::Human, KEY_CTRL, false, 15);
-        assert!(s.ask_test_state().is_some(), "confirmed immediately upon reaching end");
-        at_end
-    });
-    assert!(
-        rh.try_recv(Duration::from_millis(80)).is_none(),
-        "confirmed before 500 ms after reaching end"
-    );
-
-    compositor.with(|s| {
+        assert!(at_end.ready, "scrolling does not restart the wait");
         s.handle_key_from(InputSource::Human, KEY_UP, true, 5);
         s.handle_key_from(InputSource::Human, KEY_UP, false, 6);
+        let back = s.ask_test_state().unwrap();
+        assert!(back.scroll_y < back.max_scroll && back.ready);
     });
-    assert!(compositor.with(|s| {
-        let st = s.ask_test_state().unwrap();
-        st.scroll_y < st.max_scroll && !st.ready
-    }));
-
-    compositor.with(|s| s.pointer_axis_from(InputSource::Human, 0.0, 200.0, 7));
-    assert_eq!(
-        compositor.with(|s| {
-            let st = s.ask_test_state().unwrap();
-            (st.scroll_y, st.max_scroll)
-        }),
-        (at_end.max_scroll, at_end.max_scroll)
-    );
-    wait_for_ask_ready(&compositor);
-    press_confirm_chord(&compositor, InputSource::Human);
+    click_rect(&compositor, shown.yes_rect, InputSource::Human);
     let reply = rh.recv();
     assert!(reply.contains(r#""decision":"yes""#), "{reply}");
     assert!(echoes(&reply, &act), "{reply}");
@@ -1436,17 +1409,6 @@ fn a_threads_ask_waits_for_the_agents_surface_never_brings_it_up_and_shows_in_th
     assert_eq!(shown.region, drawer_rect());
     assert!(rect_inside(shown.card_rect, drawer_rect()), "{:?}", shown.card_rect);
     assert!(!shown.ready);
-    assert_eq!(
-        shown.hint_rect.height, 0,
-        "an act that fits needs no hint: {:?}",
-        shown.hint_rect
-    );
-    assert!(
-        shown.hint_rect.y + shown.hint_rect.height <= shown.yes_rect.y.min(shown.no_rect.y),
-        "hint {:?} runs under the buttons {:?}",
-        shown.hint_rect,
-        shown.yes_rect
-    );
 
     wait_for_ask_ready(&compositor);
     press_confirm_chord(&compositor, InputSource::Human);
@@ -1802,11 +1764,10 @@ fn a_threads_ask_waits_while_too_little_of_the_agents_surface_shows_for_its_card
         shown.card_rect,
         shown.region
     );
-    assert!(shown.hint_rect.y + shown.hint_rect.height <= shown.yes_rect.y);
 }
 
 #[test]
-fn at_the_narrowest_region_a_threads_ask_keeps_its_act_and_hint_clear_of_the_buttons() {
+fn at_the_narrowest_region_a_threads_ask_keeps_its_act_clear_of_the_buttons() {
     use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
         anchor::{RIGHT, TOP},
         keyboard_interactivity::ON_DEMAND,
@@ -1843,15 +1804,8 @@ fn at_the_narrowest_region_a_threads_ask_keeps_its_act_and_hint_clear_of_the_but
         shown.region
     );
     let act_bottom = shown.act_box_rect.y + shown.act_box_rect.height;
-    let hint_bottom = shown.hint_rect.y + shown.hint_rect.height;
-    assert!(
-        act_bottom <= shown.hint_rect.y,
-        "{:?} over {:?}",
-        shown.act_box_rect,
-        shown.hint_rect
-    );
     for button in [shown.yes_rect, shown.no_rect].into_iter().chain(shown.allow_rect) {
-        assert!(hint_bottom <= button.y, "{:?} over {button:?}", shown.hint_rect);
+        assert!(act_bottom <= button.y, "{:?} over {button:?}", shown.act_box_rect);
     }
 }
 

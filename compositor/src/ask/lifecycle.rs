@@ -34,7 +34,6 @@ impl State {
             no_rect_desktop: Rect::default(),
             allow_rect_desktop: None,
             act_box_desktop: Rect::default(),
-            hint_height: 0,
             scrollbar_rect_desktop: None,
             card: None,
             waiting: 0,
@@ -187,13 +186,13 @@ impl State {
     }
 
     /// Starts or updates the half-second wait when the active ask is visible,
-    /// unchanged, uncovered, and scrolled to its end.
+    /// unchanged, and uncovered, wherever its act is scrolled to.
     pub(super) fn reconcile_ask_dwell(&mut self) {
         let visible = !self.locked() && !self.asks.covered();
         let Some(active) = self.asks.active_mut() else {
             return;
         };
-        let can_dwell = visible && active.output_number.is_some() && active.scroll_y >= active.max_scroll;
+        let can_dwell = visible && active.output_number.is_some();
         if !can_dwell {
             self.reset_active_ask_dwell();
             self.render_active_ask_card(Instant::now());
@@ -322,7 +321,6 @@ impl State {
             return false;
         };
         active.output_number.is_some()
-            && active.scroll_y >= active.max_scroll
             && active
                 .dwell_started
                 .is_some_and(|start| now.saturating_duration_since(start) >= ASK_DWELL)
@@ -435,24 +433,6 @@ impl State {
                 active.region_local.width,
                 active.region_local.height,
             ),
-            hint_rect: card.and_then(|card| card.hint.as_ref()).map_or_else(
-                || {
-                    Rect::new(
-                        active.act_box_desktop.x,
-                        active.act_box_desktop.y + active.act_box_desktop.height,
-                        active.act_box_desktop.width,
-                        0,
-                    )
-                },
-                |hint| {
-                    Rect::new(
-                        active.card_rect_desktop.x + hint.at.0,
-                        active.card_rect_desktop.y + hint.at.1,
-                        hint.size.0,
-                        hint.size.1,
-                    )
-                },
-            ),
         })
     }
 
@@ -472,7 +452,6 @@ impl State {
             font_size: text.font_size,
             scrolls,
         };
-        let at_end = active.scroll_y >= active.max_scroll;
         let mut texts: Vec<AskText> = card
             .head
             .iter()
@@ -485,7 +464,6 @@ impl State {
             })
             .collect();
         texts.extend(card.body.iter().map(|text| at(text, active.scroll_y, true)));
-        texts.extend(card.hint.iter().filter(|_| !at_end).map(|text| at(text, 0, false)));
         for button in [Some(&card.no), Some(&card.yes), card.allow.as_ref()]
             .into_iter()
             .flatten()

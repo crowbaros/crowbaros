@@ -105,7 +105,6 @@ pub(crate) const MACHINE: Type = Type {
 };
 pub(crate) const BUTTON: Type = sans(14.0, 18.0, Weight::SEMIBOLD);
 pub(crate) const KEY: Type = sans(12.0, 18.0, Weight::NORMAL);
-pub(crate) const HINT_TYPE: Type = sans(13.0, 18.0, Weight::NORMAL);
 pub(crate) const ALLOW_TYPE: Type = sans(12.0, 16.0, Weight::SEMIBOLD);
 
 /// The smallest text on the card, in logical pixels (#707's floor).
@@ -180,8 +179,7 @@ pub(crate) const MIN_BODY: i32 = 48;
 /// Around the foot, and on a narrow card.
 pub(crate) const FOOT_PAD: i32 = 16;
 pub(crate) const NARROW_FOOT_PAD: i32 = 8;
-/// Between the hint and the buttons, and between rows of buttons, and on a
-/// narrow card.
+/// Between rows of the foot, and on a narrow card.
 pub(crate) const FOOT_GAP: i32 = 10;
 pub(crate) const NARROW_FOOT_GAP: i32 = 6;
 pub(crate) const BUTTON_HEIGHT: i32 = 36;
@@ -218,7 +216,7 @@ pub(crate) const MARK_SIZE: i32 = 18;
 pub(crate) const MARK_RADIUS: i32 = 5;
 /// Around the card, the room its shadow takes, and how far down the shadow
 /// falls.
-pub(crate) const SHADOW: i32 = 24;
+pub(crate) const SHADOW: i32 = crate::model::ask::CARD_SHADOW;
 pub(crate) const SHADOW_DROP: i32 = 6;
 
 /// Machine words the asks of Fulcrum's own name in their sentences, set in
@@ -230,7 +228,6 @@ pub(crate) const NO_WORD: &str = "No";
 pub(crate) const NO_KEY: &str = "Esc";
 pub(crate) const YES_WORD: &str = "Yes";
 pub(crate) const YES_KEY: &str = "Ctrl+Alt+Enter";
-pub(crate) const HINT: &str = "Scroll to the end to answer.";
 pub(crate) const ALLOW: &str = "Let this thread act as root\u{2026}";
 
 /// The count of asks waiting behind the one that shows.
@@ -288,7 +285,6 @@ mod tests {
                 ("the line beneath the title", MUTED, CARD),
                 ("the line beneath the title over the band", MUTED, BAND_GROUND),
                 ("a label", MUTED, ROWS),
-                ("the hint", MUTED, CARD),
                 ("No", NO_TEXT, NO),
                 ("No, hovered", NO_TEXT, NO_HOVER),
                 ("No's key", MUTED, NO),
@@ -306,7 +302,6 @@ mod tests {
                     BAND_GROUND,
                 ),
                 ("a line of a section", SECTION_LINE, CARD),
-                ("the hint", TEXT, CARD),
                 ("Let this thread act as root…", ALLOW_TEXT, CARD),
                 ("Let this thread act as root…, hovered", ALLOW_TEXT, NO_HOVER),
                 ("the line beneath the title over the band", MUTED, BAND_GROUND),
@@ -333,7 +328,6 @@ mod tests {
             MACHINE,
             BUTTON,
             KEY,
-            HINT_TYPE,
             ALLOW_TYPE,
         ] {
             assert!(kind.size >= SMALLEST_TEXT, "{kind:?}");

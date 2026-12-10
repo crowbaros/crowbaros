@@ -132,8 +132,6 @@ pub(crate) struct CardLayout {
     pub(crate) viewport: Rect,
     /// How tall what scrolls is.
     pub(crate) content_height: i32,
-    /// "Scroll to the end to answer.", while the end is out of view.
-    pub(crate) hint: Option<CardText>,
     /// Where the foot starts.
     pub(crate) foot_top: i32,
     pub(crate) no: CardButton,
@@ -180,8 +178,6 @@ pub(crate) struct ActiveAsk {
     /// "Allow this thread…", on a thread's ask alone.
     pub(crate) allow_rect_desktop: Option<Rect>,
     pub(crate) act_box_desktop: Rect,
-    /// The hint's height in logical pixels, every line of it.
-    pub(crate) hint_height: i32,
     pub(crate) scrollbar_rect_desktop: Option<Rect>,
     /// The card laid out (rebuilt only when the act, the count of asks
     /// waiting, or the display's layout changes).
@@ -522,6 +518,10 @@ impl Asks {
         self.active.as_ref().is_some_and(|a| a.conn_id == id)
     }
 }
+
+/// The room around the card its shadow takes, in logical pixels: the card's
+/// image is this much larger on every side.
+pub(crate) const CARD_SHADOW: i32 = 24;
 
 pub(crate) fn rect_contains(rect: Rect, x: i32, y: i32) -> bool {
     x >= rect.x && y >= rect.y && x < rect.x.saturating_add(rect.width) && y < rect.y.saturating_add(rect.height)

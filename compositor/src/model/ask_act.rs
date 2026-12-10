@@ -43,8 +43,6 @@ pub enum AskFace {
     AskedFor,
     /// How many asks wait behind this one.
     Count,
-    /// "Scroll to the end to answer."
-    Hint,
     /// A button's word.
     Button,
     /// A button's key.

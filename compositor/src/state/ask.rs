@@ -2,7 +2,12 @@
 //! it is, whether it has the keyboard or the pointer, and what of it is
 //! drawn.
 
-use crate::{State, geometry::Rect, image::Image, model::ask::rect_contains};
+use crate::{
+    State,
+    geometry::Rect,
+    image::Image,
+    model::ask::{CARD_SHADOW, rect_contains},
+};
 
 impl State {
     /// Whether an ask can be answered now: the person's, open on the
@@ -79,7 +84,7 @@ impl State {
         let shown_on = active.output_number?;
         if shown_on == output_number {
             let card = active.card_rect_local;
-            let shadow = crate::ask::ASK_SHADOW;
+            let shadow = CARD_SHADOW;
             let image = Rect::new(
                 card.x - shadow,
                 card.y - shadow,

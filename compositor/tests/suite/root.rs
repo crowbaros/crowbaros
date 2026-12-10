@@ -411,7 +411,7 @@ fn allow_this_thread_on_a_waiting_ask_raises_fulcrums_ask_and_its_yes_lets_the_a
     send_thread_ask(&mut rh, "t-1", THREAD, THREAD_ACT);
     let shown = wait_for_ask(&compositor);
     let allow = shown.allow_rect.expect("a thread's ask offers its root allowance");
-    for answer in [shown.yes_rect, shown.no_rect, shown.hint_rect] {
+    for answer in [shown.yes_rect, shown.no_rect] {
         assert!(!allow.overlaps(&answer), "{allow:?} {answer:?}");
     }
 
@@ -567,5 +567,8 @@ fn a_threads_ask_on_a_short_surface_keeps_let_this_thread_act_as_root_clear_of_t
         "{allow:?}"
     );
     assert!(shown.card_rect.y + shown.card_rect.height <= shown.region.y + shown.region.height);
-    assert!(shown.hint_rect.y + shown.hint_rect.height <= shown.yes_rect.y.min(allow.y));
+    assert!(
+        allow.y + allow.height <= shown.card_rect.y + shown.card_rect.height,
+        "{allow:?}"
+    );
 }

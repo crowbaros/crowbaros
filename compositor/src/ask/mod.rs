@@ -125,8 +125,6 @@ pub struct AskTestState {
     /// The desktop rectangle the ask darkens and draws in: the whole display
     /// for the person's ask, the Agent's surface for a thread's.
     pub region: Rect,
-    /// Where the hint under the act is laid out, every line of it.
-    pub hint_rect: Rect,
 }
 
 /// One text on the card, for tests: what it is and says, where it shows on
@@ -155,7 +153,7 @@ struct AskOutputInfo {
 
 /// The least of the Agent's surface, on its display, a thread's ask shows
 /// in: the narrowest card the layout makes (240), and the height of its
-/// header, an act box, a hint of two lines, and the buttons, with margins.
+/// header, an act box, and the buttons, with margins.
 const MIN_THREAD_REGION: (i32, i32) = (240, 300);
 
 /// Longest thread ID Fulcrum takes in an ask.
