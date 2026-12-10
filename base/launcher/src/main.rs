@@ -1663,6 +1663,15 @@ mod tests {
             assert!(runner.launched.is_empty());
         }
 
+        let mut runner = FakeRunner::new();
+        let reply = answer_person(alex.uid, &mut &b"{\"op\":\"open_terminal\"}\n"[..], &alex, &mut runner);
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("unknown variant `open_terminal`")),
+            "{reply}"
+        );
+
         let sock_dir = PathBuf::from("/tmp").join(format!("cb-hlp-person-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&sock_dir);
         let sock = sock_dir.join("socket");
