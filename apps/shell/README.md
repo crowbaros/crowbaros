@@ -88,7 +88,9 @@ historical behavior evidence, not a current Fedora workflow.
 - The dock shows Applications, then the person's pinned apps in pin order,
   then the apps that run and are not pinned, in the order they started. Each
   app keeps its slot while it stays, is drawn with its entry's icon, and
-  pulses after a start from the dock until its window comes. Only a window
+  pulses after a start from the dock until its window comes, the start
+  fails, or 12 seconds pass. The pulse steps eight times a second, and the
+  dock draws nothing for it while no app is starting. Only a window
   whose app has a launcher entry is shown, and never a thread's window. A
   click brings forward one of the app's windows, the one on the workspace in
   front first and the next one on each click, or starts the app; a middle

@@ -44,6 +44,35 @@ pub(crate) struct Dock {
     /// Whether the dock has drawn a frame, so the compositor has configured
     /// its layer. A layer resized before then is placed at its first size.
     pub(crate) drawn: bool,
+    /// The redraw that steps the pulses of apps started from the dock.
+    pub(crate) pulse_redraw: Option<Task<()>>,
+}
+
+const PULSE_LOOP: std::time::Duration = std::time::Duration::from_millis(1200);
+const PULSE_STEP: std::time::Duration = std::time::Duration::from_millis(125);
+
+/// The opacity of an app's icon `elapsed` after it was started from the
+/// dock, or `None` once its pulse is over. It breathes between 30% and full
+/// on a 1.2 s loop, and changes only at each eighth of a second.
+pub(crate) fn launch_pulse_opacity(elapsed: std::time::Duration) -> Option<f32> {
+    if elapsed >= LAUNCH_PULSE {
+        return None;
+    }
+    let step = PULSE_STEP.as_millis();
+    let stepped = elapsed.as_millis() / step * step;
+    let delta = (stepped % PULSE_LOOP.as_millis()) as f32 / PULSE_LOOP.as_millis() as f32;
+    Some(pulsating_between(0.3, 1.)(delta))
+}
+
+/// How long the dock waits before it draws its pulses again, given how long
+/// ago each app that pulses was started, or `None` when none pulses. The
+/// oldest pulse keeps the beat, so the dock draws once a step however many
+/// apps pulse.
+pub(crate) fn pulse_redraw_in(elapsed: impl IntoIterator<Item = std::time::Duration>) -> Option<std::time::Duration> {
+    let oldest = elapsed.into_iter().filter(|e| *e < LAUNCH_PULSE).max()?;
+    let step = PULSE_STEP.as_nanos();
+    let wait = step - oldest.as_nanos() % step;
+    Some(std::time::Duration::from_nanos(u64::try_from(wait).unwrap_or(u64::MAX)))
 }
 
 /// Each slot's width and the gap between slots.
@@ -149,7 +178,13 @@ impl Render for Dock {
         let snapshot = m.snapshot.clone();
         let pins = m.dock.pins.clone();
         let slots = m.dock.slots.clone();
-        let launching = m.dock_launching.clone();
+        let now = std::time::Instant::now();
+        let pulses: std::collections::HashMap<String, std::time::Duration> = m
+            .dock_launching
+            .iter()
+            .filter(|(id, (_, count))| crate::dock::windows_of(&pins, &apps, id, &snapshot).len() <= *count)
+            .map(|(id, (at, _))| (id.clone(), now.saturating_duration_since(*at)))
+            .collect();
         let menu_for = m.dock_menu_for.clone();
         let hovered = self.hovered.clone();
 
@@ -172,6 +207,19 @@ impl Render for Dock {
             cx.defer_in(window, move |_, window, _| {
                 window.resize(size(px(width), px(DOCK_LAYER_HEIGHT)));
             });
+        }
+        match pulse_redraw_in(pulses.values().copied()) {
+            None => self.pulse_redraw = None,
+            Some(wait) if self.pulse_redraw.is_none() => {
+                self.pulse_redraw = Some(cx.spawn(async move |dock, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = dock.update(cx, |dock, cx| {
+                        dock.pulse_redraw = None;
+                        cx.notify();
+                    });
+                }));
+            }
+            Some(_) => {}
         }
 
         let slot_count = slots.len();
@@ -206,9 +254,7 @@ impl Render for Dock {
             let app = apps.iter().find(|a| a.id == id)?.clone();
             let windows = crate::dock::windows_of(&pins, &apps, &id, &snapshot);
             let state = dock_pin_state(&windows, &snapshot.active);
-            let pulsing = launching
-                .get(&id)
-                .is_some_and(|(at, count)| windows.len() <= *count && at.elapsed() < LAUNCH_PULSE);
+            let pulse = pulses.get(&id).copied().and_then(launch_pulse_opacity);
             let is_focused = matches!(state, DockPinState::Focused { .. });
             let label: SharedString = app.name.clone().into();
             let indicator = div()
@@ -238,19 +284,7 @@ impl Render for Dock {
                 .items_center()
                 .justify_center()
                 .child(app_icon(&app, &icons, p.text, fit.icon()));
-            let glyph = if pulsing {
-                glyph
-                    .with_animation(
-                        SharedString::from(format!("dock-pulse-{id}")),
-                        Animation::new(std::time::Duration::from_millis(1200))
-                            .repeat()
-                            .with_easing(pulsating_between(0.3, 1.)),
-                        gpui::Styled::opacity,
-                    )
-                    .into_any_element()
-            } else {
-                glyph.into_any_element()
-            };
+            let glyph = glyph.when_some(pulse, Styled::opacity);
             let drag = DockDrag {
                 id: id.clone(),
                 icon: app.clone(),

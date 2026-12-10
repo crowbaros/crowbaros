@@ -13,7 +13,10 @@ pub(crate) use bar::Bar;
 pub(crate) use bar::{bar_workspaces, occupied_workspaces};
 pub(crate) use dock::{Dock, dock_layer_width};
 #[cfg(test)]
-pub(crate) use dock::{DockMenuItem, DockPinState, dock_fit, dock_pill_width, dock_pin_state, slot_offset};
+pub(crate) use dock::{
+    DockMenuItem, DockPinState, dock_fit, dock_pill_width, dock_pin_state, launch_pulse_opacity, pulse_redraw_in,
+    slot_offset,
+};
 
 #[cfg(test)]
 mod tests {
@@ -208,5 +211,48 @@ mod tests {
             assert!(fit.icon() >= 11.);
         }
         assert_eq!(dock_fit(4, Some(1024.)), dock_fit(4, None));
+    }
+
+    #[test]
+    fn a_launch_pulse_breathes_on_its_loop_and_changes_only_at_each_eighth_of_a_second() {
+        use super::launch_pulse_opacity;
+        use crate::model::LAUNCH_PULSE;
+        use std::time::Duration;
+        let at = |ms: u64| launch_pulse_opacity(Duration::from_millis(ms));
+        let near = |a: Option<f32>, b: Option<f32>| matches!((a, b), (Some(a), Some(b)) if (a - b).abs() < 1e-6);
+        for ms in (0..12_000).step_by(5) {
+            assert!(near(at(ms), at(ms / 125 * 125)), "{ms} ms");
+            assert!(at(ms).is_some_and(|o| (0.3..=1.).contains(&o)), "{ms} ms");
+        }
+        let loop_of = (0..1_200).step_by(125).filter_map(at);
+        let (low, high) = loop_of.fold((1f32, 0f32), |(low, high), o| (low.min(o), high.max(o)));
+        assert!(low < 0.35 && high > 0.95, "{low}..{high}");
+        assert!(near(at(0), at(6_000)) && near(at(125), at(6_125)));
+        assert!(at(0).is_some_and(|o| (o - 0.65).abs() < 1e-3));
+        assert!(at(11_999).is_some());
+        assert_eq!(launch_pulse_opacity(LAUNCH_PULSE), None);
+    }
+
+    #[test]
+    fn the_dock_redraws_its_pulses_eight_times_a_second_and_not_at_all_without_one() {
+        use super::pulse_redraw_in;
+        use crate::model::LAUNCH_PULSE;
+        use std::time::Duration;
+        assert_eq!(pulse_redraw_in([]), None);
+        assert_eq!(pulse_redraw_in([LAUNCH_PULSE]), None);
+        let starts = [Duration::ZERO, Duration::from_millis(60), Duration::from_millis(3_010)];
+        let mut now = Duration::ZERO;
+        let mut redraws = vec![0u32; 16];
+        while let Some(wait) = pulse_redraw_in(starts.iter().filter_map(|start| now.checked_sub(*start))) {
+            assert!(wait > Duration::ZERO);
+            now += wait;
+            if let Some(second) = redraws.get_mut(now.as_secs() as usize) {
+                *second += 1;
+            }
+        }
+        assert!(now >= LAUNCH_PULSE + Duration::from_millis(3_010), "{now:?}");
+        assert!(redraws.iter().all(|n| *n <= 9), "{redraws:?}");
+        assert!(redraws.iter().sum::<u32>() <= 8 * 15 + 2, "{redraws:?}");
+        assert!(redraws[..15].iter().all(|n| *n >= 7), "{redraws:?}");
     }
 }
