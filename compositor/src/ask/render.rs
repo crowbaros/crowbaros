@@ -390,7 +390,14 @@ fn lay_out_card(
     } else {
         colour::ASKED_FOR
     };
-    let title_width = inner - look::MARK_SIZE - look::COUNT_GAP;
+    let count = look::waiting(waiting).map(|count| shaper.line(&count, AskFace::Count, look::COUNT, colour::ASKED_FOR));
+    let chip_width = count.as_ref().map_or(0, |count| count.size.0 + look::CHIP_PAD * 2);
+    let chip_beside = count.is_some() && inner - look::MARK_SIZE - chip_width - look::COUNT_GAP * 2 >= inner / 2;
+    let title_width = if chip_beside {
+        inner - look::MARK_SIZE - chip_width - look::COUNT_GAP * 2
+    } else {
+        inner - look::MARK_SIZE - look::COUNT_GAP
+    };
     let title = shaper.text(
         active.act.title(),
         AskFace::Title,
@@ -406,35 +413,39 @@ fn lay_out_card(
     );
     y += title.size.1 + look::TITLE_GAP;
     head.push(placed(title, pad, head_top));
-    let count = look::waiting(waiting).map(|count| shaper.line(&count, AskFace::Count, asked_type, asked_colour));
-    let beside = count
-        .as_ref()
-        .is_some_and(|count| count.size.0 + look::COUNT_GAP + inner / 2 <= inner);
-    let asked_width = match (&count, beside) {
-        (Some(count), true) => inner - count.size.0 - look::COUNT_GAP,
-        _ => inner,
+    let words = asked_for(active.own.as_ref(), &active.caller, thread_title);
+    let mut asked = shaper.text(&words, AskFace::AskedFor, asked_type, inner, asked_colour);
+    let one_line = asked_type.line.ceil() as i32;
+    let id_alone = match words.rsplit_once(" \u{b7} ") {
+        Some((before, id)) if thread_title.is_some() && asked.size.1 > one_line => {
+            asked = shaper.text(before, AskFace::AskedFor, asked_type, inner, asked_colour);
+            Some(shaper.text(id, AskFace::AskedFor, asked_type, inner, asked_colour))
+        }
+        _ => None,
     };
-    let asked = shaper.text(
-        &asked_for(active.own.as_ref(), &active.caller, thread_title),
-        AskFace::AskedFor,
-        asked_type,
-        asked_width,
-        asked_colour,
-    );
     let asked_height = asked.size.1;
     head.push(placed(asked, pad, y));
+    y += asked_height;
+    if let Some(id) = id_alone {
+        let height = id.size.1;
+        head.push(placed(id, pad, y));
+        y += height;
+    }
+    let mut count_chip = None;
     if let Some(count) = count {
-        if beside {
-            let x = pad + inner - count.size.0;
-            head.push(placed(count, x, y));
-            y += asked_height;
+        let (chip_x, chip_y) = if chip_beside {
+            (
+                authority.x - look::COUNT_GAP - chip_width,
+                head_top + ((title_type.line as i32 - look::CHIP_HEIGHT) / 2).max(0),
+            )
         } else {
-            let height = count.size.1;
-            head.push(placed(count, pad, y + asked_height));
-            y += asked_height + height;
-        }
-    } else {
-        y += asked_height;
+            let at = (pad, y + look::CHIP_GAP);
+            y += look::CHIP_GAP + look::CHIP_HEIGHT;
+            at
+        };
+        let text_y = chip_y + (look::CHIP_HEIGHT - count.size.1) / 2;
+        head.push(placed(count, chip_x + look::CHIP_PAD, text_y));
+        count_chip = Some(Rect::new(chip_x, chip_y, chip_width, look::CHIP_HEIGHT));
     }
     let head_height = y + if narrow {
         look::NARROW_HEAD_BOTTOM
@@ -479,6 +490,9 @@ fn lay_out_card(
         for text in &mut head {
             text.at.1 -= mark;
         }
+        if let Some(chip) = count_chip.as_mut() {
+            chip.y -= mark;
+        }
         let shift = head_height - mark;
         for text in &mut body_texts {
             text.at.1 += shift;
@@ -504,6 +518,7 @@ fn lay_out_card(
             pad,
             shadow: Image::new(0, 0),
             authority,
+            count_chip,
             head,
             head_scrolls,
             head_height,
@@ -925,6 +940,15 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
     } else {
         (card, 0, 0)
     };
+    if let Some(chip) = layout.count_chip {
+        let rect = on_card(chip);
+        image.fill_rounded_in(
+            Rect::new(rect.x, head_top + rect.y - head_scroll, rect.width, rect.height),
+            rect.height / 2,
+            colour::CHIP,
+            head_clip,
+        );
+    }
     for text in &layout.head {
         fonts.draw(
             &mut image,
@@ -998,12 +1022,13 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
     let yes = on_card(layout.yes.rect);
     let ready = now.ready;
     let hovered = now.hovered == Some(AskButton::Yes);
-    let (ground, hover, fill, wash, text, key) = if layout.heavy {
+    let (ground, hover, fill, wash, rail, text, key) = if layout.heavy {
         (
             colour::HEAVY_YES,
             colour::HEAVY_YES_HOVER,
             colour::HEAVY_YES_FILL,
             colour::HEAVY_YES_WASH,
+            colour::HEAVY_YES_RAIL,
             colour::HEAVY_YES_TEXT,
             colour::HEAVY_YES_KEY,
         )
@@ -1013,6 +1038,7 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
             colour::YES_HOVER,
             colour::YES_FILL,
             colour::YES_WASH,
+            colour::YES_RAIL,
             colour::YES_TEXT,
             colour::YES_KEY,
         )
@@ -1023,17 +1049,11 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
     } else {
         image.fill_rounded(yes, button_radius, wash);
         image.stroke_rounded(yes, button_radius, edge, colour::YES_DIM_EDGE);
-        if now.progress > 0.0 {
-            let bar = px(look::WAIT_BAR).max(2);
-            let inset = edge + px(look::WAIT_BAR_INSET);
-            let run = yes.width - 2 * inset;
-            let filled = ((run as f32 * now.progress).round() as i32).max(bar);
-            image.fill_rounded(
-                Rect::new(yes.x + inset, yes.y + yes.height - inset - bar, filled, bar),
-                bar / 2,
-                fill,
-            );
-        }
+        let bar = px(look::WAIT_BAR).max(2);
+        let foot = Rect::new(yes.x, yes.y + yes.height - bar, yes.width, bar);
+        image.fill_rounded_in(yes, button_radius, rail, foot);
+        let filled = (yes.width as f32 * now.progress).round() as i32;
+        image.fill_rounded_in(yes, button_radius, fill, Rect::new(yes.x, foot.y, filled, bar));
         draw_texts(
             fonts,
             &mut image,

@@ -402,11 +402,15 @@ fn the_card_counts_the_asks_waiting_behind_it_as_they_come_and_go() {
     rh.send(&person_ask("second", &install_act("jq")));
     let shown = wait_for_count(&compositor, Some("1 more waiting"));
     let count = shown.texts.iter().find(|text| text.face == AskFace::Count).unwrap();
+    let title = shown.texts.iter().find(|text| text.face == AskFace::Title).unwrap();
     let asked = shown.texts.iter().find(|text| text.face == AskFace::AskedFor).unwrap();
+    let middle = count.rect.y + count.rect.height / 2;
     assert!(
-        count.rect.x > asked.rect.x,
-        "the count sits at the right of the line beneath the title"
+        count.rect.x >= title.rect.x + title.rect.width
+            && (title.rect.y..title.rect.y + title.rect.height).contains(&middle),
+        "the count sits on the title's row, at its right: {count:?} {title:?}"
     );
+    assert!(asked.rect.y >= title.rect.y + title.rect.height, "{asked:?}");
 
     rh.send(&person_ask("third", &install_act("fd")));
     wait_for_count(&compositor, Some("2 more waiting"));
@@ -458,4 +462,38 @@ fn yes_reads_yes_through_the_wait_and_a_long_act_is_answered_from_its_top() {
     let short = wait_for_ask(&compositor);
     assert!(!short.scrollable);
     assert_eq!(yes_word(&short), ["Yes"]);
+}
+
+#[test]
+fn at_the_narrowest_a_titled_threads_id_takes_a_line_of_its_own_and_no_separator_is_left_at_a_line_end() {
+    for scale in [120, 240] {
+        let (compositor, socket) = start_with_root_helper(own_uid());
+        set_scale(&compositor, scale);
+        let _shell = agents_surface(&compositor, (240, 300));
+        let mut control = Control::connect(&compositor);
+        assert_eq!(
+            control_reply(
+                &mut control,
+                &format!(r#"{{"op":"thread_title","thread":"{THREAD}","title":"Set up code search"}}"#)
+            ),
+            r#"{"reply":"ok"}"#
+        );
+        let mut rh = RootHelperClient::connect(&socket);
+        send_thread_ask(&mut rh, "install", THREAD, &install_act("ripgrep fd"));
+        let shown = wait_for_ask(&compositor);
+        assert_eq!(
+            shown.asked_for,
+            format!("Asked for by the Agent, in thread \u{201c}Set up code search\u{201d} \u{b7} {THREAD}")
+        );
+        let lines: Vec<_> = shown
+            .texts
+            .iter()
+            .filter(|text| text.face == AskFace::AskedFor)
+            .collect();
+        assert_eq!(lines.len(), 2, "at {scale}: {lines:?}");
+        assert_eq!(lines[1].text, THREAD);
+        assert!(lines[1].rect.y >= lines[0].rect.y + lines[0].rect.height);
+        assert!(!lines[0].text.trim_end().ends_with('\u{b7}'), "{:?}", lines[0].text);
+        assert!(!shown.scrollable, "at {scale}");
+    }
 }

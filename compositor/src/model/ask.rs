@@ -119,6 +119,8 @@ pub(crate) struct CardLayout {
     pub(crate) authority: Rect,
     /// The title, the line beneath it, and the count of asks waiting.
     pub(crate) head: Vec<CardText>,
+    /// The chip the count of asks waiting sits on, placed as the head is.
+    pub(crate) count_chip: Option<Rect>,
     /// Whether the head scrolls with the act, on a card too short to hold
     /// it apart.
     pub(crate) head_scrolls: bool,

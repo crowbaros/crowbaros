@@ -29,7 +29,7 @@ pub(crate) mod colour {
     /// The line beneath the title, and the count of asks waiting, on the
     /// card and over the band.
     pub(crate) const ASKED_FOR: u32 = 0xffd0_dae1;
-    pub(crate) const BAND_ASKED_FOR: u32 = 0xffd8_ccb4;
+    pub(crate) const BAND_ASKED_FOR: u32 = 0xffe4_d9c3;
     /// The lines of a section of an ask that turns asks off.
     pub(crate) const SECTION_LINE: u32 = 0xffc5_ced6;
     /// "Let this thread act as root…".
@@ -49,6 +49,8 @@ pub(crate) mod colour {
     pub(crate) const NO_EDGE: u32 = 0xff3e_4c59;
     pub(crate) const NO_TEXT: u32 = 0xfff4_f8fa;
     pub(crate) const NO_KEY: u32 = 0xffb9_c5ce;
+    /// The chip the count of asks waiting sits on.
+    pub(crate) const CHIP: u32 = 0xff26_323d;
     /// Yes on a one-off act: green, ready.
     pub(crate) const YES: u32 = 0xff1a_7350;
     pub(crate) const YES_HOVER: u32 = 0xff13_5c3e;
@@ -61,6 +63,9 @@ pub(crate) mod colour {
     pub(crate) const YES_DIM_EDGE: u32 = 0xff26_2d38;
     pub(crate) const YES_WASH: u32 = 0xff11_221f;
     pub(crate) const HEAVY_YES_WASH: u32 = 0xff2a_271f;
+    /// The rail the bar fills along.
+    pub(crate) const YES_RAIL: u32 = 0xff1f_3b31;
+    pub(crate) const HEAVY_YES_RAIL: u32 = 0xff4a_3e22;
     pub(crate) const YES_FILL: u32 = 0xff2f_bf85;
     /// Yes on an ask that turns asks off: amber, ready.
     pub(crate) const HEAVY_YES: u32 = 0xffe8_a838;
@@ -93,6 +98,8 @@ pub(crate) const TITLE: Type = sans(20.0, 26.0, Weight::BOLD);
 pub(crate) const NARROW_TITLE: Type = sans(16.0, 22.0, Weight::BOLD);
 pub(crate) const ASKED_FOR: Type = sans(14.0, 20.0, Weight::NORMAL);
 pub(crate) const NARROW_ASKED_FOR: Type = sans(12.0, 16.0, Weight::NORMAL);
+/// The count of asks waiting, on its chip.
+pub(crate) const COUNT: Type = sans(12.0, 16.0, Weight::SEMIBOLD);
 /// The first sentence of an ask that turns asks off.
 pub(crate) const LEAD: Type = sans(16.0, 24.0, Weight::NORMAL);
 pub(crate) const SENTENCE: Type = sans(14.0, 21.0, Weight::NORMAL);
@@ -107,7 +114,7 @@ pub(crate) const MACHINE: Type = Type {
 };
 pub(crate) const BUTTON: Type = sans(14.0, 18.0, Weight::SEMIBOLD);
 pub(crate) const KEY: Type = sans(12.0, 18.0, Weight::NORMAL);
-pub(crate) const ALLOW_TYPE: Type = sans(12.0, 16.0, Weight::SEMIBOLD);
+pub(crate) const ALLOW_TYPE: Type = sans(13.0, 18.0, Weight::NORMAL);
 
 /// The smallest text on the card, in logical pixels (#707's floor).
 #[cfg(test)]
@@ -142,8 +149,13 @@ pub(crate) const HEAD_BOTTOM: i32 = 16;
 pub(crate) const NARROW_HEAD_BOTTOM: i32 = 8;
 /// Above the act, under the band of a card that turns asks off.
 pub(crate) const BAND_GAP: i32 = 16;
-/// Between the line beneath the title and the count of asks waiting.
+/// Between the title, the count's chip, and the authority mark.
 pub(crate) const COUNT_GAP: i32 = 12;
+/// The count's chip: its height, its side padding, and the room above it
+/// where it has no room beside the title.
+pub(crate) const CHIP_HEIGHT: i32 = 22;
+pub(crate) const CHIP_PAD: i32 = 9;
+pub(crate) const CHIP_GAP: i32 = 6;
 /// Between a sentence and the rows under it.
 pub(crate) const SENTENCE_GAP: i32 = 12;
 /// Inside the ground of the rows, and on a narrow card.
@@ -212,8 +224,6 @@ pub(crate) const THUMB_MIN: i32 = 24;
 
 /// The bar along Yes's foot that fills through the half-second wait.
 pub(crate) const WAIT_BAR: i32 = 3;
-/// How far the bar sits inside Yes's outline.
-pub(crate) const WAIT_BAR_INSET: i32 = 2;
 /// The authority mark at the head's right: its size and corner, and the
 /// keyhole cut from it.
 pub(crate) const MARK_SIZE: i32 = 18;
@@ -299,12 +309,9 @@ mod tests {
                 ("Yes's key, hovered", YES_KEY, YES_HOVER),
                 ("Yes, dim", YES_DIM_TEXT, YES_WASH),
                 ("the heavier Yes, dim", YES_DIM_TEXT, HEAVY_YES_WASH),
-                ("the line beneath the title, its count too", ASKED_FOR, CARD),
-                (
-                    "the line beneath the title over the band, its count too",
-                    BAND_ASKED_FOR,
-                    BAND_GROUND,
-                ),
+                ("the line beneath the title", ASKED_FOR, CARD),
+                ("the count of asks waiting, on its chip", ASKED_FOR, CHIP),
+                ("the line beneath the title over the band", BAND_ASKED_FOR, BAND_GROUND),
                 ("a line of a section", SECTION_LINE, CARD),
                 ("Let this thread act as root…", ALLOW_TEXT, CARD),
                 ("Let this thread act as root…, hovered", ALLOW_TEXT, NO_HOVER),
@@ -324,6 +331,7 @@ mod tests {
             NARROW_TITLE,
             ASKED_FOR,
             NARROW_ASKED_FOR,
+            COUNT,
             LEAD,
             SENTENCE,
             HEADING,

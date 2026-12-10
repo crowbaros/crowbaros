@@ -412,7 +412,14 @@ impl State {
             },
             act: active.act.sent().map(Sent::json),
             title: head_text(AskFace::Title).unwrap_or_default(),
-            asked_for: head_text(AskFace::AskedFor).unwrap_or_default(),
+            asked_for: card.map_or_default(|card| {
+                card.head
+                    .iter()
+                    .filter(|text| text.face == AskFace::AskedFor)
+                    .map(|text| text.shaped.text())
+                    .collect::<Vec<_>>()
+                    .join(" \u{b7} ")
+            }),
             count: head_text(AskFace::Count),
             heavy: card.is_some_and(|card| card.heavy),
             body: card.map_or_default(|card| card.body.iter().map(|text| (text.face, text.shaped.text())).collect()),
