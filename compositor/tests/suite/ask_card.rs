@@ -497,3 +497,32 @@ fn at_the_narrowest_a_titled_threads_id_takes_a_line_of_its_own_and_no_separator
         assert!(!shown.scrollable, "at {scale}");
     }
 }
+
+#[test]
+fn the_persons_ask_stays_on_its_display_and_ready_as_the_queue_behind_it_changes() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    compositor.with(|state| {
+        state.add_output("TEST-2", (1280, 800), 60_000);
+    });
+    let mut rh = RootHelperClient::connect(&socket);
+    rh.send(&person_ask("first", &install_act("htop")));
+    let shown = wait_for_ask(&compositor);
+    let ready = wait_for_ask_ready(&compositor);
+    assert_eq!(ready.output, shown.output);
+
+    let shown_on = shown.output;
+    compositor.with(move |state| {
+        let away = state
+            .outputs()
+            .iter()
+            .find(|output| Some(output.number) != shown_on)
+            .map(|output| output.position)
+            .unwrap();
+        state.pointer_moved_at(f64::from(away.0 + 640), f64::from(away.1 + 400), 10);
+    });
+    rh.send(&person_ask("second", &install_act("jq")));
+    let counted = wait_for_count(&compositor, Some("1 more waiting"));
+    assert_eq!(counted.output, shown.output, "the card does not follow the pointer");
+    assert_eq!(counted.card_rect, shown.card_rect);
+    assert!(counted.ready, "the card that stays where it is stays ready");
+}

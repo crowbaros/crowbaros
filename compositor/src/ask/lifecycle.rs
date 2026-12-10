@@ -144,7 +144,12 @@ impl State {
     fn ask_count_follows_the_queue(&mut self) {
         let waiting = self.asks.person_asks_waiting() + self.asks.thread_asks_waiting();
         if self.asks.active().is_some_and(|active| active.waiting != waiting) {
+            let shown_on = self.asks.active().and_then(|active| active.output_number);
             self.rebuild_active_ask_layout_and_render();
+            if self.asks.active().and_then(|active| active.output_number) != shown_on {
+                self.reset_active_ask_dwell();
+                self.reconcile_ask_dwell();
+            }
             self.queue_redraw_all();
         }
     }

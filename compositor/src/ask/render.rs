@@ -84,17 +84,21 @@ impl State {
         })
     }
 
-    /// Returns display geometry for where the active ask draws: the active
-    /// display for the person's, the Agent's surface for a thread's.
+    /// Returns display geometry for where the active ask draws: for the
+    /// person's, the display it shows on, or the one under the pointer when
+    /// it first shows or its display goes; for a thread's, the Agent's
+    /// surface.
     pub(super) fn active_ask_output_info(&self) -> Option<AskOutputInfo> {
         if self.asks.shows_thread_ask() {
             return self.thread_ask_output_info();
         }
         let (px, py) = (self.pointer_at().0.floor() as i32, self.pointer_at().1.floor() as i32);
+        let shown_on = self.asks.active().and_then(|active| active.output_number);
         let output = self
             .outputs()
             .iter()
-            .find(|o| rect_contains(o.rect(), px, py))
+            .find(|o| Some(o.number) == shown_on)
+            .or_else(|| self.outputs().iter().find(|o| rect_contains(o.rect(), px, py)))
             .or_else(|| self.outputs().first())?;
         let (width, height) = output.logical_size();
         Some(AskOutputInfo {
