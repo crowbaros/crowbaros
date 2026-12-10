@@ -31,6 +31,7 @@ pub(super) struct Composer {
     next_document_id: u64,
     next_unsent_id: u64,
     retired_unsent: HashSet<String>,
+    sent_unsent_threads: HashMap<String, String>,
 }
 
 impl Composer {
@@ -55,6 +56,7 @@ impl Composer {
             next_document_id: 1,
             next_unsent_id: 1,
             retired_unsent: HashSet::new(),
+            sent_unsent_threads: HashMap::new(),
         }
     }
 
@@ -66,6 +68,16 @@ impl Composer {
         } else {
             String::new()
         }
+    }
+
+    pub(super) fn matches_paste_target(&self, state: &AgentState, target_key: &str) -> bool {
+        let active = self.active_key(state);
+        active == target_key
+            || (target_key.is_empty() && state.thread().is_none())
+            || self
+                .sent_unsent_threads
+                .get(target_key)
+                .is_some_and(|thread_id| active == *thread_id)
     }
 
     pub(super) fn allocate_unsent(&mut self) -> String {
@@ -137,7 +149,12 @@ impl Composer {
                 key = active;
             }
         } else if key.starts_with(UNSENT_DRAFT_PREFIX) {
-            if self.retired_unsent.contains(&key) {
+            if let Some(thread_id) = self.sent_unsent_threads.get(&key) {
+                key = thread_id.clone();
+                if state.thread() != Some(key.as_str()) && !state.threads().iter().any(|t| t.thread == key) {
+                    return false;
+                }
+            } else if self.retired_unsent.contains(&key) {
                 return false;
             }
         } else if state.thread() != Some(key.as_str()) && !state.threads().iter().any(|t| t.thread == key) {
@@ -604,7 +621,12 @@ impl Composer {
         if !key.starts_with(UNSENT_DRAFT_PREFIX) {
             return;
         }
-        self.retired_unsent.insert(key.to_string());
+        if !new_thread_key.is_empty() {
+            self.sent_unsent_threads
+                .insert(key.to_string(), new_thread_key.to_string());
+        } else {
+            self.retired_unsent.insert(key.to_string());
+        }
         self.unsent_threads.retain(|d| d.id != key);
         if self.active_unsent.as_deref() == Some(key) {
             self.active_unsent = None;

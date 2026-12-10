@@ -7018,3 +7018,57 @@ fn blank_new_thread_rapid_pastes_and_typing_during_intake_share_one_unsent_draft
             .any(|d| d.id == new_draft_key)
     );
 }
+
+#[test]
+fn pending_intake_from_sent_draft_lands_on_resulting_thread() {
+    use super::controller::StagedImage;
+
+    let mut ctrl = controller_with_two_threads();
+    let _ = act(&mut ctrl, ThreadAction::New);
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("hello from draft".into()));
+    let (draft_key, _) = ctrl.attachment_intake_context();
+    assert!(draft_key.starts_with("draft:"));
+
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-3".into(),
+        turn: 1,
+    });
+    assert_eq!(ctrl.state().thread(), Some("t-3"));
+    assert!(ctrl.matches_paste_target(&draft_key));
+
+    let img = StagedImage {
+        id: 0,
+        mime_type: "image/png".into(),
+        width: 4,
+        height: 4,
+        label: Some("image.png".into()),
+        data_base64: "iVBORw0KGgo=".into(),
+        source_path: None,
+    };
+    let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
+        target_key: draft_key.clone(),
+        images: vec![img.clone()],
+        documents: Vec::new(),
+        notice: Some("Skipped 1 unsupported file".into()),
+    });
+
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.staged_images.len(), 1);
+    assert_eq!(snap.staged_images[0].label.as_deref(), Some("image.png"));
+    assert_eq!(snap.attachment_notice.as_deref(), Some("Skipped 1 unsupported file"));
+    assert!(snap.unsent_threads.is_empty());
+
+    let _ = ctrl.handle_event(AgentEvent::Lifecycle {
+        thread: "t-3".into(),
+        deleted: true,
+        warning: None,
+    });
+    let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
+        target_key: draft_key,
+        images: vec![img],
+        documents: Vec::new(),
+        notice: None,
+    });
+    assert!(ctrl.render_snapshot().staged_images.is_empty());
+}

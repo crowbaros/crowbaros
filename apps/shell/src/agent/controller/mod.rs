@@ -158,8 +158,7 @@ impl AgentController {
 
     /// Whether an async plain-text paste started for `target_key` still targets the active composer.
     pub(crate) fn matches_paste_target(&self, target_key: &str) -> bool {
-        let active = self.composer.active_key(&self.state);
-        active == target_key || (target_key.is_empty() && self.state.thread().is_none())
+        self.composer.matches_paste_target(&self.state, target_key)
     }
 
     /// Active attachment key (thread ID or unsent draft ID) and intake context snapshot
