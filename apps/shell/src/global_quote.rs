@@ -747,11 +747,15 @@ fn clean_opt(value: Option<&str>, max_chars: usize) -> Option<String> {
 }
 
 fn is_google_chrome_app(lower: &str) -> bool {
-    lower == "google-chrome" || lower.starts_with("google-chrome") || lower == "chrome"
+    lower.starts_with("google-chrome") || lower == "chrome"
 }
 
 fn is_chromium_app(lower: &str) -> bool {
-    lower.contains("chromium") || lower.starts_with("chrome-")
+    lower.contains("chromium")
+}
+
+fn is_chromium_web_app(lower: &str) -> bool {
+    lower.starts_with("chrome-")
 }
 
 fn apps_match(window_class: &str, requested_app: &str) -> bool {
@@ -763,13 +767,22 @@ fn apps_match(window_class: &str, requested_app: &str) -> bool {
     if win == req {
         return true;
     }
+    if is_chromium_web_app(&win) && (is_google_chrome_app(&req) || is_chromium_app(&req)) {
+        return true;
+    }
     if is_google_chrome_app(&win) && is_google_chrome_app(&req) {
         return true;
     }
     if is_chromium_app(&win) && is_chromium_app(&req) {
         return true;
     }
-    if is_google_chrome_app(&win) || is_google_chrome_app(&req) || is_chromium_app(&win) || is_chromium_app(&req) {
+    if is_google_chrome_app(&win)
+        || is_google_chrome_app(&req)
+        || is_chromium_app(&win)
+        || is_chromium_app(&req)
+        || is_chromium_web_app(&win)
+        || is_chromium_web_app(&req)
+    {
         return false;
     }
     let win_tail = win.rsplit('.').next().unwrap_or(&win);
@@ -828,9 +841,14 @@ pub(crate) fn enrich_quote_source(
         None
     };
 
-    let enriched_app = matched_client
-        .and_then(|c| clean_opt(Some(&c.class), MAX_APP_CHARS))
-        .or(app);
+    let enriched_app = match (
+        matched_client.and_then(|c| clean_opt(Some(&c.class), MAX_APP_CHARS)),
+        app,
+    ) {
+        (Some(win_class), Some(req_app)) if is_chromium_web_app(&win_class.to_ascii_lowercase()) => Some(req_app),
+        (Some(win_class), _) => Some(win_class),
+        (None, req_app) => req_app,
+    };
     if window_id.is_none() {
         window_id = matched_client.and_then(|c| clean_opt(Some(&c.address), MAX_WINDOW_ID_CHARS));
     }
@@ -862,7 +880,7 @@ pub(crate) fn enrich_quote_source(
 /// Handles a pre-validated, image-normalized quote submission received over the
 /// shell's quote intake socket.
 pub(crate) fn handle_quote_intake(model: &Entity<Model>, intake: QuoteIntake, cx: &mut App) {
-    if intake.is_expired() {
+    if !intake.try_claim() {
         return;
     }
     let (locked, snapshot, displays) = {
@@ -870,7 +888,10 @@ pub(crate) fn handle_quote_intake(model: &Entity<Model>, intake: QuoteIntake, cx
         (m.snapshot.locked, m.snapshot.clone(), m.displays.clone())
     };
     if locked {
-        intake.respond(Err("Desktop is locked".to_string()));
+        intake.respond(Err((
+            crowbar_protocol::quote::QuoteErrorKind::Unavailable,
+            "Desktop is locked".to_string(),
+        )));
         return;
     }
     let text = intake.text.clone().unwrap_or_default();
@@ -892,9 +913,10 @@ pub(crate) fn handle_quote_intake(model: &Entity<Model>, intake: QuoteIntake, cx
         })
         .collect();
     if text.trim().is_empty() && images.is_empty() {
-        intake.respond(Err(
-            "Quote must include non-empty text or at least one image".to_string()
-        ));
+        intake.respond(Err((
+            crowbar_protocol::quote::QuoteErrorKind::Invalid,
+            "Quote must include non-empty text or at least one image".to_string(),
+        )));
         return;
     }
 
@@ -902,7 +924,10 @@ pub(crate) fn handle_quote_intake(model: &Entity<Model>, intake: QuoteIntake, cx
     if open_quote_popover(model, output, (0, 0), text, source, images, cx) {
         intake.respond(Ok(()));
     } else {
-        intake.respond(Err("Could not open Quote popover".to_string()));
+        intake.respond(Err((
+            crowbar_protocol::quote::QuoteErrorKind::Unavailable,
+            "Could not open Quote popover".to_string(),
+        )));
     }
 }
 
@@ -1183,5 +1208,36 @@ mod tests {
         assert_eq!(source.window_id.as_deref(), Some("0x22"));
         assert_eq!(source.workspace, Some(3));
         assert_eq!(output, "DP-2");
+    }
+
+    #[test]
+    fn enriches_google_chrome_web_app_window_without_losing_chrome_label() {
+        let webapp = Client {
+            address: "0x55".into(),
+            class: "chrome-abcdef-Default".into(),
+            title: "Docs App".into(),
+            workspace: Workspace { id: 5 },
+            output: "DP-2".into(),
+            ..Default::default()
+        };
+        let snapshot = Snapshot {
+            workspace: 5,
+            active: webapp.clone(),
+            clients: vec![webapp],
+            connected: true,
+            ..Default::default()
+        };
+        let meta = QuoteMetadata {
+            app: Some("google-chrome".into()),
+            title: Some("Docs App".into()),
+            url: Some("https://example.org/app".into()),
+            ..Default::default()
+        };
+        let (source, output) = enrich_quote_source(&meta, &snapshot, &["DP-1".into()]);
+        assert_eq!(source.window_id.as_deref(), Some("0x55"));
+        assert_eq!(source.workspace, Some(5));
+        assert_eq!(output, "DP-2");
+        assert_eq!(source.app_id.as_deref(), Some("google-chrome"));
+        assert_eq!(source.card_label(), "Chrome · Docs App");
     }
 }

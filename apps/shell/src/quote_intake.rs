@@ -10,8 +10,8 @@ use crate::channel::Sender;
 use base64::Engine as _;
 use crowbar_ipc::frames::{FrameError, FramedStream, VERSION_1, states_version};
 use crowbar_protocol::quote::{
-    MAX_FRAME, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_LABEL_CHARS, QuoteMetadata, QuoteReply, QuoteRequest, SOCKET_ENV,
-    validate_request,
+    MAX_FRAME, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_LABEL_CHARS, QuoteErrorKind, QuoteMetadata, QuoteReply, QuoteRequest,
+    SOCKET_ENV, validate_request,
 };
 use gpui::RenderImage;
 use std::fmt;
@@ -19,16 +19,21 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const IO_DEADLINE: Duration = Duration::from_secs(5);
-const WRITE_DEADLINE: Duration = Duration::from_secs(2);
+const TOTAL_BUDGET: Duration = Duration::from_secs(5);
+const WRITE_DEADLINE: Duration = Duration::from_secs(1);
 const UI_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+const CLAIMED_REPLY_GRACE: Duration = Duration::from_millis(500);
 const MAX_CONCURRENT: usize = 8;
 const MAX_PENDING: usize = 4;
+
+const STATE_PENDING: u8 = 0;
+const STATE_CLAIMED: u8 = 1;
+const STATE_EXPIRED: u8 = 2;
 
 const MAX_DECODE_EDGE: u32 = 8192;
 const MAX_DECODE_PIXELS: usize = 16 * 1024 * 1024;
@@ -36,12 +41,34 @@ const MAX_DECODE_ALLOC: u64 = 128 * 1024 * 1024;
 const NORMALIZED_MAX_EDGE: u32 = 1920;
 const THUMB_MAX_EDGE: u32 = 240;
 
-type ReplySender = SyncSender<Result<(), String>>;
+type ReplySender = SyncSender<Result<(), (QuoteErrorKind, String)>>;
+
+struct ActiveGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 struct IntakeControl {
     reply: Mutex<Option<ReplySender>>,
-    expired: AtomicBool,
+    state: AtomicU8,
     pending: Arc<AtomicUsize>,
+}
+
+impl IntakeControl {
+    fn try_claim(&self) -> bool {
+        self.state
+            .compare_exchange(STATE_PENDING, STATE_CLAIMED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    fn try_expire(&self) -> bool {
+        self.state
+            .compare_exchange(STATE_PENDING, STATE_EXPIRED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
 }
 
 impl Drop for IntakeControl {
@@ -89,13 +116,14 @@ pub(crate) struct QuoteIntake {
 }
 
 impl QuoteIntake {
-    /// Returns whether the peer already timed out waiting for the UI thread.
-    pub(crate) fn is_expired(&self) -> bool {
-        self.control.0.expired.load(Ordering::Acquire)
+    /// Atomically claims this submission for the UI thread; returns `false` if
+    /// the peer already timed out and expired it.
+    pub(crate) fn try_claim(&self) -> bool {
+        self.control.0.try_claim()
     }
 
     /// Sends the UI thread's accept/refuse result back to the waiting socket peer.
-    pub(crate) fn respond(&self, result: Result<(), String>) {
+    pub(crate) fn respond(&self, result: Result<(), (QuoteErrorKind, String)>) {
         if let Ok(mut guard) = self.control.0.reply.lock()
             && let Some(tx) = guard.take()
         {
@@ -225,7 +253,7 @@ pub(crate) fn start_from_env(tx: Sender<QuoteIntake>) {
 
 /// Listens at `path` for framed quote submissions from `person` (or the shell's own UID).
 pub(crate) fn start(path: &Path, person: Option<u32>, tx: Sender<QuoteIntake>) -> std::io::Result<()> {
-    start_with_timeouts(path, person, tx, IO_DEADLINE, UI_REPLY_TIMEOUT)
+    start_with_timeouts(path, person, tx, TOTAL_BUDGET, UI_REPLY_TIMEOUT)
 }
 
 fn start_with_timeouts(
@@ -265,12 +293,12 @@ fn accept(
             active.fetch_sub(1, Ordering::AcqRel);
             continue;
         }
-        let active = active.clone();
+        let guard = ActiveGuard(active.clone());
         let pending = pending.clone();
         let tx = tx.clone();
         std::thread::spawn(move || {
+            let _guard = guard;
             handle_peer(stream, pending, &tx, io_deadline, ui_reply_timeout);
-            active.fetch_sub(1, Ordering::AcqRel);
         });
     }
 }
@@ -292,10 +320,10 @@ fn handle_peer(
     stream: UnixStream,
     pending: Arc<AtomicUsize>,
     tx: &Sender<QuoteIntake>,
-    io_deadline: Duration,
+    total_budget: Duration,
     ui_reply_timeout: Duration,
 ) {
-    let deadline = Instant::now() + io_deadline;
+    let deadline = Instant::now() + total_budget;
     let mut framed = FramedStream::from_stream(stream, MAX_FRAME);
     if handshake_before(&mut framed, deadline).is_err() {
         log::warn!("SHELL quote-intake refused a peer that did not state version 1");
@@ -307,6 +335,7 @@ fn handle_peer(
             write_reply(
                 &mut framed,
                 &QuoteReply::Error {
+                    kind: QuoteErrorKind::Invalid,
                     message: format!("Invalid quote request: {error}"),
                 },
             );
@@ -314,7 +343,13 @@ fn handle_peer(
         }
     };
     if let Err(message) = validate_request(&request) {
-        write_reply(&mut framed, &QuoteReply::Error { message });
+        write_reply(
+            &mut framed,
+            &QuoteReply::Error {
+                kind: QuoteErrorKind::Invalid,
+                message,
+            },
+        );
         return;
     }
     let QuoteRequest::Submit {
@@ -325,10 +360,21 @@ fn handle_peer(
 
     let mut prepared_images = Vec::with_capacity(raw_images.len().min(MAX_IMAGES));
     for (idx, raw) in raw_images.iter().take(MAX_IMAGES).enumerate() {
+        if Instant::now() >= deadline {
+            write_reply(
+                &mut framed,
+                &QuoteReply::Error {
+                    kind: QuoteErrorKind::Unavailable,
+                    message: "Timed out normalizing quote images".to_string(),
+                },
+            );
+            return;
+        }
         let Some(norm) = normalize_quote_image_base64(&raw.mime_type, &raw.data_base64, raw.label.as_deref()) else {
             write_reply(
                 &mut framed,
                 &QuoteReply::Error {
+                    kind: QuoteErrorKind::Invalid,
                     message: format!("Image {} could not be decoded or exceeds limits", idx + 1),
                 },
             );
@@ -337,11 +383,24 @@ fn handle_peer(
         prepared_images.push(norm);
     }
 
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        write_reply(
+            &mut framed,
+            &QuoteReply::Error {
+                kind: QuoteErrorKind::Unavailable,
+                message: "Timed out preparing quote submission".to_string(),
+            },
+        );
+        return;
+    }
+
     if pending.fetch_add(1, Ordering::AcqRel) >= MAX_PENDING {
         pending.fetch_sub(1, Ordering::AcqRel);
         write_reply(
             &mut framed,
             &QuoteReply::Error {
+                kind: QuoteErrorKind::Unavailable,
                 message: "Too many pending quotes; try again".to_string(),
             },
         );
@@ -351,7 +410,7 @@ fn handle_peer(
     let (reply_tx, reply_rx) = sync_channel(1);
     let control = Arc::new(IntakeControl {
         reply: Mutex::new(Some(reply_tx)),
-        expired: AtomicBool::new(false),
+        state: AtomicU8::new(STATE_PENDING),
         pending,
     });
     let intake = QuoteIntake {
@@ -362,16 +421,29 @@ fn handle_peer(
     };
     let reply = if tx.send(intake).is_err() {
         QuoteReply::Error {
+            kind: QuoteErrorKind::Unavailable,
             message: "Shell is no longer accepting quotes".to_string(),
         }
     } else {
-        match reply_rx.recv_timeout(ui_reply_timeout) {
+        let wait = ui_reply_timeout.min(remaining);
+        match reply_rx.recv_timeout(wait) {
             Ok(Ok(())) => QuoteReply::Ok,
-            Ok(Err(message)) => QuoteReply::Error { message },
+            Ok(Err((kind, message))) => QuoteReply::Error { kind, message },
             Err(_) => {
-                control.expired.store(true, Ordering::Release);
-                QuoteReply::Error {
-                    message: "Timed out waiting for shell to open quote popover".to_string(),
+                if control.try_expire() {
+                    QuoteReply::Error {
+                        kind: QuoteErrorKind::Unavailable,
+                        message: "Timed out waiting for shell to open quote popover".to_string(),
+                    }
+                } else {
+                    match reply_rx.recv_timeout(CLAIMED_REPLY_GRACE) {
+                        Ok(Ok(())) => QuoteReply::Ok,
+                        Ok(Err((kind, message))) => QuoteReply::Error { kind, message },
+                        Err(_) => QuoteReply::Error {
+                            kind: QuoteErrorKind::Unavailable,
+                            message: "Timed out waiting for shell to open quote popover".to_string(),
+                        },
+                    }
                 }
             }
         }
@@ -384,7 +456,7 @@ mod tests {
     use super::*;
     use crate::channel::{Receiver, channel};
     use crowbar_protocol::quote::{QuoteImage, QuoteSubmitError, submit_to};
-    use std::io::Write;
+    use std::io::{Read, Write};
 
     fn temp_sock(label: &str) -> PathBuf {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -425,7 +497,7 @@ mod tests {
 
         let ui = std::thread::spawn(move || {
             let item = next(&mut rx);
-            assert!(!item.is_expired());
+            assert!(item.try_claim());
             assert_eq!(item.text.as_deref(), Some("quoted text"));
             assert_eq!(item.metadata.app.as_deref(), Some("chromium"));
             assert_eq!(item.metadata.url.as_deref(), Some("https://example.org"));
@@ -458,7 +530,8 @@ mod tests {
 
         let ui = std::thread::spawn(move || {
             let item = next(&mut rx);
-            item.respond(Err("Desktop is locked".into()));
+            assert!(item.try_claim());
+            item.respond(Err((QuoteErrorKind::Unavailable, "Desktop is locked".into())));
         });
 
         let err = submit_to(
@@ -471,7 +544,13 @@ mod tests {
             Duration::from_secs(2),
         )
         .unwrap_err();
-        assert_eq!(err, QuoteSubmitError::Rejected("Desktop is locked".into()));
+        assert_eq!(
+            err,
+            QuoteSubmitError::Rejected {
+                kind: QuoteErrorKind::Unavailable,
+                message: "Desktop is locked".into(),
+            }
+        );
         ui.join().unwrap();
         let _ = fs::remove_file(&path);
     }
@@ -496,7 +575,13 @@ mod tests {
             Duration::from_secs(2),
         )
         .unwrap_err();
-        assert!(matches!(err, QuoteSubmitError::Rejected(ref m) if m.contains("Image 1")));
+        assert!(matches!(
+            err,
+            QuoteSubmitError::Rejected {
+                kind: QuoteErrorKind::Invalid,
+                ref message,
+            } if message.contains("Image 1")
+        ));
         assert!(rx.try_recv().is_err());
         let _ = fs::remove_file(&path);
     }
@@ -519,7 +604,13 @@ mod tests {
                 Duration::from_secs(2),
             )
             .unwrap_err();
-            assert!(matches!(err, QuoteSubmitError::Rejected(ref m) if m.contains("Timed out")));
+            assert!(matches!(
+                err,
+                QuoteSubmitError::Rejected {
+                    kind: QuoteErrorKind::Unavailable,
+                    ref message,
+                } if message.contains("Timed out")
+            ));
         }
 
         let err = submit_to(
@@ -532,18 +623,24 @@ mod tests {
             Duration::from_secs(2),
         )
         .unwrap_err();
-        assert!(matches!(err, QuoteSubmitError::Rejected(ref m) if m.contains("Too many pending")));
+        assert!(matches!(
+            err,
+            QuoteSubmitError::Rejected {
+                kind: QuoteErrorKind::Unavailable,
+                ref message,
+            } if message.contains("Too many pending")
+        ));
 
         for _ in 0..MAX_PENDING {
             let item = next(&mut rx);
-            assert!(item.is_expired());
+            assert!(!item.try_claim());
             queued.push(item);
         }
         drop(queued);
 
         let ui = std::thread::spawn(move || {
             let item = next(&mut rx);
-            assert!(!item.is_expired());
+            assert!(item.try_claim());
             item.respond(Ok(()));
         });
         submit_to(
@@ -561,20 +658,54 @@ mod tests {
     }
 
     #[test]
+    fn claim_and_expire_are_mutually_exclusive() {
+        let pending = Arc::new(AtomicUsize::new(2));
+        let (tx1, _rx1) = sync_channel(1);
+        let first = IntakeControl {
+            reply: Mutex::new(Some(tx1)),
+            state: AtomicU8::new(STATE_PENDING),
+            pending: pending.clone(),
+        };
+        assert!(first.try_claim());
+        assert!(!first.try_expire());
+
+        let (tx2, _rx2) = sync_channel(1);
+        let second = IntakeControl {
+            reply: Mutex::new(Some(tx2)),
+            state: AtomicU8::new(STATE_PENDING),
+            pending: pending.clone(),
+        };
+        assert!(second.try_expire());
+        assert!(!second.try_claim());
+        drop(first);
+        drop(second);
+        assert_eq!(pending.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
     fn enforces_single_monotonic_deadline_against_slow_trickle_peer() {
         let path = temp_sock("trickle");
         let (tx, _rx) = channel();
-        start_with_timeouts(&path, None, tx, Duration::from_millis(200), Duration::from_secs(1)).unwrap();
+        start_with_timeouts(&path, None, tx, Duration::from_millis(150), Duration::from_secs(1)).unwrap();
 
         let mut stream = UnixStream::connect(&path).unwrap();
+        stream.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
         let started = Instant::now();
         let hello = crowbar_ipc::frames::version_frame(VERSION_1);
+        let mut write_failed = false;
         for byte in hello {
             if stream.write_all(&[byte]).is_err() {
+                write_failed = true;
                 break;
             }
-            std::thread::sleep(Duration::from_millis(35));
+            std::thread::sleep(Duration::from_millis(25));
         }
+        let mut reply_buf = [0u8; 64];
+        let closed_without_reply = write_failed || matches!(stream.read(&mut reply_buf), Ok(0) | Err(_));
+        assert!(
+            closed_without_reply,
+            "server should cut off trickle peer rather than replying to handshake"
+        );
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "trickle peer should be cut off by monotonic deadline"

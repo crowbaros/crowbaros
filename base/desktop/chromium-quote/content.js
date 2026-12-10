@@ -135,7 +135,23 @@
     return found;
   }
 
+  function findHoveredImageBySrc(srcUrl) {
+    if (!srcUrl || typeof document.querySelectorAll !== "function") return null;
+    try {
+      for (const img of document.querySelectorAll("img:hover")) {
+        if (!isRenderedImage(img)) continue;
+        if (img.currentSrc === srcUrl || img.src === srcUrl) {
+          return img;
+        }
+      }
+    } catch {
+    }
+    return null;
+  }
+
   function findImageBySrc(srcUrl) {
+    const hovered = findHoveredImageBySrc(srcUrl);
+    if (hovered) return hovered;
     if (!srcUrl) return null;
     for (const img of document.querySelectorAll("img")) {
       if (!isRenderedImage(img)) continue;
@@ -146,8 +162,8 @@
     return null;
   }
 
-  function extractClickedImageOnly(clickedSrcUrl) {
-    const matched = findImageBySrc(clickedSrcUrl);
+  function extractClickedImageOnly(clickedSrcUrl, matchedImg) {
+    const matched = matchedImg || findImageBySrc(clickedSrcUrl);
     if (matched) {
       const item = extractImageItem(matched);
       return item ? [item] : [];
@@ -166,13 +182,16 @@
     const selectedImages = collectSelectedImages(selection);
 
     if (clickedSrcUrl) {
-      const clickedInSelection = selectedImages.find(
-        (img) => img.currentSrc === clickedSrcUrl || img.src === clickedSrcUrl,
-      );
+      const hovered = findHoveredImageBySrc(clickedSrcUrl);
+      const clickedInSelection = hovered
+        ? selectedImages.find((img) => img === hovered)
+        : selectedImages.find(
+            (img) => img.currentSrc === clickedSrcUrl || img.src === clickedSrcUrl,
+          );
       if (!clickedInSelection) {
         return {
           text: "",
-          images: extractClickedImageOnly(clickedSrcUrl),
+          images: extractClickedImageOnly(clickedSrcUrl, hovered),
           title: document.title || "",
           url: location.href || "",
         };

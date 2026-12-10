@@ -5,8 +5,8 @@ use crate::cli_flags::split_flag;
 use base64::Engine as _;
 use crowbar_actions::error::ActionError;
 use crowbar_protocol::quote::{
-    DEFAULT_TIMEOUT, MAX_FRAME, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_TEXT_BYTES, QuoteImage, QuoteMetadata, QuoteRequest,
-    QuoteSubmitError, socket_path, submit_to, validate_request,
+    DEFAULT_TIMEOUT, MAX_FRAME, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_TEXT_BYTES, QuoteErrorKind, QuoteImage, QuoteMetadata,
+    QuoteRequest, QuoteSubmitError, socket_path, submit_to, validate_request,
 };
 use serde_json::{Value, json};
 use std::fs::File;
@@ -396,19 +396,16 @@ pub(crate) fn run_cli(args: &[String]) -> Result<Option<(String, bool)>, (Action
         } => {
             submit_to(&socket, &request, DEFAULT_TIMEOUT).map_err(|err| {
                 let action_err = match err {
-                    QuoteSubmitError::Validation(msg) => ActionError::invalid_input(msg),
-                    QuoteSubmitError::Transport(msg) => ActionError::unavailable(msg),
-                    QuoteSubmitError::Rejected(msg) => {
-                        if msg.contains("locked")
-                            || msg.contains("Too many")
-                            || msg.contains("Timed out")
-                            || msg.contains("no longer")
-                        {
-                            ActionError::unavailable(msg)
-                        } else {
-                            ActionError::invalid_input(msg)
-                        }
-                    }
+                    QuoteSubmitError::Validation(msg)
+                    | QuoteSubmitError::Rejected {
+                        kind: QuoteErrorKind::Invalid,
+                        message: msg,
+                    } => ActionError::invalid_input(msg),
+                    QuoteSubmitError::Transport(msg)
+                    | QuoteSubmitError::Rejected {
+                        kind: QuoteErrorKind::Unavailable,
+                        message: msg,
+                    } => ActionError::unavailable(msg),
                 };
                 (action_err, json_requested)
             })?;

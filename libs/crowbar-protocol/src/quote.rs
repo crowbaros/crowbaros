@@ -36,26 +36,26 @@ pub const MAX_IMAGE_BASE64_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4 + 64;
 /// base64-encoded 2 MiB images alongside text and metadata).
 pub const MAX_FRAME: usize = 24 * 1024 * 1024;
 
-/// Display truncation bound (in characters) applied by the shell to `metadata.app`.
+/// Provenance length bound (in characters) applied by the shell to `metadata.app`.
 pub const MAX_APP_CHARS: usize = 128;
 
-/// Display truncation bound (in characters) applied by the shell to `metadata.title`.
+/// Provenance length bound (in characters) applied by the shell to `metadata.title`.
 pub const MAX_TITLE_CHARS: usize = 256;
 
-/// Display truncation bound (in characters) applied by the shell to `metadata.url`.
+/// Provenance length bound (in characters) applied by the shell to `metadata.url`.
 pub const MAX_URL_CHARS: usize = 2048;
 
-/// Display truncation bound (in characters) applied by the shell to `metadata.file_path`.
+/// Provenance length bound (in characters) applied by the shell to `metadata.file_path`.
 pub const MAX_PATH_CHARS: usize = 2048;
 
-/// Display truncation bound (in characters) applied by the shell to `metadata.window_id`.
+/// Provenance length bound (in characters) applied by the shell to `metadata.window_id`.
 pub const MAX_WINDOW_ID_CHARS: usize = 64;
 
-/// Display truncation bound (in characters) applied by the shell to an image's `label`.
+/// Provenance length bound (in characters) applied by the shell to an image's `label`.
 pub const MAX_LABEL_CHARS: usize = 128;
 
 /// Default end-to-end client timeout for submitting a quote.
-pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// An image attached to an external quote submission.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,14 +118,29 @@ pub enum QuoteRequest {
     },
 }
 
+/// Reason category for a [`QuoteReply::Error`] refusal from the shell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuoteErrorKind {
+    /// The quote request or one of its images was invalid.
+    #[default]
+    Invalid,
+    /// The shell could not accept the quote right now (locked, busy, timed out, or shutting down).
+    Unavailable,
+}
+
 /// Reply returned by the shell's quote intake socket.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case", deny_unknown_fields)]
 pub enum QuoteReply {
     /// The shell accepted the quote and opened the floating Quote popover.
     Ok,
-    /// The shell refused the quote with a human-readable explanation.
-    Error { message: String },
+    /// The shell refused the quote with a typed category and human-readable explanation.
+    Error {
+        #[serde(default)]
+        kind: QuoteErrorKind,
+        message: String,
+    },
 }
 
 /// Failure category returned by [`submit_to`].
@@ -136,13 +151,13 @@ pub enum QuoteSubmitError {
     /// Socket connection, handshake, or frame I/O failed.
     Transport(String),
     /// The shell received the request and explicitly refused it.
-    Rejected(String),
+    Rejected { kind: QuoteErrorKind, message: String },
 }
 
 impl fmt::Display for QuoteSubmitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Validation(msg) | Self::Transport(msg) | Self::Rejected(msg) => f.write_str(msg),
+            Self::Validation(msg) | Self::Transport(msg) | Self::Rejected { message: msg, .. } => f.write_str(msg),
         }
     }
 }
@@ -248,7 +263,7 @@ pub fn submit_to(path: &Path, request: &QuoteRequest, timeout: Duration) -> Resu
         .map_err(|e| QuoteSubmitError::Transport(format!("Failed to read quote reply: {e}")))?;
     match reply {
         QuoteReply::Ok => Ok(()),
-        QuoteReply::Error { message } => Err(QuoteSubmitError::Rejected(message)),
+        QuoteReply::Error { kind, message } => Err(QuoteSubmitError::Rejected { kind, message }),
     }
 }
 
@@ -298,10 +313,18 @@ mod tests {
         assert_eq!(serde_json::to_value(QuoteReply::Ok).unwrap(), json!({"reply": "ok"}));
         assert_eq!(
             serde_json::to_value(QuoteReply::Error {
+                kind: QuoteErrorKind::Unavailable,
                 message: "Desktop is locked".into()
             })
             .unwrap(),
-            json!({"reply": "error", "message": "Desktop is locked"})
+            json!({"reply": "error", "kind": "unavailable", "message": "Desktop is locked"})
+        );
+        assert_eq!(
+            serde_json::from_value::<QuoteReply>(json!({"reply": "error", "message": "Bad image"})).unwrap(),
+            QuoteReply::Error {
+                kind: QuoteErrorKind::Invalid,
+                message: "Bad image".into(),
+            }
         );
 
         for bad in [

@@ -36,14 +36,20 @@ function registerMenu() {
 chrome.runtime.onInstalled.addListener(registerMenu);
 chrome.runtime.onStartup.addListener(registerMenu);
 
+let badgeClearTimer = null;
+
 function flashErrorBadge(message) {
   console.warn("CrowbarOS Quote:", message);
   if (!chrome.action) return;
   try {
+    if (badgeClearTimer !== null) {
+      clearTimeout(badgeClearTimer);
+    }
     chrome.action.setBadgeBackgroundColor({ color: "#c93b3b" });
     chrome.action.setBadgeText({ text: "!" });
     chrome.action.setTitle({ title: `CrowbarOS Quote: ${message}` });
-    setTimeout(() => {
+    badgeClearTimer = setTimeout(() => {
+      badgeClearTimer = null;
       try {
         chrome.action.setBadgeText({ text: "" });
         chrome.action.setTitle({ title: "CrowbarOS Quote" });
@@ -219,7 +225,12 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   );
   const images = resolved.filter(Boolean).slice(0, MAX_IMAGES);
 
-  if (!text && images.length === 0) return;
+  if (!text && images.length === 0) {
+    if (candidates.length > 0) {
+      flashErrorBadge("Could not capture image");
+    }
+    return;
+  }
 
   const metadata = { app: detectBrowserApp() };
   const topFrame = info.frameId === undefined || info.frameId === 0;

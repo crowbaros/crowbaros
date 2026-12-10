@@ -6656,6 +6656,22 @@ fn global_quotes_assign_unique_image_ids_refuse_over_six_images_guard_deleted_th
         ..Default::default()
     };
     assert_eq!(dir_source.card_label(), "Files · docs");
+
+    let long_url = format!(
+        "https://example.org/docs/{}/reference?section=quote-intake&tab=full#heading-provenance",
+        "segment-".repeat(24)
+    );
+    let long_title = "Very Long Documentation Page Title Describing Global Quote Provenance Without Losing Context In The Agent Header";
+    let long_url_source = QuoteSource {
+        app_id: Some("google-chrome".into()),
+        title: Some(long_title.into()),
+        url: Some(long_url.clone()),
+        ..Default::default()
+    };
+    assert!(long_url_source.card_label().chars().count() <= 64);
+    let long_header = long_url_source.markdown_header().unwrap();
+    assert!(long_header.contains(&long_url), "{long_header}");
+    assert!(long_header.contains(long_title), "{long_header}");
 }
 
 #[test]
