@@ -10,8 +10,8 @@ use super::serde_helpers::{
     deserialize_double_option, deserialize_lenient_context, deserialize_lenient_vec, is_false,
 };
 use super::thread::{
-    ActWire, DirListing, ImageAttachmentWire, NoteWire, QueuedWire, RequestWire, ResumedWire, SendImage, SteerWire,
-    SubagentEventWire, ThreadSummary, WaitWire,
+    ActWire, DirListing, DocumentAttachmentWire, ImageAttachmentWire, NoteWire, QueuedWire, RequestWire, ResumedWire,
+    SendDocument, SendImage, SteerWire, SubagentEventWire, ThreadSummary, WaitWire,
 };
 use super::words::{ErrorCode, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -50,6 +50,8 @@ pub enum ClientRequest {
         shares: Vec<SendShare>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<SendImage>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        documents: Vec<SendDocument>,
     },
     ReadAttachment {
         thread: String,
@@ -537,6 +539,12 @@ pub enum Event {
             deserialize_with = "deserialize_lenient_vec"
         )]
         images: Vec<ImageAttachmentWire>,
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deserialize_lenient_vec"
+        )]
+        documents: Vec<DocumentAttachmentWire>,
     },
     TurnContext {
         thread: String,

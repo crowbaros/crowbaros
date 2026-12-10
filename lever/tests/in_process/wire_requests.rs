@@ -119,6 +119,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             effort: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
         },
         ClientRequest::ReadAttachment {
             thread: thread(),

@@ -22,6 +22,8 @@ image = { workspace = true, features = ["png"] }
 libc = { workspace = true }
 resvg = { workspace = true }
 serde_json = { workspace = true }
+zbus = { workspace = true, features = ["async-io"] }
+zvariant = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

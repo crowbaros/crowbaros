@@ -78,6 +78,7 @@ pub(super) enum ShellEffect {
     LaunchSettings {
         page: Option<String>,
     },
+    OpenFile(String),
     Copy(String),
     AgentKeyboard(bool),
     SyncMarkOverlay,
@@ -153,6 +154,7 @@ pub(super) fn classify_effect(effect: AgentEffect) -> RoutedEffect {
         })),
         AgentEffect::LaunchSignIn => RoutedEffect::Shell(Box::new(ShellEffect::LaunchSignIn)),
         AgentEffect::LaunchSettings { page } => RoutedEffect::Shell(Box::new(ShellEffect::LaunchSettings { page })),
+        AgentEffect::OpenFile(path) => RoutedEffect::Shell(Box::new(ShellEffect::OpenFile(path))),
         AgentEffect::Copy(text) => RoutedEffect::Shell(Box::new(ShellEffect::Copy(text))),
         AgentEffect::AgentKeyboard(to_surface) => RoutedEffect::Shell(Box::new(ShellEffect::AgentKeyboard(to_surface))),
         AgentEffect::SyncMarkOverlay => RoutedEffect::Shell(Box::new(ShellEffect::SyncMarkOverlay)),
@@ -518,6 +520,15 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
                 (m.launcher_client.clone(), m.compositor.clone(), m.tx.carrying())
             };
             launcher.launch_lever_settings(page.as_deref(), compositor, tx);
+            false
+        }
+        ShellEffect::OpenFile(path) => {
+            let launcher = model.read(cx).launcher_client.clone();
+            std::thread::spawn(move || {
+                if let Err(err) = launcher.open_file(std::path::Path::new(&path)) {
+                    log::warn!("Opening document '{path}' failed: {err}");
+                }
+            });
             false
         }
         ShellEffect::Copy(text) => {

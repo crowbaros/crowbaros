@@ -12,6 +12,7 @@
 //! (`list_open`), Up, Down, Tab, and Escape pass through to whoever holds it,
 //! and Left and Right too while the list has a rail (`rail_open`).
 
+use std::io::Read as _;
 use std::ops::Range;
 
 use crowbar_ui::TextBuffer;
@@ -47,6 +48,90 @@ const TEXT_SIZE: f32 = 14.;
 const LINE_HEIGHT: f32 = 22.;
 /// The most lines the box grows to before it scrolls.
 pub(crate) const MAX_LINES: usize = 8;
+const MAX_PASTE_TEXT_BYTES: usize = 256 * 1024;
+const MENU_WIDTH: f32 = 172.;
+const MENU_ITEM_HEIGHT: f32 = 28.;
+const MENU_PAD: f32 = 5.;
+const MENU_EDGE: f32 = 8.;
+const MENU_ITEM_COUNT: usize = 4;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ComposerEvent {
+    PasteRequested,
+}
+
+impl EventEmitter<ComposerEvent> for Composer {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ContextMenuItems {
+    can_cut: bool,
+    can_copy: bool,
+    can_paste: bool,
+    can_select_all: bool,
+}
+
+impl ContextMenuItems {
+    fn for_buffer(state: &TextBuffer, can_paste: bool) -> Self {
+        let has_selection = !state.selected_range().is_empty();
+        Self {
+            can_cut: has_selection,
+            can_copy: has_selection,
+            can_paste,
+            can_select_all: !state.is_empty(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ContextMenuState {
+    position: Point<Pixels>,
+    items: ContextMenuItems,
+}
+
+fn place_context_menu(anchor: (f32, f32), viewport: (f32, f32)) -> (f32, f32) {
+    let menu_h = MENU_PAD * 2. + MENU_ITEM_COUNT as f32 * MENU_ITEM_HEIGHT;
+    let max_x = (viewport.0 - MENU_WIDTH - MENU_EDGE).max(MENU_EDGE);
+    let max_y = (viewport.1 - menu_h - MENU_EDGE).max(MENU_EDGE);
+    let x = anchor.0.clamp(MENU_EDGE, max_x);
+    let y = if anchor.1 + menu_h + MENU_EDGE <= viewport.1 {
+        anchor.1.max(MENU_EDGE)
+    } else {
+        (anchor.1 - menu_h).clamp(MENU_EDGE, max_y)
+    };
+    (x, y)
+}
+
+fn clipboard_has_pasteable_content(accepts_attachments: bool, cx: &App) -> bool {
+    if let Some(offered) = cx.clipboard_mime_types() {
+        let refs: Vec<&str> = offered.iter().map(String::as_str).collect();
+        return if accepts_attachments {
+            matches!(
+                crate::composer_attachments::select_paste_mime(&refs),
+                Some((_, kind)) if !matches!(kind, crate::composer_attachments::ClipboardOfferKind::UnsupportedImage)
+            )
+        } else {
+            crate::composer_attachments::select_text_mime(&refs).is_some()
+        };
+    }
+    cx.read_from_clipboard().is_some_and(|item| {
+        item.text().is_some_and(|t| !t.is_empty())
+            || (accepts_attachments
+                && item
+                    .entries()
+                    .iter()
+                    .any(|entry| matches!(entry, ClipboardEntry::Image(_))))
+    })
+}
+
+fn read_text_stream_bounded(mut reader: Box<dyn std::io::Read + Send>) -> Option<String> {
+    let mut buf = Vec::new();
+    let _ = reader.by_ref().take(MAX_PASTE_TEXT_BYTES as u64).read_to_end(&mut buf);
+    if buf.is_empty() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    (!text.is_empty()).then_some(text)
+}
 
 /// Where the box's text was last laid out: each line the person typed, as
 /// the rows it wrapped to.
@@ -133,6 +218,8 @@ pub(crate) struct Composer {
     pub(crate) rail_open: bool,
     /// When true, Tab does not move focus out of this composer (used in modal popovers).
     pub(crate) trap_tab: bool,
+    /// When true, Paste emits [`ComposerEvent::PasteRequested`] so the surface handles files, images, and text.
+    pub(crate) paste_accepts_attachments: bool,
     focus_handle: FocusHandle,
     state: TextBuffer,
     laid: Laid,
@@ -144,6 +231,7 @@ pub(crate) struct Composer {
     /// Where Up and Down keep the caret, across rows of other lengths.
     goal_x: Option<Pixels>,
     is_selecting: bool,
+    context_menu: Option<ContextMenuState>,
 }
 
 impl Composer {
@@ -153,6 +241,7 @@ impl Composer {
             list_open: false,
             rail_open: false,
             trap_tab: false,
+            paste_accepts_attachments: false,
             focus_handle: cx.focus_handle(),
             state: TextBuffer::new_multiline(placeholder, max_len),
             laid: Laid::default(),
@@ -161,6 +250,25 @@ impl Composer {
             manual_scroll: false,
             goal_x: None,
             is_selecting: false,
+            context_menu: None,
+        }
+    }
+
+    pub(crate) fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.state.paste_text(text) {
+            self.goal_x = None;
+            self.manual_scroll = false;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn has_context_menu(&self) -> bool {
+        self.context_menu.is_some()
+    }
+
+    pub(crate) fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
         }
     }
 
@@ -340,32 +448,228 @@ impl Composer {
     }
 
     fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
         cx.propagate();
     }
 
-    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-            && self.state.paste_text(&text)
-        {
-            self.goal_x = None;
-            self.manual_scroll = false;
-            cx.notify();
+    fn trigger_paste(&mut self, cx: &mut Context<Self>) {
+        if self.paste_accepts_attachments {
+            cx.emit(ComposerEvent::PasteRequested);
+            return;
+        }
+        if let Some(offered) = cx.clipboard_mime_types() {
+            let refs: Vec<&str> = offered.iter().map(String::as_str).collect();
+            if let Some(mime) = crate::composer_attachments::select_text_mime(&refs)
+                && let Some((owned, reader)) = cx.open_clipboard_mime(mime)
+            {
+                if owned {
+                    if let Some(text) = read_text_stream_bounded(reader) {
+                        self.paste_text(&text, cx);
+                    }
+                } else {
+                    let read_task = cx
+                        .background_executor()
+                        .spawn(async move { read_text_stream_bounded(reader) });
+                    cx.spawn(async move |this, cx| {
+                        if let Some(text) = read_task.await {
+                            let _ = this.update(cx, |composer, cx| composer.paste_text(&text, cx));
+                        }
+                    })
+                    .detach();
+                }
+            }
+            return;
+        }
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.paste_text(&text, cx);
         }
     }
 
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+        self.trigger_paste(cx);
+    }
+
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
         if let Some(text) = self.state.copy_selection() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
+        let closed = self.context_menu.take().is_some();
         if let Some(text) = self.state.cut_selection() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.goal_x = None;
             self.manual_scroll = false;
             cx.notify();
+        } else if closed {
+            cx.notify();
         }
+    }
+
+    fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        window.focus(&self.focus_handle, cx);
+        let can_paste = clipboard_has_pasteable_content(self.paste_accepts_attachments, cx);
+        self.context_menu = Some(ContextMenuState {
+            position: event.position,
+            items: ContextMenuItems::for_buffer(&self.state, can_paste),
+        });
+        cx.notify();
+    }
+
+    /// Renders the composer's right-click menu and full-window dismiss backdrop when open.
+    /// Must be attached at the window root so coordinates and backdrop span the full viewport.
+    pub(crate) fn context_menu_overlay(entity: &Entity<Self>, window: &Window, cx: &App) -> Option<Deferred> {
+        let state = entity.read(cx);
+        let menu = state.context_menu?;
+        let p = state.palette;
+        let viewport = window.viewport_size();
+        let (left, top) = place_context_menu(
+            (menu.position.x.into(), menu.position.y.into()),
+            (viewport.width.into(), viewport.height.into()),
+        );
+        let hover_bg = if p.is_dark() {
+            crowbar_theme::mix(p.canvas, p.surface, 0.7)
+        } else {
+            p.surface
+        };
+        let shadow = vec![BoxShadow {
+            color: hsla(0., 0., 0., if p.is_dark() { 0.44 } else { 0.14 }),
+            offset: point(px(0.), px(6.)),
+            blur_radius: px(18.),
+            spread_radius: px(-2.),
+            inset: false,
+        }];
+
+        #[derive(Clone, Copy)]
+        enum MenuAction {
+            Cut,
+            Copy,
+            Paste,
+            SelectAll,
+        }
+
+        let row = |id: &'static str, label: &'static str, shortcut: &'static str, enabled: bool, action: MenuAction| {
+            let mut item = div()
+                .id(id)
+                .role(Role::MenuItem)
+                .w_full()
+                .h(px(MENU_ITEM_HEIGHT))
+                .px(px(10.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(px(13.))
+                .child(div().child(label))
+                .child(div().text_size(px(11.)).text_color(rgb(p.muted)).child(shortcut));
+            if enabled {
+                let target = entity.clone();
+                item = item
+                    .text_color(rgb(p.text))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(hover_bg)))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        target.update(cx, |this, cx| {
+                            this.context_menu = None;
+                            window.focus(&this.focus_handle, cx);
+                            match action {
+                                MenuAction::Cut => this.cut(&Cut, window, cx),
+                                MenuAction::Copy => this.copy(&Copy, window, cx),
+                                MenuAction::Paste => this.paste(&Paste, window, cx),
+                                MenuAction::SelectAll => this.select_all(&SelectAll, window, cx),
+                            }
+                            cx.notify();
+                        });
+                    });
+            } else {
+                item = item
+                    .text_color(rgb(p.muted))
+                    .opacity(0.55)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            }
+            item
+        };
+
+        let panel = div()
+            .id("composer-context-menu")
+            .role(Role::Menu)
+            .aria_label("Text editing")
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(MENU_WIDTH))
+            .p(px(MENU_PAD))
+            .rounded(px(10.))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .shadow(shadow)
+            .flex()
+            .flex_col()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(row(
+                "composer-menu-cut",
+                "Cut",
+                "Ctrl+X",
+                menu.items.can_cut,
+                MenuAction::Cut,
+            ))
+            .child(row(
+                "composer-menu-copy",
+                "Copy",
+                "Ctrl+C",
+                menu.items.can_copy,
+                MenuAction::Copy,
+            ))
+            .child(row(
+                "composer-menu-paste",
+                "Paste",
+                "Ctrl+V",
+                menu.items.can_paste,
+                MenuAction::Paste,
+            ))
+            .child(row(
+                "composer-menu-select-all",
+                "Select All",
+                "Ctrl+A",
+                menu.items.can_select_all,
+                MenuAction::SelectAll,
+            ));
+
+        let dismiss_left = entity.clone();
+        let dismiss_right = entity.clone();
+        Some(
+            deferred(
+                div()
+                    .id("composer-context-menu-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        dismiss_left.update(cx, Self::close_context_menu);
+                    })
+                    .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                        cx.stop_propagation();
+                        dismiss_right.update(cx, Self::close_context_menu);
+                    })
+                    .child(panel),
+            )
+            .with_priority(4),
+        )
     }
 
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
@@ -381,6 +685,7 @@ impl Composer {
     }
 
     fn on_mouse_down(&mut self, event: &MouseDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu = None;
         self.is_selecting = true;
         self.goal_x = None;
         if event.modifiers.shift {
@@ -765,6 +1070,7 @@ impl Render for Composer {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -814,8 +1120,56 @@ pub(crate) fn bind(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        ContextMenuItems, MENU_EDGE, MENU_ITEM_COUNT, MENU_ITEM_HEIGHT, MENU_PAD, MENU_WIDTH, place_context_menu,
+    };
     use crowbar_ui::TextBuffer;
     use crowbar_ui::text_input::ime;
+
+    #[test]
+    fn context_menu_enables_only_applicable_actions() {
+        let mut buf = TextBuffer::new_multiline("", 64);
+        assert_eq!(
+            ContextMenuItems::for_buffer(&buf, false),
+            ContextMenuItems {
+                can_cut: false,
+                can_copy: false,
+                can_paste: false,
+                can_select_all: false,
+            }
+        );
+        buf.set_text("hello world");
+        assert_eq!(
+            ContextMenuItems::for_buffer(&buf, true),
+            ContextMenuItems {
+                can_cut: false,
+                can_copy: false,
+                can_paste: true,
+                can_select_all: true,
+            }
+        );
+        buf.select_all();
+        assert_eq!(
+            ContextMenuItems::for_buffer(&buf, false),
+            ContextMenuItems {
+                can_cut: true,
+                can_copy: true,
+                can_paste: false,
+                can_select_all: true,
+            }
+        );
+    }
+
+    #[test]
+    fn context_menu_clamps_within_viewport() {
+        let menu_h = MENU_PAD * 2. + MENU_ITEM_COUNT as f32 * MENU_ITEM_HEIGHT;
+        let (x, y) = place_context_menu((390., 290.), (400., 300.));
+        assert!(x + MENU_WIDTH + MENU_EDGE <= 400.1);
+        assert!(y >= MENU_EDGE && y + menu_h + MENU_EDGE <= 300.1);
+
+        let (x2, y2) = place_context_menu((20., 40.), (400., 300.));
+        assert_eq!((x2, y2), (20., 40.));
+    }
 
     #[test]
     fn oversized_paste_truncates_on_utf8_boundary_and_reports_inserted_bytes() {

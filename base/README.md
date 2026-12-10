@@ -339,7 +339,11 @@ says. Nothing in the desktop runs as root to start an app.
 - The launcher, `crowbar-launcher`, binds the shell's socket as root in a directory
   root owns, so no app can take its place, and then becomes the person's
   account with its groups. It starts a desktop entry (with optional file or
-  link arguments) when the shell asks on `/run/crowbar-launch/socket`, which
+  link arguments), opens local files in the person's default app (`open_file`),
+  runs the desktop file chooser portal (`pick_files`) on a detached thread, and
+  inspects private attachment paths (`inspect_attachment`, returning metadata
+  only for documents and magic-verified image bytes for real image files) when
+  the shell asks on `/run/crowbar-launch/socket`, which
   takes requests from the shell's UID alone, and also listens on
   `/run/user/1003/crowbar-launcher/socket` (`0700` directory, `0600` socket,
   person's UID alone, `launch` only) so `crowbar apps start` starts the

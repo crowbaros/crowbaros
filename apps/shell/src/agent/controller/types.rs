@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+use std::collections::HashSet;
+
 use super::super::types::{AgentCommand, Mark, Request, RequestQuestion, ShareRequest, human_app_name};
 use crate::agent::slash::Run;
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, Snapshot};
@@ -418,7 +420,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
     out
 }
 
-/// One PNG image staged inside a quote card before sending to Lever.
+/// One PNG image staged inside a quote card or composer draft before sending to Lever.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StagedImage {
     pub(crate) id: u64,
@@ -427,6 +429,27 @@ pub(crate) struct StagedImage {
     pub(crate) height: u32,
     pub(crate) label: Option<String>,
     pub(crate) data_base64: String,
+    pub(crate) source_path: Option<String>,
+}
+
+/// One local document staged in the composer attachment strip before sending to Lever.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StagedDocument {
+    pub(crate) id: u64,
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) canonical_path: String,
+    pub(crate) size: Option<u64>,
+}
+
+/// Snapshot of already-staged attachment counts, source paths, and labels for worker intake.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct IntakeContext {
+    pub(crate) existing_image_count: usize,
+    pub(crate) existing_document_count: usize,
+    pub(crate) existing_image_paths: HashSet<String>,
+    pub(crate) existing_document_paths: HashSet<String>,
+    pub(crate) existing_image_labels: Vec<String>,
 }
 
 /// Destination for a global quote staged from outside the drawer.
@@ -691,6 +714,23 @@ pub(crate) enum AgentIntent {
     RemoveQuote(u64),
     /// Remove all staged quote cards from the current thread.
     ClearQuotes,
+    /// Stage pasted or picked images and documents into `target_key` (or current draft).
+    StageAttachments {
+        target_key: String,
+        images: Vec<StagedImage>,
+        documents: Vec<StagedDocument>,
+        notice: Option<String>,
+    },
+    /// Remove a single staged draft image chip from the current thread.
+    RemoveStagedImage(u64),
+    /// Remove a single staged draft document chip from the current thread.
+    RemoveStagedDocument(u64),
+    /// Remove all staged draft images and documents from the current thread.
+    ClearAttachments,
+    /// Dismiss any inline attachment notice banner.
+    DismissAttachmentNotice,
+    /// Open a local or snapshotted document in the default desktop app via launcher service.
+    OpenDocument(String),
 }
 
 /// What the shell asks of Fulcrum for YOLO mode and a thread's root
@@ -756,6 +796,8 @@ pub(crate) enum AgentEffect {
     LaunchSettings {
         page: Option<String>,
     },
+    /// Opens a local file path in the default desktop app via the launcher service.
+    OpenFile(String),
     /// Puts text on the person's clipboard.
     Copy(String),
     AgentKeyboard(bool),

@@ -29,9 +29,46 @@ pub(crate) struct QuotePopoverState {
     pub(crate) anchor: Option<Bounds<Pixels>>,
 }
 
+/// Source for one image inside the full-size lightbox carousel.
+#[derive(Clone)]
+pub(crate) enum LightboxSource {
+    Staged(crate::agent::StagedImage),
+    Attachment {
+        thread: String,
+        attachment: crate::agent::ImageAttachmentWire,
+    },
+}
+
+impl LightboxSource {
+    pub(crate) fn title(&self) -> Option<String> {
+        match self {
+            Self::Staged(img) => img.label.clone(),
+            Self::Attachment { attachment, .. } => attachment.label.clone(),
+        }
+    }
+
+    pub(crate) fn attachment_id(&self) -> Option<&str> {
+        match self {
+            Self::Staged(_) => None,
+            Self::Attachment { attachment, .. } => Some(attachment.id.as_str()),
+        }
+    }
+}
+
+/// Computes the next clamped lightbox index when stepping by `delta` (`-1` or `+1`).
+pub(crate) fn step_lightbox_index(index: usize, len: usize, delta: isize) -> usize {
+    if len <= 1 {
+        return 0;
+    }
+    let next = (index as isize + delta).clamp(0, (len - 1) as isize);
+    next as usize
+}
+
 /// Open state of the in-shell full-size image lightbox.
 #[derive(Clone)]
 pub(crate) struct LightboxState {
+    pub(crate) items: Vec<LightboxSource>,
+    pub(crate) index: usize,
     pub(crate) title: Option<String>,
     pub(crate) attachment_id: Option<String>,
     pub(crate) image: Option<Arc<RenderImage>>,
@@ -110,6 +147,7 @@ pub(crate) struct QuoteSelection {
     pub(crate) comment_input: Entity<Composer>,
     pub(crate) thumb_cache: RefCell<HashMap<String, Arc<RenderImage>>>,
     pub(crate) lightbox: Option<LightboxState>,
+    pub(crate) file_picker_open: bool,
     _comment_sub: Subscription,
 }
 
@@ -134,6 +172,7 @@ impl QuoteSelection {
             comment_input,
             thumb_cache: RefCell::new(HashMap::new()),
             lightbox: None,
+            file_picker_open: false,
             _comment_sub: comment_sub,
         }
     }
@@ -1798,5 +1837,17 @@ mod tests {
             extracted.markdown,
             "Intro\n\n|  | Option A |\n| --- | --- |\n|  | a \\| b |\n\n| X | Y |"
         );
+    }
+
+    #[test]
+    fn step_lightbox_index_clamps_to_bounds() {
+        assert_eq!(super::step_lightbox_index(0, 0, 1), 0);
+        assert_eq!(super::step_lightbox_index(0, 1, 1), 0);
+        assert_eq!(super::step_lightbox_index(0, 1, -1), 0);
+        assert_eq!(super::step_lightbox_index(0, 3, -1), 0);
+        assert_eq!(super::step_lightbox_index(0, 3, 1), 1);
+        assert_eq!(super::step_lightbox_index(1, 3, 1), 2);
+        assert_eq!(super::step_lightbox_index(2, 3, 1), 2);
+        assert_eq!(super::step_lightbox_index(2, 3, -1), 1);
     }
 }

@@ -213,7 +213,10 @@ that takes no other program's word for who is asking.
   identity is offered which global.
 - **The shell is apart from the person.** It cannot read or write the
   person's home, so the launcher service, which runs as the person, saves and
-  reads the person's settings for it ([ADR 0071][adr-0071]). The root helper
+  reads the person's settings for it ([ADR 0071][adr-0071]), opens files in
+  their default app, runs the file chooser portal, and inspects private
+  attachment paths (metadata only for documents, magic-verified bytes for real
+  images). The root helper
   refuses the shell's account, so the shell reaches power acts through the
   launcher service.
 - **The Model is not part of what CrowbarOS trusts.**

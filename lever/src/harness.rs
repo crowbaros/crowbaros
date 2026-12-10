@@ -112,6 +112,12 @@ pub struct HarnessCapabilities {
     pub supports_delete_session: bool,
     /// Whether the harness accepts native image blocks (`ContentBlock::Image`) in prompts.
     pub supports_prompt_images: bool,
+    /// Whether the harness accepts native document blocks in prompts.
+    pub supports_prompt_documents: bool,
+    /// Whether the harness accepts ACP embedded resource blocks (`promptCapabilities.embeddedContext`).
+    pub supports_embedded_context: bool,
+    /// Whether the harness accepts ACP resource link blocks (`ContentBlock::ResourceLink`).
+    pub supports_resource_links: bool,
     /// Whether sending a parent prompt while a subagent has a waiting request
     /// strands that request, requiring Lever to hold prompts until answered.
     pub holds_prompt_during_subagent_request: bool,
@@ -122,6 +128,22 @@ pub struct HarnessCapabilities {
 pub struct PromptImage {
     pub mime_type: String,
     pub data_base64: String,
+}
+
+/// Persisted document attachment delivered with a prompt or steer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptDocument {
+    pub name: String,
+    pub mime_type: String,
+    pub size: u64,
+    pub path: PathBuf,
+}
+
+/// Attached images and documents passed to a harness on prompt or steer delivery.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PromptAttachments<'a> {
+    pub images: &'a [PromptImage],
+    pub documents: &'a [PromptDocument],
 }
 
 /// One Model option offered by a harness.
@@ -538,7 +560,7 @@ pub trait Harness {
         turn: u64,
         session_id: &str,
         context: Option<&str>,
-        images: &[PromptImage],
+        attachments: PromptAttachments<'_>,
         text: &str,
     );
     /// Whether `session_id` can accept a steering request right now. Checked
@@ -556,7 +578,7 @@ pub trait Harness {
         steer: u64,
         session_id: &str,
         context: Option<&str>,
-        images: &[PromptImage],
+        attachments: PromptAttachments<'_>,
         text: &str,
     );
     /// Requests cancellation of an active turn or subagent session.

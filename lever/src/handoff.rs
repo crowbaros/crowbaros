@@ -225,6 +225,37 @@ fn format_handoff_images(
         .collect()
 }
 
+fn format_handoff_documents(
+    documents: &[crowbar_protocol::lever::DocumentAttachmentWire],
+    attachments_dir: Option<&std::path::Path>,
+) -> Vec<String> {
+    documents
+        .iter()
+        .map(|doc| {
+            let line = match attachments_dir
+                .and_then(|dir| crate::attachments::document_snapshot_path(dir, &doc.id, &doc.name))
+            {
+                Some(path) => {
+                    crate::attachments::format_attached_document_path(&doc.name, &doc.mime_type, doc.size, &path)
+                }
+                None => match doc.path.as_deref() {
+                    Some(path) if !path.is_empty() => crate::attachments::format_attached_document_path(
+                        &doc.name,
+                        &doc.mime_type,
+                        doc.size,
+                        std::path::Path::new(path),
+                    ),
+                    _ => format!(
+                        "[Attached document ({}, {}, {} bytes)]",
+                        doc.name, doc.mime_type, doc.size
+                    ),
+                },
+            };
+            neutralize_tags(&line)
+        })
+        .collect()
+}
+
 fn format_turn_parts(
     turn: &TurnRecord,
     max_prompt_bytes: Option<usize>,
@@ -241,10 +272,17 @@ fn format_turn_parts(
             None => text,
         };
         head.push(format!("Person: {text}"));
+    } else if !turn.images.is_empty() && !turn.documents.is_empty() {
+        head.push("Person: (attached files)".to_string());
     } else if !turn.images.is_empty() {
         head.push("Person: (attached image)".to_string());
+    } else if !turn.documents.is_empty() {
+        head.push("Person: (attached document)".to_string());
     }
     for line in format_handoff_images(&turn.images, attachments_dir) {
+        head.push(line);
+    }
+    for line in format_handoff_documents(&turn.documents, attachments_dir) {
         head.push(line);
     }
     for steer in &turn.steered {
@@ -255,10 +293,17 @@ fn format_turn_parts(
                 None => text,
             };
             head.push(format!("Person (steered): {text}"));
+        } else if !steer.images.is_empty() && !steer.documents.is_empty() {
+            head.push("Person (steered): (attached files)".to_string());
         } else if !steer.images.is_empty() {
             head.push("Person (steered): (attached image)".to_string());
+        } else if !steer.documents.is_empty() {
+            head.push("Person (steered): (attached document)".to_string());
         }
         for line in format_handoff_images(&steer.images, attachments_dir) {
+            head.push(line);
+        }
+        for line in format_handoff_documents(&steer.documents, attachments_dir) {
             head.push(line);
         }
     }
@@ -432,6 +477,7 @@ mod tests {
             context: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
             answer: answer.to_string(),
             state: TurnState::Done,
             error: None,
@@ -488,6 +534,7 @@ mod tests {
             context: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
             at: 5,
         });
         let t2 = sample_turn(2, "Make this a project", "Created ~/Projects/notes.");
@@ -700,6 +747,48 @@ mod tests {
         assert!(rendered.contains("chart.png"), "{rendered}");
         assert!(
             rendered.contains("/tmp/lever/attachments/t-1/img-abc123.png"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn handoff_preserves_document_attachment_paths_for_document_only_turns_and_steers() {
+        let mut t1 = sample_turn(1, "", "I reviewed the PDF.");
+        t1.documents.push(crowbar_protocol::lever::DocumentAttachmentWire {
+            id: "doc-abc123".into(),
+            name: "spec.pdf".into(),
+            mime_type: "application/pdf".into(),
+            size: 2048,
+            path: None,
+        });
+        t1.steered.push(crate::store::SteerRecord {
+            text: String::new(),
+            at: 10,
+            context: None,
+            shares: Vec::new(),
+            images: Vec::new(),
+            documents: vec![crowbar_protocol::lever::DocumentAttachmentWire {
+                id: "doc-def456".into(),
+                name: "data.csv".into(),
+                mime_type: "text/csv".into(),
+                size: 512,
+                path: None,
+            }],
+        });
+        let rec = sample_record(vec![t1]);
+        let dir = std::path::Path::new("/tmp/lever/attachments/t-1");
+        let rendered =
+            render_thread_handoff_at(&rec, "/home/person/Projects/demo", None, MAX_HANDOFF_BYTES, Some(dir)).unwrap();
+        assert!(rendered.contains("Person: (attached document)"), "{rendered}");
+        assert!(rendered.contains("Person (steered): (attached document)"), "{rendered}");
+        assert!(rendered.contains("spec.pdf"), "{rendered}");
+        assert!(
+            rendered.contains("/tmp/lever/attachments/t-1/doc-abc123.pdf"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("data.csv"), "{rendered}");
+        assert!(
+            rendered.contains("/tmp/lever/attachments/t-1/doc-def456.csv"),
             "{rendered}"
         );
     }

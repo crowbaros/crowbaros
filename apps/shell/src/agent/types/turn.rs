@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use super::formatting::format_context_summary;
 use super::requests::{Request, RequestState, RequestView, ShareRequest, format_share_audit_line, window_short_label};
-use super::{DesktopContext, ImageAttachmentWire, QueuedState, ShareAudit, SubagentMessage};
+use super::{DesktopContext, DocumentAttachmentWire, ImageAttachmentWire, QueuedState, ShareAudit, SubagentMessage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -371,6 +371,8 @@ pub(crate) struct Turn {
     pub(crate) shares: Vec<ShareAudit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) images: Vec<ImageAttachmentWire>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) documents: Vec<DocumentAttachmentWire>,
     pub(crate) acts: Vec<Act>,
     pub(crate) notes: Vec<Note>,
     pub(crate) requests: Vec<Request>,
@@ -417,6 +419,8 @@ pub(crate) struct Queued {
     pub(crate) state: QueuedState,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) images: Vec<ImageAttachmentWire>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) documents: Vec<DocumentAttachmentWire>,
 }
 
 /// A message the harness took into a turn under way.
@@ -432,6 +436,8 @@ pub(crate) struct Steer {
     pub(crate) shares: Vec<ShareAudit>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) images: Vec<ImageAttachmentWire>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) documents: Vec<DocumentAttachmentWire>,
 }
 
 /// A piece of a turn's answer as it shows: the answer's own words, or a

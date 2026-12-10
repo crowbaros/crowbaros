@@ -285,6 +285,7 @@ pub(crate) struct AgentSurface {
     pub(crate) frame: Rc<RefCell<ControlFrame>>,
     pub(crate) quotes: selection::QuoteSelection,
     _input_sub: Subscription,
+    _input_events_sub: Subscription,
     _project_name_sub: Subscription,
     _project_folder_sub: Subscription,
     _release_sub: Subscription,
@@ -306,6 +307,7 @@ impl AgentSurface {
         let input = cx.new(|cx| {
             let mut composer = Composer::new(initial_placeholder, 16384, cx);
             composer.palette = palette;
+            composer.paste_accepts_attachments = true;
             composer
         });
         let quotes = selection::QuoteSelection::new(palette, cx);
@@ -399,6 +401,12 @@ impl AgentSurface {
                 .update(cx, |m, _| m.agent.handle_intent(AgentIntent::DraftChanged(text)));
             this.apply_effects(effects, None, cx);
         });
+        let input_events_sub = cx.subscribe(
+            &input,
+            |this, _, event: &crate::composer::ComposerEvent, cx| match event {
+                crate::composer::ComposerEvent::PasteRequested => this.handle_composer_paste(cx),
+            },
+        );
         let project_name_sub = cx.observe(&project_name_input, |this, name_input, cx| {
             let name = name_input.read(cx).text().to_string();
             let effects = this
@@ -479,6 +487,7 @@ impl AgentSurface {
             frame: Rc::new(RefCell::new(ControlFrame::default())),
             quotes,
             _input_sub: input_sub,
+            _input_events_sub: input_events_sub,
             _project_name_sub: project_name_sub,
             _project_folder_sub: project_folder_sub,
             _release_sub: release_sub,
@@ -1254,56 +1263,394 @@ impl AgentSurface {
         }
     }
 
-    pub(crate) fn open_lightbox_staged(
+    fn apply_intake_outcome(
         &mut self,
-        image: &agent::StagedImage,
+        target_key: String,
+        outcome: crate::composer_attachments::IntakeOutcome,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if outcome.images.is_empty() && outcome.documents.is_empty() && outcome.notice.is_none() {
+            return;
+        }
+        let effects = self.model.update(cx, |m, _| {
+            m.agent.handle_intent(AgentIntent::StageAttachments {
+                target_key,
+                images: outcome.images,
+                documents: outcome.documents,
+                notice: outcome.notice,
+            })
+        });
+        self.apply_effects(effects, window, cx);
+    }
+
+    pub(crate) fn handle_composer_paste(&mut self, cx: &mut Context<Self>) {
+        use crate::composer_attachments::{
+            ClipboardOfferKind, MAX_CLIPBOARD_IMAGE_BYTES, MAX_CLIPBOARD_TEXT_BYTES, intake_clipboard_image,
+            intake_paths_with_inspector, parse_uri_list_bytes, read_bounded, select_paste_mime,
+        };
+
+        let (target_key, intake_ctx) = self.model.read(cx).agent.attachment_intake_context();
+        let launcher = self.model.read(cx).launcher_client.clone();
+
+        if let Some(offered) = cx.clipboard_mime_types() {
+            let refs: Vec<&str> = offered.iter().map(String::as_str).collect();
+            let Some((mime, kind)) = select_paste_mime(&refs) else {
+                return;
+            };
+            match kind {
+                ClipboardOfferKind::UriList => {
+                    let Some((_, reader)) = cx.open_clipboard_mime(mime) else {
+                        return;
+                    };
+                    let task = cx.background_executor().spawn(async move {
+                        match read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES) {
+                            Ok(bytes) => {
+                                let (paths, skipped) = parse_uri_list_bytes(&bytes);
+                                intake_paths_with_inspector(&paths, skipped, &intake_ctx, |p| {
+                                    launcher.inspect_attachment(p).ok()
+                                })
+                            }
+                            Err(err) => crate::composer_attachments::IntakeOutcome {
+                                notice: Some(err),
+                                ..Default::default()
+                            },
+                        }
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let outcome = task.await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.apply_intake_outcome(target_key, outcome, None, cx);
+                        });
+                    })
+                    .detach();
+                }
+                ClipboardOfferKind::Image(fmt) => {
+                    let Some((_, reader)) = cx.open_clipboard_mime(mime) else {
+                        return;
+                    };
+                    let task = cx.background_executor().spawn(async move {
+                        match read_bounded(reader, MAX_CLIPBOARD_IMAGE_BYTES) {
+                            Ok(bytes) => intake_clipboard_image(&bytes, fmt, &intake_ctx),
+                            Err(err) => crate::composer_attachments::IntakeOutcome {
+                                notice: Some(err),
+                                ..Default::default()
+                            },
+                        }
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let outcome = task.await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.apply_intake_outcome(target_key, outcome, None, cx);
+                        });
+                    })
+                    .detach();
+                }
+                ClipboardOfferKind::Text => {
+                    let Some((owned, reader)) = cx.open_clipboard_mime(mime) else {
+                        return;
+                    };
+                    if owned {
+                        if let Ok(bytes) = read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES)
+                            && !bytes.is_empty()
+                        {
+                            let text = String::from_utf8_lossy(&bytes).into_owned();
+                            self.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
+                        }
+                    } else {
+                        let task = cx.background_executor().spawn(async move {
+                            read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES)
+                                .ok()
+                                .filter(|b| !b.is_empty())
+                                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                        });
+                        cx.spawn(async move |this, cx| {
+                            if let Some(text) = task.await {
+                                let _ = this.update(cx, |this, cx| {
+                                    let agent = &this.model.read(cx).agent;
+                                    if agent.composer_visible() && agent.matches_paste_target(&target_key) {
+                                        this.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
+                                    }
+                                });
+                            }
+                        })
+                        .detach();
+                    }
+                }
+                ClipboardOfferKind::UnsupportedImage => {
+                    self.apply_intake_outcome(
+                        target_key,
+                        crate::composer_attachments::IntakeOutcome {
+                            notice: Some("Unsupported clipboard image format (supported: PNG, JPEG, WebP, GIF)".into()),
+                            ..Default::default()
+                        },
+                        None,
+                        cx,
+                    );
+                }
+            }
+            return;
+        }
+
+        if let Some(item) = cx.read_from_clipboard() {
+            if let Some(img_entry) = item.entries().iter().find_map(|entry| match entry {
+                ClipboardEntry::Image(img) => Some(img.clone()),
+                _ => None,
+            }) {
+                let fmt = match img_entry.format() {
+                    gpui::ImageFormat::Png => Some(image::ImageFormat::Png),
+                    gpui::ImageFormat::Jpeg => Some(image::ImageFormat::Jpeg),
+                    gpui::ImageFormat::Webp => Some(image::ImageFormat::WebP),
+                    gpui::ImageFormat::Gif => Some(image::ImageFormat::Gif),
+                    _ => None,
+                };
+                let Some(fmt) = fmt else {
+                    self.apply_intake_outcome(
+                        target_key,
+                        crate::composer_attachments::IntakeOutcome {
+                            notice: Some("Unsupported clipboard image format (supported: PNG, JPEG, WebP, GIF)".into()),
+                            ..Default::default()
+                        },
+                        None,
+                        cx,
+                    );
+                    return;
+                };
+                let bytes = img_entry.bytes().to_vec();
+                let task = cx
+                    .background_executor()
+                    .spawn(async move { intake_clipboard_image(&bytes, fmt, &intake_ctx) });
+                cx.spawn(async move |this, cx| {
+                    let outcome = task.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.apply_intake_outcome(target_key, outcome, None, cx);
+                    });
+                })
+                .detach();
+                return;
+            }
+            if let Some(text) = item.text() {
+                self.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
+            }
+        }
+    }
+
+    pub(super) fn is_file_picker_open(&self) -> bool {
+        self.quotes.file_picker_open
+    }
+
+    pub(crate) fn open_file_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quotes.file_picker_open {
+            return;
+        }
+        self.quotes.file_picker_open = true;
+        cx.notify();
+
+        let (target_key, intake_ctx) = self.model.read(cx).agent.attachment_intake_context();
+        let launcher = self.model.read(cx).launcher_client.clone();
+        let use_launcher_directly = launcher.is_configured() && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none();
+
+        if use_launcher_directly {
+            let task = cx.background_executor().spawn(async move {
+                match launcher.pick_files(true) {
+                    Ok(paths) if !paths.is_empty() => Some(crate::composer_attachments::intake_paths_with_inspector(
+                        &paths,
+                        0,
+                        &intake_ctx,
+                        |p| launcher.inspect_attachment(p).ok(),
+                    )),
+                    Ok(_) => None,
+                    Err(err) => Some(crate::composer_attachments::IntakeOutcome {
+                        notice: Some(err.to_string()),
+                        ..Default::default()
+                    }),
+                }
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let outcome = task.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.quotes.file_picker_open = false;
+                    if let Some(outcome) = outcome {
+                        this.apply_intake_outcome(target_key, outcome, Some(window), cx);
+                    }
+                    if this.model.read(cx).agent.composer_visible() {
+                        window.focus(&this.input.focus_handle(cx), cx);
+                        this.model.read(cx).compositor.agent_keyboard(true);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = match rx.await {
+                Ok(Ok(Some(paths))) => Ok(paths),
+                Ok(Ok(None)) => Ok(Vec::new()),
+                Ok(Err(err)) => Err(err.to_string()),
+                Err(_) => Ok(Vec::new()),
+            };
+            let bg = cx.background_executor().clone();
+            let outcome = match picked {
+                Ok(paths) if !paths.is_empty() => Some(
+                    bg.spawn(async move {
+                        crate::composer_attachments::intake_paths_with_inspector(&paths, 0, &intake_ctx, |p| {
+                            launcher.inspect_attachment(p).ok()
+                        })
+                    })
+                    .await,
+                ),
+                Ok(_) => None,
+                Err(_) if launcher.is_configured() => {
+                    bg.spawn(async move {
+                        match launcher.pick_files(true) {
+                            Ok(paths) if !paths.is_empty() => Some(
+                                crate::composer_attachments::intake_paths_with_inspector(&paths, 0, &intake_ctx, |p| {
+                                    launcher.inspect_attachment(p).ok()
+                                }),
+                            ),
+                            Ok(_) => None,
+                            Err(err) => Some(crate::composer_attachments::IntakeOutcome {
+                                notice: Some(err.to_string()),
+                                ..Default::default()
+                            }),
+                        }
+                    })
+                    .await
+                }
+                Err(err) => Some(crate::composer_attachments::IntakeOutcome {
+                    notice: Some(format!("Could not open file picker: {err}")),
+                    ..Default::default()
+                }),
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.quotes.file_picker_open = false;
+                if let Some(outcome) = outcome {
+                    this.apply_intake_outcome(target_key, outcome, Some(window), cx);
+                }
+                if this.model.read(cx).agent.composer_visible() {
+                    window.focus(&this.input.focus_handle(cx), cx);
+                    this.model.read(cx).compositor.agent_keyboard(true);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_lightbox_item(
+        &mut self,
+        items: Vec<selection::LightboxSource>,
+        index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.drop_lightbox_image(Some(window), cx);
-        let render = selection::decode_png_base64(&image.data_base64).map(|(_, _, r)| r);
-        self.quotes.lightbox = Some(selection::LightboxState {
-            title: image.label.clone(),
-            attachment_id: None,
-            image: render,
-            owns_image: true,
-            loading: false,
-            error: None,
-        });
+        let Some(item) = items.get(index) else {
+            return;
+        };
+        let title = item.title();
+        let attachment_id = item.attachment_id().map(str::to_string);
+        match item {
+            selection::LightboxSource::Staged(image) => {
+                let render = selection::decode_png_base64(&image.data_base64).map(|(_, _, r)| r);
+                self.quotes.lightbox = Some(selection::LightboxState {
+                    items,
+                    index,
+                    title,
+                    attachment_id: None,
+                    image: render,
+                    owns_image: true,
+                    loading: false,
+                    error: None,
+                });
+            }
+            selection::LightboxSource::Attachment { thread, attachment } => {
+                let preview = attachment
+                    .thumbnail_base64
+                    .as_deref()
+                    .and_then(|b64| self.cached_thumbnail(&format!("att-{}", attachment.id), b64, cx));
+                let lever = self.model.read(cx).agent_tx.clone();
+                let (loading, error) = if let Some(lever) = lever {
+                    lever.dispatch(agent::types::AgentCommand::ReadAttachment {
+                        thread: thread.clone(),
+                        id: attachment.id.clone(),
+                    });
+                    (true, None)
+                } else {
+                    (false, Some("The Agent is not reachable right now.".to_string()))
+                };
+                self.quotes.lightbox = Some(selection::LightboxState {
+                    items,
+                    index,
+                    title,
+                    attachment_id,
+                    image: preview,
+                    owns_image: false,
+                    loading,
+                    error,
+                });
+            }
+        }
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    pub(crate) fn open_lightbox_attachment(
+    pub(crate) fn open_lightbox_staged_list(
         &mut self,
-        thread: String,
-        att: &agent::ImageAttachmentWire,
+        images: &[agent::StagedImage],
+        index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.drop_lightbox_image(Some(window), cx);
-        let preview = att
-            .thumbnail_base64
-            .as_deref()
-            .and_then(|b64| self.cached_thumbnail(&format!("att-{}", att.id), b64, cx));
-        let lever = self.model.read(cx).agent_tx.clone();
-        let (loading, error) = if let Some(lever) = lever {
-            lever.dispatch(agent::types::AgentCommand::ReadAttachment {
-                thread,
-                id: att.id.clone(),
-            });
-            (true, None)
-        } else {
-            (false, Some("The Agent is not reachable right now.".to_string()))
+        if images.is_empty() {
+            return;
+        }
+        let items: Vec<selection::LightboxSource> =
+            images.iter().cloned().map(selection::LightboxSource::Staged).collect();
+        let clamped = index.min(items.len() - 1);
+        self.load_lightbox_item(items, clamped, window, cx);
+    }
+
+    pub(crate) fn open_lightbox_attachments(
+        &mut self,
+        thread: String,
+        attachments: &[agent::ImageAttachmentWire],
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if attachments.is_empty() {
+            return;
+        }
+        let items: Vec<selection::LightboxSource> = attachments
+            .iter()
+            .cloned()
+            .map(|attachment| selection::LightboxSource::Attachment {
+                thread: thread.clone(),
+                attachment,
+            })
+            .collect();
+        let clamped = index.min(items.len() - 1);
+        self.load_lightbox_item(items, clamped, window, cx);
+    }
+
+    pub(crate) fn step_lightbox(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((items, current)) = self.quotes.lightbox.as_ref().map(|lb| (lb.items.clone(), lb.index)) else {
+            return;
         };
-        self.quotes.lightbox = Some(selection::LightboxState {
-            title: att.label.clone(),
-            attachment_id: Some(att.id.clone()),
-            image: preview,
-            owns_image: false,
-            loading,
-            error,
-        });
-        cx.notify();
+        let next = selection::step_lightbox_index(current, items.len(), delta);
+        if next == current {
+            return;
+        }
+        self.load_lightbox_item(items, next, window, cx);
     }
 
     pub(crate) fn deliver_lightbox_attachment(
@@ -1354,6 +1701,9 @@ impl AgentSurface {
     pub(crate) fn close_lightbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.quotes.lightbox.is_some() {
             self.drop_lightbox_image(Some(window), cx);
+            if !self.model.read(cx).agent.state().list_view() {
+                window.focus(&self.input.focus_handle(cx), cx);
+            }
             cx.notify();
         }
     }

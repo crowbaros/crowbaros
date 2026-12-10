@@ -10,9 +10,10 @@ use crowbar_actions::power::PowerAct;
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
 pub(crate) use crowbar_protocol::launcher::PersonEntry;
 use crowbar_protocol::launcher::{
-    self as wire, AGENT_SIGN_IN_DESKTOP, AudioReply, BluetoothReply, BrightnessReply, Done, LauncherEntries,
-    MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES, MAX_THEMES_REPLY_BYTES, Reply, Request, SOCKET_ENV, SavedDockPins,
-    SavedDrawerPlace, SavedPreferences, ScreenshotSaved, WallpaperData, WallpaperInfo, WifiReply,
+    self as wire, AGENT_SIGN_IN_DESKTOP, AttachmentInspected, AudioReply, BluetoothReply, BrightnessReply, Done,
+    LauncherEntries, MAX_ATTACHMENT_INSPECT_REPLY_BYTES, MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES,
+    MAX_THEMES_REPLY_BYTES, PickedFiles, Reply, Request, SOCKET_ENV, SavedDockPins, SavedDrawerPlace, SavedPreferences,
+    ScreenshotSaved, WallpaperData, WallpaperInfo, WifiReply,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -158,11 +159,59 @@ impl LauncherClient {
         }
     }
 
+    pub(crate) fn is_configured(&self) -> bool {
+        self.socket.is_some()
+    }
+
     pub(crate) fn open_screenshot(&self, name: &str) -> Result<()> {
         if !crowbar_fs::screenshot::valid_filename(name) {
             bail!("Invalid screenshot filename");
         }
         self.done(&Request::OpenScreenshot { name: name.to_owned() })
+    }
+
+    pub(crate) fn open_file(&self, path: &Path) -> Result<()> {
+        if !path.is_absolute() {
+            bail!("Only an absolute file path can be opened");
+        }
+        let path_str = path.to_str().context("File path is not valid UTF-8")?;
+        self.done(&Request::OpenFile {
+            path: path_str.to_owned(),
+        })
+    }
+
+    pub(crate) fn pick_files(&self, multiple: bool) -> Result<Vec<PathBuf>> {
+        let path = self.socket.as_deref().context("No launcher service")?;
+        let reply: Value = line_exchange_with_timeouts(
+            path,
+            &Request::PickFiles { multiple },
+            MAX_REPLY_BYTES,
+            Duration::from_secs(300),
+            Duration::from_secs(2),
+        )
+        .map_err(|err| match err {
+            LineError::Oversized { .. } | LineError::Incomplete => {
+                anyhow::anyhow!("Invalid launcher service response")
+            }
+            other => other.into(),
+        })?;
+        match serde_json::from_value::<Reply<PickedFiles>>(reply)? {
+            Reply::Accepted(body) => Ok(body.paths.into_iter().map(PathBuf::from).collect()),
+            Reply::Refused(error) => bail!("Launcher service: {error}"),
+        }
+    }
+
+    pub(crate) fn inspect_attachment(&self, file_path: &Path) -> Result<AttachmentInspected> {
+        if !file_path.is_absolute() {
+            bail!("Only an absolute file path can be inspected");
+        }
+        let path_str = file_path.to_str().context("File path is not valid UTF-8")?;
+        self.request_bounded(
+            &Request::InspectAttachment {
+                path: path_str.to_owned(),
+            },
+            MAX_ATTACHMENT_INSPECT_REPLY_BYTES,
+        )
     }
 
     /// Reads the person's saved appearance preferences through the launcher

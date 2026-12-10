@@ -2,7 +2,7 @@ diff --git a/gpui/src/app.rs b/gpui/src/app.rs
 index e017195..b96a063 100644
 --- a/gpui/src/app.rs
 +++ b/gpui/src/app.rs
-@@ -1989,6 +1989,18 @@ impl App {
+@@ -1989,6 +1989,24 @@ impl App {
          self.platform.read_from_clipboard()
      }
  
@@ -10,6 +10,12 @@ index e017195..b96a063 100644
 +    /// or offer changes.
 +    pub fn clipboard_revision(&self) -> u64 {
 +        self.platform.clipboard_revision()
++    }
++
++    /// CrowbarOS: MIME types offered by the current Wayland selection without
++    /// requesting any data transfer, or `None` when not on Wayland.
++    pub fn clipboard_mime_types(&self) -> Option<Vec<String>> {
++        self.platform.clipboard_mime_types()
 +    }
 +
 +    /// CrowbarOS: opens one format of the clipboard as (owned by this
@@ -25,7 +31,7 @@ diff --git a/gpui/src/platform.rs b/gpui/src/platform.rs
 index ae10f6d..3dc6fee 100644
 --- a/gpui/src/platform.rs
 +++ b/gpui/src/platform.rs
-@@ -631,6 +631,18 @@ pub trait Platform: 'static {
+@@ -631,6 +631,24 @@ pub trait Platform: 'static {
      fn read_from_clipboard(&self) -> Option<ClipboardItem>;
      fn write_to_clipboard(&self, item: ClipboardItem);
  
@@ -33,6 +39,12 @@ index ae10f6d..3dc6fee 100644
 +    /// owner or offer changes.
 +    fn clipboard_revision(&self) -> u64 {
 +        0
++    }
++
++    /// CrowbarOS: MIME types offered by the current Wayland selection without
++    /// requesting any data transfer, or `None` when not on Wayland.
++    fn clipboard_mime_types(&self) -> Option<Vec<String>> {
++        None
 +    }
 +
 +    /// CrowbarOS: opens one format of the clipboard as (owned by this
@@ -77,7 +89,7 @@ diff --git a/gpui_linux/src/linux/display_connection.rs b/gpui_linux/src/linux/d
 index d7849d0..28a76fd 100644
 --- a/gpui_linux/src/linux/display_connection.rs
 +++ b/gpui_linux/src/linux/display_connection.rs
-@@ -190,6 +190,29 @@ impl DisplayConnection {
+@@ -190,6 +190,37 @@ impl DisplayConnection {
          dispatch!(self, connection => connection.read_from_clipboard(), headless => None)
      }
  
@@ -87,6 +99,14 @@ index d7849d0..28a76fd 100644
 +            #[cfg(feature = "wayland")]
 +            DisplayConnection::Wayland(connection) => connection.clipboard_revision(),
 +            _ => 0,
++        }
++    }
++
++    pub(crate) fn clipboard_mime_types(&self) -> Option<Vec<String>> {
++        match self {
++            #[cfg(feature = "wayland")]
++            DisplayConnection::Wayland(connection) => Some(connection.clipboard_mime_types()),
++            _ => None,
 +        }
 +    }
 +
@@ -111,12 +131,16 @@ diff --git a/gpui_linux/src/linux/platform.rs b/gpui_linux/src/linux/platform.rs
 index ed77695..c7eec96 100644
 --- a/gpui_linux/src/linux/platform.rs
 +++ b/gpui_linux/src/linux/platform.rs
-@@ -1185,6 +1185,14 @@ impl Platform for LinuxPlatform {
+@@ -1185,6 +1185,18 @@ impl Platform for LinuxPlatform {
          self.connection.borrow().read_from_clipboard()
      }
  
 +    fn clipboard_revision(&self) -> u64 {
 +        self.connection.borrow().clipboard_revision()
++    }
++
++    fn clipboard_mime_types(&self) -> Option<Vec<String>> {
++        self.connection.borrow().clipboard_mime_types()
 +    }
 +
 +    fn open_clipboard_mime(&self, mime: &str) -> Option<(bool, Box<dyn std::io::Read + Send>)> {
@@ -164,12 +188,16 @@ index 184df58..19bcaa7 100644
              click: ClickState {
                  last_click: Instant::now(),
                  last_mouse_button: None,
-@@ -1510,6 +1519,17 @@ impl WaylandConnection {
+@@ -1510,6 +1519,21 @@ impl WaylandConnection {
          self.0.borrow_mut().clipboard.read()
      }
  
 +    pub(crate) fn clipboard_revision(&self) -> u64 {
 +        self.0.borrow().clipboard.revision
++    }
++
++    pub(crate) fn clipboard_mime_types(&self) -> Vec<String> {
++        self.0.borrow().clipboard.offer_mime_types()
 +    }
 +
 +    pub(crate) fn open_clipboard_mime(
@@ -265,10 +293,31 @@ index 8e5713d..78ca7af 100644
          self.cached_read = None;
          self.current_offer = data_offer;
      }
-@@ -200,6 +207,31 @@ impl Clipboard {
+@@ -200,6 +207,52 @@ impl Clipboard {
          }
      }
  
++    /// CrowbarOS: MIME types advertised by the current selection offer without
++    /// initiating a Wayland data transfer.
++    pub fn offer_mime_types(&self) -> Vec<String> {
++        let Some(offer) = self.current_offer.as_ref() else {
++            return Vec::new();
++        };
++        if offer.has_mime_type(&self.self_mime) {
++            return self
++                .contents
++                .as_ref()
++                .map(|contents| {
++                    data::mime_types(contents.entries())
++                        .into_iter()
++                        .map(str::to_string)
++                        .collect()
++                })
++                .unwrap_or_default();
++        }
++        offer.mime_types.clone()
++    }
++
 +    /// CrowbarOS: one format of the current selection, as (owned by this
 +    /// process, stream). Another program's is read from a socket on the
 +    /// caller's worker, so the UI thread never waits on it.
@@ -297,7 +346,7 @@ index 8e5713d..78ca7af 100644
      pub fn read(&mut self) -> Option<ClipboardItem> {
          let offer = self.current_offer.as_ref()?;
          if let Some(cached) = self.cached_read.clone() {
-@@ -237,6 +269,17 @@ impl Clipboard {
+@@ -237,6 +290,17 @@ impl Clipboard {
      }
  
      pub fn send_bytes(&self, fd: OwnedFd, bytes: Vec<u8>) {

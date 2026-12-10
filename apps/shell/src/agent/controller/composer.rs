@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 use std::collections::{HashMap, HashSet};
 
-use super::types::{AgentEffect, QuoteSource, QuoteTarget, StagedImage, StagedQuote, UnsentThreadDraft};
+use super::types::{
+    AgentEffect, QuoteSource, QuoteTarget, StagedDocument, StagedImage, StagedQuote, UnsentThreadDraft,
+};
 use crate::agent::slash;
 use crate::agent::state::AgentState;
-use crate::agent::types::{MAX_SEND_IMAGES, SendImage, draft_after_send};
+use crate::agent::types::{MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, SendDocument, SendImage, draft_after_send};
 
 const UNSENT_DRAFT_PREFIX: &str = "draft:";
 
@@ -12,16 +14,24 @@ const UNSENT_DRAFT_PREFIX: &str = "draft:";
 pub(super) struct Composer {
     pub(super) drafts: HashMap<String, String>,
     pub(super) quotes: HashMap<String, Vec<StagedQuote>>,
+    pub(super) attached_images: HashMap<String, Vec<StagedImage>>,
+    pub(super) attached_documents: HashMap<String, Vec<StagedDocument>>,
+    pub(super) attachment_notice: Option<String>,
     pub(super) current_draft: String,
     pub(super) submitted: Option<(String, String)>,
     pub(super) submitted_quotes: Option<(String, Vec<u64>)>,
+    pub(super) submitted_images: Option<(String, Vec<u64>)>,
+    pub(super) submitted_documents: Option<(String, Vec<u64>)>,
     pub(super) said_of: Option<String>,
     pub(super) unsent_threads: Vec<UnsentThreadDraft>,
     pub(super) active_unsent: Option<String>,
     pub(super) sticky_quote_target: Option<String>,
     next_quote_id: u64,
     next_image_id: u64,
+    next_document_id: u64,
     next_unsent_id: u64,
+    retired_unsent: HashSet<String>,
+    sent_unsent_threads: HashMap<String, String>,
 }
 
 impl Composer {
@@ -29,16 +39,24 @@ impl Composer {
         Self {
             drafts: HashMap::new(),
             quotes: HashMap::new(),
+            attached_images: HashMap::new(),
+            attached_documents: HashMap::new(),
+            attachment_notice: None,
             current_draft: String::new(),
             submitted: None,
             submitted_quotes: None,
+            submitted_images: None,
+            submitted_documents: None,
             said_of: None,
             unsent_threads: Vec::new(),
             active_unsent: None,
             sticky_quote_target: None,
             next_quote_id: 1,
             next_image_id: 1,
+            next_document_id: 1,
             next_unsent_id: 1,
+            retired_unsent: HashSet::new(),
+            sent_unsent_threads: HashMap::new(),
         }
     }
 
@@ -50,6 +68,16 @@ impl Composer {
         } else {
             String::new()
         }
+    }
+
+    pub(super) fn matches_paste_target(&self, state: &AgentState, target_key: &str) -> bool {
+        let active = self.active_key(state);
+        active == target_key
+            || (target_key.is_empty() && state.thread().is_none())
+            || self
+                .sent_unsent_threads
+                .get(target_key)
+                .is_some_and(|thread_id| active == *thread_id)
     }
 
     pub(super) fn allocate_unsent(&mut self) -> String {
@@ -68,6 +96,22 @@ impl Composer {
         self.quotes.get(&key).is_some_and(|list| !list.is_empty())
     }
 
+    pub(super) fn current_images(&self, state: &AgentState) -> Vec<StagedImage> {
+        let key = self.active_key(state);
+        self.attached_images.get(&key).cloned().unwrap_or_default()
+    }
+
+    pub(super) fn current_documents(&self, state: &AgentState) -> Vec<StagedDocument> {
+        let key = self.active_key(state);
+        self.attached_documents.get(&key).cloned().unwrap_or_default()
+    }
+
+    pub(super) fn has_current_attachments(&self, state: &AgentState) -> bool {
+        let key = self.active_key(state);
+        self.attached_images.get(&key).is_some_and(|list| !list.is_empty())
+            || self.attached_documents.get(&key).is_some_and(|list| !list.is_empty())
+    }
+
     pub(super) fn clear_quotes(&mut self, state: &AgentState) -> bool {
         let key = self.active_key(state);
         let removed = self.quotes.remove(&key).is_some_and(|list| !list.is_empty());
@@ -75,6 +119,199 @@ impl Composer {
             self.prune_unsent_if_empty(&key);
         }
         removed
+    }
+
+    pub(super) fn stage_attachments(
+        &mut self,
+        state: &AgentState,
+        target_key: &str,
+        images: Vec<StagedImage>,
+        documents: Vec<StagedDocument>,
+        mut notice: Option<String>,
+    ) -> bool {
+        let mut key = target_key.to_string();
+        if key.is_empty() {
+            if !images.is_empty() || !documents.is_empty() {
+                if state.thread().is_none()
+                    && let Some(active) = self.active_unsent.clone()
+                {
+                    key = active;
+                } else {
+                    let id = self.allocate_unsent();
+                    if state.thread().is_none() && self.active_unsent.is_none() {
+                        self.active_unsent = Some(id.clone());
+                    }
+                    key = id;
+                }
+            } else if state.thread().is_none()
+                && let Some(active) = self.active_unsent.clone()
+            {
+                key = active;
+            }
+        } else if key.starts_with(UNSENT_DRAFT_PREFIX) {
+            if let Some(thread_id) = self.sent_unsent_threads.get(&key) {
+                key = thread_id.clone();
+                if state.thread() != Some(key.as_str()) && !state.threads().iter().any(|t| t.thread == key) {
+                    return false;
+                }
+            } else if self.retired_unsent.contains(&key) {
+                return false;
+            }
+        } else if state.thread() != Some(key.as_str()) && !state.threads().iter().any(|t| t.thread == key) {
+            return false;
+        }
+        let quote_image_count: usize = self
+            .quotes
+            .get(&key)
+            .map_or(0, |list| list.iter().map(|q| q.images.len()).sum());
+        let mut live_image_labels: Vec<String> = self
+            .quotes
+            .get(&key)
+            .into_iter()
+            .flat_map(|list| list.iter().flat_map(|q| q.images.iter()))
+            .filter_map(|img| img.label.clone())
+            .collect();
+        let mut staged_images = self.attached_images.get(&key).cloned().unwrap_or_default();
+        live_image_labels.extend(staged_images.iter().filter_map(|img| img.label.clone()));
+        let mut staged_docs = self.attached_documents.get(&key).cloned().unwrap_or_default();
+        let mut added = false;
+        let mut extra_notices: Vec<String> = Vec::new();
+        let mut skipped_img_cap = false;
+        let mut skipped_doc_cap = false;
+        let mut skipped_dup = 0usize;
+
+        for mut img in images {
+            if let Some(src) = img.source_path.as_deref()
+                && staged_images.iter().any(|e| e.source_path.as_deref() == Some(src))
+            {
+                skipped_dup += 1;
+                continue;
+            }
+            if quote_image_count + staged_images.len() >= MAX_SEND_IMAGES {
+                skipped_img_cap = true;
+                continue;
+            }
+            if img.source_path.is_none()
+                && img.label.as_deref().is_some_and(|label| {
+                    is_auto_clipboard_image_label(label) && live_image_labels.iter().any(|l| l == label)
+                })
+            {
+                let renamed = next_auto_clipboard_image_label(&live_image_labels);
+                img.label = Some(renamed);
+            }
+            if let Some(label) = img.label.clone() {
+                live_image_labels.push(label);
+            }
+            img.id = self.next_image_id;
+            self.next_image_id += 1;
+            staged_images.push(img);
+            added = true;
+        }
+
+        for mut doc in documents {
+            if staged_docs.iter().any(|e| e.canonical_path == doc.canonical_path) {
+                skipped_dup += 1;
+                continue;
+            }
+            if staged_docs.len() >= MAX_SEND_DOCUMENTS {
+                skipped_doc_cap = true;
+                continue;
+            }
+            doc.id = self.next_document_id;
+            self.next_document_id += 1;
+            staged_docs.push(doc);
+            added = true;
+        }
+
+        if skipped_img_cap {
+            extra_notices.push(format!("Image limit reached (max {MAX_SEND_IMAGES})"));
+        }
+        if skipped_doc_cap {
+            extra_notices.push(format!("Document limit reached (max {MAX_SEND_DOCUMENTS})"));
+        }
+        if skipped_dup > 0 {
+            extra_notices.push(if skipped_dup == 1 {
+                "Skipped 1 duplicate file".to_string()
+            } else {
+                format!("Skipped {skipped_dup} duplicate files")
+            });
+        }
+        if !extra_notices.is_empty() {
+            let joined = extra_notices.join(" · ");
+            notice = match notice {
+                Some(existing) if !existing.contains(&joined) => Some(format!("{existing} · {joined}")),
+                Some(existing) => Some(existing),
+                None => Some(joined),
+            };
+        }
+
+        let fallback_title = staged_images
+            .first()
+            .and_then(|img| img.label.clone())
+            .or_else(|| staged_docs.first().map(|doc| doc.name.clone()));
+
+        if !staged_images.is_empty() {
+            self.attached_images.insert(key.clone(), staged_images);
+        }
+        if !staged_docs.is_empty() {
+            self.attached_documents.insert(key.clone(), staged_docs);
+        }
+        if added && key.starts_with(UNSENT_DRAFT_PREFIX) {
+            self.ensure_unsent_row(state, &key, fallback_title);
+        }
+        let notice_for_active = key == self.active_key(state);
+        let notice_changed = notice_for_active && notice != self.attachment_notice;
+        if notice_for_active {
+            self.attachment_notice = notice;
+        }
+        added || notice_changed
+    }
+
+    pub(super) fn remove_staged_image(&mut self, state: &AgentState, id: u64) -> bool {
+        let key = self.active_key(state);
+        let Some(list) = self.attached_images.get_mut(&key) else {
+            return false;
+        };
+        let before = list.len();
+        list.retain(|img| img.id != id);
+        let removed = list.len() != before;
+        if list.is_empty() {
+            self.attached_images.remove(&key);
+            self.prune_unsent_if_empty(&key);
+        }
+        if removed {
+            self.attachment_notice = None;
+        }
+        removed
+    }
+
+    pub(super) fn remove_staged_document(&mut self, state: &AgentState, id: u64) -> bool {
+        let key = self.active_key(state);
+        let Some(list) = self.attached_documents.get_mut(&key) else {
+            return false;
+        };
+        let before = list.len();
+        list.retain(|doc| doc.id != id);
+        let removed = list.len() != before;
+        if list.is_empty() {
+            self.attached_documents.remove(&key);
+            self.prune_unsent_if_empty(&key);
+        }
+        if removed {
+            self.attachment_notice = None;
+        }
+        removed
+    }
+
+    pub(super) fn clear_attachments(&mut self, state: &AgentState) -> bool {
+        let key = self.active_key(state);
+        let removed_imgs = self.attached_images.remove(&key).is_some_and(|l| !l.is_empty());
+        let removed_docs = self.attached_documents.remove(&key).is_some_and(|l| !l.is_empty());
+        let had_notice = self.attachment_notice.take().is_some();
+        if removed_imgs || removed_docs {
+            self.prune_unsent_if_empty(&key);
+        }
+        removed_imgs || removed_docs || had_notice
     }
 }
 
@@ -209,9 +446,13 @@ impl Composer {
         }
         let has_text = self.drafts.get(key).is_some_and(|t| has_meaningful_draft_text(t));
         let has_quotes = self.quotes.get(key).is_some_and(|q| !q.is_empty());
-        if !has_text && !has_quotes {
+        let has_images = self.attached_images.get(key).is_some_and(|i| !i.is_empty());
+        let has_docs = self.attached_documents.get(key).is_some_and(|d| !d.is_empty());
+        if !has_text && !has_quotes && !has_images && !has_docs {
             self.drafts.remove(key);
             self.quotes.remove(key);
+            self.attached_images.remove(key);
+            self.attached_documents.remove(key);
             self.unsent_threads.retain(|d| d.id != key);
             if self.sticky_quote_target.as_deref() == Some(key) {
                 self.sticky_quote_target = None;
@@ -340,7 +581,10 @@ impl Composer {
             }
         } else if let Some(id) = self.active_unsent.clone() {
             self.drafts.remove(&id);
-            if self.quotes.get(&id).is_some_and(|q| !q.is_empty()) {
+            let has_staged = self.quotes.get(&id).is_some_and(|q| !q.is_empty())
+                || self.attached_images.get(&id).is_some_and(|i| !i.is_empty())
+                || self.attached_documents.get(&id).is_some_and(|d| !d.is_empty());
+            if has_staged {
                 if let Some(existing) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
                     existing.text.clear();
                 }
@@ -354,15 +598,19 @@ impl Composer {
 
     pub(super) fn discard_unsent(&mut self, id: &str) -> bool {
         let before = self.unsent_threads.len();
+        self.retired_unsent.insert(id.to_string());
         self.unsent_threads.retain(|d| d.id != id);
         self.drafts.remove(id);
         self.quotes.remove(id);
+        self.attached_images.remove(id);
+        self.attached_documents.remove(id);
         if self.sticky_quote_target.as_deref() == Some(id) {
             self.sticky_quote_target = None;
         }
         let was_active = self.active_unsent.as_deref() == Some(id);
         if was_active {
             self.active_unsent = None;
+            self.attachment_notice = None;
         }
         before != self.unsent_threads.len() || was_active
     }
@@ -372,6 +620,12 @@ impl Composer {
     pub(super) fn finish_sent_unsent(&mut self, key: &str, new_thread_key: &str) {
         if !key.starts_with(UNSENT_DRAFT_PREFIX) {
             return;
+        }
+        if !new_thread_key.is_empty() {
+            self.sent_unsent_threads
+                .insert(key.to_string(), new_thread_key.to_string());
+        } else {
+            self.retired_unsent.insert(key.to_string());
         }
         self.unsent_threads.retain(|d| d.id != key);
         if self.active_unsent.as_deref() == Some(key) {
@@ -408,11 +662,23 @@ impl Composer {
                 out.insert(key.clone());
             }
         }
+        for (key, images) in &self.attached_images {
+            if !key.is_empty() && !key.starts_with(UNSENT_DRAFT_PREFIX) && !images.is_empty() {
+                out.insert(key.clone());
+            }
+        }
+        for (key, docs) in &self.attached_documents {
+            if !key.is_empty() && !key.starts_with(UNSENT_DRAFT_PREFIX) && !docs.is_empty() {
+                out.insert(key.clone());
+            }
+        }
         out
     }
 
     pub(super) fn has_current_content(&self, state: &AgentState) -> bool {
-        has_meaningful_draft_text(&self.current_draft) || !self.current_quotes(state).is_empty()
+        has_meaningful_draft_text(&self.current_draft)
+            || !self.current_quotes(state).is_empty()
+            || self.has_current_attachments(state)
     }
 
     pub(super) fn set_composer_text_only(&mut self, text: impl Into<String>, effects: &mut Vec<AgentEffect>) {
@@ -479,8 +745,8 @@ pub(crate) fn compose_message_with_quotes(quotes: &[StagedQuote], draft: &str) -
     sections.join("\n\n")
 }
 
-/// Collects staged images from quote cards into `SendImage` payloads (capped at `MAX_SEND_IMAGES`).
-pub(crate) fn collect_quote_images(quotes: &[StagedQuote]) -> Vec<SendImage> {
+/// Collects staged images from quote cards and composer attachments into `SendImage` payloads (capped at `MAX_SEND_IMAGES`).
+pub(crate) fn collect_send_images(quotes: &[StagedQuote], draft_images: &[StagedImage]) -> Vec<SendImage> {
     let mut out = Vec::new();
     for quote in quotes {
         let source_label = quote.source.as_ref().map(QuoteSource::card_label);
@@ -495,7 +761,29 @@ pub(crate) fn collect_quote_images(quotes: &[StagedQuote]) -> Vec<SendImage> {
             });
         }
     }
+    for img in draft_images {
+        if out.len() >= MAX_SEND_IMAGES {
+            return out;
+        }
+        out.push(SendImage {
+            mime_type: img.mime_type.clone(),
+            data_base64: img.data_base64.clone(),
+            label: img.label.clone(),
+        });
+    }
     out
+}
+
+/// Collects staged documents into `SendDocument` payloads (capped at `MAX_SEND_DOCUMENTS`).
+pub(crate) fn collect_send_documents(draft_documents: &[StagedDocument]) -> Vec<SendDocument> {
+    draft_documents
+        .iter()
+        .take(MAX_SEND_DOCUMENTS)
+        .map(|doc| SendDocument {
+            path: doc.path.clone(),
+            name: Some(doc.name.clone()),
+        })
+        .collect()
 }
 
 fn quote_fallback_title(
@@ -551,6 +839,49 @@ pub(crate) fn reconcile_quotes_on_sent(
     }
 }
 
+pub(crate) fn reconcile_staged_images_on_sent(
+    images: &mut HashMap<String, Vec<StagedImage>>,
+    submitted_key: &str,
+    new_thread_key: &str,
+    sent_ids: &[u64],
+) {
+    let Some(mut remaining) = images.remove(submitted_key) else {
+        return;
+    };
+    remaining.retain(|img| !sent_ids.contains(&img.id));
+    if remaining.is_empty() {
+        return;
+    }
+    if submitted_key == new_thread_key {
+        images.insert(submitted_key.to_string(), remaining);
+    } else {
+        images.entry(new_thread_key.to_string()).or_default().extend(remaining);
+    }
+}
+
+pub(crate) fn reconcile_staged_documents_on_sent(
+    documents: &mut HashMap<String, Vec<StagedDocument>>,
+    submitted_key: &str,
+    new_thread_key: &str,
+    sent_ids: &[u64],
+) {
+    let Some(mut remaining) = documents.remove(submitted_key) else {
+        return;
+    };
+    remaining.retain(|doc| !sent_ids.contains(&doc.id));
+    if remaining.is_empty() {
+        return;
+    }
+    if submitted_key == new_thread_key {
+        documents.insert(submitted_key.to_string(), remaining);
+    } else {
+        documents
+            .entry(new_thread_key.to_string())
+            .or_default()
+            .extend(remaining);
+    }
+}
+
 /// Reconciles `drafts` when Lever acknowledges `Sent` for
 /// `(submitted_key, submitted_text)`.
 pub(crate) fn reconcile_draft_on_sent(
@@ -595,4 +926,27 @@ pub(crate) fn reconcile_draft_on_sent(
             None
         }
     }
+}
+
+fn is_auto_clipboard_image_label(label: &str) -> bool {
+    if label == "image.png" {
+        return true;
+    }
+    label
+        .strip_prefix("image-")
+        .and_then(|rest| rest.strip_suffix(".png"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn next_auto_clipboard_image_label(existing: &[String]) -> String {
+    if !existing.iter().any(|l| l == "image.png") {
+        return "image.png".to_string();
+    }
+    for idx in 2..=10_000 {
+        let candidate = format!("image-{idx}.png");
+        if !existing.iter().any(|l| l == &candidate) {
+            return candidate;
+        }
+    }
+    "image-extra.png".to_string()
 }

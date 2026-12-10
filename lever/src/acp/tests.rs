@@ -410,7 +410,7 @@ fn generic_acp_dialect_maps_canonical_modes_and_declines_steer_cleanly() {
     let mut harness =
         AcpHarness::spawn_with_dialect(&cfg, HarnessLaunchOptions::default(), Box::new(GenericAcpDialect)).unwrap();
     harness.initialized = true;
-    harness.supports_steering = true;
+    harness.caps.steering = true;
     assert!(harness.bind_session("t1", "s-1"));
     assert!(!harness.capabilities().supports_steering);
     assert!(!harness.can_steer("s-1"));

@@ -31,7 +31,7 @@ impl AcpHarness {
             return;
         }
         self.remember_probe_session(session_id.0.as_ref().to_string());
-        if self.supports_close_session {
+        if self.caps.close_session {
             let close = CloseSessionRequest::new(session_id);
             let id = self.transport.send_request(AGENT_METHOD_NAMES.session_close, &close);
             self.pending.insert(id, PendingRpc::CloseProbe);

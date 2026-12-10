@@ -680,7 +680,14 @@ impl Service {
             return;
         };
         run.phase = Phase::Writing;
-        run.harness.send_prompt(&run.name, 1, &session, None, &[], &run.prompt);
+        run.harness.send_prompt(
+            &run.name,
+            1,
+            &session,
+            None,
+            crate::harness::PromptAttachments::default(),
+            &run.prompt,
+        );
     }
 
     pub(super) fn title_poll_fds(&self) -> Vec<super::HarnessPollFd> {
@@ -997,6 +1004,7 @@ mod tests {
             context: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
             answer: answer.into(),
             state: "done".into(),
             error: None,
@@ -1107,6 +1115,7 @@ mod tests {
             context: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
             at: "Starting on them.".len() as u64,
         }];
         assert_eq!(

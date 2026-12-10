@@ -243,6 +243,7 @@ fn parses_every_lever_surface_message() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         })
     );
     assert_eq!(
@@ -270,6 +271,7 @@ fn parses_every_lever_surface_message() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         })
     );
     assert_eq!(
@@ -394,6 +396,7 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         true,
     );
@@ -580,6 +583,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         false,
     );
@@ -614,6 +618,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         true,
     );
@@ -658,6 +663,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         context: None,
         shares: Vec::new(),
         images: Vec::new(),
+        documents: Vec::new(),
         acts: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
@@ -679,6 +685,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         context: None,
         shares: Vec::new(),
         images: Vec::new(),
+        documents: Vec::new(),
         acts: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
@@ -705,6 +712,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         false,
     );
@@ -767,6 +775,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         false,
     );
@@ -1636,6 +1645,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         false,
     );
@@ -1669,6 +1679,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                     context: None,
                     shares: Vec::new(),
                     images: Vec::new(),
+                    documents: Vec::new(),
                     acts: Vec::new(),
                     notes: Vec::new(),
                     requests: Vec::new(),
@@ -1799,6 +1810,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         false,
     );
@@ -1850,6 +1862,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                     context: None,
                     shares: Vec::new(),
                     images: Vec::new(),
+                    documents: Vec::new(),
                     acts: Vec::new(),
                     notes: Vec::new(),
                     requests: Vec::new(),
@@ -2175,6 +2188,7 @@ fn a_request_after_its_turn_is_answered_and_stop_withdraws_it() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         true,
     );
@@ -2224,6 +2238,7 @@ fn a_request_waits_then_is_answered_or_withdrawn() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         true,
     );
@@ -2355,6 +2370,7 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                     context: None,
                     shares: Vec::new(),
                     images: Vec::new(),
+                    documents: Vec::new(),
                     acts: Vec::new(),
                     notes: Vec::new(),
                     requests: vec![sample_request("r-1", RequestState::Waiting)],
@@ -2431,6 +2447,7 @@ fn the_mark_follows_activity_waiting_over_working_over_done() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         false,
     );
@@ -2532,6 +2549,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         true,
     );
@@ -2939,6 +2957,7 @@ fn all_threads_drive_the_mark_but_only_the_selected_thread_blocks_the_composer()
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         true,
     );
@@ -3415,6 +3434,7 @@ fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
         context: None,
         shares: Vec::new(),
         images: Vec::new(),
+        documents: Vec::new(),
         acts: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
@@ -3558,6 +3578,7 @@ fn a_new_thread_starts_with_the_model_and_effort_last_picked() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         true,
     );
@@ -3605,6 +3626,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         true,
     );
@@ -3790,6 +3812,7 @@ fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         true,
     );
@@ -3884,6 +3907,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
         effort: Some("high".into()),
         shares: Vec::new(),
         images: Vec::new(),
+        documents: Vec::new(),
     });
     assert_eq!(
         server.join().unwrap(),
@@ -4493,6 +4517,7 @@ fn subagent_keeps_thread_working_after_turn_ends_and_request_drives_waiting_mark
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         false,
     );
@@ -4795,6 +4820,7 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
             text: "Then this".into(),
             state: "queued".into(),
             images: Vec::new(),
+            documents: Vec::new(),
         }]
     );
     state.apply(
@@ -4841,6 +4867,7 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
             context: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
         }],
         "it shows where the answer had come to when it was taken"
     );
@@ -4859,6 +4886,7 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
             context: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
         }]
     );
     assert_eq!(
@@ -4868,6 +4896,7 @@ fn a_message_sent_while_the_turn_works_is_taken_into_it_or_waits_behind_it() {
             text: "And that".into(),
             state: "dropped".into(),
             images: Vec::new(),
+            documents: Vec::new(),
         }]
     );
     assert_eq!(
@@ -4963,6 +4992,7 @@ fn format_context_summary_renders_deltas_clearly() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         true,
     ));
@@ -5124,6 +5154,7 @@ fn a_wait_s_turn_leaves_the_person_s_send_where_it_was() {
             from_harness: false,
             from_wait: true,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         true,
     );
@@ -5702,6 +5733,7 @@ fn claude_question_plan_rendering_and_pending_mode_switch_reset() {
             from_harness: false,
             from_wait: false,
             images: Vec::new(),
+            documents: Vec::new(),
         },
         true,
     );

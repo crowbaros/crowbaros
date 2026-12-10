@@ -752,7 +752,12 @@ impl Render for AgentSurface {
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
-                if this.has_lightbox() {
+                if this.input.read(cx).has_context_menu() {
+                    this.input.update(cx, crate::composer::Composer::close_context_menu);
+                } else if this.quote_comment_entity().read(cx).has_context_menu() {
+                    this.quote_comment_entity()
+                        .update(cx, crate::composer::Composer::close_context_menu);
+                } else if this.has_lightbox() {
                     this.close_lightbox(w, cx);
                 } else if this.has_quote_popover() {
                     this.cancel_quote_popover(w, cx);
@@ -773,6 +778,17 @@ impl Render for AgentSurface {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
                 let modifiers = &event.keystroke.modifiers;
+                if key == "escape" && this.input.read(cx).has_context_menu() {
+                    cx.stop_propagation();
+                    this.input.update(cx, crate::composer::Composer::close_context_menu);
+                    return;
+                }
+                if key == "escape" && this.quote_comment_entity().read(cx).has_context_menu() {
+                    cx.stop_propagation();
+                    this.quote_comment_entity()
+                        .update(cx, crate::composer::Composer::close_context_menu);
+                    return;
+                }
                 if this.has_quote_popover() {
                     if key == "escape" {
                         cx.stop_propagation();
@@ -928,9 +944,17 @@ impl Render for AgentSurface {
                         }
                         _ => {}
                     }
-                } else if key == "escape" && this.has_lightbox() {
-                    cx.stop_propagation();
-                    this.close_lightbox(w, cx);
+                } else if this.has_lightbox() {
+                    if key == "escape" {
+                        cx.stop_propagation();
+                        this.close_lightbox(w, cx);
+                    } else if key == "left" {
+                        cx.stop_propagation();
+                        this.step_lightbox(-1, w, cx);
+                    } else if key == "right" {
+                        cx.stop_propagation();
+                        this.step_lightbox(1, w, cx);
+                    }
                 } else if key == "escape" && this.has_selection() {
                     cx.stop_propagation();
                     this.clear_text_selection(cx);
@@ -1012,6 +1036,12 @@ impl Render for AgentSurface {
             .children(self.quote_popover_layer(p, window, cx))
             .children(self.lightbox_layer(p, cx))
             .children(self.thread_menu_layer(&controller, p, window, cx))
+            .children(crate::composer::Composer::context_menu_overlay(&self.input, window, cx))
+            .children(crate::composer::Composer::context_menu_overlay(
+                &self.quote_comment_entity(),
+                window,
+                cx,
+            ))
             .when(!self.popped, |root| {
                 root.child(self.resize_handle(controller.share_menu.is_some() || self.picker_open, p, cx))
             })

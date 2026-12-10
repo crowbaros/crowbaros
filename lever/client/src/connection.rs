@@ -435,6 +435,7 @@ mod tests {
                     effort: None,
                     shares: Vec::new(),
                     images: Vec::new(),
+                    documents: Vec::new(),
                 })
                 .unwrap(),
             Reply::Sent {
@@ -470,6 +471,7 @@ mod tests {
                     effort: None,
                     shares: Vec::new(),
                     images: Vec::new(),
+                    documents: Vec::new(),
                 })
                 .unwrap(),
             Reply::Sent {

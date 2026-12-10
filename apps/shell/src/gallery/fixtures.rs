@@ -208,6 +208,7 @@ pub(super) fn turn(number: u64, message: &str, answer: &str, state: TurnState, a
         context: Some(context()),
         shares: Vec::new(),
         images: Vec::new(),
+        documents: Vec::new(),
         acts: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
@@ -514,6 +515,7 @@ pub(super) fn trouble_thread() -> ResumedThread {
         text: "Also tell me how much room the backups take.".into(),
         state: "queued".into(),
         images: Vec::new(),
+        documents: Vec::new(),
     }];
     second.steered = vec![Steer {
         text: "It runs from cron, not as a service.".into(),
@@ -521,6 +523,7 @@ pub(super) fn trouble_thread() -> ResumedThread {
         context: None,
         shares: Vec::new(),
         images: Vec::new(),
+        documents: Vec::new(),
     }];
     resumed("t-backup", "Nightly backup stopped running", HOME, vec![first, second])
 }

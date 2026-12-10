@@ -136,6 +136,7 @@ fn turn(
         effort: None,
         shares: Vec::new(),
         images: Vec::new(),
+        documents: Vec::new(),
     };
     let reply = lever.request(&req).inspect_err(|error| {
         if error.kind() == ErrorKind::Interrupted {

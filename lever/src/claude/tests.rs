@@ -375,6 +375,7 @@ fn redacts_internal_ids_and_builds_valid_uuid_v4_and_user_blocks() {
             mime_type: "image/png".into(),
             data_base64: "AQID".into(),
         }],
+        &[],
         "Describe this",
     );
     assert_eq!(msg["type"], "user");
@@ -846,7 +847,14 @@ fn can_steer_requires_active_turn_without_deferred_finish_or_stop() {
     h.deferred_turn_finish = Some((1, "t-steer".into(), TurnOutcome::Done));
     assert!(!h.can_steer("ses-1"));
 
-    h.steer("t-steer", 42, "ses-1", None, &[], "late message");
+    h.steer(
+        "t-steer",
+        42,
+        "ses-1",
+        None,
+        crate::harness::PromptAttachments::default(),
+        "late message",
+    );
     assert!(h.pending_steers.is_empty());
     assert!(matches!(
         h.pending_events.back(),
@@ -1088,4 +1096,90 @@ fn claude_auto_allow_classifies_every_builtin_mcp_tool_consistently() {
             assert!(auto, "read-only tool {name} must be auto-allowed");
         }
     }
+}
+
+#[test]
+fn user_message_line_embeds_pdf_documents_and_falls_back_for_other_or_oversized() {
+    use crate::harness::PromptDocument;
+
+    let dir = std::env::temp_dir().join(format!("crowbar-claude-doc-{}", crate::sys::random_hex(4)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let small_pdf = dir.join("report.pdf");
+    std::fs::write(&small_pdf, b"%PDF-1.7\nhello\n").unwrap();
+    let notes_md = dir.join("notes.md");
+    std::fs::write(&notes_md, b"# notes").unwrap();
+    let big_pdf = dir.join("huge.pdf");
+    std::fs::write(&big_pdf, b"%PDF-1.7\nbig\n").unwrap();
+
+    let docs = vec![
+        PromptDocument {
+            name: "report.pdf".into(),
+            mime_type: "application/pdf".into(),
+            size: 15,
+            path: small_pdf.clone(),
+        },
+        PromptDocument {
+            name: "notes.md".into(),
+            mime_type: "text/markdown".into(),
+            size: 7,
+            path: notes_md.clone(),
+        },
+        PromptDocument {
+            name: "huge.pdf".into(),
+            mime_type: "application/pdf".into(),
+            size: 11 * 1024 * 1024,
+            path: big_pdf.clone(),
+        },
+    ];
+
+    let line = user_message_line("ses-1", "uuid-1", None, &[], &docs, "summarize");
+    let content = line["message"]["content"].as_array().expect("content array");
+
+    let doc_blocks: Vec<&serde_json::Value> = content.iter().filter(|b| b["type"] == "document").collect();
+    assert_eq!(doc_blocks.len(), 1);
+    assert_eq!(doc_blocks[0]["title"], "report.pdf");
+    assert_eq!(doc_blocks[0]["source"]["type"], "base64");
+    assert_eq!(doc_blocks[0]["source"]["media_type"], "application/pdf");
+    assert!(!doc_blocks[0]["source"]["data"].as_str().unwrap_or_default().is_empty());
+
+    let text_blocks: Vec<&str> = content
+        .iter()
+        .filter(|b| b["type"] == "text")
+        .filter_map(|b| b["text"].as_str())
+        .collect();
+    assert!(
+        text_blocks
+            .iter()
+            .any(|t| t.contains("notes.md") && t.contains(&notes_md.display().to_string())),
+        "{text_blocks:?}"
+    );
+    assert!(
+        text_blocks
+            .iter()
+            .any(|t| t.contains("huge.pdf") && t.contains(&big_pdf.display().to_string())),
+        "{text_blocks:?}"
+    );
+    assert_eq!(text_blocks.last().copied(), Some("summarize"));
+
+    let attachment_only = user_message_line("ses-1", "uuid-2", None, &[], &docs[..1], "");
+    let only_content = attachment_only["message"]["content"].as_array().expect("content array");
+    assert_eq!(only_content.len(), 1);
+    assert_eq!(only_content[0]["type"], "document");
+
+    let image_only = user_message_line(
+        "ses-1",
+        "uuid-3",
+        None,
+        &[PromptImage {
+            mime_type: "image/png".into(),
+            data_base64: "iVBORw0KGgo=".into(),
+        }],
+        &[],
+        "",
+    );
+    let img_content = image_only["message"]["content"].as_array().expect("content array");
+    assert_eq!(img_content.len(), 1);
+    assert_eq!(img_content[0]["type"], "image");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

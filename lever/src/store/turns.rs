@@ -12,6 +12,13 @@ pub use crowbar_protocol::lever::ANSWER_BREAK;
 /// and detail, and where in the answer it falls.
 type ExistingAct = (String, u64, String, String, ActState, Option<String>, Option<u64>);
 
+/// Serialized JSON metadata for image and document attachments persisted with a turn.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TurnAttachments<'a> {
+    pub images: Option<&'a str>,
+    pub documents: Option<&'a str>,
+}
+
 pub(crate) struct NewSteer<'a> {
     pub(crate) thread_id: &'a str,
     pub(crate) turn_number: u64,
@@ -19,6 +26,7 @@ pub(crate) struct NewSteer<'a> {
     pub(crate) context: Option<&'a str>,
     pub(crate) shares: Option<&'a str>,
     pub(crate) images: Option<&'a str>,
+    pub(crate) documents: Option<&'a str>,
     pub(crate) now: i64,
 }
 
@@ -30,6 +38,7 @@ pub(crate) struct NewQueuedTurn<'a> {
     pub(crate) from_surface: bool,
     pub(crate) had_shares: bool,
     pub(crate) images: Option<&'a str>,
+    pub(crate) documents: Option<&'a str>,
     pub(crate) state: QueuedState,
     pub(crate) now: i64,
 }
@@ -81,6 +90,40 @@ impl Store {
                 .map_err(|e| format!("could not set thread mode: {e}"))?;
         }
         let turn = self.create_turn(thread_id, message, context, now)?;
+        all.commit().map_err(|e| format!("could not begin a turn: {e}"))?;
+        Ok(turn)
+    }
+
+    /// Atomically begins a turn together with its serialized image and document
+    /// attachment metadata in a single SQLite transaction.
+    pub fn begin_turn_with_attachments(
+        &self,
+        thread_id: &str,
+        new_thread: Option<NewThread<'_>>,
+        message: &str,
+        mode: Option<&str>,
+        attachments: TurnAttachments<'_>,
+        now: i64,
+    ) -> Result<u64, String> {
+        let all = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("could not begin a turn: {e}"))?;
+        if let Some(thread) = new_thread {
+            self.create_thread(thread_id, &thread, now)?;
+        }
+        if let Some(mode) = mode {
+            self.conn
+                .execute("UPDATE threads SET mode = ?1 WHERE id = ?2", params![mode, thread_id])
+                .map_err(|e| format!("could not set thread mode: {e}"))?;
+        }
+        let turn = self.create_turn(thread_id, message, None, now)?;
+        if let Some(images) = attachments.images {
+            self.set_turn_images(thread_id, turn, images)?;
+        }
+        if let Some(documents) = attachments.documents {
+            self.set_turn_documents(thread_id, turn, documents)?;
+        }
         all.commit().map_err(|e| format!("could not begin a turn: {e}"))?;
         Ok(turn)
     }
@@ -199,6 +242,16 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_turn_documents(&self, thread_id: &str, turn_number: u64, documents: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET documents = ?1 WHERE thread_id = ?2 AND turn_number = ?3",
+                params![documents, thread_id, turn_number as i64],
+            )
+            .map_err(|e| format!("could not save turn documents: {e}"))?;
+        Ok(())
+    }
+
     /// Adds words to a turn's answer, and gives back what it put before
     /// them. Words that follow an act begin a paragraph of their own, so
     /// what the Agent says between its acts does not run together: the
@@ -269,6 +322,19 @@ impl Store {
         }
         self.touch_thread(thread_id, now)?;
         Ok(())
+    }
+
+    /// Atomically promotes a steering reservation in `queued` into a durable
+    /// `steers` row so a failure never drops the reservation before recording
+    /// the steer and its attachments.
+    pub(crate) fn accept_queued_steer(&self, queued_id: &str, steer: NewSteer<'_>) -> Result<(), String> {
+        self.all_or_none("record accepted steer", || {
+            self.insert_steer(steer)?;
+            self.conn
+                .execute("DELETE FROM queued WHERE id = ?1", params![queued_id])
+                .map_err(|e| format!("could not remove steering reservation: {e}"))?;
+            Ok(())
+        })
     }
 
     /// The harness's tool call IDs of a thread's recorded acts (including its
@@ -486,15 +552,25 @@ impl Store {
             context,
             shares,
             images,
+            documents,
             now,
         } = steer;
         let kept = self
             .conn
             .execute(
-                "INSERT INTO steers (thread_id, turn_number, text, context, shares, images, at, created_at) \
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, length(CAST(answer AS BLOB)), ?7 FROM turns \
+                "INSERT INTO steers (thread_id, turn_number, text, context, shares, images, documents, at, created_at) \
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, length(CAST(answer AS BLOB)), ?8 FROM turns \
                  WHERE thread_id = ?1 AND turn_number = ?2",
-                params![thread_id, turn_number as i64, text, context, shares, images, now],
+                params![
+                    thread_id,
+                    turn_number as i64,
+                    text,
+                    context,
+                    shares,
+                    images,
+                    documents,
+                    now
+                ],
             )
             .map_err(|e| format!("could not insert steered message: {e}"))?;
         if kept == 0 {
@@ -516,6 +592,7 @@ impl Store {
             from_surface,
             had_shares,
             images,
+            documents,
             state,
             now,
         } = queued;
@@ -523,8 +600,8 @@ impl Store {
         self.all_or_none("queue the message", || {
             self.conn
                 .execute(
-                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, had_shares, images, state, created_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, had_shares, images, documents, state, created_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                     params![
                         id,
                         thread_id,
@@ -534,6 +611,7 @@ impl Store {
                         i64::from(from_surface),
                         i64::from(had_shares),
                         images,
+                        documents,
                         state.as_str(),
                         now
                     ],
@@ -549,6 +627,7 @@ impl Store {
             had_shares,
             state,
             images: images.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default(),
+            documents: documents.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default(),
         })
     }
 
@@ -558,7 +637,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, context, from_surface, had_shares, state, images FROM queued \
+                "SELECT turn_number, id, text, context, from_surface, had_shares, state, images, documents FROM queued \
                  WHERE thread_id = ?1 AND (state = 'queued' OR (?2 AND state = 'dropped')) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
@@ -566,6 +645,7 @@ impl Store {
             .query_map(params![thread_id, dropped], |r| {
                 let raw_context: Option<String> = r.get(3)?;
                 let raw_images: Option<String> = r.get(7)?;
+                let raw_documents: Option<String> = r.get(8)?;
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     QueuedRecord {
@@ -576,6 +656,9 @@ impl Store {
                         had_shares: r.get::<_, i64>(5)? != 0,
                         state: QueuedState::from(r.get::<_, String>(6)?),
                         images: raw_images
+                            .and_then(|s| serde_json::from_str(&s).ok())
+                            .unwrap_or_default(),
+                        documents: raw_documents
                             .and_then(|s| serde_json::from_str(&s).ok())
                             .unwrap_or_default(),
                     },

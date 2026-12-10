@@ -46,6 +46,7 @@ impl AgentController {
                 self.asks.sync_composer_placeholder(&self.state, false, effects);
                 self.composer.active_unsent = None;
                 self.composer.sticky_quote_target = None;
+                self.composer.attachment_notice = None;
                 self.state.enter_list_view();
                 self.in_hand.leave_thread();
                 self.shares.close_share_menu();
@@ -72,6 +73,7 @@ impl AgentController {
                 let next_unsent = self.composer.allocate_unsent();
                 self.composer.active_unsent = Some(next_unsent);
                 self.composer.sticky_quote_target = None;
+                self.composer.attachment_notice = None;
                 if self.state.select_thread(None) {
                     self.in_hand.wait_until_opened();
                     if self.state.configured() {
@@ -98,6 +100,7 @@ impl AgentController {
                 self.project.close();
                 self.composer.active_unsent = None;
                 self.composer.sticky_quote_target = None;
+                self.composer.attachment_notice = None;
                 let thread = Some(t);
                 if self.state.select_thread(thread.clone()) {
                     // Clear `opened` until Lever delivers the selected thread so seen-marking waits for display.
@@ -136,6 +139,7 @@ impl AgentController {
                 self.shares.clear_new_thread_shares();
                 self.composer.active_unsent = Some(draft_id.clone());
                 self.composer.sticky_quote_target = None;
+                self.composer.attachment_notice = None;
                 if self.state.select_thread(None) {
                     self.in_hand.wait_until_opened();
                     if self.state.configured() {

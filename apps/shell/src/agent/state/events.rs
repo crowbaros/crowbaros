@@ -269,6 +269,7 @@ impl AgentState {
                 from_harness,
                 from_wait,
                 images,
+                documents,
             } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
@@ -284,6 +285,9 @@ impl AgentState {
                     if !images.is_empty() {
                         existing.images = images;
                     }
+                    if !documents.is_empty() {
+                        existing.documents = documents;
+                    }
                     if from_harness {
                         existing.from_harness = true;
                         existing.state = TurnState::Working;
@@ -296,6 +300,7 @@ impl AgentState {
                         context,
                         shares: Vec::new(),
                         images,
+                        documents,
                         acts: Vec::new(),
                         notes: Vec::new(),
                         requests: Vec::new(),
