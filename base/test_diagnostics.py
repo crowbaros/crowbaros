@@ -477,12 +477,12 @@ class Checks(unittest.TestCase):
     def test_panic(self):
         root = self.checks["the boot after a kernel panic keeps the panic's records"]
         person = self.checks["the person reads the kernel panic's last messages"]
-        self.assertTrue(root('kept 1\nmessage 1\npstore 0\nvariables 0\npanic 10\n'))
-        self.assertFalse(root('kept 1\nmessage 1\npstore 0\nvariables 15\npanic 10\n'))
-        self.assertFalse(root('kept 1\nmessage 0\npstore 0\nvariables 0\npanic 10\n'))
-        self.assertFalse(root('kept 1\nmessage 1\npstore 3\nvariables 0\npanic 10\n'))
-        self.assertFalse(root('kept 0\nmessage 1\npstore 0\nvariables 0\npanic 10\n'))
-        self.assertFalse(root('kept 1\nmessage 1\npstore 0\nvariables 0\npanic 0\n'))
+        self.assertTrue(root('kept 1\nmessage 1\npstore 0\nfirmware 0\npanic 10\n'))
+        self.assertFalse(root('kept 1\nmessage 1\npstore 0\nfirmware 15\npanic 10\n'))
+        self.assertFalse(root('kept 1\nmessage 0\npstore 0\nfirmware 0\npanic 10\n'))
+        self.assertFalse(root('kept 1\nmessage 1\npstore 3\nfirmware 0\npanic 10\n'))
+        self.assertFalse(root('kept 0\nmessage 1\npstore 0\nfirmware 0\npanic 10\n'))
+        self.assertFalse(root('kept 1\nmessage 1\npstore 0\nfirmware 0\npanic 0\n'))
         self.assertTrue(person('message 1\n'))
         self.assertFalse(person('message 0\n'))
         users = {name: user for name, user, *_ in boot_checks.checks_after_a_panic()}

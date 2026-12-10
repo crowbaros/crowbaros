@@ -1461,11 +1461,12 @@ PANIC_MESSAGE = "Kernel panic - not syncing: sysrq triggered crash"
 def panic_kept(out):
     """Whether the boot after the panic kept one set of its records in
     `PANIC_RECORDS`, the panic's message among them, and freed the room the
-    firmware held them in: no record left in pstore, and no UEFI variable
-    efi_pstore writes."""
+    firmware held them in: no record left in pstore, nor when pstore is
+    mounted again and reads the firmware's variables afresh. efivarfs is no
+    witness: it lists the variables it found when stage 1 mounted it."""
     lines = labelled(out)
     return (only(lines, "kept") == "1" and only(lines, "message") not in (None, "0")
-            and only(lines, "pstore") == "0" and only(lines, "variables") == "0"
+            and only(lines, "pstore") == "0" and only(lines, "firmware") == "0"
             and only(lines, "panic") == "10")
 
 
@@ -2018,7 +2019,8 @@ AFTER_A_PANIC = [
      f"echo \"kept $(ls {PANIC_RECORDS} | wc -l)\"; "
      f"echo \"message $(cat {PANIC_RECORDS}/*/* | grep -cF {shlex.quote(PANIC_MESSAGE)})\"; "
      "echo \"pstore $(ls -A /sys/fs/pstore | wc -l)\"; "
-     "echo \"variables $(ls /sys/firmware/efi/efivars | grep -c '^dump-type')\"; "
+     "umount /sys/fs/pstore && mount -t pstore -o nosuid,noexec,nodev pstore /sys/fs/pstore; "
+     "echo \"firmware $(ls -A /sys/fs/pstore | wc -l)\"; "
      "echo \"panic $(cat /proc/sys/kernel/panic)\"",
      lambda out: panic_kept(out)),
     ("the person reads the kernel panic's last messages",
