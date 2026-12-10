@@ -145,8 +145,8 @@ impl State {
                 .and_then(|()| self.control_bind_share(&request))
                 .map(|()| ok_reply()),
             "list_shares" => only(&[], &request).map(|()| self.control_list_shares_reply()),
-            "ask_yolo_mode" => only(&[], &request)
-                .and_then(|()| self.control_ask_yolo_mode())
+            "ask_yolo_mode" => only(&["duration"], &request)
+                .and_then(|()| self.control_ask_yolo_mode(&request))
                 .map(|()| ok_reply()),
             "yolo_mode_off" => only(&[], &request).map(|()| {
                 self.yolo_mode_off();

@@ -1,8 +1,10 @@
+use std::time::Duration;
+
 use crowbar_compositor::InputSource;
 
 use super::ask::{
-    RootHelperClient, control_reply, open_drawer, press_confirm_chord, start_with_root_helper, wait_for_ask,
-    wait_for_ask_ready, wait_for_no_ask,
+    RootHelperClient, control_reply, drawer_rect, open_drawer, press_confirm_chord, start_with_root_helper,
+    wait_for_ask, wait_for_ask_ready, wait_for_no_ask,
 };
 use crate::common::{
     Compositor, agent_ops::LeverOpsHarness, contract::Contract, control::Control, json::Json, own_uid,
@@ -18,6 +20,37 @@ fn field(message: &str, name: &str) -> String {
 fn shown(compositor: &Compositor) -> (String, Option<String>, String) {
     let ask = wait_for_ask(compositor);
     (ask.id, ask.thread, ask.act)
+}
+
+const AN_HOUR_BEFORE_THE_RECORDS_UNTIL: i64 = 1_765_310_400 - 3600;
+
+fn nothing_more(helper: &mut RootHelperClient) {
+    if let Some(sent) = helper.try_recv(Duration::from_millis(150)) {
+        panic!("Fulcrum sent the root helper more: {sent}");
+    }
+}
+
+fn record(contract: &mut Contract, helper: &mut RootHelperClient, case: &str) {
+    helper.send(&contract.request(case));
+    contract.assert_reply("yolo", &helper.recv());
+    nothing_more(helper);
+}
+
+fn turned_off(contract: &mut Contract, control: &mut Control, helper: &mut RootHelperClient) {
+    assert_eq!(control_reply(control, r#"{"op":"yolo_mode_off"}"#), OK);
+    contract.assert_event("yolo.off", &helper.recv());
+    record(contract, helper, "yolo.off");
+}
+
+fn turn_on(compositor: &Compositor, control: &mut Control, duration: &str) {
+    compositor.click(drawer_rect().x + 20, 20);
+    assert_eq!(
+        control_reply(control, &format!(r#"{{"op":"ask_yolo_mode","duration":"{duration}"}}"#)),
+        OK
+    );
+    assert_eq!(wait_for_ask_ready(compositor).id, "yolo-mode");
+    press_confirm_chord(compositor, InputSource::Human);
+    wait_for_no_ask(compositor);
 }
 
 #[test]
@@ -86,10 +119,32 @@ fn fulcrum_takes_and_answers_every_message_of_the_root_helpers_ask_channel() {
     helper.send(&threads);
     contract.assert_reply("ask.yes.root-allowance", &helper.recv());
 
-    compositor.with(|state| state.set_yolo_mode(true));
+    compositor.with(|state| state.set_wall_clock_for_tests(Some(AN_HOUR_BEFORE_THE_RECORDS_UNTIL)));
+    record(&mut contract, &mut helper, "yolo.off");
+    record(&mut contract, &mut helper, "yolo.timed");
+    assert_eq!(
+        compositor.with(|state| state.root_state()).until,
+        Some(AN_HOUR_BEFORE_THE_RECORDS_UNTIL + 3600)
+    );
     helper.send(&persons);
     contract.assert_reply("ask.yes.yolo-mode", &helper.recv());
-    compositor.with(|state| state.set_yolo_mode(false));
+    turned_off(&mut contract, &mut control, &mut helper);
+
+    record(&mut contract, &mut helper, "yolo.until-off");
+    let root = compositor.with(|state| state.root_state());
+    assert!(root.yolo && root.until.is_none(), "{root:?}");
+    turned_off(&mut contract, &mut control, &mut helper);
+
+    turn_on(&compositor, &mut control, "1-hour");
+    contract.assert_event("yolo.timed", &helper.recv());
+    record(&mut contract, &mut helper, "yolo.timed");
+    turned_off(&mut contract, &mut control, &mut helper);
+
+    turn_on(&compositor, &mut control, "until-off");
+    contract.assert_event("yolo.until-off", &helper.recv());
+    record(&mut contract, &mut helper, "yolo.until-off");
+    turned_off(&mut contract, &mut control, &mut helper);
+    assert!(!compositor.with(|state| state.root_state()).yolo);
 
     compositor.with(crowbar_compositor::State::ask_forget_fonts_for_tests);
     helper.send(&persons);

@@ -67,3 +67,4 @@ mod window_actions;
 mod windows;
 mod workspaces;
 mod xdg_foreign;
+mod yolo;

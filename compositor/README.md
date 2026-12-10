@@ -329,11 +329,21 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
 - **YOLO mode and a thread's root allowance** ([ADR 0054](../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md),
   `src/ask/authority.rs`): each turns on only through an ask of Fulcrum's own, drawn
   and answered as the person's own ask is, with fixed text that says what it
-  opens. The shell asks for one on the person's press on the Agent's surface
-  (`ask_yolo_mode`, `ask_root_allowance`), within 5 seconds of it, each press
-  good for one. Turning either off is one act with no ask (`yolo_mode_off`,
-  `end_root_allowance`). Both live in Fulcrum's memory alone and survive a
-  lock. While YOLO mode is on, every act as root passes at once with
+  opens. The shell asks for YOLO mode on the person's real press on any of
+  its own surfaces, the bar's switch or its menu (`ask_yolo_mode`), and for a
+  root allowance on their press on the Agent's surface
+  (`ask_root_allowance`), within 5 seconds of it, each press good for one. Turning either off is one act with no ask (`yolo_mode_off`,
+  `end_root_allowance`). Both survive a lock. A root allowance lives in
+  Fulcrum's memory alone. YOLO mode is turned on for 15 minutes, 1 hour, 1
+  day, or until it is turned off, as the shell names and the ask states, and
+  it also opens `sudo` with no password ([ADR 0073](../docs/adr/0073-yolo-mode-grants-passwordless-sudo-for-a-time-or-until-turned-off.md)). Its record is a sudoers rule the root helper keeps: the
+  root helper tells Fulcrum on the ask socket what the record says when it
+  connects and in answer to each of Fulcrum's events, and Fulcrum holds YOLO
+  mode to match and tells that connection the person's on and off and a
+  timed mode's end. YOLO mode turned on while
+  no root helper keeps the record is held in memory, and the root helper is
+  told to record it when it connects. Fulcrum ends a timed YOLO mode itself
+  at its deadline, read against the wall clock. While YOLO mode is on, every act as root passes at once with
   `"decision":"yes","reason":"yolo-mode"`, the person's own too, locked or
   not, and the `yolo_mode` checks below let the Agent take captures and the
   clipboard and use any window with no share, each take and use still
@@ -482,9 +492,9 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"list_shares"}` | Lists all live thread Allowances held in memory, plus `"turn_uses"` when any turn-scoped (`once`) use shares are active, `"active_uses"` when an Agent thread's pointer currently owns a window, `"active_streams"` when any `ext-image-copy-capture-v1` session is actively streaming a shared window or display, and `"stopped":true` while the global Agent stop is active (`{"reply":"shares","allowances":[{"thread":"t-1","kind":"use_window","target":"0x2"}],"turn_uses":[...],"active_uses":[{"thread":"t-1","window":"0x2"}],"active_streams":[{"thread":"t-1","kind":"window","target":"0x2"}],"stopped":true}`) |
 | `{"op":"stop_agent"}` | Halts Agent input across every thread and window at once (aborting in-flight paced input, releasing Agent pointer ownership, and refusing further Agent input with `"code":"stopped"`), while leaving active Shares and Allowances intact (`src/agent_input/lifecycle.rs`, ADR 0046) |
 | `{"op":"resume_agent"}` | Clears the global Agent stop after `stop_agent` or `Super+Escape` so the person's next message continues with preserved Shares and Allowances. Shell-only; never exposed on `crowbar_agent_v1` |
-| `{"op":"ask_yolo_mode"}` | Raises Fulcrum's own ask to turn YOLO mode on. Accepted only while unlocked, with the Agent's surface shown, and within 5 seconds of real human input on it; nothing is raised while YOLO mode is on or its ask is open (`src/ask/authority.rs`, ADR 0054) |
-| `{"op":"yolo_mode_off"}` | Turns YOLO mode off, with no ask |
-| `{"op":"ask_root_allowance","thread":"t-1"}` | Raises Fulcrum's own ask to give `thread` a root allowance, on the same terms as `ask_yolo_mode`, while Lever is connected |
+| `{"op":"ask_yolo_mode","duration":"1-hour"}` | Raises Fulcrum's own ask to turn YOLO mode on for `duration`: `"15-minutes"`, `"1-hour"`, `"1-day"`, or `"until-off"`, which it must name. Accepted only while unlocked, and within 5 seconds of a real press, not a modifier key, on any of the shell's surfaces, such as the bar's YOLO menu; the Agent's surface need not show. Synthetic input on the shell, a press on another client, or the lock clears that press, and each is good for one ask. Nothing is raised while YOLO mode is on or its ask is open (`src/ask/authority.rs`, ADR 0054, ADR 0073) |
+| `{"op":"yolo_mode_off"}` | Turns YOLO mode off, with no ask, and tells the root helper that keeps its record |
+| `{"op":"ask_root_allowance","thread":"t-1"}` | Raises Fulcrum's own ask to give `thread` a root allowance, while Lever is connected. Accepted only while unlocked, with the Agent's surface shown, and within 5 seconds of real human input on it |
 | `{"op":"end_root_allowance","thread":"t-1"}` | Ends `thread`'s root allowance, with no ask, and withdraws its ask for one |
 
 Fulcrum also sends the shell events, at any time, which get no reply:
@@ -500,7 +510,7 @@ Fulcrum also sends the shell events, at any time, which get no reply:
 | `{"event":"put_agent_away"}` | Lever Settings is opening on a display where the Agent's drawer shows, and is too wide for the room beside it. Fulcrum centres it on the display, and the shell puts the drawer away so it covers no part of it. Lever Settings that fits beside the drawer opens centred in that room, and the drawer stays ([ADR 0066](../docs/adr/0066-lever-settings-opens-beside-the-agents-drawer-and-the-drawer-makes-way-when-it-does-not-fit.md)) |
 | `{"event":"outputs","outputs":["HDMI-A-1"]}` | The connected display list changed (output added or removed) |
 | `{"event":"asks","threads":["t-1"]}` | The threads whose asks wait over the Agent's surface, or show there, changed: the shell shows them in the mark. A connection is first sent it when a thread's ask comes |
-| `{"event":"root","yolo":true,"allowances":["t-1"]}` | YOLO mode, or the threads that hold a root allowance, changed: the shell shows them in its header and in the mark. A connection is first sent it when either is on |
+| `{"event":"root","yolo":true,"until":1765310400,"allowances":["t-1"]}` | YOLO mode, its deadline, or the threads that hold a root allowance, changed: the shell shows them in its header and in the mark. `until`, when a timed YOLO mode ends in Unix seconds, is there only while YOLO mode is on for a time. A connection is first sent it when either is on |
 | `{"event":"share_take","thread":"t-1","kind":"clipboard","target":null}` | Fulcrum served a live `crowbar_agent_ops_v1.read_clipboard` or Wayland `ext-image-copy-capture-v1` window/display frame take for a thread, so the shell can highlight the bar mark |
 
 ADR 0032 accepts these messages but the summon gesture's: `summon`,
@@ -578,6 +588,21 @@ with a field not listed here is refused:
   `{"reply":"ok"}`. The root helper does not send it yet.
 - `{"op":"cancel","id":"..."}` ends an ask that is shown or queued (for
   example when the caller disconnects), and is answered `{"reply":"ok"}`.
+- `{"op":"yolo","state":"on","until":1765310400}`, `{"op":"yolo","state":"on"}`,
+  and `{"op":"yolo","state":"off"}` say what YOLO mode's record holds: on
+  until a Unix time in whole seconds, on until it is turned off, or off
+  (ADR 0073). Each is answered `{"reply":"ok"}`, and the connection that
+  sent the latest keeps the record. Fulcrum holds YOLO mode as the record
+  says, a passed `until` counting as off. The keeper answers each event
+  below with one such request, in order: an answer to an event before the
+  last changes nothing, and the answer to the last is the record even
+  where the root helper could not record the event, which Fulcrum logs. A
+  word no keeper answered, because none was connected or it went first, is
+  sent to the next keeper in place of taking its first record. Fulcrum sends
+  the keeper `{"event":"yolo","state":"on","until":...}`,
+  `{"event":"yolo","state":"on"}`, or `{"event":"yolo","state":"off"}`
+  unasked when the person turns YOLO mode on or off, or its deadline comes,
+  and the root helper answers with a `yolo` request once it has recorded it.
 
 A request Fulcrum cannot carry out is answered
 `{"reply":"error","message":"..."}`. Closing the root helper's connection
@@ -1004,7 +1029,7 @@ alike.
 | `src/modes.rs` | Maximized, fullscreen, and snapped windows |
 | `src/grabs.rs` | Moving and resizing windows with the pointer |
 | `src/control/`, `src/frames.rs`, `src/json.rs` | The shell's control channel and the unlock authority's socket (`mod.rs` for the two sockets and what the shell is told, `requests.rs` for each request and its reply, `shares.rs` for the requests that grant, bind, revoke, and list shares), the framing of both channels, and the flat JSON a request is |
-| `src/ask/`, `src/text.rs` | Fulcrum's asks (ADR 0054, ADR 0055): `socket.rs` (the root helper's ask socket), `render.rs` (unthemed self-rendered ask cards), `input.rs` (the confirm chord, the buttons, and scroll-to-end), `lifecycle.rs` (which ask shows, the 500 ms dwell, and what resets it), `authority.rs` (YOLO mode and a thread's root allowance, each through an ask of Fulcrum's own), and `cosmic-text` shaping from root-owned system fonts |
+| `src/ask/`, `src/text.rs` | Fulcrum's asks (ADR 0054, ADR 0055): `socket.rs` (the root helper's ask socket), `render.rs` (unthemed self-rendered ask cards), `input.rs` (the confirm chord, the buttons, and scroll-to-end), `lifecycle.rs` (which ask shows, the 500 ms dwell, and what resets it), `authority.rs` (YOLO mode and a thread's root allowance, each through an ask of Fulcrum's own, and YOLO mode's record, its keeper on the ask socket, and its deadline, ADR 0073), and `cosmic-text` shaping from root-owned system fonts |
 | `src/data_device.rs` | Data sources and offers, and the clipboard the shell and the apps share |
 | `src/selection.rs` | The clipboard and the primary selection on the wire: offering a source to a client, sending it, and cancelling it |
 | `src/clipboard.rs` | The clipboard history, kept for the shell alone (ADR 0039) |

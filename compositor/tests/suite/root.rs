@@ -1,6 +1,7 @@
 //! YOLO mode and a thread's root allowance (ADR 0054, #569): each turns on
 //! only through an ask of Fulcrum's own and a real yes, turns off with one
-//! act, lives in Fulcrum's memory alone, and survives a lock.
+//! act, and survives a lock. A root allowance lives in Fulcrum's memory
+//! alone; YOLO mode's record is in `yolo.rs`.
 
 use std::{thread, time::Duration};
 
@@ -18,11 +19,11 @@ const PERSON_ACT: &str = "action: software install\npackages: tree\ncommand: /us
 
 /// A real press on the Agent's surface, away from any ask: what the shell's
 /// switch, or a thread's control, is pressed with.
-fn press_on_drawer(compositor: &Compositor) {
+pub(super) fn press_on_drawer(compositor: &Compositor) {
     compositor.click(drawer_rect().x + 20, 20);
 }
 
-fn next_root_event(control: &mut Control) -> String {
+pub(super) fn next_root_event(control: &mut Control) -> String {
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     while std::time::Instant::now() < deadline {
         if let Some(frame) = control.frame_within(Duration::from_millis(200))
@@ -34,7 +35,7 @@ fn next_root_event(control: &mut Control) -> String {
     panic!("the shell was told nothing of YOLO mode or root allowances");
 }
 
-fn send_person_ask(rh: &mut RootHelperClient, id: &str) {
+pub(super) fn send_person_ask(rh: &mut RootHelperClient, id: &str) {
     rh.send(&format!(
         r#"{{"op":"ask","id":"{id}","caller":"person","act":{}}}"#,
         serde_escape(PERSON_ACT)
@@ -42,7 +43,7 @@ fn send_person_ask(rh: &mut RootHelperClient, id: &str) {
 }
 
 /// The answer the root helper is sent at once, with no ask drawn.
-fn answered_at_once(compositor: &Compositor, rh: &mut RootHelperClient) -> String {
+pub(super) fn answered_at_once(compositor: &Compositor, rh: &mut RootHelperClient) -> String {
     let reply = rh.try_recv(Duration::from_secs(2)).expect("an answer at once");
     assert!(compositor.with(|s| s.ask_test_state()).is_none(), "an ask was drawn");
     reply
@@ -51,7 +52,10 @@ fn answered_at_once(compositor: &Compositor, rh: &mut RootHelperClient) -> Strin
 /// The person presses YOLO mode's switch and says yes at Fulcrum's ask.
 fn turn_yolo_mode_on(compositor: &Compositor, control: &mut Control) {
     press_on_drawer(compositor);
-    assert_eq!(control_reply(control, r#"{"op":"ask_yolo_mode"}"#), r#"{"reply":"ok"}"#);
+    assert_eq!(
+        control_reply(control, r#"{"op":"ask_yolo_mode","duration":"until-off"}"#),
+        r#"{"reply":"ok"}"#
+    );
     let shown = wait_for_ask(compositor);
     assert_eq!(shown.id, "yolo-mode");
     wait_for_ask_ready(compositor);
@@ -88,17 +92,17 @@ fn yolo_mode_turns_on_only_through_a_real_yes_and_off_with_one_act() {
     let (compositor, _socket) = start_with_root_helper(own_uid());
     let mut control = Control::connect(&compositor);
 
-    let away = control_reply(&mut control, r#"{"op":"ask_yolo_mode"}"#);
-    assert!(away.contains("not shown"), "{away}");
+    let away = control_reply(&mut control, r#"{"op":"ask_yolo_mode","duration":"until-off"}"#);
+    assert!(away.contains("real press on the shell"), "{away}");
     let _shell = open_drawer(&compositor);
     thread::sleep(Duration::from_millis(5100));
-    let stale = control_reply(&mut control, r#"{"op":"ask_yolo_mode"}"#);
-    assert!(stale.contains("real human input"), "{stale}");
+    let stale = control_reply(&mut control, r#"{"op":"ask_yolo_mode","duration":"until-off"}"#);
+    assert!(stale.contains("real press on the shell"), "{stale}");
     assert!(compositor.with(|s| s.ask_test_state()).is_none());
 
     press_on_drawer(&compositor);
     assert_eq!(
-        control_reply(&mut control, r#"{"op":"ask_yolo_mode"}"#),
+        control_reply(&mut control, r#"{"op":"ask_yolo_mode","duration":"until-off"}"#),
         r#"{"reply":"ok"}"#
     );
     let shown = wait_for_ask(&compositor);
@@ -107,8 +111,8 @@ fn yolo_mode_turns_on_only_through_a_real_yes_and_off_with_one_act() {
     assert_eq!(shown.allow_rect, None);
     assert!(shown.act.contains("nothing asks"), "{}", shown.act);
     assert!(shown.act.contains("without a share"), "{}", shown.act);
-    let again = control_reply(&mut control, r#"{"op":"ask_yolo_mode"}"#);
-    assert!(again.contains("real human input"), "{again}");
+    let again = control_reply(&mut control, r#"{"op":"ask_yolo_mode","duration":"until-off"}"#);
+    assert!(again.contains("real press on the shell"), "{again}");
 
     press_confirm_chord(&compositor, InputSource::Human);
     let ready = wait_for_ask_ready(&compositor);
@@ -131,7 +135,7 @@ fn yolo_mode_turns_on_only_through_a_real_yes_and_off_with_one_act() {
     );
     press_on_drawer(&compositor);
     assert_eq!(
-        control_reply(&mut control, r#"{"op":"ask_yolo_mode"}"#),
+        control_reply(&mut control, r#"{"op":"ask_yolo_mode","duration":"until-off"}"#),
         r#"{"reply":"ok"}"#
     );
     thread::sleep(Duration::from_millis(100));
@@ -140,7 +144,7 @@ fn yolo_mode_turns_on_only_through_a_real_yes_and_off_with_one_act() {
     assert_eq!(control_reply(&mut control, r#"{"op":"lock"}"#), r#"{"reply":"ok"}"#);
     assert!(compositor.with(|s| s.root_state()).yolo);
     for ask in [
-        r#"{"op":"ask_yolo_mode"}"#.to_string(),
+        r#"{"op":"ask_yolo_mode","duration":"until-off"}"#.to_string(),
         format!(r#"{{"op":"ask_root_allowance","thread":"{THREAD}"}}"#),
     ] {
         let locked = control_reply(&mut control, &ask);
@@ -215,7 +219,7 @@ fn a_yes_to_yolo_mode_lets_through_the_acts_that_wait() {
     let _shell = open_drawer(&compositor);
     press_on_drawer(&compositor);
     assert_eq!(
-        control_reply(&mut control, r#"{"op":"ask_yolo_mode"}"#),
+        control_reply(&mut control, r#"{"op":"ask_yolo_mode","duration":"until-off"}"#),
         r#"{"reply":"ok"}"#
     );
     assert_eq!(wait_for_ask(&compositor).id, "yolo-mode");

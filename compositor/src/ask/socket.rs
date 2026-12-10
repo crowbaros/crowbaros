@@ -295,6 +295,27 @@ impl State {
                     Some(error_reply("no such ask"))
                 }
             }
+            "yolo" => {
+                if let Err(err) = only(&["state", "until"], &request) {
+                    return Some(error_reply(&err));
+                }
+                let until = match request.get("until") {
+                    None => None,
+                    Some(Value::Number(until)) if *until > 0 => Some(*until),
+                    Some(_) => return Some(error_reply("yolo's until is a Unix time in whole seconds")),
+                };
+                let record = match (request.get("state"), until) {
+                    (Some(Value::String(s)), _) if s == "on" => Yolo::On { until },
+                    (Some(Value::String(s)), None) if s == "off" => Yolo::Off,
+                    (Some(Value::String(s)), Some(_)) if s == "off" => {
+                        return Some(error_reply("yolo off takes no until"));
+                    }
+                    _ => return Some(error_reply("yolo requires state \"on\" or \"off\"")),
+                };
+                self.send_root_helper(conn_id, &ok_reply());
+                self.yolo_recorded(conn_id, record);
+                None
+            }
             _ => Some(error_reply(&format!("no op {op:?}"))),
         }
     }

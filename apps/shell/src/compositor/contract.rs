@@ -207,7 +207,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
     );
     compositor.stop_agent().unwrap();
     compositor.resume_agent().unwrap();
-    compositor.ask_yolo_mode().unwrap();
+    compositor.ask_yolo_mode(YoloDuration::OneHour).unwrap();
     compositor.yolo_mode_off().unwrap();
     compositor.ask_root_allowance(THREAD).unwrap();
     compositor.end_root_allowance(THREAD).unwrap();
@@ -293,6 +293,7 @@ fn is_the_event_written(event: &str, read: &Event) -> bool {
             *root
                 == RootState {
                     yolo: true,
+                    until: Some(1_765_310_400),
                     allowances: vec![THREAD.into()],
                 }
         }

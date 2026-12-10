@@ -393,17 +393,14 @@ impl AgentSurface {
             );
         }
         let popped = self.popped;
-        // Separate machine-wide YOLO/surface controls from thread-scoped controls.
-        bar = bar
-            .child(
-                div()
-                    .flex_none()
-                    .mx(px(4.))
-                    .w(px(1.))
-                    .h(px(16.))
-                    .bg(rgb(style::hairline(p))),
-            )
-            .child(self.yolo_switch(state, p, cx));
+        bar = bar.child(
+            div()
+                .flex_none()
+                .mx(px(4.))
+                .w(px(1.))
+                .h(px(16.))
+                .bg(rgb(style::hairline(p))),
+        );
         bar.child(
             style::icon_button(
                 "agent-pop-out",
@@ -427,125 +424,6 @@ impl AgentSurface {
             style::icon_button("close-agent-surface", "close", "Put away (Super+Space)", true, p)
                 .child(tracked(&self.frame, "close".into(), false))
                 .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx))),
-        )
-    }
-
-    /// YOLO mode's switch, in the header of every view (ADR 0054). Off, a
-    /// press asks Fulcrum for its ask; on, a press turns it off at once.
-    pub(super) fn yolo_switch(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let on = state.yolo_mode();
-        let amber = yolo_amber(p);
-        let fill = style::hover_fill(p);
-        let (track, thumb) = if on {
-            (amber, p.canvas)
-        } else {
-            (style::mix(p.canvas, p.muted, 0.35), p.canvas)
-        };
-        div()
-            .id("agent-yolo-switch")
-            .relative()
-            .flex_none()
-            .h(px(style::CONTROL))
-            .px(px(6.))
-            .rounded(px(style::RADIUS_S))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(fill)))
-            .child(
-                div()
-                    .text_size(px(style::META))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(if on { amber } else { p.muted }))
-                    .child("YOLO"),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(28.))
-                    .h(px(16.))
-                    .px(px(2.))
-                    .rounded_full()
-                    .bg(rgb(track))
-                    .flex()
-                    .items_center()
-                    .when(on, gpui::Styled::justify_end)
-                    .child(div().size(px(12.)).rounded_full().bg(rgb(thumb))),
-            )
-            .child(tracked(&self.frame, "yolo".into(), false))
-            .tooltip(move |_, cx| {
-                cx.new(|_| style::Tip {
-                    label: if on {
-                        "YOLO mode is on. Click to turn it off.".into()
-                    } else {
-                        "YOLO mode: nothing asks. Turning it on asks for your yes.".into()
-                    },
-                    palette: p,
-                })
-                .into()
-            })
-            .on_click(cx.listener(move |this, _, w, cx| {
-                this.dispatch_intent(AgentIntent::SwitchYoloMode(!on), w, cx);
-            }))
-    }
-
-    /// While YOLO mode is on: an amber strip under the header, in every view,
-    /// that says so and turns it off.
-    pub(super) fn yolo_strip(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
-        if !state.yolo_mode() {
-            return None;
-        }
-        let amber = yolo_amber(p);
-        let ground = style::mix(p.canvas, amber, 0.14);
-        let hover = style::mix(p.canvas, amber, 0.28);
-        Some(
-            div()
-                .flex_none()
-                .px(px(style::GUTTER))
-                .py(px(7.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .bg(rgb(ground))
-                .border_b_1()
-                .border_color(rgb(amber))
-                .child(icon("alert", amber, 14.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(style::SMALL))
-                        .text_color(rgb(p.text))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("YOLO mode is on: nothing asks, on the whole machine."),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("agent-yolo-off")
-                        .relative()
-                        .flex_none()
-                        .h(px(24.))
-                        .px(px(10.))
-                        .rounded(px(style::RADIUS_S))
-                        .border_1()
-                        .border_color(rgb(amber))
-                        .flex()
-                        .items_center()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgb(hover)))
-                        .text_size(px(style::SMALL))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.text))
-                        .child("Turn off")
-                        .child(tracked(&self.frame, "yolo-off".into(), false))
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.dispatch_intent(AgentIntent::SwitchYoloMode(false), w, cx);
-                        })),
-                ),
         )
     }
 

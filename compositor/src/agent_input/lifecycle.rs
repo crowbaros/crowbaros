@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    State, log,
+    State,
     model::{
         human_holds::HumanInput,
         ids::{ClientId, SurfaceId},
@@ -174,6 +174,9 @@ impl State {
     /// workspace, cancels any unauthorized paced ops/waits and clears its
     /// standing outline, drawn pointer, and `Using` mark immediately.
     pub(crate) fn agent_input_reconcile_owners(&mut self) {
+        if self.agent_input.yolo_went_off(self.shares.yolo_mode()) {
+            self.agent_input_yolo_disabled();
+        }
         self.reconcile_agent_keyboard_windows();
         if !self.agent_input.has_active_work() {
             return;
@@ -228,7 +231,7 @@ impl State {
     }
 
     /// Releases unauthorized windows and cancels unauthorized paced ops/waits when YOLO mode turns off.
-    pub(crate) fn agent_input_yolo_disabled(&mut self) {
+    fn agent_input_yolo_disabled(&mut self) {
         self.cancel_unauthorized_paced(None, "YOLO mode was disabled");
         let has_session = self.active_agent_session_id().is_some();
         let to_release = self.agent_input.owned_windows_where(|surface, thread| {
@@ -493,22 +496,5 @@ impl State {
         self.shares.revoke_thread(thread);
         self.end_root_allowance(thread, true);
         self.agent_input_thread_ended(thread);
-    }
-
-    /// Sets machine-wide YOLO mode in Fulcrum's memory (for Ask/YOLO wiring and tests).
-    /// Even when enabled, reads are always refused while the desktop is locked.
-    pub fn set_yolo_mode(&mut self, enabled: bool) {
-        let was_enabled = self.shares.set_yolo_mode(enabled);
-        if was_enabled && !enabled {
-            self.agent_input_yolo_disabled();
-        }
-    }
-
-    /// Turns YOLO mode off, with one act and no yes.
-    pub(crate) fn yolo_mode_off(&mut self) {
-        if self.shares.yolo_mode() {
-            log::info!("YOLO mode is off");
-        }
-        self.set_yolo_mode(false);
     }
 }

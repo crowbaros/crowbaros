@@ -233,13 +233,9 @@ impl State {
         let pad_x_px = px(pad_x);
         let no_w_px = px(no_w);
         let yes_w_px = px(yes_w);
-        let subtitle = match (&active.own, &active.caller) {
-            (Some(_), _) => "Asked for from the Agent's surface".to_string(),
-            (None, AskCaller::Person) => "Requested by your desktop".to_string(),
-            (None, AskCaller::Thread(thread)) => format!("Requested by the Agent, in thread {thread}"),
-        };
+        let subtitle = ask_subtitle(active.own.as_ref(), &active.caller);
         let title = match &active.own {
-            Some(OwnAsk::YoloMode) => "Turn on YOLO mode",
+            Some(OwnAsk::YoloMode(_)) => "Turn on YOLO mode",
             Some(OwnAsk::RootAllowance { .. }) => "Let a thread act as root",
             None => "Confirm root action",
         };
@@ -600,6 +596,15 @@ impl State {
     }
 }
 
+fn ask_subtitle(own: Option<&OwnAsk>, caller: &AskCaller) -> String {
+    match (own, caller) {
+        (Some(OwnAsk::YoloMode(_)), _) => "Asked for from the bar".to_string(),
+        (Some(OwnAsk::RootAllowance { .. }), _) => "Asked for from the Agent's surface".to_string(),
+        (None, AskCaller::Person) => "Requested by your desktop".to_string(),
+        (None, AskCaller::Thread(thread)) => format!("Requested by the Agent, in thread {thread}"),
+    }
+}
+
 fn draw_rect_border(image: &mut Image, rect: Rect, width: i32, colour: u32) {
     if rect.is_empty() || width <= 0 {
         return;
@@ -609,4 +614,33 @@ fn draw_rect_border(image: &mut Image, rect: Rect, width: i32, colour: u32) {
     image.fill(Rect::new(rect.x, rect.y + rect.height - w, rect.width, w), colour);
     image.fill(Rect::new(rect.x, rect.y, w, rect.height), colour);
     image.fill(Rect::new(rect.x + rect.width - w, rect.y, w, rect.height), colour);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_ask_says_where_it_was_asked_for_from() {
+        let thread = AskCaller::Thread("t-0123456789ab".into());
+        assert_eq!(
+            ask_subtitle(Some(&OwnAsk::YoloMode(YoloDuration::OneHour)), &AskCaller::Person),
+            "Asked for from the bar"
+        );
+        assert_eq!(
+            ask_subtitle(
+                Some(&OwnAsk::RootAllowance {
+                    thread: "t-0123456789ab".into(),
+                    session: 1
+                }),
+                &AskCaller::Person
+            ),
+            "Asked for from the Agent's surface"
+        );
+        assert_eq!(ask_subtitle(None, &AskCaller::Person), "Requested by your desktop");
+        assert_eq!(
+            ask_subtitle(None, &thread),
+            "Requested by the Agent, in thread t-0123456789ab"
+        );
+    }
 }

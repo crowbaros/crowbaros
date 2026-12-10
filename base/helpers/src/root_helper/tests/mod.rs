@@ -5,6 +5,7 @@ mod fulcrum_contract;
 mod password;
 mod requests;
 mod results;
+mod yolo;
 
 use super::acts::ResolvedAct;
 use super::fulcrum::{AskOutcome, ask_fulcrum_on_socket};
@@ -56,6 +57,8 @@ pub(super) struct FakeBackend {
     pub(super) stored_hash: Vec<u8>,
     /// How many wrong passwords were paused after.
     pub(super) password_pauses: AtomicUsize,
+    /// Whether YOLO mode's record says it is on.
+    pub(super) yolo_on: bool,
 }
 
 impl FakeBackend {
@@ -90,6 +93,7 @@ impl FakeBackend {
             logged_in: false,
             stored_hash: crate::crypt::hash(TEST_PASSWORD).unwrap(),
             password_pauses: AtomicUsize::new(0),
+            yolo_on: false,
         }
     }
 
@@ -129,6 +133,10 @@ impl Backend for FakeBackend {
 
     fn wrong_password_pause(&self) {
         self.password_pauses.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn yolo_on(&self) -> bool {
+        self.yolo_on
     }
 
     fn threads_dir_exists(&self) -> bool {

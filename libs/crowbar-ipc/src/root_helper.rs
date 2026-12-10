@@ -7,7 +7,8 @@
 //! starting with the exact version-1 handshake `{"version":1}` in both
 //! directions. Framed JSON carries single-reply read-only queries, streaming
 //! command output ([`RootReply::Output`]), and Fulcrum ask frames
-//! ([`FulcrumAskRequest`] / [`FulcrumAskReply`]) over the root helper's sockets.
+//! ([`FulcrumAskRequest`] / [`FulcrumAskReply`], and Fulcrum's unprompted
+//! [`FulcrumEvent`]) over the root helper's sockets.
 //! Callers should keep the socket open (do not half-close the write side) while
 //! waiting on an ask; the root helper treats peer hangup as caller disconnect
 //! and cancels the ask.
@@ -434,9 +435,82 @@ pub enum FulcrumAskRequest {
     Cancel {
         id: String,
     },
+    /// What YOLO mode's record says (ADR 0073). Sent when the root helper
+    /// connects, and once in answer to each [`FulcrumEvent::Yolo`].
+    Yolo {
+        state: YoloState,
+        /// The deadline of a timed YOLO mode, in Unix seconds (UTC). Absent
+        /// when YOLO mode is off, or on until turned off.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<u64>,
+    },
+}
+
+/// `state` of a YOLO mode request or event: on or off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum YoloState {
+    On,
+    Off,
+}
+
+/// YOLO mode as its record holds it (ADR 0073): off, on until a deadline,
+/// or on until the person turns it off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum YoloMode {
+    Off,
+    /// On until `until`, in Unix seconds (UTC).
+    Timed {
+        until: u64,
+    },
+    UntilOff,
+}
+
+impl YoloMode {
+    /// The mode a `state` and `until` on the wire stand for, or `None` for a
+    /// YOLO mode that is off and has a deadline.
+    pub fn from_wire(state: YoloState, until: Option<u64>) -> Option<Self> {
+        match (state, until) {
+            (YoloState::Off, None) => Some(Self::Off),
+            (YoloState::Off, Some(_)) => None,
+            (YoloState::On, Some(until)) => Some(Self::Timed { until }),
+            (YoloState::On, None) => Some(Self::UntilOff),
+        }
+    }
+
+    /// The `state` and `until` this mode is written as.
+    pub fn to_wire(self) -> (YoloState, Option<u64>) {
+        match self {
+            Self::Off => (YoloState::Off, None),
+            Self::Timed { until } => (YoloState::On, Some(until)),
+            Self::UntilOff => (YoloState::On, None),
+        }
+    }
+}
+
+/// A message Fulcrum sends the root helper unprompted, only on the
+/// connection that last sent a [`FulcrumAskRequest::Yolo`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FulcrumEvent {
+    /// YOLO mode went on or off by the person's word or its deadline
+    /// (ADR 0073). The root helper
+    /// records it, then sends a [`FulcrumAskRequest::Yolo`] with what the
+    /// record now says.
+    Yolo {
+        state: YoloState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<u64>,
+    },
 }
 
 impl FulcrumAskRequest {
+    /// The request that tells Fulcrum YOLO mode's record says `mode`.
+    pub fn yolo(mode: YoloMode) -> Self {
+        let (state, until) = mode.to_wire();
+        Self::Yolo { state, until }
+    }
+
     /// The ask Fulcrum is sent for `caller`, with the exact canonical `act`.
     pub fn ask_for(id: String, caller: &CallerIdentity, act: String) -> Self {
         match caller {
@@ -809,6 +883,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn yolo_mode_round_trips_its_wire_form_and_an_off_with_a_deadline_is_no_mode() {
+        for mode in [YoloMode::Off, YoloMode::Timed { until: 1 }, YoloMode::UntilOff] {
+            let (state, until) = mode.to_wire();
+            assert_eq!(YoloMode::from_wire(state, until), Some(mode));
+        }
+        assert_eq!(YoloMode::from_wire(YoloState::Off, Some(1)), None);
+        for bad in [
+            json!({"op": "yolo", "state": "on", "until": 1, "for": "ever"}),
+            json!({"op": "yolo", "state": "maybe"}),
+            json!({"op": "yolo", "state": "on", "until": -1}),
+        ] {
+            assert!(
+                serde_json::from_value::<FulcrumAskRequest>(bad.clone()).is_err(),
+                "{bad}"
+            );
+        }
+        for bad in [
+            json!({"event": "yolo", "state": "on", "until": "tomorrow"}),
+            json!({"event": "yolo", "state": "off", "why": "done"}),
+            json!({"event": "other"}),
+        ] {
+            assert!(serde_json::from_value::<FulcrumEvent>(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
     macro_rules! ask_contract {
         ($message:literal) => {
             (
@@ -830,6 +930,7 @@ mod tests {
         const PERSONS_ACT: &str = "action: software install\npackages: tree\ncommand: /usr/bin/xbps-install -y -- tree";
         const THREADS_ACT: &str =
             "action: software install\npackages: ripgrep\ncommand: /usr/bin/xbps-install -y -- ripgrep";
+        const YOLO_UNTIL: u64 = 1_765_310_400;
         let thread = CallerIdentity::Thread {
             thread_id: "t-0123456789ab".into(),
         };
@@ -853,6 +954,18 @@ mod tests {
             (
                 ask_contract!("cancel.request"),
                 FulcrumAskRequest::Cancel { id: PERSONS_ASK.into() },
+            ),
+            (
+                ask_contract!("yolo.off.request"),
+                FulcrumAskRequest::yolo(YoloMode::Off),
+            ),
+            (
+                ask_contract!("yolo.timed.request"),
+                FulcrumAskRequest::yolo(YoloMode::Timed { until: YOLO_UNTIL }),
+            ),
+            (
+                ask_contract!("yolo.until-off.request"),
+                FulcrumAskRequest::yolo(YoloMode::UntilOff),
             ),
         ] {
             assert_eq!(
@@ -904,6 +1017,7 @@ mod tests {
                 ),
             ),
             (ask_contract!("cancel.reply"), FulcrumAskReply::Ok),
+            (ask_contract!("yolo.reply"), FulcrumAskReply::Ok),
             (
                 (refusal, refused),
                 FulcrumAskReply::Error {
@@ -916,6 +1030,16 @@ mod tests {
                 reply,
                 "{file}"
             );
+            read.insert(file);
+        }
+
+        for ((file, written), mode) in [
+            (ask_contract!("yolo.off.event"), YoloMode::Off),
+            (ask_contract!("yolo.timed.event"), YoloMode::Timed { until: YOLO_UNTIL }),
+            (ask_contract!("yolo.until-off.event"), YoloMode::UntilOff),
+        ] {
+            let FulcrumEvent::Yolo { state, until } = serde_json::from_str::<FulcrumEvent>(written).unwrap();
+            assert_eq!(YoloMode::from_wire(state, until), Some(mode), "{file}");
             read.insert(file);
         }
 

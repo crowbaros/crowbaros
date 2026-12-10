@@ -43,7 +43,7 @@ impl State {
             return Err("token is only valid for \"once\" shares".into());
         }
         // Each real human press authorizes at most one grant.
-        self.shares.clear_human_input();
+        self.shares.spend_human_input();
         let grant = ShareGrant {
             session_id,
             workspace: self.workspace_showing_for(&target),
@@ -123,7 +123,7 @@ impl State {
             return Err("grant_shares requires at least one share grant".into());
         }
         // Single real human press authorizes this single atomic batch.
-        self.shares.clear_human_input();
+        self.shares.spend_human_input();
         for (target, scope, token) in grants {
             let grant = ShareGrant {
                 session_id,

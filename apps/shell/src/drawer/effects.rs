@@ -34,11 +34,11 @@ pub(crate) fn stop_all_from_mark(model: &Entity<Model>, cx: &mut App) {
     }
 }
 
-/// Turns YOLO mode off when the person clicks the YOLO state on the mark,
-/// in the bar or over a fullscreen window.
+/// Turns YOLO mode off when the person clicks the YOLO state on the mark
+/// over a fullscreen window.
 pub(crate) fn yolo_off_from_mark(model: &Entity<Model>, cx: &mut App) {
     log::info!("SHELL agent-mark yolo-off=true");
-    let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::SwitchYoloMode(false)));
+    let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::YoloModeOff));
     if apply_effects_from_app(model, effects, cx) {
         cx.refresh_windows();
     }
@@ -336,7 +336,7 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
             // Serialize on the share worker so root asks stay ordered behind prior share grants.
             enqueue_share_work(move || {
                 let (result, what) = match &op {
-                    agent::RootOp::AskYoloMode => (compositor.ask_yolo_mode(), "ask for YOLO mode"),
+                    agent::RootOp::AskYoloMode(duration) => (compositor.ask_yolo_mode(*duration), "ask for YOLO mode"),
                     agent::RootOp::YoloModeOff => (compositor.yolo_mode_off(), "turn YOLO mode off"),
                     agent::RootOp::AskRootAllowance(thread) => (
                         compositor.ask_root_allowance(thread),

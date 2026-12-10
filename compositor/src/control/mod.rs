@@ -270,8 +270,9 @@ impl State {
             .ids_where(|connection| connection.hears_events() && connection.told_root != root);
         if !root_ids.is_empty() {
             let threads: Vec<String> = root.allowances.iter().map(|thread| quote(thread)).collect();
+            let until = root.until.map_or(String::new(), |until| format!(r#","until":{until}"#));
             let event = format!(
-                r#"{{"event":"root","yolo":{},"allowances":[{}]}}"#,
+                r#"{{"event":"root","yolo":{}{until},"allowances":[{}]}}"#,
                 root.yolo,
                 threads.join(",")
             );

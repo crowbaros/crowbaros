@@ -8,6 +8,7 @@ use crate::{
     model::Model,
     quick_settings,
     ui::icon,
+    yolo,
 };
 
 pub(crate) fn occupied_workspaces(clients: &[compositor::Client]) -> Vec<i32> {
@@ -64,6 +65,8 @@ impl Render for Bar {
         let chip_mark = mark.clone();
         let calendar_open = m.popover::<calendar::CalendarPopover>().is_some();
         let quick_settings_open = m.popover::<quick_settings::QuickSettingsPopover>().is_some();
+        let yolo_on = m.agent.state().yolo_mode();
+        let yolo_open = m.popover::<yolo::YoloPopover>().is_some();
         let compositor = m.compositor.clone();
         let lock_compositor = compositor.clone();
         div()
@@ -222,7 +225,12 @@ impl Render for Bar {
                                 .text_ellipsis()
                                 .child(title),
                         )
-                    }),
+                    })
+                    .child(yolo::switch(yolo_on, yolo_open, p).ml_auto().on_click(cx.listener(
+                        |this, event: &ClickEvent, _, cx| {
+                            yolo::press_switch(this.model.clone(), f32::from(event.position().x), cx);
+                        },
+                    ))),
             )
             .child(
                 div()
@@ -250,16 +258,16 @@ impl Render for Bar {
                     .items_center()
                     .justify_end()
                     .gap(px(4.))
-                    .when_some(m.agent.state().root_sign(), |d, sign| {
-                        let track = (m.mark_overlay.is_none()).then(|| (m.agent_view.clone(), 0., 0.));
-                        d.child(
-                            render_root_sign(sign, p, track).on_click(cx.listener(move |this, _, _, cx| {
-                                if sign == agent::RootSign::Yolo {
-                                    drawer::yolo_off_from_mark(&this.model, cx);
-                                }
-                            })),
-                        )
-                    })
+                    .when_some(
+                        m.agent
+                            .state()
+                            .root_sign()
+                            .filter(|sign| *sign != agent::RootSign::Yolo),
+                        |d, sign| {
+                            let track = (m.mark_overlay.is_none()).then(|| (m.agent_view.clone(), 0., 0.));
+                            d.child(render_root_sign(sign, p, track))
+                        },
+                    )
                     .when_some(
                         render_mark_pill(m.agent.state().mark(), m.agent.state().mark_highlighted(), p),
                         |d, pill| {

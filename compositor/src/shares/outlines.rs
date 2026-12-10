@@ -31,14 +31,24 @@ impl State {
         root == agent || self.toplevel_of(root) == Some(agent)
     }
 
-    /// Records or clears real human input on the Agent's surface.
+    /// Whether a surface belongs to the shell's own client.
+    fn is_shell_surface(&self, surface: SurfaceId) -> bool {
+        self.surface(surface)
+            .and_then(|surface| self.client(surface.client))
+            .is_some_and(|client| client.identity.is_shell())
+    }
+
+    /// Records or clears real human input on the Agent's surface, and on
+    /// any of the shell's surfaces.
     ///
-    /// Only real physical presses (`pressed == true`) on a visible Agent's
-    /// surface — excluding bare modifier keys — authorize a single upcoming
-    /// `grant_share`. Synthetic Agent input targeting the Agent's surface
-    /// invalidates any pending human-input verification, and releases never
-    /// create one (so releasing `Super` after `Super+Space` or releasing a drag
-    /// from another window cannot open a grant window).
+    /// Only real physical presses (`pressed == true`), excluding bare
+    /// modifier keys, are noted: one on a visible Agent's surface authorizes
+    /// a single upcoming `grant_share` or `ask_root_allowance`, and one on
+    /// any of the shell's surfaces a single `ask_yolo_mode`. Synthetic input
+    /// targeting either invalidates its note, a real press elsewhere clears
+    /// it, and releases never create one (so releasing `Super` after
+    /// `Super+Space` or releasing a drag from another window cannot open a
+    /// grant window).
     pub(crate) fn note_seat_input(
         &mut self,
         source: InputSource,
@@ -52,6 +62,9 @@ impl State {
         if source != InputSource::Human {
             if target.is_some_and(|surface| self.is_agent_surface_root(surface)) {
                 self.shares.clear_human_input();
+            }
+            if target.is_some_and(|surface| self.is_shell_surface(surface)) {
+                self.shares.clear_human_input_on_shell();
             }
             return;
         }
@@ -67,6 +80,13 @@ impl State {
             }
         } else {
             self.shares.clear_human_input();
+        }
+        if target.is_some_and(|surface| self.is_shell_surface(surface)) {
+            if !is_modifier {
+                self.shares.note_human_input_on_shell();
+            }
+        } else {
+            self.shares.clear_human_input_on_shell();
         }
     }
 
@@ -107,7 +127,7 @@ impl State {
 
     /// Clears human-input verification and every capture outline on lock.
     pub(crate) fn shares_on_lock(&mut self) {
-        self.shares.clear_human_input();
+        self.shares.spend_human_input();
         self.clear_capture_outlines(|_| true);
     }
 

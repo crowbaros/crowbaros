@@ -16,9 +16,7 @@ mod window;
 
 #[cfg(feature = "gallery")]
 pub(crate) use effects::MarkOverlay;
-pub(crate) use effects::{
-    agent_window, apply_effects_from_app, stop_all_from_mark, sync_mark_overlay, yolo_off_from_mark,
-};
+pub(crate) use effects::{agent_window, apply_effects_from_app, stop_all_from_mark, sync_mark_overlay};
 pub(crate) use mark::{bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign};
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
@@ -167,6 +165,12 @@ pub(crate) fn controls_on_display(frame: &ControlFrame, left: f32) -> Vec<agent:
         .collect()
 }
 
+/// Whether the mark shows YOLO mode's state with its one-click off: only
+/// over a fullscreen window, since the bar's shield shows it otherwise.
+fn mark_shows_yolo(yolo: bool, mark_overlay: bool) -> bool {
+    yolo && mark_overlay
+}
+
 /// Keeps the `crowbar-shell`-only control-socket snapshot of the drawer and
 /// mark up to date.
 pub(crate) fn sync_agent_view(model: &Entity<Model>, cx: &App) {
@@ -180,7 +184,7 @@ pub(crate) fn sync_agent_view(model: &Entity<Model>, cx: &App) {
         if !view.state.mark_shows_stop() {
             view.mark_stop = None;
         }
-        if !view.state.yolo_mode() {
+        if !mark_shows_yolo(view.state.yolo_mode(), view.mark_overlay) {
             view.mark_yolo = None;
         }
         if !view.drawer_up {
@@ -1480,7 +1484,21 @@ impl AgentSurface {
 #[cfg(test)]
 mod tests {
     use super::window::process_agent_event_slot;
-    use super::{Gesture, gesture_does, project_sources, should_answer_with_alt_digit, should_take_composer_enter};
+    use super::{
+        Gesture, gesture_does, mark_shows_yolo, project_sources, should_answer_with_alt_digit,
+        should_take_composer_enter,
+    };
+
+    #[test]
+    fn the_mark_shows_yolo_mode_only_over_a_fullscreen_window() {
+        assert!(mark_shows_yolo(true, true));
+        assert!(
+            !mark_shows_yolo(true, false),
+            "the bar's shield shows it outside fullscreen"
+        );
+        assert!(!mark_shows_yolo(false, true));
+        assert!(!mark_shows_yolo(false, false));
+    }
 
     #[test]
     fn the_project_popup_lists_its_ways_and_narrows_them_by_what_is_typed() {
@@ -1621,8 +1639,12 @@ mod tests {
             RoutedEffect::Shell(b) if matches!(*b, ShellEffect::LogMarkChange { .. })
         ));
         assert!(matches!(
-            classify_effect(AgentEffect::Root(crate::agent::RootOp::AskYoloMode)),
-            RoutedEffect::Shell(b) if *b == ShellEffect::Root(crate::agent::RootOp::AskYoloMode)
+            classify_effect(AgentEffect::Root(crate::agent::RootOp::AskYoloMode(
+                crate::agent::YoloDuration::OneHour
+            ))),
+            RoutedEffect::Shell(b) if *b == ShellEffect::Root(crate::agent::RootOp::AskYoloMode(
+                crate::agent::YoloDuration::OneHour
+            ))
         ));
         assert!(matches!(
             classify_effect(AgentEffect::Focus(FocusTarget::Composer)),

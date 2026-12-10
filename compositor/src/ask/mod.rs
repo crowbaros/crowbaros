@@ -34,6 +34,7 @@ use crate::{
         ActiveAsk, AskButton, AskCaller, AskChrome, OwnAsk, PendingAsk, RootHelperConnection, RootHelperListener,
         rect_contains,
     },
+    model::yolo::{Recorded, Yolo, YoloDuration},
 };
 
 mod authority;
@@ -50,8 +51,10 @@ pub const ASK_DWELL: Duration = Duration::from_millis(500);
 const ASK_PROGRESS_TICK: Duration = Duration::from_millis(50);
 /// Longest request frame accepted from the root helper (256 KiB).
 pub const MAX_ASK_FRAME: usize = 256 * 1024;
-/// Maximum concurrent root helper connections.
-pub const MAX_ROOT_CONNECTIONS: usize = 16;
+/// Maximum concurrent root helper connections: one for each of the 16
+/// callers the root helper serves at once, and one for its link that keeps
+/// YOLO mode's record.
+pub const MAX_ROOT_CONNECTIONS: usize = 17;
 /// Maximum of the person's own asks waiting behind the one shown, across
 /// every connection.
 pub const MAX_QUEUED_ASKS: usize = 64;
@@ -179,14 +182,24 @@ const OWN_ASK_CONN: u64 = u64::MAX;
 const OWN_YOLO_ID: &str = "yolo-mode";
 const OWN_ALLOWANCE_ID: &str = "root-allowance";
 
-/// What a yes to YOLO mode opens, as Fulcrum's own ask shows it.
-const YOLO_ACT: &str = "YOLO mode, for the whole machine.\n\
+/// What a yes to YOLO mode for `duration` opens, as Fulcrum's own ask shows
+/// it.
+fn yolo_act(duration: YoloDuration) -> String {
+    let ends = match duration.words() {
+        Some(time) => format!("It ends in {time}, when you switch it off, or when the machine restarts."),
+        None => "It stays on until you switch it off, through every restart of Fulcrum and of the machine.".to_string(),
+    };
+    format!(
+        "YOLO mode, for the whole machine.\n\
 While it is on, nothing asks:\n\
 - every thread, and every program of yours, may act as root;\n\
+- sudo takes no password, at a console and over SSH too, so anything running as you has full root;\n\
 - the Agent may take the clipboard and captures, and use any app's window, without a share.\n\
 Each take and each use still draws its outline and shows in the mark.\n\
-It ends when you switch it off, or when Fulcrum or the machine restarts.\n\
-While the desktop is locked, nothing of yours is taken or used, and acts as root go on.";
+{ends}\n\
+While the desktop is locked, nothing of yours is taken or used, and acts as root go on."
+    )
+}
 
 fn root_allowance_act(thread: &str) -> String {
     format!(
@@ -253,7 +266,7 @@ mod tests {
             id: "dwell-click".into(),
             act: "systemctl restart foo".into(),
             caller: AskCaller::Person,
-            own: Some(OwnAsk::YoloMode),
+            own: Some(OwnAsk::YoloMode(YoloDuration::OneHour)),
         });
         let yes = state.asks.active().unwrap().yes_rect_desktop;
         state.pointer = (f64::from(yes.x + yes.width / 2), f64::from(yes.y + yes.height / 2));

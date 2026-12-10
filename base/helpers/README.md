@@ -16,7 +16,7 @@ service, `crowbar-launcher`, is a program of its own, in
 
 | Command | Runs as | What it does |
 | --- | --- | --- |
-| `crowbar-root-helper` | root | Base's root helper ([ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)). Listens on `/run/crowbar-root-helper/socket` in a `0750` `root:<person_group>` directory, checks every caller's user ID with `SO_PEERCRED` against the person's account (`1003`) alone (refusing `crowbar-shell`, root, and every other account before reading a byte), attributes each caller to a Lever thread or the person's own program via its control group (`crowbar_ipc::cgroup`), runs read-only root queries (`snapshots list`, `status`) with no ask, and for `software install`, `software remove`, `software update`, `power restart`, `power off`, `power sleep`, `snapshots create`, `snapshots restore`, `services start`, `services stop`, and `services restart` acts, an explicit root command (`argv` and a working directory), and ordered lists of them, from the person or a thread, sends the exact canonical act, with what it does, to Fulcrum's root-only ask socket (`--fulcrum-socket /run/crowbar-trusted/root-helper/compositor`) marked as the person's or that thread's, carries it out only on Fulcrum's matching `yes` (XBPS, or Void's `reboot`, `poweroff`, or `zzz`, `sv` on a service in `/var/service`, or the snapshot change itself). It refuses to stop or restart [a service Base keeps up](#the-services-base-keeps-up), with the reason, before any ask, and streams any output straight back to the caller. One confirmed act or batch runs at a time, so the machine never restarts partway through a package transaction. A thread's ask waits through Fulcrum's restart. The person's own act from a text console or over SSH, or with Fulcrum away, takes their password at the caller's terminal instead, checked against `/etc/shadow`; a thread's never does. |
+| `crowbar-root-helper` | root | Base's root helper ([ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)). Listens on `/run/crowbar-root-helper/socket` in a `0750` `root:<person_group>` directory, checks every caller's user ID with `SO_PEERCRED` against the person's account (`1003`) alone (refusing `crowbar-shell`, root, and every other account before reading a byte), attributes each caller to a Lever thread or the person's own program via its control group (`crowbar_ipc::cgroup`), runs read-only root queries (`snapshots list`, `status`) with no ask, and for `software install`, `software remove`, `software update`, `power restart`, `power off`, `power sleep`, `snapshots create`, `snapshots restore`, `services start`, `services stop`, and `services restart` acts, an explicit root command (`argv` and a working directory), and ordered lists of them, from the person or a thread, sends the exact canonical act, with what it does, to Fulcrum's root-only ask socket (`--fulcrum-socket /run/crowbar-trusted/root-helper/compositor`) marked as the person's or that thread's, carries it out only on Fulcrum's matching `yes` (XBPS, or Void's `reboot`, `poweroff`, or `zzz`, `sv` on a service in `/var/service`, or the snapshot change itself). It refuses to stop or restart [a service Base keeps up](#the-services-base-keeps-up), with the reason, before any ask, and streams any output straight back to the caller. One confirmed act or batch runs at a time, so the machine never restarts partway through a package transaction. A thread's ask waits through Fulcrum's restart. The person's own act from a text console or over SSH, or with Fulcrum away, takes their password at the caller's terminal instead, checked against `/etc/shadow`, or no password while YOLO mode is on; a thread's never does. It keeps YOLO mode's record, the sudoers rule `--yolo-rule /etc/sudoers.d/90-crowbaros-yolo`, and holds a link to Fulcrum's ask socket so Fulcrum follows it ([ADR 0073](../../docs/adr/0073-yolo-mode-grants-passwordless-sudo-for-a-time-or-until-turned-off.md)). |
 | `crowbar-snapshots` | root | Verifies the permanent home and reads or stages snapshots in Base's private Btrfs store. On the desktop, `crowbar-root-helper` lists, makes, and restores system snapshots with this same code, behind Fulcrum's ask for a change. At a console, `sudo crowbar-snapshots create LABEL` or `rollback LABEL` asks the person to type `yes` at the terminal first. |
 | `crowbar-unlock` | root | The compositor's unlock authority ([ADR 0032](../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)). It takes the person's password from the shell's user ID alone, checks it against `/etc/shadow` through libcrypt, and only then tells the compositor to unlock. A wrong password costs a pause, and it hears one attempt at a time. Once it has answered, the password that matched unlocks the person's keyring ([ADR 0041](../../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)): `gnome-keyring-daemon --replace --unlock`, run as the person in the apps' environment, gets it on its standard input alone, and the helper logs whether the keyring unlocked, never the password. That runs on a thread of its own, one at a time, so the next unlock is answered at once; one that comes while the keyring is still being unlocked skips it. Locking leaves the keyring as it is. `crowbar-unlock lock` locks, as zzz's suspend hook does; `crowbar-unlock hash PASSWORD` prints a hash for `/etc/shadow`, as the image build sets the lab's password |
 | `crowbar-shell-connect` | the shell's account | Connects the shell to the compositor's sockets, checks the compositor's account serves them, and becomes the shell with both connections, and, on a machine with no NVIDIA display device, with what keeps NVIDIA's driver out of it (`crowbar_person::graphics_drivers`) |
@@ -228,6 +228,10 @@ are settled here:
        not there, or goes while the ask waits, it takes their password
        instead. A no stays a no, and Fulcrum refusing to show the ask (as
        with no system font) is not Fulcrum away.
+     - Wherever the person's act would take their password, it takes none
+       while YOLO mode's record says YOLO mode is on and not past its
+       deadline (below). A thread's act, and a caller inside Lever's
+       subtree, are as above, YOLO mode or not.
    - **The terminal:** the `crowbar` command answers the prompt
      (its `terminal` module, which it hands to
      `crowbar_actions::root_helper::set_password_source`). It opens `/dev/tty`, so a command whose
@@ -264,7 +268,8 @@ are settled here:
      copy and work area libcrypt is given. It never reaches the log, Fulcrum,
      Lever, or a reply.
    - **What the log says:** which word let an act run, `outcome=ok` for
-     Fulcrum's yes and `outcome=ok:password` for the password, and
+     Fulcrum's yes, `outcome=ok:password` for the password, and
+     `outcome=ok:yolo-mode` for YOLO mode in its place, and
      otherwise `refused:wrong_password`,
      `cancelled:caller_disconnected_at_password`,
      `cancelled:password_timed_out`, or `error:not_a_password_frame`. Wrong
@@ -273,6 +278,64 @@ are settled here:
      so guessing shows however the caller left. An act that fails after the
      password says so too, as in `error:io-error:password:wrong=1`. The person has five minutes
      to type it; past that the helper says so, and the prompt ends.
+
+4. **YOLO mode's record.** [ADR 0073](../../docs/adr/0073-yolo-mode-grants-passwordless-sudo-for-a-time-or-until-turned-off.md)
+   makes a sudoers rule YOLO mode's record, which the root helper alone
+   writes (`root_helper/yolo.rs`):
+   - **The rule:** `--yolo-rule`, `/etc/sudoers.d/90-crowbaros-yolo`, root's
+     and `0440`, holds one line, `<account> ALL=(ALL:ALL) NOPASSWD: ALL`
+     until the person turns it off, or
+     `<account> ALL=(ALL:ALL) NOTAFTER=YYYYMMDDHHMMSSZ NOPASSWD: ALL` until a
+     deadline in UTC, which `sudo` itself holds to. `<account>` is the
+     person's account name, and the helper writes no rule for a name outside
+     `[a-z_][a-z0-9_-]{0,31}`. With YOLO mode off there is no file.
+   - **How it is written:** to `90-crowbaros-yolo.new` beside it (sudo reads
+     no file with a `.` in its name), made root's and `0440`, checked with
+     `visudo -c -f`, and only then renamed over the rule. A rule `visudo`
+     refuses never takes effect, and the record stays as it was. A timed
+     YOLO mode must end after now and within a day and five minutes of it.
+   - **A file it did not write:** anything at the rule's path that is not
+     exactly such a rule, owned by root with mode `0440`, is unknown, and
+     sudo may still obey it. It lets no act skip the root helper's password.
+     When the helper reads the record for Fulcrum, it removes an unknown file
+     or symbolic link (`outcome=unknown_record:removed`) and tells Fulcrum
+     YOLO mode is off. If it cannot remove it
+     (`outcome=unknown_record:remove_failed`, then
+     `outcome=unknown_record:still_there` saying sudo may still obey it), it
+     tells Fulcrum off all the same, since only the person's yes turns YOLO
+     mode on. It tries the removal again on its next connect, or when the
+     person turns YOLO mode on and then off. Only the
+     helper's own rule is ever told as on. What sudo does not read there, such as a directory, is logged
+     and left (`outcome=unknown_record:left`). When the person turns YOLO
+     mode on or off, it replaces or removes an unknown file as its own, and
+     logs it once done (`outcome=unknown_record:replaced` or `:removed`), or
+     that it failed (`:replace_failed` or `:remove_failed`). A file it cannot
+     read, as on running out of file descriptors, is never removed for that:
+     it is logged and left (`outcome=unreadable_record:left`), and YOLO mode
+     is off, until the person turns it on or off. Each removal syncs the rule's
+     directory, so it outlasts a crash, and a removal whose sync fails is
+     taken as one that failed. The rule is read without following a
+     symbolic link or waiting on a FIFO, and what it is is read from the
+     open file.
+   - **The link to Fulcrum** (`root_helper/yolo_link.rs`): a thread holds a
+     connection open to `--fulcrum-socket`, with the same version handshake
+     as an ask. On connecting, and in answer to each of Fulcrum's events, it sends
+     `{"op":"yolo","state":"on"|"off","until":<Unix seconds>}` with what the
+     record says. Fulcrum's `{"event":"yolo",…}`, sent when the person turns
+     YOLO mode on or off, is recorded, and then what the record says is sent
+     back, refused or not. At a timed rule's deadline the helper removes it
+     and sends nothing: Fulcrum ends the mode itself and sends its off event,
+     which the helper answers off. When Fulcrum is away or goes, it connects
+     again about once a second, for as long as it runs, and on each try
+     removes a timed rule past its deadline. It logs each time the link goes
+     down, and a long wait for Fulcrum once. The helper sends a record on
+     connecting, and once per event, in order, after it acts on it, and at no
+     other time.
+   - **At boot:** the runit core service `05-crowbar-yolo.sh` removes the
+     rule if it carries `NOTAFTER`, and a symbolic link at its path
+     whatever it names, before any service starts, so a timed YOLO mode
+     never outlasts a boot. A rule until turned off stays, and the helper
+     tells Fulcrum so when it connects.
 
 ### The services Base keeps up
 

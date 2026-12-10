@@ -327,6 +327,8 @@ fn the_agents_surface_and_shares(contract: &mut Contract) {
     contract.assert_event("put_agent_away", &event(&mut control, "put_agent_away"));
 }
 
+const AN_HOUR_BEFORE_THE_ROOT_EVENTS_UNTIL: i64 = 1_765_310_400 - 3600;
+
 fn asks_and_acts_as_root(contract: &mut Contract) {
     let desk = desk();
     let socket = desk.compositor.dir.join("root-helper");
@@ -358,6 +360,8 @@ fn asks_and_acts_as_root(contract: &mut Contract) {
     say_yes(&desk, "root-allowance");
     assert_eq!(root(&desk).allowances, [THREAD]);
 
+    desk.compositor
+        .with(|state| state.set_wall_clock_for_tests(Some(AN_HOUR_BEFORE_THE_ROOT_EVENTS_UNTIL)));
     press_on_agents_surface(&desk.compositor);
     answered(contract, &mut control, "ask_yolo_mode");
     say_yes(&desk, "yolo-mode");

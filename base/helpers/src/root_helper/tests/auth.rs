@@ -444,6 +444,7 @@ fn cli_args_parse_defaults_and_overrides() {
     assert_eq!(def.person_uid, crate::PERSON_UID);
     assert_eq!(def.cgroup_dir, PathBuf::from(DEFAULT_LEVER_CGROUP_DIR));
     assert_eq!(def.lever_subtree, DEFAULT_LEVER_CGROUP_PATH);
+    assert_eq!(def.yolo_rule, PathBuf::from("/etc/sudoers.d/90-crowbaros-yolo"));
 
     let args: Vec<String> = [
         "--socket",
@@ -454,6 +455,8 @@ fn cli_args_parse_defaults_and_overrides() {
         "/sys/fs/cgroup/test-lever",
         "--fulcrum-socket",
         "/tmp/test-fulcrum.sock",
+        "--yolo-rule",
+        "/tmp/test-sudoers.d/90-yolo",
     ]
     .iter()
     .map(ToString::to_string)
@@ -464,8 +467,11 @@ fn cli_args_parse_defaults_and_overrides() {
     assert_eq!(custom.cgroup_dir, PathBuf::from("/sys/fs/cgroup/test-lever"));
     assert_eq!(custom.lever_subtree, "/test-lever");
     assert_eq!(custom.fulcrum_socket, PathBuf::from("/tmp/test-fulcrum.sock"));
+    assert_eq!(custom.yolo_rule, PathBuf::from("/tmp/test-sudoers.d/90-yolo"));
 
     assert!(parse_args(&["--bogus".into()]).is_err());
+    assert!(parse_args(&["--yolo-rule".into(), String::new()]).is_err());
+    assert!(parse_args(&["--yolo-rule".into(), "/".into()]).is_err());
     assert!(parse_args(&["--cgroup-dir".into(), "/tmp/not-cgroup".into()]).is_err());
 }
 

@@ -2458,6 +2458,58 @@ class SudoChecks(unittest.TestCase):
         self.assertFalse([line for line in image_sh if 'sed' in line and 'sudoers' in line])
 
 
+class YoloBootCleanup(unittest.TestCase):
+    """A boot removes a timed YOLO mode's rule before any service starts, and
+    keeps a rule until turned off (ADR 0073)."""
+    SCRIPT = rootfs.HERE / 'system/05-crowbar-yolo.sh'
+    TIMED = 'crowbar ALL=(ALL:ALL) NOTAFTER=20261209200000Z NOPASSWD: ALL\n'
+    UNTIL_OFF = 'crowbar ALL=(ALL:ALL) NOPASSWD: ALL\n'
+
+    def boot(self, rule, linked=False):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        sudoers = root / 'etc/sudoers.d'
+        sudoers.mkdir(parents=True)
+        (sudoers / '10-crowbaros').write_text('%wheel ALL=(ALL:ALL) ALL\n')
+        if rule is not None and linked:
+            (root / 'elsewhere').write_text(rule)
+            (sudoers / '90-crowbaros-yolo').symlink_to(root / 'elsewhere')
+        elif rule is not None:
+            (sudoers / '90-crowbaros-yolo').write_text(rule)
+        self.root = root
+        run = subprocess.run(['sh', '-c', 'msg() { printf "%s\\n" "$*"; }; . "$1"', 'sh', str(self.SCRIPT)],
+                             env={**os.environ, 'CROWBAR_YOLO_ROOT': str(root)},
+                             text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return sorted(path.name for path in sudoers.iterdir()), run.stdout
+
+    def test_a_timed_rule_is_removed(self):
+        left, said = self.boot(self.TIMED)
+        self.assertEqual(left, ['10-crowbaros'])
+        self.assertIn('YOLO mode', said)
+
+    def test_a_rule_until_turned_off_is_kept(self):
+        self.assertEqual(self.boot(self.UNTIL_OFF), (['10-crowbaros', '90-crowbaros-yolo'], ''))
+
+    def test_a_link_at_the_rules_path_is_removed_and_what_it_names_is_kept(self):
+        for rule in (self.TIMED, self.UNTIL_OFF):
+            with self.subTest(rule=rule):
+                left, said = self.boot(rule, linked=True)
+                self.assertEqual(left, ['10-crowbaros'])
+                self.assertIn('YOLO mode', said)
+                self.assertEqual((self.root / 'elsewhere').read_text(), rule)
+
+    def test_no_rule_is_fine(self):
+        self.assertEqual(self.boot(None), (['10-crowbaros'], ''))
+
+    def test_the_image_installs_it_as_a_core_service(self):
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        installed = ('install -m 644 "$REPO_ROOT/base/system/05-crowbar-yolo.sh" '
+                     '"$R/etc/runit/core-services/05-crowbar-yolo.sh"')
+        self.assertIn(installed, image_sh)
+        self.assertNotIn('CROWBAR_YOLO_ROOT=', image_sh)
+        self.assertEqual(subprocess.run(['sh', '-n', str(self.SCRIPT)]).returncode, 0)
+
+
 class ImageScriptCheck(unittest.TestCase):
     def test_image_script_unsets_host_tmpdir_before_chroot_grub(self):
         script = (Path(__file__).resolve().parent / 'host/image.sh').read_text()
@@ -3700,6 +3752,11 @@ class StatedInSeveralPlaces(unittest.TestCase):
             "where the snapshot helper mounts the whole of the person's storage": [
                 said('base/system/snapshot-mounts', r'^top=(\S+)$'),
                 const(root_helper_rs, 'STORAGE_TOP'),
+            ],
+            "YOLO mode's sudoers rule": [
+                said('base/system/05-crowbar-yolo.sh', r'^crowbar_yolo_rule="\$\{CROWBAR_YOLO_ROOT:-\}(\S+)"$'),
+                said(root_helper_run, r'--yolo-rule (\S+)$'),
+                const('base/helpers/src/root_helper/mod.rs', 'DEFAULT_YOLO_RULE'),
             ],
         }
         agreed = {}

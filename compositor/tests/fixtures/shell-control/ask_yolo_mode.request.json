@@ -1,3 +1,4 @@
 {
-  "op": "ask_yolo_mode"
+  "op": "ask_yolo_mode",
+  "duration": "1-hour"
 }

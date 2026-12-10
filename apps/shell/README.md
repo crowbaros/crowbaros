@@ -44,9 +44,10 @@ Its scenes are `plain`, the person's terminal on workspace 1 and no thread's
 window; `agent-workspaces`, the same with two threads' chips, the second with
 the Agent's pointer at work; `visiting`, with the person looking at the first
 thread's Agent's workspace; `menu`, with the first chip's menu of windows
-open, one in the Agent's workspace and one on workspace 2; and `themes`, the
+open, one in the Agent's workspace and one on workspace 2; `themes`, the
 same desktop as `agent-workspaces` with the Quick Theme Switcher open over the
-built-in themes, the one `--theme` names active.
+built-in themes, the one `--theme` names active; and `yolo`, the plain
+desktop with YOLO mode on until the person turns it off.
 
 The shell builds on our copy of GPUI, `gpui-pre` 0.3.15 with our patches,
 which `third_party/gpui/packaging/prepare-gpui.py` makes in
@@ -82,7 +83,8 @@ historical behavior evidence, not a current Fedora workflow.
 - The bar and dock reserve 24 and 48 pixels through Wayland layer surfaces.
   Only the shell is offered layer shell, so no app can draw the bar, the dock,
   the launcher, the Quick Settings popover (`crowbaros-quick-settings`), the
-  bar clock calendar (`crowbaros-calendar`), the transient volume/brightness OSD
+  bar clock calendar (`crowbaros-calendar`), YOLO mode's popover
+  (`crowbaros-yolo`), the transient volume/brightness OSD
   pill (`crowbaros-osd`), an app's notifications (`crowbaros-notifications`),
   the wallpaper, the lock screen, or the Agent's surface.
 - The dock shows Applications, then the person's pinned apps in pin order,
@@ -123,6 +125,7 @@ historical behavior evidence, not a current Fedora workflow.
 - Clicking the center clock in the bar toggles a month calendar popover with
   `Left`/`Right` month navigation, `Escape`/click-outside dismissal, and a quick
   timer.
+- A shield just left of the clock is YOLO mode's switch, described below.
 - Applications search supports keyboard navigation; closing the launcher returns focus.
 - The launcher lists the system's launcher entries and the person's own, in
   `~/.local/share/applications`, which Base's launcher service reads for the
@@ -443,25 +446,30 @@ historical behavior evidence, not a current Fedora workflow.
   message is not sent, it stays in the message box with the shares picked for
   it, and the drawer says so.
   The drawer never comes up on its own, not even for a request.
-- **YOLO mode and a thread's root allowance** ([ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)).
-  The header of the Agent's surface holds YOLO mode's switch in every view,
-  past a divider from the thread's own controls and beside the surface's
-  own, so it reads as the whole machine's. Pressed off, it asks Fulcrum for
-  its own ask (`ask_yolo_mode`), which says what YOLO mode opens; only the
-  person's yes there turns it on. Pressed on, it turns it off at once
-  (`yolo_mode_off`). While it is on, an amber strip under the header says
-  **YOLO mode is on: nothing asks, on the whole machine.** with **Turn off**.
+- **YOLO mode and a thread's root allowance** ([ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md),
+  [ADR 0073](../../docs/adr/0073-yolo-mode-grants-passwordless-sudo-for-a-time-or-until-turned-off.md)).
+  YOLO mode's switch is a shield in the bar, just left of the clock, so it
+  reads as the whole machine's: muted while YOLO mode is off, amber while it
+  is on. While YOLO mode is on, nothing asks and `sudo` takes no password.
+  Pressed off, the switch opens a popover under it of how long to turn it on
+  for: **15 minutes**, **1 hour**, **1 day**, or **Until I turn it off**.
+  Escape or a press off it closes it with nothing asked. A duration picked
+  closes it and asks Fulcrum for its own ask (`ask_yolo_mode`, with the
+  `duration`), which says what YOLO mode opens and for how long; only the
+  person's yes there turns it on. Pressed on, the switch turns it off at once
+  (`yolo_mode_off`). It has no tooltip: the amber shield is YOLO mode's
+  state in the bar.
   A thread's header holds its root allowance beside **Make this a project**:
   a shield that asks Fulcrum for its ask (`ask_root_allowance`), or, while
   the thread holds one, an amber **Root ✕** chip that ends it at once
   (`end_root_allowance`). Fulcrum's ask for a thread's act also offers
   **Allow this thread…**. Fulcrum's `root` event says what is on; the shell
   never turns either on itself, and an ask Fulcrum would not raise is said in
-  the drawer. Beside the mark, in the bar and over a fullscreen window, a
-  filled amber **YOLO ✕** shows the whole time YOLO mode is on, whatever the
-  Agent is doing, and one click on it turns YOLO mode off; while a thread
-  holds a root allowance and YOLO mode is off, a quiet amber **Root** shows
-  there instead. Either keeps the fullscreen overlay up while the Agent is
+  the drawer. Over a fullscreen window, where the bar is hidden, a filled
+  amber **YOLO ✕** beside the mark shows the whole time YOLO mode is on,
+  whatever the Agent is doing, and one click on it turns YOLO mode off. While
+  a thread holds a root allowance and YOLO mode is off, a quiet amber
+  **Root** shows beside the mark, in the bar and over a fullscreen window. Either keeps the fullscreen overlay up while the Agent is
   idle.
 - The shell's own `crowbar-shell`-only `control.sock` answers `agent` beside
   `snapshot`: whether the drawer is up and on which display, the mark, the
@@ -480,8 +488,7 @@ historical behavior evidence, not a current Fedora workflow.
   `picker-model:<id>` (in a search, `picker-model:<instance>:<id>` for a
   Model of a harness the rail is not on), `picker-effort:<id>`, and
   `picker-mode:<id>`, and, of an open list, `command:<name>`, `choice:<value>`, and
-  `provider:<id>`. YOLO mode adds `yolo`, its switch, and `yolo-off`, on the
-  strip while it is on, and a thread adds `root-allowance`. Model-source controls add `choose-free-models`,
+  `provider:<id>`. A thread adds `root-allowance`. Model-source controls add `choose-free-models`,
   `disable-free-models`, `toggle-free-models`, `sign-in`, and `refresh-models`.
   Thread navigation adds `new-thread`, `threads`,
   `thread:<id>`, `cancel-delete`, and `confirm-delete`. A row's menu adds

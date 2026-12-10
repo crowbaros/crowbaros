@@ -98,9 +98,9 @@ app; that a new window takes the keyboard; that switching to the console and
 back while a second keyboard is unplugged keeps typing working; that a still
 desktop draws no frames; and a monitor plugged in while it runs. On the
 root helper's socket it raises and cancels the person's ask and a thread's.
-It checks that the shell raises no ask for YOLO mode or a thread's root
-allowance without the person's press on the Agent's surface, and turns
-either off with no ask. The
+It checks that the shell raises no ask for YOLO mode without the person's
+press on the shell, or for a thread's root allowance without their press
+on the Agent's surface, and turns either off with no ask. The
 [slice 1 record](../../docs/research/compositor-slice-1-2026-11-15.md) holds an
 earlier run. The run of the
 [spike](https://github.com/crowbaros/crowbaros/tree/substrate-final/lab/compositor-spike)

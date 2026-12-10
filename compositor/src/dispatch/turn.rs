@@ -81,6 +81,7 @@ impl State {
                 TimerKey::TreeWait(surface) => self.tree_wait_timer(surface),
                 TimerKey::TreeIdle(surface) => self.tree_idle_timer(surface),
                 TimerKey::VirtualInput(queue) => self.virtual_input_timer(queue),
+                TimerKey::YoloDeadline => self.yolo_deadline_timer(),
             }
         }
         self.agent_input_reconcile_owners();

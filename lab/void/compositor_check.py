@@ -561,10 +561,11 @@ def run_checks(ev, built):
             command = guest.ask_framed(CONTROL_SOCKET, request, strict=True)
             return ev.run(f"chpst -u {SHELL}:{SHELL} {command}", check=False).strip()
         asks_before = ev.compositor_log().count("asks for the person's yes")
-        yolo_ask = shell_control({"op": "ask_yolo_mode"})
+        yolo_ask = shell_control({"op": "ask_yolo_mode", "duration": "1-hour"})
         allowance_ask = shell_control({"op": "ask_root_allowance", "thread": "t-check0000001"})
-        ev.check("the shell raises no ask for YOLO mode or a root allowance without the person's press on the Agent's surface",
-                 "not shown" in yolo_ask and "error" in allowance_ask
+        ev.check("the shell raises no ask for YOLO mode without the person's press on the shell, "
+                 "or for a root allowance without their press on the Agent's surface",
+                 "requires a recent real press on the shell" in yolo_ask and "error" in allowance_ask
                  and ev.compositor_log().count("asks for the person's yes") == asks_before,
                  f"{yolo_ask} {allowance_ask}")
         yolo_off = shell_control({"op": "yolo_mode_off"})

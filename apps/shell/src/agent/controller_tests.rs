@@ -3584,19 +3584,58 @@ fn a_threads_waiting_ask_shows_in_the_mark_until_fulcrum_says_it_is_answered() {
 }
 
 #[test]
-fn yolo_modes_switch_asks_fulcrum_to_turn_it_on_and_turns_it_off_at_once() {
+fn a_duration_picked_from_the_bars_yolo_switch_asks_fulcrum_for_that_duration() {
+    use super::controller::{RootOp, YoloDuration};
+    for duration in YoloDuration::ALL {
+        let mut ctrl = connected_controller();
+        assert_eq!(
+            ctrl.handle_intent(AgentIntent::AskYoloMode(duration)),
+            vec![AgentEffect::Root(RootOp::AskYoloMode(duration))]
+        );
+        assert!(!ctrl.state().yolo_mode(), "only Fulcrum's word turns it on");
+    }
+}
+
+#[test]
+fn yolo_mode_off_turns_it_off_at_once() {
     use super::controller::RootOp;
     let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::RootState {
+        yolo: true,
+        until: None,
+        allowances: Vec::new(),
+    });
     assert_eq!(
-        ctrl.handle_intent(AgentIntent::SwitchYoloMode(true)),
-        vec![AgentEffect::Root(RootOp::AskYoloMode)],
-        "on raises Fulcrum's ask, and turns nothing on itself"
-    );
-    assert!(!ctrl.state().yolo_mode());
-    assert_eq!(
-        ctrl.handle_intent(AgentIntent::SwitchYoloMode(false)),
+        ctrl.handle_intent(AgentIntent::YoloModeOff),
         vec![AgentEffect::Root(RootOp::YoloModeOff)]
     );
+}
+
+#[test]
+fn fulcrums_root_event_with_or_without_a_deadline_keeps_yolo_mode_on() {
+    let mut ctrl = connected_controller();
+    let effects = ctrl.handle_intent(AgentIntent::RootState {
+        yolo: true,
+        until: Some(1_765_310_400),
+        allowances: Vec::new(),
+    });
+    assert!(ctrl.state().yolo_mode());
+    assert!(effects.contains(&AgentEffect::SyncMarkOverlay), "{effects:?}");
+
+    let effects = ctrl.handle_intent(AgentIntent::RootState {
+        yolo: true,
+        until: None,
+        allowances: Vec::new(),
+    });
+    assert!(!effects.is_empty(), "a deadline lifted is a change");
+    assert!(ctrl.state().yolo_mode());
+
+    let _ = ctrl.handle_intent(AgentIntent::RootState {
+        yolo: false,
+        until: Some(1_765_310_400),
+        allowances: Vec::new(),
+    });
+    assert!(!ctrl.state().yolo_mode());
 }
 
 #[test]
@@ -3606,6 +3645,7 @@ fn fulcrums_root_event_sets_yolo_mode_and_the_allowances_the_mark_shows() {
     assert_eq!(ctrl.state().root_sign(), None);
     let effects = ctrl.handle_intent(AgentIntent::RootState {
         yolo: false,
+        until: None,
         allowances: vec!["t-1".into()],
     });
     assert_eq!(ctrl.state().root_sign(), Some(RootSign::Allowance));
@@ -3614,6 +3654,7 @@ fn fulcrums_root_event_sets_yolo_mode_and_the_allowances_the_mark_shows() {
 
     let _ = ctrl.handle_intent(AgentIntent::RootState {
         yolo: true,
+        until: None,
         allowances: vec!["t-1".into()],
     });
     assert!(ctrl.state().yolo_mode());
@@ -3621,12 +3662,14 @@ fn fulcrums_root_event_sets_yolo_mode_and_the_allowances_the_mark_shows() {
     assert!(
         ctrl.handle_intent(AgentIntent::RootState {
             yolo: true,
+            until: None,
             allowances: vec!["t-1".into()],
         })
         .is_empty()
     );
     let _ = ctrl.handle_intent(AgentIntent::RootState {
         yolo: false,
+        until: None,
         allowances: Vec::new(),
     });
     assert_eq!(ctrl.state().root_sign(), None);
@@ -3658,11 +3701,13 @@ fn the_threads_root_allowance_control_acts_on_the_thread_in_front() {
     );
     let _ = ctrl.handle_intent(AgentIntent::RootState {
         yolo: false,
+        until: None,
         allowances: vec!["t-2".into()],
     });
     assert!(!ctrl.state().thread_has_root_allowance());
     let _ = ctrl.handle_intent(AgentIntent::RootState {
         yolo: false,
+        until: None,
         allowances: vec!["t-1".into(), "t-2".into()],
     });
     assert!(ctrl.state().thread_has_root_allowance());

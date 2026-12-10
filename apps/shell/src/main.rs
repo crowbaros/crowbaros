@@ -40,6 +40,7 @@ mod theme_catalog;
 mod ui;
 mod unlock;
 mod wallpaper;
+mod yolo;
 
 use gpui::{layer_shell::Anchor, layer_shell::*, *};
 use std::{
@@ -163,6 +164,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 let effects = model.update(cx, |m, _| {
                     m.agent.handle_intent(AgentIntent::RootState {
                         yolo: root.yolo,
+                        until: root.until,
                         allowances: root.allowances,
                     })
                 });

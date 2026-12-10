@@ -117,9 +117,11 @@ Nothing else is installed.
    wait for the person's yes. A yes comes from the person's own hand, and the
    compositor can tell it apart from input an app or the Agent made. A person
    may give one thread a root allowance, or turn on one switch for the whole
-   machine, YOLO mode, to let acts as root through without an ask; only a yes
-   turns either on
-   ([ADR 0054](adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)).
+   machine, YOLO mode, to let acts as root through without an ask and `sudo`
+   take no password, for a time or until turned off; only a yes turns either
+   on
+   ([ADR 0054](adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md),
+   [ADR 0073](adr/0073-yolo-mode-grants-passwordless-sudo-for-a-time-or-until-turned-off.md)).
    A person can take a thread back to before any of its turns. Lever keeps
    the thread's project as it was before each one
    ([ADR 0051](adr/0051-a-thread-tries-a-change-on-a-copy-and-its-project-is-kept-before-each-turn.md)).

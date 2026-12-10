@@ -10,6 +10,7 @@ use super::{
     fulcrum::Compositor,
     protocol::{
         Adapter, Event, OutputsReply, Request, ShareKind, ShareScope, SharesGrantRequest, SharesSnapshot, Snapshot,
+        YoloDuration,
     },
 };
 use crate::channel::Sender;
@@ -141,8 +142,8 @@ impl CompositorClient {
         self.adapter()?.bind_share(from, thread)
     }
 
-    pub(crate) fn ask_yolo_mode(&self) -> Result<()> {
-        self.adapter()?.ask_yolo_mode()
+    pub(crate) fn ask_yolo_mode(&self, duration: YoloDuration) -> Result<()> {
+        self.adapter()?.ask_yolo_mode(duration)
     }
 
     pub(crate) fn yolo_mode_off(&self) -> Result<()> {

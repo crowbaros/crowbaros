@@ -6,7 +6,10 @@ use std::{
 use crate::{
     event_loop::TimerId,
     json::quote,
-    model::ids::{SurfaceId, window_id},
+    model::{
+        ids::{SurfaceId, window_id},
+        yolo::YoloMode,
+    },
 };
 
 /// Origin of a pointer or keyboard event entering the seat.
@@ -111,7 +114,10 @@ pub(crate) struct Shares {
     once: HashMap<(String, ShareTarget, Option<String>), ShareGrant>,
     allowances: HashMap<(String, ShareTarget), ShareGrant>,
     last_human_input: Option<Instant>,
-    yolo_mode: bool,
+    /// The last real press on any of the shell's surfaces, good for one ask
+    /// to turn YOLO mode on.
+    last_human_input_on_shell: Option<Instant>,
+    yolo: YoloMode,
     /// Monotonic generation identifying the currently connected Agent (Lever)
     /// over `--agent-wayland-socket`.
     agent_session: u64,
@@ -128,12 +134,31 @@ impl Shares {
         self.last_human_input = None;
     }
 
+    pub(crate) fn note_human_input_on_shell(&mut self) {
+        self.last_human_input_on_shell = Some(Instant::now());
+    }
+
+    pub(crate) fn clear_human_input_on_shell(&mut self) {
+        self.last_human_input_on_shell = None;
+    }
+
+    /// A press was used: neither note of it is good for another.
+    pub(crate) fn spend_human_input(&mut self) {
+        self.last_human_input = None;
+        self.last_human_input_on_shell = None;
+    }
+
+    pub(crate) fn has_recent_human_input_on_shell(&self, now: Instant) -> bool {
+        self.last_human_input_on_shell
+            .is_some_and(|at| now.saturating_duration_since(at) <= HUMAN_INPUT_WINDOW)
+    }
+
     /// Allocation-free order-independent fingerprint of share/allowance/YOLO
     /// state for skipping no-op capture reconciliation passes.
     pub(crate) fn state_fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        self.yolo_mode.hash(&mut h);
+        self.yolo.is_on().hash(&mut h);
         self.agent_session.hash(&mut h);
         self.once.len().hash(&mut h);
         self.allowances.len().hash(&mut h);
@@ -172,7 +197,7 @@ impl Shares {
     }
 
     fn is_authorized(&self, session_id: u64, thread: &str, target: &ShareTarget, token: Option<&str>) -> bool {
-        if self.yolo_mode {
+        if self.yolo.is_on() {
             return true;
         }
         let allow_key = (thread.to_string(), target.clone());
@@ -190,7 +215,7 @@ impl Shares {
     }
 
     fn authorize(&mut self, session_id: u64, thread: &str, target: &ShareTarget, token: Option<&str>) -> bool {
-        if self.yolo_mode {
+        if self.yolo.is_on() {
             return true;
         }
         let allow_key = (thread.to_string(), target.clone());
@@ -258,7 +283,7 @@ impl Shares {
         current_workspace: u32,
     ) -> bool {
         let session_id = self.agent_session;
-        if self.yolo_mode {
+        if self.yolo.is_on() {
             return true;
         }
         let allow_key = (thread.to_string(), target.clone());
@@ -303,7 +328,7 @@ impl Shares {
         window_display_and_workspace: Option<(&str, u32)>,
     ) -> bool {
         let session_id = self.agent_session;
-        self.yolo_mode
+        self.yolo.is_on()
             || self
                 .allowances
                 .get(&(thread.to_string(), ShareTarget::Window(surface)))
@@ -324,7 +349,7 @@ impl Shares {
         current_workspace: u32,
     ) {
         let session_id = self.agent_session;
-        if self.yolo_mode {
+        if self.yolo.is_on() {
             return;
         }
         let allow_key = (thread.to_string(), target.clone());
@@ -381,7 +406,7 @@ impl Shares {
         window_display_and_workspace: Option<(&str, u32)>,
     ) -> UseAuthorization {
         let session_id = self.agent_session;
-        if self.yolo_mode {
+        if self.yolo.is_on() {
             return UseAuthorization::Yolo;
         }
         if self.has_live_use_window(session_id, thread, surface) {
@@ -441,16 +466,17 @@ impl Shares {
         format!("[{}]", items.join(","))
     }
 
-    /// Whether machine-wide YOLO mode is on.
+    /// Whether machine-wide YOLO mode is on, its deadline not yet come.
     pub(crate) fn yolo_mode(&self) -> bool {
-        self.yolo_mode
+        self.yolo.is_on()
     }
 
-    /// Turns YOLO mode on or off, and says whether it was on.
-    pub(crate) fn set_yolo_mode(&mut self, enabled: bool) -> bool {
-        let was_enabled = self.yolo_mode;
-        self.yolo_mode = enabled;
-        was_enabled
+    pub(crate) fn yolo(&self) -> &YoloMode {
+        &self.yolo
+    }
+
+    pub(crate) fn yolo_mut(&mut self) -> &mut YoloMode {
+        &mut self.yolo
     }
 
     /// The generation of the Agent's connection.
@@ -652,6 +678,22 @@ mod tests {
         assert!(shares.has_recent_human_input(now + Duration::from_secs(4)));
         assert!(!shares.has_recent_human_input(now + HUMAN_INPUT_WINDOW + Duration::from_millis(1)));
         shares.clear_human_input();
+        assert!(!shares.has_recent_human_input(now));
+    }
+
+    #[test]
+    fn a_press_on_the_shell_expires_and_is_spent_with_the_press_on_the_agents_surface() {
+        let mut shares = Shares::default();
+        let now = Instant::now();
+        assert!(!shares.has_recent_human_input_on_shell(now));
+        shares.last_human_input_on_shell = Some(now);
+        assert!(shares.has_recent_human_input_on_shell(now + Duration::from_secs(4)));
+        assert!(!shares.has_recent_human_input_on_shell(now + HUMAN_INPUT_WINDOW + Duration::from_millis(1)));
+        shares.clear_human_input();
+        assert!(shares.has_recent_human_input_on_shell(now));
+        shares.last_human_input = Some(now);
+        shares.spend_human_input();
+        assert!(!shares.has_recent_human_input_on_shell(now));
         assert!(!shares.has_recent_human_input(now));
     }
 }

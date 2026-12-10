@@ -2,7 +2,7 @@
 use super::super::types::{AgentCommand, Mark, Request, RequestQuestion, ShareRequest, human_app_name};
 use crate::agent::slash::Run;
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, Snapshot};
-pub(crate) use crate::compositor::{ShareKind, ShareScope};
+pub(crate) use crate::compositor::{ShareKind, ShareScope, YoloDuration};
 use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
 
 /// Active clipboard Share mode shown in the composer for the current thread (or new thread).
@@ -576,16 +576,19 @@ pub(crate) enum AgentIntent {
     /// The threads whose asks wait over the Agent's surface, from Fulcrum:
     /// the mark shows them as waiting for the person.
     AsksWaiting(Vec<String>),
-    /// YOLO mode and the threads' root allowances, from Fulcrum's `root`
-    /// event (ADR 0054).
+    /// YOLO mode, when a timed YOLO mode ends, and the threads' root
+    /// allowances, from Fulcrum's `root` event (ADR 0054, ADR 0073).
     RootState {
         yolo: bool,
+        until: Option<u64>,
         allowances: Vec<String>,
     },
-    /// The person pressed YOLO mode's switch in the Agent's surface header:
-    /// on raises Fulcrum's ask, off turns it off at once. The YOLO state on
-    /// the mark sends off too.
-    SwitchYoloMode(bool),
+    /// The person picked how long YOLO mode stays on, from the bar's YOLO
+    /// switch: raises Fulcrum's ask.
+    AskYoloMode(YoloDuration),
+    /// Turns YOLO mode off at once, from the bar's YOLO switch or the YOLO
+    /// state on the mark.
+    YoloModeOff,
     /// The person pressed the root allowance control in the thread's header:
     /// on raises Fulcrum's ask for the thread in front, off ends its
     /// allowance at once.
@@ -645,7 +648,7 @@ pub(crate) enum AgentIntent {
 /// off with one act.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RootOp {
-    AskYoloMode,
+    AskYoloMode(YoloDuration),
     YoloModeOff,
     AskRootAllowance(String),
     EndRootAllowance(String),
