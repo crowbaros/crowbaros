@@ -6572,3 +6572,20 @@ fn global_quotes_assign_unique_image_ids_refuse_over_six_images_guard_deleted_th
     .unwrap();
     assert!(!header.contains('\n') && !header.contains('\r'), "{header:?}");
 }
+
+#[test]
+fn add_quote_on_blank_new_thread_stages_under_active_unsent_draft() {
+    let mut ctrl = controller_with_two_threads();
+    let _ = act(&mut ctrl, ThreadAction::New);
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "excerpt".into(),
+        markdown: "excerpt".into(),
+        is_code: false,
+        code_language: None,
+        comment: "note".into(),
+    });
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.staged_quotes.len(), 1);
+    assert_eq!(snap.unsent_threads.len(), 1);
+    assert_eq!(snap.staged_quotes[0].preview, "excerpt");
+}

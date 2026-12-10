@@ -786,7 +786,8 @@ impl AgentSurface {
         self.quotes.next_frame.borrow_mut().clear();
     }
 
-    pub(crate) fn reset_selection_for_thread_change(&mut self) {
+    pub(crate) fn reset_selection_for_thread_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_lightbox_image(Some(window), cx);
         self.quotes.reset();
     }
 

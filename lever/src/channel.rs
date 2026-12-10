@@ -6,10 +6,6 @@
 use crate::log::{Event, Log};
 use crate::version::PROTOCOL_VERSION;
 use crowbar_ipc::frames::{self, FrameDecoder};
-
-/// Maximum inbound JSON frame length on Lever's sockets (24 MiB), sized to carry
-/// `MAX_SEND_IMAGES` base64-encoded PNG attachments alongside message text.
-pub const SURFACE_MAX_FRAME: usize = 24 * 1024 * 1024;
 use crowbar_protocol::lever as wire;
 use serde::Serialize;
 use serde_json::Value;
@@ -17,6 +13,10 @@ use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+
+/// Maximum inbound JSON frame length on Lever's sockets (24 MiB), sized to carry
+/// `MAX_SEND_IMAGES` base64-encoded PNG attachments alongside message text.
+pub const SURFACE_MAX_FRAME: usize = 24 * 1024 * 1024;
 
 /// A reply as Lever sends it: one the contract's [`wire::Reply`] names, or
 /// one of the replies that say more or less than it can.

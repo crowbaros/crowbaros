@@ -109,10 +109,10 @@ impl Render for AgentSurface {
             self.code_thread = state.thread().map(str::to_string);
             self.unwrapped_code.clear();
             self.copied_code = None;
-            self.reset_selection_for_thread_change();
+            self.reset_selection_for_thread_change(window, cx);
         }
         if state.list_view() {
-            self.reset_selection_for_thread_change();
+            self.reset_selection_for_thread_change(window, cx);
         }
         if self.share_menu_seen != controller.share_menu {
             self.share_menu_seen = controller.share_menu;

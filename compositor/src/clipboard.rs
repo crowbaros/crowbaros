@@ -145,6 +145,7 @@ impl State {
         if self.locked() {
             return;
         }
+        self.clipboard.cancel_quote_capture(&mut self.event_loop);
         let target_output = self
             .output_for_new_window()
             .and_then(|number| self.outputs().iter().find(|o| o.number == number));
@@ -227,9 +228,8 @@ impl State {
         meta.from_clipboard = true;
         meta.try_image_on_text_fail = false;
         let target = self.data.selection_source().and_then(|source| {
-            if let Some(expected) = meta.clipboard_source
-                && (source.client, source.object) != expected
-            {
+            let expected = meta.clipboard_source?;
+            if (source.client, source.object) != expected {
                 return None;
             }
             let has_png = source.mime_types.iter().any(|m| m == PNG_MIME);

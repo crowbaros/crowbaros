@@ -464,6 +464,11 @@ impl Service {
         }) {
             Ok(queued) => queued,
             Err(err) => {
+                if !images.is_empty()
+                    && let Some(dir) = self.recorded().attachments_dir(thread_id)
+                {
+                    crate::attachments::remove_attachments(&dir, &images);
+                }
                 store_failed(log, &err);
                 return Effects {
                     broadcasts: Vec::new(),
@@ -518,17 +523,11 @@ impl Service {
     pub(super) fn drop_queued(&mut self, thread_id: &str, turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
         self.turns.drain_done(thread_id);
         let mut dropped_images = false;
-        let att_dir = self.recorded().attachments_dir(thread_id);
         let dropped = self.record().queued_dropped(thread_id, turn);
         let broadcasts = match dropped {
             Ok(dropped) => dropped
                 .into_iter()
                 .map(|(turn, q)| {
-                    if let Some(dir) = att_dir.as_deref()
-                        && !q.images.is_empty()
-                    {
-                        crate::attachments::remove_attachments(dir, &q.images);
-                    }
                     if self
                         .turns
                         .shares_mut()

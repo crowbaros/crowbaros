@@ -41,6 +41,7 @@ pub(crate) struct LightboxState {
 }
 
 const MAX_PNG_DECODE_EDGE: u32 = 8192;
+const MAX_PNG_DECODE_PIXELS: usize = 16 * 1024 * 1024;
 const MAX_PNG_DECODE_ALLOC: u64 = 128 * 1024 * 1024;
 const LIGHTBOX_MAX_EDGE: u32 = 1920;
 const THUMB_MAX_EDGE: u32 = 240;
@@ -55,8 +56,17 @@ fn decode_png_base64_bounded(data_base64: &str, max_edge: u32) -> Option<(u32, u
     limits.max_image_height = Some(MAX_PNG_DECODE_EDGE);
     limits.max_alloc = Some(MAX_PNG_DECODE_ALLOC);
     reader.limits(limits);
+    let (orig_w, orig_h) = reader.into_dimensions().ok()?;
+    if (orig_w as usize).saturating_mul(orig_h as usize) > MAX_PNG_DECODE_PIXELS {
+        return None;
+    }
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_PNG_DECODE_EDGE);
+    limits.max_image_height = Some(MAX_PNG_DECODE_EDGE);
+    limits.max_alloc = Some(MAX_PNG_DECODE_ALLOC);
+    reader.limits(limits);
     let decoded = reader.decode().ok()?;
-    let (orig_w, orig_h) = (decoded.width(), decoded.height());
     let rgba = if orig_w > max_edge || orig_h > max_edge {
         let scale = f64::from(max_edge) / f64::from(orig_w.max(orig_h));
         let dst_w = ((f64::from(orig_w) * scale).round() as u32).max(1);

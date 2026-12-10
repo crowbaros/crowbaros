@@ -151,7 +151,9 @@ impl Composer {
                 if exists { tid } else { self.allocate_unsent() }
             }
             QuoteTarget::Draft(did) => {
-                if self.unsent_threads.iter().any(|d| d.id == did) {
+                if self.active_unsent.as_deref() == Some(did.as_str())
+                    || self.unsent_threads.iter().any(|d| d.id == did)
+                {
                     did
                 } else {
                     self.allocate_unsent()
