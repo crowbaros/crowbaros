@@ -227,7 +227,8 @@ fn verify_root_dir(fd: &rustix::fd::OwnedFd, path: &Path) -> Result<(), String> 
 }
 
 /// Escapes control characters, line breaks and tabs among them, Unicode
-/// bidirectional controls, line and paragraph separators, and every
+/// bidirectional controls, line and paragraph separators, every space but
+/// the plain one, which would look like it, and every
 /// character Unicode says draws nothing (its default-ignorable code points:
 /// soft hyphen, zero-width, joiner, filler, variation selector, and tag
 /// characters among them), so a word
@@ -242,15 +243,18 @@ pub(crate) fn sanitize_for_ask(raw: &str) -> String {
                 || (0x80..=0x9f).contains(&(c as u32))
                 || matches!(
                     c,
-                    '\u{00AD}'
+                    '\u{00A0}'
+                        | '\u{00AD}'
                         | '\u{034F}'
                         | '\u{061C}'
                         | '\u{115F}'..='\u{1160}'
                         | '\u{17B4}'..='\u{17B5}'
+                        | '\u{1680}'
                         | '\u{180B}'..='\u{180F}'
-                        | '\u{200B}'..='\u{200F}'
-                        | '\u{2028}'..='\u{202E}'
-                        | '\u{2060}'..='\u{206F}'
+                        | '\u{2000}'..='\u{200F}'
+                        | '\u{2028}'..='\u{202F}'
+                        | '\u{205F}'..='\u{206F}'
+                        | '\u{3000}'
                         | '\u{3164}'
                         | '\u{FE00}'..='\u{FE0F}'
                         | '\u{FEFF}'
@@ -645,6 +649,12 @@ mod tests {
             '\u{FEFF}',
             '\u{E0041}',
             '\u{034F}',
+            '\u{00A0}',
+            '\u{1680}',
+            '\u{2003}',
+            '\u{202F}',
+            '\u{205F}',
+            '\u{3000}',
             '\u{115F}',
             '\u{17B4}',
             '\u{180E}',

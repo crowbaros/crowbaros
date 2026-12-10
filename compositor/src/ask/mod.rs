@@ -92,7 +92,7 @@ pub const ASK_CARD_BORDER: u32 = 0xfff5_fafc;
 pub const ASK_AUTHORITY_STRIPE: u32 = 0xffe8_a838;
 const ASK_TITLE_TEXT: u32 = 0xfff5_fafc;
 const ASK_SUBTITLE_TEXT: u32 = 0xffb8_c7d4;
-/// Recessed canonical act box ground.
+/// Recessed act box ground.
 pub const ASK_ACT_BG: u32 = 0xff0a_0e12;
 const ASK_ACT_BORDER: u32 = 0xff3b_4a58;
 const ASK_ACT_TEXT: u32 = 0xffe6_f0f5;

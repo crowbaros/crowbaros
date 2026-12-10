@@ -439,9 +439,12 @@ which `src/frames.rs` holds:
 - **A message is a frame**: its length in four bytes, the most significant
   first, and then that many bytes of JSON in UTF-8. Nothing comes between
   frames. A request is one flat object whose values are strings, whole
-  numbers, booleans, or null. A reply or an event may also hold lists.
+  numbers, booleans, or null. A reply or an event may also hold lists. The
+  root helper's ask socket alone nests an act's words in its requests
+  ([below](#the-root-helpers-ask-socket)).
 - **The first frame each way states the protocol version** and nothing else:
-  `{"version":1}`. The peer sends its first. Fulcrum answers with its own,
+  `{"version":1}`, or `{"version":2}` on the root helper's ask socket. The
+  peer sends its first. Fulcrum answers with its own,
   and the channel goes on. A peer whose first frame is anything else, or
   states a version Fulcrum does not speak, is closed with no answer, and
   Fulcrum logs why. Until a peer has stated the version, it is sent nothing.

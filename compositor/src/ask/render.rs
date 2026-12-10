@@ -397,7 +397,12 @@ impl State {
         let fonts = font_store.get_or_insert_with(TrustedFonts::load_system);
 
         if let Some(chrome) = active.chrome.as_ref() {
-            let header = Rect::new(pad_x, border + stripe_h, card_w - pad_x * 2, px(chrome.header));
+            let header = Rect::new(
+                pad_x,
+                border + stripe_h,
+                card_w - pad_x * 2,
+                px(chrome.header) - border - stripe_h,
+            );
             fonts.draw(
                 &mut image,
                 &chrome.title,

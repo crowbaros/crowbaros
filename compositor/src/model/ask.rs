@@ -131,7 +131,7 @@ pub(crate) struct ActiveAsk {
     pub(crate) act: AskAct,
     pub(crate) caller: AskCaller,
     pub(crate) own: Option<OwnAsk>,
-    /// Scroll offset into the canonical act viewport, in logical pixels.
+    /// Scroll offset into the act box, in logical pixels.
     pub(crate) scroll_y: i32,
     /// Maximum scroll offset in logical pixels (`0` when the whole act fits).
     pub(crate) max_scroll: i32,

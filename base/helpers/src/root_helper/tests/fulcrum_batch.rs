@@ -950,6 +950,44 @@ fn an_act_is_bounded_by_its_words_not_by_how_long_their_json_is() {
     );
 }
 
+#[test]
+fn an_act_whose_words_fit_but_whose_ask_overflows_fulcrums_frame_is_refused_before_any_ask() {
+    let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+    backend.ask_outcome = AskOutcome::Approved;
+    let cred = PeerCred {
+        pid: 9008,
+        uid: PERSON_UID,
+        gid: PERSON_UID,
+    };
+    let command = || RootAct::Command {
+        argv: vec!["/usr/bin/true".into(), "\\".repeat(2020)],
+        cwd: "/".into(),
+    };
+    let act = ResolvedPlan::Batch(
+        (0..MAX_BATCH_ACTS)
+            .map(|_| ResolvedAct::resolve(&command(), &|| false).unwrap())
+            .collect(),
+    )
+    .ask_act();
+    assert!(act.words_bytes() <= 128 * 1024, "{}", act.words_bytes());
+    assert!(serde_json::to_vec(&act).unwrap().len() > 256 * 1024);
+
+    let request = RootRequest::Batch {
+        acts: (0..MAX_BATCH_ACTS).map(|_| command()).collect(),
+        thread_id: None,
+    };
+    let reply = exchange_pair(cred, PERSON_UID, &backend, request).unwrap();
+    match &reply {
+        RootReply::Error {
+            code: RootErrorCode::InvalidInput,
+            message,
+        } => assert!(message.contains("frame"), "{message}"),
+        other => panic!("expected the act to be refused, got {other:?}"),
+    }
+    assert!(backend.asked_acts.lock().unwrap().is_empty());
+    assert!(backend.executed().is_empty());
+}
+
 /// A start, stop, or restart reaches Fulcrum as its exact act, `sv` and
 /// the service's path included, and runs only on a yes to those bytes
 /// (#587).

@@ -2,8 +2,8 @@ use super::acts::{ResolvedAct, ResolvedPlan, against_the_system, refused_before_
 use super::exec::{result_value, run_approved_plan};
 use super::fulcrum::{AskOutcome, ask_fulcrum_waiting_for_thread, is_protocol_refusal};
 use super::{
-    AtomicSlot, AuditEvent, Backend, MAX_BATCH_ACTS, MAX_FULCRUM_ACT_BYTES, MAX_THREAD_ACTS, REPLY_TIMEOUT,
-    REQUEST_TIMEOUT,
+    AtomicSlot, AuditEvent, Backend, MAX_BATCH_ACTS, MAX_FULCRUM_ACT_BYTES, MAX_FULCRUM_FRAME, MAX_THREAD_ACTS,
+    REPLY_TIMEOUT, REQUEST_TIMEOUT,
 };
 use crate::root_password::{self, PasswordWord, Taken, Taking};
 use crowbar_ipc::cgroup::{CgroupCaller, is_valid_thread_cgroup_name};
@@ -12,8 +12,8 @@ use crowbar_ipc::peer::PeerCred;
 #[cfg(test)]
 use crowbar_ipc::peer::peer_cred;
 use crowbar_ipc::root_helper::{
-    AskAct, AskRefusal, CallerIdentity, MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct,
-    RootAction, RootErrorCode, RootReply, RootRequest, password_from_frame,
+    AskAct, AskRefusal, CallerIdentity, FulcrumAskRequest, MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME, OutputStream,
+    PROTOCOL_VERSION, RootAct, RootAction, RootErrorCode, RootReply, RootRequest, password_from_frame,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -269,6 +269,13 @@ fn password_or_yolo(act: &AskAct, backend: &dyn Backend, link: &mut CallerLink) 
     }
 }
 
+/// The bytes of the ask that carries `act` for `caller` to Fulcrum, with the
+/// longest ID the root helper numbers an ask by.
+fn longest_ask_frame(act: &AskAct, caller: &CallerIdentity) -> usize {
+    let id = format!("rh-{}-{}", u32::MAX, u64::MAX);
+    serde_json::to_vec(&FulcrumAskRequest::ask_for(id, caller, act.clone())).map_or(usize::MAX, |frame| frame.len())
+}
+
 fn execute_plan_behind_ask(
     plan: ResolvedPlan,
     caller: &CallerIdentity,
@@ -280,13 +287,23 @@ fn execute_plan_behind_ask(
     let op = plan.audit_op();
     let act = plan.ask_act();
     let act_bytes = act.words_bytes();
-    if act_bytes > MAX_FULCRUM_ACT_BYTES {
+    let frame_bytes = longest_ask_frame(&act, caller);
+    let too_long = if act_bytes > MAX_FULCRUM_ACT_BYTES {
+        Some(format!(
+            "The act's words ({act_bytes} bytes) exceed the {MAX_FULCRUM_ACT_BYTES}-byte ask limit."
+        ))
+    } else if frame_bytes > MAX_FULCRUM_FRAME {
+        Some(format!(
+            "The act, written for Fulcrum's ask ({frame_bytes} bytes), exceeds its {MAX_FULCRUM_FRAME}-byte frame."
+        ))
+    } else {
+        None
+    };
+    if let Some(message) = too_long {
         return (
             RootReply::Error {
                 code: RootErrorCode::InvalidInput,
-                message: format!(
-                    "The act's words ({act_bytes} bytes) exceed the {MAX_FULCRUM_ACT_BYTES}-byte ask limit."
-                ),
+                message,
             },
             op,
             "error:act_too_long".to_string(),

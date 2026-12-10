@@ -80,6 +80,9 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONCURRENT_CONNECTIONS: usize = 16;
 const MAX_THREAD_ACTS: usize = MAX_CONCURRENT_CONNECTIONS / 2;
 const MAX_FULCRUM_ACT_BYTES: usize = 128 * 1024;
+/// The longest frame Fulcrum's ask socket takes: an ask, its act written as
+/// JSON, must fit.
+const MAX_FULCRUM_FRAME: usize = 256 * 1024;
 /// YOLO mode's record: the sudoers rule the root helper writes (ADR 0073).
 const DEFAULT_YOLO_RULE: &str = "/etc/sudoers.d/90-crowbaros-yolo";
 const YOLO_LINK_RETRY: Duration = Duration::from_secs(1);

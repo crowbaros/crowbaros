@@ -3692,6 +3692,15 @@ class CrowbarActionsChecks(unittest.TestCase):
         self.assertIsNotNone(ask_match)
         self.assertEqual(helper_match.group(1).strip(), ask_match.group(1).strip())
 
+    def test_root_helper_max_fulcrum_frame_matches_compositor_ask_frame(self):
+        helper_src = (rootfs.HERE / 'helpers/src/root_helper/mod.rs').read_text()
+        ask_src = (rootfs.ROOT / 'compositor/src/ask/mod.rs').read_text()
+        helper_match = re.search(r'const MAX_FULCRUM_FRAME:\s*usize\s*=\s*([^;]+);', helper_src)
+        ask_match = re.search(r'pub const MAX_ASK_FRAME:\s*usize\s*=\s*([^;]+);', ask_src)
+        self.assertIsNotNone(helper_match)
+        self.assertIsNotNone(ask_match)
+        self.assertEqual(helper_match.group(1).strip(), ask_match.group(1).strip())
+
 
 class StatedInSeveralPlaces(unittest.TestCase):
     def test_the_persons_user_id_and_each_socket_path_are_the_same_wherever_they_are_stated(self):
