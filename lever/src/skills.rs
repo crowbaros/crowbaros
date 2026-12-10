@@ -1,22 +1,29 @@
 //! Synchronizes read-only OS skills from [`SYSTEM_SKILLS_DIR`] into the
-//! person's shared `~/.agents/skills` directory and every configured harness
-//! instance's skills directory.
+//! person's shared `~/.agents/skills` directory and every active or existing
+//! configured harness instance's skills directory.
 //!
-//! A person-owned folder, file, or symlink of the same name always wins; only
-//! symlinks pointing into [`SYSTEM_SKILLS_DIR`] are managed or pruned.
+//! A person-owned folder, file, or symlink of the same name always wins. When
+//! the person overrides a skill name in `~/.agents/skills/<name>`, Lever also
+//! withholds (and prunes its own managed symlinks for) that OS skill in
+//! per-harness skill directories so harness-specific directories never shadow
+//! the shared override. Only direct symlinks into [`SYSTEM_SKILLS_DIR`] are
+//! managed or pruned.
 
 use crate::factory;
 use crowbar_protocol::lever::HarnessInstanceConfig;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, DirBuilder};
 use std::io;
-use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
 
 /// System directory where Base installs read-only CrowbarOS agent skills.
 pub const SYSTEM_SKILLS_DIR: &str = "/usr/share/crowbaros/skills";
 
 const SKILL_MANIFEST: &str = "SKILL.md";
+const PRIVATE_DIR_MODE: u32 = 0o700;
 
 /// Synchronizer for read-only OS skills installed under `system_skills_dir`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,22 +69,44 @@ impl SkillsSync {
             }
         };
 
-        let targets = self.target_dirs(instances);
-        for target_dir in targets {
-            sync_target_dir(&self.system_skills_dir, &system_skills, &target_dir, &mut warnings);
+        let shared_dir = self.home_dir.join(".agents").join("skills");
+        sync_target_dir(
+            &self.system_skills_dir,
+            &system_skills,
+            &shared_dir,
+            None,
+            &mut warnings,
+        );
+
+        let harness_skills: BTreeMap<String, PathBuf> = system_skills
+            .iter()
+            .filter(|(name, _)| !is_user_override(&self.system_skills_dir, &shared_dir.join(name)))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+
+        for target_dir in self.harness_target_dirs(instances, &shared_dir) {
+            sync_target_dir(
+                &self.system_skills_dir,
+                &harness_skills,
+                &target_dir,
+                Some(PRIVATE_DIR_MODE),
+                &mut warnings,
+            );
         }
         warnings
     }
 
-    fn target_dirs(&self, instances: &[HarnessInstanceConfig]) -> BTreeSet<PathBuf> {
+    fn harness_target_dirs(&self, instances: &[HarnessInstanceConfig], shared_dir: &Path) -> BTreeSet<PathBuf> {
         let mut targets = BTreeSet::new();
-        targets.insert(self.home_dir.join(".agents").join("skills"));
         for inst in instances {
             let Some(skills_dir) =
                 (factory::describe(inst.kind).skills_dir)(inst, &self.home_dir, &self.xdg_config_dir)
             else {
                 continue;
             };
+            if !skills_dir.is_absolute() || skills_dir == shared_dir {
+                continue;
+            }
             let config_present = skills_dir.exists() || skills_dir.parent().is_some_and(Path::exists);
             if inst.enabled || config_present {
                 targets.insert(skills_dir);
@@ -85,6 +114,159 @@ impl SkillsSync {
         }
         targets
     }
+}
+
+/// Whether `prev` and `next` differ in any field that can change which skills
+/// directories Lever synchronizes.
+pub(crate) fn skill_targets_changed(prev: &[HarnessInstanceConfig], next: &[HarnessInstanceConfig]) -> bool {
+    if prev.len() != next.len() {
+        return true;
+    }
+    prev.iter().zip(next.iter()).any(|(a, b)| {
+        a.id != b.id || a.kind != b.kind || a.enabled != b.enabled || a.config_dir != b.config_dir || a.env != b.env
+    })
+}
+
+enum WorkerMsg {
+    Sync(Vec<HarnessInstanceConfig>),
+    #[cfg(any(test, feature = "test-support"))]
+    Flush(mpsc::Sender<()>),
+}
+
+#[derive(Default)]
+struct WarningState {
+    active: BTreeSet<String>,
+    pending: Vec<String>,
+}
+
+impl WarningState {
+    fn record(&mut self, current: Vec<String>) {
+        let next_active: BTreeSet<String> = current.into_iter().collect();
+        for warning in &next_active {
+            if !self.active.contains(warning) {
+                self.pending.push(warning.clone());
+            }
+        }
+        self.active = next_active;
+    }
+
+    fn drain_pending(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending)
+    }
+}
+
+/// Off-loop worker that keeps OS-skill symlinks in sync without blocking
+/// Lever's event loop on filesystem I/O, deduplicating repeated warnings.
+pub(crate) struct SkillsSyncWorker {
+    tx: Option<mpsc::Sender<WorkerMsg>>,
+    warnings: Arc<Mutex<WarningState>>,
+    fallback: SkillsSync,
+}
+
+impl SkillsSyncWorker {
+    /// Performs an initial synchronous sync (before the event loop starts) and
+    /// spawns the background worker thread for subsequent settings updates.
+    pub(crate) fn start(sync: SkillsSync, initial_instances: &[HarnessInstanceConfig]) -> Self {
+        let warnings = Arc::new(Mutex::new(WarningState::default()));
+        let initial = sync.sync(initial_instances);
+        if let Ok(mut guard) = warnings.lock() {
+            guard.record(initial);
+        }
+
+        let (tx, rx) = mpsc::channel::<WorkerMsg>();
+        let worker_sync = sync.clone();
+        let worker_warnings = Arc::clone(&warnings);
+        let spawned = thread::Builder::new()
+            .name("lever-skills-sync".to_string())
+            .spawn(move || {
+                while let Ok(msg) = rx.recv() {
+                    match msg {
+                        WorkerMsg::Sync(mut latest) => {
+                            #[cfg(any(test, feature = "test-support"))]
+                            let mut flushers: Vec<mpsc::Sender<()>> = Vec::new();
+                            while let Ok(next_msg) = rx.try_recv() {
+                                match next_msg {
+                                    WorkerMsg::Sync(newer) => latest = newer,
+                                    #[cfg(any(test, feature = "test-support"))]
+                                    WorkerMsg::Flush(done) => flushers.push(done),
+                                }
+                            }
+                            let next_warnings = worker_sync.sync(&latest);
+                            if let Ok(mut guard) = worker_warnings.lock() {
+                                guard.record(next_warnings);
+                            }
+                            #[cfg(any(test, feature = "test-support"))]
+                            for done in flushers {
+                                let _ = done.send(());
+                            }
+                        }
+                        #[cfg(any(test, feature = "test-support"))]
+                        WorkerMsg::Flush(done) => {
+                            let _ = done.send(());
+                        }
+                    }
+                }
+            });
+
+        Self {
+            tx: spawned.ok().map(|_| tx),
+            warnings,
+            fallback: sync,
+        }
+    }
+
+    /// Queues a non-blocking OS-skill sync for `instances`.
+    pub(crate) fn enqueue(&self, instances: Vec<HarnessInstanceConfig>) {
+        if let Some(tx) = self.tx.as_ref()
+            && tx.send(WorkerMsg::Sync(instances.clone())).is_ok()
+        {
+            return;
+        }
+        let next_warnings = self.fallback.sync(&instances);
+        if let Ok(mut guard) = self.warnings.lock() {
+            guard.record(next_warnings);
+        }
+    }
+
+    /// Returns warnings that appeared since the last drain.
+    pub(crate) fn drain_new_warnings(&self) -> Vec<String> {
+        self.warnings
+            .lock()
+            .map(|mut guard| guard.drain_pending())
+            .unwrap_or_default()
+    }
+
+    /// Waits until every sync queued ahead of this call has completed.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn wait_idle(&self) {
+        if let Some(tx) = self.tx.as_ref() {
+            let (done_tx, done_rx) = mpsc::channel();
+            if tx.send(WorkerMsg::Flush(done_tx)).is_ok() {
+                let _ = done_rx.recv();
+            }
+        }
+    }
+}
+
+fn is_managed_system_link(system_skills_dir: &Path, link_target: &Path) -> bool {
+    let Ok(rel) = link_target.strip_prefix(system_skills_dir) else {
+        return false;
+    };
+    let mut components = rel.components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    )
+}
+
+fn is_user_override(system_skills_dir: &Path, entry_path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(entry_path) else {
+        return false;
+    };
+    if !meta.file_type().is_symlink() {
+        return true;
+    }
+    fs::read_link(entry_path).map_or(true, |target| !is_managed_system_link(system_skills_dir, &target))
 }
 
 fn read_system_skills(system_skills_dir: &Path) -> io::Result<Option<BTreeMap<String, PathBuf>>> {
@@ -113,16 +295,26 @@ fn read_system_skills(system_skills_dir: &Path) -> io::Result<Option<BTreeMap<St
     Ok(Some(skills))
 }
 
+fn create_target_dir(target_dir: &Path, mode: Option<u32>) -> io::Result<()> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    if let Some(dir_mode) = mode {
+        builder.mode(dir_mode);
+    }
+    builder.create(target_dir)
+}
+
 fn sync_target_dir(
     system_skills_dir: &Path,
     system_skills: &BTreeMap<String, PathBuf>,
     target_dir: &Path,
+    create_mode: Option<u32>,
     warnings: &mut Vec<String>,
 ) {
     if system_skills.is_empty() && !target_dir.exists() {
         return;
     }
-    if let Err(err) = fs::create_dir_all(target_dir) {
+    if let Err(err) = create_target_dir(target_dir, create_mode) {
         warnings.push(format!(
             "system skills: could not create {}: {err}",
             target_dir.display()
@@ -143,7 +335,7 @@ fn sync_target_dir(
                 let Ok(link_target) = fs::read_link(&entry_path) else {
                     continue;
                 };
-                if !link_target.starts_with(system_skills_dir) {
+                if !is_managed_system_link(system_skills_dir, &link_target) {
                     continue;
                 }
                 let expected = entry.file_name().to_str().and_then(|name| system_skills.get(name));
@@ -188,6 +380,7 @@ mod tests {
     use super::*;
     use crate::factory;
     use crowbar_protocol::lever::{CLAUDE_CONFIG_DIR_ENV, HarnessKind, InstanceModelsConfig, OPENCODE_CONFIG_DIR_ENV};
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static NEXT_TEST_DIR: AtomicU64 = AtomicU64::new(0);
@@ -246,7 +439,7 @@ mod tests {
     }
 
     #[test]
-    fn links_into_shared_and_enabled_or_existing_instances_only() {
+    fn links_into_shared_and_enabled_or_existing_instances_with_private_harness_dirs() {
         let tmp = TempDir::new().unwrap();
         let sys_dir = tmp.path().join("system-skills");
         let home = tmp.path().join("home");
@@ -267,6 +460,14 @@ mod tests {
 
         assert_eq!(fs::read_link(home.join(".agents/skills/crowbaros")).unwrap(), crowbaros);
         assert_eq!(fs::read_link(xdg.join("opencode/skills/crowbaros")).unwrap(), crowbaros);
+        assert_eq!(
+            fs::metadata(xdg.join("opencode")).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(xdg.join("opencode/skills")).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         assert!(
             !home.join(".claude").exists(),
             "disabled claude-code with no existing ~/.claude must not create ~/.claude"
@@ -279,10 +480,14 @@ mod tests {
         let warnings = sync.sync(&[factory::builtin_opencode(), claude_on]);
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(fs::read_link(home.join(".claude/skills/crowbaros")).unwrap(), crowbaros);
+        assert_eq!(
+            fs::metadata(home.join(".claude")).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
     }
 
     #[test]
-    fn links_into_isolated_multi_instance_and_env_config_dirs() {
+    fn env_overrides_win_over_config_dir_and_acp_and_relative_paths_are_skipped() {
         let tmp = TempDir::new().unwrap();
         let sys_dir = tmp.path().join("system-skills");
         let home = tmp.path().join("home");
@@ -298,21 +503,28 @@ mod tests {
                 &[],
             ),
             custom_instance(
-                "opencode-work",
+                "claude-both",
+                HarnessKind::ClaudeCode,
+                true,
+                Some("~/.config/crowbaros/harnesses/claude-both"),
+                &[(CLAUDE_CONFIG_DIR_ENV, "~/env-wins-claude")],
+            ),
+            custom_instance(
+                "opencode-both",
+                HarnessKind::OpenCode,
+                true,
+                Some("~/.config/crowbaros/harnesses/opencode-both"),
+                &[(OPENCODE_CONFIG_DIR_ENV, "~/env-wins-opencode")],
+            ),
+            custom_instance(
+                "opencode-xdg",
                 HarnessKind::OpenCode,
                 true,
                 None,
-                &[(OPENCODE_CONFIG_DIR_ENV, "~/custom-oc")],
+                &[("XDG_CONFIG_HOME", "~/custom-xdg")],
             ),
-            custom_instance(
-                "claude-env",
-                HarnessKind::ClaudeCode,
-                true,
-                None,
-                &[(CLAUDE_CONFIG_DIR_ENV, "~/custom-claude")],
-            ),
+            custom_instance("claude-rel", HarnessKind::ClaudeCode, true, Some("relative/dir"), &[]),
             custom_instance("acp-custom", HarnessKind::Acp, true, Some("~/custom-acp"), &[]),
-            custom_instance("acp-plain", HarnessKind::Acp, true, None, &[]),
         ];
 
         let sync = SkillsSync::new(sys_dir, home.clone(), xdg);
@@ -322,9 +534,9 @@ mod tests {
         for expected_dir in [
             home.join(".agents/skills"),
             home.join(".config/crowbaros/harnesses/claude-work/skills"),
-            home.join("custom-oc/skills"),
-            home.join("custom-claude/skills"),
-            home.join("custom-acp/skills"),
+            home.join("env-wins-claude/skills"),
+            home.join("env-wins-opencode/skills"),
+            home.join("custom-xdg/opencode/skills"),
         ] {
             assert_eq!(
                 fs::read_link(expected_dir.join("crowbaros")).unwrap(),
@@ -333,10 +545,23 @@ mod tests {
                 expected_dir.display()
             );
         }
+
+        assert!(
+            !home.join(".config/crowbaros/harnesses/claude-both").exists(),
+            "CLAUDE_CONFIG_DIR in env must win over config_dir"
+        );
+        assert!(
+            !home.join(".config/crowbaros/harnesses/opencode-both").exists(),
+            "OPENCODE_CONFIG_DIR in env must win over config_dir"
+        );
+        assert!(
+            !home.join("custom-acp").exists(),
+            "generic ACP instances must not create a skills directory"
+        );
     }
 
     #[test]
-    fn user_owned_skill_always_wins_over_system_skill() {
+    fn shared_override_in_agents_skills_prevents_harness_shadowing_and_user_skills_win() {
         let tmp = TempDir::new().unwrap();
         let sys_dir = tmp.path().join("system-skills");
         let home = tmp.path().join("home");
@@ -344,37 +569,48 @@ mod tests {
         let crowbaros = write_skill(&sys_dir, "crowbaros");
         let second = write_skill(&sys_dir, "crowbaros-extra");
 
+        let sync = SkillsSync::new(sys_dir.clone(), home.clone(), xdg.clone());
+        let instances = vec![factory::builtin_opencode()];
+        assert!(sync.sync(&instances).is_empty());
+        assert_eq!(fs::read_link(xdg.join("opencode/skills/crowbaros")).unwrap(), crowbaros);
+
         let agents_skills = home.join(".agents/skills");
+        fs::remove_file(agents_skills.join("crowbaros")).unwrap();
         let user_dir = agents_skills.join("crowbaros");
         fs::create_dir_all(&user_dir).unwrap();
         fs::write(user_dir.join("SKILL.md"), "user copy").unwrap();
 
         let oc_skills = xdg.join("opencode/skills");
-        fs::create_dir_all(&oc_skills).unwrap();
-        let user_target = tmp.path().join("my-custom-skill");
-        symlink(&user_target, oc_skills.join("crowbaros")).unwrap();
+        let user_target = tmp.path().join("my-custom-extra");
+        fs::remove_file(oc_skills.join("crowbaros-extra")).unwrap();
+        symlink(&user_target, oc_skills.join("crowbaros-extra")).unwrap();
 
-        let sync = SkillsSync::new(sys_dir, home.clone(), xdg);
-        let warnings = sync.sync(&[factory::builtin_opencode()]);
-        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(sync.sync(&instances).is_empty());
 
         assert!(
             !fs::symlink_metadata(&user_dir).unwrap().file_type().is_symlink(),
-            "user directory must remain untouched"
+            "user directory in ~/.agents/skills must remain untouched"
         );
         assert_eq!(fs::read_to_string(user_dir.join("SKILL.md")).unwrap(), "user copy");
+        assert!(
+            fs::symlink_metadata(oc_skills.join("crowbaros")).is_err(),
+            "managed OS symlink in OpenCode skills must be pruned when ~/.agents/skills/crowbaros is user-owned"
+        );
         assert_eq!(
-            fs::read_link(oc_skills.join("crowbaros")).unwrap(),
+            fs::read_link(oc_skills.join("crowbaros-extra")).unwrap(),
             user_target,
-            "user symlink (even dangling) must remain untouched"
+            "user symlink in OpenCode skills must remain untouched"
         );
         assert_eq!(fs::read_link(agents_skills.join("crowbaros-extra")).unwrap(), second);
-        assert_eq!(fs::read_link(oc_skills.join("crowbaros-extra")).unwrap(), second);
-        let _ = crowbaros;
+
+        fs::remove_dir_all(&user_dir).unwrap();
+        assert!(sync.sync(&instances).is_empty());
+        assert_eq!(fs::read_link(agents_skills.join("crowbaros")).unwrap(), crowbaros);
+        assert_eq!(fs::read_link(oc_skills.join("crowbaros")).unwrap(), crowbaros);
     }
 
     #[test]
-    fn prunes_stale_system_symlinks_and_repairs_mismatched_system_targets() {
+    fn prunes_stale_system_symlinks_without_touching_traversal_or_user_links() {
         let tmp = TempDir::new().unwrap();
         let sys_dir = tmp.path().join("system-skills");
         let home = tmp.path().join("home");
@@ -385,6 +621,8 @@ mod tests {
         fs::create_dir_all(&agents_skills).unwrap();
         symlink(sys_dir.join("removed-skill"), agents_skills.join("removed-skill")).unwrap();
         symlink(sys_dir.join("old-target"), agents_skills.join("crowbaros")).unwrap();
+        let traversal = sys_dir.join("..").join("outside-skill");
+        symlink(&traversal, agents_skills.join("escaped-skill")).unwrap();
         let user_ext = tmp.path().join("user-ext");
         symlink(&user_ext, agents_skills.join("user-skill")).unwrap();
 
@@ -394,6 +632,11 @@ mod tests {
 
         assert!(fs::symlink_metadata(agents_skills.join("removed-skill")).is_err());
         assert_eq!(fs::read_link(agents_skills.join("crowbaros")).unwrap(), crowbaros);
+        assert_eq!(
+            fs::read_link(agents_skills.join("escaped-skill")).unwrap(),
+            traversal,
+            "parent-traversal link must never be treated as a managed system link"
+        );
         assert_eq!(fs::read_link(agents_skills.join("user-skill")).unwrap(), user_ext);
     }
 
@@ -427,5 +670,32 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(fs::symlink_metadata(claude_skills.join("retired")).is_err());
         assert_eq!(fs::read_link(claude_skills.join("crowbaros")).unwrap(), crowbaros);
+    }
+
+    #[test]
+    fn warning_state_deduplicates_unchanged_warnings_and_re_emits_after_recovery() {
+        let mut state = WarningState::default();
+        state.record(vec!["err-a".into()]);
+        assert_eq!(state.drain_pending(), vec!["err-a".to_string()]);
+        state.record(vec!["err-a".into()]);
+        assert!(state.drain_pending().is_empty());
+        state.record(Vec::new());
+        assert!(state.drain_pending().is_empty());
+        state.record(vec!["err-a".into()]);
+        assert_eq!(state.drain_pending(), vec!["err-a".to_string()]);
+    }
+
+    #[test]
+    fn skill_targets_changed_ignores_non_path_fields() {
+        let a = factory::builtin_opencode();
+        let mut b = a.clone();
+        b.name = "Renamed".into();
+        b.free_hosted_models = true;
+        b.args = vec!["acp".into(), "--debug".into()];
+        assert!(!skill_targets_changed(std::slice::from_ref(&a), &[b]));
+
+        let mut c = a.clone();
+        c.config_dir = Some("~/custom".into());
+        assert!(skill_targets_changed(&[a], &[c]));
     }
 }

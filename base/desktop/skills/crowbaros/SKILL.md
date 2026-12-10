@@ -28,7 +28,7 @@ Read the matching guide beside this file when needed:
 
 - Run `crowbar describe` (or use Lever's `crowbar` MCP tools) to discover every OS action for windows, apps, settings, services, snapshots, software, and vendor apps.
 - Prefer `crowbar` actions over hand-editing system state or invoking privileged tools directly. Acts as root go through CrowbarOS's root helper behind Fulcrum's ask (or YOLO mode).
-- Void packages: query with `xbps-query -Rs <name>` and install through `crowbar software` (or `xbps-install`).
+- Void packages: search with `xbps-query -Rs <name>` and install or remove through `crowbar software`.
 - Software not in Void's repositories: check `crowbar vendor-apps list` or install/author a recipe under `~/.config/crowbaros/recipes/` with `crowbar vendor-apps`.
 
 ## Preinstalled CLI tools

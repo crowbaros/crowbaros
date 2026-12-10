@@ -1392,13 +1392,15 @@ def debugging_tools_installed(out):
 
 def agent_cli_tools_and_git_gh_ready(out):
     """Whether the person finds every agent CLI tool on PATH, `/etc/gitconfig`
-    wires GitHub and Gist HTTPS credentials to `gh`, and `user.name`/`user.email`
-    are left unset."""
+    wires GitHub and Gist HTTPS credentials to `gh` as their final helper, and
+    `user.name`/`user.email` are left unset."""
     lines = labelled(out)
     found = set(lines.get("found", []))
+    gh_helpers = lines.get("github-helper", [])
+    gist_helpers = lines.get("gist-helper", [])
     return (found == set(AGENT_CLI_TOOLS)
-            and GH_GIT_CREDENTIAL_HELPER in lines.get("github-helper", [])
-            and GH_GIT_CREDENTIAL_HELPER in lines.get("gist-helper", [])
+            and bool(gh_helpers) and gh_helpers[-1] == GH_GIT_CREDENTIAL_HELPER
+            and bool(gist_helpers) and gist_helpers[-1] == GH_GIT_CREDENTIAL_HELPER
             and only(lines, "user-name-rc") == "1"
             and only(lines, "user-email-rc") == "1")
 
@@ -2048,8 +2050,8 @@ CHECKS = [
      lambda out: debugging_tools_installed(out), "person"),
     ("Base has its agent CLI tools and wires git to gh",
      f"for c in {' '.join(AGENT_CLI_TOOLS)}; do command -v \"$c\" >/dev/null && echo \"found $c\"; done; "
-     "git config --get-all credential.https://github.com.helper 2>/dev/null | sed 's/^/github-helper /'; "
-     "git config --get-all credential.https://gist.github.com.helper 2>/dev/null | sed 's/^/gist-helper /'; "
+     "git config --system --get-all credential.https://github.com.helper 2>/dev/null | sed 's/^/github-helper /'; "
+     "git config --system --get-all credential.https://gist.github.com.helper 2>/dev/null | sed 's/^/gist-helper /'; "
      "git config --get user.name >/dev/null 2>&1; echo \"user-name-rc $?\"; "
      "git config --get user.email >/dev/null 2>&1; echo \"user-email-rc $?\"",
      lambda out: agent_cli_tools_and_git_gh_ready(out), "person"),

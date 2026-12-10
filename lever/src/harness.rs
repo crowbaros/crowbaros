@@ -626,32 +626,23 @@ pub type HarnessSpawner = fn(&HarnessConfig, HarnessLaunchOptions) -> Result<Box
 /// config directory.
 pub type SkillsDirResolver = fn(&HarnessInstanceConfig, &Path, &Path) -> Option<PathBuf>;
 
-/// Expands a leading `~` or `~/` against `home_dir`.
-pub(crate) fn expand_tilde_in(raw: &str, home_dir: &Path) -> PathBuf {
-    if raw == "~" {
-        home_dir.to_path_buf()
-    } else if let Some(rest) = raw.strip_prefix("~/") {
-        home_dir.join(rest)
-    } else {
-        PathBuf::from(raw)
-    }
-}
-
-/// Resolves an instance's explicit configuration directory from `config_dir`
-/// or, failing that, `env_key` in `instance.env`, expanding a leading `~`
-/// against `home_dir`.
+/// Resolves an instance's explicit configuration directory with the same
+/// precedence as [`HarnessInstanceConfig::effective_env`]: an explicit
+/// `env_key` in `instance.env` wins over `instance.config_dir`, expanding a
+/// leading `~` against `home_dir`.
 pub(crate) fn instance_config_dir(
     instance: &HarnessInstanceConfig,
     env_key: Option<&str>,
     home_dir: &Path,
 ) -> Option<PathBuf> {
-    if let Some(dir) = instance.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        return Some(expand_tilde_in(dir, home_dir));
-    }
+    let home = Some(home_dir.as_os_str());
     if let Some(key) = env_key
         && let Some(dir) = instance.env.get(key).map(|s| s.trim()).filter(|s| !s.is_empty())
     {
-        return Some(expand_tilde_in(dir, home_dir));
+        return Some(crowbar_protocol::lever::expand_tilde_from(dir, home));
+    }
+    if let Some(dir) = instance.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(crowbar_protocol::lever::expand_tilde_from(dir, home));
     }
     None
 }

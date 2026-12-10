@@ -305,6 +305,22 @@ way, no window that comes of it takes the person's keyboard while they type
 code of its own for this: the tool and its description come from
 `crowbar describe`.
 
+### Shipped OS skills
+
+Lever keeps symlinks from `/usr/share/crowbaros/skills/*` synchronized into the
+person's shared `~/.agents/skills/` directory (used until the Agent's home from
+[ADR 0036](../docs/adr/0036-lever-drives-the-harnesses-a-person-has-and-crowbaros-builds-none.md)
+exists) and into each active or existing OpenCode and Claude Code harness
+instance's `skills/` directory (following the same `OPENCODE_CONFIG_DIR` /
+`CLAUDE_CONFIG_DIR` / `config_dir` precedence as harness launch, and creating
+missing harness directories as `0700`). A person-owned directory, file, or
+symlink of the same name always wins; when the person overrides a skill in
+`~/.agents/skills/<name>`, Lever also withholds and prunes its own managed
+symlinks for `<name>` in per-harness skill directories so harness-specific
+directories do not shadow the shared override. Sync runs once at startup and
+off the event loop on a background worker thread whenever an instance's
+path-affecting settings change.
+
 ## The harness
 
 Lever is the client in ACP and the harness is the agent. What Lever does with

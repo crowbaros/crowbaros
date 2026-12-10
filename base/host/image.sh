@@ -117,10 +117,12 @@ for skill in "$DESKTOP"/skills/*; do
   [ -d "$skill" ] || continue
   skill_name=$(basename "$skill")
   install -d -m 755 "$R/usr/share/crowbaros/skills/$skill_name"
-  install -m 644 "$skill"/*.md "$R/usr/share/crowbaros/skills/$skill_name/"
+  cp -a "$skill/." "$R/usr/share/crowbaros/skills/$skill_name/"
+  find "$R/usr/share/crowbaros/skills/$skill_name" -type d -exec chmod 755 {} +
+  find "$R/usr/share/crowbaros/skills/$skill_name" -type f -exec chmod 644 {} +
   ln -sfn "/usr/share/crowbaros/skills/$skill_name" "$R/home/$PERSON/.agents/skills/$skill_name"
 done
-chroot "$R" chown -R "$PERSON:$PERSON" "/home/$PERSON/.agents"
+chroot "$R" chown -Rh "$PERSON:$PERSON" "/home/$PERSON/.agents"
 # Non-interactive SSH skips profile.d and sshd SetEnv lacks $HOME expansion, so expand $PERSON_HOME here.
 install -D -m 644 "$DESKTOP/crowbar-session.sh" "$R/etc/profile.d/crowbar-session.sh"
 sed -i "s/@PERSON_UID@/$PERSON_UID/g" "$R/etc/profile.d/crowbar-session.sh"

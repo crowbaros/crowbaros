@@ -113,6 +113,7 @@ fn service_syncs_system_skills_at_start_and_when_instances_change() {
     );
     let reply = added.reply.expect("add-instance reply");
     assert_eq!(reply["reply"], "instance", "unexpected reply: {reply}");
+    svc.flush_skills_sync();
     assert_eq!(
         fs::read_link(home.join(".config/crowbaros/harnesses/claude-work/skills/crowbaros")).unwrap(),
         crowbaros
@@ -136,5 +137,6 @@ fn service_syncs_system_skills_at_start_and_when_instances_change() {
     );
     let reply = updated.reply.expect("update-instance reply");
     assert_eq!(reply["reply"], "instance", "unexpected reply: {reply}");
+    svc.flush_skills_sync();
     assert_eq!(fs::read_link(home.join(".claude/skills/crowbaros")).unwrap(), crowbaros);
 }

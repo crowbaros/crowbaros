@@ -74,8 +74,8 @@ fn spawn_acp(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Bo
     )?))
 }
 
-fn acp_skills_dir(instance: &HarnessInstanceConfig, home_dir: &Path, _xdg_config_dir: &Path) -> Option<PathBuf> {
-    crate::harness::instance_config_dir(instance, None, home_dir).map(|base| base.join("skills"))
+fn acp_skills_dir(_instance: &HarnessInstanceConfig, _home_dir: &Path, _xdg_config_dir: &Path) -> Option<PathBuf> {
+    None
 }
 
 /// Description of the generic Agent Client Protocol harness kind.

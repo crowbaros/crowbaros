@@ -8,11 +8,12 @@ signed in, HTTPS `git clone`, `fetch`, and `push` authenticate automatically.
 ## Checking auth and keyring state
 
 1. Run `gh auth status` first rather than assuming GitHub is unauthenticated.
-2. **Locked keyring:** `gh` stores tokens in `gnome-keyring` (`libsecret`),
-   which unlocks automatically when the person unlocks the desktop. If `gh`
-   reports that the secret store or keyring is locked (such as over SSH before
-   the first desktop unlock), tell the person to unlock the desktop or provide
-   `GH_TOKEN`.
+2. **Locked keyring:** `gh` stores tokens in `gnome-keyring` (`libsecret`) when
+   the secret store is unlocked, which happens automatically on desktop unlock.
+   Before first desktop unlock (for example over SSH), `gh auth status` can
+   report either a locked keyring or an unexpected invalid/missing token error
+   — check whether the desktop keyring needs to be unlocked (or provide
+   `GH_TOKEN`) before asking the person to sign in again.
 3. **Not signed in:** Tell the person to run `gh auth login` in their own
    terminal. Do **not** run `gh auth login --web` inside an agent thread shell:
    threads set `CROWBAR_THREAD_ID`, which opens an isolated per-thread Chromium

@@ -825,9 +825,11 @@ class Desktop(BuildFixture):
 
     def test_base_ships_gitconfig_for_gh_and_crowbaros_skill(self):
         gitconfig = (rootfs.HERE / 'system/gitconfig').read_text()
-        self.assertIn('[credential "https://github.com"]', gitconfig)
-        self.assertIn('[credential "https://gist.github.com"]', gitconfig)
-        self.assertIn(boot_checks.GH_GIT_CREDENTIAL_HELPER, gitconfig)
+        for host in ('https://github.com', 'https://gist.github.com'):
+            section = re.search(rf'\[credential "{re.escape(host)}"\](.*?)(?=\n\[|\Z)', gitconfig, re.S)
+            self.assertIsNotNone(section, f'missing credential section for {host}')
+            helpers = re.findall(r'^[ \t]*helper[ \t]*=[ \t]*(.*)$', section[1], re.M)
+            self.assertEqual(helpers, ['', boot_checks.GH_GIT_CREDENTIAL_HELPER])
         self.assertNotIn('user.name', gitconfig)
         self.assertNotIn('user.email', gitconfig)
 
@@ -836,6 +838,7 @@ class Desktop(BuildFixture):
         self.assertIn('name: crowbaros', skill_md)
         self.assertIn('crowbar describe', skill_md)
         self.assertIn('github.md', skill_md)
+        self.assertNotIn('xbps-install', skill_md)
         self.assertIn('gh auth status', github_md)
         self.assertIn('CROWBAR_THREAD_ID', github_md)
         self.assertIn('gh auth login', github_md)
@@ -843,6 +846,8 @@ class Desktop(BuildFixture):
         image_sh = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('install -D -m 644 "$REPO_ROOT/base/system/gitconfig" "$R/etc/gitconfig"', image_sh)
         self.assertIn('install -d -m 755 "$R/usr/share/crowbaros/skills"', image_sh)
+        self.assertIn('cp -a "$skill/." "$R/usr/share/crowbaros/skills/$skill_name/"', image_sh)
+        self.assertIn('chroot "$R" chown -Rh "$PERSON:$PERSON" "/home/$PERSON/.agents"', image_sh)
         self.assertIn('ln -sfn "/usr/share/crowbaros/skills/$skill_name" "$R/home/$PERSON/.agents/skills/$skill_name"',
                       image_sh)
         self.assertLess(
@@ -1558,6 +1563,7 @@ class LeverChecks(unittest.TestCase):
         self.assertFalse(boot_checks.agent_cli_tools_and_git_gh_ready(
             cli_ok.replace(f'github-helper {boot_checks.GH_GIT_CREDENTIAL_HELPER}', 'github-helper cache')
         ))
+        self.assertFalse(boot_checks.agent_cli_tools_and_git_gh_ready(cli_ok + 'github-helper \n'))
         self.assertFalse(boot_checks.agent_cli_tools_and_git_gh_ready(cli_ok.replace('user-name-rc 1', 'user-name-rc 0')))
 
         skill_ok = '\n'.join([

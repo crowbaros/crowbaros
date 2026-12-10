@@ -11,7 +11,7 @@ use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringError, KeyringSignal
 use crate::log::{Event, Log};
 use crate::probe::{InstanceProber, ProbeBatchResults, ProbeResult, ProbeRunner};
 use crate::settings::{self, LeverSettings, ReloadOutcome, SettingsManager};
-use crate::skills::SkillsSync;
+use crate::skills::{SkillsSync, SkillsSyncWorker, skill_targets_changed};
 use crowbar_protocol::lever::{
     ErrorCode, HarnessInstanceConfig, InstanceState, InstancesSnapshot, LastPick, Reply as WireReply, SecretValue,
 };
@@ -44,9 +44,9 @@ pub(super) struct InstanceCoordinator {
     /// settings (true in production and settings-file runs; false when a test
     /// injects a single fake discoverer via `Service::new`).
     dynamic_discovery: bool,
-    /// Optional synchronizer keeping read-only OS skill symlinks in sync with
-    /// configured harness instances.
-    skills_sync: Option<SkillsSync>,
+    /// Optional off-loop synchronizer keeping read-only OS skill symlinks in
+    /// sync with configured harness instances.
+    skills_sync: Option<SkillsSyncWorker>,
 }
 
 impl InstanceCoordinator {
@@ -235,19 +235,41 @@ impl Service {
         self.instances.keyring_signal = Some(signal);
     }
 
-    /// Configures the OS-skill symlink synchronizer and performs an initial
-    /// sync for the active harness instances.
+    /// Configures the OS-skill symlink synchronizer, performs an initial sync
+    /// before the event loop runs, and spawns its background worker for later
+    /// settings updates.
     pub fn set_skills_sync(&mut self, sync: SkillsSync, log: &mut Log) {
-        self.instances.skills_sync = Some(sync);
-        self.sync_system_skills(log);
+        let worker = SkillsSyncWorker::start(sync, &self.instances.settings.settings().instances);
+        for warning in worker.drain_new_warnings() {
+            let _ = log.write(Event::Error, &warning);
+        }
+        self.instances.skills_sync = Some(worker);
     }
 
-    fn sync_system_skills(&self, log: &mut Log) {
-        let Some(sync) = self.instances.skills_sync.as_ref() else {
+    /// Waits for any queued background OS-skill sync to finish.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn flush_skills_sync(&self) {
+        if let Some(worker) = self.instances.skills_sync.as_ref() {
+            worker.wait_idle();
+        }
+    }
+
+    fn drain_skill_sync_warnings(&self, log: &mut Log) {
+        let Some(worker) = self.instances.skills_sync.as_ref() else {
             return;
         };
-        for warning in sync.sync(&self.instances.settings.settings().instances) {
+        for warning in worker.drain_new_warnings() {
             let _ = log.write(Event::Error, &warning);
+        }
+    }
+
+    fn sync_system_skills_if_changed(&self, prev: &LeverSettings, next: &LeverSettings, log: &mut Log) {
+        self.drain_skill_sync_warnings(log);
+        let Some(worker) = self.instances.skills_sync.as_ref() else {
+            return;
+        };
+        if skill_targets_changed(&prev.instances, &next.instances) {
+            worker.enqueue(next.instances.clone());
         }
     }
 
@@ -496,6 +518,7 @@ impl Service {
         } else {
             Vec::new()
         };
+        self.drain_skill_sync_warnings(log);
         Effects { broadcasts, replies }
     }
 
@@ -628,7 +651,7 @@ impl Service {
         if self.instances.dynamic_discovery {
             self.reconcile_discovery();
         }
-        self.sync_system_skills(log);
+        self.sync_system_skills_if_changed(prev, &next, log);
 
         Effects {
             broadcasts: vec![self.instances_broadcast()],

@@ -127,7 +127,13 @@ def sanitize(path_bytes):
     return SAFE_LOG_RE.sub(b"?", path_bytes).decode("ascii")
 
 
+# Shipped runtime assets whose filenames end in `.md` are not docs-only.
+SHIPPED_MARKDOWN_PREFIXES = (b"base/desktop/skills/",)
+
+
 def is_doc(path_bytes):
+    if any(path_bytes.startswith(prefix) for prefix in SHIPPED_MARKDOWN_PREFIXES):
+        return False
     return (
         path_bytes.endswith(b".md")
         or path_bytes in DOC_EXACT
