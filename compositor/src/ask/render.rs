@@ -180,14 +180,17 @@ impl State {
                 .max()
                 .unwrap_or(HINT_LINE)
         };
-        let allow =
-            active.caller.is_thread() && active.own.is_none() && region.height >= MIN_THREAD_REGION.1 + ALLOW_ROW;
+        let footer_base = 84 + (hint_h - HINT_LINE).max(0);
+        let allow = active.caller.is_thread()
+            && active.own.is_none()
+            && region.height >= MIN_THREAD_REGION.1 + ALLOW_ROW
+            && header_h + MIN_ACT_BOX + footer_base + ALLOW_ROW <= max_card_h;
         let allow_row = if allow { ALLOW_ROW } else { 0 };
-        let footer_h = 84 + (hint_h - HINT_LINE).max(0) + allow_row;
+        let footer_h = footer_base + allow_row;
 
         let inner_w_no_bar = (card_w - pad_x * 2 - act_pad_x * 2).max(120);
         let inner_w_with_bar = (inner_w_no_bar - scrollbar_w).max(100);
-        let max_act_box_h = (max_card_h - header_h - footer_h).max(72);
+        let max_act_box_h = (max_card_h - header_h - footer_h).max(MIN_ACT_BOX);
 
         let body_no_bar = layout_body(fonts, &active.act, px(inner_w_no_bar), scale);
         let content_h_no_bar_logical = logical(body_no_bar.height);
@@ -607,6 +610,9 @@ const TITLE_LINE: i32 = 24;
 const SUBTITLE_LINE: i32 = 16;
 /// The least height of the head of the card.
 const HEADER_MIN: i32 = 68;
+/// The least height of the act box: one line of the act and its padding.
+/// Where the card has less room than that, the act scrolls within it.
+const MIN_ACT_BOX: i32 = 44;
 /// Below this width, in logical pixels, a row's label stacks above its
 /// value.
 const ROWS_SIDE_BY_SIDE: i32 = 300;
@@ -672,12 +678,15 @@ impl Layout<'_> {
             self.gap(8.0);
         }
         let side_by_side = self.width >= self.px(ROWS_SIDE_BY_SIDE as f32);
-        let widest = act
-            .rows
-            .iter()
-            .map(|row| self.shape(&row.label, AskFace::Label, i32::MAX / 2).width)
-            .max()
-            .unwrap_or(0);
+        let widest = if side_by_side {
+            act.rows
+                .iter()
+                .map(|row| self.shape(&row.label, AskFace::Label, i32::MAX / 2).width)
+                .max()
+                .unwrap_or(0)
+        } else {
+            0
+        };
         let column = (widest + self.px(12.0)).min(self.width * 2 / 5);
         for row in &act.rows {
             let face = if row.machine { AskFace::Machine } else { AskFace::Words };

@@ -78,6 +78,15 @@ impl AskAct {
         })
     }
 
+    /// How many bytes its words hold together: every title, sentence,
+    /// label, and value. Fulcrum bounds an act by this count.
+    pub fn words_bytes(&self) -> usize {
+        match self {
+            Self::One(act) => act.words_bytes(),
+            Self::Batch(batch) => batch.title.len() + batch.acts.iter().map(ActWords::words_bytes).sum::<usize>(),
+        }
+    }
+
     /// The act as lines of text, for a terminal: the title, the sentence,
     /// and each row as `Label: value`. A batch numbers its acts and sets
     /// each one's lines under its number.
@@ -101,6 +110,16 @@ impl AskAct {
 }
 
 impl ActWords {
+    fn words_bytes(&self) -> usize {
+        self.title.len()
+            + self.sentence.as_ref().map_or(0, String::len)
+            + self
+                .rows
+                .iter()
+                .map(|row| row.label.len() + row.value.len())
+                .sum::<usize>()
+    }
+
     fn lines(&self) -> Vec<String> {
         let mut lines = vec![self.title.clone()];
         lines.extend(self.sentence.clone());
@@ -194,6 +213,30 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<AskAct>(bad.clone()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn an_acts_size_is_the_bytes_of_its_words_and_not_of_their_json() {
+        let backslashes = ActWords {
+            title: "Run a command as root".into(),
+            sentence: None,
+            rows: vec![ActRow::machine("Command", "\\".repeat(10))],
+        };
+        assert_eq!(AskAct::One(backslashes.clone()).words_bytes(), 21 + 7 + 10);
+        assert!(serde_json::to_vec(&AskAct::One(backslashes)).unwrap().len() > 21 + 7 + 20);
+        assert_eq!(
+            AskAct::batch(vec![install(), restart()]).words_bytes(),
+            "2 acts as root".len()
+                + "Install software".len()
+                + "Packages".len()
+                + "tree".len()
+                + "Command".len()
+                + "/usr/bin/xbps-install -y -- tree".len()
+                + "Restart the machine".len()
+                + "The machine restarts now, and apps close without saving.".len()
+                + "Command".len()
+                + "/usr/bin/reboot".len()
+        );
     }
 
     #[test]

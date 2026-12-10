@@ -141,11 +141,19 @@ fn the_root_helper_words_each_act_as_fulcrums_ask_contract_writes_it() {
     );
 
     let batch = ask_contract!("ask.batch.request");
-    let asked = ask_a_fulcrum_that_answers(&batch, Some(ask_contract!("ask.yes.reply")), true);
+    let mut yes = ask_contract!("ask.yes.reply");
+    yes["act"] = batch["act"].clone();
+    let asked = ask_a_fulcrum_that_answers(&batch, Some(yes.clone()), true);
+    assert_eq!(asked.outcome, AskOutcome::Approved);
     let [sent] = asked.sent.as_slice() else {
         panic!("more than the ask was sent: {:?}", asked.sent);
     };
     assert_eq!(with_id(sent.clone(), &batch["id"]), batch);
+
+    let mut reordered = yes;
+    reordered["act"]["acts"].as_array_mut().unwrap().reverse();
+    let asked = ask_a_fulcrum_that_answers(&batch, Some(reordered), true);
+    assert_eq!(asked.outcome, AskOutcome::MismatchedAct);
 }
 
 #[test]

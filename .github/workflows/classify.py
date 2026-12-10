@@ -106,7 +106,7 @@ SCRIPT_TEST_SOURCES = {
     b"base/notify/src/main.rs",
     b"base/person/src/account.rs",
     b"base/person/src/app_environment.rs",
-    b"compositor/src/ask/mod.rs",
+    b"compositor/src/model/ask_act.rs",
     b"compositor/src/policy.rs",
     b"libs/crowbar-actions/src/windows/door.rs",
     b"libs/crowbar-ipc/src/root_helper.rs",

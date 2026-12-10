@@ -915,6 +915,41 @@ fn an_oversized_batch_act_returns_invalid_input_before_asking_fulcrum() {
     assert!(backend.executed().is_empty());
 }
 
+#[test]
+fn an_act_is_bounded_by_its_words_not_by_how_long_their_json_is() {
+    let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+    backend.ask_outcome = AskOutcome::Refused;
+    let cred = PeerCred {
+        pid: 9007,
+        uid: PERSON_UID,
+        gid: PERSON_UID,
+    };
+    let argv = std::iter::once("/usr/bin/true".to_string())
+        .chain((0..40).map(|_| "\\".repeat(1000)))
+        .collect();
+    let request = RootRequest::Act {
+        act: RootAct::Command { argv, cwd: "/".into() },
+        thread_id: None,
+    };
+    let reply = exchange_pair(cred, PERSON_UID, &backend, request).unwrap();
+    let asked = backend.asked_acts.lock().unwrap().clone();
+    let [act] = asked.as_slice() else {
+        panic!("the act was not asked: {reply:?}");
+    };
+    assert!(act.words_bytes() < 128 * 1024);
+    assert!(serde_json::to_vec(act).unwrap().len() > 128 * 1024);
+    assert!(
+        matches!(
+            &reply,
+            RootReply::Error {
+                code: RootErrorCode::PermissionDenied,
+                ..
+            }
+        ),
+        "{reply:?}"
+    );
+}
+
 /// A start, stop, or restart reaches Fulcrum as its exact act, `sv` and
 /// the service's path included, and runs only on a yes to those bytes
 /// (#587).

@@ -279,12 +279,14 @@ fn execute_plan_behind_ask(
 ) -> (RootReply, String, String) {
     let op = plan.audit_op();
     let act = plan.ask_act();
-    let act_bytes = serde_json::to_vec(&act).map_or(usize::MAX, |bytes| bytes.len());
+    let act_bytes = act.words_bytes();
     if act_bytes > MAX_FULCRUM_ACT_BYTES {
         return (
             RootReply::Error {
                 code: RootErrorCode::InvalidInput,
-                message: format!("The act ({act_bytes} bytes) exceeds the {MAX_FULCRUM_ACT_BYTES}-byte ask limit."),
+                message: format!(
+                    "The act's words ({act_bytes} bytes) exceed the {MAX_FULCRUM_ACT_BYTES}-byte ask limit."
+                ),
             },
             op,
             "error:act_too_long".to_string(),

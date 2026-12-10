@@ -152,13 +152,15 @@ fn root_helper_socket_checks_peer_uid_and_version_handshake() {
     );
 
     let (_compositor, socket) = start_with_root_helper(own_uid());
-    let mut bad_ver = UnixStream::connect(&socket).unwrap();
-    bad_ver.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    write_frame(&mut bad_ver, r#"{"version":99}"#);
-    assert!(
-        read_frame(&mut bad_ver).is_none(),
-        "unsupported version must be disconnected without a reply"
-    );
+    for version in [1, 99] {
+        let mut bad_ver = UnixStream::connect(&socket).unwrap();
+        bad_ver.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        write_frame(&mut bad_ver, &format!(r#"{{"version":{version}}}"#));
+        assert!(
+            read_frame(&mut bad_ver).is_none(),
+            "version {version} must be disconnected without a reply"
+        );
+    }
 
     let _ok = RootHelperClient::connect(&socket);
 }
@@ -1791,6 +1793,56 @@ fn a_threads_ask_waits_while_too_little_of_the_agents_surface_shows_for_its_card
         shown.region
     );
     assert!(shown.hint_rect.y + shown.hint_rect.height <= shown.yes_rect.y);
+}
+
+#[test]
+fn at_the_narrowest_region_a_threads_ask_keeps_its_act_and_hint_clear_of_the_buttons() {
+    use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
+        anchor::{RIGHT, TOP},
+        keyboard_interactivity::ON_DEMAND,
+    };
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut shell = compositor.shell();
+    shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY_LAYER,
+                namespace: crowbar_compositor::agent::AGENT_NAMESPACE,
+                size: (240, 300),
+                anchor: TOP | RIGHT,
+                exclusive_zone: -1,
+                keyboard: ON_DEMAND,
+            },
+            0xff10_2030,
+        )
+        .unwrap();
+    shell.roundtrip().unwrap();
+    let command = act_json(
+        "Run a command as root",
+        None,
+        &[("Command", "/usr/bin/true", true), ("In", "/", true)],
+    );
+    let mut rh = RootHelperClient::connect(&socket);
+    send_thread_ask(&mut rh, "ask-narrowest", THREAD, &command);
+    let shown = wait_for_ask(&compositor);
+    assert_eq!((shown.region.width, shown.region.height), (240, 300));
+    assert!(
+        rect_inside(shown.card_rect, shown.region),
+        "{:?} in {:?}",
+        shown.card_rect,
+        shown.region
+    );
+    let act_bottom = shown.act_box_rect.y + shown.act_box_rect.height;
+    let hint_bottom = shown.hint_rect.y + shown.hint_rect.height;
+    assert!(
+        act_bottom <= shown.hint_rect.y,
+        "{:?} over {:?}",
+        shown.act_box_rect,
+        shown.hint_rect
+    );
+    for button in [shown.yes_rect, shown.no_rect].into_iter().chain(shown.allow_rect) {
+        assert!(hint_bottom <= button.y, "{:?} over {button:?}", shown.hint_rect);
+    }
 }
 
 #[test]

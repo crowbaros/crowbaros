@@ -563,27 +563,38 @@ Where `--root-helper-socket` is given ([ADR 0054](../docs/adr/0054-the-root-help
 Fulcrum listens for Base's root helper on a socket that accepts
 `--root-helper-uid` (`0`, root, in Base) alone via `SO_PEERCRED`. The two
 options come together, and neither has a default. It speaks the same
-version-1 framed JSON (`{"version":1}`, up to 256 KiB per frame). A request
-with a field not listed here is refused:
+framed JSON at version 2 (`{"version":2}`, up to 256 KiB per frame). A
+request with a field not listed here is refused.
 
-- `{"op":"ask","id":"...","caller":"person","act":"..."}` shows an ask card
+An `act` is the act in the root helper's own words
+([ADR 0074](../docs/adr/0074-the-root-helper-sends-an-act-in-its-own-words-and-every-ask-says-what-it-is.md)):
+`{"title":"...","sentence":"...","rows":[{"label":"...","value":"...","machine":true}]}`,
+with `sentence` left out when the act has none, and `machine` saying
+whether the value is machine text, set in monospace, or words. A batch is
+`{"title":"2 acts as root","acts":[...]}`, each of its acts as above.
+Fulcrum draws each word in a slot of its own, escaped, and never splits
+text to find one. An act holds 1 to 16 rows, a batch 1 to 32 acts, a title
+or label at most 256 bytes, and every word together at most 128 KiB.
+
+- `{"op":"ask","id":"...","caller":"person","act":{...}}` shows an ask card
   drawn by Fulcrum itself, or queues it behind the one shown (at most 64
   wait). Threads' asks have a bound of their own, 32, so the person's own
   ask has room however many of theirs wait.
-  `{"op":"ask","id":"...","caller":"thread","thread":"t-...","act":"..."}`
+  `{"op":"ask","id":"...","caller":"thread","thread":"t-...","act":{...}}`
   is a thread's ask: it waits for the Agent's surface and draws only over
   it, as above. A thread's ask names its thread, and the person's names
-  none. `act` is the exact text of the act, at most 128 KiB. Fulcrum answers
-  `{"reply":"ask","id":"...","decision":"yes","act":"..."}` once the person
+  none. Fulcrum answers
+  `{"reply":"ask","id":"...","decision":"yes","act":{...}}` once the person
   says yes after the 500 ms wait, or
-  `{"reply":"ask","id":"...","decision":"no","reason":"refused","act":"..."}`
-  when they refuse, echoing the exact `act` string the person saw. With no
+  `{"reply":"ask","id":"...","decision":"no","reason":"refused","act":{...}}`
+  when they refuse, echoing the exact `act` the person saw, every word of
+  it as it came. With no
   root-owned system font to draw it with, the answer is `no` at once, with
   `"reason":"no-trusted-fonts"`. While YOLO mode is on, or the thread holds
   a root allowance, the answer is `yes` at once, with
   `"reason":"yolo-mode"` or `"reason":"root-allowance"`, and nothing is
   drawn.
-- `{"op":"update","id":"...","act":"..."}` changes the act of an ask that is
+- `{"op":"update","id":"...","act":{...}}` changes the act of an ask that is
   shown or queued and restarts its 500 ms wait, and is answered
   `{"reply":"ok"}`. The root helper does not send it yet.
 - `{"op":"cancel","id":"..."}` ends an ask that is shown or queued (for

@@ -1,8 +1,6 @@
 use std::time::Instant;
 
 use super::*;
-#[cfg(any(test, feature = "test-support"))]
-use crate::text::sanitize_for_ask;
 use crate::{State, event_loop::TimerKey};
 
 impl State {
@@ -399,8 +397,8 @@ impl State {
                 AskCaller::Thread(thread) => Some(thread.clone()),
             },
             act: active.act.sent().map(Sent::json),
-            title: sanitize_for_ask(active.act.title()),
-            asked_for: sanitize_for_ask(&asked_for(active.own.as_ref(), &active.caller)),
+            title: active.chrome.as_ref().map_or_default(|chrome| chrome.title.text()),
+            asked_for: active.chrome.as_ref().map_or_default(|chrome| chrome.subtitle.text()),
             body: active.body.as_ref().map_or_default(|body| {
                 body.pieces
                     .iter()

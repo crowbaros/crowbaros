@@ -227,8 +227,10 @@ fn verify_root_dir(fd: &rustix::fd::OwnedFd, path: &Path) -> Result<(), String> 
 }
 
 /// Escapes control characters, line breaks and tabs among them, Unicode
-/// bidirectional controls, line and paragraph separators, and characters
-/// that draw nothing (soft hyphen, zero-width and tag characters), so a word
+/// bidirectional controls, line and paragraph separators, and every
+/// character Unicode says draws nothing (its default-ignorable code points:
+/// soft hyphen, zero-width, joiner, filler, variation selector, and tag
+/// characters among them), so a word
 /// cannot hide text, reorder it, or forge a line, a row, or a title in an
 /// ask card: each word is drawn in its own slot, on lines of its own.
 pub(crate) fn sanitize_for_ask(raw: &str) -> String {
@@ -241,12 +243,22 @@ pub(crate) fn sanitize_for_ask(raw: &str) -> String {
                 || matches!(
                     c,
                     '\u{00AD}'
+                        | '\u{034F}'
                         | '\u{061C}'
+                        | '\u{115F}'..='\u{1160}'
+                        | '\u{17B4}'..='\u{17B5}'
+                        | '\u{180B}'..='\u{180F}'
                         | '\u{200B}'..='\u{200F}'
                         | '\u{2028}'..='\u{202E}'
-                        | '\u{2060}'..='\u{2069}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{3164}'
+                        | '\u{FE00}'..='\u{FE0F}'
                         | '\u{FEFF}'
-                        | '\u{E0000}'..='\u{E007F}'
+                        | '\u{FFA0}'
+                        | '\u{FFF0}'..='\u{FFF8}'
+                        | '\u{1BCA0}'..='\u{1BCA3}'
+                        | '\u{1D173}'..='\u{1D17A}'
+                        | '\u{E0000}'..='\u{E0FFF}'
                 ) =>
             {
                 use std::fmt::Write;
@@ -632,6 +644,18 @@ mod tests {
             '\u{2060}',
             '\u{FEFF}',
             '\u{E0041}',
+            '\u{034F}',
+            '\u{115F}',
+            '\u{17B4}',
+            '\u{180E}',
+            '\u{206A}',
+            '\u{3164}',
+            '\u{FE0F}',
+            '\u{FFA0}',
+            '\u{FFF0}',
+            '\u{1BCA0}',
+            '\u{1D173}',
+            '\u{E0100}',
         ];
         for ch in hidden {
             let clean = sanitize_for_ask(&format!("rm{ch}-rf"));

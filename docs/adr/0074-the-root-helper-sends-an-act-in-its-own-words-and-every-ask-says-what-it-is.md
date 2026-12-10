@@ -157,9 +157,14 @@ Every word and value is still escaped before it is drawn, as ADR 0055 requires, 
 
 ## Consequences
 
-- **`crowbar_ipc::root_helper`** gains the structured act both ends of the root helper's ask channel use, and the channel states version 2. The root helper's client socket keeps version 1.
+- **`crowbar_ipc::root_helper`** gains the structured act the root helper's end of the ask channel uses, and the channel states version 2. Fulcrum, which links no crate of the root workspace ([ADR 0031](0031-the-compositor-is-built-in-this-repository-again.md)), reads and writes the same messages with its own code, and the fixtures hold the two together. The root helper's client socket keeps version 1, since its messages keep their shape.
 - **The root helper** words each act from the table above and compares the act Fulcrum echoes with the act it sent, word for word.
 - **Fulcrum** reads the act strictly into its slots, refuses a field it does not know, draws the title, the line beneath, the sentence, and the rows from the structure, and escapes line breaks and tabs in every word. Its own two asks take the words above.
-- **The lab's compositor check** raises its asks with the structured act and version 2.
+- **The lab's compositor check** raises its asks with the structured act and version 2, and Base's boot checks read the new words at the terminal.
+- **Outside the card**, #719 left three readers of the act to settle:
+  - A terminal that takes the person's password shows the act in the same words as the card, as lines: the title, the sentence, and each row as `Label: value`, a batch's acts numbered.
+  - The root helper's log names an act by its kind alone, as before (`op=act:software.install`), and Fulcrum's by the ask's ID. Neither writes the act's words, since a value can hold paths and text from a caller.
+  - Lever is unchanged. It never received the act's words, and what it tells a thread names the act as the thread asked for it.
+- **Where #707 gives an example, the slice fills it in:** a thread is named by its ID, as in "Asked for by the Agent, in thread t-0123456789ab" and "Let thread t-0123456789ab act as root", since Fulcrum knows a thread by nothing else; a batch of one act is titled "1 act as root"; and the sentences of the power, snapshot, service, and core acts carry what their asks said of them before.
 - **The glossary's** `Ask` and `Root helper` say that the root helper words the act, the person's own ask dims every display, and the card counts the asks waiting.
 - **Left for #720:** the card's new look, the two weights, the foot of the card, dimming every display, and the count of asks waiting, judged as above.

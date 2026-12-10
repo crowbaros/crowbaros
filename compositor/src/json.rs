@@ -122,7 +122,7 @@ impl Reader<'_> {
 
     fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
         let Some(inner) = self.depth.checked_sub(1) else {
-            return Err("a request has no nested values".into());
+            return Err("a value nests deeper than the request allows".into());
         };
         let outer = std::mem::replace(&mut self.depth, inner);
         let read = read(self);
@@ -197,6 +197,7 @@ impl Reader<'_> {
                             let digits = self
                                 .bytes
                                 .get(self.at..self.at + 4)
+                                .filter(|digits| digits.iter().all(u8::is_ascii_hexdigit))
                                 .and_then(|digits| std::str::from_utf8(digits).ok())
                                 .and_then(|digits| u32::from_str_radix(digits, 16).ok())
                                 .ok_or("a bad \\u escape")?;
@@ -270,6 +271,8 @@ mod tests {
             r#"{"a":1} trailing"#,
             r#"{"a" 1}"#,
             r#"{"a":"\ud800"}"#,
+            r#"{"a":"\u+041"}"#,
+            r#"{"a":"\u-041"}"#,
             "{\"a\":\"\u{1}\"}",
             r#"{"a":99999999999999999999}"#,
         ] {
