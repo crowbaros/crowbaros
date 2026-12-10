@@ -106,7 +106,6 @@ impl Image {
 
     /// Draws `source` over this image with its top-left corner at `at`,
     /// clipped to this image.
-    #[cfg(any(test, feature = "test-support"))]
     pub fn draw(&mut self, source: &Image, at: (i32, i32)) {
         for sy in 0..source.height {
             let y = at.1.saturating_add(sy);

@@ -129,7 +129,7 @@ impl State {
         let mut shaper = Shaper {
             fonts,
             scale: f32::from(info.scale_120 as u16) / 120.0,
-            thread: named_thread(active),
+            machine: machine_words(active),
         };
         let card = lay_out_card(&mut shaper, active, info.region, waiting);
         let region = info.region;
@@ -146,7 +146,14 @@ impl State {
                 rect.height,
             )
         };
-        let layout = card.layout;
+        let mut layout = card.layout;
+        let px = |logical: i32| ((i64::from(logical) * i64::from(info.scale_120) + 60) / 120) as i32;
+        layout.shadow = shadow(
+            (px(card_w).max(1), px(card_h).max(1)),
+            px(look::SHADOW),
+            px(look::SHADOW_DROP),
+            px(look::CARD_RADIUS),
+        );
         let max_scroll = (layout.content_height - layout.viewport.height).max(0);
 
         active.max_scroll = max_scroll;
@@ -231,7 +238,9 @@ impl State {
 struct Shaper<'a> {
     fonts: &'a mut TrustedFonts,
     scale: f32,
-    thread: Option<String>,
+    /// Words of the ask's own set in monospace where they stand in words:
+    /// the thread it names, and the programs Fulcrum's own asks name.
+    machine: Vec<String>,
 }
 
 impl Shaper<'_> {
@@ -248,25 +257,8 @@ impl Shaper<'_> {
                 .shape(&machine_text(text), size, line, width, true, kind.weight)
         } else {
             let text = sanitize_for_ask(text);
-            let thread = self
-                .thread
-                .as_deref()
-                .filter(|thread| !thread.is_empty() && text.contains(*thread));
-            match thread {
-                Some(thread) => {
-                    let mut spans = Vec::new();
-                    for (index, part) in text.split(thread).enumerate() {
-                        if index > 0 {
-                            spans.push((thread, true));
-                        }
-                        if !part.is_empty() {
-                            spans.push((part, false));
-                        }
-                    }
-                    self.fonts.shape_spans(&spans, size, line, width, kind.weight)
-                }
-                None => self.fonts.shape(&text, size, line, width, false, kind.weight),
-            }
+            let spans = machine_spans(&text, &self.machine);
+            self.fonts.shape_spans(&spans, size, line, width, kind.weight)
         };
         let size = (
             (shaped.width as f32 / self.scale).ceil() as i32,
@@ -289,6 +281,31 @@ impl Shaper<'_> {
     }
 }
 
+/// `text` cut into runs of words and of the machine words in it, the
+/// machine words marked to be set in monospace.
+fn machine_spans<'t>(text: &'t str, machine: &[String]) -> Vec<(&'t str, bool)> {
+    let mut spans = Vec::new();
+    let mut rest = text;
+    loop {
+        let next = machine
+            .iter()
+            .filter(|word| !word.is_empty())
+            .filter_map(|word| rest.find(word.as_str()).map(|at| (at, word.len())))
+            .min();
+        let Some((at, length)) = next else {
+            if !rest.is_empty() {
+                spans.push((rest, false));
+            }
+            return spans;
+        };
+        if at > 0 {
+            spans.push((&rest[..at], false));
+        }
+        spans.push((&rest[at..at + length], true));
+        rest = &rest[at + length..];
+    }
+}
+
 fn placed(mut text: CardText, x: i32, y: i32) -> CardText {
     text.at = (x, y);
     text
@@ -301,15 +318,20 @@ struct Card {
     layout: CardLayout,
 }
 
-/// The thread an ask names: the one that asked, or the one a root
-/// allowance is for.
-fn named_thread(active: &ActiveAsk) -> Option<String> {
-    match (&active.own, &active.caller) {
+/// The words an ask sets in monospace where they stand in words: the
+/// thread it names, the one that asked or the one a root allowance is for,
+/// and the programs Fulcrum's own asks name.
+fn machine_words(active: &ActiveAsk) -> Vec<String> {
+    let mut words: Vec<String> = match (&active.own, &active.caller) {
         (Some(OwnAsk::RootAllowance { thread, .. }), _) | (None, AskCaller::Thread(thread)) => {
-            Some(sanitize_for_ask(thread))
+            vec![sanitize_for_ask(thread)]
         }
-        _ => None,
+        _ => Vec::new(),
+    };
+    if active.own.is_some() {
+        words.extend(look::MACHINE_WORDS.iter().map(|word| (*word).to_string()));
     }
+    words
 }
 
 fn lay_out_card(shaper: &mut Shaper, active: &ActiveAsk, region: Rect, waiting: usize) -> Card {
@@ -339,10 +361,33 @@ fn lay_out_card(shaper: &mut Shaper, active: &ActiveAsk, region: Rect, waiting: 
     let head_top = mark + if narrow { look::NARROW_HEAD_TOP } else { look::HEAD_TOP };
     let mut y = head_top;
     let title_type = if narrow { look::NARROW_TITLE } else { look::TITLE };
-    let title = shaper.text(active.act.title(), AskFace::Title, title_type, inner, colour::TITLE);
+    let asked_type = if narrow {
+        look::NARROW_ASKED_FOR
+    } else {
+        look::ASKED_FOR
+    };
+    let asked_colour = if heavy {
+        colour::BAND_ASKED_FOR
+    } else {
+        colour::ASKED_FOR
+    };
+    let title_width = inner - look::MARK_SIZE - look::COUNT_GAP;
+    let title = shaper.text(
+        active.act.title(),
+        AskFace::Title,
+        title_type,
+        title_width,
+        colour::TITLE,
+    );
+    let authority = Rect::new(
+        pad + inner - look::MARK_SIZE,
+        head_top + ((title_type.line as i32 - look::MARK_SIZE) / 2).max(0),
+        look::MARK_SIZE,
+        look::MARK_SIZE,
+    );
     y += title.size.1 + look::TITLE_GAP;
     head.push(placed(title, pad, head_top));
-    let count = look::waiting(waiting).map(|count| shaper.line(&count, AskFace::Count, look::ASKED_FOR, colour::MUTED));
+    let count = look::waiting(waiting).map(|count| shaper.line(&count, AskFace::Count, asked_type, asked_colour));
     let beside = count
         .as_ref()
         .is_some_and(|count| count.size.0 + look::COUNT_GAP + inner / 2 <= inner);
@@ -353,9 +398,9 @@ fn lay_out_card(shaper: &mut Shaper, active: &ActiveAsk, region: Rect, waiting: 
     let asked = shaper.text(
         &asked_for(active.own.as_ref(), &active.caller),
         AskFace::AskedFor,
-        look::ASKED_FOR,
+        asked_type,
         asked_width,
-        colour::MUTED,
+        asked_colour,
     );
     let asked_height = asked.size.1;
     head.push(placed(asked, pad, y));
@@ -430,6 +475,9 @@ fn lay_out_card(shaper: &mut Shaper, active: &ActiveAsk, region: Rect, waiting: 
         height,
         layout: CardLayout {
             heavy,
+            pad,
+            shadow: Image::new(0, 0),
+            authority,
             head,
             head_scrolls,
             head_height,
@@ -473,7 +521,7 @@ fn label_column(shaper: &mut Shaper, act: &AskAct, width: i32) -> Option<i32> {
         })
         .max()
         .unwrap_or(0);
-    Some((widest + look::LABEL_GAP).min(inner * 2 / 5))
+    Some((widest + look::LABEL_GAP).max(look::LABEL_COLUMN).min(inner * 2 / 5))
 }
 
 /// The act laid out down what scrolls, from its top.
@@ -569,7 +617,10 @@ impl Body<'_, '_> {
     }
 
     fn own(&mut self, own: &OwnWords, x: i32, width: i32) {
-        self.sentence(&own.sentence, x, width);
+        let lead = self
+            .shaper
+            .text(&own.sentence, AskFace::Words, look::LEAD, width, colour::TITLE);
+        self.y += self.push(lead, x);
         for section in &own.sections {
             self.y += look::SECTION_GAP;
             let heading = self
@@ -586,13 +637,20 @@ impl Body<'_, '_> {
                         .shaper
                         .line("\u{2022}", AskFace::Words, look::SENTENCE, colour::MUTED);
                     let indent = look::BULLET_INDENT;
-                    let text = self
-                        .shaper
-                        .text(line, AskFace::Words, look::SENTENCE, width - indent, colour::TEXT);
+                    let text = self.shaper.text(
+                        line,
+                        AskFace::Words,
+                        look::SENTENCE,
+                        width - indent,
+                        colour::SECTION_LINE,
+                    );
                     self.push(bullet, x);
                     self.y += self.push(text, x + indent);
                 } else {
-                    self.sentence(line, x, width);
+                    let text = self
+                        .shaper
+                        .text(line, AskFace::Words, look::SENTENCE, width, colour::SECTION_LINE);
+                    self.y += self.push(text, x);
                 }
             }
         }
@@ -661,10 +719,13 @@ fn button(rect: Rect, texts: Vec<CardText>) -> CardButton {
 /// where they cannot sit side by side so; at its left, on the same row where
 /// there is room, the hint while the act scrolls, or else "Let this thread
 /// act as root…"; and what has no room there on a row of its own, the hint
-/// above the answers and "Let this thread act as root…" below them.
+/// above the answers and "Let this thread act as root…" below them. A
+/// narrow card whose act scrolls goes without "Let this thread act as
+/// root…", which the thread's header offers too, so its act keeps the room.
 fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: bool, scrolls: bool) -> Foot {
     let inner = (width - pad * 2).max(1);
     let foot_pad = if narrow { look::NARROW_FOOT_PAD } else { look::FOOT_PAD };
+    let gap = if narrow { look::NARROW_FOOT_GAP } else { look::FOOT_GAP };
     let (no_texts, no_width, no_under) =
         button_texts(shaper, look::NO_WORD, look::NO_KEY, colour::NO_TEXT, colour::MUTED);
     let (yes_texts, yes_width, yes_under) =
@@ -677,13 +738,13 @@ fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: 
         0
     };
     let hint = scrolls.then(|| shaper.text(look::HINT, AskFace::Hint, look::HINT_TYPE, inner, colour::TEXT));
-    let allow_text = allow.then(|| {
+    let allow_text = (allow && !(narrow && scrolls)).then(|| {
         shaper.text(
             look::ALLOW,
             AskFace::Button,
             look::ALLOW_TYPE,
             inner - look::ALLOW_PAD * 2,
-            colour::MUTED,
+            colour::ALLOW_TEXT,
         )
     });
     let hint_beside = hint.as_ref().is_some_and(|hint| hint.size.0 <= room);
@@ -698,7 +759,7 @@ fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: 
     if let Some(hint) = hint_above.take() {
         let height = hint.size.1;
         placed_hint = Some(placed(hint, pad, y));
-        y += height + look::FOOT_GAP;
+        y += height + gap;
     }
     let (no, yes, row_height) = if side_by_side {
         let yes_rect = Rect::new(pad + inner - yes_width, y, yes_width, look::BUTTON_HEIGHT);
@@ -726,16 +787,11 @@ fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: 
         )
     } else {
         let no_rect = Rect::new(pad, y, inner, look::BUTTON_HEIGHT);
-        let yes_rect = Rect::new(
-            pad,
-            y + look::BUTTON_HEIGHT + look::FOOT_GAP,
-            inner,
-            look::BUTTON_HEIGHT,
-        );
+        let yes_rect = Rect::new(pad, y + look::BUTTON_HEIGHT + gap, inner, look::BUTTON_HEIGHT);
         (
             button(no_rect, no_texts),
             button(yes_rect, yes_texts),
-            look::BUTTON_HEIGHT * 2 + look::FOOT_GAP,
+            look::BUTTON_HEIGHT * 2 + gap,
         )
     };
     if let Some(hint) = hint_row {
@@ -749,12 +805,12 @@ fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: 
         let top = if allow_beside {
             y + (row_height - height) / 2
         } else {
-            y + row_height + look::FOOT_GAP
+            y + row_height + gap
         };
-        let rect = Rect::new(pad - look::ALLOW_PAD.min(pad / 2), top, rect_width, height);
+        let rect = Rect::new(pad, top, rect_width, height);
         allow_button = Some(button(rect, vec![text]));
         if !allow_beside {
-            y += height + look::FOOT_GAP;
+            y += height + gap;
         }
     }
     y += row_height;
@@ -771,7 +827,7 @@ fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: 
 fn thumb_track(layout: &CardLayout, card_width: i32) -> Rect {
     let viewport = layout.viewport;
     Rect::new(
-        card_width - look::THUMB_INSET - look::THUMB_WIDTH,
+        card_width - (layout.pad + look::THUMB_WIDTH) / 2,
         viewport.y + 4,
         look::THUMB_WIDTH,
         (viewport.height - 8).max(look::THUMB_MIN),
@@ -827,7 +883,11 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         image.fill_rounded_in(inside, radius - edge, colour::BAND_GROUND, Rect::new(0, 0, width, head));
         image.fill(Rect::new(edge, head - edge, width - 2 * edge, edge), colour::BAND_EDGE);
     }
-    image.fill_rounded_in(inside, radius - edge, colour::AMBER, Rect::new(0, 0, width, mark));
+    image.fill_rounded_in(card, radius, colour::AMBER, Rect::new(0, 0, width, mark));
+    if !layout.head_scrolls {
+        let ground = if banded { colour::BAND_GROUND } else { colour::CARD };
+        draw_authority(&mut image, on_card(layout.authority), px(look::MARK_RADIUS), ground);
+    }
 
     let viewport = on_card(layout.viewport);
     let scroll = px(now.scroll_y);
@@ -916,9 +976,11 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
     }
     let button_radius = px(look::BUTTON_RADIUS);
     if let Some(allow) = &layout.allow {
+        let rect = on_card(allow.rect);
         if now.hovered == Some(AskButton::Allow) {
-            image.fill_rounded(on_card(allow.rect), px(look::BUTTON_RADIUS / 2), colour::NO_HOVER);
+            image.fill_rounded(rect, px(look::ALLOW_RADIUS), colour::NO_HOVER);
         }
+        image.stroke_rounded(rect, px(look::ALLOW_RADIUS), edge, colour::NO_EDGE);
         draw_texts(fonts, &mut image, &allow.texts, &px, card, None);
     }
     let no = on_card(layout.no.rect);
@@ -955,10 +1017,16 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         image.fill_rounded(yes, button_radius, if hovered { hover } else { ground });
         draw_texts(fonts, &mut image, &layout.yes.texts, &px, card, Some((text, key)));
     } else {
-        image.fill_rounded(yes, button_radius, colour::YES_DIM);
+        image.stroke_rounded(yes, button_radius, edge, colour::NO_EDGE);
         if now.progress > 0.0 {
             let filled = (yes.width as f32 * now.progress).round() as i32;
-            image.fill_rounded_in(yes, button_radius, fill, Rect::new(yes.x, yes.y, filled, yes.height));
+            let bar = px(look::WAIT_BAR).max(2);
+            image.fill_rounded_in(
+                yes,
+                button_radius,
+                fill,
+                Rect::new(yes.x, yes.y + yes.height - bar, filled, bar),
+            );
         }
         draw_texts(
             fonts,
@@ -969,7 +1037,48 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
             Some((colour::YES_DIM_TEXT, colour::YES_DIM_TEXT)),
         );
     }
+    let mut framed = layout.shadow.clone();
+    framed.draw(&image, (px(look::SHADOW), px(look::SHADOW)));
+    framed
+}
+
+/// A soft shadow for a card of `size` pixels, falling `drop` pixels below
+/// it, in an image `margin` pixels larger on every side.
+fn shadow(size: (i32, i32), margin: i32, drop: i32, radius: i32) -> Image {
+    let mut image = Image::new(size.0 + 2 * margin, size.1 + 2 * margin);
+    let layers = 12;
+    for layer in 0..layers {
+        let spread = margin * (layers - layer) / layers;
+        image.fill_rounded(
+            Rect::new(
+                margin - spread,
+                margin - spread + drop,
+                size.0 + 2 * spread,
+                size.1 + 2 * spread - drop,
+            ),
+            radius + spread,
+            colour::SHADOW,
+        );
+    }
     image
+}
+
+/// The authority mark: an amber tile with a keyhole cut from it, in the
+/// ground beneath.
+fn draw_authority(image: &mut Image, rect: Rect, radius: i32, ground: u32) {
+    image.fill_rounded(rect, radius, colour::AMBER);
+    let unit = rect.width as f32 / 18.0;
+    let at = |x: f32, y: f32, w: f32, h: f32| {
+        Rect::new(
+            rect.x + (x * unit).round() as i32,
+            rect.y + (y * unit).round() as i32,
+            (w * unit).round() as i32,
+            (h * unit).round() as i32,
+        )
+    };
+    let hole = at(6.0, 3.5, 6.0, 6.0);
+    image.fill_rounded(hole, hole.width / 2, ground);
+    image.fill_rounded(at(7.75, 7.0, 2.5, 7.0), (unit * 0.8).round() as i32, ground);
 }
 
 /// Draws a button's texts, in their own colours or in `colours`: the

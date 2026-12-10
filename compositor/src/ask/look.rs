@@ -6,11 +6,13 @@ use cosmic_text::Weight;
 /// The palette of the card. Every colour is ARGB with straight channels.
 pub(crate) mod colour {
     /// What dims a display, or the Agent's surface, behind an ask.
-    pub(crate) const SCRIM: u32 = 0xb000_0000;
+    pub(crate) const SCRIM: u32 = 0xb800_0000;
+    /// The card's shadow, at its darkest.
+    pub(crate) const SHADOW: u32 = 0x0f00_0000;
     /// The card's ground.
     pub(crate) const CARD: u32 = 0xff10_161c;
     /// The card's edge, and the edge of a card that turns asks off.
-    pub(crate) const EDGE: u32 = 0xff3a_4350;
+    pub(crate) const EDGE: u32 = 0xff4b_5668;
     pub(crate) const HEAVY_EDGE: u32 = 0xff80_6a3e;
     /// The authority mark: the line across the head of a one-off act's
     /// card, and the band across the head of an ask that turns asks off.
@@ -22,8 +24,16 @@ pub(crate) mod colour {
     pub(crate) const TITLE: u32 = 0xfff4_f8fa;
     /// Sentences and lines of words.
     pub(crate) const TEXT: u32 = 0xffdc_e5eb;
-    /// The line beneath the title, a row's label, keys, and the hint.
+    /// A row's label, and keys.
     pub(crate) const MUTED: u32 = 0xffa3_b4c1;
+    /// The line beneath the title, and the count of asks waiting, on the
+    /// card and over the band.
+    pub(crate) const ASKED_FOR: u32 = 0xffb9_c5ce;
+    pub(crate) const BAND_ASKED_FOR: u32 = 0xffcb_c0aa;
+    /// The lines of a section of an ask that turns asks off.
+    pub(crate) const SECTION_LINE: u32 = 0xffc5_ced6;
+    /// "Let this thread act as root…".
+    pub(crate) const ALLOW_TEXT: u32 = 0xffc3_ced6;
     /// The ground of an act's rows.
     pub(crate) const ROWS: u32 = 0xff0a_0f14;
     /// A row's value.
@@ -42,17 +52,17 @@ pub(crate) mod colour {
     pub(crate) const YES_HOVER: u32 = 0xff13_5c3e;
     pub(crate) const YES_TEXT: u32 = 0xffff_ffff;
     pub(crate) const YES_KEY: u32 = 0xffcf_eedf;
-    /// Yes before the wait ends: dim, and filling as the wait runs, green on
-    /// a one-off act and amber on an ask that turns asks off.
-    pub(crate) const YES_DIM: u32 = 0xff1f_262e;
-    pub(crate) const YES_FILL: u32 = 0xff1e_4a39;
+    /// Yes before the wait ends: an outline, with a bar along its foot that
+    /// fills as the wait runs, green on a one-off act and amber on an ask
+    /// that turns asks off.
     pub(crate) const YES_DIM_TEXT: u32 = 0xffb4_c3ce;
+    pub(crate) const YES_FILL: u32 = 0xff2f_bf85;
     /// Yes on an ask that turns asks off: amber, ready.
     pub(crate) const HEAVY_YES: u32 = 0xffe8_a838;
     pub(crate) const HEAVY_YES_HOVER: u32 = 0xfff2_b850;
     pub(crate) const HEAVY_YES_TEXT: u32 = 0xff1a_1206;
     pub(crate) const HEAVY_YES_KEY: u32 = 0xff4a_3610;
-    pub(crate) const HEAVY_YES_FILL: u32 = 0xff5a_4518;
+    pub(crate) const HEAVY_YES_FILL: u32 = 0xffe8_a838;
 }
 
 /// One role of text on the card: its size and line height in logical
@@ -77,6 +87,9 @@ const fn sans(size: f32, line: f32, weight: Weight) -> Type {
 pub(crate) const TITLE: Type = sans(20.0, 26.0, Weight::BOLD);
 pub(crate) const NARROW_TITLE: Type = sans(16.0, 22.0, Weight::BOLD);
 pub(crate) const ASKED_FOR: Type = sans(13.0, 18.0, Weight::NORMAL);
+pub(crate) const NARROW_ASKED_FOR: Type = sans(12.0, 16.0, Weight::NORMAL);
+/// The first sentence of an ask that turns asks off.
+pub(crate) const LEAD: Type = sans(15.0, 22.0, Weight::NORMAL);
 pub(crate) const SENTENCE: Type = sans(14.0, 21.0, Weight::NORMAL);
 pub(crate) const HEADING: Type = sans(14.0, 20.0, Weight::SEMIBOLD);
 pub(crate) const LABEL: Type = sans(12.0, 19.0, Weight::SEMIBOLD);
@@ -117,12 +130,12 @@ pub(crate) const MARK_LINE: i32 = 3;
 pub(crate) const MARK_BAND: i32 = 5;
 /// Above the title, below the mark, and on a narrow card.
 pub(crate) const HEAD_TOP: i32 = 20;
-pub(crate) const NARROW_HEAD_TOP: i32 = 14;
+pub(crate) const NARROW_HEAD_TOP: i32 = 10;
 /// Between the title and the line beneath it.
 pub(crate) const TITLE_GAP: i32 = 4;
 /// Below the line beneath the title, before the act, and on a narrow card.
 pub(crate) const HEAD_BOTTOM: i32 = 16;
-pub(crate) const NARROW_HEAD_BOTTOM: i32 = 12;
+pub(crate) const NARROW_HEAD_BOTTOM: i32 = 10;
 /// Above the act, under the band of a card that turns asks off.
 pub(crate) const BAND_GAP: i32 = 16;
 /// Between the line beneath the title and the count of asks waiting.
@@ -136,8 +149,10 @@ pub(crate) const ROWS_RADIUS: i32 = 8;
 pub(crate) const ROW_GAP: i32 = 6;
 /// Between a label above its value, on a narrow card.
 pub(crate) const STACK_GAP: i32 = 2;
-/// Between a label's column and its value.
+/// Between a label's column and its value, and the least width of the
+/// labels' column.
 pub(crate) const LABEL_GAP: i32 = 16;
+pub(crate) const LABEL_COLUMN: i32 = 80;
 /// Below this width of rows, a label stacks above its value.
 pub(crate) const ROWS_SIDE_BY_SIDE: i32 = 300;
 /// Between the acts of a batch, and between sections.
@@ -155,14 +170,16 @@ pub(crate) const BODY_BOTTOM: i32 = 20;
 pub(crate) const MIN_BODY: i32 = 48;
 /// Around the foot, and on a narrow card.
 pub(crate) const FOOT_PAD: i32 = 16;
-pub(crate) const NARROW_FOOT_PAD: i32 = 12;
-/// Between the hint and the buttons, and between rows of buttons.
+pub(crate) const NARROW_FOOT_PAD: i32 = 10;
+/// Between the hint and the buttons, and between rows of buttons, and on a
+/// narrow card.
 pub(crate) const FOOT_GAP: i32 = 10;
+pub(crate) const NARROW_FOOT_GAP: i32 = 6;
 pub(crate) const BUTTON_HEIGHT: i32 = 36;
 /// A button whose key is set under its word, on a narrow card.
-pub(crate) const TALL_BUTTON_HEIGHT: i32 = 44;
+pub(crate) const TALL_BUTTON_HEIGHT: i32 = 40;
 /// The side padding of a button whose key is under its word.
-pub(crate) const TALL_BUTTON_PAD: i32 = 12;
+pub(crate) const TALL_BUTTON_PAD: i32 = 8;
 pub(crate) const BUTTON_RADIUS: i32 = 8;
 pub(crate) const BUTTON_PAD: i32 = 16;
 /// Between a button's word and its key.
@@ -170,14 +187,29 @@ pub(crate) const KEY_GAP: i32 = 8;
 /// Between buttons side by side.
 pub(crate) const BUTTON_GAP: i32 = 10;
 /// "Let this thread act as root…": its height, and its side padding.
-pub(crate) const ALLOW_HEIGHT: i32 = 26;
-pub(crate) const ALLOW_PAD: i32 = 8;
+pub(crate) const ALLOW_HEIGHT: i32 = 28;
+pub(crate) const ALLOW_PAD: i32 = 10;
+pub(crate) const ALLOW_RADIUS: i32 = 6;
 /// How far the fades at the scrolling act's edges reach.
-pub(crate) const FADE: i32 = 12;
-/// The scroll thumb's width, and its room from the card's edge.
+pub(crate) const FADE: i32 = 24;
+/// The scroll thumb's width.
 pub(crate) const THUMB_WIDTH: i32 = 4;
-pub(crate) const THUMB_INSET: i32 = 6;
 pub(crate) const THUMB_MIN: i32 = 24;
+
+/// The bar along Yes's foot that fills through the half-second wait.
+pub(crate) const WAIT_BAR: i32 = 3;
+/// The authority mark at the head's right: its size and corner, and the
+/// keyhole cut from it.
+pub(crate) const MARK_SIZE: i32 = 18;
+pub(crate) const MARK_RADIUS: i32 = 5;
+/// Around the card, the room its shadow takes, and how far down the shadow
+/// falls.
+pub(crate) const SHADOW: i32 = 24;
+pub(crate) const SHADOW_DROP: i32 = 6;
+
+/// Machine words the asks of Fulcrum's own name in their sentences, set in
+/// monospace.
+pub(crate) const MACHINE_WORDS: &[&str] = &["sudo"];
 
 /// The words of the foot.
 pub(crate) const NO_WORD: &str = "No";
@@ -251,12 +283,17 @@ mod tests {
                 ("Yes, hovered", YES_TEXT, YES_HOVER),
                 ("Yes's key", YES_KEY, YES),
                 ("Yes's key, hovered", YES_KEY, YES_HOVER),
-                ("Yes, dim", YES_DIM_TEXT, YES_DIM),
-                ("Yes, dim and filling", YES_DIM_TEXT, YES_FILL),
-                ("the heavier Yes, dim and filling", YES_DIM_TEXT, HEAVY_YES_FILL),
+                ("Yes, dim", YES_DIM_TEXT, CARD),
+                ("the line beneath the title, its count too", ASKED_FOR, CARD),
+                (
+                    "the line beneath the title over the band, its count too",
+                    BAND_ASKED_FOR,
+                    BAND_GROUND,
+                ),
+                ("a line of a section", SECTION_LINE, CARD),
                 ("the hint", TEXT, CARD),
-                ("Let this thread act as root…", MUTED, CARD),
-                ("Let this thread act as root…, hovered", MUTED, NO_HOVER),
+                ("Let this thread act as root…", ALLOW_TEXT, CARD),
+                ("Let this thread act as root…, hovered", ALLOW_TEXT, NO_HOVER),
                 ("the line beneath the title over the band", MUTED, BAND_GROUND),
                 ("the heavier Yes", HEAVY_YES_TEXT, HEAVY_YES),
                 ("the heavier Yes, hovered", HEAVY_YES_TEXT, HEAVY_YES_HOVER),
@@ -269,7 +306,20 @@ mod tests {
     #[test]
     fn no_text_on_the_card_is_under_12_logical_pixels() {
         for kind in [
-            TITLE, ASKED_FOR, SENTENCE, HEADING, LABEL, WORDS, MACHINE, BUTTON, KEY, HINT_TYPE, ALLOW_TYPE,
+            TITLE,
+            NARROW_TITLE,
+            ASKED_FOR,
+            NARROW_ASKED_FOR,
+            LEAD,
+            SENTENCE,
+            HEADING,
+            LABEL,
+            WORDS,
+            MACHINE,
+            BUTTON,
+            KEY,
+            HINT_TYPE,
+            ALLOW_TYPE,
         ] {
             assert!(kind.size >= SMALLEST_TEXT, "{kind:?}");
             assert!(kind.line >= kind.size, "{kind:?}");

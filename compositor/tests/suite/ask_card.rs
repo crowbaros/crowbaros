@@ -282,7 +282,10 @@ fn a_threads_ask_at_the_narrowest_region_holds_its_floors_and_stacks_its_rows_at
             assert_eq!((shown.region.width, shown.region.height), (240, 300));
             let case = format!("{name} at the narrowest, at {scale}");
             holds(&shown, &case);
-            assert!(shown.allow_rect.is_some(), "{case}: no Let this thread act as root…");
+            assert!(
+                shown.allow_rect.is_some() || shown.scrollable,
+                "{case}: no Let this thread act as root…, though the act has room"
+            );
             let rows: Vec<_> = shown
                 .texts
                 .iter()

@@ -78,7 +78,15 @@ impl State {
         let active = self.asks.active()?;
         let shown_on = active.output_number?;
         if shown_on == output_number {
-            return Some((active.region_local, Some((active.card_rect_local, active.serial))));
+            let card = active.card_rect_local;
+            let shadow = crate::ask::ASK_SHADOW;
+            let image = Rect::new(
+                card.x - shadow,
+                card.y - shadow,
+                card.width + 2 * shadow,
+                card.height + 2 * shadow,
+            );
+            return Some((active.region_local, Some((image, active.serial))));
         }
         if active.caller.is_thread() {
             return None;

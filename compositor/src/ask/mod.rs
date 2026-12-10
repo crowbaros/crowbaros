@@ -83,6 +83,9 @@ pub const ASK_CARD_EDGE: u32 = look::colour::EDGE;
 pub const ASK_AUTHORITY_MARK: u32 = look::colour::AMBER;
 /// The ground of an act's rows.
 pub const ASK_ROWS_BG: u32 = look::colour::ROWS;
+/// The room around the card its shadow takes, in logical pixels: the card's
+/// image is this much larger on every side.
+pub const ASK_SHADOW: i32 = look::SHADOW;
 
 /// Test snapshot of the currently active ask card.
 #[cfg(any(test, feature = "test-support"))]

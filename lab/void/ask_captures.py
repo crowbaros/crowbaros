@@ -278,19 +278,33 @@ def capture_waiting(out, name, ask_act, tries=12):
 
 
 def yes_fill(path):
-    """How much of the dim Yes is filled, from 0 to 1, or None when no dim
+    """How far the bar along the dim Yes's foot has filled, from 0 to 1: the
+    bar's length against the length of the outlined Yes's top edge, the
+    rightmost outline in the lower right of the display. None when no dim
     Yes shows."""
     width, height, rows = guest.png_pixels(path)
-    dim, fill = bytes((0x1F, 0x26, 0x2E)), bytes((0x1E, 0x4A, 0x39))
-    counts = {dim: 0, fill: 0}
-    for y in range(height // 2, height, 2):
-        row = rows[y]
-        for x in range(width // 2, width):
-            pixel = row[x * 3:x * 3 + 3]
-            if pixel in counts:
-                counts[pixel] += 1
-    total = counts[dim] + counts[fill]
-    return counts[fill] / total if total > 200 else None
+    bar, outline = bytes((0x2F, 0xBF, 0x85)), bytes((0x3E, 0x4C, 0x59))
+
+    def runs(row, colour):
+        found, start = [], None
+        for x in range(width // 2, width + 1):
+            here = x < width and row[x * 3:x * 3 + 3] == colour
+            if here and start is None:
+                start = x
+            elif not here and start is not None:
+                found.append((start, x - start))
+                start = None
+        return found
+
+    edge = bar_run = 0
+    for y in range(height // 2, height):
+        outlines = [run for run in runs(rows[y], outline) if run[1] > 30]
+        if outlines:
+            edge = max(edge, max(outlines)[1])
+        bars = runs(rows[y], bar)
+        if bars:
+            bar_run = max(bar_run, max(length for _, length in bars))
+    return bar_run / edge if edge and bar_run else None
 
 
 def surface_up():

@@ -471,7 +471,13 @@ impl TrustedFonts {
         buffer.set_size(&mut self.font_system, Some(max_width.max(1.0)), None);
         let mono = self.mono_family.map_or(Family::Monospace, Family::Name);
         let sans = self.sans_family.map_or(Family::SansSerif, Family::Name);
-        let attrs = |is_mono: bool| Attrs::new().family(if is_mono { mono } else { sans }).weight(weight);
+        let attrs = |is_mono: bool| {
+            if is_mono {
+                Attrs::new().family(mono).weight(Weight::NORMAL)
+            } else {
+                Attrs::new().family(sans).weight(weight)
+            }
+        };
         buffer.set_rich_text(
             &mut self.font_system,
             spans.iter().map(|(text, is_mono)| (*text, attrs(*is_mono))),

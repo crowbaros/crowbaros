@@ -110,6 +110,13 @@ pub(crate) struct CardButton {
 pub(crate) struct CardLayout {
     /// Whether the ask turns asks off: YOLO mode's or a root allowance's.
     pub(crate) heavy: bool,
+    /// The card's side padding.
+    pub(crate) pad: i32,
+    /// The card's shadow, drawn once for its size and scale, with room for
+    /// the card in the middle.
+    pub(crate) shadow: Image,
+    /// Where the authority mark sits, at the head's right.
+    pub(crate) authority: Rect,
     /// The title, the line beneath it, and the count of asks waiting.
     pub(crate) head: Vec<CardText>,
     /// Whether the head scrolls with the act, on a card too short to hold
