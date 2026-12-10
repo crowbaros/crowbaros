@@ -419,7 +419,7 @@ fn lay_out_card(
     let id_alone = match words.rsplit_once(" \u{b7} ") {
         Some((before, id)) if thread_title.is_some() && asked.size.1 > one_line => {
             asked = shaper.text(before, AskFace::AskedFor, asked_type, inner, asked_colour);
-            Some(shaper.text(id, AskFace::AskedFor, asked_type, inner, asked_colour))
+            Some(shaper.text(id, AskFace::AskedFor, look::NARROW_ASKED_FOR, inner, colour::MUTED))
         }
         _ => None,
     };
@@ -829,7 +829,7 @@ fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: 
         } else {
             y + row_height + gap
         };
-        let rect = Rect::new(pad, top, rect_width, height);
+        let rect = Rect::new(pad - look::ALLOW_PAD, top, rect_width, height);
         allow_button = Some(button(rect, vec![text]));
         if !allow_beside {
             y += height + gap;
@@ -869,9 +869,13 @@ struct Drawn {
 
 /// Fades what scrolls into the card's ground over `height` pixels from the
 /// edge at `y`, downwards when `down`.
-fn fade(image: &mut Image, x: i32, width: i32, y: i32, height: i32, down: bool) {
+fn fade(image: &mut Image, x: i32, width: i32, y: i32, height: i32, solid: i32, down: bool) {
     for step in 0..height.max(0) {
-        let strength = 1.0 - (step as f32 + 0.5) / height as f32;
+        let strength = if step < solid {
+            1.0
+        } else {
+            1.0 - (step - solid) as f32 / (height - solid).max(1) as f32
+        };
         let alpha = (strength * 255.0).round() as u32;
         let row = if down { y + step } else { y - 1 - step };
         let ground = colour::CARD & 0x00ff_ffff;
@@ -960,9 +964,9 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         );
     }
     if now.max_scroll > 0 {
-        let reach = px(look::FADE);
+        let (reach, solid) = (px(look::FADE), px(look::FADE_SOLID));
         if now.scroll_y > 0 {
-            fade(&mut image, content.x, content.width, viewport.y, reach, true);
+            fade(&mut image, content.x, content.width, viewport.y, reach, solid, true);
             if !banded && !layout.head_scrolls {
                 image.fill(Rect::new(edge, viewport.y, width - 2 * edge, edge), colour::DIVIDER);
             }
@@ -974,6 +978,7 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
                 content.width,
                 viewport.y + viewport.height,
                 reach,
+                solid,
                 false,
             );
         }

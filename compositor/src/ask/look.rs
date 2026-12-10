@@ -6,7 +6,7 @@ use cosmic_text::Weight;
 /// The palette of the card. Every colour is ARGB with straight channels.
 pub(crate) mod colour {
     /// What dims a display, or the Agent's surface, behind an ask.
-    pub(crate) const SCRIM: u32 = 0xb800_0000;
+    pub(crate) const SCRIM: u32 = 0xc400_0000;
     /// The card's shadow, at its darkest.
     pub(crate) const SHADOW: u32 = 0x0900_0000;
     /// The card's ground.
@@ -41,14 +41,14 @@ pub(crate) mod colour {
     /// The line above the foot, and under the head while the act scrolls.
     pub(crate) const DIVIDER: u32 = 0xff2a_343f;
     /// The scroll thumb, and the track it runs in.
-    pub(crate) const THUMB: u32 = 0xff6b_7c8a;
+    pub(crate) const THUMB: u32 = 0xff7d_8d9a;
     pub(crate) const THUMB_TRACK: u32 = 0xff1c_242c;
     /// No; "Let this thread act as root…" takes No's hover alone.
     pub(crate) const NO: u32 = 0xff1c_252e;
     pub(crate) const NO_HOVER: u32 = 0xff26_323d;
     pub(crate) const NO_EDGE: u32 = 0xff3e_4c59;
     pub(crate) const NO_TEXT: u32 = 0xfff4_f8fa;
-    pub(crate) const NO_KEY: u32 = 0xffb9_c5ce;
+    pub(crate) const NO_KEY: u32 = 0xffc8_d2da;
     /// The chip the count of asks waiting sits on.
     pub(crate) const CHIP: u32 = 0xff26_323d;
     /// Yes on a one-off act: green, ready.
@@ -59,7 +59,7 @@ pub(crate) mod colour {
     /// Yes before the wait ends: a faint wash of its own colour in a faint
     /// outline, with a bar along its foot that fills as the wait runs, green
     /// on a one-off act and amber on an ask that turns asks off.
-    pub(crate) const YES_DIM_TEXT: u32 = 0xff8f_9aa8;
+    pub(crate) const YES_DIM_TEXT: u32 = 0xffb3_bdc8;
     pub(crate) const YES_DIM_EDGE: u32 = 0xff26_2d38;
     pub(crate) const YES_WASH: u32 = 0xff11_221f;
     pub(crate) const HEAVY_YES_WASH: u32 = 0xff2a_271f;
@@ -218,8 +218,11 @@ pub(crate) const ALLOW_PAD: i32 = 10;
 pub(crate) const ALLOW_RADIUS: i32 = 6;
 /// How far the fades at the scrolling act's edges reach.
 pub(crate) const FADE: i32 = 24;
+/// How much of the fade, at the edge, hides what scrolls entirely, so no
+/// text meets the line at the edge.
+pub(crate) const FADE_SOLID: i32 = 4;
 /// The scroll thumb's width.
-pub(crate) const THUMB_WIDTH: i32 = 4;
+pub(crate) const THUMB_WIDTH: i32 = 6;
 pub(crate) const THUMB_MIN: i32 = 24;
 
 /// The bar along Yes's foot that fills through the half-second wait.
