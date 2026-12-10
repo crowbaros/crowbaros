@@ -113,7 +113,9 @@ are settled here:
      sentence that says what it does, and rows of label and value, such as
      the exact argv it will run, with no shell, a snapshot's label, or a
      core, its program, its size, and where the person's copy goes; a batch
-     is titled by its count, with each act in order. It connects to
+     is titled by its count, with each act in order. An act whose words
+     pass 128 KiB, or whose ask would pass Fulcrum's 256 KiB frame, is
+     refused with `invalid-input` before any ask. It connects to
      Fulcrum's root-only ask socket
      (`/run/crowbar-trusted/root-helper/compositor`, or the path
      `--fulcrum-socket` names), states version 2, sends `ask` with
