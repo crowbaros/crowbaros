@@ -79,8 +79,8 @@ fn bootstrap(asked: Asked, script: &[(&'static str, &[&'static str])]) -> String
         for (op, frames) in script {
             let request: serde_json::Value = crowbar_ipc::frames::read_frame(&mut peer, MAX_FRAME).unwrap();
             assert_eq!(request["op"], op);
-            for frame in frames {
-                peer.write_all(&frame).unwrap();
+            if frames.iter().any(|frame| peer.write_all(frame).is_err()) {
+                return ops;
             }
         }
         if closes {
