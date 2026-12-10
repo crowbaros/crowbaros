@@ -189,8 +189,7 @@ pub struct ReapedOrphan {
 pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
     // Hold WORKER_CHILDREN lock across reaping so newly spawned worker children are not misclassified.
     let workers = worker_children();
-    // SAFETY: `getpgrp` cannot fail.
-    let own_group = unsafe { libc::getpgrp() } as u32;
+    let own_group = process_group(std::process::id());
     let mut reaped = Vec::new();
     for pid in own_children() {
         if keep.contains(&pid) || workers.contains(&pid) {
@@ -203,7 +202,7 @@ pub fn reap_orphans_with_info(keep: &[u32]) -> Vec<ReapedOrphan> {
             .as_ref()
             .and_then(|f| f.get(2))
             .and_then(|p| p.parse::<u32>().ok());
-        if pgrp.is_none_or(|group| group == own_group) {
+        if pgrp.is_none() || pgrp == own_group {
             continue;
         }
         let command = process_command(pid);
