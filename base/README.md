@@ -330,7 +330,10 @@ says. Nothing in the desktop runs as root to start an app.
 - Base also installs a built-in Chromium/Chrome `Quote` extension
   ([`desktop/chromium-quote/`](desktop/chromium-quote/)) packed as a CRX3 by
   [`host/pack-crx3.py`](host/pack-crx3.py) into
-  `/usr/share/crowbaros/chromium-quote/`, force-installed via managed policy at
+  `/usr/share/crowbaros/chromium-quote/` with a fresh ephemeral P-256 signing
+  key per image build (no private key is committed to the repository, so each
+  rebuilt image updates the matching extension ID across the policy and native
+  host manifests together). It is force-installed via managed policy at
   `/etc/chromium/policies/managed/crowbaros-quote.json` and
   `/etc/opt/chrome/policies/managed/crowbaros-quote.json`, and paired with
   native messaging host manifests at
@@ -341,7 +344,9 @@ says. Nothing in the desktop runs as root to start an app.
   text+image selection (up to 6 rendered `<img>` elements), or an image sends
   the quote with exact page URL and title to the shell's `/run/crowbar-quote/socket`,
   where the shell enriches it with the active browser window's Fulcrum
-  `window_id` and `workspace`.
+  `window_id` and `workspace`. Because managed policies apply system-wide,
+  per-thread Chromium profiles inherit the extension too; quotes still require
+  the person to confirm and send them from the floating Quote popover.
 - The person's notification service, `crowbar-notify`
   ([`notify/`](notify/README.md)), is not a runit service: the person's bus
   starts it, as them, the first time an app asks for

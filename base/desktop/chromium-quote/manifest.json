@@ -5,13 +5,15 @@
   "description": "Quote selected text and images into the CrowbarOS Agent.",
   "permissions": [
     "contextMenus",
-    "activeTab",
     "scripting",
     "nativeMessaging"
   ],
   "host_permissions": [
     "<all_urls>"
   ],
+  "action": {
+    "default_title": "CrowbarOS Quote"
+  },
   "background": {
     "service_worker": "background.js"
   }

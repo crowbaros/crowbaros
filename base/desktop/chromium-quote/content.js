@@ -17,9 +17,9 @@
   }
 
   function labelForImage(img, fallbackUrl) {
-    const alt = (img && typeof img.alt === "string" ? img.alt.trim() : "");
+    const alt = img && typeof img.alt === "string" ? img.alt.trim() : "";
     if (alt) return alt.slice(0, 128);
-    const title = (img && typeof img.title === "string" ? img.title.trim() : "");
+    const title = img && typeof img.title === "string" ? img.title.trim() : "";
     if (title) return title.slice(0, 128);
     return filenameFromUrl((img && (img.currentSrc || img.src)) || fallbackUrl);
   }
@@ -103,7 +103,7 @@
     if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
       return found;
     }
-    for (let i = 0; i < selection.rangeCount && found.length < MAX_IMAGES; i++) {
+    for (let i = 0; i < selection.rangeCount; i++) {
       const range = selection.getRangeAt(i);
       const container = range.commonAncestorContainer;
       const root =
@@ -120,7 +120,6 @@
         }
       }
       for (const img of candidates) {
-        if (found.length >= MAX_IMAGES) break;
         if (seen.has(img)) continue;
         let intersects = false;
         try {
@@ -147,31 +146,60 @@
     return null;
   }
 
+  function extractClickedImageOnly(clickedSrcUrl) {
+    const matched = findImageBySrc(clickedSrcUrl);
+    if (matched) {
+      const item = extractImageItem(matched);
+      return item ? [item] : [];
+    }
+    return [
+      {
+        kind: "url",
+        url: clickedSrcUrl,
+        label: filenameFromUrl(clickedSrcUrl),
+      },
+    ];
+  }
+
   globalThis.__crowbarQuoteExtract = function crowbarQuoteExtract(clickedSrcUrl) {
     const selection = window.getSelection();
-    const text = (selection ? selection.toString() : "") || selectedInputText();
-    const imgElements = collectSelectedImages(selection);
-    const seenSrcs = new Set(imgElements.map((img) => img.currentSrc || img.src).filter(Boolean));
+    const selectedImages = collectSelectedImages(selection);
 
-    const images = [];
-    for (const img of imgElements) {
-      if (images.length >= MAX_IMAGES) break;
-      const item = extractImageItem(img);
-      if (item) images.push(item);
+    if (clickedSrcUrl) {
+      const clickedInSelection = selectedImages.find(
+        (img) => img.currentSrc === clickedSrcUrl || img.src === clickedSrcUrl,
+      );
+      if (!clickedInSelection) {
+        return {
+          text: "",
+          images: extractClickedImageOnly(clickedSrcUrl),
+          title: document.title || "",
+          url: location.href || "",
+        };
+      }
+      const ordered = [
+        clickedInSelection,
+        ...selectedImages.filter((img) => img !== clickedInSelection),
+      ].slice(0, MAX_IMAGES);
+      const images = [];
+      for (const img of ordered) {
+        const item = extractImageItem(img);
+        if (item) images.push(item);
+      }
+      const text = (selection ? selection.toString() : "") || selectedInputText();
+      return {
+        text,
+        images,
+        title: document.title || "",
+        url: location.href || "",
+      };
     }
 
-    if (clickedSrcUrl && images.length < MAX_IMAGES && !seenSrcs.has(clickedSrcUrl)) {
-      const matched = findImageBySrc(clickedSrcUrl);
-      if (matched) {
-        const item = extractImageItem(matched);
-        if (item) images.push(item);
-      } else {
-        images.push({
-          kind: "url",
-          url: clickedSrcUrl,
-          label: filenameFromUrl(clickedSrcUrl),
-        });
-      }
+    const text = (selection ? selection.toString() : "") || selectedInputText();
+    const images = [];
+    for (const img of selectedImages.slice(0, MAX_IMAGES)) {
+      const item = extractImageItem(img);
+      if (item) images.push(item);
     }
 
     return {

@@ -6,7 +6,7 @@ use base64::Engine as _;
 use crowbar_actions::error::ActionError;
 use crowbar_protocol::quote::{
     DEFAULT_TIMEOUT, MAX_FRAME, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_TEXT_BYTES, QuoteImage, QuoteMetadata, QuoteRequest,
-    socket_path, submit_to, validate_request,
+    QuoteSubmitError, socket_path, submit_to, validate_request,
 };
 use serde_json::{Value, json};
 use std::fs::File;
@@ -193,6 +193,7 @@ pub(crate) fn parse_args<R: Read>(
     let mut input_arg: Option<String> = None;
     let mut text_flag: Option<String> = None;
     let mut positional_text: Option<String> = None;
+    let mut positional_literal = false;
     let mut image_paths: Vec<PathBuf> = Vec::new();
     let mut metadata = QuoteMetadata::default();
     let mut saw_content_flag = false;
@@ -208,6 +209,7 @@ pub(crate) fn parse_args<R: Read>(
                 ));
             }
             positional_text = Some(arg.clone());
+            positional_literal = true;
             i += 1;
             continue;
         }
@@ -266,7 +268,11 @@ pub(crate) fn parse_args<R: Read>(
             }
             "--file" | "--file-path" => {
                 saw_content_flag = true;
-                metadata.file_path = Some(take_value(args, &mut i, flag, inline)?);
+                let raw = take_value(args, &mut i, flag, inline)?;
+                let resolved = std::path::absolute(Path::new(&raw))
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or(raw);
+                metadata.file_path = Some(resolved);
             }
             "--lines" => {
                 saw_content_flag = true;
@@ -354,7 +360,7 @@ pub(crate) fn parse_args<R: Read>(
     }
 
     let text = match text_flag.or(positional_text) {
-        Some(t) if t == "-" => Some(read_bounded_utf8(stdin, MAX_TEXT_BYTES, "Quoted text")?),
+        Some(t) if t == "-" && !positional_literal => Some(read_bounded_utf8(stdin, MAX_TEXT_BYTES, "Quoted text")?),
         Some(t) => Some(t),
         None if image_paths.is_empty() && !stdin_is_tty => {
             Some(read_bounded_utf8(stdin, MAX_TEXT_BYTES, "Quoted text")?)
@@ -388,8 +394,24 @@ pub(crate) fn run_cli(args: &[String]) -> Result<Option<(String, bool)>, (Action
             request,
             json_requested,
         } => {
-            submit_to(&socket, &request, DEFAULT_TIMEOUT)
-                .map_err(|message| (ActionError::io(message), json_requested))?;
+            submit_to(&socket, &request, DEFAULT_TIMEOUT).map_err(|err| {
+                let action_err = match err {
+                    QuoteSubmitError::Validation(msg) => ActionError::invalid_input(msg),
+                    QuoteSubmitError::Transport(msg) => ActionError::unavailable(msg),
+                    QuoteSubmitError::Rejected(msg) => {
+                        if msg.contains("locked")
+                            || msg.contains("Too many")
+                            || msg.contains("Timed out")
+                            || msg.contains("no longer")
+                        {
+                            ActionError::unavailable(msg)
+                        } else {
+                            ActionError::invalid_input(msg)
+                        }
+                    }
+                };
+                (action_err, json_requested)
+            })?;
             if json_requested {
                 let encoded = serde_json::to_string_pretty(&json!({ "ok": true }))
                     .map_err(|e| (ActionError::internal(e.to_string()), true))?;
@@ -445,7 +467,7 @@ pub(crate) fn run_native_messaging_io<R: Read, W: Write>(
         let reply = match serde_json::from_slice::<Value>(&payload)
             .map_err(|e| format!("Invalid JSON message: {e}"))
             .and_then(|v| decode_input_value(v).map_err(|e| e.message))
-            .and_then(|req| submit_to(socket, &req, DEFAULT_TIMEOUT))
+            .and_then(|req| submit_to(socket, &req, DEFAULT_TIMEOUT).map_err(|e| e.to_string()))
         {
             Ok(()) => json!({ "ok": true }),
             Err(error) => json!({ "ok": false, "error": error }),
@@ -544,9 +566,36 @@ mod tests {
 
     #[test]
     fn rejects_invalid_line_ranges_and_non_image_files() {
-        assert!(parse_args(&s(&["hi", "--lines", "10-5"]), Cursor::new(Vec::<u8>::new()), true).is_err());
+        assert!(
+            parse_args(
+                &s(&["hi", "--file", "/tmp/a.rs", "--lines", "10-5"]),
+                Cursor::new(Vec::<u8>::new()),
+                true,
+            )
+            .is_err()
+        );
+        assert!(parse_args(&s(&["hi", "--lines", "10-20"]), Cursor::new(Vec::<u8>::new()), true).is_err());
         assert!(parse_args(&s(&["hi", "--lines", "0"]), Cursor::new(Vec::<u8>::new()), true).is_err());
         assert!(parse_args(&s(&["hi", "--page", "0"]), Cursor::new(Vec::<u8>::new()), true).is_err());
+
+        let literal_dash = parse_args(&s(&["--", "-"]), Cursor::new(b"not stdin".to_vec()), false).unwrap();
+        let QuoteInvocation::Submit { request, .. } = literal_dash else {
+            panic!("expected submit");
+        };
+        let QuoteRequest::Submit { text, .. } = *request;
+        assert_eq!(text.as_deref(), Some("-"));
+
+        let rel_file = parse_args(
+            &s(&["hi", "--file", "relative/notes.md"]),
+            Cursor::new(Vec::<u8>::new()),
+            true,
+        )
+        .unwrap();
+        let QuoteInvocation::Submit { request, .. } = rel_file else {
+            panic!("expected submit");
+        };
+        let QuoteRequest::Submit { metadata, .. } = *request;
+        assert!(Path::new(metadata.file_path.as_deref().unwrap()).is_absolute());
 
         let bad_img = temp_path("bad.bin");
         std::fs::write(&bad_img, b"not an image").unwrap();

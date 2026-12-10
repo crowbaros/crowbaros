@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crowbar_protocol::quote::{
-    MAX_APP_CHARS, MAX_LABEL_CHARS, MAX_PATH_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS, MAX_WINDOW_ID_CHARS, QuoteMetadata,
+    MAX_APP_CHARS, MAX_PATH_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS, MAX_WINDOW_ID_CHARS, QuoteMetadata,
 };
 
 use crate::{
@@ -746,6 +746,14 @@ fn clean_opt(value: Option<&str>, max_chars: usize) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
+fn is_google_chrome_app(lower: &str) -> bool {
+    lower == "google-chrome" || lower.starts_with("google-chrome") || lower == "chrome"
+}
+
+fn is_chromium_app(lower: &str) -> bool {
+    lower.contains("chromium") || lower.starts_with("chrome-")
+}
+
 fn apps_match(window_class: &str, requested_app: &str) -> bool {
     let win = window_class.trim().to_ascii_lowercase();
     let req = requested_app.trim().to_ascii_lowercase();
@@ -755,9 +763,14 @@ fn apps_match(window_class: &str, requested_app: &str) -> bool {
     if win == req {
         return true;
     }
-    let is_chromium = |s: &str| s.contains("chromium") || s.contains("chrome");
-    if is_chromium(&win) && is_chromium(&req) {
+    if is_google_chrome_app(&win) && is_google_chrome_app(&req) {
         return true;
+    }
+    if is_chromium_app(&win) && is_chromium_app(&req) {
+        return true;
+    }
+    if is_google_chrome_app(&win) || is_google_chrome_app(&req) || is_chromium_app(&win) || is_chromium_app(&req) {
+        return false;
     }
     let win_tail = win.rsplit('.').next().unwrap_or(&win);
     let req_tail = req.rsplit('.').next().unwrap_or(&req);
@@ -783,7 +796,16 @@ pub(crate) fn enrich_quote_source(
     let mut window_id = clean_opt(metadata.window_id.as_deref(), MAX_WINDOW_ID_CHARS);
     let mut workspace = metadata.workspace.filter(|&w| w > 0);
 
-    let matched_client = if let Some(ref app_name) = app {
+    let matched_client = if let Some(ref wanted_id) = window_id {
+        if snapshot.active.address.eq_ignore_ascii_case(wanted_id) {
+            Some(&snapshot.active)
+        } else {
+            snapshot
+                .clients
+                .iter()
+                .find(|c| c.address.eq_ignore_ascii_case(wanted_id))
+        }
+    } else if let Some(ref app_name) = app {
         if !snapshot.active.address.is_empty() && apps_match(&snapshot.active.class, app_name) {
             Some(&snapshot.active)
         } else {
@@ -792,9 +814,10 @@ pub(crate) fn enrich_quote_source(
                 .iter()
                 .filter(|c| !c.address.is_empty() && apps_match(&c.class, app_name))
                 .max_by_key(|c| {
-                    let title_hit = title
-                        .as_deref()
-                        .is_some_and(|t| c.title.contains(t) || t.contains(c.title.as_str()));
+                    let title_hit = !c.title.is_empty()
+                        && title
+                            .as_deref()
+                            .is_some_and(|t| c.title.contains(t) || t.contains(c.title.as_str()));
                     let ws_hit = c.workspace.id == snapshot.workspace;
                     (title_hit, ws_hit)
                 })
@@ -836,8 +859,12 @@ pub(crate) fn enrich_quote_source(
     (source, output)
 }
 
-/// Handles a quote submission received over the shell's quote intake socket.
+/// Handles a pre-validated, image-normalized quote submission received over the
+/// shell's quote intake socket.
 pub(crate) fn handle_quote_intake(model: &Entity<Model>, intake: QuoteIntake, cx: &mut App) {
+    if intake.is_expired() {
+        return;
+    }
     let (locked, snapshot, displays) = {
         let m = model.read(cx);
         (m.snapshot.locked, m.snapshot.clone(), m.displays.clone())
@@ -847,24 +874,23 @@ pub(crate) fn handle_quote_intake(model: &Entity<Model>, intake: QuoteIntake, cx
         return;
     }
     let text = intake.text.clone().unwrap_or_default();
-    let mut images = Vec::new();
-    for (idx, raw_img) in intake.images.iter().take(MAX_SEND_IMAGES).enumerate() {
-        let Some(norm) = drawer::normalize_quote_image_base64(&raw_img.mime_type, &raw_img.data_base64) else {
-            intake.respond(Err(format!("Image {} could not be decoded or exceeds limits", idx + 1)));
-            return;
-        };
-        images.push(PendingImage {
+    let images: Vec<PendingImage> = intake
+        .images
+        .iter()
+        .take(MAX_SEND_IMAGES)
+        .enumerate()
+        .map(|(idx, img)| PendingImage {
             staged: StagedImage {
                 id: (idx as u64) + 1,
                 mime_type: "image/png".to_string(),
-                width: norm.width,
-                height: norm.height,
-                label: clean_opt(raw_img.label.as_deref(), MAX_LABEL_CHARS),
-                data_base64: norm.png_base64,
+                width: img.width,
+                height: img.height,
+                label: img.label.clone(),
+                data_base64: img.png_base64.clone(),
             },
-            render: norm.thumbnail,
-        });
-    }
+            render: img.thumbnail.clone(),
+        })
+        .collect();
     if text.trim().is_empty() && images.is_empty() {
         intake.respond(Err(
             "Quote must include non-empty text or at least one image".to_string()
@@ -1069,7 +1095,15 @@ mod tests {
     }
 
     #[test]
-    fn enriches_google_chrome_window_with_chrome_app_id_and_label() {
+    fn keeps_google_chrome_and_chromium_separate_when_both_are_open() {
+        let chromium = Client {
+            address: "0x42".into(),
+            class: "chromium".into(),
+            title: "Agent tab - Chromium".into(),
+            workspace: Workspace { id: 1 },
+            output: "DP-1".into(),
+            ..Default::default()
+        };
         let chrome = Client {
             address: "0x91".into(),
             class: "google-chrome".into(),
@@ -1079,14 +1113,14 @@ mod tests {
             ..Default::default()
         };
         let snapshot = Snapshot {
-            workspace: 4,
-            active: chrome.clone(),
-            clients: vec![chrome],
+            workspace: 1,
+            active: chromium.clone(),
+            clients: vec![chromium, chrome],
             connected: true,
             ..Default::default()
         };
         let meta = QuoteMetadata {
-            app: Some("chromium".into()),
+            app: Some("google-chrome".into()),
             title: Some("Docs".into()),
             url: Some("https://example.org/docs".into()),
             ..Default::default()
@@ -1100,41 +1134,54 @@ mod tests {
     }
 
     #[test]
-    fn normalizes_png_jpeg_and_webp_quote_images_to_png() {
-        use base64::Engine as _;
+    fn explicit_window_id_selects_that_window_and_empty_titles_do_not_boost_match() {
+        let untitled = Client {
+            address: "0x11".into(),
+            class: "chromium".into(),
+            title: String::new(),
+            workspace: Workspace { id: 1 },
+            output: "DP-1".into(),
+            ..Default::default()
+        };
+        let titled = Client {
+            address: "0x22".into(),
+            class: "chromium".into(),
+            title: "Target Page - Chromium".into(),
+            workspace: Workspace { id: 3 },
+            output: "DP-2".into(),
+            ..Default::default()
+        };
+        let snapshot = Snapshot {
+            workspace: 1,
+            active: Client {
+                address: "0x01".into(),
+                class: "foot".into(),
+                title: "bash".into(),
+                workspace: Workspace { id: 1 },
+                output: "DP-1".into(),
+                ..Default::default()
+            },
+            clients: vec![untitled, titled],
+            connected: true,
+            ..Default::default()
+        };
+        let by_title = QuoteMetadata {
+            app: Some("chromium".into()),
+            title: Some("Target Page".into()),
+            ..Default::default()
+        };
+        let (source, output) = enrich_quote_source(&by_title, &snapshot, &["DP-1".into()]);
+        assert_eq!(source.window_id.as_deref(), Some("0x22"));
+        assert_eq!(source.workspace, Some(3));
+        assert_eq!(output, "DP-2");
 
-        let img = image::RgbaImage::from_pixel(4, 3, image::Rgba([20, 120, 220, 255]));
-        let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
-
-        let mut png_bytes = Vec::new();
-        image::DynamicImage::ImageRgba8(img.clone())
-            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
-            .unwrap();
-        let mut jpeg_bytes = Vec::new();
-        image::DynamicImage::ImageRgb8(rgb)
-            .write_to(&mut std::io::Cursor::new(&mut jpeg_bytes), image::ImageFormat::Jpeg)
-            .unwrap();
-        let mut webp_bytes = Vec::new();
-        image::DynamicImage::ImageRgba8(img)
-            .write_to(&mut std::io::Cursor::new(&mut webp_bytes), image::ImageFormat::WebP)
-            .unwrap();
-
-        for (mime, bytes) in [
-            ("image/png", png_bytes),
-            ("image/jpeg", jpeg_bytes),
-            ("image/webp", webp_bytes),
-        ] {
-            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-            let norm =
-                crate::drawer::normalize_quote_image_base64(mime, &b64).unwrap_or_else(|| panic!("failed {mime}"));
-            assert_eq!((norm.width, norm.height), (4, 3));
-            let decoded_png = base64::engine::general_purpose::STANDARD
-                .decode(&norm.png_base64)
-                .unwrap();
-            assert!(decoded_png.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
-        }
-
-        assert!(crate::drawer::normalize_quote_image_base64("image/gif", "R0lGODlh").is_none());
-        assert!(crate::drawer::normalize_quote_image_base64("image/png", "not-valid-png").is_none());
+        let by_id = QuoteMetadata {
+            window_id: Some("0x22".into()),
+            ..Default::default()
+        };
+        let (source, output) = enrich_quote_source(&by_id, &snapshot, &["DP-1".into()]);
+        assert_eq!(source.window_id.as_deref(), Some("0x22"));
+        assert_eq!(source.workspace, Some(3));
+        assert_eq!(output, "DP-2");
     }
 }

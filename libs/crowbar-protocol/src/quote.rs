@@ -10,6 +10,7 @@
 
 use crowbar_ipc::frames::{FramedStream, VERSION_1};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -35,12 +36,22 @@ pub const MAX_IMAGE_BASE64_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4 + 64;
 /// base64-encoded 2 MiB images alongside text and metadata).
 pub const MAX_FRAME: usize = 24 * 1024 * 1024;
 
-/// Maximum character lengths for source metadata fields.
+/// Display truncation bound (in characters) applied by the shell to `metadata.app`.
 pub const MAX_APP_CHARS: usize = 128;
+
+/// Display truncation bound (in characters) applied by the shell to `metadata.title`.
 pub const MAX_TITLE_CHARS: usize = 256;
+
+/// Display truncation bound (in characters) applied by the shell to `metadata.url`.
 pub const MAX_URL_CHARS: usize = 2048;
+
+/// Display truncation bound (in characters) applied by the shell to `metadata.file_path`.
 pub const MAX_PATH_CHARS: usize = 2048;
+
+/// Display truncation bound (in characters) applied by the shell to `metadata.window_id`.
 pub const MAX_WINDOW_ID_CHARS: usize = 64;
+
+/// Display truncation bound (in characters) applied by the shell to an image's `label`.
 pub const MAX_LABEL_CHARS: usize = 128;
 
 /// Default end-to-end client timeout for submitting a quote.
@@ -63,7 +74,7 @@ pub struct QuoteImage {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuoteMetadata {
-    /// Source application ID or name (e.g. `"chromium"`, `"com.crowbaros.Editor"`).
+    /// Source application ID or name (e.g. `"chromium"`, `"google-chrome"`, `"com.crowbaros.Editor"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
     /// Page, document, or window title.
@@ -96,6 +107,7 @@ pub struct QuoteMetadata {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum QuoteRequest {
+    /// Submit text and/or images with optional provenance metadata to open the floating Quote popover.
     Submit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
@@ -110,9 +122,32 @@ pub enum QuoteRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case", deny_unknown_fields)]
 pub enum QuoteReply {
+    /// The shell accepted the quote and opened the floating Quote popover.
     Ok,
+    /// The shell refused the quote with a human-readable explanation.
     Error { message: String },
 }
+
+/// Failure category returned by [`submit_to`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuoteSubmitError {
+    /// Request failed client-side protocol validation before connecting.
+    Validation(String),
+    /// Socket connection, handshake, or frame I/O failed.
+    Transport(String),
+    /// The shell received the request and explicitly refused it.
+    Rejected(String),
+}
+
+impl fmt::Display for QuoteSubmitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Validation(msg) | Self::Transport(msg) | Self::Rejected(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for QuoteSubmitError {}
 
 /// Returns the quote intake socket path from [`SOCKET_ENV`], falling back to
 /// [`DEFAULT_SOCKET_PATH`].
@@ -167,6 +202,10 @@ pub fn validate_request(request: &QuoteRequest) -> Result<(), String> {
             ));
         }
     }
+    let has_file = metadata.file_path.as_deref().is_some_and(|p| !p.trim().is_empty());
+    if (metadata.line_start.is_some() || metadata.line_end.is_some()) && !has_file {
+        return Err("Line range requires a non-empty file_path".to_string());
+    }
     if metadata.line_start == Some(0) || metadata.line_end == Some(0) {
         return Err("Line numbers must be 1 or greater".to_string());
     }
@@ -181,28 +220,35 @@ pub fn validate_request(request: &QuoteRequest) -> Result<(), String> {
     if metadata.page == Some(0) {
         return Err("Page number must be 1 or greater".to_string());
     }
+    if metadata.workspace == Some(0) {
+        return Err("Workspace number must be 1 or greater".to_string());
+    }
     Ok(())
 }
 
 /// Validates and sends a [`QuoteRequest`] to the shell's quote intake socket
 /// at `path`, returning `Ok(())` when the shell accepts it.
-pub fn submit_to(path: &Path, request: &QuoteRequest, timeout: Duration) -> Result<(), String> {
-    validate_request(request)?;
+pub fn submit_to(path: &Path, request: &QuoteRequest, timeout: Duration) -> Result<(), QuoteSubmitError> {
+    validate_request(request).map_err(QuoteSubmitError::Validation)?;
     let deadline = Instant::now() + timeout;
-    let mut stream = FramedStream::connect_before(path, MAX_FRAME, deadline)
-        .map_err(|e| format!("Could not connect to quote intake socket {}: {e}", path.display()))?;
+    let mut stream = FramedStream::connect_before(path, MAX_FRAME, deadline).map_err(|e| {
+        QuoteSubmitError::Transport(format!(
+            "Could not connect to quote intake socket {}: {e}",
+            path.display()
+        ))
+    })?;
     stream
         .handshake_before(VERSION_1, deadline)
-        .map_err(|e| format!("Quote intake handshake failed: {e}"))?;
+        .map_err(|e| QuoteSubmitError::Transport(format!("Quote intake handshake failed: {e}")))?;
     stream
         .write_frame_before(request, deadline)
-        .map_err(|e| format!("Failed to send quote request: {e}"))?;
+        .map_err(|e| QuoteSubmitError::Transport(format!("Failed to send quote request: {e}")))?;
     let reply: QuoteReply = stream
         .read_frame_before(deadline)
-        .map_err(|e| format!("Failed to read quote reply: {e}"))?;
+        .map_err(|e| QuoteSubmitError::Transport(format!("Failed to read quote reply: {e}")))?;
     match reply {
         QuoteReply::Ok => Ok(()),
-        QuoteReply::Error { message } => Err(message),
+        QuoteReply::Error { message } => Err(QuoteSubmitError::Rejected(message)),
     }
 }
 
@@ -316,7 +362,20 @@ mod tests {
                 text: Some("ok".into()),
                 images: vec![],
                 metadata: QuoteMetadata {
+                    file_path: Some("/tmp/a.rs".into()),
                     line_start: Some(20),
+                    line_end: Some(10),
+                    ..Default::default()
+                },
+            })
+            .is_err()
+        );
+        assert!(
+            validate_request(&QuoteRequest::Submit {
+                text: Some("ok".into()),
+                images: vec![],
+                metadata: QuoteMetadata {
+                    line_start: Some(5),
                     line_end: Some(10),
                     ..Default::default()
                 },
@@ -336,12 +395,25 @@ mod tests {
         );
         assert!(
             validate_request(&QuoteRequest::Submit {
+                text: Some("ok".into()),
+                images: vec![],
+                metadata: QuoteMetadata {
+                    workspace: Some(0),
+                    ..Default::default()
+                },
+            })
+            .is_err()
+        );
+        assert!(
+            validate_request(&QuoteRequest::Submit {
                 text: None,
                 images: vec![one_img],
                 metadata: QuoteMetadata {
+                    file_path: Some("/tmp/doc.pdf".into()),
                     line_start: Some(5),
                     line_end: Some(8),
                     page: Some(1),
+                    workspace: Some(2),
                     ..Default::default()
                 },
             })

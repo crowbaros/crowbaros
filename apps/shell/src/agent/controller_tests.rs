@@ -6635,6 +6635,27 @@ fn global_quotes_assign_unique_image_ids_refuse_over_six_images_guard_deleted_th
         pdf_source.markdown_header().as_deref(),
         Some("From Viewer (app_id: com.crowbaros.Viewer, file: /home/person/spec.pdf, page: 7):")
     );
+
+    let webapp_source = QuoteSource {
+        app_id: Some("chrome-abcdef-Default".into()),
+        title: Some("Calendar".into()),
+        ..Default::default()
+    };
+    assert_eq!(webapp_source.card_label(), "Chromium · Calendar");
+
+    let chrome_source = QuoteSource {
+        app_id: Some("google-chrome".into()),
+        title: Some("Guide — Google Chrome".into()),
+        ..Default::default()
+    };
+    assert_eq!(chrome_source.card_label(), "Chrome · Guide");
+
+    let dir_source = QuoteSource {
+        app_id: Some("com.crowbaros.Files".into()),
+        file_path: Some("/home/person/docs/".into()),
+        ..Default::default()
+    };
+    assert_eq!(dir_source.card_label(), "Files · docs");
 }
 
 #[test]

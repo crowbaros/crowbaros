@@ -2,61 +2,204 @@
 //! The shell's quote intake socket: a `SO_PEERCRED`-checked Unix socket at
 //! `CROWBAR_QUOTE_SOCKET` (default `/run/crowbar-quote/socket`) that accepts
 //! framed `crowbar_protocol::quote` submissions from the person's account
-//! (`CROWBAR_QUOTE_UID`) or the shell itself and routes them into the floating
-//! Quote popover.
+//! (`CROWBAR_QUOTE_UID`) or the shell itself, decodes and normalizes images
+//! off the UI thread, and routes prepared submissions into the floating Quote
+//! popover.
 
 use crate::channel::Sender;
-use crowbar_ipc::frames::{
-    FrameError, VERSION_1, read_frame, read_frame_bytes, states_version, version_frame, write_frame,
-};
+use base64::Engine as _;
+use crowbar_ipc::frames::{FrameError, FramedStream, VERSION_1, states_version};
 use crowbar_protocol::quote::{
-    MAX_FRAME, QuoteImage, QuoteMetadata, QuoteReply, QuoteRequest, SOCKET_ENV, validate_request,
+    MAX_FRAME, MAX_IMAGE_BYTES, MAX_IMAGES, MAX_LABEL_CHARS, QuoteMetadata, QuoteReply, QuoteRequest, SOCKET_ENV,
+    validate_request,
 };
+use gpui::RenderImage;
 use std::fmt;
 use std::fs;
-use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const IO_DEADLINE: Duration = Duration::from_secs(5);
+const WRITE_DEADLINE: Duration = Duration::from_secs(2);
 const UI_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
-const MAX_CONCURRENT: usize = 4;
+const MAX_CONCURRENT: usize = 8;
 const MAX_PENDING: usize = 4;
+
+const MAX_DECODE_EDGE: u32 = 8192;
+const MAX_DECODE_PIXELS: usize = 16 * 1024 * 1024;
+const MAX_DECODE_ALLOC: u64 = 128 * 1024 * 1024;
+const NORMALIZED_MAX_EDGE: u32 = 1920;
+const THUMB_MAX_EDGE: u32 = 240;
 
 type ReplySender = SyncSender<Result<(), String>>;
 
-#[derive(Clone)]
-struct ReplySlot(Arc<Mutex<Option<ReplySender>>>);
+struct IntakeControl {
+    reply: Mutex<Option<ReplySender>>,
+    expired: AtomicBool,
+    pending: Arc<AtomicUsize>,
+}
 
-impl fmt::Debug for ReplySlot {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ReplySlot")
+impl Drop for IntakeControl {
+    fn drop(&mut self) {
+        self.pending.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
-/// One validated quote submission received on the shell's quote intake socket.
+#[derive(Clone)]
+struct ControlHandle(Arc<IntakeControl>);
+
+impl fmt::Debug for ControlHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("IntakeControl")
+    }
+}
+
+/// Pre-decoded and PNG-normalized image ready for the floating Quote popover.
+#[derive(Clone)]
+pub(crate) struct PreparedQuoteImage {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) label: Option<String>,
+    pub(crate) png_base64: String,
+    pub(crate) thumbnail: Arc<RenderImage>,
+}
+
+impl fmt::Debug for PreparedQuoteImage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PreparedQuoteImage")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One validated, image-normalized quote submission received on the shell's quote intake socket.
 #[derive(Clone, Debug)]
 pub(crate) struct QuoteIntake {
     pub(crate) text: Option<String>,
-    pub(crate) images: Vec<QuoteImage>,
+    pub(crate) images: Vec<PreparedQuoteImage>,
     pub(crate) metadata: QuoteMetadata,
-    reply: ReplySlot,
+    control: ControlHandle,
 }
 
 impl QuoteIntake {
+    /// Returns whether the peer already timed out waiting for the UI thread.
+    pub(crate) fn is_expired(&self) -> bool {
+        self.control.0.expired.load(Ordering::Acquire)
+    }
+
     /// Sends the UI thread's accept/refuse result back to the waiting socket peer.
     pub(crate) fn respond(&self, result: Result<(), String>) {
-        if let Ok(mut guard) = self.reply.0.lock()
+        if let Ok(mut guard) = self.control.0.reply.lock()
             && let Some(tx) = guard.take()
         {
             let _ = tx.try_send(result);
         }
     }
+}
+
+fn clean_label(value: Option<&str>) -> Option<String> {
+    let raw = value?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).take(MAX_LABEL_CHARS).collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn image_format_for_mime(mime_type: &str) -> Option<image::ImageFormat> {
+    match mime_type.trim().to_ascii_lowercase().as_str() {
+        "image/png" => Some(image::ImageFormat::Png),
+        "image/jpeg" => Some(image::ImageFormat::Jpeg),
+        "image/webp" => Some(image::ImageFormat::WebP),
+        _ => None,
+    }
+}
+
+fn resize_rgba_to_edge(rgba: &image::RgbaImage, max_edge: u32) -> image::RgbaImage {
+    let (w, h) = rgba.dimensions();
+    if w <= max_edge && h <= max_edge {
+        return rgba.clone();
+    }
+    let scale = f64::from(max_edge) / f64::from(w.max(h));
+    let dst_w = ((f64::from(w) * scale).round() as u32).max(1);
+    let dst_h = ((f64::from(h) * scale).round() as u32).max(1);
+    image::imageops::resize(rgba, dst_w, dst_h, image::imageops::FilterType::Triangle)
+}
+
+fn encode_rgba_png(rgba: &image::RgbaImage) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut buf);
+    image::DynamicImage::ImageRgba8(rgba.clone())
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .ok()?;
+    Some(buf)
+}
+
+/// Decodes an external PNG/JPEG/WebP base64 image with strict bounds, normalizes
+/// it to a ≤ 1920 px, ≤ 2 MiB PNG for Lever, and builds a compact thumbnail.
+pub(crate) fn normalize_quote_image_base64(
+    mime_type: &str,
+    data_base64: &str,
+    label: Option<&str>,
+) -> Option<PreparedQuoteImage> {
+    let format = image_format_for_mime(mime_type)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.trim())
+        .ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_EDGE);
+    limits.max_image_height = Some(MAX_DECODE_EDGE);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
+
+    let mut dim_reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format);
+    dim_reader.limits(limits.clone());
+    let (orig_w, orig_h) = dim_reader.into_dimensions().ok()?;
+    if orig_w == 0 || orig_h == 0 || (orig_w as usize).saturating_mul(orig_h as usize) > MAX_DECODE_PIXELS {
+        return None;
+    }
+
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format);
+    reader.limits(limits);
+    let rgba = reader.decode().ok()?.into_rgba8();
+
+    let (final_w, final_h, png_base64) =
+        if format == image::ImageFormat::Png && orig_w <= NORMALIZED_MAX_EDGE && orig_h <= NORMALIZED_MAX_EDGE {
+            (orig_w, orig_h, data_base64.trim().to_string())
+        } else {
+            let mut chosen = None;
+            for edge in [NORMALIZED_MAX_EDGE, 1280, 960, 640] {
+                let candidate = resize_rgba_to_edge(&rgba, edge);
+                let png = encode_rgba_png(&candidate)?;
+                if png.len() <= MAX_IMAGE_BYTES {
+                    let (w, h) = candidate.dimensions();
+                    chosen = Some((w, h, base64::engine::general_purpose::STANDARD.encode(png)));
+                    break;
+                }
+            }
+            chosen?
+        };
+
+    let thumb_rgba = resize_rgba_to_edge(&rgba, THUMB_MAX_EDGE);
+    let (tw, th) = thumb_rgba.dimensions();
+    let thumbnail = crowbar_ui::render_image_from_rgba(tw, th, thumb_rgba.into_raw())?;
+    Some(PreparedQuoteImage {
+        width: final_w,
+        height: final_h,
+        label: clean_label(label),
+        png_base64,
+        thumbnail,
+    })
 }
 
 fn allowed(peer: u32, own: u32, person: Option<u32>) -> bool {
@@ -82,15 +225,32 @@ pub(crate) fn start_from_env(tx: Sender<QuoteIntake>) {
 
 /// Listens at `path` for framed quote submissions from `person` (or the shell's own UID).
 pub(crate) fn start(path: &Path, person: Option<u32>, tx: Sender<QuoteIntake>) -> std::io::Result<()> {
+    start_with_timeouts(path, person, tx, IO_DEADLINE, UI_REPLY_TIMEOUT)
+}
+
+fn start_with_timeouts(
+    path: &Path,
+    person: Option<u32>,
+    tx: Sender<QuoteIntake>,
+    io_deadline: Duration,
+    ui_reply_timeout: Duration,
+) -> std::io::Result<()> {
     let _ = fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o660))?;
     let own = crowbar_ipc::peer::current_euid();
-    std::thread::spawn(move || accept(&listener, own, person, &tx));
+    std::thread::spawn(move || accept(&listener, own, person, &tx, io_deadline, ui_reply_timeout));
     Ok(())
 }
 
-fn accept(listener: &UnixListener, own: u32, person: Option<u32>, tx: &Sender<QuoteIntake>) {
+fn accept(
+    listener: &UnixListener,
+    own: u32,
+    person: Option<u32>,
+    tx: &Sender<QuoteIntake>,
+    io_deadline: Duration,
+    ui_reply_timeout: Duration,
+) {
     let active = Arc::new(AtomicUsize::new(0));
     let pending = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming().flatten() {
@@ -109,33 +269,43 @@ fn accept(listener: &UnixListener, own: u32, person: Option<u32>, tx: &Sender<Qu
         let pending = pending.clone();
         let tx = tx.clone();
         std::thread::spawn(move || {
-            handle_peer(stream, &pending, &tx);
+            handle_peer(stream, pending, &tx, io_deadline, ui_reply_timeout);
             active.fetch_sub(1, Ordering::AcqRel);
         });
     }
 }
 
-fn handshake(stream: &mut UnixStream) -> Result<(), FrameError> {
-    stream.set_read_timeout(Some(IO_DEADLINE))?;
-    stream.set_write_timeout(Some(IO_DEADLINE))?;
-    let hello = read_frame_bytes(stream, 64)?;
+fn handshake_before(framed: &mut FramedStream, deadline: Instant) -> Result<(), FrameError> {
+    let hello = framed.read_frame_bytes_before(deadline)?;
     if !states_version(&hello, VERSION_1) {
         return Err(FrameError::VersionMismatch { expected: VERSION_1 });
     }
-    stream.write_all(&version_frame(VERSION_1))?;
+    framed.write_version_before(VERSION_1, deadline)?;
     Ok(())
 }
 
-fn handle_peer(mut stream: UnixStream, pending: &AtomicUsize, tx: &Sender<QuoteIntake>) {
-    if handshake(&mut stream).is_err() {
+fn write_reply(framed: &mut FramedStream, reply: &QuoteReply) {
+    let _ = framed.write_frame_before(reply, Instant::now() + WRITE_DEADLINE);
+}
+
+fn handle_peer(
+    stream: UnixStream,
+    pending: Arc<AtomicUsize>,
+    tx: &Sender<QuoteIntake>,
+    io_deadline: Duration,
+    ui_reply_timeout: Duration,
+) {
+    let deadline = Instant::now() + io_deadline;
+    let mut framed = FramedStream::from_stream(stream, MAX_FRAME);
+    if handshake_before(&mut framed, deadline).is_err() {
         log::warn!("SHELL quote-intake refused a peer that did not state version 1");
         return;
     }
-    let request = match read_frame::<QuoteRequest>(&mut stream, MAX_FRAME) {
+    let request = match framed.read_frame_before::<QuoteRequest>(deadline) {
         Ok(req) => req,
         Err(error) => {
-            let _ = write_frame(
-                &mut stream,
+            write_reply(
+                &mut framed,
                 &QuoteReply::Error {
                     message: format!("Invalid quote request: {error}"),
                 },
@@ -144,51 +314,77 @@ fn handle_peer(mut stream: UnixStream, pending: &AtomicUsize, tx: &Sender<QuoteI
         }
     };
     if let Err(message) = validate_request(&request) {
-        let _ = write_frame(&mut stream, &QuoteReply::Error { message });
+        write_reply(&mut framed, &QuoteReply::Error { message });
         return;
     }
+    let QuoteRequest::Submit {
+        text,
+        images: raw_images,
+        metadata,
+    } = request;
+
+    let mut prepared_images = Vec::with_capacity(raw_images.len().min(MAX_IMAGES));
+    for (idx, raw) in raw_images.iter().take(MAX_IMAGES).enumerate() {
+        let Some(norm) = normalize_quote_image_base64(&raw.mime_type, &raw.data_base64, raw.label.as_deref()) else {
+            write_reply(
+                &mut framed,
+                &QuoteReply::Error {
+                    message: format!("Image {} could not be decoded or exceeds limits", idx + 1),
+                },
+            );
+            return;
+        };
+        prepared_images.push(norm);
+    }
+
     if pending.fetch_add(1, Ordering::AcqRel) >= MAX_PENDING {
         pending.fetch_sub(1, Ordering::AcqRel);
-        let _ = write_frame(
-            &mut stream,
+        write_reply(
+            &mut framed,
             &QuoteReply::Error {
                 message: "Too many pending quotes; try again".to_string(),
             },
         );
         return;
     }
-    let QuoteRequest::Submit { text, images, metadata } = request;
+
     let (reply_tx, reply_rx) = sync_channel(1);
+    let control = Arc::new(IntakeControl {
+        reply: Mutex::new(Some(reply_tx)),
+        expired: AtomicBool::new(false),
+        pending,
+    });
     let intake = QuoteIntake {
         text,
-        images,
+        images: prepared_images,
         metadata,
-        reply: ReplySlot(Arc::new(Mutex::new(Some(reply_tx)))),
+        control: ControlHandle(control.clone()),
     };
     let reply = if tx.send(intake).is_err() {
         QuoteReply::Error {
             message: "Shell is no longer accepting quotes".to_string(),
         }
     } else {
-        match reply_rx.recv_timeout(UI_REPLY_TIMEOUT) {
+        match reply_rx.recv_timeout(ui_reply_timeout) {
             Ok(Ok(())) => QuoteReply::Ok,
             Ok(Err(message)) => QuoteReply::Error { message },
-            Err(_) => QuoteReply::Error {
-                message: "Timed out waiting for shell to open quote popover".to_string(),
-            },
+            Err(_) => {
+                control.expired.store(true, Ordering::Release);
+                QuoteReply::Error {
+                    message: "Timed out waiting for shell to open quote popover".to_string(),
+                }
+            }
         }
     };
-    pending.fetch_sub(1, Ordering::AcqRel);
-    let _ = write_frame(&mut stream, &reply);
+    write_reply(&mut framed, &reply);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::channel::{Receiver, channel};
-    use crowbar_ipc::frames::FramedStream;
-    use crowbar_protocol::quote::submit_to;
-    use std::time::Instant;
+    use crowbar_protocol::quote::{QuoteImage, QuoteSubmitError, submit_to};
+    use std::io::Write;
 
     fn temp_sock(label: &str) -> PathBuf {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -229,6 +425,7 @@ mod tests {
 
         let ui = std::thread::spawn(move || {
             let item = next(&mut rx);
+            assert!(!item.is_expired());
             assert_eq!(item.text.as_deref(), Some("quoted text"));
             assert_eq!(item.metadata.app.as_deref(), Some("chromium"));
             assert_eq!(item.metadata.url.as_deref(), Some("https://example.org"));
@@ -274,8 +471,114 @@ mod tests {
             Duration::from_secs(2),
         )
         .unwrap_err();
-        assert_eq!(err, "Desktop is locked");
+        assert_eq!(err, QuoteSubmitError::Rejected("Desktop is locked".into()));
         ui.join().unwrap();
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rejects_invalid_image_on_worker_thread_before_reaching_ui() {
+        let path = temp_sock("bad-img");
+        let (tx, rx) = channel();
+        start(&path, None, tx).unwrap();
+
+        let err = submit_to(
+            &path,
+            &QuoteRequest::Submit {
+                text: None,
+                images: vec![QuoteImage {
+                    mime_type: "image/png".into(),
+                    data_base64: "bm90LWEtcG5n".into(),
+                    label: Some("broken.png".into()),
+                }],
+                metadata: QuoteMetadata::default(),
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
+        assert!(matches!(err, QuoteSubmitError::Rejected(ref m) if m.contains("Image 1")));
+        assert!(rx.try_recv().is_err());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn marks_timed_out_quote_expired_and_holds_pending_slot_until_consumed() {
+        let path = temp_sock("timeout");
+        let (tx, mut rx) = channel();
+        start_with_timeouts(&path, None, tx, Duration::from_secs(2), Duration::from_millis(80)).unwrap();
+
+        let mut queued = Vec::new();
+        for idx in 0..MAX_PENDING {
+            let err = submit_to(
+                &path,
+                &QuoteRequest::Submit {
+                    text: Some(format!("slow {idx}")),
+                    images: vec![],
+                    metadata: QuoteMetadata::default(),
+                },
+                Duration::from_secs(2),
+            )
+            .unwrap_err();
+            assert!(matches!(err, QuoteSubmitError::Rejected(ref m) if m.contains("Timed out")));
+        }
+
+        let err = submit_to(
+            &path,
+            &QuoteRequest::Submit {
+                text: Some("overflow".into()),
+                images: vec![],
+                metadata: QuoteMetadata::default(),
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
+        assert!(matches!(err, QuoteSubmitError::Rejected(ref m) if m.contains("Too many pending")));
+
+        for _ in 0..MAX_PENDING {
+            let item = next(&mut rx);
+            assert!(item.is_expired());
+            queued.push(item);
+        }
+        drop(queued);
+
+        let ui = std::thread::spawn(move || {
+            let item = next(&mut rx);
+            assert!(!item.is_expired());
+            item.respond(Ok(()));
+        });
+        submit_to(
+            &path,
+            &QuoteRequest::Submit {
+                text: Some("after drain".into()),
+                images: vec![],
+                metadata: QuoteMetadata::default(),
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        ui.join().unwrap();
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn enforces_single_monotonic_deadline_against_slow_trickle_peer() {
+        let path = temp_sock("trickle");
+        let (tx, _rx) = channel();
+        start_with_timeouts(&path, None, tx, Duration::from_millis(200), Duration::from_secs(1)).unwrap();
+
+        let mut stream = UnixStream::connect(&path).unwrap();
+        let started = Instant::now();
+        let hello = crowbar_ipc::frames::version_frame(VERSION_1);
+        for byte in hello {
+            if stream.write_all(&[byte]).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(35));
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "trickle peer should be cut off by monotonic deadline"
+        );
         let _ = fs::remove_file(&path);
     }
 
@@ -307,5 +610,43 @@ mod tests {
         .unwrap();
         ui.join().unwrap();
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn normalizes_png_jpeg_and_webp_quote_images_to_png() {
+        let img = image::RgbaImage::from_pixel(4, 3, image::Rgba([20, 120, 220, 255]));
+        let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
+
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img.clone())
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .unwrap();
+        let mut jpeg_bytes = Vec::new();
+        image::DynamicImage::ImageRgb8(rgb)
+            .write_to(&mut std::io::Cursor::new(&mut jpeg_bytes), image::ImageFormat::Jpeg)
+            .unwrap();
+        let mut webp_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut webp_bytes), image::ImageFormat::WebP)
+            .unwrap();
+
+        for (mime, bytes) in [
+            ("image/png", png_bytes),
+            ("image/jpeg", jpeg_bytes),
+            ("image/webp", webp_bytes),
+        ] {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            let norm =
+                normalize_quote_image_base64(mime, &b64, Some("sample")).unwrap_or_else(|| panic!("failed {mime}"));
+            assert_eq!((norm.width, norm.height), (4, 3));
+            assert_eq!(norm.label.as_deref(), Some("sample"));
+            let decoded_png = base64::engine::general_purpose::STANDARD
+                .decode(&norm.png_base64)
+                .unwrap();
+            assert!(decoded_png.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+        }
+
+        assert!(normalize_quote_image_base64("image/gif", "R0lGODlh", None).is_none());
+        assert!(normalize_quote_image_base64("image/png", "not-valid-png", None).is_none());
     }
 }

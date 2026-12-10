@@ -245,11 +245,11 @@ impl QuoteSource {
             return None;
         }
         let lower = raw.to_ascii_lowercase();
-        if lower.contains("chromium") {
-            return Some("Chromium".to_string());
-        }
-        if lower.contains("chrome") {
+        if lower == "google-chrome" || lower.starts_with("google-chrome") || lower == "chrome" {
             return Some("Chrome".to_string());
+        }
+        if lower.contains("chromium") || lower.starts_with("chrome-") {
+            return Some("Chromium".to_string());
         }
         if lower == "foot" || lower == "footclient" {
             return Some("Terminal".to_string());
@@ -298,10 +298,11 @@ impl QuoteSource {
     fn file_card_detail(&self) -> Option<String> {
         use std::fmt::Write as _;
         let path = sanitize_single_line(self.file_path.as_deref()?);
-        if path.is_empty() {
+        let trimmed = path.trim_end_matches('/');
+        if trimmed.is_empty() {
             return None;
         }
-        let base = path.rsplit('/').next().unwrap_or(&path);
+        let base = trimmed.rsplit('/').next().unwrap_or(trimmed);
         let mut out = base.to_string();
         if let Some(start) = self.line_start.filter(|&n| n > 0) {
             match self.line_end.filter(|&end| end > start) {
