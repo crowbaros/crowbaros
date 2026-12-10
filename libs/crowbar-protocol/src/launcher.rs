@@ -256,6 +256,18 @@ pub enum Request {
         /// Its file name, as the reply to [`Request::SaveScreenshot`] gave it.
         name: String,
     },
+    /// Open a local regular file in the person's default app. Replies with [`Done`].
+    OpenFile {
+        /// Full path to the file.
+        path: String,
+    },
+    /// Open the person's desktop file picker via `org.freedesktop.portal.FileChooser`.
+    /// Replies with [`PickedFiles`].
+    PickFiles {
+        /// Whether multiple files may be selected at once.
+        #[serde(default)]
+        multiple: bool,
+    },
     /// The state of audio, Wi-Fi, Bluetooth, and the display's backlight.
     /// Replies with [`QuickStatus`].
     QuickStatus {},
@@ -609,6 +621,14 @@ pub struct LauncherEntries {
     pub deferred: usize,
 }
 
+/// The reply to [`Request::PickFiles`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickedFiles {
+    /// Local filesystem paths selected by the person, or empty when canceled.
+    #[serde(default, deserialize_with = "lenient")]
+    pub paths: Vec<String>,
+}
+
 /// The reply to [`Request::SaveScreenshot`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenshotSaved {
@@ -832,7 +852,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 26;
+    const REQUEST_VARIANTS: usize = 28;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -852,16 +872,18 @@ mod tests {
             Request::Launch { .. } => 13,
             Request::SaveScreenshot { .. } => 14,
             Request::OpenScreenshot { .. } => 15,
-            Request::QuickStatus {} => 16,
-            Request::SetVolume { .. } => 17,
-            Request::StepVolume { .. } => 18,
-            Request::ToggleMute {} => 19,
-            Request::ToggleMicMute {} => 20,
-            Request::SetBrightness { .. } => 21,
-            Request::StepBrightness { .. } => 22,
-            Request::SetWifiPower { .. } => 23,
-            Request::SetBluetoothPower { .. } => 24,
-            Request::Power { .. } => 25,
+            Request::OpenFile { .. } => 16,
+            Request::PickFiles { .. } => 17,
+            Request::QuickStatus {} => 18,
+            Request::SetVolume { .. } => 19,
+            Request::StepVolume { .. } => 20,
+            Request::ToggleMute {} => 21,
+            Request::ToggleMicMute {} => 22,
+            Request::SetBrightness { .. } => 23,
+            Request::StepBrightness { .. } => 24,
+            Request::SetWifiPower { .. } => 25,
+            Request::SetBluetoothPower { .. } => 26,
+            Request::Power { .. } => 27,
         }
     }
 
@@ -949,6 +971,16 @@ mod tests {
                     name: "screenshot-20261204-132244.png".into(),
                 },
                 json!({"op": "open_screenshot", "name": "screenshot-20261204-132244.png"}),
+            ),
+            (
+                Request::OpenFile {
+                    path: "/home/alex/spec.pdf".into(),
+                },
+                json!({"op": "open_file", "path": "/home/alex/spec.pdf"}),
+            ),
+            (
+                Request::PickFiles { multiple: true },
+                json!({"op": "pick_files", "multiple": true}),
             ),
             (Request::QuickStatus {}, json!({"op": "quick_status"})),
             (

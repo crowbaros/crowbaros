@@ -1108,7 +1108,10 @@ impl AgentSurface {
         let show_stop = state.can_stop();
         // Enter takes a row of an open list, so the send control is quiet then.
         let can_send = state.can_send()
-            && (!controller.draft.trim().is_empty() || !controller.staged_quotes.is_empty())
+            && (!controller.draft.trim().is_empty()
+                || !controller.staged_quotes.is_empty()
+                || !controller.staged_images.is_empty()
+                || !controller.staged_documents.is_empty())
             && controller.menu.is_none();
         let stop_control = show_stop.then(|| {
             div()
@@ -1343,6 +1346,9 @@ impl AgentSurface {
                         .when_some(self.staged_quotes_strip(controller, p, cx), |box_div, strip| {
                             box_div.child(strip)
                         })
+                        .when_some(self.staged_attachments_strip(controller, p, cx), |box_div, strip| {
+                            box_div.child(strip)
+                        })
                         .child(
                             div()
                                 .w_full()
@@ -1362,7 +1368,7 @@ impl AgentSurface {
                                 .items_center()
                                 .gap(px(4.))
                                 .child(self.settings(state, column < 520., p, cx))
-                                .when_some(self.share_trigger_buttons(controller, p, cx), |row, btns| {
+                                .when_some(self.composer_action_buttons(controller, p, cx), |row, btns| {
                                     row.child(btns).child(
                                         div()
                                             .flex_none()
@@ -1376,6 +1382,264 @@ impl AgentSurface {
                         ),
                 ),
         )
+    }
+
+    fn composer_action_buttons(
+        &self,
+        controller: &AgentRenderSnapshot,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let state = &controller.state;
+        let show_attach = state.configured() && !state.no_harness() && state.connected();
+        let shares = self.share_trigger_buttons(controller, p, cx);
+        if !show_attach && shares.is_none() {
+            return None;
+        }
+        let mut row = div().flex_none().flex().items_center().gap(px(2.));
+        if show_attach {
+            let enabled = !self.is_file_picker_open();
+            let hover_bg = if p.is_dark() {
+                style::mix(field_fill(p), p.text, 0.08)
+            } else {
+                p.surface
+            };
+            row = row.child(
+                div()
+                    .id("composer-attach-files")
+                    .relative()
+                    .flex_none()
+                    .size(px(26.))
+                    .rounded(px(style::RADIUS_S))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(enabled, |b| {
+                        b.cursor_pointer()
+                            .hover(move |s| s.bg(rgb(hover_bg)))
+                            .on_click(cx.listener(|this, _, w, cx| this.open_file_picker(w, cx)))
+                    })
+                    .when(!enabled, |b| b.opacity(0.45))
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Attach files", p)).into())
+                    .child(icon("paperclip", p.muted, 15.))
+                    .child(tracked(&self.frame, "attach-files".into(), false)),
+            );
+        }
+        if let Some(shares) = shares {
+            row = row.child(shares);
+        }
+        Some(row)
+    }
+
+    fn staged_attachments_strip(
+        &self,
+        controller: &AgentRenderSnapshot,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let total = controller.staged_images.len() + controller.staged_documents.len();
+        if total == 0 && controller.attachment_notice.is_none() {
+            return None;
+        }
+        let hover_bg = style::hover_fill(p);
+        let mut container = div()
+            .w_full()
+            .px(px(10.))
+            .pt(px(8.))
+            .pb(px(6.))
+            .border_b_1()
+            .border_color(rgb(style::hairline(p)))
+            .flex()
+            .flex_col()
+            .gap(px(6.));
+
+        if total > 0 {
+            let mut row = div().w_full().flex().flex_wrap().items_center().gap(px(6.));
+            let all_images = controller.staged_images.clone();
+            for (idx, img) in controller.staged_images.iter().enumerate() {
+                let img_id = img.id;
+                let imgs_for_lb = all_images.clone();
+                let label = img
+                    .label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("image.png")
+                    .to_string();
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("staged-att-img-{img_id}")))
+                        .h(px(26.))
+                        .pl(px(8.))
+                        .pr(px(4.))
+                        .rounded(px(style::RADIUS_S))
+                        .bg(rgb(p.surface))
+                        .border_1()
+                        .border_color(rgb(style::hairline(p)))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .cursor_pointer()
+                        .hover(move |s| s.border_color(rgb(p.line)).bg(rgb(hover_bg)))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            cx.stop_propagation();
+                            this.open_lightbox_staged_list(&imgs_for_lb, idx, w, cx);
+                        }))
+                        .child(div().flex_none().child(icon("image", p.muted, 13.)))
+                        .child(
+                            div()
+                                .max_w(px(176.))
+                                .text_ellipsis()
+                                .text_size(px(style::SMALL))
+                                .text_color(rgb(p.text))
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("staged-att-img-rm-{img_id}")))
+                                .size(px(18.))
+                                .rounded(px(4.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(p.canvas)))
+                                .child(icon("close", p.muted, 11.))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    this.dispatch_intent(AgentIntent::RemoveStagedImage(img_id), w, cx);
+                                })),
+                        ),
+                );
+            }
+
+            for doc in &controller.staged_documents {
+                let doc_id = doc.id;
+                let doc_path = doc.path.clone();
+                let size_label = doc.size.map(crate::composer_attachments::format_byte_size);
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("staged-att-doc-{doc_id}")))
+                        .h(px(26.))
+                        .pl(px(8.))
+                        .pr(px(4.))
+                        .rounded(px(style::RADIUS_S))
+                        .bg(rgb(p.surface))
+                        .border_1()
+                        .border_color(rgb(style::hairline(p)))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .cursor_pointer()
+                        .hover(move |s| s.border_color(rgb(p.line)).bg(rgb(hover_bg)))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            cx.stop_propagation();
+                            this.dispatch_intent(AgentIntent::OpenDocument(doc_path.clone()), w, cx);
+                        }))
+                        .child(div().flex_none().child(icon("file", p.muted, 13.)))
+                        .child(
+                            div()
+                                .max_w(px(176.))
+                                .text_ellipsis()
+                                .text_size(px(style::SMALL))
+                                .text_color(rgb(p.text))
+                                .child(doc.name.clone()),
+                        )
+                        .when_some(size_label, |el, sz| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(style::META))
+                                    .text_color(rgb(p.muted))
+                                    .child(sz),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("staged-att-doc-rm-{doc_id}")))
+                                .size(px(18.))
+                                .rounded(px(4.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(p.canvas)))
+                                .child(icon("close", p.muted, 11.))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    this.dispatch_intent(AgentIntent::RemoveStagedDocument(doc_id), w, cx);
+                                })),
+                        ),
+                );
+            }
+
+            if total > 1 {
+                row = row.child(
+                    div()
+                        .id("composer-clear-attachments")
+                        .h(px(24.))
+                        .px(px(7.))
+                        .rounded(px(style::RADIUS_S))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(style::META))
+                        .text_color(rgb(p.muted))
+                        .hover(move |s| s.bg(rgb(hover_bg)).text_color(rgb(p.text)))
+                        .child("Clear")
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.dispatch_intent(AgentIntent::ClearAttachments, w, cx);
+                        })),
+                );
+            }
+            container = container.child(row);
+        }
+
+        if let Some(notice) = controller.attachment_notice.clone() {
+            container = container.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .child(div().flex_none().child(icon("alert", p.warning(), 12.)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .text_size(px(style::META))
+                                    .text_color(rgb(p.muted))
+                                    .child(notice),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("composer-dismiss-att-notice")
+                            .size(px(18.))
+                            .rounded(px(4.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(hover_bg)))
+                            .child(icon("close", p.muted, 10.))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.dispatch_intent(AgentIntent::DismissAttachmentNotice, w, cx);
+                            })),
+                    ),
+            );
+        }
+
+        Some(container)
     }
 
     /// Moves the highlighted row in the open Share popover up or down, and

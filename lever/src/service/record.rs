@@ -478,6 +478,13 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    /// Writes the persisted document attachment metadata carried by a turn.
+    pub(super) fn turn_documents(&mut self, thread_id: &str, turn: u64, documents: &str, log: &mut Log) {
+        if let Err(err) = self.store.set_turn_documents(thread_id, turn, documents) {
+            self.could_not_save(thread_id, &err, log);
+        }
+    }
+
     /// Writes the history a harness had of a thread's session into the
     /// thread's record.
     pub(super) fn history_imported(
@@ -534,24 +541,8 @@ impl<'a> Recorder<'a> {
     }
 
     /// Keeps a message the harness took into a turn with that turn.
-    pub(super) fn steer_taken(
-        &mut self,
-        thread_id: &str,
-        turn: u64,
-        text: &str,
-        context: Option<&str>,
-        shares: Option<&str>,
-        images: Option<&str>,
-    ) -> Result<(), String> {
-        self.store.insert_steer(crate::store::NewSteer {
-            thread_id,
-            turn_number: turn,
-            text,
-            context,
-            shares,
-            images,
-            now: unix_now(),
-        })
+    pub(super) fn steer_taken(&mut self, steer: crate::store::NewSteer<'_>) -> Result<(), String> {
+        self.store.insert_steer(steer)
     }
 
     /// Keeps a wait that outlasts its turn.

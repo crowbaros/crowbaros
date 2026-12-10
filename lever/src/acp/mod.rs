@@ -229,19 +229,23 @@ struct Permission {
     options: Vec<(String, String)>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct AcpCapabilities {
+    load_session: bool,
+    list_sessions: bool,
+    close_session: bool,
+    delete_session: bool,
+    steering: bool,
+    prompt_images: bool,
+    embedded_context: bool,
+}
+
 /// Live ACP v1 harness adapter.
 pub(crate) struct AcpHarness {
     transport: AcpTransport,
     dialect: Box<dyn AcpDialect>,
     initialized: bool,
-    supports_load_session: bool,
-    supports_list_sessions: bool,
-    supports_close_session: bool,
-    supports_delete_session: bool,
-    /// The harness says it can steer a message into a running prompt.
-    supports_steering: bool,
-    /// The harness advertises `prompt_capabilities.image` in ACP `initialize`.
-    supports_prompt_images: bool,
+    caps: AcpCapabilities,
     /// Tool call IDs known to be clipboard/selection share pulls whose raw
     /// output must never be persisted into SQLite `acts.detail`.
     /// Tool calls classified as Share reads (`(thread_id, session_id, call_id)`),
@@ -376,12 +380,7 @@ impl AcpHarness {
             transport,
             dialect,
             initialized: false,
-            supports_load_session: false,
-            supports_list_sessions: false,
-            supports_close_session: false,
-            supports_delete_session: false,
-            supports_steering: false,
-            supports_prompt_images: false,
+            caps: AcpCapabilities::default(),
             share_tool_calls: HashSet::new(),
             probing_models: false,
             listing_sessions: false,
@@ -522,11 +521,14 @@ impl Harness for AcpHarness {
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
             supports_modes: self.mode_config_id.is_some(),
-            supports_steering: self.initialized && self.supports_steering && self.dialect.steering_method().is_some(),
-            supports_list_sessions: self.initialized && self.supports_list_sessions,
-            supports_load_session: self.initialized && self.supports_load_session,
-            supports_delete_session: self.initialized && self.supports_delete_session,
-            supports_prompt_images: self.initialized && self.supports_prompt_images,
+            supports_steering: self.initialized && self.caps.steering && self.dialect.steering_method().is_some(),
+            supports_list_sessions: self.initialized && self.caps.list_sessions,
+            supports_load_session: self.initialized && self.caps.load_session,
+            supports_delete_session: self.initialized && self.caps.delete_session,
+            supports_prompt_images: self.initialized && self.caps.prompt_images,
+            supports_prompt_documents: false,
+            supports_embedded_context: self.initialized && self.caps.embedded_context,
+            supports_resource_links: self.initialized,
             holds_prompt_during_subagent_request: self.dialect.holds_prompt_during_subagent_request(),
         }
     }
@@ -590,7 +592,7 @@ impl Harness for AcpHarness {
             self.session_effort_config_ids.remove(&sid);
             self.retired_root_to_thread
                 .insert(sid.clone(), (thread_id.to_string(), retired_turn));
-            if self.supports_close_session {
+            if self.caps.close_session {
                 let close = CloseSessionRequest::new(SessionId::new(sid));
                 let id = self.transport.send_request(AGENT_METHOD_NAMES.session_close, &close);
                 self.pending.insert(id, PendingRpc::CloseProbe);
@@ -630,7 +632,7 @@ impl Harness for AcpHarness {
     }
 
     fn delete_session(&mut self, thread_id: &str, session_id: &str) -> bool {
-        if !self.supports_delete_session {
+        if !self.caps.delete_session {
             return false;
         }
         let id = self.transport.send_request(
@@ -684,7 +686,7 @@ impl Harness for AcpHarness {
             || self.session_to_thread.get(sid).is_some_and(|owner| owner != thread_id)
             || self.loading_sessions.contains(sid)
             || self.history_loads.contains_key(sid);
-        if !self.supports_load_session || taken {
+        if !self.caps.load_session || taken {
             self.request_new_session(thread_id, turn, cwd, true, mcp_servers, cur_epoch);
             return;
         }
@@ -713,7 +715,7 @@ impl Harness for AcpHarness {
         cwd: &str,
         mcp_servers: &[McpServerSpec],
     ) -> bool {
-        if !self.supports_load_session || session_id.is_empty() {
+        if !self.caps.load_session || session_id.is_empty() {
             return false;
         }
         if self.history_loads.contains_key(session_id)
@@ -746,13 +748,19 @@ impl Harness for AcpHarness {
         turn: u64,
         session_id: &str,
         context: Option<&str>,
-        images: &[crate::harness::PromptImage],
+        attachments: crate::harness::PromptAttachments<'_>,
         text: &str,
     ) {
         self.transport_failures.remove(thread_id);
         let req = PromptRequest::new(
             SessionId::new(session_id.to_string()),
-            prompt_blocks(context, images, text),
+            prompt_blocks(
+                context,
+                attachments.images,
+                attachments.documents,
+                self.caps.embedded_context,
+                text,
+            ),
         );
         let id = self.transport.send_request(AGENT_METHOD_NAMES.session_prompt, &req);
         self.pending.insert(
@@ -771,10 +779,10 @@ impl Harness for AcpHarness {
         steer: u64,
         session_id: &str,
         context: Option<&str>,
-        images: &[crate::harness::PromptImage],
+        attachments: crate::harness::PromptAttachments<'_>,
         text: &str,
     ) {
-        if !self.initialized || !self.supports_steering {
+        if !self.initialized || !self.caps.steering {
             return;
         }
         let Some(method) = self.dialect.steering_method() else {
@@ -782,7 +790,13 @@ impl Harness for AcpHarness {
         };
         let params = json!({
             "sessionId": session_id,
-            "prompt": prompt_blocks(context, images, text),
+            "prompt": prompt_blocks(
+                context,
+                attachments.images,
+                attachments.documents,
+                self.caps.embedded_context,
+                text,
+            ),
         });
         let id = self.transport.send_request(method, &params);
         self.pending.insert(

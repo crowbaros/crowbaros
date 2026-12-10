@@ -290,12 +290,16 @@ impl AgentController {
         let query = self.composer.current_draft.clone();
         let trimmed = query.trim();
         let is_slash_command = !matches!(slash::typed(trimmed), slash::Typed::Words);
-        let staged_quotes = if is_slash_command {
-            Vec::new()
+        let (staged_quotes, staged_images, staged_documents) = if is_slash_command {
+            (Vec::new(), Vec::new(), Vec::new())
         } else {
-            self.composer.current_quotes(&self.state)
+            (
+                self.composer.current_quotes(&self.state),
+                self.composer.current_images(&self.state),
+                self.composer.current_documents(&self.state),
+            )
         };
-        if trimmed.is_empty() && staged_quotes.is_empty() {
+        if trimmed.is_empty() && staged_quotes.is_empty() && staged_images.is_empty() && staged_documents.is_empty() {
             return;
         }
         if self.state.needs_first_run_card() {
@@ -310,12 +314,23 @@ impl AgentController {
         if !self.state.can_send() || !self.state.configured() {
             return;
         }
-        let staged_image_count: usize = staged_quotes.iter().map(|q| q.images.len()).sum();
+        let staged_image_count: usize =
+            staged_quotes.iter().map(|q| q.images.len()).sum::<usize>() + staged_images.len();
         if staged_image_count > crate::agent::types::MAX_SEND_IMAGES {
             self.refuse(
                 format!(
                     "At most {} images can be sent in one message; remove an image before sending.",
                     crate::agent::types::MAX_SEND_IMAGES
+                ),
+                effects,
+            );
+            return;
+        }
+        if staged_documents.len() > crate::agent::types::MAX_SEND_DOCUMENTS {
+            self.refuse(
+                format!(
+                    "At most {} documents can be sent in one message; remove a document before sending.",
+                    crate::agent::types::MAX_SEND_DOCUMENTS
                 ),
                 effects,
             );
@@ -369,7 +384,8 @@ impl AgentController {
             (None, None, None)
         };
         let text = compose_message_with_quotes(&staged_quotes, trimmed);
-        let images = collect_quote_images(&staged_quotes);
+        let images = collect_send_images(&staged_quotes, &staged_images);
+        let documents = collect_send_documents(&staged_documents);
         let key = self.composer.active_key(&self.state);
         self.shares.close_share_menu();
 
@@ -377,8 +393,13 @@ impl AgentController {
             self.shares.take_for_send(&self.state, &self.desktop, thread.as_deref());
 
         let quote_ids: Vec<u64> = staged_quotes.iter().map(|q| q.id).collect();
+        let image_ids: Vec<u64> = staged_images.iter().map(|img| img.id).collect();
+        let document_ids: Vec<u64> = staged_documents.iter().map(|doc| doc.id).collect();
         self.composer.submitted = Some((key.clone(), query));
-        self.composer.submitted_quotes = (!quote_ids.is_empty()).then_some((key, quote_ids));
+        self.composer.submitted_quotes = (!quote_ids.is_empty()).then_some((key.clone(), quote_ids));
+        self.composer.submitted_images = (!image_ids.is_empty()).then_some((key.clone(), image_ids));
+        self.composer.submitted_documents = (!document_ids.is_empty()).then_some((key, document_ids));
+        self.composer.attachment_notice = None;
         self.reconcile_ui(effects);
         effects.push(AgentEffect::SyncAgentView);
         let instance = if thread.is_none() {
@@ -395,6 +416,7 @@ impl AgentController {
             effort,
             shares,
             images,
+            documents,
         };
         if self.state.hands_stopped() {
             // Keep `hands_stopped` until Fulcrum confirms `stopped: false` so a failed resume retries on next send.

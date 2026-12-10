@@ -38,6 +38,9 @@ fn subagent_os_action_mcp_call_passes_owning_threads_id() {
         supports_load_session: true,
         supports_delete_session: true,
         supports_prompt_images: false,
+        supports_prompt_documents: false,
+        supports_embedded_context: false,
+        supports_resource_links: false,
         holds_prompt_during_subagent_request: true,
     });
     let cfg = HarnessConfig {

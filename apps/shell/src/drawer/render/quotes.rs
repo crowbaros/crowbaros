@@ -402,8 +402,9 @@ impl AgentSurface {
             let has_images = !quote.images.is_empty();
 
             let mut thumbs = div().flex().flex_wrap().items_center().gap(px(5.)).pt(px(2.));
-            for image in &quote.images {
-                let img_clone = image.clone();
+            let quote_images = quote.images.clone();
+            for (img_ix, image) in quote.images.iter().enumerate() {
+                let imgs_for_lb = quote_images.clone();
                 let img_id = image.id;
                 let render = self.cached_thumbnail(&format!("staged-{img_id}"), &image.data_base64, cx);
                 let thumb = div()
@@ -422,7 +423,7 @@ impl AgentSurface {
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 cx.stop_propagation();
-                                this.open_lightbox_staged(&img_clone, w, cx);
+                                this.open_lightbox_staged_list(&imgs_for_lb, img_ix, w, cx);
                             }))
                             .when_some(render, |el, r| {
                                 el.child(img(r).size_full().object_fit(ObjectFit::Cover))
@@ -609,6 +610,87 @@ impl AgentSurface {
     /// Full-size in-shell image lightbox when clicking a thumbnail in the tray or thread.
     pub(super) fn lightbox_layer(&self, p: Palette, cx: &mut Context<Self>) -> Option<Deferred> {
         let lb = self.lightbox_snapshot()?;
+        let total = lb.items.len();
+        let has_prev = lb.index > 0;
+        let has_next = lb.index + 1 < total;
+        let mut header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_ellipsis()
+                    .text_size(px(style::SMALL))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.text))
+                    .child(lb.title.unwrap_or_else(|| "Image".to_string())),
+            );
+        if total > 1 {
+            header = header.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .id("lightbox-prev")
+                            .size(px(22.))
+                            .rounded(px(style::RADIUS_S))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(has_prev, |b| {
+                                b.cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                                    .on_click(cx.listener(|this, _, w, cx| this.step_lightbox(-1, w, cx)))
+                            })
+                            .when(!has_prev, |b| b.opacity(0.35))
+                            .child(icon("chevron-left", p.muted, 13.)),
+                    )
+                    .child(
+                        div()
+                            .font_family("IBM Plex Mono")
+                            .text_size(px(style::META))
+                            .text_color(rgb(p.muted))
+                            .px(px(4.))
+                            .child(format!("{} / {total}", lb.index + 1)),
+                    )
+                    .child(
+                        div()
+                            .id("lightbox-next")
+                            .size(px(22.))
+                            .rounded(px(style::RADIUS_S))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(has_next, |b| {
+                                b.cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                                    .on_click(cx.listener(|this, _, w, cx| this.step_lightbox(1, w, cx)))
+                            })
+                            .when(!has_next, |b| b.opacity(0.35))
+                            .child(icon("chevron-right", p.muted, 13.)),
+                    ),
+            );
+        }
+        header = header.child(
+            div()
+                .id("lightbox-close")
+                .size(px(22.))
+                .rounded(px(style::RADIUS_S))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                .child(icon("close", p.muted, 13.))
+                .on_click(cx.listener(|this, _, w, cx| this.close_lightbox(w, cx))),
+        );
         let card = div()
             .max_w(px(880.))
             .max_h(px(640.))
@@ -623,37 +705,7 @@ impl AgentSurface {
             .gap(px(8.))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_ellipsis()
-                            .text_size(px(style::SMALL))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.text))
-                            .child(lb.title.unwrap_or_else(|| "Image".to_string())),
-                    )
-                    .child(
-                        div()
-                            .id("lightbox-close")
-                            .size(px(22.))
-                            .rounded(px(style::RADIUS_S))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                            .child(icon("close", p.muted, 13.))
-                            .on_click(cx.listener(|this, _, w, cx| this.close_lightbox(w, cx))),
-                    ),
-            )
+            .child(header)
             .child(
                 div()
                     .flex_1()

@@ -11,7 +11,8 @@ use super::wire::{
 use crate::log::Log;
 use crate::store::QueuedRecord;
 use crowbar_protocol::lever::{
-    ErrorCode, Event as WireEvent, ImageAttachmentWire, QueuedState, Reply as WireReply, SteerWire, share_kind_is_use,
+    DocumentAttachmentWire, ErrorCode, Event as WireEvent, ImageAttachmentWire, QueuedState, Reply as WireReply,
+    SteerWire, share_kind_is_use,
 };
 
 pub(super) struct QueuedMessage<'a> {
@@ -22,6 +23,7 @@ pub(super) struct QueuedMessage<'a> {
     pub(super) from_surface: bool,
     pub(super) attached_shares: Option<AttachedSharePayload>,
     pub(super) images: Vec<ImageAttachmentWire>,
+    pub(super) documents: Vec<DocumentAttachmentWire>,
 }
 
 impl Service {
@@ -108,6 +110,14 @@ impl Service {
         } else {
             Vec::new()
         };
+        let prepared_documents = if !request.documents.is_empty() {
+            match crate::attachments::prepare_send_documents(&request.documents) {
+                Ok(prepared) => prepared,
+                Err(err) => return error_outcome(ErrorCode::InvalidRequest, &err),
+            }
+        } else {
+            Vec::new()
+        };
         // Send a fresh baseline and invalidate cached context on overlapping steers (e.g. OpenCode out-of-order RPCs).
         let overlapped = self.turns.has_pending_context_steer(thread_id, session_id);
         let delta_base = (!overlapped).then_some(session_id);
@@ -136,8 +146,28 @@ impl Service {
             .iter()
             .map(crate::attachments::PreparedImage::to_wire)
             .collect();
+        let wire_documents: Vec<DocumentAttachmentWire> = if !prepared_documents.is_empty() {
+            match self.recorded().attachments_dir(thread_id) {
+                Some(dir) => match crate::attachments::save_document_attachments(&dir, &prepared_documents) {
+                    Ok(wires) => wires,
+                    Err(err) => {
+                        if !wire_images.is_empty() {
+                            crate::attachments::remove_attachments(&dir, &wire_images);
+                        }
+                        store_failed(log, &err);
+                        return error_outcome(ErrorCode::StorageError, &err);
+                    }
+                },
+                None => prepared_documents.iter().map(|doc| doc.to_wire(None)).collect(),
+            }
+        } else {
+            Vec::new()
+        };
         let images_json = (!wire_images.is_empty())
             .then(|| serde_json::to_string(&wire_images).ok())
+            .flatten();
+        let documents_json = (!wire_documents.is_empty())
+            .then(|| serde_json::to_string(&wire_documents).ok())
             .flatten();
         // Persist steering reservation before RPC so store errors never dispatch; drain recomputes ambient context via from_surface.
         let has_explicit_shares =
@@ -150,15 +180,19 @@ impl Service {
             from_surface: !is_person,
             had_shares: has_explicit_shares,
             images: images_json.as_deref(),
+            documents: documents_json.as_deref(),
             state: QueuedState::Steering,
             now: unix_now(),
         }) {
             Ok(queued) => queued,
             Err(err) => {
-                if !wire_images.is_empty()
-                    && let Some(dir) = self.recorded().attachments_dir(thread_id)
-                {
-                    crate::attachments::remove_attachments(&dir, &wire_images);
+                if let Some(dir) = self.recorded().attachments_dir(thread_id) {
+                    if !wire_images.is_empty() {
+                        crate::attachments::remove_attachments(&dir, &wire_images);
+                    }
+                    if !wire_documents.is_empty() {
+                        crate::attachments::remove_document_attachments(&dir, &wire_documents);
+                    }
                 }
                 store_failed(log, &err);
                 return error_outcome(ErrorCode::StorageError, &err);
@@ -187,6 +221,29 @@ impl Service {
                 }
             }
         }
+        let mut resolved_documents = Vec::new();
+        if !wire_documents.is_empty()
+            && let Some(att_dir) = self.recorded().attachments_dir(thread_id)
+        {
+            let supports_docs = self.thread_harness(thread_id).is_some_and(|h| {
+                let caps = h.capabilities();
+                caps.supports_prompt_documents || caps.supports_embedded_context || caps.supports_resource_links
+            });
+            for att in &wire_documents {
+                if let Some(prompt_doc) = crate::attachments::load_prompt_document(&att_dir, att) {
+                    if supports_docs {
+                        resolved_documents.push(prompt_doc);
+                    } else {
+                        image_fallback_blocks.push(crate::attachments::format_attached_document_path(
+                            &prompt_doc.name,
+                            &prompt_doc.mime_type,
+                            prompt_doc.size,
+                            &prompt_doc.path,
+                        ));
+                    }
+                }
+            }
+        }
         let mut prompt_parts: Vec<&str> = Vec::new();
         if let Some(p) = combined_prompt.as_deref() {
             prompt_parts.push(p);
@@ -201,7 +258,10 @@ impl Service {
                 steer,
                 session_id,
                 steer_context.as_deref(),
-                &resolved_images,
+                crate::harness::PromptAttachments {
+                    images: &resolved_images,
+                    documents: &resolved_documents,
+                },
                 text,
             );
         }
@@ -225,6 +285,7 @@ impl Service {
             share_prompt: attached.prompt,
             share_images: saved_share_images,
             images: wire_images,
+            documents: wire_documents,
             ambient_snapshot,
             had_context,
             stopped: false,
@@ -313,6 +374,14 @@ impl Service {
         } else {
             Vec::new()
         };
+        let prepared_documents = if !request.documents.is_empty() {
+            match crate::attachments::prepare_send_documents(&request.documents) {
+                Ok(prepared) => prepared,
+                Err(err) => return error_outcome(ErrorCode::InvalidRequest, &err),
+            }
+        } else {
+            Vec::new()
+        };
         let turn = match self.recorded().latest_turn(thread_id) {
             Ok(Some((turn, _, _))) => turn,
             Ok(None) => 0,
@@ -332,6 +401,23 @@ impl Service {
         } else {
             request.pre_saved_images.clone()
         };
+        let wire_documents: Vec<DocumentAttachmentWire> = if !prepared_documents.is_empty() {
+            match self.recorded().attachments_dir(thread_id) {
+                Some(dir) => match crate::attachments::save_document_attachments(&dir, &prepared_documents) {
+                    Ok(wires) => wires,
+                    Err(err) => {
+                        if !prepared_images.is_empty() {
+                            crate::attachments::remove_attachments(&dir, &wire_images);
+                        }
+                        store_failed(log, &err);
+                        return error_outcome(ErrorCode::StorageError, &err);
+                    }
+                },
+                None => prepared_documents.iter().map(|doc| doc.to_wire(None)).collect(),
+            }
+        } else {
+            request.pre_saved_documents.clone()
+        };
         let effects = self.queue(
             QueuedMessage {
                 peer_id: Some(peer_id),
@@ -341,6 +427,7 @@ impl Service {
                 from_surface: !is_person,
                 attached_shares: attached,
                 images: wire_images,
+                documents: wire_documents,
             },
             log,
         );
@@ -440,6 +527,7 @@ impl Service {
             from_surface,
             attached_shares,
             images,
+            documents,
         } = msg;
         let had_shares = attached_shares
             .as_ref()
@@ -451,6 +539,9 @@ impl Service {
         let images_json = (!images.is_empty())
             .then(|| serde_json::to_string(&images).ok())
             .flatten();
+        let documents_json = (!documents.is_empty())
+            .then(|| serde_json::to_string(&documents).ok())
+            .flatten();
         let queued = match self.record().queued(crate::store::NewQueuedTurn {
             thread_id,
             turn_number: turn,
@@ -459,15 +550,19 @@ impl Service {
             from_surface,
             had_shares,
             images: images_json.as_deref(),
+            documents: documents_json.as_deref(),
             state: QueuedState::Queued,
             now: unix_now(),
         }) {
             Ok(queued) => queued,
             Err(err) => {
-                if !images.is_empty()
-                    && let Some(dir) = self.recorded().attachments_dir(thread_id)
-                {
-                    crate::attachments::remove_attachments(&dir, &images);
+                if let Some(dir) = self.recorded().attachments_dir(thread_id) {
+                    if !images.is_empty() {
+                        crate::attachments::remove_attachments(&dir, &images);
+                    }
+                    if !documents.is_empty() {
+                        crate::attachments::remove_document_attachments(&dir, &documents);
+                    }
                 }
                 store_failed(log, &err);
                 return Effects {
@@ -574,10 +669,15 @@ impl Service {
                 return error_outcome(ErrorCode::StorageError, &err);
             }
         }
-        if !queued.images.is_empty()
+        if (!queued.images.is_empty() || !queued.documents.is_empty())
             && let Some(dir) = self.recorded().attachments_dir(thread_id)
         {
-            crate::attachments::remove_attachments(&dir, &queued.images);
+            if !queued.images.is_empty() {
+                crate::attachments::remove_attachments(&dir, &queued.images);
+            }
+            if !queued.documents.is_empty() {
+                crate::attachments::remove_document_attachments(&dir, &queued.documents);
+            }
         }
         if self
             .turns
@@ -622,14 +722,19 @@ impl Service {
         let images_json = (!pending.images.is_empty())
             .then(|| serde_json::to_string(&pending.images).ok())
             .flatten();
-        if let Err(err) = self.record().steer_taken(
-            &thread_id,
-            pending.turn,
-            &pending.text,
-            context_json.as_deref(),
-            shares_json.as_deref(),
-            images_json.as_deref(),
-        ) {
+        let documents_json = (!pending.documents.is_empty())
+            .then(|| serde_json::to_string(&pending.documents).ok())
+            .flatten();
+        if let Err(err) = self.record().steer_taken(crate::store::NewSteer {
+            thread_id: &thread_id,
+            turn_number: pending.turn,
+            text: &pending.text,
+            context: context_json.as_deref(),
+            shares: shares_json.as_deref(),
+            images: images_json.as_deref(),
+            documents: documents_json.as_deref(),
+            now: super::unix_now(),
+        }) {
             self.record().could_not_save(&thread_id, &err, log);
         }
         let event = WireEvent::Steered {
@@ -641,6 +746,7 @@ impl Service {
                 context: pending.context,
                 shares: pending.shares,
                 images: pending.images,
+                documents: pending.documents,
             },
         }
         .into();

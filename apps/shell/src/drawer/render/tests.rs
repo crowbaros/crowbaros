@@ -91,6 +91,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         context: None,
         shares: Vec::new(),
         images: Vec::new(),
+        documents: Vec::new(),
         acts: vec![Act {
             id: "a1".into(),
             kind: "command".into(),
@@ -209,6 +210,7 @@ fn a_failed_newest_turn_offers_to_send_its_message_again() {
         context: None,
         shares: Vec::new(),
         images: Vec::new(),
+        documents: Vec::new(),
         acts: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
@@ -556,6 +558,7 @@ fn turn_contexts_include_steer_deltas_in_delivery_order() {
         context: None,
         shares: Vec::new(),
         images: Vec::new(),
+        documents: Vec::new(),
         acts: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),
@@ -574,6 +577,7 @@ fn turn_contexts_include_steer_deltas_in_delivery_order() {
             context: Some(delta_ctx.clone()),
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
         }],
         queued: Vec::new(),
     };
@@ -635,6 +639,7 @@ fn folded_acts_take_the_words_before_them_and_leave_what_the_person_said() {
         context: None,
         shares: Vec::new(),
         images: Vec::new(),
+        documents: Vec::new(),
     };
     let work = [
         agent::WorkPart::Said("First."),
@@ -795,6 +800,7 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
         context: None,
         shares: Vec::new(),
         images: Vec::new(),
+        documents: Vec::new(),
         acts: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),

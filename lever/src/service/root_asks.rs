@@ -667,6 +667,7 @@ impl Service {
                 from_surface: false,
                 attached_shares: None,
                 images: Vec::new(),
+                documents: Vec::new(),
             },
             log,
         )

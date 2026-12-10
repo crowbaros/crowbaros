@@ -15,7 +15,7 @@ use crate::actions::ActionPermission;
 use crate::discovery::SessionDiscoverer;
 use crate::harness::{
     EffortOption, EffortSelector, FirstTitleTiming, Harness, HarnessCapabilities, HarnessCommand, HarnessConfig,
-    HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError, ModelCatalog, PromptImage, TurnOutcome,
+    HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError, ModelCatalog, TurnOutcome,
 };
 use crate::keyring::Keyring;
 use crate::mcp::McpServerSpec;
@@ -514,6 +514,9 @@ impl Harness for ClaudeHarness {
             supports_load_session: false,
             supports_delete_session: false,
             supports_prompt_images: true,
+            supports_prompt_documents: true,
+            supports_embedded_context: false,
+            supports_resource_links: false,
             holds_prompt_during_subagent_request: false,
         }
     }
@@ -642,14 +645,21 @@ impl Harness for ClaudeHarness {
         turn: u64,
         session_id: &str,
         context: Option<&str>,
-        images: &[PromptImage],
+        attachments: crate::harness::PromptAttachments<'_>,
         text: &str,
     ) {
         self.stop_requested = false;
         self.main_stream_saw_text = false;
         self.active_turn = Some((turn, thread_id.to_string()));
         let msg_uuid = new_uuid_v4();
-        let line = user_message_line(session_id, &msg_uuid, context, images, text);
+        let line = user_message_line(
+            session_id,
+            &msg_uuid,
+            context,
+            attachments.images,
+            attachments.documents,
+            text,
+        );
         self.send_json(&line);
     }
 
@@ -666,7 +676,7 @@ impl Harness for ClaudeHarness {
         steer: u64,
         session_id: &str,
         context: Option<&str>,
-        images: &[PromptImage],
+        attachments: crate::harness::PromptAttachments<'_>,
         text: &str,
     ) {
         if !self.can_steer(session_id) {
@@ -682,7 +692,14 @@ impl Harness for ClaudeHarness {
             uuid: steer_uuid.clone(),
             cancel_sent: false,
         });
-        let line = user_message_line(session_id, &steer_uuid, context, images, text);
+        let line = user_message_line(
+            session_id,
+            &steer_uuid,
+            context,
+            attachments.images,
+            attachments.documents,
+            text,
+        );
         self.send_json(&line);
     }
 

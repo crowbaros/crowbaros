@@ -79,6 +79,8 @@ pub(super) struct WorkingTurn {
     pub(super) share_audits: Vec<ShareAudit>,
     /// Persisted user-attached images for this turn.
     pub(super) user_images: Vec<crowbar_protocol::lever::ImageAttachmentWire>,
+    /// Persisted user-attached documents for this turn.
+    pub(super) user_documents: Vec<crowbar_protocol::lever::DocumentAttachmentWire>,
     pub(super) cwd: String,
     pub(super) existing_session_id: Option<String>,
     pub(super) desired_model: Option<String>,
@@ -148,6 +150,8 @@ pub(super) struct PendingSteer {
     pub(super) share_images: Vec<AttachedShareImage>,
     /// Persisted user-attached images carried by this steer.
     pub(super) images: Vec<crowbar_protocol::lever::ImageAttachmentWire>,
+    /// Persisted user-attached documents carried by this steer.
+    pub(super) documents: Vec<crowbar_protocol::lever::DocumentAttachmentWire>,
     /// Sequenced snapshot to record in `last_sent_desktop_context` once the
     /// harness confirms it took this steer (`None` when unchanged or when
     /// overlapping steers make harness application order uncertain).
@@ -1359,6 +1363,7 @@ impl Service {
             share_images,
             share_audits,
             user_images,
+            user_documents,
             desired_effort,
             mode,
         ) = {
@@ -1374,6 +1379,7 @@ impl Service {
                 active.share_images.clone(),
                 active.share_audits.clone(),
                 active.user_images.clone(),
+                active.user_documents.clone(),
                 active.desired_effort.clone(),
                 active.mode.clone(),
             )
@@ -1438,6 +1444,29 @@ impl Service {
                 }
             }
         }
+        let mut resolved_documents = Vec::new();
+        if !user_documents.is_empty()
+            && let Some(att_dir) = self.recorded().attachments_dir(thread_id)
+        {
+            let supports_docs = self.thread_harness(thread_id).is_some_and(|h| {
+                let caps = h.capabilities();
+                caps.supports_prompt_documents || caps.supports_embedded_context || caps.supports_resource_links
+            });
+            for att in &user_documents {
+                if let Some(prompt_doc) = crate::attachments::load_prompt_document(&att_dir, att) {
+                    if supports_docs {
+                        resolved_documents.push(prompt_doc);
+                    } else {
+                        image_fallback_blocks.push(crate::attachments::format_attached_document_path(
+                            &prompt_doc.name,
+                            &prompt_doc.mime_type,
+                            prompt_doc.size,
+                            &prompt_doc.path,
+                        ));
+                    }
+                }
+            }
+        }
         let mut context_parts = Vec::new();
         if let Some(handoff) = &handoff_prompt {
             context_parts.push(handoff.as_str());
@@ -1460,7 +1489,10 @@ impl Service {
                 turn,
                 &session_id,
                 combined_context.as_deref(),
-                &resolved_images,
+                crate::harness::PromptAttachments {
+                    images: &resolved_images,
+                    documents: &resolved_documents,
+                },
                 &message,
             );
         }
@@ -1727,6 +1759,7 @@ impl Service {
                 share_images: Vec::new(),
                 share_audits: Vec::new(),
                 user_images: Vec::new(),
+                user_documents: Vec::new(),
                 cwd: meta.cwd,
                 existing_session_id: meta.harness_session_id,
                 desired_model: None,
@@ -1752,6 +1785,7 @@ impl Service {
                 context: None,
                 origin: Some(TurnOrigin::Harness),
                 images: Vec::new(),
+                documents: Vec::new(),
             }
             .into(),
         });

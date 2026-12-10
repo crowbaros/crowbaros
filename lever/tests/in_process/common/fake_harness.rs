@@ -32,6 +32,7 @@ pub(crate) enum RecordedCall {
         session_id: String,
         context: Option<String>,
         images: Vec<crowbar_lever::harness::PromptImage>,
+        documents: Vec<crowbar_lever::harness::PromptDocument>,
         text: String,
     },
     Steer {
@@ -40,6 +41,7 @@ pub(crate) enum RecordedCall {
         session_id: String,
         context: Option<String>,
         images: Vec<crowbar_lever::harness::PromptImage>,
+        documents: Vec<crowbar_lever::harness::PromptDocument>,
         text: String,
     },
     CancelSession {
@@ -530,6 +532,9 @@ impl Harness for FakeHarness {
             supports_load_session: self.initialized && caps.supports_load_session,
             supports_delete_session: self.initialized && caps.supports_delete_session,
             supports_prompt_images: self.initialized && caps.supports_prompt_images,
+            supports_prompt_documents: self.initialized && caps.supports_prompt_documents,
+            supports_embedded_context: self.initialized && caps.supports_embedded_context,
+            supports_resource_links: self.initialized && caps.supports_resource_links,
             holds_prompt_during_subagent_request: caps.holds_prompt_during_subagent_request,
         }
     }
@@ -674,7 +679,7 @@ impl Harness for FakeHarness {
         turn: u64,
         session_id: &str,
         context: Option<&str>,
-        images: &[crowbar_lever::harness::PromptImage],
+        attachments: crowbar_lever::harness::PromptAttachments<'_>,
         text: &str,
     ) {
         self.handle.inner.lock().unwrap().calls.push(RecordedCall::SendPrompt {
@@ -682,7 +687,8 @@ impl Harness for FakeHarness {
             turn,
             session_id: session_id.to_string(),
             context: context.map(str::to_string),
-            images: images.to_vec(),
+            images: attachments.images.to_vec(),
+            documents: attachments.documents.to_vec(),
             text: text.to_string(),
         });
     }
@@ -698,7 +704,7 @@ impl Harness for FakeHarness {
         steer: u64,
         session_id: &str,
         context: Option<&str>,
-        images: &[crowbar_lever::harness::PromptImage],
+        attachments: crowbar_lever::harness::PromptAttachments<'_>,
         text: &str,
     ) {
         let mut g = self.handle.inner.lock().unwrap();
@@ -711,7 +717,8 @@ impl Harness for FakeHarness {
             steer,
             session_id: session_id.to_string(),
             context: context.map(str::to_string),
-            images: images.to_vec(),
+            images: attachments.images.to_vec(),
+            documents: attachments.documents.to_vec(),
             text: text.to_string(),
         });
     }

@@ -7,9 +7,10 @@
 use super::wire::{RequestOutcome, error_outcome, error_outcome_for_request, to_wire};
 use crate::settings;
 use crowbar_protocol::lever::{
-    ClientRequest, ErrorCode, HarnessInstanceConfig, ImageAttachmentWire, LastPick, MAX_SEND_IMAGES, NewThreadStart,
-    SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
-    SecretValue, SendImage, SendShare, TitleModel,
+    ClientRequest, DocumentAttachmentWire, ErrorCode, HarnessInstanceConfig, ImageAttachmentWire, LastPick,
+    MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, NewThreadStart, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY,
+    SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SecretValue, SendDocument, SendImage, SendShare,
+    TitleModel,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -52,7 +53,9 @@ pub(super) struct SendRequest {
     pub(super) effort: Option<String>,
     pub(super) shares: Vec<SendShare>,
     pub(super) images: Vec<SendImage>,
+    pub(super) documents: Vec<SendDocument>,
     pub(super) pre_saved_images: Vec<ImageAttachmentWire>,
+    pub(super) pre_saved_documents: Vec<DocumentAttachmentWire>,
 }
 
 impl SendRequest {
@@ -69,16 +72,18 @@ impl SendRequest {
             effort: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
         });
         send(&frame).map_err(|outcome| *outcome)
     }
 
-    pub(super) fn to_thread_with_images(
+    pub(super) fn to_thread_with_attachments(
         thread: &str,
         text: &str,
         pre_saved_images: Vec<ImageAttachmentWire>,
+        pre_saved_documents: Vec<DocumentAttachmentWire>,
     ) -> Result<Self, RequestOutcome> {
-        if text.trim().is_empty() && pre_saved_images.is_empty() {
+        if text.trim().is_empty() && pre_saved_images.is_empty() && pre_saved_documents.is_empty() {
             return Err(error_outcome(
                 ErrorCode::InvalidRequest,
                 "Expected a non-empty string text field.",
@@ -94,7 +99,9 @@ impl SendRequest {
             effort: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
             pre_saved_images,
+            pre_saved_documents,
         })
     }
 }
@@ -111,6 +118,7 @@ impl From<SendRequest> for ClientRequest {
             effort: request.effort,
             shares: request.shares,
             images: request.images,
+            documents: request.documents,
         }
     }
 }
@@ -635,8 +643,9 @@ fn answer(value: &Value) -> Decoded<ClientRequest> {
 
 fn send(value: &Value) -> Decoded<SendRequest> {
     let images = send_images(value)?;
+    let documents = send_documents(value)?;
     let text = match value.get("text").and_then(Value::as_str) {
-        Some(s) if !s.trim().is_empty() || !images.is_empty() => s,
+        Some(s) if !s.trim().is_empty() || !images.is_empty() || !documents.is_empty() => s,
         _ => return refused("Expected a non-empty string text field."),
     };
     let thread = match value.get("thread") {
@@ -676,8 +685,26 @@ fn send(value: &Value) -> Decoded<SendRequest> {
         effort,
         shares,
         images,
+        documents,
         pre_saved_images: Vec::new(),
+        pre_saved_documents: Vec::new(),
     })
+}
+
+fn send_documents(value: &Value) -> Decoded<Vec<SendDocument>> {
+    let Some(raw) = value.get("documents") else {
+        return Ok(Vec::new());
+    };
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    let Ok(documents) = serde_json::from_value::<Vec<SendDocument>>(raw.clone()) else {
+        return refused("Expected documents to be a list of document objects.");
+    };
+    if documents.len() > MAX_SEND_DOCUMENTS {
+        return refused("Too many attached documents in one message.");
+    }
+    Ok(documents)
 }
 
 fn send_images(value: &Value) -> Decoded<Vec<SendImage>> {
@@ -736,7 +763,7 @@ mod tests {
     use super::{request, unread_frame_writes_settings, writes_settings};
     use crowbar_protocol::lever::{
         AddedModel, ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, LastPick,
-        NewThreadStart, SecretValue, SendImage, SendShare, TitleModel,
+        NewThreadStart, SecretValue, SendDocument, SendImage, SendShare, TitleModel,
     };
     use serde_json::json;
     use std::collections::{BTreeMap, BTreeSet};
@@ -813,6 +840,10 @@ mod tests {
                     data_base64: "iVBORw0KGgo=".into(),
                     label: some("Chromium"),
                 }],
+                documents: vec![SendDocument {
+                    path: "/tmp/notes.pdf".into(),
+                    name: some("notes.pdf"),
+                }],
             },
             ClientRequest::Send {
                 thread: None,
@@ -824,6 +855,7 @@ mod tests {
                 effort: None,
                 shares: Vec::new(),
                 images: Vec::new(),
+                documents: Vec::new(),
             },
             ClientRequest::ReadAttachment {
                 thread: thread(),

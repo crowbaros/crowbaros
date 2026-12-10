@@ -18,17 +18,18 @@ mod tests;
 
 pub(crate) use controller::{
     AgentController, AgentEffect, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, CopyWhat, FocusTarget,
-    PendingAskKind, PendingAskSnapshot, PendingQuestionSnapshot, QuoteSource, QuoteTarget, RootOp, ShareGrant,
-    ShareMenuKind, ShareScope, StagedImage, StagedQuote, ThreadAction, UnsentThreadDraft, VisualShareMode,
-    VisualShareTarget, WINDOW_APP_ID, YoloDuration, display_folder_path, join_project_place, validate_project_form,
+    IntakeContext, PendingAskKind, PendingAskSnapshot, PendingQuestionSnapshot, QuoteSource, QuoteTarget, RootOp,
+    ShareGrant, ShareMenuKind, ShareScope, StagedDocument, StagedImage, StagedQuote, ThreadAction, UnsentThreadDraft,
+    VisualShareMode, VisualShareTarget, WINDOW_APP_ID, YoloDuration, display_folder_path, join_project_place,
+    validate_project_form,
 };
 pub(crate) use state::AgentState;
 pub(crate) use transport::{CommandSender, start_from_env};
 pub(crate) use types::{
     Act, ActTone, ActionField, ActionRequest, AgentEvent, AnswerPart, ControlBounds, DEFAULT_MODES, DetailLine,
-    ImageAttachmentWire, MAX_SEND_IMAGES, Mark, Provider, Request, RequestView, RootSign, ShareAudit, ShareRequest,
-    Subagent, SubagentState, Turn, TurnState, WorkPart, act_display_status, action_request, format_act_detail,
-    format_context_summary, format_elapsed, format_share_audit_line, format_shares_summary,
+    DocumentAttachmentWire, ImageAttachmentWire, MAX_SEND_IMAGES, Mark, Provider, Request, RequestView, RootSign,
+    ShareAudit, ShareRequest, Subagent, SubagentState, Turn, TurnState, WorkPart, act_display_status, action_request,
+    format_act_detail, format_context_summary, format_elapsed, format_share_audit_line, format_shares_summary,
     fullscreen_mark_overlay_output, mode_name, providers, request_detail_lines, request_view, share_request_view,
     unix_now,
 };

@@ -227,12 +227,15 @@ impl AcpHarness {
         match serde_json::from_value::<InitializeResponse>(result) {
             Ok(resp) if resp.protocol_version == ProtocolVersion::V1 => {
                 self.initialized = true;
-                self.supports_load_session = resp.agent_capabilities.load_session;
-                self.supports_list_sessions = resp.agent_capabilities.session_capabilities.list.is_some();
-                self.supports_close_session = resp.agent_capabilities.session_capabilities.close.is_some();
-                self.supports_delete_session = resp.agent_capabilities.session_capabilities.delete.is_some();
-                self.supports_prompt_images = resp.agent_capabilities.prompt_capabilities.image;
-                self.supports_steering = self.dialect.steering_supported(resp.meta.as_ref());
+                self.caps = super::AcpCapabilities {
+                    load_session: resp.agent_capabilities.load_session,
+                    list_sessions: resp.agent_capabilities.session_capabilities.list.is_some(),
+                    close_session: resp.agent_capabilities.session_capabilities.close.is_some(),
+                    delete_session: resp.agent_capabilities.session_capabilities.delete.is_some(),
+                    prompt_images: resp.agent_capabilities.prompt_capabilities.image,
+                    embedded_context: resp.agent_capabilities.prompt_capabilities.embedded_context,
+                    steering: self.dialect.steering_supported(resp.meta.as_ref()),
+                };
                 self.dialect
                     .on_initialize(resp.agent_info.as_ref().map(|info| info.name.as_str()));
                 events.push(HarnessEvent::Initialized);
@@ -379,7 +382,7 @@ impl AcpHarness {
         } = ctx;
         self.loading_sessions.remove(&session_id);
         if epoch != self.current_session_gen(&thread_id) {
-            if self.supports_close_session {
+            if self.caps.close_session {
                 let close = CloseSessionRequest::new(SessionId::new(session_id));
                 let id = self.transport.send_request(AGENT_METHOD_NAMES.session_close, &close);
                 self.pending.insert(id, PendingRpc::CloseProbe);

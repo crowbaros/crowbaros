@@ -154,7 +154,12 @@ impl Service {
                 }),
                 None => None,
             };
-            let outcome = match SendRequest::to_thread_with_images(&thread_id, &queued.text, queued.images.clone()) {
+            let outcome = match SendRequest::to_thread_with_attachments(
+                &thread_id,
+                &queued.text,
+                queued.images.clone(),
+                queued.documents.clone(),
+            ) {
                 Ok(request) => self.send_message_with_shares(0, is_person, &request, true, effective_share, log),
                 Err(outcome) => outcome,
             };
@@ -845,6 +850,14 @@ impl Service {
         } else {
             Vec::new()
         };
+        let prepared_documents = if !request.documents.is_empty() {
+            match crate::attachments::prepare_send_documents(&request.documents) {
+                Ok(prepared) => prepared,
+                Err(err) => return error_outcome(ErrorCode::InvalidRequest, &err),
+            }
+        } else {
+            Vec::new()
+        };
 
         // Read keyring before begin_turn when spawning with sensitive_env so locked keyrings leave no orphaned thread (ADR 0062, #631).
         let thread_key = HarnessKey::Thread(target.thread_id.clone());
@@ -880,7 +893,18 @@ impl Service {
                 .first()
                 .and_then(|img| img.label.as_deref())
                 .or_else(|| request.pre_saved_images.first().and_then(|img| img.label.as_deref()))
-                .map_or_else(|| "Quoted image".to_string(), initial_title)
+                .or_else(|| prepared_documents.first().map(|doc| doc.name.as_str()))
+                .or_else(|| request.pre_saved_documents.first().map(|doc| doc.name.as_str()))
+                .map_or_else(
+                    || {
+                        if !prepared_documents.is_empty() || !request.pre_saved_documents.is_empty() {
+                            "Attached document".to_string()
+                        } else {
+                            "Quoted image".to_string()
+                        }
+                    },
+                    initial_title,
+                )
         } else {
             initial_title(parsed.text)
         };
@@ -921,6 +945,25 @@ impl Service {
         } else {
             request.pre_saved_images.clone()
         };
+        let turn_documents: Vec<crowbar_protocol::lever::DocumentAttachmentWire> = if !prepared_documents.is_empty() {
+            match self.recorded().attachments_dir(&target.thread_id) {
+                Some(dir) => match crate::attachments::save_document_attachments(&dir, &prepared_documents) {
+                    Ok(wires) => wires,
+                    Err(err) => {
+                        if !prepared_images.is_empty() {
+                            crate::attachments::remove_attachments(&dir, &turn_images);
+                        }
+                        store_failed(log, &err);
+                        let mut outcome = error_outcome(ErrorCode::StorageError, &err);
+                        outcome.broadcasts = broadcasts;
+                        return outcome;
+                    }
+                },
+                None => prepared_documents.iter().map(|doc| doc.to_wire(None)).collect(),
+            }
+        } else {
+            request.pre_saved_documents.clone()
+        };
         let turn = match self.record().turn_begun(
             &target.thread_id,
             thread,
@@ -930,10 +973,13 @@ impl Service {
         ) {
             Ok(turn) => turn,
             Err(err) => {
-                if !prepared_images.is_empty()
-                    && let Some(dir) = self.recorded().attachments_dir(&target.thread_id)
-                {
-                    crate::attachments::remove_attachments(&dir, &turn_images);
+                if let Some(dir) = self.recorded().attachments_dir(&target.thread_id) {
+                    if !prepared_images.is_empty() {
+                        crate::attachments::remove_attachments(&dir, &turn_images);
+                    }
+                    if !prepared_documents.is_empty() {
+                        crate::attachments::remove_document_attachments(&dir, &turn_documents);
+                    }
                 }
                 store_failed(log, &err);
                 let mut outcome = error_outcome(ErrorCode::StorageError, &err);
@@ -946,6 +992,11 @@ impl Service {
         {
             self.record().turn_images(&target.thread_id, turn, &json, log);
         }
+        if !turn_documents.is_empty()
+            && let Ok(json) = serde_json::to_string(&turn_documents)
+        {
+            self.record().turn_documents(&target.thread_id, turn, &json, log);
+        }
 
         let msg_event = WireEvent::Message {
             thread: target.thread_id.clone(),
@@ -954,6 +1005,7 @@ impl Service {
             context: None,
             origin: None,
             images: turn_images.clone(),
+            documents: turn_documents.clone(),
         }
         .into();
         if target.mode_changed {
@@ -1041,6 +1093,7 @@ impl Service {
                 share_images: attached.images,
                 share_audits: attached.audits,
                 user_images: turn_images,
+                user_documents: turn_documents,
                 cwd: target.cwd,
                 existing_session_id: target.existing_session_id,
                 desired_model: target.desired_model,

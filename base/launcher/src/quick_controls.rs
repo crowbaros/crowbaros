@@ -499,6 +499,10 @@ mod tests {
         fn power(&mut self, _act: PowerAct) -> Result<(), String> {
             Err("a quick control asks for no power act".into())
         }
+
+        fn pick_files(&mut self, _person: &Account, _multiple: bool) -> Result<Vec<String>, String> {
+            Err("a quick control opens no file picker".into())
+        }
     }
 
     fn alex() -> Account {

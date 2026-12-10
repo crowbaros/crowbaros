@@ -434,7 +434,9 @@ impl Render for GlobalQuotePopover {
             .size_full()
             .font_family("Manrope")
             .on_action(cx.listener(|this, _: &Close, w, cx| {
-                if this.target_menu_open {
+                if this.comment_input.read(cx).has_context_menu() {
+                    this.comment_input.update(cx, Composer::close_context_menu);
+                } else if this.target_menu_open {
                     this.target_menu_open = false;
                     w.focus(&this.comment_input.focus_handle(cx), cx);
                     cx.notify();
@@ -443,7 +445,9 @@ impl Render for GlobalQuotePopover {
                 }
             }))
             .on_action(cx.listener(|this, _: &crate::composer::Dismiss, w, cx| {
-                if this.target_menu_open {
+                if this.comment_input.read(cx).has_context_menu() {
+                    this.comment_input.update(cx, Composer::close_context_menu);
+                } else if this.target_menu_open {
                     this.target_menu_open = false;
                     w.focus(&this.comment_input.focus_handle(cx), cx);
                     cx.notify();
@@ -456,7 +460,9 @@ impl Render for GlobalQuotePopover {
                 let mods = event.keystroke.modifiers;
                 if key == "escape" {
                     cx.stop_propagation();
-                    if this.target_menu_open {
+                    if this.comment_input.read(cx).has_context_menu() {
+                        this.comment_input.update(cx, Composer::close_context_menu);
+                    } else if this.target_menu_open {
                         this.target_menu_open = false;
                         w.focus(&this.comment_input.focus_handle(cx), cx);
                         cx.notify();
@@ -715,6 +721,7 @@ pub(crate) fn handle_quote_gesture(model: &Entity<Model>, gesture: QuoteGesture,
                     gesture.title.clone()
                 },
                 data_base64: b64.to_string(),
+                source_path: None,
             },
             render,
         });
@@ -908,6 +915,7 @@ pub(crate) fn handle_quote_intake(model: &Entity<Model>, intake: QuoteIntake, cx
                 height: img.height,
                 label: img.label.clone(),
                 data_base64: img.png_base64.clone(),
+                source_path: None,
             },
             render: img.thumbnail.clone(),
         })

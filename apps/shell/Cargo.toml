@@ -30,7 +30,7 @@ async-channel = { workspace = true }
 base64 = { workspace = true }
 crowbar-theme = { path = "../../libs/crowbar-theme" }
 crowbar-ui = { path = "../../libs/crowbar-ui" }
-image = { workspace = true, features = ["png", "jpeg", "webp"] }
+image = { workspace = true, features = ["png", "jpeg", "webp", "gif"] }
 # Pure-Rust regex engine and grammars without themes (the drawer uses the desktop theme).
 syntect = { version = "=5.3.0", default-features = false, features = ["default-syntaxes", "parsing", "regex-fancy"] }
 

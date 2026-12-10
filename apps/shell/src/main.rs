@@ -12,6 +12,7 @@ mod channel;
 mod chrome;
 mod clipboard_picker;
 mod composer;
+mod composer_attachments;
 mod compositor;
 mod control_server;
 mod dock;

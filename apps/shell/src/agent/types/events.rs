@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use super::requests::{Request, ShareRequest};
 use super::turn::{Act, Note, Queued, Steer, Subagent, Turn};
 use super::{
-    CommandInfo, DesktopContext, DirListing, EffortInfo, ErrorCode, ImageAttachmentWire, InstancesSnapshot, LastPick,
-    NewThreadStart, Offer, SendImage, SendShare, ShareAudit, ThreadSummary, WaitWire,
+    CommandInfo, DesktopContext, DirListing, DocumentAttachmentWire, EffortInfo, ErrorCode, ImageAttachmentWire,
+    InstancesSnapshot, LastPick, NewThreadStart, Offer, SendDocument, SendImage, SendShare, ShareAudit, ThreadSummary,
+    WaitWire,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +98,7 @@ pub(crate) enum AgentEvent {
         from_harness: bool,
         from_wait: bool,
         images: Vec<ImageAttachmentWire>,
+        documents: Vec<DocumentAttachmentWire>,
     },
     Attachment {
         id: String,
@@ -307,6 +309,7 @@ pub(crate) enum AgentCommand {
         effort: Option<String>,
         shares: Vec<SendShare>,
         images: Vec<SendImage>,
+        documents: Vec<SendDocument>,
     },
     ReadAttachment {
         thread: String,

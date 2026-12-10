@@ -28,7 +28,7 @@ mod types;
 mod unfolded;
 
 use asks::{Asks, PendingQuestionState, QueuedAsk, active_ask_queue, active_structured_question};
-use composer::{Composer, collect_quote_images, draft_key};
+use composer::{Composer, collect_send_documents, collect_send_images, draft_key};
 pub(crate) use composer::{compose_message_with_quotes, reconcile_draft_on_sent};
 use desktop::Desktop;
 use fetches::CatalogFetches;
@@ -154,6 +154,34 @@ impl AgentController {
 
     pub(crate) fn current_use_share(&self) -> VisualShareMode {
         self.shares.current_use_share(&self.state)
+    }
+
+    /// Active attachment key (thread ID or unsent draft ID) and intake context snapshot
+    /// for clipboard paste / file-picker workers.
+    pub(crate) fn attachment_intake_context(&self) -> (String, IntakeContext) {
+        let key = self.composer.active_key(&self.state);
+        let quotes = self.composer.current_quotes(&self.state);
+        let draft_images = self.composer.current_images(&self.state);
+        let draft_docs = self.composer.current_documents(&self.state);
+        let existing_image_count = quotes.iter().map(|q| q.images.len()).sum::<usize>() + draft_images.len();
+        let existing_image_paths = draft_images.iter().filter_map(|img| img.source_path.clone()).collect();
+        let existing_document_paths = draft_docs.iter().map(|doc| doc.path.clone()).collect();
+        let mut existing_image_labels: Vec<String> = quotes
+            .iter()
+            .flat_map(|q| q.images.iter())
+            .filter_map(|img| img.label.clone())
+            .collect();
+        existing_image_labels.extend(draft_images.iter().filter_map(|img| img.label.clone()));
+        (
+            key,
+            IntakeContext {
+                existing_image_count,
+                existing_document_count: draft_docs.len(),
+                existing_image_paths,
+                existing_document_paths,
+                existing_image_labels,
+            },
+        )
     }
 
     /// Total staged quotes across all threads and unsent drafts (shown on the top-bar robot icon).

@@ -1,8 +1,10 @@
 //! Wire protocol constructors and parsers for Claude Code's bidirectional
 //! `stream-json` NDJSON stdio protocol (ADR 0064).
 
-use crate::harness::PromptImage;
+use crate::harness::{PromptDocument, PromptImage};
 use serde_json::{Map, Value, json};
+
+const CLAUDE_INLINE_PDF_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Builds a fresh RFC 4122 version-4 UUID from the OS randomness source.
 pub(crate) fn new_uuid_v4() -> String {
@@ -245,6 +247,7 @@ pub(crate) fn user_message_line(
     msg_uuid: &str,
     context: Option<&str>,
     images: &[PromptImage],
+    documents: &[PromptDocument],
     text: &str,
 ) -> Value {
     let mut content = Vec::new();
@@ -263,6 +266,33 @@ pub(crate) fn user_message_line(
                 "data": img.data_base64,
             }
         }));
+    }
+    for doc in documents {
+        if doc.mime_type == "application/pdf"
+            && doc.size <= CLAUDE_INLINE_PDF_MAX_BYTES
+            && let Ok(bytes) = crowbar_fs::read_regular_bounded(&doc.path, CLAUDE_INLINE_PDF_MAX_BYTES)
+            && !bytes.is_empty()
+        {
+            content.push(json!({
+                "type": "document",
+                "title": doc.name,
+                "source": {
+                    "type": "base64",
+                    "media_type": "application/pdf",
+                    "data": crate::fulcrum::encode_base64(&bytes),
+                }
+            }));
+        } else {
+            content.push(json!({
+                "type": "text",
+                "text": crate::attachments::format_attached_document_path(
+                    &doc.name,
+                    &doc.mime_type,
+                    doc.size,
+                    &doc.path,
+                ),
+            }));
+        }
     }
     content.push(json!({
         "type": "text",

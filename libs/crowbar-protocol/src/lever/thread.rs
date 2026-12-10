@@ -224,6 +224,12 @@ pub struct SubagentEventWire {
 /// Maximum number of images attached to one `send` request.
 pub const MAX_SEND_IMAGES: usize = 6;
 
+/// Maximum number of documents attached to one `send` request.
+pub const MAX_SEND_DOCUMENTS: usize = 6;
+
+/// Maximum byte size of a single attached document (25 MiB).
+pub const MAX_DOCUMENT_BYTES: u64 = 25 * 1024 * 1024;
+
 /// One image attached by the person to a `send` request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendImage {
@@ -231,6 +237,14 @@ pub struct SendImage {
     pub data_base64: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+}
+
+/// One local document attached by the person to a `send` request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendDocument {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// One persisted image attachment shown on a turn, steered message, or queued message.
@@ -244,6 +258,17 @@ pub struct ImageAttachmentWire {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail_base64: Option<String>,
+}
+
+/// One persisted document attachment shown on a turn, steered message, or queued message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentAttachmentWire {
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// A queued message on the wire (inside a turn or `queued` event).
@@ -265,6 +290,12 @@ pub struct QueuedWire {
         deserialize_with = "deserialize_lenient_vec"
     )]
     pub images: Vec<ImageAttachmentWire>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub documents: Vec<DocumentAttachmentWire>,
 }
 
 /// A steered message on the wire (inside a turn or `steered` event).
@@ -291,6 +322,12 @@ pub struct SteerWire {
         deserialize_with = "deserialize_lenient_vec"
     )]
     pub images: Vec<ImageAttachmentWire>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub documents: Vec<DocumentAttachmentWire>,
 }
 
 /// What stands between the words before an act and the words after it in a
@@ -334,6 +371,12 @@ pub struct TurnWire {
         deserialize_with = "deserialize_lenient_vec"
     )]
     pub images: Vec<ImageAttachmentWire>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub documents: Vec<DocumentAttachmentWire>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub acts: Vec<ActWire>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]

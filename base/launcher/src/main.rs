@@ -25,6 +25,7 @@
 mod accessibility_bus;
 mod app;
 mod entries;
+mod file_picker;
 mod person_state;
 mod quick_controls;
 mod session_bus;
@@ -36,8 +37,9 @@ use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
 use crowbar_ipc::line;
 use crowbar_person::account::PERSON_UID;
 use crowbar_protocol::launcher::{
-    BrightnessReply, Done, MAX_PERSON_REQUEST_BYTES, MAX_SHELL_REQUEST_BYTES, PersonRequest, Reply, Request,
-    SHELL_SOCKET, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved, WallpaperInfo, person_socket,
+    BrightnessReply, Done, MAX_LAUNCH_ARG_BYTES, MAX_PERSON_REQUEST_BYTES, MAX_SHELL_REQUEST_BYTES, PersonRequest,
+    PickedFiles, Reply, Request, SHELL_SOCKET, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved,
+    WallpaperInfo, person_socket,
 };
 use serde_json::Value;
 use std::io::{self, Read, Write};
@@ -46,6 +48,8 @@ use std::os::unix::net::UnixListener;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use sys::Account;
 
@@ -85,6 +89,8 @@ trait CommandRunner {
     /// Asks Base's root helper for a power act without waiting for the
     /// person's answer at Fulcrum's ask.
     fn power(&mut self, act: PowerAct) -> Result<(), String>;
+    /// Opens the desktop file picker portal on the person's session bus.
+    fn pick_files(&mut self, person: &Account, multiple: bool) -> Result<Vec<String>, String>;
 }
 
 struct SystemRunner;
@@ -105,6 +111,10 @@ impl CommandRunner for SystemRunner {
 
     fn power(&mut self, act: PowerAct) -> Result<(), String> {
         quick_controls::ask_root_helper(act)
+    }
+
+    fn pick_files(&mut self, person: &Account, multiple: bool) -> Result<Vec<String>, String> {
+        file_picker::pick_files_on_bus(&session_bus::address(person.uid), multiple)
     }
 }
 
@@ -191,6 +201,20 @@ fn dispatch(
             )?;
             Ok(done())
         }
+        Request::OpenFile { path } => {
+            let validated = validate_open_file_path(&path)?;
+            runner.launch(
+                app::app_command("/usr/bin/gio", person, &app::system_locale(Path::new(app::LOCALE)))
+                    .arg("open")
+                    .arg("--")
+                    .arg(validated),
+            )?;
+            Ok(done())
+        }
+        Request::PickFiles { multiple } => {
+            let paths = runner.pick_files(person, multiple)?;
+            Ok(Reply::Accepted(PickedFiles { paths }).to_value())
+        }
         Request::QuickStatus {} => Ok(quick_controls::quick_status(person, backlight_root, runner)),
         Request::SetVolume { percent } => quick_controls::set_volume(person, percent, runner),
         Request::StepVolume { delta } => quick_controls::step_volume(person, delta, runner),
@@ -210,8 +234,30 @@ fn dispatch(
     }
 }
 
+fn validate_open_file_path(raw: &str) -> Result<&Path, String> {
+    if raw.is_empty() {
+        return Err("File path must not be empty".into());
+    }
+    if raw.len() > MAX_LAUNCH_ARG_BYTES {
+        return Err("File path is too long".into());
+    }
+    if raw.contains('\0') {
+        return Err("File path must not contain a NUL byte".into());
+    }
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return Err("Only an absolute file path can be opened".into());
+    }
+    let meta = std::fs::metadata(path).map_err(|e| format!("Could not open file: {e}"))?;
+    if !meta.is_file() {
+        return Err("Only a regular file can be opened".into());
+    }
+    Ok(path)
+}
+
 /// The reply to one connection from a peer with this user ID. Only the
 /// shell's is read.
+#[cfg(test)]
 fn answer(
     peer: u32,
     shell_uid: u32,
@@ -225,15 +271,19 @@ fn answer(
             return Err("Only the shell may make a request".to_string());
         }
         let mut reader = std::io::BufReader::new(stream);
-        let line = line::read_buffered_request_line(&mut reader, MAX_SHELL_REQUEST_BYTES)?;
-        let raw: Value = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
-        if !raw.is_object() {
-            return Err("A request must be a JSON object".to_string());
-        }
-        let parsed: Request = serde_json::from_value(raw).map_err(|e| e.to_string())?;
+        let parsed = read_shell_request(&mut reader)?;
         dispatch(parsed, &mut reader, person, backlight_root, runner)
     })();
     reply.unwrap_or_else(refusal)
+}
+
+fn read_shell_request(reader: &mut std::io::BufReader<&mut impl Read>) -> Result<Request, String> {
+    let line = line::read_buffered_request_line(reader, MAX_SHELL_REQUEST_BYTES)?;
+    let raw: Value = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
+    if !raw.is_object() {
+        return Err("A request must be a JSON object".to_string());
+    }
+    serde_json::from_value(raw).map_err(|e| e.to_string())
 }
 
 /// The reply to one connection on the person's socket. Only the person's
@@ -260,12 +310,15 @@ fn answer_person(peer: u32, stream: &mut impl Read, person: &Account, runner: &m
     reply.unwrap_or_else(refusal)
 }
 
-/// Answers one connection on the launcher's shell socket.
+/// Answers one connection on the launcher's shell socket. Interactive
+/// `pick_files` requests run on a detached thread so other shell requests
+/// never block behind an open file chooser dialog.
 fn serve_one(
     listener: &UnixListener,
     shell_uid: u32,
     person: &Account,
     backlight_root: &Path,
+    picker_busy: &Arc<AtomicBool>,
     runner: &mut dyn CommandRunner,
 ) {
     let Ok((mut connection, _)) = listener.accept() else {
@@ -273,10 +326,50 @@ fn serve_one(
     };
     let _ = connection.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = connection.set_write_timeout(Some(Duration::from_secs(2)));
-    let reply = match sys::peer_uid(&connection) {
-        Ok(peer) => answer(peer, shell_uid, &mut connection, person, backlight_root, runner),
-        Err(error) => refusal(error),
+    let peer = match sys::peer_uid(&connection) {
+        Ok(peer) => peer,
+        Err(error) => {
+            let _ = connection.write_all(format!("{}\n", refusal(error)).as_bytes());
+            return;
+        }
     };
+    if peer != shell_uid {
+        let _ = connection.write_all(format!("{}\n", refusal("Only the shell may make a request")).as_bytes());
+        return;
+    }
+    let mut conn_ref = &mut connection;
+    let mut reader = std::io::BufReader::new(&mut conn_ref);
+    let parsed = match read_shell_request(&mut reader) {
+        Ok(req) => req,
+        Err(error) => {
+            drop(reader);
+            let _ = connection.write_all(format!("{}\n", refusal(error)).as_bytes());
+            return;
+        }
+    };
+    if let Request::PickFiles { multiple } = parsed {
+        drop(reader);
+        if picker_busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            let _ = connection.write_all(format!("{}\n", refusal("A file picker is already open")).as_bytes());
+            return;
+        }
+        let busy = Arc::clone(picker_busy);
+        let bus_address = session_bus::address(person.uid);
+        std::thread::spawn(move || {
+            let reply = match file_picker::pick_files_on_bus(&bus_address, multiple) {
+                Ok(paths) => Reply::Accepted(PickedFiles { paths }).to_value(),
+                Err(error) => refusal(error),
+            };
+            busy.store(false, Ordering::Release);
+            let _ = connection.write_all(format!("{reply}\n").as_bytes());
+        });
+        return;
+    }
+    let reply = dispatch(parsed, &mut reader, person, backlight_root, runner).unwrap_or_else(refusal);
+    drop(reader);
     let _ = connection.write_all(format!("{reply}\n").as_bytes());
 }
 
@@ -345,8 +438,9 @@ fn run(args: &[String]) -> Result<(), String> {
     });
     let mut runner = SystemRunner;
     let backlight = Path::new(quick_controls::BACKLIGHT_ROOT);
+    let picker_busy = Arc::new(AtomicBool::new(false));
     loop {
-        serve_one(&listener, shell.uid, &person, backlight, &mut runner);
+        serve_one(&listener, shell.uid, &person, backlight, &picker_busy, &mut runner);
     }
 }
 
@@ -511,6 +605,10 @@ mod tests {
         fn power(&mut self, act: PowerAct) -> Result<(), String> {
             self.powered.push(act);
             Ok(())
+        }
+
+        fn pick_files(&mut self, _person: &Account, _multiple: bool) -> Result<Vec<String>, String> {
+            Ok(vec!["/home/alex/spec.pdf".into()])
         }
     }
 
@@ -1017,11 +1115,13 @@ mod tests {
             stream.read_to_string(&mut reply).ok().map(|_| reply)
         });
         let mut runner = FakeRunner::new();
+        let picker_busy = Arc::new(AtomicBool::new(false));
         serve_one(
             &listener,
             crate::sys::uid() + 1,
             &person(home.path()),
             backlight.path(),
+            &picker_busy,
             &mut runner,
         );
         if let Some(reply) = asker.join().unwrap() {

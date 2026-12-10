@@ -222,6 +222,7 @@ impl Service {
                 effort,
                 shares,
                 images,
+                documents,
             } => {
                 let request = SendRequest {
                     thread,
@@ -233,7 +234,9 @@ impl Service {
                     effort,
                     shares,
                     images,
+                    documents,
                     pre_saved_images: Vec::new(),
+                    pre_saved_documents: Vec::new(),
                 };
                 let outcome = self.send_message(peer_id, is_person, &request, false, log);
                 // Only user-initiated sends lift a Stop wait hold; thread-originated sends do not (ADR 0058).

@@ -1,9 +1,13 @@
-//! Persisted image attachments sent by the person with a message or quote.
+//! Persisted image and document attachments sent by the person with a message or quote.
 
 use crate::fulcrum::{decode_base64, downscale_rgba_bilinear, encode_base64, encode_png_with};
-use crate::harness::PromptImage;
+use crate::harness::{PromptDocument, PromptImage};
 use crate::sys;
-use crowbar_protocol::lever::{ImageAttachmentWire, MAX_SEND_IMAGES, SendImage};
+use crowbar_fs::ReadError;
+use crowbar_protocol::lever::{
+    DocumentAttachmentWire, ImageAttachmentWire, MAX_DOCUMENT_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, SendDocument,
+    SendImage,
+};
 use std::fs::{self, OpenOptions};
 use std::io::{Cursor, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -302,6 +306,262 @@ pub(crate) fn format_attached_image_path(label: Option<&str>, mime_type: &str, p
     format!("[{desc} saved at {}]", path.display())
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct PreparedDocument {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) mime_type: String,
+    pub(crate) size: u64,
+    pub(crate) bytes: Vec<u8>,
+}
+
+impl PreparedDocument {
+    pub(crate) fn to_wire(&self, snapshot_path: Option<&Path>) -> DocumentAttachmentWire {
+        DocumentAttachmentWire {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            mime_type: self.mime_type.clone(),
+            size: self.size,
+            path: snapshot_path.map(|p| p.to_string_lossy().into_owned()),
+        }
+    }
+}
+
+fn sanitize_document_name(name: Option<&str>, path: &Path) -> String {
+    let raw = name
+        .and_then(|n| {
+            let trimmed = n.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        })
+        .or_else(|| path.file_name().and_then(|n| n.to_str()))
+        .unwrap_or("document");
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && *c != '/' && *c != '\\')
+        .take(MAX_LABEL_CHARS)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "document".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn safe_document_extension(name: &str) -> Option<String> {
+    let ext = Path::new(name).extension()?.to_str()?;
+    if (1..=16).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        Some(ext.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+pub(crate) fn document_snapshot_path(dir: &Path, id: &str, name: &str) -> Option<PathBuf> {
+    if !is_plain_attachment_id(id) {
+        return None;
+    }
+    let filename = match safe_document_extension(name) {
+        Some(ext) => format!("{id}.{ext}"),
+        None => id.to_string(),
+    };
+    Some(dir.join(filename))
+}
+
+fn detect_document_mime(name: &str, bytes: &[u8]) -> String {
+    let ext = safe_document_extension(name);
+    if bytes.starts_with(b"%PDF-") {
+        return "application/pdf".to_string();
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return "image/png".to_string();
+    }
+    if bytes.starts_with(b"\xFF\xD8\xFF") {
+        return "image/jpeg".to_string();
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return "image/webp".to_string();
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return "image/gif".to_string();
+    }
+    if bytes.starts_with(b"PK\x03\x04") {
+        return match ext.as_deref() {
+            Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            Some("odt") => "application/vnd.oasis.opendocument.text",
+            Some("ods") => "application/vnd.oasis.opendocument.spreadsheet",
+            Some("odp") => "application/vnd.oasis.opendocument.presentation",
+            Some("epub") => "application/epub+zip",
+            _ => "application/zip",
+        }
+        .to_string();
+    }
+    if bytes.starts_with(b"\x1F\x8B") {
+        return "application/gzip".to_string();
+    }
+    if let Some(ext) = ext.as_deref() {
+        let mapped = match ext {
+            "pdf" => Some("application/pdf"),
+            "md" | "markdown" => Some("text/markdown"),
+            "txt" | "log" | "env" | "cfg" | "conf" | "ini" => Some("text/plain"),
+            "json" | "jsonl" => Some("application/json"),
+            "csv" => Some("text/csv"),
+            "tsv" => Some("text/tab-separated-values"),
+            "html" | "htm" => Some("text/html"),
+            "xml" => Some("application/xml"),
+            "svg" => Some("image/svg+xml"),
+            "yaml" | "yml" => Some("application/yaml"),
+            "toml" => Some("application/toml"),
+            "rs" => Some("text/x-rust"),
+            "py" => Some("text/x-python"),
+            "js" | "mjs" | "cjs" => Some("text/javascript"),
+            "ts" | "tsx" => Some("text/typescript"),
+            "c" | "h" => Some("text/x-c"),
+            "cc" | "cpp" | "cxx" | "hpp" => Some("text/x-c++"),
+            "go" => Some("text/x-go"),
+            "java" => Some("text/x-java"),
+            "sh" | "bash" | "zsh" => Some("text/x-shellscript"),
+            "css" => Some("text/css"),
+            "sql" => Some("application/sql"),
+            "rtf" => Some("application/rtf"),
+            "doc" => Some("application/msword"),
+            "xls" => Some("application/vnd.ms-excel"),
+            "ppt" => Some("application/vnd.ms-powerpoint"),
+            "docx" => Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            "xlsx" => Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            "pptx" => Some("application/vnd.openxmlformats-officedocument.presentationml.presentation"),
+            "zip" => Some("application/zip"),
+            "tar" => Some("application/x-tar"),
+            "gz" => Some("application/gzip"),
+            "xz" => Some("application/x-xz"),
+            "zst" => Some("application/zstd"),
+            "7z" => Some("application/x-7z-compressed"),
+            "wasm" => Some("application/wasm"),
+            _ => None,
+        };
+        if let Some(mime) = mapped {
+            return mime.to_string();
+        }
+    }
+    if !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok() {
+        "text/plain".to_string()
+    } else {
+        "application/octet-stream".to_string()
+    }
+}
+
+pub(crate) fn prepare_send_documents(documents: &[SendDocument]) -> Result<Vec<PreparedDocument>, String> {
+    if documents.len() > MAX_SEND_DOCUMENTS {
+        return Err(format!(
+            "At most {MAX_SEND_DOCUMENTS} documents may be attached to one message."
+        ));
+    }
+    let mut out = Vec::with_capacity(documents.len());
+    for doc in documents {
+        if doc.path.is_empty() || doc.path.contains('\0') {
+            return Err("Attached document path is invalid.".into());
+        }
+        let path = Path::new(&doc.path);
+        if !path.is_absolute() {
+            return Err("Attached document path must be absolute.".into());
+        }
+        let bytes = crowbar_fs::read_regular_bounded(path, MAX_DOCUMENT_BYTES).map_err(|err| match err {
+            ReadError::TooLarge { .. } => "Attached document exceeds the 25 MiB size limit.".to_string(),
+            ReadError::NotRegularFile => format!("Attached path '{}' is not a regular file.", path.display()),
+            ReadError::NotFound(_) => format!("Attached document '{}' was not found.", path.display()),
+            ReadError::PermissionDenied(_) => format!("Permission denied reading '{}'.", path.display()),
+            ReadError::Io(e) => format!("Could not read attached document '{}': {e}", path.display()),
+        })?;
+        let name = sanitize_document_name(doc.name.as_deref(), path);
+        let mime_type = detect_document_mime(&name, &bytes);
+        let size = bytes.len() as u64;
+        out.push(PreparedDocument {
+            id: format!("doc-{}", sys::random_hex(6)),
+            name,
+            mime_type,
+            size,
+            bytes,
+        });
+    }
+    Ok(out)
+}
+
+pub(crate) fn save_document_attachments(
+    dir: &Path,
+    documents: &[PreparedDocument],
+) -> Result<Vec<DocumentAttachmentWire>, String> {
+    if documents.is_empty() {
+        return Ok(Vec::new());
+    }
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("could not create attachments directory {}: {e}", dir.display()))?;
+    let mut written_paths = Vec::with_capacity(documents.len());
+    let mut wires = Vec::with_capacity(documents.len());
+    for doc in documents {
+        let Some(path) = document_snapshot_path(dir, &doc.id, &doc.name) else {
+            for written in &written_paths {
+                let _ = fs::remove_file(written);
+            }
+            return Err("Invalid attachment id.".into());
+        };
+        let tmp = dir.join(format!(".{}.tmp", doc.id));
+        let write_result = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .and_then(|mut file| {
+                file.write_all(&doc.bytes)?;
+                file.flush()
+            })
+            .and_then(|()| fs::rename(&tmp, &path));
+        if let Err(e) = write_result {
+            let _ = fs::remove_file(&tmp);
+            for written in &written_paths {
+                let _ = fs::remove_file(written);
+            }
+            return Err(format!("could not write document attachment {}: {e}", path.display()));
+        }
+        wires.push(doc.to_wire(Some(&path)));
+        written_paths.push(path);
+    }
+    Ok(wires)
+}
+
+pub(crate) fn remove_document_attachments(dir: &Path, documents: &[DocumentAttachmentWire]) {
+    for doc in documents {
+        if let Some(path) = document_snapshot_path(dir, &doc.id, &doc.name) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+pub(crate) fn load_prompt_document(dir: &Path, doc: &DocumentAttachmentWire) -> Option<PromptDocument> {
+    let path = document_snapshot_path(dir, &doc.id, &doc.name)?;
+    if !path.is_file() {
+        return None;
+    }
+    Some(PromptDocument {
+        name: doc.name.clone(),
+        mime_type: doc.mime_type.clone(),
+        size: doc.size,
+        path,
+    })
+}
+
+pub(crate) fn format_attached_document_path(name: &str, mime_type: &str, size: u64, path: &Path) -> String {
+    format!(
+        "[Attached document ({name}, {mime_type}, {size} bytes) saved at {}]",
+        path.display()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,5 +645,106 @@ mod tests {
             }])
             .is_err()
         );
+    }
+
+    #[test]
+    fn prepares_snapshots_and_cleans_up_documents_of_any_type() {
+        let base = std::env::temp_dir().join(format!("crowbar-doc-test-{}", sys::random_hex(4)));
+        let src_dir = base.join("src");
+        let att_dir = base.join("att");
+        fs::create_dir_all(&src_dir).unwrap();
+
+        let pdf_path = src_dir.join("Quarterly Report.pdf");
+        fs::write(&pdf_path, b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n").unwrap();
+        let md_path = src_dir.join("notes.md");
+        fs::write(&md_path, b"# Notes\nHello\n").unwrap();
+        let custom_text = src_dir.join("weird.customext");
+        fs::write(&custom_text, b"plain utf-8 text without known extension").unwrap();
+        let custom_bin = src_dir.join("blob.binext");
+        fs::write(&custom_bin, [0x00, 0xFF, 0x10, 0x80]).unwrap();
+
+        let prepared = prepare_send_documents(&[
+            SendDocument {
+                path: pdf_path.to_string_lossy().into_owned(),
+                name: None,
+            },
+            SendDocument {
+                path: md_path.to_string_lossy().into_owned(),
+                name: Some("custom-notes.md".into()),
+            },
+            SendDocument {
+                path: custom_text.to_string_lossy().into_owned(),
+                name: None,
+            },
+            SendDocument {
+                path: custom_bin.to_string_lossy().into_owned(),
+                name: None,
+            },
+        ])
+        .unwrap();
+
+        assert_eq!(prepared.len(), 4);
+        assert_eq!(prepared[0].name, "Quarterly Report.pdf");
+        assert_eq!(prepared[0].mime_type, "application/pdf");
+        assert_eq!(prepared[1].name, "custom-notes.md");
+        assert_eq!(prepared[1].mime_type, "text/markdown");
+        assert_eq!(prepared[2].name, "weird.customext");
+        assert_eq!(prepared[2].mime_type, "text/plain");
+        assert_eq!(prepared[3].name, "blob.binext");
+        assert_eq!(prepared[3].mime_type, "application/octet-stream");
+
+        let wires = save_document_attachments(&att_dir, &prepared).unwrap();
+        assert_eq!(wires.len(), 4);
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(fs::metadata(&att_dir).unwrap().permissions().mode() & 0o777, 0o700);
+        for wire in &wires {
+            let snap = PathBuf::from(wire.path.as_deref().unwrap());
+            assert!(snap.is_file());
+            assert_eq!(fs::metadata(&snap).unwrap().permissions().mode() & 0o777, 0o600);
+            let loaded = load_prompt_document(&att_dir, wire).unwrap();
+            assert_eq!(loaded.name, wire.name);
+            assert_eq!(loaded.mime_type, wire.mime_type);
+            assert_eq!(loaded.size, wire.size);
+            assert_eq!(loaded.path, snap);
+        }
+
+        remove_document_attachments(&att_dir, &wires);
+        for wire in &wires {
+            let snap = PathBuf::from(wire.path.as_deref().unwrap());
+            assert!(!snap.exists());
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rejects_non_regular_missing_or_too_many_documents() {
+        let base = std::env::temp_dir().join(format!("crowbar-doc-err-{}", sys::random_hex(4)));
+        let subdir = base.join("folder");
+        fs::create_dir_all(&subdir).unwrap();
+        let file = base.join("ok.txt");
+        fs::write(&file, b"ok").unwrap();
+
+        assert!(
+            prepare_send_documents(&[SendDocument {
+                path: subdir.to_string_lossy().into_owned(),
+                name: None,
+            }])
+            .is_err()
+        );
+        assert!(
+            prepare_send_documents(&[SendDocument {
+                path: base.join("missing.txt").to_string_lossy().into_owned(),
+                name: None,
+            }])
+            .is_err()
+        );
+        let too_many: Vec<SendDocument> = (0..=MAX_SEND_DOCUMENTS)
+            .map(|_| SendDocument {
+                path: file.to_string_lossy().into_owned(),
+                name: None,
+            })
+            .collect();
+        assert!(prepare_send_documents(&too_many).is_err());
+        let _ = fs::remove_dir_all(&base);
     }
 }

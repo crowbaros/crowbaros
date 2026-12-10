@@ -456,6 +456,7 @@ fn mark_transitions_and_drawer_lifecycle_emit_overlay_keyboard_and_reset_ephemer
         from_harness: false,
         from_wait: false,
         images: Vec::new(),
+        documents: Vec::new(),
     });
     assert_eq!(ctrl.state().mark(), Mark::Working);
     assert!(effects.contains(&AgentEffect::LogMarkChange {
@@ -592,6 +593,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             context: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
             notes: Vec::new(),
@@ -1312,6 +1314,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             context: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
             acts: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
@@ -1903,6 +1906,7 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             context: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
             acts: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
@@ -2048,6 +2052,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
             context: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
             acts: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
@@ -2330,6 +2335,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
             context: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
             acts: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
@@ -2630,6 +2636,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         from_harness: false,
         from_wait: false,
         images: Vec::new(),
+        documents: Vec::new(),
         context: None,
     });
     assert!(
@@ -2874,6 +2881,7 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
             text: "already queued".into(),
             state: "queued".into(),
             images: Vec::new(),
+            documents: Vec::new(),
         },
     });
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickUseShare {
@@ -3244,6 +3252,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             context: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
             acts: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
@@ -4706,6 +4715,7 @@ fn answering_structured_question_emits_answer_question_command() {
             context: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
             notes: Vec::new(),
@@ -4803,6 +4813,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
             context: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
             notes: Vec::new(),
@@ -5003,6 +5014,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             context: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
             notes: Vec::new(),
@@ -5224,6 +5236,7 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
                 context: None,
                 shares: Vec::new(),
                 images: Vec::new(),
+                documents: Vec::new(),
                 answer: String::new(),
                 acts: Vec::new(),
                 notes: Vec::new(),
@@ -5406,6 +5419,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
             context: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
             notes: Vec::new(),
@@ -6450,6 +6464,7 @@ fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_send
         height: 3,
         label: Some("screenshot.png".into()),
         data_base64: "iVBORw0KGgo=".into(),
+        source_path: None,
     };
 
     let _ = ctrl.handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
@@ -6551,6 +6566,7 @@ fn global_quotes_assign_unique_image_ids_refuse_over_six_images_guard_deleted_th
         height: 4,
         label: None,
         data_base64: b64.into(),
+        source_path: None,
     };
 
     for idx in 0..7 {
@@ -6689,4 +6705,177 @@ fn add_quote_on_blank_new_thread_stages_under_active_unsent_draft() {
     assert_eq!(snap.staged_quotes.len(), 1);
     assert_eq!(snap.unsent_threads.len(), 1);
     assert_eq!(snap.staged_quotes[0].preview, "excerpt");
+}
+
+#[test]
+fn composer_attachments_persist_per_thread_and_unsent_draft_reconcile_on_send_and_open_document() {
+    use super::controller::{StagedDocument, StagedImage};
+
+    let mut ctrl = controller_with_two_threads();
+    let (t1_key, _) = ctrl.attachment_intake_context();
+    assert_eq!(t1_key, "t-1");
+
+    let sample_img = |label: &str, path: Option<&str>| StagedImage {
+        id: 0,
+        mime_type: "image/png".into(),
+        width: 10,
+        height: 10,
+        label: Some(label.into()),
+        data_base64: "iVBORw0KGgo=".into(),
+        source_path: path.map(str::to_string),
+    };
+    let sample_doc = |name: &str, path: &str| StagedDocument {
+        id: 0,
+        name: name.into(),
+        path: path.into(),
+        size: Some(128),
+    };
+
+    let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
+        target_key: t1_key.clone(),
+        images: vec![sample_img("shot.png", Some("/tmp/shot.png"))],
+        documents: vec![sample_doc("spec.pdf", "/tmp/spec.pdf")],
+        notice: Some("Skipped 1 folder.".into()),
+    });
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.staged_images.len(), 1);
+    assert_eq!(snap.staged_documents.len(), 1);
+    assert_eq!(snap.attachment_notice.as_deref(), Some("Skipped 1 folder."));
+    assert!(snap.draft_threads.contains("t-1"));
+
+    let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
+        target_key: t1_key.clone(),
+        images: vec![sample_img("shot.png", Some("/tmp/shot.png"))],
+        documents: vec![sample_doc("spec.pdf", "/tmp/spec.pdf")],
+        notice: None,
+    });
+    assert_eq!(ctrl.render_snapshot().staged_images.len(), 1);
+    assert_eq!(ctrl.render_snapshot().staged_documents.len(), 1);
+
+    let _ = ctrl.handle_intent(AgentIntent::DismissAttachmentNotice);
+    assert!(ctrl.render_snapshot().attachment_notice.is_none());
+
+    let _ = act(&mut ctrl, ThreadAction::New);
+    let (draft_key, _) = ctrl.attachment_intake_context();
+    let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
+        target_key: draft_key,
+        images: Vec::new(),
+        documents: vec![sample_doc("notes.md", "/tmp/notes.md")],
+        notice: None,
+    });
+    let new_snap = ctrl.render_snapshot();
+    assert_eq!(new_snap.staged_documents.len(), 1);
+    assert_eq!(new_snap.unsent_threads.len(), 1);
+    assert_eq!(new_snap.unsent_threads[0].title(), "notes.md");
+
+    let send_effects = ctrl.handle_intent(AgentIntent::Enter);
+    let sent = send_effects.iter().find_map(|e| match e {
+        AgentEffect::SendLeverCommand(AgentCommand::Send { text, documents, .. }) => {
+            Some((text.clone(), documents.clone()))
+        }
+        _ => None,
+    });
+    let (sent_text, sent_docs) = sent.expect("document-only Send emitted");
+    assert!(sent_text.is_empty());
+    assert_eq!(sent_docs.len(), 1);
+    assert_eq!(sent_docs[0].path, "/tmp/notes.md");
+    assert_eq!(sent_docs[0].name.as_deref(), Some("notes.md"));
+
+    let _ = ctrl.handle_event(AgentEvent::Error {
+        code: "bad_request".into(),
+        message: "try again".into(),
+        request: None,
+    });
+    assert_eq!(ctrl.render_snapshot().staged_documents.len(), 1);
+
+    let _ = ctrl.handle_intent(AgentIntent::Enter);
+    let (in_flight_key, _) = ctrl.attachment_intake_context();
+    let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
+        target_key: in_flight_key,
+        images: Vec::new(),
+        documents: vec![sample_doc("follow.txt", "/tmp/follow.txt")],
+        notice: None,
+    });
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-3".into(),
+        turn: 1,
+    });
+    let after_sent = ctrl.render_snapshot();
+    assert_eq!(after_sent.staged_documents.len(), 1);
+    assert_eq!(after_sent.staged_documents[0].name, "follow.txt");
+
+    let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        thread: "t-1".into(),
+        title: "First".into(),
+        cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: false,
+        turns: Vec::new(),
+    }));
+    let restored = ctrl.render_snapshot();
+    assert_eq!(restored.staged_images.len(), 1);
+    assert_eq!(restored.staged_documents.len(), 1);
+
+    let open_effects = ctrl.handle_intent(AgentIntent::OpenDocument("/tmp/spec.pdf".into()));
+    assert!(
+        open_effects
+            .iter()
+            .any(|e| matches!(e, AgentEffect::OpenFile(p) if p == "/tmp/spec.pdf"))
+    );
+
+    let _ = ctrl.handle_intent(AgentIntent::ClearAttachments);
+    let cleared = ctrl.render_snapshot();
+    assert!(cleared.staged_images.is_empty());
+    assert!(cleared.staged_documents.is_empty());
+}
+
+#[test]
+fn composer_attachments_enforce_combined_six_image_and_six_document_caps() {
+    use super::controller::{GlobalQuoteInput, QuoteTarget, StagedDocument, StagedImage};
+
+    let mut ctrl = controller_with_two_threads();
+    let make_img = |label: &str| StagedImage {
+        id: 0,
+        mime_type: "image/png".into(),
+        width: 4,
+        height: 4,
+        label: Some(label.into()),
+        data_base64: "iVBORw0KGgo=".into(),
+        source_path: None,
+    };
+
+    for idx in 0..4 {
+        let _ = ctrl.handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
+            target: QuoteTarget::Thread("t-1".into()),
+            preview: String::new(),
+            markdown: String::new(),
+            is_code: false,
+            code_language: None,
+            comment: format!("q{idx}"),
+            source: None,
+            images: vec![make_img(&format!("q{idx}.png"))],
+        })));
+    }
+    let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
+        target_key: "t-1".into(),
+        images: vec![make_img("c1.png"), make_img("c2.png"), make_img("c3.png")],
+        documents: (0..8)
+            .map(|idx| StagedDocument {
+                id: 0,
+                name: format!("d{idx}.txt"),
+                path: format!("/tmp/d{idx}.txt"),
+                size: Some(10),
+            })
+            .collect(),
+        notice: None,
+    });
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.staged_images.len(), 2);
+    assert_eq!(snap.staged_documents.len(), 6);
+    assert!(snap.attachment_notice.is_some());
 }

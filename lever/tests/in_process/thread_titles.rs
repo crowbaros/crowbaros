@@ -31,6 +31,9 @@ fn capabilities() -> HarnessCapabilities {
         supports_load_session: true,
         supports_delete_session: true,
         supports_prompt_images: false,
+        supports_prompt_documents: false,
+        supports_embedded_context: false,
+        supports_resource_links: false,
         holds_prompt_during_subagent_request: true,
     }
 }

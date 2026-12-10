@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-use super::composer::{draft_key, reconcile_quotes_on_sent};
+use super::composer::{
+    draft_key, reconcile_quotes_on_sent, reconcile_staged_documents_on_sent, reconcile_staged_images_on_sent,
+};
 use super::{
     AgentController, AgentEffect, AgentIntent, FocusTarget, ProjectFormState, RootOp, ThreadAction,
     reconcile_draft_on_sent,
@@ -148,6 +150,8 @@ impl AgentController {
             self.asks.take_pending_question(&mut self.composer.drafts, true);
             self.composer.submitted = None;
             self.composer.submitted_quotes = None;
+            self.composer.submitted_images = None;
+            self.composer.submitted_documents = None;
             self.shares.disconnected(&self.state, &mut effects);
         }
 
@@ -159,12 +163,24 @@ impl AgentController {
             self.shares.sent(&self.state, &mut effects);
             let new_key = draft_key(&self.state);
             let submitted_quotes = self.composer.submitted_quotes.take();
+            let submitted_images = self.composer.submitted_images.take();
+            let submitted_documents = self.composer.submitted_documents.take();
             if let Some((key, submitted_text)) = self.composer.submitted.take() {
-                let sent_ids = submitted_quotes
+                let sent_quote_ids = submitted_quotes
                     .as_ref()
                     .filter(|(q_key, _)| q_key == &key)
                     .map_or(&[][..], |(_, ids)| ids.as_slice());
-                reconcile_quotes_on_sent(&mut self.composer.quotes, &key, &new_key, sent_ids);
+                reconcile_quotes_on_sent(&mut self.composer.quotes, &key, &new_key, sent_quote_ids);
+                let sent_image_ids = submitted_images
+                    .as_ref()
+                    .filter(|(i_key, _)| i_key == &key)
+                    .map_or(&[][..], |(_, ids)| ids.as_slice());
+                reconcile_staged_images_on_sent(&mut self.composer.attached_images, &key, &new_key, sent_image_ids);
+                let sent_doc_ids = submitted_documents
+                    .as_ref()
+                    .filter(|(d_key, _)| d_key == &key)
+                    .map_or(&[][..], |(_, ids)| ids.as_slice());
+                reconcile_staged_documents_on_sent(&mut self.composer.attached_documents, &key, &new_key, sent_doc_ids);
                 let open_input = self.drawer_up.then_some(self.composer.current_draft.as_str());
                 if let Some(next) =
                     reconcile_draft_on_sent(&mut self.composer.drafts, &key, &new_key, &submitted_text, open_input)
@@ -175,8 +191,21 @@ impl AgentController {
                 }
                 self.composer.finish_sent_unsent(&key, &new_key);
                 effects.push(AgentEffect::RefreshWindows);
-            } else if let Some((key, sent_ids)) = submitted_quotes {
-                reconcile_quotes_on_sent(&mut self.composer.quotes, &key, &new_key, &sent_ids);
+            } else {
+                if let Some((key, sent_ids)) = submitted_quotes {
+                    reconcile_quotes_on_sent(&mut self.composer.quotes, &key, &new_key, &sent_ids);
+                }
+                if let Some((key, sent_ids)) = submitted_images {
+                    reconcile_staged_images_on_sent(&mut self.composer.attached_images, &key, &new_key, &sent_ids);
+                }
+                if let Some((key, sent_ids)) = submitted_documents {
+                    reconcile_staged_documents_on_sent(
+                        &mut self.composer.attached_documents,
+                        &key,
+                        &new_key,
+                        &sent_ids,
+                    );
+                }
             }
             if self.drawer_up {
                 effects.push(AgentEffect::ScrollToBottomIfNearBottom);
@@ -528,6 +557,8 @@ impl AgentController {
                 self.state.mark_hands_stopped();
                 self.composer.submitted = None;
                 self.composer.submitted_quotes = None;
+                self.composer.submitted_images = None;
+                self.composer.submitted_documents = None;
                 self.shares.restore_unsent_picks();
                 self.shares.revoke_unsent_shares(&self.state, &mut effects);
                 self.state.share_grant_failed(None, message);
@@ -619,6 +650,55 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
+            AgentIntent::StageAttachments {
+                target_key,
+                images,
+                documents,
+                notice,
+            } => {
+                if self
+                    .composer
+                    .stage_attachments(&self.state, &target_key, images, documents, notice)
+                {
+                    self.state.clear_error();
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::RefreshWindows);
+                    if self.drawer_up {
+                        effects.push(AgentEffect::NotifyDrawer);
+                    }
+                }
+            }
+            AgentIntent::RemoveStagedImage(id) => {
+                if self.composer.remove_staged_image(&self.state, id) {
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::RefreshWindows);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
+            AgentIntent::RemoveStagedDocument(id) => {
+                if self.composer.remove_staged_document(&self.state, id) {
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::RefreshWindows);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
+            AgentIntent::ClearAttachments => {
+                if self.composer.clear_attachments(&self.state) {
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::RefreshWindows);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
+            AgentIntent::DismissAttachmentNotice => {
+                if self.composer.attachment_notice.take().is_some() {
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
+            AgentIntent::OpenDocument(path) => {
+                if !path.is_empty() {
+                    effects.push(AgentEffect::OpenFile(path));
+                }
+            }
             AgentIntent::ModelPickerFreeModels(enabled) => {
                 self.set_composer_text("", &mut effects);
                 if !self.apply_action(ThreadAction::ChooseFreeModels(enabled), &mut effects) {
@@ -660,6 +740,8 @@ impl AgentController {
     fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
         self.composer.drafts.remove(thread);
         self.composer.quotes.remove(thread);
+        self.composer.attached_images.remove(thread);
+        self.composer.attached_documents.remove(thread);
         if self.composer.sticky_quote_target.as_deref() == Some(thread) {
             self.composer.sticky_quote_target = None;
         }

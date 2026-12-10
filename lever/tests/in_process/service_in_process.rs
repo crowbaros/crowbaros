@@ -40,6 +40,9 @@ fn full_capabilities() -> HarnessCapabilities {
         supports_load_session: true,
         supports_delete_session: true,
         supports_prompt_images: false,
+        supports_prompt_documents: false,
+        supports_embedded_context: false,
+        supports_resource_links: false,
         holds_prompt_during_subagent_request: true,
     }
 }
@@ -13009,5 +13012,232 @@ fn in_process_non_vision_image_fallback_and_unqueue_cleans_disk() {
         1,
         "unqueuing removes the unqueued message's attachment file"
     );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn in_process_document_attachments_persist_steer_and_clean_up_on_delete() {
+    let dir = TempDir::new();
+    let src_dir = dir.0.join("src-docs");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let pdf_path = src_dir.join("design.pdf");
+    std::fs::write(&pdf_path, b"%PDF-1.7\ndesign spec\n").unwrap();
+    let csv_path = src_dir.join("metrics.csv");
+    std::fs::write(&csv_path, b"a,b\n1,2\n").unwrap();
+
+    let mut caps = full_capabilities();
+    caps.supports_prompt_documents = true;
+    caps.supports_steering = true;
+    let (mut svc, handle, mut log, _) = build_service(&dir, caps, None);
+
+    let out = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({
+            "op": "send",
+            "text": "",
+            "documents": [{
+                "path": pdf_path.to_string_lossy(),
+                "name": "design.pdf",
+            }]
+        }),
+        &mut log,
+    );
+    let reply = out.reply.unwrap();
+    assert_eq!(reply["reply"], "sent", "{reply}");
+    let thread_id = reply["thread"].as_str().unwrap().to_string();
+
+    let msg_event = out
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "message")
+        .expect("message broadcast");
+    let broadcast_docs = msg_event.message["documents"].as_array().expect("documents array");
+    assert_eq!(broadcast_docs.len(), 1);
+    assert_eq!(broadcast_docs[0]["name"], "design.pdf");
+    assert_eq!(broadcast_docs[0]["mime_type"], "application/pdf");
+    let snap_path = std::path::PathBuf::from(broadcast_docs[0]["path"].as_str().expect("snapshot path"));
+    assert!(snap_path.is_file());
+
+    std::fs::remove_file(&pdf_path).unwrap();
+
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread_id, "s-doc", "ask-first");
+
+    let calls = handle.take_calls();
+    assert!(calls.iter().any(|c| matches!(
+        c,
+        RecordedCall::SendPrompt { thread_id: tid, documents, .. }
+            if tid == &thread_id
+                && documents.len() == 1
+                && documents[0].name == "design.pdf"
+                && documents[0].mime_type == "application/pdf"
+                && documents[0].path == snap_path
+    )));
+
+    let steer_out = svc.handle_request(
+        2,
+        true,
+        false,
+        &json!({
+            "op": "send",
+            "thread": thread_id,
+            "text": "also check metrics",
+            "documents": [{
+                "path": csv_path.to_string_lossy(),
+            }]
+        }),
+        &mut log,
+    );
+    assert!(steer_out.reply.is_none());
+    let steer_calls = handle.take_calls();
+    let steer_id = steer_calls
+        .iter()
+        .find_map(|c| match c {
+            RecordedCall::Steer {
+                thread_id: tid,
+                steer,
+                documents,
+                ..
+            } if tid == &thread_id && documents.len() == 1 && documents[0].name == "metrics.csv" => Some(*steer),
+            _ => None,
+        })
+        .expect("steer call with document");
+
+    handle.push_event(HarnessEvent::SteerAnswered {
+        steer: steer_id,
+        taken: Ok(()),
+    });
+    let steer_effects = svc.on_harness_readable(&mut log);
+    assert!(steer_effects.replies.iter().any(|r| r.message["reply"] == "steered"));
+    assert!(steer_effects.broadcasts.iter().any(|b| {
+        b.message["event"] == "steered"
+            && b.message["documents"]
+                .as_array()
+                .is_some_and(|docs| docs.len() == 1 && docs[0]["name"] == "metrics.csv")
+    }));
+
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread_id.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    svc.on_harness_readable(&mut log);
+
+    let resumed = svc
+        .handle_request(
+            3,
+            true,
+            false,
+            &json!({ "op": "resume", "thread": thread_id }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    let persisted_docs = resumed["turns"][0]["documents"]
+        .as_array()
+        .expect("persisted documents");
+    assert_eq!(persisted_docs.len(), 1);
+    assert_eq!(persisted_docs[0]["name"], "design.pdf");
+    let persisted_steer_docs = resumed["turns"][0]["steered"][0]["documents"]
+        .as_array()
+        .expect("persisted steer documents");
+    assert_eq!(persisted_steer_docs.len(), 1);
+    assert_eq!(persisted_steer_docs[0]["name"], "metrics.csv");
+
+    let attachment_dir = dir.0.join("attachments").join(&thread_id);
+    assert!(attachment_dir.exists());
+
+    let _ = svc.handle_request(
+        4,
+        true,
+        false,
+        &json!({ "op": "delete", "thread": thread_id }),
+        &mut log,
+    );
+    handle.push_event(HarnessEvent::SessionDeleted {
+        thread_id: thread_id.clone(),
+        result: Ok(()),
+    });
+    let effects = svc.on_harness_readable(&mut log);
+    assert!(effects.replies.iter().any(|r| r.message["reply"] == "deleted"));
+    assert!(!attachment_dir.exists());
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn in_process_document_fallback_and_unqueue_cleans_disk() {
+    let dir = TempDir::new();
+    let src_dir = dir.0.join("src-docs-fallback");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let report = src_dir.join("report.md");
+    std::fs::write(&report, b"# Report\n").unwrap();
+    let queued_doc = src_dir.join("extra.txt");
+    std::fs::write(&queued_doc, b"extra notes").unwrap();
+
+    let mut caps = full_capabilities();
+    caps.supports_prompt_documents = false;
+    caps.supports_resource_links = false;
+    caps.supports_steering = false;
+    let (mut svc, handle, mut log, _) = build_service(&dir, caps, None);
+
+    let out = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({
+            "op": "send",
+            "text": "check this",
+            "documents": [{ "path": report.to_string_lossy() }]
+        }),
+        &mut log,
+    );
+    let thread_id = out.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread_id, "s-nodoc", "ask-first");
+
+    let calls = handle.take_calls();
+    assert!(calls.iter().any(|c| matches!(
+        c,
+        RecordedCall::SendPrompt { thread_id: tid, documents, context, .. }
+            if tid == &thread_id
+                && documents.is_empty()
+                && context.as_deref().is_some_and(|ctx| {
+                    ctx.contains("report.md") && ctx.contains("text/markdown") && ctx.contains("attachments/")
+                })
+    )));
+
+    let queued = svc
+        .handle_request(
+            2,
+            true,
+            false,
+            &json!({
+                "op": "send",
+                "thread": thread_id,
+                "text": "queued doc",
+                "documents": [{ "path": queued_doc.to_string_lossy() }]
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let queued_id = queued["queued"].as_str().unwrap().to_string();
+
+    let att_dir = dir.0.join("attachments").join(&thread_id);
+    assert_eq!(std::fs::read_dir(&att_dir).unwrap().count(), 2);
+
+    let unqueued = svc
+        .handle_request(
+            3,
+            true,
+            false,
+            &json!({ "op": "unqueue", "thread": thread_id, "queued": queued_id }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(unqueued["reply"], "ok", "{unqueued}");
+    assert_eq!(std::fs::read_dir(&att_dir).unwrap().count(), 1);
     svc.shutdown(&mut log).unwrap();
 }

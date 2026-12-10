@@ -51,6 +51,7 @@ impl CommandSender {
             effort: None,
             shares: Vec::new(),
             images: Vec::new(),
+            documents: Vec::new(),
         });
     }
 
@@ -216,6 +217,7 @@ pub(super) fn start_with_stream_clone(
                     effort,
                     shares,
                     images,
+                    documents,
                 } => ClientRequest::Send {
                     thread,
                     text,
@@ -226,6 +228,7 @@ pub(super) fn start_with_stream_clone(
                     effort,
                     shares,
                     images,
+                    documents,
                 },
                 AgentCommand::ReadAttachment { thread, id } => ClientRequest::ReadAttachment { thread, id },
                 AgentCommand::SetModel { thread, model } => ClientRequest::SetModel { thread, model },

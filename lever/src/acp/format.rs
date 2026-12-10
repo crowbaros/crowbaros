@@ -2,13 +2,20 @@
 
 use super::dialect::AcpDialect;
 use crate::format::{line_diff, truncate_detail_lines};
-use crate::harness::{EffortOption, EffortSelector, HarnessCommand, ModelCatalog, ModelOption, PromptImage};
+use crate::harness::{
+    EffortOption, EffortSelector, HarnessCommand, ModelCatalog, ModelOption, PromptDocument, PromptImage,
+};
 use crate::mcp::{self, McpServerSpec};
 use agent_client_protocol_schema::v1::{
-    Annotations, AvailableCommand, AvailableCommandInput, ContentBlock, EnvVariable, ImageContent, McpServer,
-    McpServerStdio, Role, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelect,
-    SessionConfigSelectOptions, TextContent, ToolCallContent, ToolCallStatus, ToolCallUpdateFields, ToolKind,
+    Annotations, AvailableCommand, AvailableCommandInput, BlobResourceContents, ContentBlock, EmbeddedResource,
+    EmbeddedResourceResource, EnvVariable, ImageContent, McpServer, McpServerStdio, ResourceLink, Role,
+    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelect,
+    SessionConfigSelectOptions, TextContent, TextResourceContents, ToolCallContent, ToolCallStatus,
+    ToolCallUpdateFields, ToolKind,
 };
+
+const ACP_EMBEDDED_TEXT_MAX_BYTES: u64 = 512 * 1024;
+const ACP_EMBEDDED_BLOB_MAX_BYTES: u64 = 5 * 1024 * 1024;
 use crowbar_protocol::lever::TOOL_PREFIX;
 use serde_json::Value;
 use std::path::Path;
@@ -25,10 +32,29 @@ pub(crate) struct ModeSelector {
     pub(crate) current_value: String,
 }
 
+fn is_embeddable_text_mime(mime: &str) -> bool {
+    mime.starts_with("text/")
+        || matches!(
+            mime,
+            "application/json"
+                | "application/xml"
+                | "application/yaml"
+                | "application/toml"
+                | "application/sql"
+                | "image/svg+xml"
+        )
+}
+
 /// A prompt's content: desktop context and shared content, for the Model's eyes
 /// alone so a slash command at the start of the person's text is still one,
-/// followed by any attached image blocks, then the text.
-pub(super) fn prompt_blocks(context: Option<&str>, images: &[PromptImage], text: &str) -> Vec<ContentBlock> {
+/// followed by any attached image and document blocks, then the text.
+pub(super) fn prompt_blocks(
+    context: Option<&str>,
+    images: &[PromptImage],
+    documents: &[PromptDocument],
+    supports_embedded_context: bool,
+    text: &str,
+) -> Vec<ContentBlock> {
     let mut blocks = Vec::new();
     if let Some(ctx) = context {
         blocks.push(ContentBlock::Text(
@@ -38,6 +64,62 @@ pub(super) fn prompt_blocks(context: Option<&str>, images: &[PromptImage], text:
     for img in images {
         blocks.push(ContentBlock::Image(
             ImageContent::new(img.data_base64.clone(), img.mime_type.clone())
+                .annotations(Annotations::new().audience(vec![Role::Assistant])),
+        ));
+    }
+    for doc in documents {
+        let uri = format!("file://{}", crowbar_fs::percent_encode_path(&doc.path));
+        if supports_embedded_context {
+            if is_embeddable_text_mime(&doc.mime_type)
+                && doc.size <= ACP_EMBEDDED_TEXT_MAX_BYTES
+                && let Ok(bytes) = crowbar_fs::read_regular_bounded(&doc.path, ACP_EMBEDDED_TEXT_MAX_BYTES)
+                && let Ok(body) = String::from_utf8(bytes)
+            {
+                blocks.push(ContentBlock::Text(
+                    TextContent::new(crate::attachments::format_attached_document_path(
+                        &doc.name,
+                        &doc.mime_type,
+                        doc.size,
+                        &doc.path,
+                    ))
+                    .annotations(Annotations::new().audience(vec![Role::Assistant])),
+                ));
+                blocks.push(ContentBlock::Resource(
+                    EmbeddedResource::new(EmbeddedResourceResource::TextResourceContents(
+                        TextResourceContents::new(body, uri).mime_type(doc.mime_type.clone()),
+                    ))
+                    .annotations(Annotations::new().audience(vec![Role::Assistant])),
+                ));
+                continue;
+            }
+            if doc.mime_type == "application/pdf"
+                && doc.size <= ACP_EMBEDDED_BLOB_MAX_BYTES
+                && let Ok(bytes) = crowbar_fs::read_regular_bounded(&doc.path, ACP_EMBEDDED_BLOB_MAX_BYTES)
+                && !bytes.is_empty()
+            {
+                blocks.push(ContentBlock::Text(
+                    TextContent::new(crate::attachments::format_attached_document_path(
+                        &doc.name,
+                        &doc.mime_type,
+                        doc.size,
+                        &doc.path,
+                    ))
+                    .annotations(Annotations::new().audience(vec![Role::Assistant])),
+                ));
+                blocks.push(ContentBlock::Resource(
+                    EmbeddedResource::new(EmbeddedResourceResource::BlobResourceContents(
+                        BlobResourceContents::new(crate::fulcrum::encode_base64(&bytes), uri)
+                            .mime_type(doc.mime_type.clone()),
+                    ))
+                    .annotations(Annotations::new().audience(vec![Role::Assistant])),
+                ));
+                continue;
+            }
+        }
+        blocks.push(ContentBlock::ResourceLink(
+            ResourceLink::new(doc.name.clone(), uri)
+                .mime_type(doc.mime_type.clone())
+                .size(i64::try_from(doc.size).unwrap_or(i64::MAX))
                 .annotations(Annotations::new().audience(vec![Role::Assistant])),
         ));
     }
@@ -470,5 +552,78 @@ mod share_tests {
         assert!(detail.contains("Inspect Notes controls"), "{detail}");
         let only = serde_json::json!(tree);
         assert_eq!(tool_detail(&[], Some(&only), None), None);
+    }
+
+    #[test]
+    fn prompt_blocks_embeds_documents_when_supported_and_uses_resource_links_otherwise() {
+        let dir = std::env::temp_dir().join(format!("crowbar-acp-doc-{}", crate::sys::random_hex(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let md_path = dir.join("my notes.md");
+        std::fs::write(&md_path, b"# Title\nBody").unwrap();
+        let pdf_path = dir.join("spec.pdf");
+        std::fs::write(&pdf_path, b"%PDF-1.4\nbody").unwrap();
+        let bin_path = dir.join("archive.bin");
+        std::fs::write(&bin_path, [0u8, 1, 2, 3]).unwrap();
+
+        let docs = vec![
+            PromptDocument {
+                name: "my notes.md".into(),
+                mime_type: "text/markdown".into(),
+                size: 12,
+                path: md_path.clone(),
+            },
+            PromptDocument {
+                name: "spec.pdf".into(),
+                mime_type: "application/pdf".into(),
+                size: 13,
+                path: pdf_path.clone(),
+            },
+            PromptDocument {
+                name: "archive.bin".into(),
+                mime_type: "application/octet-stream".into(),
+                size: 4,
+                path: bin_path.clone(),
+            },
+        ];
+
+        let embedded = prompt_blocks(None, &[], &docs, true, "review");
+        assert!(embedded.iter().any(|b| matches!(
+            b,
+            ContentBlock::Resource(r)
+                if matches!(
+                    &r.resource,
+                    EmbeddedResourceResource::TextResourceContents(t)
+                        if t.text == "# Title\nBody"
+                            && t.uri.contains("my%20notes.md")
+                            && t.mime_type.as_deref() == Some("text/markdown")
+                )
+        )));
+        assert!(embedded.iter().any(|b| matches!(
+            b,
+            ContentBlock::Resource(r)
+                if matches!(
+                    &r.resource,
+                    EmbeddedResourceResource::BlobResourceContents(blob)
+                        if !blob.blob.is_empty() && blob.mime_type.as_deref() == Some("application/pdf")
+                )
+        )));
+        assert!(embedded.iter().any(|b| matches!(
+            b,
+            ContentBlock::ResourceLink(link)
+                if link.name == "archive.bin" && link.mime_type.as_deref() == Some("application/octet-stream")
+        )));
+
+        let linked = prompt_blocks(None, &[], &docs, false, "review");
+        let link_names: Vec<&str> = linked
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::ResourceLink(link) => Some(link.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(link_names, vec!["my notes.md", "spec.pdf", "archive.bin"]);
+        assert!(!linked.iter().any(|b| matches!(b, ContentBlock::Resource(_))));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

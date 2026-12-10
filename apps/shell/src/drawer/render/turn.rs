@@ -23,6 +23,8 @@ pub(crate) fn can_offer_send_again(reachable: bool, controller: &agent::AgentRen
         && controller.state.can_send()
         && controller.pending_question.is_none()
         && controller.staged_quotes.is_empty()
+        && controller.staged_images.is_empty()
+        && controller.staged_documents.is_empty()
 }
 
 /// Whether a failed turn offers to send its message again: the thread's
@@ -660,7 +662,10 @@ impl AgentSurface {
             if let Some(thumbs) = self.attachment_thumbnails_row(thread_id.as_deref(), &turn.images, p, cx) {
                 turn_col = turn_col.child(thumbs);
             }
-            if !turn.message.trim().is_empty() || turn.images.is_empty() {
+            if let Some(docs) = self.document_chips_row(&turn.documents, p, cx) {
+                turn_col = turn_col.child(docs);
+            }
+            if !turn.message.trim().is_empty() || (turn.images.is_empty() && turn.documents.is_empty()) {
                 turn_col = turn_col.child(message_bubble(
                     &format!("turn-user-{}", turn.turn),
                     turn.message.clone(),
@@ -856,11 +861,13 @@ impl AgentSurface {
                         sel,
                     ),
                     agent::WorkPart::Act(act) => self.act_row(controller, &turn.state, act, p, sel, cx),
-                    agent::WorkPart::Steered(steer) => message_bubble(
+                    agent::WorkPart::Steered(steer) => self.steered_message_block(
+                        controller.state.thread(),
                         &format!("turn-steer-{}-{part_ix}", turn.turn),
-                        steer.text.clone(),
+                        steer,
                         p,
                         sel,
+                        cx,
                     ),
                 });
             }
@@ -869,11 +876,13 @@ impl AgentSurface {
             // Keep user-steered messages visible even when acts are folded.
             for (part_ix, part) in parts.work.iter().enumerate() {
                 if let agent::WorkPart::Steered(steer) = part {
-                    turn_col = turn_col.child(message_bubble(
+                    turn_col = turn_col.child(self.steered_message_block(
+                        controller.state.thread(),
                         &format!("turn-steer-{}-{part_ix}", turn.turn),
-                        steer.text.clone(),
+                        steer,
                         p,
                         sel,
+                        cx,
                     ));
                 }
             }
@@ -955,22 +964,14 @@ impl AgentSurface {
                     &self.code_view(cx),
                     sel,
                 ),
-                agent::AnswerPart::Steered(steer) => {
-                    let thread_id = controller.state.thread().map(str::to_string);
-                    let mut col = div().w_full().flex().flex_col().gap(px(6.));
-                    if let Some(thumbs) = self.attachment_thumbnails_row(thread_id.as_deref(), &steer.images, p, cx) {
-                        col = col.child(thumbs);
-                    }
-                    if !steer.text.trim().is_empty() || steer.images.is_empty() {
-                        col = col.child(message_bubble(
-                            &format!("turn-ans-steer-{}-{part_ix}", turn.turn),
-                            steer.text.clone(),
-                            p,
-                            sel,
-                        ));
-                    }
-                    col
-                }
+                agent::AnswerPart::Steered(steer) => self.steered_message_block(
+                    controller.state.thread(),
+                    &format!("turn-ans-steer-{}-{part_ix}", turn.turn),
+                    steer,
+                    p,
+                    sel,
+                    cx,
+                ),
             });
         }
         let ended = match &turn.state {
@@ -1067,18 +1068,46 @@ impl AgentSurface {
                         self.attachment_thumbnails_row(controller.state.thread(), &queued.images, p, cx),
                         |col, thumbs| col.child(div().w_full().opacity(0.75).child(thumbs)),
                     )
-                    .when(!queued.text.trim().is_empty() || queued.images.is_empty(), |col| {
-                        col.child(div().w_full().opacity(0.75).child(message_bubble(
-                            &format!("turn-queued-{}", queued.id),
-                            queued.text.clone(),
-                            p,
-                            sel,
-                        )))
+                    .when_some(self.document_chips_row(&queued.documents, p, cx), |col, docs| {
+                        col.child(div().w_full().opacity(0.75).child(docs))
                     })
+                    .when(
+                        !queued.text.trim().is_empty() || (queued.images.is_empty() && queued.documents.is_empty()),
+                        |col| {
+                            col.child(div().w_full().opacity(0.75).child(message_bubble(
+                                &format!("turn-queued-{}", queued.id),
+                                queued.text.clone(),
+                                p,
+                                sel,
+                            )))
+                        },
+                    )
                     .child(note),
             );
         }
         turn_col
+    }
+
+    fn steered_message_block(
+        &self,
+        thread_id: Option<&str>,
+        scope: &str,
+        steer: &agent::types::Steer,
+        p: Palette,
+        sel: &SelectionRenderCtx<'_>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut col = div().w_full().flex().flex_col().gap(px(6.));
+        if let Some(thumbs) = self.attachment_thumbnails_row(thread_id, &steer.images, p, cx) {
+            col = col.child(thumbs);
+        }
+        if let Some(docs) = self.document_chips_row(&steer.documents, p, cx) {
+            col = col.child(docs);
+        }
+        if !steer.text.trim().is_empty() || (steer.images.is_empty() && steer.documents.is_empty()) {
+            col = col.child(message_bubble(scope, steer.text.clone(), p, sel));
+        }
+        col
     }
 
     fn attachment_thumbnails_row(
@@ -1091,13 +1120,14 @@ impl AgentSurface {
         if images.is_empty() {
             return None;
         }
+        let all_images = images.to_vec();
         let mut row = div().w_full().flex().flex_wrap().justify_end().gap(px(8.));
-        for att in images {
+        for (idx, att) in images.iter().enumerate() {
             let render = att
                 .thumbnail_base64
                 .as_deref()
                 .and_then(|b64| self.cached_thumbnail(&format!("att-{}", att.id), b64, cx));
-            let att_clone = att.clone();
+            let images_for_lb = all_images.clone();
             let thread_clone = thread_id.map(str::to_string);
             let card = div()
                 .id(SharedString::from(format!("turn-img-{}", att.id)))
@@ -1112,13 +1142,69 @@ impl AgentSurface {
                 .hover(move |s| s.border_color(rgb(p.accent)))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if let Some(tid) = thread_clone.clone() {
-                        this.open_lightbox_attachment(tid, &att_clone, w, cx);
+                        this.open_lightbox_attachments(tid, &images_for_lb, idx, w, cx);
                     }
                 }))
                 .when_some(render, |el, r| {
                     el.child(img(r).size_full().object_fit(ObjectFit::Cover))
                 });
             row = row.child(card);
+        }
+        Some(row)
+    }
+
+    fn document_chips_row(
+        &self,
+        documents: &[agent::DocumentAttachmentWire],
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if documents.is_empty() {
+            return None;
+        }
+        let hover_bg = style::hover_fill(p);
+        let mut row = div().w_full().flex().flex_wrap().justify_end().gap(px(6.));
+        for doc in documents {
+            let open_path = doc.path.clone();
+            let size_text = crate::composer_attachments::format_byte_size(doc.size);
+            let chip = div()
+                .id(SharedString::from(format!("turn-doc-{}", doc.id)))
+                .h(px(28.))
+                .px(px(10.))
+                .rounded(px(style::RADIUS_S))
+                .bg(rgb(p.surface))
+                .border_1()
+                .border_color(rgb(style::hairline(p)))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .when(open_path.is_some(), |el| {
+                    el.cursor_pointer()
+                        .hover(move |s| s.border_color(rgb(p.accent)).bg(rgb(hover_bg)))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if let Some(path) = open_path.clone() {
+                                this.dispatch_intent(AgentIntent::OpenDocument(path), w, cx);
+                            }
+                        }))
+                })
+                .child(div().flex_none().child(icon("file", p.muted, 13.)))
+                .child(
+                    div()
+                        .max_w(px(220.))
+                        .text_ellipsis()
+                        .text_size(px(style::SMALL))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text))
+                        .child(doc.name.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(style::META))
+                        .text_color(rgb(p.muted))
+                        .child(size_text),
+                );
+            row = row.child(chip);
         }
         Some(row)
     }
