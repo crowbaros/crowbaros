@@ -23,6 +23,8 @@ pub(crate) const AGENT_LAYER: &str = "agent";
 pub(crate) const MARK_LAYER: &str = "mark";
 pub(crate) const LOCK_LAYER: &str = "lock";
 pub(crate) const CAPTURE_LAYER: &str = "capture";
+pub(crate) const QUOTE_LAYER: &str = "global-quote";
+pub(crate) const QUOTE_LANDING_LAYER: &str = "quote-landing";
 
 pub(crate) struct Assets;
 
@@ -63,6 +65,7 @@ impl AssetSource for Assets {
             "alert" => include_bytes!("../assets/alert.svg"),
             "pointer" => include_bytes!("../assets/pointer.svg"),
             "clock" => include_bytes!("../assets/clock.svg"),
+            "robot" => include_bytes!("../assets/robot.svg"),
             "mark-micro" => include_bytes!("../assets/mark-micro.png"),
             "mark-dark" => include_bytes!("../assets/mark-dark.png"),
             "mark-frost" => include_bytes!("../assets/mark-frost.png"),
@@ -158,6 +161,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("up", Previous, Some("ClipboardPicker")),
         KeyBinding::new("enter", Open, Some("ClipboardPicker")),
         KeyBinding::new("escape", Close, Some("ClipboardPicker")),
+        KeyBinding::new("escape", Close, Some("GlobalQuote")),
         KeyBinding::new("down", Next, Some("Launcher")),
         KeyBinding::new("up", Previous, Some("Launcher")),
         KeyBinding::new("tab", Next, Some("Launcher")),
@@ -188,6 +192,7 @@ mod key_tests {
         for context in [
             "Screenshot",
             "ClipboardPicker",
+            "GlobalQuote",
             "Launcher",
             "ThemeSwitcher",
             "QuickSettings",
@@ -207,7 +212,7 @@ mod key_tests {
 
 #[cfg(test)]
 mod layer_tests {
-    use super::{AGENT_LAYER, CAPTURE_LAYER, LOCK_LAYER, MARK_LAYER, layer};
+    use super::{AGENT_LAYER, CAPTURE_LAYER, LOCK_LAYER, MARK_LAYER, QUOTE_LANDING_LAYER, QUOTE_LAYER, layer};
     use gpui::{
         WindowKind,
         layer_shell::{Anchor, KeyboardInteractivity, Layer},
@@ -242,6 +247,8 @@ mod layer_tests {
             ("mark", MARK_LAYER),
             ("lock", LOCK_LAYER),
             ("capture", CAPTURE_LAYER),
+            ("quote", QUOTE_LAYER),
+            ("quote_landing", QUOTE_LANDING_LAYER),
         ]
         .into_iter()
         .map(|(key, name)| (key.to_string(), namespace(name)))

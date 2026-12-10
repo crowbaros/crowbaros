@@ -10,8 +10,8 @@ use super::serde_helpers::{
     deserialize_double_option, deserialize_lenient_context, deserialize_lenient_vec, is_false,
 };
 use super::thread::{
-    ActWire, DirListing, NoteWire, QueuedWire, RequestWire, ResumedWire, SteerWire, SubagentEventWire, ThreadSummary,
-    WaitWire,
+    ActWire, DirListing, ImageAttachmentWire, NoteWire, QueuedWire, RequestWire, ResumedWire, SendImage, SteerWire,
+    SubagentEventWire, ThreadSummary, WaitWire,
 };
 use super::words::{ErrorCode, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -48,6 +48,12 @@ pub enum ClientRequest {
         effort: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         shares: Vec<SendShare>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<SendImage>,
+    },
+    ReadAttachment {
+        thread: String,
+        id: String,
     },
     Stop {
         thread: String,
@@ -352,6 +358,13 @@ pub enum Reply {
         thread: String,
         markdown: String,
     },
+    Attachment {
+        id: String,
+        mime_type: String,
+        width: u32,
+        height: u32,
+        data_base64: String,
+    },
     /// A request about a thread in the list (`rename`, `regenerate-title`,
     /// `mark-unread`, `seen`, `transcript`) was refused, and why. It is
     /// apart from `error` so that a client does not take it to be about
@@ -518,6 +531,12 @@ pub enum Event {
         context: Option<DesktopContext>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<TurnOrigin>,
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deserialize_lenient_vec"
+        )]
+        images: Vec<ImageAttachmentWire>,
     },
     TurnContext {
         thread: String,

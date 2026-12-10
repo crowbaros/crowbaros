@@ -109,10 +109,10 @@ impl Render for AgentSurface {
             self.code_thread = state.thread().map(str::to_string);
             self.unwrapped_code.clear();
             self.copied_code = None;
-            self.reset_selection_for_thread_change();
+            self.reset_selection_for_thread_change(window, cx);
         }
         if state.list_view() {
-            self.reset_selection_for_thread_change();
+            self.reset_selection_for_thread_change(window, cx);
         }
         if self.share_menu_seen != controller.share_menu {
             self.share_menu_seen = controller.share_menu;
@@ -753,7 +753,9 @@ impl Render for AgentSurface {
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
-                if this.has_quote_popover() {
+                if this.has_lightbox() {
+                    this.close_lightbox(w, cx);
+                } else if this.has_quote_popover() {
                     this.cancel_quote_popover(w, cx);
                 } else if this.has_selection() {
                     this.clear_text_selection(cx);
@@ -921,17 +923,15 @@ impl Render for AgentSurface {
                             cx.stop_propagation();
                             this.action(ThreadAction::New, w, cx);
                         }
-                        "l" if has_sel && !modifiers.alt && !modifiers.platform => {
-                            cx.stop_propagation();
-                            this.close_thread_menu(cx);
-                            this.open_quote_popover_from_selection(w, cx);
-                        }
                         "l" => {
                             cx.stop_propagation();
                             this.action(ThreadAction::List, w, cx);
                         }
                         _ => {}
                     }
+                } else if key == "escape" && this.has_lightbox() {
+                    cx.stop_propagation();
+                    this.close_lightbox(w, cx);
                 } else if key == "escape" && this.has_selection() {
                     cx.stop_propagation();
                     this.clear_text_selection(cx);
@@ -1011,6 +1011,7 @@ impl Render for AgentSurface {
             .child(main)
             .children(self.selection_pill(p, window, cx))
             .children(self.quote_popover_layer(p, window, cx))
+            .children(self.lightbox_layer(p, cx))
             .children(self.thread_menu_layer(&controller, p, window, cx))
             .when(!self.popped, |root| {
                 root.child(self.resize_handle(controller.share_menu.is_some() || self.picker_open, p, cx))

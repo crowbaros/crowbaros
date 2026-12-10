@@ -7,9 +7,9 @@
 use super::wire::{RequestOutcome, error_outcome, error_outcome_for_request, to_wire};
 use crate::settings;
 use crowbar_protocol::lever::{
-    ClientRequest, ErrorCode, HarnessInstanceConfig, LastPick, NewThreadStart, SHARE_KIND_CLIPBOARD,
-    SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SecretValue, SendShare,
-    TitleModel,
+    ClientRequest, ErrorCode, HarnessInstanceConfig, ImageAttachmentWire, LastPick, MAX_SEND_IMAGES, NewThreadStart,
+    SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
+    SecretValue, SendImage, SendShare, TitleModel,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -51,6 +51,8 @@ pub(super) struct SendRequest {
     pub(super) model: Option<String>,
     pub(super) effort: Option<String>,
     pub(super) shares: Vec<SendShare>,
+    pub(super) images: Vec<SendImage>,
+    pub(super) pre_saved_images: Vec<ImageAttachmentWire>,
 }
 
 impl SendRequest {
@@ -66,8 +68,34 @@ impl SendRequest {
             model: None,
             effort: None,
             shares: Vec::new(),
+            images: Vec::new(),
         });
         send(&frame).map_err(|outcome| *outcome)
+    }
+
+    pub(super) fn to_thread_with_images(
+        thread: &str,
+        text: &str,
+        pre_saved_images: Vec<ImageAttachmentWire>,
+    ) -> Result<Self, RequestOutcome> {
+        if text.trim().is_empty() && pre_saved_images.is_empty() {
+            return Err(error_outcome(
+                ErrorCode::InvalidRequest,
+                "Expected a non-empty string text field.",
+            ));
+        }
+        Ok(Self {
+            thread: Some(thread.to_string()),
+            text: text.to_string(),
+            cwd: None,
+            instance: None,
+            mode: None,
+            model: None,
+            effort: None,
+            shares: Vec::new(),
+            images: Vec::new(),
+            pre_saved_images,
+        })
     }
 }
 
@@ -82,6 +110,7 @@ impl From<SendRequest> for ClientRequest {
             model: request.model,
             effort: request.effort,
             shares: request.shares,
+            images: request.images,
         }
     }
 }
@@ -105,6 +134,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
         | ClientRequest::Send { .. }
+        | ClientRequest::ReadAttachment { .. }
         | ClientRequest::Stop { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
@@ -291,6 +321,18 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "transcript" => ClientRequest::Transcript {
             thread: listed_thread(value)?,
         },
+        "read-attachment" => {
+            let Some(thread) = non_empty(value, "thread") else {
+                return refused("read-attachment requires a thread ID.");
+            };
+            let Some(id) = non_empty(value, "id") else {
+                return refused("read-attachment requires an attachment ID.");
+            };
+            ClientRequest::ReadAttachment {
+                thread: thread.to_string(),
+                id: id.to_string(),
+            }
+        }
         "make-project" => {
             let Some(thread) = non_empty(value, "thread") else {
                 return refused("make-project requires a thread ID.");
@@ -592,8 +634,10 @@ fn answer(value: &Value) -> Decoded<ClientRequest> {
 }
 
 fn send(value: &Value) -> Decoded<SendRequest> {
-    let Some(text) = filled(value, "text") else {
-        return refused("Expected a non-empty string text field.");
+    let images = send_images(value)?;
+    let text = match value.get("text").and_then(Value::as_str) {
+        Some(s) if !s.trim().is_empty() || !images.is_empty() => s,
+        _ => return refused("Expected a non-empty string text field."),
     };
     let thread = match value.get("thread") {
         None | Some(Value::Null) => None,
@@ -631,7 +675,25 @@ fn send(value: &Value) -> Decoded<SendRequest> {
         model,
         effort,
         shares,
+        images,
+        pre_saved_images: Vec::new(),
     })
+}
+
+fn send_images(value: &Value) -> Decoded<Vec<SendImage>> {
+    let Some(raw) = value.get("images") else {
+        return Ok(Vec::new());
+    };
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    let Ok(images) = serde_json::from_value::<Vec<SendImage>>(raw.clone()) else {
+        return refused("Expected images to be a list of image objects.");
+    };
+    if images.len() > MAX_SEND_IMAGES {
+        return refused("Too many attached images in one message.");
+    }
+    Ok(images)
 }
 
 fn send_shares(value: &Value) -> Decoded<Vec<SendShare>> {
@@ -674,7 +736,7 @@ mod tests {
     use super::{request, unread_frame_writes_settings, writes_settings};
     use crowbar_protocol::lever::{
         AddedModel, ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, LastPick,
-        NewThreadStart, SecretValue, SendShare, TitleModel,
+        NewThreadStart, SecretValue, SendImage, SendShare, TitleModel,
     };
     use serde_json::json;
     use std::collections::{BTreeMap, BTreeSet};
@@ -746,6 +808,11 @@ mod tests {
                         token: None,
                     },
                 ],
+                images: vec![SendImage {
+                    mime_type: "image/png".into(),
+                    data_base64: "iVBORw0KGgo=".into(),
+                    label: some("Chromium"),
+                }],
             },
             ClientRequest::Send {
                 thread: None,
@@ -756,6 +823,11 @@ mod tests {
                 model: None,
                 effort: None,
                 shares: Vec::new(),
+                images: Vec::new(),
+            },
+            ClientRequest::ReadAttachment {
+                thread: thread(),
+                id: "img-1".into(),
             },
             ClientRequest::Stop {
                 thread: thread(),

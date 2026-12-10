@@ -20,7 +20,7 @@ mod tests;
 pub use records::*;
 pub use root_asks::RootAskRecord;
 pub use turns::ANSWER_BREAK;
-pub(crate) use turns::NewQueuedTurn;
+pub(crate) use turns::{NewQueuedTurn, NewSteer};
 pub use waits::WaitRecord;
 
 use crate::harness::STARTING_MODE;
@@ -455,6 +455,10 @@ pub struct Store {
 }
 
 impl Store {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Opens or creates the SQLite database at `path` in WAL mode with
     /// person-only (`0600`) permissions on the database and its sidecar files.
     /// Any turn left in `working` state by a prior Lever process is marked

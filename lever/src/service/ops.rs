@@ -154,7 +154,7 @@ impl Service {
                 }),
                 None => None,
             };
-            let outcome = match SendRequest::to_thread(&thread_id, &queued.text) {
+            let outcome = match SendRequest::to_thread_with_images(&thread_id, &queued.text, queued.images.clone()) {
                 Ok(request) => self.send_message_with_shares(0, is_person, &request, true, effective_share, log),
                 Err(outcome) => outcome,
             };
@@ -837,6 +837,15 @@ impl Service {
             AttachedSharePayload::default()
         };
 
+        let prepared_images = if !request.images.is_empty() {
+            match crate::attachments::prepare_send_images(&request.images) {
+                Ok(prepared) => prepared,
+                Err(err) => return error_outcome(ErrorCode::InvalidRequest, &err),
+            }
+        } else {
+            Vec::new()
+        };
+
         // Read keyring before begin_turn when spawning with sensitive_env so locked keyrings leave no orphaned thread (ADR 0062, #631).
         let thread_key = HarnessKey::Thread(target.thread_id.clone());
         let needs_spawn = self.harness_would_start(&thread_key);
@@ -866,7 +875,15 @@ impl Service {
         };
 
         let now = unix_now();
-        let title = initial_title(parsed.text);
+        let title = if parsed.text.trim().is_empty() {
+            prepared_images
+                .first()
+                .and_then(|img| img.label.as_deref())
+                .or_else(|| request.pre_saved_images.first().and_then(|img| img.label.as_deref()))
+                .map_or_else(|| "Quoted image".to_string(), initial_title)
+        } else {
+            initial_title(parsed.text)
+        };
 
         // Persist a new thread's requested Model only after the harness accepts it so a rejected model never sticks.
         let thread = target.new_thread.then_some(NewThread {
@@ -888,7 +905,22 @@ impl Service {
                 return outcome;
             }
         }
-        // Pass None context to begin_turn; compute ambient context at prompt dispatch so early stops/failures record no phantom context.
+        let turn_images: Vec<crowbar_protocol::lever::ImageAttachmentWire> = if !prepared_images.is_empty() {
+            if let Some(dir) = self.recorded().attachments_dir(&target.thread_id)
+                && let Err(err) = crate::attachments::save_attachments(&dir, &prepared_images)
+            {
+                store_failed(log, &err);
+                let mut outcome = error_outcome(ErrorCode::StorageError, &err);
+                outcome.broadcasts = broadcasts;
+                return outcome;
+            }
+            prepared_images
+                .iter()
+                .map(crate::attachments::PreparedImage::to_wire)
+                .collect()
+        } else {
+            request.pre_saved_images.clone()
+        };
         let turn = match self.record().turn_begun(
             &target.thread_id,
             thread,
@@ -898,13 +930,22 @@ impl Service {
         ) {
             Ok(turn) => turn,
             Err(err) => {
+                if !prepared_images.is_empty()
+                    && let Some(dir) = self.recorded().attachments_dir(&target.thread_id)
+                {
+                    crate::attachments::remove_attachments(&dir, &turn_images);
+                }
                 store_failed(log, &err);
-                // Keep broadcasts from ending the woken harness turn even though begin_turn failed.
                 let mut outcome = error_outcome(ErrorCode::StorageError, &err);
                 outcome.broadcasts = broadcasts;
                 return outcome;
             }
         };
+        if !turn_images.is_empty()
+            && let Ok(json) = serde_json::to_string(&turn_images)
+        {
+            self.record().turn_images(&target.thread_id, turn, &json, log);
+        }
 
         let msg_event = WireEvent::Message {
             thread: target.thread_id.clone(),
@@ -912,6 +953,7 @@ impl Service {
             text: parsed.text.to_string(),
             context: None,
             origin: None,
+            images: turn_images.clone(),
         }
         .into();
         if target.mode_changed {
@@ -955,12 +997,19 @@ impl Service {
         }
 
         let handoff_prompt = if target.needs_handoff && !target.new_thread {
+            let att_dir = self.recorded().attachments_dir(&target.thread_id);
             self.recorded()
                 .as_stored(&target.thread_id)
                 .ok()
                 .flatten()
                 .and_then(|rec| {
-                    handoff::render_thread_handoff(&rec, &target.cwd, Some(turn), handoff::MAX_HANDOFF_BYTES)
+                    handoff::render_thread_handoff_at(
+                        &rec,
+                        &target.cwd,
+                        Some(turn),
+                        handoff::MAX_HANDOFF_BYTES,
+                        att_dir.as_deref(),
+                    )
                 })
         } else {
             None
@@ -991,6 +1040,7 @@ impl Service {
                 share_prompt: attached.prompt,
                 share_images: attached.images,
                 share_audits: attached.audits,
+                user_images: turn_images,
                 cwd: target.cwd,
                 existing_session_id: target.existing_session_id,
                 desired_model: target.desired_model,

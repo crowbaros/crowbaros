@@ -92,7 +92,7 @@ impl AgentState {
                 true
             }
             // The controller puts it on the clipboard: nothing on screen changes.
-            AgentEvent::Transcript { .. } => false,
+            AgentEvent::Transcript { .. } | AgentEvent::Attachment { .. } => false,
             AgentEvent::Lifecycle {
                 thread,
                 deleted,
@@ -268,6 +268,7 @@ impl AgentState {
                 context,
                 from_harness,
                 from_wait,
+                images,
             } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
@@ -280,6 +281,9 @@ impl AgentState {
                     existing.message = text;
                     existing.context = context;
                     existing.from_wait = from_wait;
+                    if !images.is_empty() {
+                        existing.images = images;
+                    }
                     if from_harness {
                         existing.from_harness = true;
                         existing.state = TurnState::Working;
@@ -291,6 +295,7 @@ impl AgentState {
                         message: text,
                         context,
                         shares: Vec::new(),
+                        images,
                         acts: Vec::new(),
                         notes: Vec::new(),
                         requests: Vec::new(),

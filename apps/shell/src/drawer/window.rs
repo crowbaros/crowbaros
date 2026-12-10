@@ -64,6 +64,32 @@ pub(crate) fn reconcile_drawer_window(model: &Entity<Model>, cx: &mut App) -> bo
 /// `AgentEvent`, applying its emitted effects. Returns `true` when windows
 /// should be refreshed.
 pub(crate) fn handle_agent_event(model: &Entity<Model>, agent_event: agent::AgentEvent, cx: &mut App) -> bool {
+    if let agent::AgentEvent::Attachment { id, data_base64, .. } = &agent_event {
+        if let Some(w) = agent_window(model.read(cx)) {
+            let id = id.clone();
+            let b64 = data_base64.clone();
+            let _ = w.update(cx, |surface, window, cx| {
+                surface.deliver_lightbox_attachment(&id, &b64, window, cx);
+            });
+        }
+        return false;
+    }
+    match &agent_event {
+        agent::AgentEvent::Error { message, .. } => {
+            if let Some(w) = agent_window(model.read(cx)) {
+                let msg = message.clone();
+                let _ = w.update(cx, |surface, _, cx| surface.fail_lightbox_loading(&msg, cx));
+            }
+        }
+        agent::AgentEvent::Disconnected => {
+            if let Some(w) = agent_window(model.read(cx)) {
+                let _ = w.update(cx, |surface, _, cx| {
+                    surface.fail_lightbox_loading("The Agent is not reachable right now.", cx);
+                });
+            }
+        }
+        _ => {}
+    }
     let live = agent_window(model.read(cx)).is_some_and(|w| w.update(cx, |_, _, _| ()).is_ok());
     let (closed_externally, effects) = model.update(cx, |m, _| {
         process_agent_event_slot(&mut m.agent_window, &mut m.agent, |_| live, agent_event)
@@ -280,5 +306,84 @@ pub(crate) fn summoned(model: &Entity<Model>, summon: compositor::Summon, cx: &m
                 let _ = w.update(cx, super::AgentSurface::put_away);
             }
         }
+    }
+}
+
+/// Opens or toggles the Agent drawer from the top-bar robot icon. When staged
+/// quotes are waiting while the drawer is closed, jumps straight to the thread
+/// or draft holding those quotes.
+pub(crate) fn toggle_from_bar(model: &Entity<Model>, bar_width: f32, cx: &mut App) {
+    close_active_popover(model, cx);
+    if reconcile_drawer_window(model, cx) {
+        cx.refresh_windows();
+    }
+    let (agent, target, output) = {
+        let m = model.read(cx);
+        let output = m.displays.first().cloned().unwrap_or_default();
+        (agent_window(m), m.agent.primary_quoted_target(), output)
+    };
+    if let Some(w) = agent {
+        let _ = w.update(cx, super::AgentSurface::put_away);
+        return;
+    }
+    let width = if bar_width > 0. { bar_width } else { 1280. };
+    open_to_target(model, target, output, width, cx);
+}
+
+/// Opens (or focuses) the Agent drawer directly onto `target_key` (thread ID or
+/// `draft:...` ID), focusing the composer ready to review or send.
+pub(crate) fn open_to_target(
+    model: &Entity<Model>,
+    target_key: Option<String>,
+    output: String,
+    display_width: f32,
+    cx: &mut App,
+) {
+    close_active_popover(model, cx);
+    if reconcile_drawer_window(model, cx) {
+        cx.refresh_windows();
+    }
+    let already_up = agent_window(model.read(cx)).is_some();
+    if !already_up {
+        let summon = compositor::Summon {
+            output,
+            width: if display_width > 0. { display_width } else { 1280. },
+            keyboard: false,
+        };
+        show_agent_surface(model, &summon, cx);
+    } else {
+        let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::TakeKeyboard));
+        let _ = apply_effects_from_app(model, effects, cx);
+    }
+    if let Some(key) = target_key {
+        let action = if key.starts_with("draft:") {
+            Some(agent::ThreadAction::OpenDraft(key))
+        } else {
+            let m = model.read(cx);
+            let state = m.agent.state();
+            if state.list_view() || state.thread() != Some(key.as_str()) {
+                Some(agent::ThreadAction::Open(key))
+            } else {
+                None
+            }
+        };
+        if let Some(action) = action {
+            let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::Action(action)));
+            let _ = apply_effects_from_app(model, effects, cx);
+        }
+    }
+    cx.refresh_windows();
+}
+
+/// Routes `Super+Q` pressed while the Agent's surface has focus into the
+/// in-drawer Quote popover for the current thread selection.
+pub(crate) fn trigger_in_drawer_quote(model: &Entity<Model>, cx: &mut App) {
+    if let Some(w) = agent_window(model.read(cx)) {
+        let _ = w.update(cx, |surface, window, cx| {
+            if surface.has_non_empty_selection() && !surface.has_quote_popover() {
+                surface.close_thread_menu(cx);
+                surface.open_quote_popover_from_selection(window, cx);
+            }
+        });
     }
 }

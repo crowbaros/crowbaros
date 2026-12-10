@@ -5,7 +5,7 @@
 
 use crate::log::{Event, Log};
 use crate::version::PROTOCOL_VERSION;
-use crowbar_ipc::frames::{self, DEFAULT_MAX_FRAME, FrameDecoder};
+use crowbar_ipc::frames::{self, FrameDecoder};
 use crowbar_protocol::lever as wire;
 use serde::Serialize;
 use serde_json::Value;
@@ -13,6 +13,10 @@ use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+
+/// Maximum inbound JSON frame length on Lever's sockets (24 MiB), sized to carry
+/// `MAX_SEND_IMAGES` base64-encoded PNG attachments alongside message text.
+pub const SURFACE_MAX_FRAME: usize = 24 * 1024 * 1024;
 
 /// A reply as Lever sends it: one the contract's [`wire::Reply`] names, or
 /// one of the replies that say more or less than it can.
@@ -184,7 +188,7 @@ impl Peer {
             process,
             stream,
             channel,
-            reader: FrameDecoder::new(DEFAULT_MAX_FRAME),
+            reader: FrameDecoder::new(SURFACE_MAX_FRAME),
             write_buf: Vec::new(),
             events_waiting: 0,
             longest_events: VecDeque::new(),
@@ -592,12 +596,37 @@ mod tests {
         assert!(broadcasts.is_empty());
         assert_eq!(dispatcher.seen, vec![json!({ "op": "status" })]);
 
-        let hello: Value = frames::read_frame(&mut client, DEFAULT_MAX_FRAME).unwrap();
+        let hello: Value = frames::read_frame(&mut client, SURFACE_MAX_FRAME).unwrap();
         assert_eq!(hello, json!({ "version": PROTOCOL_VERSION }));
-        let reply: Value = frames::read_frame(&mut client, DEFAULT_MAX_FRAME).unwrap();
+        let reply: Value = frames::read_frame(&mut client, SURFACE_MAX_FRAME).unwrap();
         assert_eq!(reply, json!({ "reply": "ok" }));
 
-        let oversized = ((DEFAULT_MAX_FRAME as u32) + 1).to_be_bytes();
+        let big_send = json!({
+            "op": "send",
+            "text": "two large images",
+            "images": [
+                { "mime_type": "image/png", "data_base64": "A".repeat(2_500_000) },
+                { "mime_type": "image/png", "data_base64": "B".repeat(2_500_000) }
+            ]
+        });
+        let big_frame = frames::encode_frame(&big_send);
+        let mut writer = client.try_clone().unwrap();
+        let write_thread = std::thread::spawn(move || {
+            writer.write_all(&big_frame).unwrap();
+        });
+        while dispatcher.seen.len() < 2 {
+            let (alive, _) = peer.on_readable(&mut dispatcher, &mut log);
+            assert!(alive, "multi-image send over 4 MiB must stay connected");
+            if dispatcher.seen.len() < 2 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        write_thread.join().unwrap();
+        assert!(peer.on_writable());
+        let reply: Value = frames::read_frame(&mut client, SURFACE_MAX_FRAME).unwrap();
+        assert_eq!(reply, json!({ "reply": "ok" }));
+
+        let oversized = ((SURFACE_MAX_FRAME as u32) + 1).to_be_bytes();
         client.write_all(&oversized).unwrap();
         let (alive, _) = peer.on_readable(&mut dispatcher, &mut log);
         assert!(!alive);

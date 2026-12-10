@@ -5,9 +5,9 @@
 #[cfg(test)]
 pub(crate) use crowbar_protocol::lever::DesktopDisplay;
 pub(crate) use crowbar_protocol::lever::{
-    CommandInfo, DesktopContext, DirEntry, DirListing, EffortInfo, ErrorCode, InstancesSnapshot, LastPick, ModeInfo,
-    ModelInfo, NewThreadStart, Offer, QueuedState, RequestAnswer, RequestQuestion, SendShare, ShareAudit,
-    SubagentMessage, ThreadSummary, WaitWire, answer_label, mode_name,
+    CommandInfo, DesktopContext, DirEntry, DirListing, EffortInfo, ErrorCode, ImageAttachmentWire, InstancesSnapshot,
+    LastPick, MAX_SEND_IMAGES, ModeInfo, ModelInfo, NewThreadStart, Offer, QueuedState, RequestAnswer, RequestQuestion,
+    SendImage, SendShare, ShareAudit, SubagentMessage, ThreadSummary, WaitWire, answer_label, mode_name,
 };
 #[cfg(any(test, feature = "gallery"))]
 pub(crate) use crowbar_protocol::lever::{DesktopWindow, RequestQuestionOption};

@@ -86,6 +86,11 @@ impl State {
                 .unwrap_or(0),
             None if namespace == crate::agent::AGENT_NAMESPACE => self.output_for_agent_surface().unwrap_or(0),
             None if namespace == crate::agent::MARK_NAMESPACE => self.output_for_mark_overlay().unwrap_or(0),
+            None if namespace == crate::clipboard::QUOTE_NAMESPACE
+                || namespace == crate::clipboard::QUOTE_LANDING_NAMESPACE =>
+            {
+                self.output_for_quote_surface().unwrap_or(0)
+            }
             None => self.outputs().first().map_or(0, |output| output.number),
         };
         let client = self.dispatching_client(client_id);
@@ -489,6 +494,7 @@ mod tests {
     use super::*;
     use crate::{
         agent::{AGENT_NAMESPACE, MARK_NAMESPACE},
+        clipboard::{QUOTE_LANDING_NAMESPACE, QUOTE_NAMESPACE},
         json::{Value, parse_object},
         lock::LOCK_NAMESPACE,
     };
@@ -505,6 +511,8 @@ mod tests {
             ("mark", MARK_NAMESPACE),
             ("lock", LOCK_NAMESPACE),
             ("capture", CAPTURE_NAMESPACE),
+            ("quote", QUOTE_NAMESPACE),
+            ("quote_landing", QUOTE_LANDING_NAMESPACE),
         ]
         .map(|(surface, namespace)| (surface.to_string(), Value::String(namespace.to_string())));
         assert_eq!(written, BTreeMap::from(known));

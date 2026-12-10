@@ -1,8 +1,8 @@
 //! Record and patch DTOs persisted in Lever's SQLite store.
 
 use crowbar_protocol::lever::{
-    ActState, QueuedState, RequestQuestion, RequestState, ShareAudit, ShareRequestWire, SubagentState, ThreadState,
-    TurnOrigin, TurnState,
+    ActState, ImageAttachmentWire, QueuedState, RequestQuestion, RequestState, ShareAudit, ShareRequestWire,
+    SubagentState, ThreadState, TurnOrigin, TurnState,
 };
 
 #[derive(Debug, Clone)]
@@ -109,6 +109,8 @@ pub struct TurnRecord {
     pub context: Option<serde_json::Value>,
     /// Lightweight audit metadata for Shares attached to this turn (never raw content).
     pub shares: Vec<ShareAudit>,
+    /// Persisted image attachments sent by the person with this turn.
+    pub images: Vec<ImageAttachmentWire>,
     pub answer: String,
     pub state: TurnState,
     pub error: Option<String>,
@@ -155,6 +157,8 @@ pub struct QueuedRecord {
     pub had_shares: bool,
     /// `queued`, or `dropped` once a Stop withdrew it.
     pub state: QueuedState,
+    /// Persisted image attachments queued with this message.
+    pub images: Vec<ImageAttachmentWire>,
 }
 
 /// A message the harness took into a turn under way.
@@ -165,6 +169,8 @@ pub struct SteerRecord {
     pub context: Option<serde_json::Value>,
     /// Lightweight audit metadata for Shares attached to this steer (never raw content).
     pub shares: Vec<ShareAudit>,
+    /// Persisted image attachments sent with this steer.
+    pub images: Vec<ImageAttachmentWire>,
     /// How much of the turn's answer, in bytes, had come when the harness
     /// took it: where in the answer it was taken.
     pub at: u64,

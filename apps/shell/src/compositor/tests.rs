@@ -910,6 +910,7 @@ fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str
         | (Some(Event::PutAgentAway), Some(Event::PutAgentAway)) => true,
         (Some(Event::Picker(a)), Some(Event::Picker(b))) => a == b,
         (Some(Event::Summon(a)), Some(Event::Summon(b))) => a == b,
+        (Some(Event::Quote(a)), Some(Event::Quote(b))) => a == b,
         (Some(Event::MediaKey(a)), Some(Event::MediaKey(b))) => a == b,
         (Some(Event::Lock(a)), Some(Event::Lock(b))) => a == b,
         (Some(Event::Snapshot(a)), Some(Event::Snapshot(b))) => a == b,
@@ -1023,6 +1024,19 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
             Event::Displays(vec!["DP-1".into(), "HDMI-A-1".into()]),
         ),
         ("put_agent_away.event.json", Event::PutAgentAway),
+        (
+            "quote.event.json",
+            Event::Quote(QuoteGesture {
+                output: "DP-1".into(),
+                window_id: Some("0x1".into()),
+                app_id: Some("org.example.Editor".into()),
+                title: Some("notes.md".into()),
+                workspace: Some(1),
+                from_clipboard: true,
+                empty: true,
+                ..QuoteGesture::default()
+            }),
+        ),
         (
             "root.event.json",
             Event::RootState(RootState {

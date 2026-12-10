@@ -40,6 +40,22 @@ impl<'a> Recorded<'a> {
         Self { store, journal, turns }
     }
 
+    pub(super) fn attachments_dir(&self, thread: &str) -> Option<std::path::PathBuf> {
+        let valid = !thread.is_empty()
+            && thread.len() <= 128
+            && !thread.starts_with('.')
+            && thread
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+        if !valid {
+            return None;
+        }
+        self.store
+            .path()
+            .parent()
+            .map(|parent| parent.join("attachments").join(thread))
+    }
+
     /// How long until Lever tries again to save an end the store did not
     /// take, when it holds one.
     pub(super) fn retry_wait(&self) -> Option<Duration> {
@@ -455,6 +471,13 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    /// Writes the persisted image attachment metadata carried by a turn.
+    pub(super) fn turn_images(&mut self, thread_id: &str, turn: u64, images: &str, log: &mut Log) {
+        if let Err(err) = self.store.set_turn_images(thread_id, turn, images) {
+            self.could_not_save(thread_id, &err, log);
+        }
+    }
+
     /// Writes the history a harness had of a thread's session into the
     /// thread's record.
     pub(super) fn history_imported(
@@ -518,9 +541,17 @@ impl<'a> Recorder<'a> {
         text: &str,
         context: Option<&str>,
         shares: Option<&str>,
+        images: Option<&str>,
     ) -> Result<(), String> {
-        self.store
-            .insert_steer(thread_id, turn, text, context, shares, unix_now())
+        self.store.insert_steer(crate::store::NewSteer {
+            thread_id,
+            turn_number: turn,
+            text,
+            context,
+            shares,
+            images,
+            now: unix_now(),
+        })
     }
 
     /// Keeps a wait that outlasts its turn.

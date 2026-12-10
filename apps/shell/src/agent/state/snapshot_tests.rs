@@ -187,6 +187,7 @@ fn full_turn() -> Turn {
         message: "Tidy the project.".into(),
         context: Some(wire(context())),
         shares: vec![wire(share()), wire(json!({ "kind": "clipboard", "mime": "empty" }))],
+        images: Vec::new(),
         acts: vec![
             act("a-1", ActState::Pending),
             act("a-2", ActState::Working),
@@ -231,12 +232,14 @@ fn full_turn() -> Turn {
                 at: 4,
                 context: Some(wire(context())),
                 shares: vec![wire(share())],
+                images: Vec::new(),
             },
             Steer {
                 text: "And the docs.".into(),
                 at: 0,
                 context: None,
                 shares: Vec::new(),
+                images: Vec::new(),
             },
         ],
         queued: vec![
@@ -244,26 +247,31 @@ fn full_turn() -> Turn {
                 id: "q-1".into(),
                 text: "Then the changelog.".into(),
                 state: QueuedState::Queued,
+                images: Vec::new(),
             },
             Queued {
                 id: "q-2".into(),
                 text: "Dropped.".into(),
                 state: QueuedState::Dropped,
+                images: Vec::new(),
             },
             Queued {
                 id: "q-3".into(),
                 text: "Sent.".into(),
                 state: QueuedState::Sent,
+                images: Vec::new(),
             },
             Queued {
                 id: "q-4".into(),
                 text: "Removed.".into(),
                 state: QueuedState::Removed,
+                images: Vec::new(),
             },
             Queued {
                 id: "q-5".into(),
                 text: "A later word.".into(),
                 state: QueuedState::from("held"),
+                images: Vec::new(),
             },
         ],
     }
@@ -275,6 +283,7 @@ fn bare_turn(turn: u64, state: TurnState) -> Turn {
         message: String::new(),
         context: None,
         shares: Vec::new(),
+        images: Vec::new(),
         acts: Vec::new(),
         notes: Vec::new(),
         requests: Vec::new(),

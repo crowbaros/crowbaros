@@ -217,6 +217,22 @@ impl Service {
         let ended = self.end_thread_processes(thread, "on thread delete", log);
         self.reply_later_all(ended.replies);
         self.remove_thread_files(thread, log);
+        if let Some(att_dir) = self.recorded().attachments_dir(thread) {
+            match std::fs::remove_dir_all(&att_dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    let _ = log.write(
+                        Event::Error,
+                        &format!(
+                            "could not remove {}'s attachments at {}: {e}",
+                            thread,
+                            att_dir.display()
+                        ),
+                    );
+                }
+            }
+        }
         self.forget_thread_commands(thread);
         let mut broadcasts = ended_waits;
         broadcasts.extend(ended.broadcasts);
@@ -243,6 +259,34 @@ impl Service {
     /// Sets where each thread's own files are kept (`--thread-files`).
     pub fn set_thread_files(&mut self, dir: PathBuf) {
         self.thread_files = Some(dir);
+    }
+
+    pub(super) fn handle_read_attachment(&self, thread: &str, id: &str) -> RequestOutcome {
+        match self.recorded().meta(thread) {
+            Ok(Some(_)) => {}
+            Ok(None) => return error_outcome(ErrorCode::NoThread, "This thread no longer exists."),
+            Err(e) => return error_outcome(ErrorCode::StorageError, &e),
+        }
+        let Some(dir) = self.recorded().attachments_dir(thread) else {
+            return error_outcome(ErrorCode::InvalidRequest, "Invalid thread ID.");
+        };
+        match crate::attachments::read_attachment(&dir, id) {
+            Ok((mime_type, width, height, data_base64)) => RequestOutcome {
+                reply: Some(
+                    WireReply::Attachment {
+                        id: id.to_string(),
+                        mime_type,
+                        width,
+                        height,
+                        data_base64,
+                    }
+                    .into(),
+                ),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            },
+            Err(e) => error_outcome(ErrorCode::InvalidRequest, &e),
+        }
     }
 
     /// Removes a deleted thread's own files, such as its Chromium's profile

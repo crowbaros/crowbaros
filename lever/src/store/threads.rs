@@ -861,7 +861,7 @@ impl Store {
         let mut turn_stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, message, context, shares, answer, state, error, mode, created_at, ended_at, origin \
+                "SELECT turn_number, message, context, shares, answer, state, error, mode, created_at, ended_at, origin, images \
                  FROM turns WHERE thread_id = ?1 ORDER BY turn_number ASC",
             )
             .map_err(|e| format!("could not prepare turns query: {e}"))?;
@@ -873,11 +873,16 @@ impl Store {
                 let shares = raw_shares
                     .and_then(|s| serde_json::from_str(&s).ok())
                     .unwrap_or_default();
+                let raw_images: Option<String> = r.get(11)?;
+                let images = raw_images
+                    .and_then(|s| serde_json::from_str(&s).ok())
+                    .unwrap_or_default();
                 Ok(TurnRecord {
                     turn: r.get::<_, i64>(0)? as u64,
                     message: r.get(1)?,
                     context,
                     shares,
+                    images,
                     answer: r.get(4)?,
                     state: TurnState::from(r.get::<_, String>(5)?),
                     error: r.get(6)?,
@@ -995,18 +1000,22 @@ impl Store {
 
         let mut steer_stmt = self
             .conn
-            .prepare("SELECT turn_number, text, context, shares, at FROM steers WHERE thread_id = ?1 ORDER BY id ASC")
+            .prepare("SELECT turn_number, text, context, shares, at, images FROM steers WHERE thread_id = ?1 ORDER BY id ASC")
             .map_err(|e| format!("could not prepare steers query: {e}"))?;
         let steer_rows = steer_stmt
             .query_map(params![thread_id], |r| {
                 let raw_context: Option<String> = r.get(2)?;
                 let raw_shares: Option<String> = r.get(3)?;
+                let raw_images: Option<String> = r.get(5)?;
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     SteerRecord {
                         text: r.get(1)?,
                         context: raw_context.and_then(|s| serde_json::from_str(&s).ok()),
                         shares: raw_shares
+                            .and_then(|s| serde_json::from_str(&s).ok())
+                            .unwrap_or_default(),
+                        images: raw_images
                             .and_then(|s| serde_json::from_str(&s).ok())
                             .unwrap_or_default(),
                         at: r.get::<_, i64>(4)? as u64,

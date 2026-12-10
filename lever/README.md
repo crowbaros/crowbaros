@@ -1691,7 +1691,9 @@ Request:
 ```
 
 - `thread`: existing thread ID, or `null`/omitted to start a new thread.
-- `text`: non-empty message text.
+- `text`: message text (may be empty when `images` is non-empty).
+- `images`: optional array of up to 6 attached PNG images (`{"mime_type":"image/png","data_base64":"...","label":"..."}`, each ≤ 2 MiB raw PNG). Lever validates, downscales to ≤ 1920 px, persists full PNGs under `<store_dir>/attachments/<thread>/<id>.png` (`0700`/`0600`, removed on unqueue or thread deletion), stores compact ≤ 240 px PNG thumbnails in SQLite and broadcasts them on `message`/`steered`/`queued` and `resume`, and forwards images to vision harnesses (or file paths to non-vision harnesses).
+- `{"op":"read-attachment","thread":"...","id":"..."}` reads a persisted attachment back as `{"reply":"attachment","id":"...","mime_type":"image/png","width":...,"height":...,"data_base64":"..."}`.
 - `cwd`: optional absolute path for a new thread's working directory (defaults
   to `$HOME`).
 - `model`: optional Model ID to select for the thread before sending the turn.

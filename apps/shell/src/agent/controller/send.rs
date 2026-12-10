@@ -310,6 +310,17 @@ impl AgentController {
         if !self.state.can_send() || !self.state.configured() {
             return;
         }
+        let staged_image_count: usize = staged_quotes.iter().map(|q| q.images.len()).sum();
+        if staged_image_count > crate::agent::types::MAX_SEND_IMAGES {
+            self.refuse(
+                format!(
+                    "At most {} images can be sent in one message; remove an image before sending.",
+                    crate::agent::types::MAX_SEND_IMAGES
+                ),
+                effects,
+            );
+            return;
+        }
         let thread = self.state.thread().map(str::to_string);
         // Validate staged visual targets before consuming them so workspace switches preserve them for retry.
         let staged_visual_to_attach =
@@ -358,6 +369,7 @@ impl AgentController {
             (None, None, None)
         };
         let text = compose_message_with_quotes(&staged_quotes, trimmed);
+        let images = collect_quote_images(&staged_quotes);
         let key = self.composer.active_key(&self.state);
         self.shares.close_share_menu();
 
@@ -382,6 +394,7 @@ impl AgentController {
             model,
             effort,
             shares,
+            images,
         };
         if self.state.hands_stopped() {
             // Keep `hands_stopped` until Fulcrum confirms `stopped: false` so a failed resume retries on next send.

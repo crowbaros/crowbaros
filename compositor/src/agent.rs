@@ -167,7 +167,7 @@ impl State {
         }
     }
 
-    fn agent_has_keyboard(&self) -> bool {
+    pub(crate) fn agent_has_keyboard(&self) -> bool {
         // A thread's ask over the surface borrows keyboard focus while the surface still holds it.
         let focus = if self.ask_is_threads() && self.ask_takes_keyboard() {
             self.desktop_keyboard_focus()

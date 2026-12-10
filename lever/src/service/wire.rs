@@ -413,6 +413,7 @@ fn turn_wire(t: &TurnRecord) -> TurnWire {
         origin: t.origin.clone(),
         context: context_from_value(t.context.as_ref()),
         shares: t.shares.clone(),
+        images: t.images.clone(),
         acts: t.acts.iter().map(act_wire).collect(),
         requests: t.requests.iter().map(request_wire).collect(),
         share_requests: t.share_requests.clone(),
@@ -429,6 +430,7 @@ fn queued_wire(q: &QueuedRecord) -> QueuedWire {
         text: q.text.clone(),
         state: q.state.clone(),
         context: context_from_value(q.context.as_ref()),
+        images: q.images.clone(),
     }
 }
 
@@ -449,6 +451,7 @@ fn steer_wire(s: &SteerRecord) -> SteerWire {
         at: Some(s.at),
         context: context_from_value(s.context.as_ref()),
         shares: s.shares.clone(),
+        images: s.images.clone(),
     }
 }
 

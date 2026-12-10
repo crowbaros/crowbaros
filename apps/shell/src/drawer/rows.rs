@@ -853,6 +853,7 @@ mod tests {
         let unsent = UnsentThreadDraft {
             id: "draft:1".into(),
             text: "  First line of draft\nsecond line".into(),
+            fallback_title: None,
             instance: Some("claude-code".into()),
             model: Some("claude-sonnet-5-5".into()),
         };

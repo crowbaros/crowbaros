@@ -255,12 +255,14 @@ impl State {
     /// Whether a layer surface must be omitted from visual captures: the
     /// wallpaper (`BACKGROUND` layer, replaced by the theme's flat canvas
     /// colour per ADR 0047), the Agent's surface, floating mark overlay, lock
-    /// screen, and any ask cards.
+    /// screen, global Quote overlays, and any ask cards.
     fn is_capture_excluded_layer(&self, layer: &crate::model::layer::LayerSurface) -> bool {
         layer.layer() == zwlr_layer_shell_v1::layer::BACKGROUND
             || layer.namespace == crate::agent::AGENT_NAMESPACE
             || layer.namespace == crate::agent::MARK_NAMESPACE
             || layer.namespace == crate::lock::LOCK_NAMESPACE
+            || layer.namespace == crate::clipboard::QUOTE_NAMESPACE
+            || layer.namespace == crate::clipboard::QUOTE_LANDING_NAMESPACE
             || layer.namespace == crate::agent::ASK_NAMESPACE
             || layer.namespace.starts_with(crate::agent::ASK_NAMESPACE_PREFIX)
     }

@@ -658,7 +658,7 @@ impl Service {
             PendingCaptureKind::SendAttach {
                 peer_id,
                 is_person,
-                request,
+                request: Box::new(request),
                 from_queue,
                 thread_id,
                 pre_attached,

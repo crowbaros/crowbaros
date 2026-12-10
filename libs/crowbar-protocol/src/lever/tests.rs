@@ -118,6 +118,7 @@ fn client_request_and_reply_roundtrip() {
         model: None,
         effort: Some("high".into()),
         shares: Vec::new(),
+        images: Vec::new(),
     };
     let encoded = serde_json::to_value(&req).unwrap();
     assert_eq!(
@@ -125,6 +126,45 @@ fn client_request_and_reply_roundtrip() {
         json!({ "op": "send", "thread": "t-1", "text": "hello", "mode": "plan", "effort": "high" })
     );
     assert_eq!(serde_json::from_value::<ClientRequest>(encoded).unwrap(), req);
+
+    let img_req = ClientRequest::Send {
+        thread: Some("t-1".into()),
+        text: "look".into(),
+        cwd: None,
+        instance: None,
+        mode: None,
+        model: None,
+        effort: None,
+        shares: Vec::new(),
+        images: vec![SendImage {
+            mime_type: "image/png".into(),
+            data_base64: "iVBORw0KGgo=".into(),
+            label: Some("Chromium".into()),
+        }],
+    };
+    let encoded_img = serde_json::to_value(&img_req).unwrap();
+    assert_eq!(serde_json::from_value::<ClientRequest>(encoded_img).unwrap(), img_req);
+
+    let read_att = ClientRequest::ReadAttachment {
+        thread: "t-1".into(),
+        id: "img-1".into(),
+    };
+    let encoded_read = serde_json::to_value(&read_att).unwrap();
+    assert_eq!(
+        encoded_read,
+        json!({ "op": "read-attachment", "thread": "t-1", "id": "img-1" })
+    );
+    assert_eq!(serde_json::from_value::<ClientRequest>(encoded_read).unwrap(), read_att);
+
+    let att_reply = Reply::Attachment {
+        id: "img-1".into(),
+        mime_type: "image/png".into(),
+        width: 120,
+        height: 80,
+        data_base64: "iVBORw0KGgo=".into(),
+    };
+    let encoded_att = serde_json::to_value(&att_reply).unwrap();
+    assert_eq!(serde_json::from_value::<Reply>(encoded_att).unwrap(), att_reply);
 
     let share_req = ClientRequest::AnswerShare {
         thread: "t-1".into(),
@@ -1087,6 +1127,7 @@ fn a_refusal_that_names_no_thread_and_the_message_a_wait_started_keep_their_wire
             text: "The build finished.".into(),
             context: None,
             origin: Some("wait".into()),
+            images: Vec::new(),
         })
     );
 }

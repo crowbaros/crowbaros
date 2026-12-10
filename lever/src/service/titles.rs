@@ -996,6 +996,7 @@ mod tests {
             message: message.into(),
             context: None,
             shares: Vec::new(),
+            images: Vec::new(),
             answer: answer.into(),
             state: "done".into(),
             error: None,
@@ -1105,6 +1106,7 @@ mod tests {
             text: "Leave the drafts alone.".into(),
             context: None,
             shares: Vec::new(),
+            images: Vec::new(),
             at: "Starting on them.".len() as u64,
         }];
         assert_eq!(

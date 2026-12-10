@@ -11,6 +11,8 @@ pub(crate) enum Event {
     ClipboardChanged,
     /// The person made the summon gesture.
     Summon(crate::compositor::Summon),
+    /// The person pressed `Super+Q` to quote from the focused window or clipboard.
+    Quote(crate::compositor::QuoteGesture),
     /// The person pressed the global stop key binding (`Super+Escape`) in Fulcrum.
     StopAgent,
     /// A window is opening where the drawer would cover it, and Fulcrum
@@ -97,6 +99,7 @@ impl From<crate::compositor::Event> for Event {
             Told::Picker(kind) => Event::Picker(kind),
             Told::ClipboardChanged => Event::ClipboardChanged,
             Told::Summon(summon) => Event::Summon(summon),
+            Told::Quote(quote) => Event::Quote(quote),
             Told::StopAgent => Event::StopAgent,
             Told::PutAgentAway => Event::PutAgentAway,
             Told::MediaKey(key) => Event::MediaKey(key),

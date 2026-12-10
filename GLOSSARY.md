@@ -191,7 +191,7 @@ Unsent words or staged quotes kept in a thread's message box in the Agent's surf
 _Avoid_: Queued message
 
 **Quote**:
-An excerpt the person selected from a thread and staged in the message box with an optional comment, so several excerpts can be reviewed and sent together.
+An excerpt or image the person selected from a thread or any window (`Super+Q`) and staged in a thread's message box with an optional comment, so several excerpts can be reviewed and sent together.
 _Avoid_: Citation, snippet, add to chat
 
 **Request**:

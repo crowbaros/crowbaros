@@ -47,7 +47,7 @@ pub(crate) fn place_in_rect(anchor: Bounds<Pixels>, overlay: (f32, f32), area: B
 
 impl AgentSurface {
     /// Floating pill anchored above an active non-empty thread text selection:
-    /// Copy, Copy Markdown (when formatting is present), and Quote (`Ctrl+L`).
+    /// Copy, Copy Markdown (when formatting is present), and Quote (`Super+Q`).
     pub(super) fn selection_pill(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> Option<Deferred> {
         let super::super::selection::SelectionPillSnapshot {
             extracted,
@@ -148,7 +148,7 @@ impl AgentSurface {
         pill = pill
             .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(rgb(style::hairline(p))))
             .child(
-                pill_btn("selection-quote", None, "Quote", Some("Ctrl+L")).on_click(cx.listener(|this, _, w, cx| {
+                pill_btn("selection-quote", None, "Quote", Some("Super+Q")).on_click(cx.listener(|this, _, w, cx| {
                     this.close_thread_menu(cx);
                     this.open_quote_popover_from_selection(w, cx);
                 })),
@@ -398,6 +398,64 @@ impl AgentSurface {
             let snippet = preview_snippet(&quote.preview, 110);
             let comment = quote.comment.trim().to_string();
             let lang = quote.code_language.clone();
+            let source_label = quote.source.as_ref().map(crate::agent::QuoteSource::card_label);
+            let has_images = !quote.images.is_empty();
+
+            let mut thumbs = div().flex().flex_wrap().items_center().gap(px(5.)).pt(px(2.));
+            for image in &quote.images {
+                let img_clone = image.clone();
+                let img_id = image.id;
+                let render = self.cached_thumbnail(&format!("staged-{img_id}"), &image.data_base64, cx);
+                let thumb = div()
+                    .relative()
+                    .w(px(52.))
+                    .h(px(38.))
+                    .rounded(px(style::RADIUS_S))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(rgb(style::hairline(p)))
+                    .bg(rgb(p.canvas))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("staged-img-{q_id}-{img_id}")))
+                            .size_full()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                cx.stop_propagation();
+                                this.open_lightbox_staged(&img_clone, w, cx);
+                            }))
+                            .when_some(render, |el, r| {
+                                el.child(img(r).size_full().object_fit(ObjectFit::Cover))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("staged-img-rm-{q_id}-{img_id}")))
+                            .absolute()
+                            .top(px(2.))
+                            .right(px(2.))
+                            .size(px(14.))
+                            .rounded_full()
+                            .bg(rgba(0x0000_00aa))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icon("close", 0xffff_ffff, 9.))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                cx.stop_propagation();
+                                this.dispatch_intent(
+                                    AgentIntent::RemoveQuoteImage {
+                                        quote_id: q_id,
+                                        image_id: img_id,
+                                    },
+                                    w,
+                                    cx,
+                                );
+                            })),
+                    );
+                thumbs = thumbs.child(thumb);
+            }
 
             let card = div()
                 .w_full()
@@ -426,32 +484,48 @@ impl AgentSurface {
                             this.close_thread_menu(cx);
                             this.open_quote_popover_for_edit(&q_edit, w, cx);
                         }))
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .when_some(lang, |row, l| {
-                                    row.child(
-                                        div()
-                                            .flex_none()
-                                            .font_family("IBM Plex Mono")
-                                            .text_size(px(style::META))
-                                            .text_color(rgb(ink))
-                                            .child(l),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_ellipsis()
-                                        .text_size(px(style::SMALL))
-                                        .text_color(rgb(p.muted))
-                                        .child(snippet),
-                                ),
-                        )
+                        .when_some(source_label, |col, src| {
+                            col.child(
+                                div()
+                                    .w_full()
+                                    .text_ellipsis()
+                                    .text_size(px(style::META))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(ink))
+                                    .child(src),
+                            )
+                        })
+                        .when(!snippet.is_empty() || lang.is_some(), |col| {
+                            col.child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .when_some(lang, |row, l| {
+                                        row.child(
+                                            div()
+                                                .flex_none()
+                                                .font_family("IBM Plex Mono")
+                                                .text_size(px(style::META))
+                                                .text_color(rgb(ink))
+                                                .child(l),
+                                        )
+                                    })
+                                    .when(!snippet.is_empty(), |row| {
+                                        row.child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_ellipsis()
+                                                .text_size(px(style::SMALL))
+                                                .text_color(rgb(p.muted))
+                                                .child(snippet),
+                                        )
+                                    }),
+                            )
+                        })
+                        .when(has_images, |col| col.child(thumbs))
                         .when(!comment.is_empty(), |col| {
                             col.child(
                                 div()
@@ -530,5 +604,112 @@ impl AgentSurface {
                 )
                 .child(stack),
         )
+    }
+
+    /// Full-size in-shell image lightbox when clicking a thumbnail in the tray or thread.
+    pub(super) fn lightbox_layer(&self, p: Palette, cx: &mut Context<Self>) -> Option<Deferred> {
+        let lb = self.lightbox_snapshot()?;
+        let card = div()
+            .max_w(px(880.))
+            .max_h(px(640.))
+            .p(px(12.))
+            .rounded(px(style::RADIUS_M))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .text_size(px(style::SMALL))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.text))
+                            .child(lb.title.unwrap_or_else(|| "Image".to_string())),
+                    )
+                    .child(
+                        div()
+                            .id("lightbox-close")
+                            .size(px(22.))
+                            .rounded(px(style::RADIUS_S))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                            .child(icon("close", p.muted, 13.))
+                            .on_click(cx.listener(|this, _, w, cx| this.close_lightbox(w, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(120.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .rounded(px(style::RADIUS_S))
+                    .bg(rgb(p.canvas))
+                    .when_some(lb.image, |el, render| {
+                        el.child(
+                            img(render)
+                                .max_w(px(840.))
+                                .max_h(px(560.))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                    })
+                    .when_some(lb.error, |el, err| {
+                        el.child(
+                            div()
+                                .p(px(12.))
+                                .text_size(px(style::SMALL))
+                                .text_color(rgb(p.muted))
+                                .child(err),
+                        )
+                    }),
+            )
+            .when(lb.loading, |el| {
+                el.child(
+                    div()
+                        .text_size(px(style::META))
+                        .text_color(rgb(p.muted))
+                        .child("Loading full resolution…"),
+                )
+            });
+
+        let layer = div()
+            .id("image-lightbox-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x0000_00b8))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(20.))
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, w, cx| {
+                    cx.stop_propagation();
+                    this.close_lightbox(w, cx);
+                }),
+            )
+            .child(card);
+
+        Some(deferred(layer).with_priority(3))
     }
 }

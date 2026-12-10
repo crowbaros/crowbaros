@@ -848,7 +848,7 @@ pub(crate) fn downscale_rgba_if_needed(src_w: u32, src_h: u32, src: Vec<u8>, max
     (dst_w, dst_h, dst)
 }
 
-fn downscale_rgba_bilinear(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
+pub(crate) fn downscale_rgba_bilinear(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
     let sw = src_w as usize;
     let sh = src_h as usize;
     let dw = dst_w as usize;

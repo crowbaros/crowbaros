@@ -74,7 +74,7 @@ fn newest_change(source: &Path) -> Option<SystemTime> {
         .max()
 }
 
-pub(crate) const MAX_FRAME: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_FRAME: usize = 24 * 1024 * 1024;
 
 pub(crate) struct RunningLever {
     pub child: Option<Child>,

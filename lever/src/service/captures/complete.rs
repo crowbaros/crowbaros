@@ -242,7 +242,7 @@ impl Service {
                                 is_person,
                                 from_queue,
                             },
-                            request,
+                            request: *request,
                             thread_id,
                             lifts_hold,
                             attached: pre_attached,

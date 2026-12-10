@@ -49,6 +49,8 @@ pub enum Token {
     RootHelperListener,
     /// A connected root helper ask stream (ADR 0054).
     RootHelper(u64),
+    /// A bounded primary-selection or clipboard read for a global Quote.
+    Quote,
 }
 
 impl Token {
@@ -66,6 +68,7 @@ impl Token {
             Token::ThreadListener(id) => (14, id),
             Token::RootHelperListener => (15, 0),
             Token::RootHelper(id) => (16, id),
+            Token::Quote => (17, 0),
         };
         debug_assert!(value < 1 << 56);
         (kind << 56) | value
@@ -86,6 +89,7 @@ impl Token {
             14 => Token::ThreadListener(value),
             15 => Token::RootHelperListener,
             16 => Token::RootHelper(value),
+            17 => Token::Quote,
             _ => return None,
         })
     }
@@ -117,6 +121,8 @@ pub enum TimerKey {
     IdleLock,
     /// A clipboard source did not finish in time.
     Clipboard(u64),
+    /// A global Quote selection read did not finish in time.
+    Quote(u64),
     /// A control connection's `lock` has waited long enough for the
     /// displays to show the session locked (see `lock.rs`).
     LockShown(u64),

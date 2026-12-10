@@ -18,6 +18,7 @@ use crate::common::{
 
 const OK: &str = r#"{"reply":"ok"}"#;
 const KEY_ESC: u32 = 1;
+const KEY_Q: u32 = 16;
 const KEY_ENTER: u32 = 28;
 const KEY_V: u32 = 47;
 const KEY_DOT: u32 = 52;
@@ -200,6 +201,7 @@ fn keys_and_displays(contract: &mut Contract) {
         (&[KEY_PRINT][..], "screenshot"),
         (&[KEY_LEFTMETA, KEY_V][..], "clipboard"),
         (&[KEY_LEFTMETA, KEY_DOT][..], "characters"),
+        (&[KEY_LEFTMETA, KEY_Q][..], "quote"),
         (&[KEY_VOLUMEUP][..], "volume_up"),
         (&[KEY_VOLUMEDOWN][..], "volume_down"),
         (&[KEY_MUTE][..], "volume_mute"),
