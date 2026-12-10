@@ -11,11 +11,14 @@ name = "crowbar"
 path = "src/main.rs"
 
 [dependencies]
+base64 = { workspace = true }
 crowbar-actions = { path = ".." }
 crowbar-ipc = { path = "../../crowbar-ipc" }
+crowbar-protocol = { path = "../../crowbar-protocol" }
 crowbar-vendor-apps = { path = "../../crowbar-vendor-apps" }
 libc = { workspace = true }
 rustix = { workspace = true, features = ["event", "pipe", "termios"] }
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]

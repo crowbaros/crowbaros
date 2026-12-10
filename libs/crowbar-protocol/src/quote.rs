@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: MIT
+//! The shell's quote intake socket: apps, extensions, and `crowbar quote` send
+//! rich quotes (text, images, and source metadata) to the shell so it opens the
+//! floating Quote popover and enriches active-window coordinates from Fulcrum.
+//!
+//! Peers run as the person's account and connect to `/run/crowbar-quote/socket`
+//! (or the path in [`SOCKET_ENV`]). Each end first states version 1 in a frame
+//! of its own ([`crowbar_ipc::frames`]). The peer sends one [`QuoteRequest`]
+//! frame and the shell answers with one [`QuoteReply`] frame.
+
+use crowbar_ipc::frames::{FramedStream, VERSION_1};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Environment variable naming the shell's quote intake socket.
+pub const SOCKET_ENV: &str = "CROWBAR_QUOTE_SOCKET";
+
+/// Default quote intake socket path on Base when [`SOCKET_ENV`] is unset.
+pub const DEFAULT_SOCKET_PATH: &str = "/run/crowbar-quote/socket";
+
+/// Maximum UTF-8 text length accepted in a single quote submission (64 KiB).
+pub const MAX_TEXT_BYTES: usize = 64 * 1024;
+
+/// Maximum number of images attached to a single quote submission.
+pub const MAX_IMAGES: usize = crate::lever::MAX_SEND_IMAGES;
+
+/// Maximum decoded byte size per attached image (2 MiB).
+pub const MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum encoded base64 length accepted for a single 2 MiB image.
+pub const MAX_IMAGE_BASE64_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4 + 64;
+
+/// Maximum frame length on the quote intake socket (24 MiB, fitting up to 6
+/// base64-encoded 2 MiB images alongside text and metadata).
+pub const MAX_FRAME: usize = 24 * 1024 * 1024;
+
+/// Maximum character lengths for source metadata fields.
+pub const MAX_APP_CHARS: usize = 128;
+pub const MAX_TITLE_CHARS: usize = 256;
+pub const MAX_URL_CHARS: usize = 2048;
+pub const MAX_PATH_CHARS: usize = 2048;
+pub const MAX_WINDOW_ID_CHARS: usize = 64;
+pub const MAX_LABEL_CHARS: usize = 128;
+
+/// Default end-to-end client timeout for submitting a quote.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// An image attached to an external quote submission.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteImage {
+    /// Image MIME type (e.g. `"image/png"`, `"image/jpeg"`, `"image/webp"`).
+    pub mime_type: String,
+    /// Standard base64-encoded image bytes.
+    pub data_base64: String,
+    /// Optional short label such as a filename or `<img alt>` text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// Optional provenance metadata accompanying an external quote submission.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuoteMetadata {
+    /// Source application ID or name (e.g. `"chromium"`, `"com.crowbaros.Editor"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// Page, document, or window title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Source URL (for example, a Chromium page URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Source file path (for example, from Editor, Viewer, Files, or CLI).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+    /// 1-based start line within `file_path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_start: Option<u32>,
+    /// 1-based inclusive end line within `file_path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_end: Option<u32>,
+    /// 1-based page number (for example, in a PDF).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+    /// Optional Fulcrum window ID; when absent, the shell enriches from the active window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<String>,
+    /// Optional Fulcrum workspace number; when absent, the shell enriches from the active window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<u32>,
+}
+
+/// Request sent by a client to the shell's quote intake socket.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QuoteRequest {
+    Submit {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<QuoteImage>,
+        #[serde(default)]
+        metadata: QuoteMetadata,
+    },
+}
+
+/// Reply returned by the shell's quote intake socket.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "reply", rename_all = "snake_case", deny_unknown_fields)]
+pub enum QuoteReply {
+    Ok,
+    Error { message: String },
+}
+
+/// Returns the quote intake socket path from [`SOCKET_ENV`], falling back to
+/// [`DEFAULT_SOCKET_PATH`].
+pub fn socket_path() -> PathBuf {
+    std::env::var_os(SOCKET_ENV)
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from(DEFAULT_SOCKET_PATH), PathBuf::from)
+}
+
+/// Returns whether `mime` is one of the image MIME types accepted on the quote
+/// intake socket.
+pub fn is_supported_image_mime(mime: &str) -> bool {
+    matches!(
+        mime.trim().to_ascii_lowercase().as_str(),
+        "image/png" | "image/jpeg" | "image/webp"
+    )
+}
+
+/// Validates a [`QuoteRequest`] against protocol bounds before sending or
+/// forwarding it into the shell's UI loop.
+pub fn validate_request(request: &QuoteRequest) -> Result<(), String> {
+    let QuoteRequest::Submit { text, images, metadata } = request;
+    let has_text = text.as_deref().is_some_and(|t| !t.trim().is_empty());
+    if !has_text && images.is_empty() {
+        return Err("Quote must include non-empty text or at least one image".to_string());
+    }
+    if let Some(t) = text
+        && t.len() > MAX_TEXT_BYTES
+    {
+        return Err(format!("Quoted text exceeds the {} KiB limit", MAX_TEXT_BYTES / 1024));
+    }
+    if images.len() > MAX_IMAGES {
+        return Err(format!("Quote cannot attach more than {MAX_IMAGES} images"));
+    }
+    for (idx, image) in images.iter().enumerate() {
+        if !is_supported_image_mime(&image.mime_type) {
+            return Err(format!(
+                "Image {} has unsupported MIME type {:?} (expected image/png, image/jpeg, or image/webp)",
+                idx + 1,
+                image.mime_type
+            ));
+        }
+        let b64 = image.data_base64.trim();
+        if b64.is_empty() {
+            return Err(format!("Image {} has empty data", idx + 1));
+        }
+        if b64.len() > MAX_IMAGE_BASE64_BYTES {
+            return Err(format!(
+                "Image {} exceeds the {} MiB limit",
+                idx + 1,
+                MAX_IMAGE_BYTES / (1024 * 1024)
+            ));
+        }
+    }
+    if metadata.line_start == Some(0) || metadata.line_end == Some(0) {
+        return Err("Line numbers must be 1 or greater".to_string());
+    }
+    if metadata.line_end.is_some() && metadata.line_start.is_none() {
+        return Err("line_end requires line_start".to_string());
+    }
+    if let (Some(start), Some(end)) = (metadata.line_start, metadata.line_end)
+        && end < start
+    {
+        return Err(format!("Invalid line range {start}-{end}"));
+    }
+    if metadata.page == Some(0) {
+        return Err("Page number must be 1 or greater".to_string());
+    }
+    Ok(())
+}
+
+/// Validates and sends a [`QuoteRequest`] to the shell's quote intake socket
+/// at `path`, returning `Ok(())` when the shell accepts it.
+pub fn submit_to(path: &Path, request: &QuoteRequest, timeout: Duration) -> Result<(), String> {
+    validate_request(request)?;
+    let deadline = Instant::now() + timeout;
+    let mut stream = FramedStream::connect_before(path, MAX_FRAME, deadline)
+        .map_err(|e| format!("Could not connect to quote intake socket {}: {e}", path.display()))?;
+    stream
+        .handshake_before(VERSION_1, deadline)
+        .map_err(|e| format!("Quote intake handshake failed: {e}"))?;
+    stream
+        .write_frame_before(request, deadline)
+        .map_err(|e| format!("Failed to send quote request: {e}"))?;
+    let reply: QuoteReply = stream
+        .read_frame_before(deadline)
+        .map_err(|e| format!("Failed to read quote reply: {e}"))?;
+    match reply {
+        QuoteReply::Ok => Ok(()),
+        QuoteReply::Error { message } => Err(message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crowbar_ipc::frames::{read_frame, read_frame_bytes, states_version, version_frame, write_frame};
+    use serde_json::json;
+    use std::io::Write;
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn temp_sock(label: &str) -> PathBuf {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "crowbar-protocol-quote-{}-{label}-{id}.sock",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn wire_messages_round_trip_and_reject_unknown_fields() {
+        let req = QuoteRequest::Submit {
+            text: Some("hello world".into()),
+            images: vec![QuoteImage {
+                mime_type: "image/png".into(),
+                data_base64: "iVBORw0KGgo=".into(),
+                label: Some("diagram.png".into()),
+            }],
+            metadata: QuoteMetadata {
+                app: Some("chromium".into()),
+                title: Some("Rust Docs".into()),
+                url: Some("https://example.org/docs".into()),
+                file_path: Some("/tmp/example.rs".into()),
+                line_start: Some(10),
+                line_end: Some(20),
+                page: Some(3),
+                window_id: Some("0x1".into()),
+                workspace: Some(2),
+            },
+        };
+        let encoded = serde_json::to_value(&req).unwrap();
+        assert_eq!(encoded["op"], "submit");
+        assert_eq!(serde_json::from_value::<QuoteRequest>(encoded).unwrap(), req);
+
+        assert_eq!(serde_json::to_value(QuoteReply::Ok).unwrap(), json!({"reply": "ok"}));
+        assert_eq!(
+            serde_json::to_value(QuoteReply::Error {
+                message: "Desktop is locked".into()
+            })
+            .unwrap(),
+            json!({"reply": "error", "message": "Desktop is locked"})
+        );
+
+        for bad in [
+            json!({"op": "submit", "extra": 1}),
+            json!({"op": "unknown"}),
+            json!({"op": "submit", "metadata": {"bogus": true}}),
+            json!({"op": "submit", "images": [{"mime_type": "image/png", "data_base64": "AA==", "extra": 1}]}),
+        ] {
+            assert!(serde_json::from_value::<QuoteRequest>(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn validation_enforces_content_image_and_range_bounds() {
+        assert!(
+            validate_request(&QuoteRequest::Submit {
+                text: Some("   ".into()),
+                images: vec![],
+                metadata: QuoteMetadata::default(),
+            })
+            .is_err()
+        );
+        assert!(
+            validate_request(&QuoteRequest::Submit {
+                text: Some("x".repeat(MAX_TEXT_BYTES + 1)),
+                images: vec![],
+                metadata: QuoteMetadata::default(),
+            })
+            .is_err()
+        );
+        let one_img = QuoteImage {
+            mime_type: "image/png".into(),
+            data_base64: "AA==".into(),
+            label: None,
+        };
+        assert!(
+            validate_request(&QuoteRequest::Submit {
+                text: None,
+                images: vec![one_img.clone(); MAX_IMAGES + 1],
+                metadata: QuoteMetadata::default(),
+            })
+            .is_err()
+        );
+        assert!(
+            validate_request(&QuoteRequest::Submit {
+                text: None,
+                images: vec![QuoteImage {
+                    mime_type: "image/gif".into(),
+                    data_base64: "AA==".into(),
+                    label: None,
+                }],
+                metadata: QuoteMetadata::default(),
+            })
+            .is_err()
+        );
+        assert!(
+            validate_request(&QuoteRequest::Submit {
+                text: Some("ok".into()),
+                images: vec![],
+                metadata: QuoteMetadata {
+                    line_start: Some(20),
+                    line_end: Some(10),
+                    ..Default::default()
+                },
+            })
+            .is_err()
+        );
+        assert!(
+            validate_request(&QuoteRequest::Submit {
+                text: Some("ok".into()),
+                images: vec![],
+                metadata: QuoteMetadata {
+                    page: Some(0),
+                    ..Default::default()
+                },
+            })
+            .is_err()
+        );
+        assert!(
+            validate_request(&QuoteRequest::Submit {
+                text: None,
+                images: vec![one_img],
+                metadata: QuoteMetadata {
+                    line_start: Some(5),
+                    line_end: Some(8),
+                    page: Some(1),
+                    ..Default::default()
+                },
+            })
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn submit_to_completes_version_handshake_and_reads_reply() {
+        let path = temp_sock("roundtrip");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let hello = read_frame_bytes(&mut stream, 64).unwrap();
+            assert!(states_version(&hello, VERSION_1));
+            stream.write_all(&version_frame(VERSION_1)).unwrap();
+            let req: QuoteRequest = read_frame(&mut stream, MAX_FRAME).unwrap();
+            write_frame(&mut stream, &QuoteReply::Ok).unwrap();
+            req
+        });
+
+        let sent = QuoteRequest::Submit {
+            text: Some("quoted line".into()),
+            images: vec![],
+            metadata: QuoteMetadata {
+                app: Some("chromium".into()),
+                url: Some("https://example.org".into()),
+                ..Default::default()
+            },
+        };
+        submit_to(&path, &sent, Duration::from_secs(2)).unwrap();
+        let received = server.join().unwrap();
+        assert_eq!(received, sent);
+        let _ = std::fs::remove_file(&path);
+    }
+}

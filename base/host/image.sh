@@ -157,6 +157,8 @@ ln -sfn /usr/share/alsa/alsa.conf.d/50-pipewire.conf "$R/etc/alsa/conf.d/50-pipe
 ln -sfn /usr/share/alsa/alsa.conf.d/99-pipewire-default.conf "$R/etc/alsa/conf.d/99-pipewire-default.conf"
 install -D -m 644 "$DESKTOP/mpv.conf" "$R/etc/mpv/mpv.conf"
 install -D -m 755 "$DESKTOP/chromium-wrapper" "$R/usr/local/bin/chromium"
+install -D -m 755 "$DESKTOP/crowbar-quote-native-host" "$R/usr/local/lib/crowbaros/crowbar-quote-native-host"
+python3 "$REPO_ROOT/base/host/pack-crx3.py" --source "$DESKTOP/chromium-quote" --root "$R"
 install -D -m 644 "$DESKTOP/mimeapps.list" "$R/etc/xdg/mimeapps.list"
 sed -i 's|^Exec=\(/usr/bin/\)\?chromium\b|Exec=/usr/local/bin/chromium|g' "$R/usr/share/applications/chromium.desktop"
 printf '[Icon Theme]\nInherits=Vanilla-DMZ\n' > "$R/usr/share/icons/default/index.theme"

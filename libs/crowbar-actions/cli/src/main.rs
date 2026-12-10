@@ -3,6 +3,7 @@
 
 mod cli_flags;
 mod cli_help;
+mod quote;
 #[expect(
     unsafe_code,
     reason = "sigaction, the handler's write to its wake pipe, and re-raising a caught signal use libc"
@@ -265,6 +266,29 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("quote") {
+        return match quote::run_cli(&args[1..]) {
+            Ok(Some((output, _))) => {
+                println!("{output}");
+                ExitCode::SUCCESS
+            }
+            Ok(None) => ExitCode::SUCCESS,
+            Err((err, json_mode)) => {
+                if json_mode {
+                    let payload = json!({
+                        "error": {
+                            "kind": err.kind.as_str(),
+                            "message": err.message,
+                        }
+                    });
+                    eprintln!("{payload}");
+                } else {
+                    eprintln!("crowbar: {}: {}", err.kind, err.message);
+                }
+                ExitCode::from(err.exit_code())
+            }
+        };
+    }
     // Off the desktop, CLI acts as root prompt for the user's password on the terminal (ADR 0054).
     root_helper::set_password_source(Box::new(terminal::TerminalPasswordSource));
     let result = run(&args);

@@ -18,7 +18,7 @@ mod window;
 pub(crate) use effects::MarkOverlay;
 pub(crate) use effects::{agent_window, apply_effects_from_app, stop_all_from_mark, sync_mark_overlay};
 pub(crate) use mark::{bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign};
-pub(crate) use selection::decode_png_thumbnail_base64;
+pub(crate) use selection::{decode_png_thumbnail_base64, normalize_quote_image_base64};
 pub(crate) use window::{
     handle_agent_event, open_to_target, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place,
     summoned, toggle_from_bar, trigger_in_drawer_quote,

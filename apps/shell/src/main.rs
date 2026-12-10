@@ -33,6 +33,7 @@ mod picker_history;
 mod quick_settings;
 mod quick_status;
 mod quick_timer;
+mod quote_intake;
 mod screenshot;
 mod symbols;
 mod theme;
@@ -96,6 +97,9 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
             Event::Quote(gesture) => {
                 global_quote::handle_quote_gesture(model, gesture, cx);
+            }
+            Event::QuoteIntake(intake) => {
+                global_quote::handle_quote_intake(model, intake, cx);
             }
             Event::MediaKey(key) => quick_settings::handle_media_key(model, key, cx),
             Event::QuickStatus(status) => {
@@ -416,6 +420,7 @@ fn run() -> anyhow::Result<()> {
     let _lock = control_server::server(tx.clone(), compositor.clone(), agent_view.clone())?;
     control_server::start_display_bridge(compositor.clone(), launcher_client.clone());
     let notify_link = notifications::start_from_env(tx.carrying());
+    quote_intake::start_from_env(tx.carrying());
 
     let watcher = tx.clone();
     let watcher_compositor = compositor.clone();

@@ -95,6 +95,97 @@ pub(crate) fn decode_png_thumbnail_base64(data_base64: &str) -> Option<(u32, u32
     decode_png_base64_bounded(data_base64, THUMB_MAX_EDGE)
 }
 
+/// Normalized PNG image ready for the floating Quote popover and Lever attachment pipeline.
+pub(crate) struct NormalizedQuoteImage {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) png_base64: String,
+    pub(crate) thumbnail: Arc<RenderImage>,
+}
+
+fn image_format_for_mime(mime_type: &str) -> Option<image::ImageFormat> {
+    match mime_type.trim().to_ascii_lowercase().as_str() {
+        "image/png" => Some(image::ImageFormat::Png),
+        "image/jpeg" => Some(image::ImageFormat::Jpeg),
+        "image/webp" => Some(image::ImageFormat::WebP),
+        _ => None,
+    }
+}
+
+fn resize_rgba_to_edge(rgba: &image::RgbaImage, max_edge: u32) -> image::RgbaImage {
+    let (w, h) = rgba.dimensions();
+    if w <= max_edge && h <= max_edge {
+        return rgba.clone();
+    }
+    let scale = f64::from(max_edge) / f64::from(w.max(h));
+    let dst_w = ((f64::from(w) * scale).round() as u32).max(1);
+    let dst_h = ((f64::from(h) * scale).round() as u32).max(1);
+    image::imageops::resize(rgba, dst_w, dst_h, image::imageops::FilterType::Triangle)
+}
+
+fn encode_rgba_png(rgba: &image::RgbaImage) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut buf);
+    image::DynamicImage::ImageRgba8(rgba.clone())
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .ok()?;
+    Some(buf)
+}
+
+/// Decodes an external PNG/JPEG/WebP base64 image with strict bounds, normalizes
+/// it to a ≤ 1920 px, ≤ 2 MiB PNG for Lever, and returns a compact thumbnail.
+pub(crate) fn normalize_quote_image_base64(mime_type: &str, data_base64: &str) -> Option<NormalizedQuoteImage> {
+    let format = image_format_for_mime(mime_type)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.trim())
+        .ok()?;
+    if bytes.is_empty() || bytes.len() > crowbar_protocol::quote::MAX_IMAGE_BYTES {
+        return None;
+    }
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_PNG_DECODE_EDGE);
+    limits.max_image_height = Some(MAX_PNG_DECODE_EDGE);
+    limits.max_alloc = Some(MAX_PNG_DECODE_ALLOC);
+
+    let mut dim_reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format);
+    dim_reader.limits(limits.clone());
+    let (orig_w, orig_h) = dim_reader.into_dimensions().ok()?;
+    if orig_w == 0 || orig_h == 0 || (orig_w as usize).saturating_mul(orig_h as usize) > MAX_PNG_DECODE_PIXELS {
+        return None;
+    }
+
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format);
+    reader.limits(limits);
+    let rgba = reader.decode().ok()?.into_rgba8();
+
+    let (final_w, final_h, png_base64) =
+        if format == image::ImageFormat::Png && orig_w <= LIGHTBOX_MAX_EDGE && orig_h <= LIGHTBOX_MAX_EDGE {
+            (orig_w, orig_h, data_base64.trim().to_string())
+        } else {
+            let mut chosen = None;
+            for edge in [LIGHTBOX_MAX_EDGE, 1280, 960, 640] {
+                let candidate = resize_rgba_to_edge(&rgba, edge);
+                let png = encode_rgba_png(&candidate)?;
+                if png.len() <= crowbar_protocol::quote::MAX_IMAGE_BYTES {
+                    let (w, h) = candidate.dimensions();
+                    chosen = Some((w, h, base64::engine::general_purpose::STANDARD.encode(png)));
+                    break;
+                }
+            }
+            chosen?
+        };
+
+    let thumb_rgba = resize_rgba_to_edge(&rgba, THUMB_MAX_EDGE);
+    let (tw, th) = thumb_rgba.dimensions();
+    let thumbnail = crowbar_ui::render_image_from_rgba(tw, th, thumb_rgba.into_raw())?;
+    Some(NormalizedQuoteImage {
+        width: final_w,
+        height: final_h,
+        png_base64,
+        thumbnail,
+    })
+}
+
 /// View-local state for thread text selection, the floating Quote comment popover,
 /// thumbnail image decoding cache, and full-size image lightbox, owned by
 /// `AgentSurface` through one encapsulated field.

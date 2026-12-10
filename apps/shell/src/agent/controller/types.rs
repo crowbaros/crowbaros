@@ -232,6 +232,9 @@ pub(crate) struct QuoteSource {
     pub(crate) workspace: Option<u32>,
     pub(crate) url: Option<String>,
     pub(crate) file_path: Option<String>,
+    pub(crate) line_start: Option<u32>,
+    pub(crate) line_end: Option<u32>,
+    pub(crate) page: Option<u32>,
     pub(crate) from_clipboard: bool,
 }
 
@@ -268,13 +271,56 @@ impl QuoteSource {
         (!stripped.is_empty()).then(|| stripped.to_string())
     }
 
+    fn clean_file_ref(&self) -> Option<String> {
+        use std::fmt::Write as _;
+        let path = sanitize_single_line(self.file_path.as_deref()?);
+        if path.is_empty() {
+            return None;
+        }
+        let mut out = truncate_chars(&path, 160);
+        if let Some(start) = self.line_start.filter(|&n| n > 0) {
+            match self.line_end.filter(|&end| end > start) {
+                Some(end) => {
+                    let _ = write!(out, ":{start}-{end}");
+                }
+                None => {
+                    let _ = write!(out, ":{start}");
+                }
+            }
+        }
+        Some(out)
+    }
+
+    fn file_card_detail(&self) -> Option<String> {
+        use std::fmt::Write as _;
+        let path = sanitize_single_line(self.file_path.as_deref()?);
+        if path.is_empty() {
+            return None;
+        }
+        let base = path.rsplit('/').next().unwrap_or(&path);
+        let mut out = base.to_string();
+        if let Some(start) = self.line_start.filter(|&n| n > 0) {
+            match self.line_end.filter(|&end| end > start) {
+                Some(end) => {
+                    let _ = write!(out, ":{start}-{end}");
+                }
+                None => {
+                    let _ = write!(out, ":{start}");
+                }
+            }
+        } else if let Some(page) = self.page.filter(|&n| n > 0) {
+            let _ = write!(out, " p.{page}");
+        }
+        Some(out)
+    }
+
     pub(crate) fn card_label(&self) -> String {
         if self.from_clipboard {
             return "From clipboard".to_string();
         }
         let app = self.app_label();
-        let title = self.clean_title();
-        let raw = match (app, title) {
+        let detail = self.clean_title().or_else(|| self.file_card_detail());
+        let raw = match (app, detail) {
             (Some(a), Some(t)) if !a.eq_ignore_ascii_case(&t) => format!("{a} · {t}"),
             (Some(a), _) => a,
             (None, Some(t)) => t,
@@ -318,13 +364,11 @@ impl QuoteSource {
         if let Some(url) = self.url.as_deref().map(sanitize_single_line).filter(|s| !s.is_empty()) {
             coords.push(format!("url: {}", truncate_chars(&url, 160)));
         }
-        if let Some(path) = self
-            .file_path
-            .as_deref()
-            .map(sanitize_single_line)
-            .filter(|s| !s.is_empty())
-        {
-            coords.push(format!("file: {}", truncate_chars(&path, 160)));
+        if let Some(file_ref) = self.clean_file_ref() {
+            coords.push(format!("file: {file_ref}"));
+        }
+        if let Some(page) = self.page.filter(|&n| n > 0) {
+            coords.push(format!("page: {page}"));
         }
         if subject.is_empty() && coords.is_empty() {
             return None;

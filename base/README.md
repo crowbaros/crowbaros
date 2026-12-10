@@ -327,6 +327,19 @@ says. Nothing in the desktop runs as root to start an app.
   `~/.local/state/crowbaros/threads/<thread>` when the thread is deleted, and
   keeps it when the thread is archived. The person's own Chromium starts with
   neither. The compositor check and the desktop check hold both.
+- Base also installs a built-in Chromium `Quote` extension
+  ([`desktop/chromium-quote/`](desktop/chromium-quote/)) packed as a CRX3 by
+  [`host/pack-crx3.py`](host/pack-crx3.py) into
+  `/usr/share/crowbaros/chromium-quote/`, force-installed via managed policy at
+  `/etc/chromium/policies/managed/crowbaros-quote.json`, and paired with a
+  native messaging host manifest at
+  `/etc/chromium/native-messaging-hosts/com.crowbaros.quote.json` that runs
+  `/usr/local/lib/crowbaros/crowbar-quote-native-host`
+  (`crowbar quote --native-messaging`). Right-clicking a text selection, a mixed
+  text+image selection (up to 6 rendered `<img>` elements), or an image sends
+  the quote with exact page URL and title to the shell's `/run/crowbar-quote/socket`,
+  where the shell enriches it with the active Chromium window's Fulcrum
+  `window_id` and `workspace`.
 - The person's notification service, `crowbar-notify`
   ([`notify/`](notify/README.md)), is not a runit service: the person's bus
   starts it, as them, the first time an app asks for

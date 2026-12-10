@@ -139,6 +139,8 @@ flowchart LR
     shell -->|"surface socket"| lever
     apps -->|"settings bridge"| shell
     notify -->|"notification link"| shell
+    apps -->|"quote intake"| shell
+    crowbar -->|"quote intake"| shell
     clients -->|"person socket"| lever
     harness -->|"tool bridge"| lever
     apps -->|"acts as root"| roothelper
@@ -167,6 +169,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/user/<uid>/crowbar-launcher/socket` | The launcher service, for the person's account | `crowbar-actions`, to start an app, and Lever Settings | `crowbar_protocol::launcher` |
 | `/run/crowbar-displays/socket` | The shell, for the person's account. It passes each request to Fulcrum over the control channel | `crowbar_actions::{displays, fulcrum}`, in an app or the `crowbar` command | The settings bridge: `crowbar_protocol::settings_bridge`, with the socket's place in `crowbar_ipc::settings_bridge`, held by the fixtures [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) |
 | `/run/crowbar-notify/socket` | The shell, for the person's account | The notification service | `crowbar_protocol::notifications` |
+| `/run/crowbar-quote/socket` | The shell, for the person's account | Apps, extensions (via `crowbar quote --native-messaging`), and `crowbar quote` | `crowbar_protocol::quote` |
 | `/run/crowbar-lever/surface` | Lever, for the shell's account | The shell | `crowbar_protocol::lever` |
 | `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | The Agent's clients: `crowbar-agent` and Lever Settings | `crowbar_protocol::lever` |
 | A tool socket in Lever's state folder | Lever, for the person's account | Lever's tool bridge, which a harness starts | `crowbar_protocol::lever`, with the tools' names in `crowbar_protocol::lever::tools` |
@@ -178,6 +181,7 @@ read. It is `crowbar_protocol::service_report`.
 
 Fulcrum's own channels (the control channel, the unlock authority's, and the
 root helper's ask channel), the root helper's socket, the notification link,
+the quote intake socket,
 and Lever's sockets speak one framing: a length in four bytes, then JSON, with
 the version stated first. `crowbar_ipc::frames` holds it for the root
 workspace, and Fulcrum holds its own in
@@ -1131,7 +1135,8 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   launcher's
   requests, replies, sockets, and limits are
   `crowbar_protocol::launcher`, the notification link is
-  `crowbar_protocol::notifications`, and the catalog `crowbar describe`
+  `crowbar_protocol::notifications`, the quote intake socket is
+  `crowbar_protocol::quote`, and the catalog `crowbar describe`
   prints is `crowbar_protocol::describe`; the root helper's contract,
   with each named act's request and result, is `crowbar_ipc::root_helper`;
   Base's service report is `crowbar_protocol::service_report`; the settings

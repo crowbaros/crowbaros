@@ -12,6 +12,8 @@
 //! - [`lever`]: strongly typed Lever wire contract and desktop context types.
 //! - [`notifications`]: the link between the notification service and the
 //!   shell, and the bounds both ends hold its text to.
+//! - [`quote`]: the shell's quote intake socket contract for apps, extensions,
+//!   and `crowbar quote`.
 //! - [`service_report`]: the file Base publishes `sv status` of its services
 //!   to, and what its readers hold in common.
 //! - [`settings_bridge`]: the six requests that carry display, input, and
@@ -28,5 +30,6 @@ pub mod describe;
 pub mod launcher;
 pub mod lever;
 pub mod notifications;
+pub mod quote;
 pub mod service_report;
 pub mod settings_bridge;

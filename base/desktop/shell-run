@@ -6,6 +6,7 @@ PERSON_GID=$(getent passwd 1003 | cut -d: -f4)
 test -n "$PERSON_GID" || exit 1
 install -d -o crowbar-shell -g "$PERSON_GID" -m 2750 /run/crowbar-displays
 install -d -o crowbar-shell -g "$PERSON_GID" -m 2750 /run/crowbar-notify
+install -d -o crowbar-shell -g "$PERSON_GID" -m 2750 /run/crowbar-quote
 chown crowbar-shell:crowbar-shell /home/crowbar-shell
 exec chpst -u crowbar-shell:crowbar-shell env -i \
   HOME=/home/crowbar-shell PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
@@ -16,5 +17,6 @@ exec chpst -u crowbar-shell:crowbar-shell env -i \
   CROWBAR_DISPLAY_SOCKET=/run/crowbar-displays/socket CROWBAR_DISPLAY_UID=1003 \
   CROWBAR_LEVER_SOCKET=/run/crowbar-lever/surface \
   CROWBAR_NOTIFY_SOCKET=/run/crowbar-notify/socket CROWBAR_NOTIFY_UID=1003 \
+  CROWBAR_QUOTE_SOCKET=/run/crowbar-quote/socket CROWBAR_QUOTE_UID=1003 \
   RUST_LOG=info \
   /usr/local/bin/crowbar-shell-connect
