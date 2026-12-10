@@ -30,6 +30,7 @@ pub(super) struct Composer {
     next_image_id: u64,
     next_document_id: u64,
     next_unsent_id: u64,
+    retired_unsent: HashSet<String>,
 }
 
 impl Composer {
@@ -53,6 +54,7 @@ impl Composer {
             next_image_id: 1,
             next_document_id: 1,
             next_unsent_id: 1,
+            retired_unsent: HashSet::new(),
         }
     }
 
@@ -118,14 +120,24 @@ impl Composer {
         let mut key = target_key.to_string();
         if key.is_empty() {
             if !images.is_empty() || !documents.is_empty() {
-                let id = self.allocate_unsent();
-                if state.thread().is_none() && self.active_unsent.is_none() {
-                    self.active_unsent = Some(id.clone());
+                if state.thread().is_none()
+                    && let Some(active) = self.active_unsent.clone()
+                {
+                    key = active;
+                } else {
+                    let id = self.allocate_unsent();
+                    if state.thread().is_none() && self.active_unsent.is_none() {
+                        self.active_unsent = Some(id.clone());
+                    }
+                    key = id;
                 }
-                key = id;
+            } else if state.thread().is_none()
+                && let Some(active) = self.active_unsent.clone()
+            {
+                key = active;
             }
         } else if key.starts_with(UNSENT_DRAFT_PREFIX) {
-            if self.active_unsent.as_deref() != Some(key.as_str()) && !self.unsent_threads.iter().any(|d| d.id == key) {
+            if self.retired_unsent.contains(&key) {
                 return false;
             }
         } else if state.thread() != Some(key.as_str()) && !state.threads().iter().any(|t| t.thread == key) {
@@ -569,6 +581,7 @@ impl Composer {
 
     pub(super) fn discard_unsent(&mut self, id: &str) -> bool {
         let before = self.unsent_threads.len();
+        self.retired_unsent.insert(id.to_string());
         self.unsent_threads.retain(|d| d.id != id);
         self.drafts.remove(id);
         self.quotes.remove(id);
@@ -591,6 +604,7 @@ impl Composer {
         if !key.starts_with(UNSENT_DRAFT_PREFIX) {
             return;
         }
+        self.retired_unsent.insert(key.to_string());
         self.unsent_threads.retain(|d| d.id != key);
         if self.active_unsent.as_deref() == Some(key) {
             self.active_unsent = None;

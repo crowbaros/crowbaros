@@ -156,9 +156,10 @@ impl AgentController {
         self.shares.current_use_share(&self.state)
     }
 
-    /// Active attachment key (thread ID, unsent draft ID, or empty for a blank new thread).
-    pub(crate) fn active_attachment_key(&self) -> String {
-        self.composer.active_key(&self.state)
+    /// Whether an async plain-text paste started for `target_key` still targets the active composer.
+    pub(crate) fn matches_paste_target(&self, target_key: &str) -> bool {
+        let active = self.composer.active_key(&self.state);
+        active == target_key || (target_key.is_empty() && self.state.thread().is_none())
     }
 
     /// Active attachment key (thread ID or unsent draft ID) and intake context snapshot

@@ -30,6 +30,7 @@ const DBUS_PATH: &str = "/org/freedesktop/DBus";
 const DBUS_IFACE: &str = "org.freedesktop.DBus";
 
 const PICKER_TIMEOUT: Duration = Duration::from_secs(295);
+const PORTAL_METHOD_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_IMAGE_FILE_BYTES: u64 = 32 * 1024 * 1024;
 
 static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
@@ -192,6 +193,7 @@ fn close_portal_request(conn: &Connection, request_path: &str) {
 pub(super) fn pick_files_on_bus(bus_address: &str, multiple: bool) -> Result<Vec<String>, String> {
     let conn: Connection = Builder::address(bus_address)
         .map_err(|e| format!("Invalid session bus address: {e}"))?
+        .method_timeout(PORTAL_METHOD_TIMEOUT)
         .build()
         .map_err(|e| format!("Could not connect to the session bus: {e}"))?;
 

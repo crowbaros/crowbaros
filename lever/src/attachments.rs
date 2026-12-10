@@ -520,8 +520,9 @@ pub(crate) fn prepare_send_documents(documents: &[SendDocument]) -> Result<Vec<P
     Ok(out)
 }
 
-fn stream_copy_bounded(src: &mut File, dst: &mut File, limit: u64) -> Result<u64, String> {
+fn stream_copy_bounded(src: &mut File, dst: &mut File, limit: u64) -> Result<(u64, Vec<u8>), String> {
     let mut buf = [0u8; STREAM_COPY_BUF_BYTES];
+    let mut sniff = Vec::new();
     let mut total: u64 = 0;
     loop {
         let n = src
@@ -534,12 +535,16 @@ fn stream_copy_bounded(src: &mut File, dst: &mut File, limit: u64) -> Result<u64
         if total > limit {
             return Err("Attached document exceeds the 25 MiB size limit.".to_string());
         }
+        if sniff.len() < MIME_SNIFF_BYTES {
+            let take = (MIME_SNIFF_BYTES - sniff.len()).min(n);
+            sniff.extend_from_slice(&buf[..take]);
+        }
         dst.write_all(&buf[..n])
             .map_err(|e| format!("could not write document attachment: {e}"))?;
     }
     dst.flush()
         .map_err(|e| format!("could not flush document attachment: {e}"))?;
-    Ok(total)
+    Ok((total, sniff))
 }
 
 pub(crate) fn save_document_attachments(
@@ -564,7 +569,7 @@ pub(crate) fn save_document_attachments(
             return Err("Invalid attachment id.".into());
         };
         let tmp = dir.join(format!(".{}.tmp", doc.id));
-        let copy_result = (|| -> Result<u64, String> {
+        let copy_result = (|| -> Result<(u64, Vec<u8>), String> {
             let (mut src, _) = open_regular_source(&doc.source_path)?;
             let mut dst = OpenOptions::new()
                 .write(true)
@@ -573,16 +578,17 @@ pub(crate) fn save_document_attachments(
                 .mode(0o600)
                 .open(&tmp)
                 .map_err(|e| format!("could not write document attachment {}: {e}", path.display()))?;
-            let written = stream_copy_bounded(&mut src, &mut dst, MAX_DOCUMENT_BYTES)?;
+            let (written, sniff) = stream_copy_bounded(&mut src, &mut dst, MAX_DOCUMENT_BYTES)?;
             drop(dst);
             fs::rename(&tmp, &path)
                 .map_err(|e| format!("could not write document attachment {}: {e}", path.display()))?;
-            Ok(written)
+            Ok((written, sniff))
         })();
         match copy_result {
-            Ok(written) => {
+            Ok((written, sniff)) => {
                 let mut wire = doc.to_wire(Some(&path));
                 wire.size = written;
+                wire.mime_type = detect_document_mime(&doc.name, &sniff);
                 wires.push(wire);
                 written_paths.push(path);
             }

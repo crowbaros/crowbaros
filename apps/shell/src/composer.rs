@@ -105,7 +105,10 @@ fn clipboard_has_pasteable_content(accepts_attachments: bool, cx: &App) -> bool 
     if let Some(offered) = cx.clipboard_mime_types() {
         let refs: Vec<&str> = offered.iter().map(String::as_str).collect();
         return if accepts_attachments {
-            crate::composer_attachments::select_paste_mime(&refs).is_some()
+            matches!(
+                crate::composer_attachments::select_paste_mime(&refs),
+                Some((_, kind)) if !matches!(kind, crate::composer_attachments::ClipboardOfferKind::UnsupportedImage)
+            )
         } else {
             crate::composer_attachments::select_text_mime(&refs).is_some()
         };
@@ -486,23 +489,29 @@ impl Composer {
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu = None;
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
         self.trigger_paste(cx);
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu = None;
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
         if let Some(text) = self.state.copy_selection() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu = None;
+        let closed = self.context_menu.take().is_some();
         if let Some(text) = self.state.cut_selection() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.goal_x = None;
             self.manual_scroll = false;
+            cx.notify();
+        } else if closed {
             cx.notify();
         }
     }

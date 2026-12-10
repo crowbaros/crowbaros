@@ -1368,7 +1368,7 @@ impl AgentSurface {
                             if let Some(text) = task.await {
                                 let _ = this.update(cx, |this, cx| {
                                     let agent = &this.model.read(cx).agent;
-                                    if agent.composer_visible() && agent.active_attachment_key() == target_key {
+                                    if agent.composer_visible() && agent.matches_paste_target(&target_key) {
                                         this.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
                                     }
                                 });

@@ -6939,3 +6939,82 @@ fn composer_attachments_drop_deleted_thread_renumber_rapid_clipboard_images_and_
         Some("stale notice")
     );
 }
+
+#[test]
+fn blank_new_thread_rapid_pastes_and_typing_during_intake_share_one_unsent_draft() {
+    use super::controller::StagedImage;
+
+    let mut ctrl = connected_controller();
+    let (key_before, _) = ctrl.attachment_intake_context();
+    assert!(key_before.is_empty());
+
+    let clip_img = || StagedImage {
+        id: 0,
+        mime_type: "image/png".into(),
+        width: 4,
+        height: 4,
+        label: Some("image.png".into()),
+        data_base64: "iVBORw0KGgo=".into(),
+        source_path: None,
+    };
+
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("please inspect these".into()));
+    assert!(ctrl.matches_paste_target(&key_before));
+
+    let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
+        target_key: key_before.clone(),
+        images: vec![clip_img()],
+        documents: Vec::new(),
+        notice: None,
+    });
+    let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
+        target_key: key_before,
+        images: vec![clip_img()],
+        documents: Vec::new(),
+        notice: Some("Skipped 1 folder or special file".into()),
+    });
+
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.unsent_threads.len(), 1);
+    assert_eq!(snap.staged_images.len(), 2);
+    assert_eq!(snap.staged_images[0].label.as_deref(), Some("image.png"));
+    assert_eq!(snap.staged_images[1].label.as_deref(), Some("image-2.png"));
+    assert_eq!(
+        snap.attachment_notice.as_deref(),
+        Some("Skipped 1 folder or special file")
+    );
+
+    let mut ctrl2 = controller_with_two_threads();
+    let _ = act(&mut ctrl2, ThreadAction::New);
+    let (new_draft_key, _) = ctrl2.attachment_intake_context();
+    assert!(new_draft_key.starts_with("draft:"));
+    let _ = act(&mut ctrl2, ThreadAction::Open("t-1".into()));
+    let _ = ctrl2.handle_intent(AgentIntent::StageAttachments {
+        target_key: new_draft_key.clone(),
+        images: vec![clip_img()],
+        documents: Vec::new(),
+        notice: None,
+    });
+    assert!(
+        ctrl2
+            .render_snapshot()
+            .unsent_threads
+            .iter()
+            .any(|d| d.id == new_draft_key)
+    );
+
+    let _ = act(&mut ctrl2, ThreadAction::DiscardDraft(new_draft_key.clone()));
+    let _ = ctrl2.handle_intent(AgentIntent::StageAttachments {
+        target_key: new_draft_key.clone(),
+        images: vec![clip_img()],
+        documents: Vec::new(),
+        notice: None,
+    });
+    assert!(
+        !ctrl2
+            .render_snapshot()
+            .unsent_threads
+            .iter()
+            .any(|d| d.id == new_draft_key)
+    );
+}

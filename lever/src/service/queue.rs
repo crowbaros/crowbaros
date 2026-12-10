@@ -737,6 +737,7 @@ impl Service {
             },
         ) {
             self.record().could_not_save(&thread_id, &err, log);
+            self.record().queued_forgotten(&pending.queued.id, log);
         }
         let event = WireEvent::Steered {
             thread: thread_id.clone(),
