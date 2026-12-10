@@ -3,7 +3,7 @@
 PERSON_UID="${PERSON_UID:-1003}"
 LAB_PASSWORD="${LAB_PASSWORD:-crowbar}"
 LEVER_PERSON_SOCKET="/run/user/$PERSON_UID/crowbar-lever/person"
-UNLOCK_LOG=/var/log/crowbar-unlock.log
+UNLOCK_LOG=/var/log/crowbar-unlock/current
 
 u=$(getent passwd "$PERSON_UID" | cut -d: -f1)
 h=$(getent passwd "$PERSON_UID" | cut -d: -f6)
@@ -31,7 +31,7 @@ kill_daemon() {
 }
 
 unlock_keyring() {
-    n=$(grep -c '^KEYRING ' "$UNLOCK_LOG")
+    n=$(grep -c ' KEYRING ' "$UNLOCK_LOG")
     printf '%s' "$LAB_PASSWORD" | chpst -u crowbar-shell python3 -c '
 import json, socket, sys
 s = socket.socket(socket.AF_UNIX)
@@ -41,7 +41,7 @@ s.sendall(json.dumps({"password": sys.stdin.read()}).encode() + b"\n")
 s.makefile().readline()
 '
     t=$(($(date +%s) + 30))
-    until [ "$(grep -c '^KEYRING ' "$UNLOCK_LOG")" -gt "$n" ]; do
+    until [ "$(grep -c ' KEYRING ' "$UNLOCK_LOG")" -gt "$n" ]; do
         [ "$(date +%s)" -ge "$t" ] && break
         sleep 0.2
     done
@@ -291,7 +291,7 @@ for path in [
     os.path.join(home, ".local/state/crowbaros/lever/lever.log"),
     os.path.join(home, ".local/state/crowbaros/lever/lever.sqlite"),
     os.path.join(home, ".local/state/crowbaros/lever/lever.sqlite-wal"),
-    "/var/log/crowbar-lever.log",
+    "/var/log/crowbar-lever/current",
 ]:
     if os.path.isfile(path):
         if secret in open(path, "rb").read():
@@ -315,7 +315,7 @@ else
     fi
 fi
 
-echo "prompts $(grep -c 'Prompter' /var/log/crowbar-launcher.log)"
+echo "prompts $(grep -c 'Prompter' /var/log/crowbar-launcher/current)"
 
 trap - EXIT
 cleanup

@@ -182,6 +182,41 @@ def stop():
     print(f"Powered off the guest (pid {pid})")
 
 
+def run_checks(checks, lines):
+    """Runs each check in the guest, records it in `lines`, and returns how
+    many failed."""
+    failed = 0
+    for name, user, command, ok in checks:
+        result = ssh(command, timeout=120, user=user)
+        passed = result.returncode == 0 and ok(result.stdout)
+        failed += not passed
+        lines.append(f"{'PASS' if passed else 'FAIL'}: {name}")
+        lines += [f"    $ {l}" for l in command.splitlines()] + [f"    {l}" for l in result.stdout.strip().splitlines()]
+        if result.stderr.strip():
+            lines += [f"    ! {l}" for l in result.stderr.strip().splitlines()]
+    return failed
+
+
+def panic_and_come_back():
+    """Forces a kernel panic in the guest, and returns how long it took to
+    come back to a login prompt with SSH answering, or None when it did not."""
+    logins = serial_text().count("login:")
+    started = time.monotonic()
+    try:
+        ssh(boot_checks_mod.PANIC, timeout=20)
+    except subprocess.TimeoutExpired:
+        pass
+    vm.close_ssh_controls(SSH_CONTROLS)
+    try:
+        wait_for(lambda: serial_text().count("login:") > logins, 300, "the login prompt after a kernel panic")
+        to_login = time.monotonic() - started
+        wait_for(ssh_up, 60, "SSH after a kernel panic")
+    except SystemExit as error:
+        print(error, file=sys.stderr)
+        return None
+    return to_login
+
+
 def check():
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True,
@@ -209,22 +244,20 @@ def check():
         raise SystemExit(f"Could not hash {BASE_DISK}: {hashed['error']}")
     lines = [f"CrowbarOS base boot check, {stamp}, commit {head}",
              f"disk sha256 {hashed['sha256']}", f"login prompt after {to_login:.1f}s", ""]
-    failed = 0
     checks = boot_checks()
-    for name, user, command, ok in checks:
-        result = ssh(command, timeout=120, user=user)
-        passed = result.returncode == 0 and ok(result.stdout)
-        failed += not passed
-        lines.append(f"{'PASS' if passed else 'FAIL'}: {name}")
-        lines += [f"    $ {l}" for l in command.splitlines()] + [f"    {l}" for l in result.stdout.strip().splitlines()]
-        if result.stderr.strip():
-            lines += [f"    ! {l}" for l in result.stderr.strip().splitlines()]
+    after_a_panic = boot_checks_mod.checks_after_a_panic()
+    failed = run_checks(checks, lines)
+    came_back = panic_and_come_back()
+    lines.append(f"{'PASS' if came_back else 'FAIL'}: the guest comes back from a kernel panic"
+                 + (f", to a login prompt in {came_back:.1f}s" if came_back else ""))
+    failed += run_checks(after_a_panic, lines) if came_back else 1 + len(after_a_panic)
+    total = len(checks) + 1 + len(after_a_panic)
     stop_error = None
     try:
         stop()
     except SystemExit as error:
         stop_error = error
-    lines += ["", f"{len(checks) - failed} of {len(checks)} checks passed", "",
+    lines += ["", f"{total - failed} of {total} checks passed", "",
               "--- serial console ---", serial_text()]
     log = WORK / f"boot-{stamp}.log"
     log.write_text("\n".join(lines))

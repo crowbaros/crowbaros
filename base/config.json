@@ -74,7 +74,13 @@
     "gnome-keyring",
     "libsecret",
     "libnotify",
-    "fuse"
+    "fuse",
+    "strace",
+    "gdb",
+    "lsof",
+    "pciutils",
+    "usbutils",
+    "perf"
   ],
   "lab_packages": ["python3", "wl-clipboard", "libadwaita-demo", "squashfs-tools", "python3-gobject", "gtk4", "python3-pyqt6-gui", "python3-pyqt6-widgets", "qt6-wayland-client"],
   "build_packages": [
@@ -96,7 +102,7 @@
     "poppler",
     "dejavu-fonts-ttf"
   ],
-  "kernel_args": ["nvidia-drm.modeset=1", "nvidia-drm.fbdev=1"],
+  "kernel_args": ["nvidia-drm.modeset=1", "nvidia-drm.fbdev=1", "efi_pstore.pstore_disable=0"],
   "nvidia_options": ["NVreg_PreserveVideoMemoryAllocations=1", "NVreg_TemporaryFilePath=/var/tmp"],
   "hostname": "crowbaros",
   "root_label": "crowbaros-root",

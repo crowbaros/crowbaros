@@ -1,0 +1,27 @@
+#!/bin/sh
+# Stage 1 hook: move the kernel's records of the last panic from pstore into /var/log, readable as the system's log is, and free the firmware's room for the next.
+set -eu
+PSTORE=/sys/fs/pstore
+RECORDS=/var/log/crowbar-pstore
+READERS=socklog
+KEPT=20
+mountpoint -q "$PSTORE" || mount -t pstore -o nosuid,noexec,nodev pstore "$PSTORE"
+set -- "$PSTORE"/*
+[ -e "$1" ] || exit 0
+install -d -o root -g "$READERS" -m 2750 "$RECORDS"
+kept="$RECORDS/$(date -u +%Y%m%dT%H%M%SZ)"
+trap 'rm -rf -- "$kept.part"' EXIT
+mkdir -p "$kept.part"
+for record in "$@"; do
+  cp -p "$record" "$kept.part/"
+done
+chgrp -R "$READERS" "$kept.part"
+chmod 0750 "$kept.part"
+chmod 0640 "$kept.part"/*
+mv -T "$kept.part" "$kept"
+trap - EXIT
+sync
+rm -f "$@"
+find "$RECORDS" -mindepth 1 -maxdepth 1 -type d ! -name '*.part' -printf '%f\n' | sort -r | tail -n +$((KEPT + 1)) |
+  while read -r old; do rm -rf -- "${RECORDS:?}/$old"; done
+echo "Kept $# record(s) of the last panic in $kept"

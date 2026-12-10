@@ -1296,7 +1296,7 @@ class RootHelperChecks(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         text = run_script.read_text()
         self.assertIn('umask 077', text)
-        self.assertIn('chmod 0600 /var/log/crowbar-root-helper.log', text)
+        self.assertNotIn('/var/log', text)
         self.assertIn('/usr/local/bin/crowbar-root-helper', text)
         self.assertIn(boot_checks.ROOT_HELPER_SOCKET, text)
         self.assertIn(boot_checks.LEVER_CGROUP, text)
@@ -2222,7 +2222,7 @@ class KeyringChecks(unittest.TestCase):
 
     def test_a_keyring_word_is_printed_only_when_the_helper_logged_a_new_one(self):
         script = boot_checks.KEYRING_CHECK_PATH.read_text()
-        self.assertIn('[ "$(grep -c \'^KEYRING \' "$LOG")" -gt "$n" ] && echo "keyring', script)
+        self.assertIn('[ "$(grep -c \' KEYRING \' "$LOG")" -gt "$n" ] && echo "keyring', script)
 
     def test_the_image_has_the_keyring_and_passwd_changes_its_password(self):
         self.assertTrue({'gnome-keyring', 'libsecret'} <= set(rootfs.CFG['packages']))
@@ -2569,15 +2569,17 @@ class UnlockHelperCheck(unittest.TestCase):
 class NvidiaCheck(unittest.TestCase):
     def setUp(self):
         checks = dict((name, ok) for name, _, ok, *_ in boot_checks.CHECKS)
-        self.cmdline = checks["kernel command line carries NVIDIA's settings"]
+        self.cmdline = checks["the kernel's command line carries Base's settings"]
         self.module = checks["NVIDIA's module is built, and not loaded without an NVIDIA card"]
         self.suspend = checks["NVIDIA's module saves video memory to the disk across suspend"]
 
-    def test_the_command_line_needs_both_settings(self):
+    def test_the_command_line_needs_every_setting(self):
         line = 'BOOT_IMAGE=/boot/vmlinuz-6.18.64_1 root=LABEL=crowbaros-root rw console=ttyS0,115200'
-        self.assertTrue(self.cmdline(line + ' nvidia-drm.modeset=1 nvidia-drm.fbdev=1\n'))
-        self.assertFalse(self.cmdline(line + ' nvidia-drm.modeset=1\n'))
-        self.assertFalse(self.cmdline(line + ' nvidia-drm.modeset=10 nvidia-drm.fbdev=1\n'))
+        pstore = ' efi_pstore.pstore_disable=0'
+        self.assertTrue(self.cmdline(line + ' nvidia-drm.modeset=1 nvidia-drm.fbdev=1' + pstore + '\n'))
+        self.assertFalse(self.cmdline(line + ' nvidia-drm.modeset=1' + pstore + '\n'))
+        self.assertFalse(self.cmdline(line + ' nvidia-drm.modeset=10 nvidia-drm.fbdev=1' + pstore + '\n'))
+        self.assertFalse(self.cmdline(line + ' nvidia-drm.modeset=1 nvidia-drm.fbdev=1\n'))
 
     def test_a_built_module_that_is_not_loaded_passes(self):
         self.assertTrue(self.module('/lib/modules/6.18.64_1/kernel/drivers/video/nvidia.ko\n'

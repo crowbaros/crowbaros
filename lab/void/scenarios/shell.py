@@ -285,7 +285,7 @@ def launcher_popovers_and_locks(session):
     session.run('/etc/zzz.d/suspend/50-crowbar-lock')
     session.wait('the suspend hook locks', lambda: session.snapshot().get('locked'))
     session.check('the suspend hook locks the session before the machine sleeps',
-                  int(session.run("grep -c 'session locked by=authority' /var/log/crowbar-compositor.log || true").strip() or 0) > 0)
+                  session.count('session locked by=authority') > 0)
     session.unlock()
     session.wait('the password unlocks after the suspend hook', lambda: not session.snapshot().get('locked'))
     return terminal

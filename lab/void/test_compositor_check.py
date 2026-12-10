@@ -78,6 +78,14 @@ class CompositorOnBase(unittest.TestCase):
         self.assertIn('/run/crowbar-trusted', joined)
         self.assertIn('/run/crowbar-apps', joined)
 
+    def test_a_service_that_is_down_counts_as_stopped_while_its_log_service_runs(self):
+        self.assertFalse(compositor_check.any_running(
+            'down: crowbar-launcher: 0s, normally up; run: log: (pid 612) 120s\n'
+            'down: crowbar-shell: 1s, normally up; run: log: (pid 611) 120s\n'))
+        self.assertTrue(compositor_check.any_running(
+            'down: crowbar-shell: 1s, normally up; run: log: (pid 611) 120s\n'
+            'run: crowbar-launcher: (pid 700) 3s; run: log: (pid 612) 120s\n'))
+
     def test_pgrep_and_pkill_exact_names_fit_kernel_15_char_comm_limit(self):
         void_dir = Path(compositor_check.__file__).parent
         files = [*sorted(void_dir.glob('*.py')), *sorted((void_dir / 'scenarios').glob('*.py'))]

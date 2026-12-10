@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-exec >>/var/log/crowbar-compositor.log 2>&1
+exec 2>&1
 # Socket dirs enforce group access alongside SO_PEERCRED (ADR 0032, ADR 0057); compositor forwards Ctrl+Alt+Del while holding the seat.
 install -d -m 0755 /run/crowbar-trusted
 install -d -o crowbar-compositor -g crowbar-shell -m 2750 /run/crowbar-trusted/compositor
@@ -12,7 +12,6 @@ install -d -o crowbar-compositor -g "$PERSON_GID" -m 2750 /run/crowbar-trusted/a
 install -d -o crowbar-compositor -g "$PERSON_GID" -m 2750 /run/crowbar-trusted/agent/threads
 install -d -o crowbar-compositor -g root -m 0700 /run/crowbar-trusted/unlock
 install -d -o crowbar-compositor -g root -m 0700 /run/crowbar-trusted/root-helper
-chown crowbar-compositor:crowbar-compositor /var/log/crowbar-compositor.log
 chown crowbar-compositor:crowbar-compositor /home/crowbar-compositor
 test -S /run/seatd.sock || exit 1
 exec openvt -c 2 -s -f -w -- chpst -u crowbar-compositor:crowbar-compositor:_seatd env -i \
@@ -30,4 +29,4 @@ exec openvt -c 2 -s -f -w -- chpst -u crowbar-compositor:crowbar-compositor:_sea
   --ctrl-alt-del-socket /run/crowbar-ctrl-alt-del/socket \
   --layout /home/crowbar-compositor/layout \
   --start-locked \
-  >>/var/log/crowbar-compositor.log 2>&1'
+  >&3 2>&3 3>&-' 3>&1

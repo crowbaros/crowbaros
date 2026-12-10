@@ -175,6 +175,13 @@ def exactly(ev, who, seen, wanted):
              "differs in: " + ", ".join(sorted(seen ^ wanted)) if seen != wanted else "")
 
 
+def any_running(status):
+    """Whether `sv status` shows any of its services running. A service's
+    log service runs on after the service is down, and is reported after it
+    on the same line, so only each line's first word counts."""
+    return any(line.startswith("run:") for line in status.splitlines())
+
+
 def stop_desktop_services(ev):
     """Stop Base's boot-time desktop services and clear their runtime sockets,
     so this check starts Fulcrum alone on TTY 2 with debug logging."""
@@ -186,7 +193,7 @@ def stop_desktop_services(ev):
            "pkill -f '/usr/local/bin/crowbar-(shell-connect|launcher|unlock|ctrl-alt-del)' || true")
     stopped = wait_for(
         ev, "Base's desktop services to stop",
-        lambda: ("run:" not in vm.ssh(f"sv status {services}", check=False).stdout
+        lambda: (not any_running(vm.ssh(f"sv status {services}", check=False).stdout)
                  and not vm.ssh("pidof crowbar-compositor crowbaros-shell", check=False).stdout.strip()),
     )
     if not stopped:
@@ -1219,7 +1226,7 @@ def check_apps_start(ev):
         wait_for(
             ev,
             "Base's launcher service to stop",
-            lambda: "run:" not in vm.ssh("sv status crowbar-launcher", check=False).stdout,
+            lambda: not any_running(vm.ssh("sv status crowbar-launcher", check=False).stdout),
             timeout=15,
         )
 

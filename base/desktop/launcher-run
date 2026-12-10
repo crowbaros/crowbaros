@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs as root first to create /run dirs and the wayland-0 link before crowbar-launcher drops to the person.
 set -eu
-exec >>/var/log/crowbar-launcher.log 2>&1
+exec 2>&1
 PERSON_UID=1003
 PERSON=$(getent passwd "$PERSON_UID" | cut -d: -f1)
 test -n "$PERSON" || { echo "no account has user ID $PERSON_UID"; exit 1; }

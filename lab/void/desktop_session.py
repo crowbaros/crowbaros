@@ -17,6 +17,14 @@ import time
 import evidence as evidence_mod
 import guest
 
+
+def service_log(service):
+    """The guest command that prints the whole of a desktop service's log,
+    oldest first, from every file svlogd keeps of it in
+    `/var/log/crowbar-<service>`."""
+    return (f'for f in /var/log/crowbar-{service}/@* /var/log/crowbar-{service}/current; '
+            'do [ ! -f "$f" ] || cat "$f"; done')
+
 void_base = guest.void_base
 
 CANVAS = {'dark': (0x08, 0x0d, 0x12), 'light': (0xf4, 0xf7, 0xf9), 'warm-paper': (0xf7, 0xf2, 0xe8)}
@@ -336,13 +344,13 @@ class DesktopSession:
                 time.sleep(delay)
 
     def shell_log(self):
-        return self.guest.ssh('cat /var/log/crowbar-shell.log', check=False).stdout
+        return self.guest.ssh(service_log('shell'), check=False).stdout
 
     def app_log(self):
         return self.guest.ssh('cat /var/log/crowbar-apps.log', check=False).stdout
 
     def compositor_log(self):
-        return self.run('cat /var/log/crowbar-compositor.log')
+        return self.run(service_log('compositor'))
 
     def shell_unlock(self):
         """The compositor's reply when the shell asks it to unlock."""
@@ -380,9 +388,11 @@ class DesktopSession:
             raise ValueError('screenshot region is outside the display')
         return b''.join(row[3 * x:3 * (x + width)] for row in rows[y:y + height])
 
-    def count(self, text, log='/var/log/crowbar-compositor.log'):
-        """How many lines of a log in the guest hold `text`."""
-        result = self.guest.ssh(f'grep -c -e {shlex.quote(text)} {log}', check=False)
+    def count(self, text, log=None, service='compositor'):
+        """How many lines in the guest hold `text`: of the file `log`, or,
+        with none given, of a desktop service's log."""
+        source = f'cat {log}' if log else service_log(service)
+        result = self.guest.ssh(f'{source} | grep -c -e {shlex.quote(text)}', check=False)
         return int(result.stdout.strip() or 0)
 
     def person(self):
@@ -466,16 +476,16 @@ print(base64.b64encode(result.stdout).decode('ascii'))
     def layer_commits(self):
         """The commits each of the shell's layers has made, by name, as
         Fulcrum last reported them."""
-        report = self.run("grep 'commits so far' /var/log/crowbar-compositor.log | tail -1 || true")
+        report = self.run(f"{service_log('compositor')} | grep 'commits so far' | tail -1 || true")
         return {name: int(count) for name, count in re.findall(r'layer crowbaros-(\w+): (\d+)', report)}
 
     def reports(self):
         """How many reports Fulcrum has written."""
-        return int(self.run("grep -c 'commits so far' /var/log/crowbar-compositor.log || true").strip() or 0)
+        return self.count('commits so far')
 
     def bar_drawn(self):
         """How soon the bar drew after each change to the workspaces, in ms."""
-        log = self.guest.ssh('grep "layer crowbaros-bar drew" /var/log/crowbar-compositor.log',
+        log = self.guest.ssh(f'{service_log("compositor")} | grep "layer crowbaros-bar drew"',
                              check=False).stdout
         return [float(ms) for ms in re.findall(r'drew ([\d.]+) ms after the workspaces changed', log)]
 
@@ -498,11 +508,11 @@ print(base64.b64encode(result.stdout).decode('ascii'))
     def diagnostics(self):
         commands = {
             'processes.txt': 'ps -eo pid,ppid,uid,gid,args; sv status /var/service/*',
-            'compositor.log': 'cat /var/log/crowbar-compositor.log',
-            'shell.log': 'cat /var/log/crowbar-shell.log',
-            'launcher.log': 'cat /var/log/crowbar-launcher.log',
-            'unlock.log': 'cat /var/log/crowbar-unlock.log',
-            'lever.log': 'cat /var/log/crowbar-lever.log',
+            'compositor.log': service_log('compositor'),
+            'shell.log': service_log('shell'),
+            'launcher.log': service_log('launcher'),
+            'unlock.log': service_log('unlock'),
+            'lever.log': service_log('lever'),
             'apps.log': 'cat /var/log/crowbar-apps.log',
             'kernel.log': 'dmesg | tail -200',
         }

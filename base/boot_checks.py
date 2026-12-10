@@ -721,7 +721,7 @@ def lever_sensitive_env_works_with_keyring(out):
 
 NOTIFY_PROGRAM = "/usr/local/bin/crowbar-notify"
 NOTIFY_DIRECTORY = "/run/crowbar-notify"
-SHELL_LOG = "/var/log/crowbar-shell.log"
+SHELL_LOG = "/var/log/crowbar-shell/current"
 NOTIFY_IN_GUEST = (
     f"send() {{ chpst -u \"$u\" env DBUS_SESSION_BUS_ADDRESS={BUS_ADDRESS} "
     "notify-send -p -a crowbar-check \"$1\" 'the body'; }; "
@@ -1377,6 +1377,102 @@ OPENCODE_STUB_CHECK = (
 )
 
 
+DEBUGGING_TOOLS = ("strace", "gdb", "lsof", "lspci", "lsusb", "perf")
+
+
+def debugging_tools_installed(out):
+    """Whether the person finds every one of Base's debugging tools."""
+    found = {line.split()[1] for line in out.splitlines() if line.startswith("found ")}
+    return found == set(DEBUGGING_TOOLS)
+
+
+LOGGED_SERVICES = ("compositor", "shell", "launcher", "unlock", "ctrl-alt-del", "root-helper",
+                   "lever", "pipewire", "monitor-status")
+LOG_SIZE = "s4194304"
+LOG_FILES = "n10"
+SVLOGD_STAMP = re.compile(r"\d{4}-\d\d-\d\d_\d\d:\d\d:\d\d\.\d+ ")
+
+
+def desktop_logs_kept(out):
+    """Whether svlogd keeps every desktop service's log, with the size and
+    number of files to rotate at, each line timestamped, Fulcrum's too, which
+    reaches it from Fulcrum's own virtual terminal; the person reads
+    every one but the root helper's, the apps' log, and the kernel's messages
+    from the boot; and no service still writes a log of its own."""
+    lines = labelled(out)
+    first = only(lines, "first") or ""
+    return (set(lines.get("reads", [])) == set(LOGGED_SERVICES) - {"root-helper"}
+            and lines.get("denied", []) == ["root-helper"]
+            and set(lines.get("svlogd", [])) == set(LOGGED_SERVICES)
+            and only(lines, "config") == f"{LOG_SIZE} {LOG_FILES}"
+            and SVLOGD_STAMP.match(first) is not None
+            and only(lines, "apps") == "0" and only(lines, "dmesg") == "0"
+            and only(lines, "old") == "")
+
+
+CORES = "/var/log/crowbar-cores"
+CRASHED_SERVICE = "crowbar-ctrl-alt-del"
+
+
+def crashes_leave_cores(out):
+    """Whether a program of the person's and a service as root, each sent
+    SIGABRT, left a core dump, an ELF core kept whole before it was named,
+    each named for its program and process and read by root alone, the
+    person's too, which may hold what their keyring keeps; whether the
+    system's log says where each went; and whether runit started the service
+    again as a new process."""
+    lines = labelled(out)
+    pid = only(lines, "person-pid") or "-"
+    service_pid = only(lines, "service-pid") or "-"
+    again = only(lines, "service-again") or ""
+    person_core = only(lines, "person-core") or ""
+    service_core = only(lines, "service-core") or ""
+    return (person_core.startswith(f"{CORES}/core.sleep.{pid}.")
+            and only(lines, "person-owner") == "root root 600"
+            and only(lines, "person-core-is") == "ELF"
+            and only(lines, "person-reads") == "no"
+            and service_core.startswith(f"{CORES}/core.{CRASHED_SERVICE[:15]}.{service_pid}.")
+            and only(lines, "service-owner") == "root root 600"
+            and only(lines, "logged") == "2"
+            and again.isdigit() and again != service_pid)
+
+
+LOG_SUBVOLUME = "/.crowbar-store/log"
+STORAGE_TOP = "/run/crowbar-storage/top"
+
+
+def logs_outside_snapshots(out):
+    """Whether `/var/log` is the store's log subvolume, so system snapshots
+    leave it out, and the newest snapshot, made by an earlier check, holds
+    none of the desktop's logs."""
+    lines = labelled(out)
+    return (only(lines, "fsroot") == LOG_SUBVOLUME and only(lines, "inode") == "256"
+            and only(lines, "running") == "yes"
+            and only(lines, "snapshot") not in (None, "")
+            and only(lines, "in-snapshot") == "no")
+
+
+PANIC_RECORDS = "/var/log/crowbar-pstore"
+PANIC = "echo c > /proc/sysrq-trigger"
+PANIC_MESSAGE = "Kernel panic - not syncing: sysrq triggered crash"
+
+
+def panic_kept(out):
+    """Whether the boot after the panic kept one set of its records in
+    `PANIC_RECORDS`, the panic's message among them, and freed the room the
+    firmware held them in."""
+    lines = labelled(out)
+    return (only(lines, "kept") == "1" and only(lines, "message") not in (None, "0")
+            and only(lines, "pstore") == "0" and only(lines, "panic") == "10")
+
+
+def person_reads_the_panic(out):
+    """Whether the person, in the system's log's group, reads the panic's
+    message in the records the boot after it kept."""
+    lines = labelled(out)
+    return only(lines, "message") not in (None, "0")
+
+
 CHECKS = [
     ("Void Linux", "cat /etc/os-release",
      lambda out: 'ID="void"' in out or "ID=void" in out),
@@ -1667,7 +1763,7 @@ CHECKS = [
      ROOT_HELPER_PASSWORD_CHECK,
      lambda out: ssh_act_takes_the_persons_password(out), "person"),
     ("the root helper logs which word let the person's act run, and no password",
-     f"grep ' caller=person ' /var/log/crowbar-root-helper.log | grep ' op=act:snapshots.create ' "
+     f"grep ' caller=person ' /var/log/crowbar-root-helper/current | grep ' op=act:snapshots.create ' "
      "| tail -n 2 | sed 's/.* outcome=/outcome /'; "
      f"echo \"leaked $(grep -rsF -- {ROOT_HELPER_WRONG_PASSWORD} /var/log | wc -l)\"",
      lambda out: the_root_helper_logged_the_password_word_and_no_password(out)),
@@ -1693,7 +1789,7 @@ CHECKS = [
      PERSON_IN_GUEST + BUS_IN_GUEST
      + wait_in_guest("p=$(bus); [ -n \"$p\" ] && [ \"$(ask \"$u\")\" = 1 ]")
      + "echo \"answer $(ask \"$u\")\"; "
-     "echo \"ready $(grep -c 'The session bus answers at' /var/log/crowbar-launcher.log)\"; "
+     "echo \"ready $(grep -c 'The session bus answers at' /var/log/crowbar-launcher/current)\"; "
      f"stat -c 'directory %u %a' /run/user/{image.PERSON_UID}; "
      f"stat -c 'socket %u %F' {BUS_SOCKET}; "
      "awk '/^Uid:/ {print \"process\", $2, $3, $4, $5}' \"/proc/$p/status\"; "
@@ -1724,7 +1820,7 @@ CHECKS = [
      "echo \"shell $(reach crowbar-shell)\"; echo \"compositor $(reach crowbar-compositor)\"; "
      "awk '/^Uid:/ {print \"process\", $2, $3, $4, $5}' \"/proc/$l/status\"; "
      "echo \"parent $(readlink \"/proc/$(awk '/^PPid:/ {print $2}' \"/proc/$l/status\")/exe\")\"; "
-     "echo \"ready $(grep -c 'The accessibility bus answers at' /var/log/crowbar-launcher.log)\"; "
+     "echo \"ready $(grep -c 'The accessibility bus answers at' /var/log/crowbar-launcher/current)\"; "
      "tr '\\0' '\\n' < \"/proc/$l/environ\" | sed 's/^/env /'",
      lambda out: accessibility_bus_answers(out)),
     # Desktop boots locked so the shell logs a drop without displaying it; send once so activation-time drops cannot hide.
@@ -1737,7 +1833,7 @@ CHECKS = [
      f"p=$(pgrep -x -f {NOTIFY_PROGRAM}); "
      "awk '/^Uid:/ {print \"process\", $2, $3, $4, $5}' \"/proc/$p/status\"; "
      # Check D-Bus activation logs rather than PPID because activated services reparent to init.
-     "echo \"activated $(cat /var/log/crowbar-launcher.log /var/log/socklog/*/current 2>/dev/null | "
+     "echo \"activated $(cat /var/log/crowbar-launcher/current /var/log/socklog/*/current 2>/dev/null | "
      "grep -c \"Successfully activated service 'org.freedesktop.Notifications'\")\"; "
      "echo \"shell-account $(id -u crowbar-shell)\"; "
      f"echo \"person-group $(getent passwd {image.PERSON_UID} | cut -d: -f4)\"; "
@@ -1820,7 +1916,7 @@ CHECKS = [
      + wait_in_guest("a=$(bus); [ -n \"$a\" ] && [ \"$a\" != \"$b\" ] && [ \"$(ask \"$u\")\" = 1 ]")
      + "echo \"before $b\"; echo \"after $a\"; echo \"answer $(ask \"$u\")\"; "
      "echo \"launcher-before $l\"; echo \"launcher-after $(launcher)\"; "
-     "echo \"logged $(grep -c \"The session bus, process $b, \" /var/log/crowbar-launcher.log)\"",
+     "echo \"logged $(grep -c \"The session bus, process $b, \" /var/log/crowbar-launcher/current)\"",
      lambda out: session_bus_restarted(out)),
     # Notification IDs reset to 1 after bus restart, so count total dropped lines before/after.
     ("after the bus is started again, one notification service serves it and reaches the shell",
@@ -1829,7 +1925,7 @@ CHECKS = [
      + wait_in_guest(f"[ \"$(grep -c 'SHELL notification dropped' {SHELL_LOG})\" -gt \"$d\" ]")
      + f"echo \"dropped-before $d\"; echo \"dropped-after $(grep -c 'SHELL notification dropped' {SHELL_LOG})\"; "
      f"echo \"services $(pgrep -c -x -f {NOTIFY_PROGRAM})\"; "
-     "echo \"stopped $(cat /var/log/crowbar-launcher.log /var/log/socklog/*/current 2>/dev/null | "
+     "echo \"stopped $(cat /var/log/crowbar-launcher/current /var/log/socklog/*/current 2>/dev/null | "
      "grep -c 'NOTIFY the session bus went: stopping')\"",
      lambda out: notification_service_follows_the_bus(out)),
     ("the accessibility bus answers again once the bus under it is started again",
@@ -1856,7 +1952,7 @@ CHECKS = [
      lambda out: "inet " in out),
     ("packages keep their groups", "stat -c '%G %n' /usr/bin/wall /var/db/dhcpcd",
      lambda out: "tty /usr/bin/wall" in out and "_dhcpcd /var/db/dhcpcd" in out),
-    ("kernel command line carries NVIDIA's settings", "cat /proc/cmdline",
+    ("the kernel's command line carries Base's settings", "cat /proc/cmdline",
      lambda out: set(rootfs.CFG["kernel_args"]) <= set(out.split())),
     ("NVIDIA's module is built, and not loaded without an NVIDIA card",
      "modinfo -n nvidia; cut -d' ' -f1 /proc/modules",
@@ -1866,12 +1962,77 @@ CHECKS = [
     ("NVIDIA's module saves video memory to the disk across suspend",
      "modprobe -c | grep '^options nvidia '; findmnt -no FSTYPE -T /var/tmp",
      lambda out: nvidia_saves_video_memory(out)),
+    ("the logs, cores, and panic records are kept outside system snapshots",
+     "echo \"fsroot $(findmnt -no FSROOT --mountpoint /var/log)\"; echo \"inode $(stat -c %i /var/log)\"; "
+     "[ -s /var/log/crowbar-compositor/current ] && echo 'running yes'; "
+     f"s=$(ls -td {STORAGE_TOP}/.crowbar-store/snapshots/*/ 2>/dev/null | head -n 1); echo \"snapshot $s\"; "
+     "if [ -n \"$s\" ] && [ ! -e \"$s/var/log/crowbar-compositor\" ]; then echo 'in-snapshot no'; "
+     "else echo 'in-snapshot yes'; fi",
+     lambda out: logs_outside_snapshots(out)),
+    ("Base has its debugging tools",
+     f"for c in {' '.join(DEBUGGING_TOOLS)}; do command -v \"$c\" >/dev/null && echo \"found $c\"; done; true",
+     lambda out: debugging_tools_installed(out), "person"),
+    ("svlogd keeps the desktop's logs, and the person reads all but the root helper's",
+     f"for s in {' '.join(LOGGED_SERVICES)}; do "
+     "if [ -r /var/log/crowbar-$s/current ]; then echo \"reads $s\"; else echo \"denied $s\"; fi; "
+     "pgrep -x -f \"svlogd -tt /var/log/crowbar-$s\" >/dev/null && echo \"svlogd $s\"; done; "
+     "echo \"config $(tr '\\n' ' ' < /var/log/crowbar-shell/config | sed 's/ $//')\"; "
+     "echo \"first $(head -n 1 /var/log/crowbar-compositor/current)\"; "
+     "cat /var/log/crowbar-apps.log >/dev/null; echo \"apps $?\"; "
+     "cat /var/log/dmesg.log >/dev/null; echo \"dmesg $?\"; "
+     "echo \"old $(ls /var/log/crowbar-*.log | grep -v '^/var/log/crowbar-apps.log$' | xargs)\"",
+     lambda out: desktop_logs_kept(out), "person"),
+    ("a crash leaves a core dump only root reads",
+     PERSON_IN_GUEST
+     + "chpst -u \"$u\" sleep 60 & p=$!; "
+     + wait_in_guest("[ \"$(cat /proc/$p/comm 2>/dev/null)\" = sleep ]", 10)
+     + "kill -ABRT \"$p\"; wait \"$p\"; "
+     + f"kept() {{ ls {CORES}/core.\"$1\".* 2>/dev/null | grep -v '\\.part$' | head -n 1; }}; "
+     + wait_in_guest("[ -n \"$(kept sleep.$p)\" ]")
+     + "c=$(kept sleep.$p); "
+     "echo \"person-pid $p\"; echo \"person-core $c\"; stat -c 'person-owner %U %G %a' \"$c\"; "
+     "echo \"person-core-is $(head -c 4 \"$c\" | tail -c 3)\"; "
+     "if chpst -u \"$u\" head -c 4 \"$c\" >/dev/null 2>&1; then echo 'person-reads yes'; else echo 'person-reads no'; fi; "
+     f"s=$(sv status /var/service/{CRASHED_SERVICE} | sed -n 's/^run: [^(]*(pid \\([0-9]*\\)).*/\\1/p'); "
+     "kill -ABRT \"$s\"; "
+     + wait_in_guest(f"[ -n \"$(kept {CRASHED_SERVICE[:15]}.$s)\" ]")
+     + f"d=$(kept {CRASHED_SERVICE[:15]}.$s); "
+     "echo \"service-pid $s\"; echo \"service-core $d\"; stat -c 'service-owner %U %G %a' \"$d\"; "
+     f"pid() {{ sv status /var/service/{CRASHED_SERVICE} | sed -n 's/^run: [^(]*(pid \\([0-9]*\\)).*/\\1/p'; }}; "
+     + wait_in_guest("n=$(pid); [ -n \"$n\" ] && [ \"$n\" != \"$s\" ]")
+     + "echo \"service-again $(pid)\"; "
+     "logged() { grep -hF -e \"$c\" -e \"$d\" /var/log/socklog/everything/current | grep -c crowbar-keep-core; }; "
+     + wait_in_guest("[ \"$(logged)\" -ge 2 ]")
+     + "echo \"logged $(logged)\"",
+     lambda out: crashes_leave_cores(out)),
     ("no failed kernel messages", "dmesg --level=emerg,alert,crit",
      lambda out: out.strip() == ""),
 ]
 
 
+AFTER_A_PANIC = [
+    ("the boot after a kernel panic keeps the panic's records",
+     f"echo \"kept $(ls {PANIC_RECORDS} | wc -l)\"; "
+     f"echo \"message $(cat {PANIC_RECORDS}/*/* | grep -cF {shlex.quote(PANIC_MESSAGE)})\"; "
+     "echo \"pstore $(ls -A /sys/fs/pstore | wc -l)\"; echo \"panic $(cat /proc/sys/kernel/panic)\"",
+     lambda out: panic_kept(out)),
+    ("the person reads the kernel panic's last messages",
+     f"echo \"message $(cat {PANIC_RECORDS}/*/* | grep -cF {shlex.quote(PANIC_MESSAGE)})\"",
+     lambda out: person_reads_the_panic(out), "person"),
+]
+
+
+def as_run(checks):
+    return [(name, image.LAB_ACCOUNT["name"] if as_person else "root", command, ok)
+            for name, command, ok, *as_person in checks]
+
+
 def boot_checks():
     """Each check a booted Base must pass, as `(name, user, command, ok)`."""
-    return [(name, image.LAB_ACCOUNT["name"] if as_person else "root", command, ok)
-            for name, command, ok, *as_person in CHECKS]
+    return as_run(CHECKS)
+
+
+def checks_after_a_panic():
+    """Each check Base must pass once it has come back from `PANIC`, as
+    `(name, user, command, ok)`."""
+    return as_run(AFTER_A_PANIC)

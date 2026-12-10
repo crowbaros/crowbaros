@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-exec >>/var/log/crowbar-unlock.log 2>&1
+exec 2>&1
 # Group-restricted socket dir (0750) paired with peer UID check; connects to compositor unlock socket as root.
 install -d -o root -g crowbar-shell -m 0750 /run/crowbar-unlock
 exec /usr/local/bin/crowbar-unlock

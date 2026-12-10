@@ -4,7 +4,7 @@ PERSON_UID="${PERSON_UID:-1003}"
 LAB_PASSWORD="${LAB_PASSWORD:-crowbar}"
 FILE=/run/crowbar-keyring-check
 CHECK_FILE=/run/crowbar-keyring-check.password
-LOG=/var/log/crowbar-unlock.log
+LOG=/var/log/crowbar-unlock/current
 SECRET=stored-by-the-boot-check
 
 u=$(getent passwd "$PERSON_UID" | cut -d: -f1)
@@ -30,7 +30,7 @@ lookup() { app timeout 20 secret-tool lookup crowbaros keyring-check 2>/dev/null
 
 # Unlock helper logs KEYRING asynchronously after replying on the socket; wait for a new log line.
 unlock() {
-    n=$(grep -c '^KEYRING ' "$LOG")
+    n=$(grep -c ' KEYRING ' "$LOG")
     chpst -u crowbar-shell python3 -c '
 import json, socket, sys
 s = socket.socket(socket.AF_UNIX)
@@ -40,11 +40,11 @@ s.sendall(json.dumps({"password": sys.stdin.read()}).encode() + b"\n")
 print("reply", s.makefile().readline().strip())
 ' < "$FILE"
     t=$(($(date +%s) + 30))
-    until [ "$(grep -c '^KEYRING ' "$LOG")" -gt "$n" ]; do
+    until [ "$(grep -c ' KEYRING ' "$LOG")" -gt "$n" ]; do
         [ "$(date +%s)" -ge "$t" ] && break
         sleep 0.2
     done
-    [ "$(grep -c '^KEYRING ' "$LOG")" -gt "$n" ] && echo "keyring $(grep '^KEYRING ' "$LOG" | tail -n 1)"
+    [ "$(grep -c ' KEYRING ' "$LOG")" -gt "$n" ] && echo "keyring $(grep ' KEYRING ' "$LOG" | tail -n 1 | cut -d' ' -f2-)"
 }
 
 kill_daemon() {
@@ -75,7 +75,7 @@ step_before() {
     echo "lookup $?"
     echo "secret $secret"
     echo "keyrings $(ls "$h/.local/share/keyrings" 2>/dev/null | grep -c '\.keyring$')"
-    echo "unlocks $(grep -c '^KEYRING ' "$LOG")"
+    echo "unlocks $(grep -c ' KEYRING ' "$LOG")"
 }
 
 step_unlock() {
@@ -102,8 +102,8 @@ step_restart() {
     unlock
     echo "locked $(locked)"
     echo "lookup $(lookup)"
-    echo "prompts $(grep -c 'Prompter' /var/log/crowbar-launcher.log)"
-    echo "activations $(grep -c "Activating service name='org.freedesktop.secrets'" /var/log/crowbar-launcher.log)"
+    echo "prompts $(grep -c 'Prompter' /var/log/crowbar-launcher/current)"
+    echo "activations $(grep -c "Activating service name='org.freedesktop.secrets'" /var/log/crowbar-launcher/current)"
 }
 
 step_differ() {

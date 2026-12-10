@@ -32,7 +32,7 @@ The first six must pass on both machines. The last four are run and recorded; a 
 
 ## What to look at
 
-The compositor's log is `/var/log/crowbar-compositor.log`, at `FULCRUM_LOG=info`. Near the start of each run of the service:
+The compositor's log is `/var/log/crowbar-compositor/current`, at `FULCRUM_LOG=info`, each line stamped with its time. Near the start of each run of the service:
 
 - `renderer=gles gpu=…` with the machine's GPU. `renderer=cpu` means GBM or EGL did not load, and the runs show nothing about the GPU.
 - `linux-dmabuf imported by the GPU formats=N`: N is in the tens on a real GPU.
@@ -45,7 +45,7 @@ Later:
 - **`commits so far: … frames=N` lines.** With nothing moving for ten seconds, N stays the same: a still desktop draws nothing. Moving the pointer adds frames that only move the cursor plane, and then N stops again.
 - **No `could not show a frame`.**
 
-The shell's log is `/var/log/crowbar-shell.log`, the apps' `/var/log/crowbar-apps.log`, and the system's, with the kernel's messages, `/var/log/socklog/everything/current`.
+The shell's log is `/var/log/crowbar-shell/current`, the apps' `/var/log/crowbar-apps.log`, and the system's, with the kernel's messages, `/var/log/socklog/everything/current`.
 
 Then each row:
 

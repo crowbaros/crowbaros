@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-exec >>/var/log/crowbar-ctrl-alt-del.log 2>&1
+exec 2>&1
 # Group-restricted socket dir (0750) paired with peer UID check in the service.
 install -d -o root -g crowbar-compositor -m 0750 /run/crowbar-ctrl-alt-del
 exec /usr/local/bin/crowbar-ctrl-alt-del

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Publish read-only runit status without exposing supervise control FIFOs; /run/crowbar-monitor is world-readable only.
 set -eu
+exec 2>&1
 umask 077
 install -d -m 755 /run/crowbar-monitor
 cd /

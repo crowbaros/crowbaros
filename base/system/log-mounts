@@ -1,0 +1,14 @@
+#!/bin/sh
+# Stage 1 mount hook: keep /var/log in a subvolume of Base's private store, so restoring a system snapshot keeps the record of what went wrong.
+set -eu
+store=/run/crowbar-storage/top/.crowbar-store
+log="$store/log"
+if [ ! -d "$log" ]; then
+  [ ! -d "$log.new" ] || btrfs subvolume delete "$log.new" >/dev/null
+  btrfs subvolume create "$log.new" >/dev/null
+  cp -a /var/log/. "$log.new/"
+  sync -f "$store"
+  mv -T "$log.new" "$log"
+fi
+[ "$(stat -c %i "$log")" = 256 ]
+mountpoint -q /var/log || mount --bind "$log" /var/log
