@@ -494,6 +494,8 @@ mod tests {
         let xdg = home.join(".config");
         let crowbaros = write_skill(&sys_dir, "crowbaros");
 
+        let alt_home = tmp.path().join("alt-home");
+        let alt_home_str = alt_home.to_string_lossy().into_owned();
         let instances = vec![
             custom_instance(
                 "claude-work",
@@ -501,6 +503,20 @@ mod tests {
                 true,
                 Some("~/.config/crowbaros/harnesses/claude-work"),
                 &[],
+            ),
+            custom_instance(
+                "claude-home",
+                HarnessKind::ClaudeCode,
+                true,
+                None,
+                &[("HOME", alt_home_str.as_str())],
+            ),
+            custom_instance(
+                "opencode-home",
+                HarnessKind::OpenCode,
+                true,
+                None,
+                &[("HOME", alt_home_str.as_str())],
             ),
             custom_instance(
                 "claude-both",
@@ -534,6 +550,8 @@ mod tests {
         for expected_dir in [
             home.join(".agents/skills"),
             home.join(".config/crowbaros/harnesses/claude-work/skills"),
+            alt_home.join(".claude/skills"),
+            alt_home.join(".config/opencode/skills"),
             home.join("env-wins-claude/skills"),
             home.join("env-wins-opencode/skills"),
             home.join("custom-xdg/opencode/skills"),

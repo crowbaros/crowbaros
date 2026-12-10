@@ -76,14 +76,21 @@ fn spawn_opencode(
 fn opencode_skills_dir(instance: &HarnessInstanceConfig, home_dir: &Path, xdg_config_dir: &Path) -> Option<PathBuf> {
     let base =
         crate::harness::instance_config_dir(instance, Some(OPENCODE_CONFIG_DIR_ENV), home_dir).unwrap_or_else(|| {
+            let effective_home = crate::harness::instance_home_dir(instance, home_dir);
             let xdg = instance
                 .env
                 .get("XDG_CONFIG_HOME")
                 .map(|s| s.trim())
                 .filter(|s| !s.is_empty())
-                .map(|raw| crowbar_protocol::lever::expand_tilde_from(raw, Some(home_dir.as_os_str())))
+                .map(|raw| crowbar_protocol::lever::expand_tilde_from(raw, Some(effective_home.as_os_str())))
                 .filter(|p| p.is_absolute())
-                .unwrap_or_else(|| xdg_config_dir.to_path_buf());
+                .unwrap_or_else(|| {
+                    if effective_home.as_ref() == home_dir {
+                        xdg_config_dir.to_path_buf()
+                    } else {
+                        effective_home.join(".config")
+                    }
+                });
             xdg.join("opencode")
         });
     Some(base.join("skills"))

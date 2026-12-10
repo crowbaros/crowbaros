@@ -626,6 +626,21 @@ pub type HarnessSpawner = fn(&HarnessConfig, HarnessLaunchOptions) -> Result<Box
 /// config directory.
 pub type SkillsDirResolver = fn(&HarnessInstanceConfig, &Path, &Path) -> Option<PathBuf>;
 
+/// Resolves the effective home directory for `instance`: an explicit absolute
+/// `HOME` in `instance.env`, falling back to `home_dir`.
+pub(crate) fn instance_home_dir<'a>(
+    instance: &HarnessInstanceConfig,
+    home_dir: &'a Path,
+) -> std::borrow::Cow<'a, Path> {
+    if let Some(raw) = instance.env.get("HOME").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let candidate = PathBuf::from(raw);
+        if candidate.is_absolute() {
+            return std::borrow::Cow::Owned(candidate);
+        }
+    }
+    std::borrow::Cow::Borrowed(home_dir)
+}
+
 /// Resolves an instance's explicit configuration directory with the same
 /// precedence as [`HarnessInstanceConfig::effective_env`]: an explicit
 /// `env_key` in `instance.env` wins over `instance.config_dir`, expanding a
@@ -635,7 +650,8 @@ pub(crate) fn instance_config_dir(
     env_key: Option<&str>,
     home_dir: &Path,
 ) -> Option<PathBuf> {
-    let home = Some(home_dir.as_os_str());
+    let effective_home = instance_home_dir(instance, home_dir);
+    let home = Some(effective_home.as_os_str());
     if let Some(key) = env_key
         && let Some(dir) = instance.env.get(key).map(|s| s.trim()).filter(|s| !s.is_empty())
     {

@@ -81,7 +81,7 @@ fn spawn_claude(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result
 
 fn claude_skills_dir(instance: &HarnessInstanceConfig, home_dir: &Path, _xdg_config_dir: &Path) -> Option<PathBuf> {
     let base = crate::harness::instance_config_dir(instance, Some(CLAUDE_CONFIG_DIR_ENV), home_dir)
-        .unwrap_or_else(|| home_dir.join(".claude"));
+        .unwrap_or_else(|| crate::harness::instance_home_dir(instance, home_dir).join(".claude"));
     Some(base.join("skills"))
 }
 
