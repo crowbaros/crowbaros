@@ -998,7 +998,9 @@ mod tests {
                 .unwrap();
             let _ = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
             for frame in frames {
-                stream.write_all(&frame).unwrap();
+                if stream.write_all(&frame).is_err() {
+                    return;
+                }
             }
             if !closes {
                 let _ = std::io::Read::read(&mut stream, &mut [0u8; 1]);
