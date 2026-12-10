@@ -827,7 +827,7 @@ fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: 
 fn thumb_track(layout: &CardLayout, card_width: i32) -> Rect {
     let viewport = layout.viewport;
     Rect::new(
-        card_width - (layout.pad + look::THUMB_WIDTH) / 2,
+        card_width - i32::midpoint(layout.pad, look::THUMB_WIDTH),
         viewport.y + 4,
         look::THUMB_WIDTH,
         (viewport.height - 8).max(look::THUMB_MIN),
