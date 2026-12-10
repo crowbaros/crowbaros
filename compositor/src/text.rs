@@ -95,6 +95,19 @@ pub(crate) struct ShapedText {
     pub(crate) width: i32,
 }
 
+impl ShapedText {
+    /// The text that was shaped.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn text(&self) -> String {
+        self.buffer
+            .lines
+            .iter()
+            .map(cosmic_text::BufferLine::text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 /// Opens a font file only if every directory from `/` down to the file and the
 /// file itself are owned by UID 0, writable by neither group nor others, not a
 /// symlink, and bounded by [`MAX_FONT_FILE_BYTES`].
@@ -213,17 +226,15 @@ fn verify_root_dir(fd: &rustix::fd::OwnedFd, path: &Path) -> Result<(), String> 
     Ok(())
 }
 
-/// Escapes control characters, Unicode bidirectional controls, line and
-/// paragraph separators, and characters that draw nothing (soft hyphen,
-/// zero-width and tag characters), so an argument cannot hide text, reorder
-/// it, or forge a line in an ask card.
+/// Escapes control characters, line breaks and tabs among them, Unicode
+/// bidirectional controls, line and paragraph separators, and characters
+/// that draw nothing (soft hyphen, zero-width and tag characters), so a word
+/// cannot hide text, reorder it, or forge a line, a row, or a title in an
+/// ask card: each word is drawn in its own slot, on lines of its own.
 pub(crate) fn sanitize_for_ask(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         match ch {
-            '\n' => out.push('\n'),
-            '\t' => out.push_str("    "),
-            '\r' => out.push_str("\\r"),
             c if (c as u32) < 0x20
                 || c == '\u{7f}'
                 || (0x80..=0x9f).contains(&(c as u32))
@@ -596,9 +607,13 @@ mod tests {
 
     #[test]
     fn sanitize_escapes_control_and_bidi_override_characters() {
-        let input = "echo\t\"ok\"\nline\x1b[31m\u{202E}evil\u{2066}";
+        let input = "echo\t\"ok\"\nline\r\x1b[31m\u{202E}evil\u{2066}";
         let clean = sanitize_for_ask(input);
-        assert!(clean.contains("echo    \"ok\"\nline"));
+        assert_eq!(
+            clean,
+            "echo\\u{0009}\"ok\"\\u{000A}line\\u{000D}\\u{001B}[31m\\u{202E}evil\\u{2066}"
+        );
+        assert!(!clean.contains('\n') && !clean.contains('\t') && !clean.contains('\r'));
         assert!(clean.contains("\\u{001B}"));
         assert!(clean.contains("\\u{202E}"));
         assert!(clean.contains("\\u{2066}"));

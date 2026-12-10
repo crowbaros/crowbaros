@@ -348,7 +348,7 @@ fn asks_and_acts_as_root(contract: &mut Contract) {
 
     let mut helper = RootHelperClient::connect(&socket);
     helper.send(&format!(
-        r#"{{"op":"ask","id":"rh-4242-2","caller":"thread","thread":"{THREAD}","act":"command: /usr/bin/true\nin: /"}}"#
+        r#"{{"op":"ask","id":"rh-4242-2","caller":"thread","thread":"{THREAD}","act":{{"title":"Run a command as root","rows":[{{"label":"Command","value":"/usr/bin/true","machine":true}},{{"label":"In","value":"/","machine":true}}]}}}}"#
     ));
     contract.assert_event("asks", &event(&mut control, "asks"));
     helper.send(r#"{"op":"cancel","id":"rh-4242-2"}"#);

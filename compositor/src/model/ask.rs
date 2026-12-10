@@ -14,8 +14,11 @@ use crate::{
     geometry::Rect,
     image::Image,
     log,
-    model::yolo::YoloDuration,
-    text::TrustedFonts,
+    model::{
+        ask_act::{AskAct, AskFace},
+        yolo::YoloDuration,
+    },
+    text::{ShapedText, TrustedFonts},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,28 +81,54 @@ pub(crate) struct RootHelperConnection {
 pub(crate) struct PendingAsk {
     pub(crate) conn_id: u64,
     pub(crate) id: String,
-    pub(crate) act: String,
+    pub(crate) act: AskAct,
     pub(crate) caller: AskCaller,
     pub(crate) own: Option<OwnAsk>,
 }
 
 pub(crate) struct AskChrome {
-    pub(crate) title: crate::text::ShapedText,
-    pub(crate) allow_label: Option<crate::text::ShapedText>,
-    pub(crate) subtitle: crate::text::ShapedText,
-    pub(crate) hint_scroll: crate::text::ShapedText,
-    pub(crate) hint_wait: crate::text::ShapedText,
-    pub(crate) hint_ready: crate::text::ShapedText,
-    pub(crate) no_label: crate::text::ShapedText,
-    pub(crate) yes_scroll: crate::text::ShapedText,
-    pub(crate) yes_wait: crate::text::ShapedText,
-    pub(crate) yes_ready: crate::text::ShapedText,
+    pub(crate) title: ShapedText,
+    /// Where the title starts, in logical pixels from the card's top.
+    pub(crate) title_top: i32,
+    pub(crate) allow_label: Option<ShapedText>,
+    /// The line beneath the title, who asked.
+    pub(crate) subtitle: ShapedText,
+    /// Where the line beneath the title starts, in logical pixels from the
+    /// card's top.
+    pub(crate) subtitle_top: i32,
+    /// The height of the head of the card, in logical pixels: the act box
+    /// starts there.
+    pub(crate) header: i32,
+    pub(crate) hint_scroll: ShapedText,
+    pub(crate) hint_wait: ShapedText,
+    pub(crate) hint_ready: ShapedText,
+    pub(crate) no_label: ShapedText,
+    pub(crate) yes_scroll: ShapedText,
+    pub(crate) yes_wait: ShapedText,
+    pub(crate) yes_ready: ShapedText,
+}
+
+/// One word of the act laid out in the act box: where it starts, in
+/// physical pixels from the box's text origin, the face it is set in, and
+/// its text, escaped and shaped.
+pub(crate) struct BodyPiece {
+    pub(crate) x: i32,
+    pub(crate) y: i32,
+    pub(crate) face: AskFace,
+    pub(crate) shaped: ShapedText,
+}
+
+/// The act laid out in the act box, its pieces in order.
+pub(crate) struct AskBody {
+    pub(crate) pieces: Vec<BodyPiece>,
+    /// Its height in physical pixels.
+    pub(crate) height: i32,
 }
 
 pub(crate) struct ActiveAsk {
     pub(crate) conn_id: u64,
     pub(crate) id: String,
-    pub(crate) act: String,
+    pub(crate) act: AskAct,
     pub(crate) caller: AskCaller,
     pub(crate) own: Option<OwnAsk>,
     /// Scroll offset into the canonical act viewport, in logical pixels.
@@ -138,8 +167,9 @@ pub(crate) struct ActiveAsk {
     /// The hint's height in logical pixels, every line of it.
     pub(crate) hint_height: i32,
     pub(crate) scrollbar_rect_desktop: Option<Rect>,
-    /// Cached shaped canonical act (rebuilt only on act text or display layout change).
-    pub(crate) shaped_act: Option<crate::text::ShapedText>,
+    /// The act laid out in the act box (rebuilt only when the act or the
+    /// display's layout changes).
+    pub(crate) body: Option<AskBody>,
     /// Cached shaped static chrome labels (rebuilt only on layout/scale change).
     pub(crate) chrome: Option<AskChrome>,
     pub(crate) cached_image: Option<Image>,

@@ -17,9 +17,13 @@ fn field(message: &str, name: &str) -> String {
     Json::read(message).field(name).text().to_string()
 }
 
-fn shown(compositor: &Compositor) -> (String, Option<String>, String) {
+fn act(message: &str) -> Json {
+    Json::read(message).field("act").clone()
+}
+
+fn shown(compositor: &Compositor) -> (String, Option<String>, Json) {
     let ask = wait_for_ask(compositor);
-    (ask.id, ask.thread, ask.act)
+    (ask.id, ask.thread, Json::read(&ask.act.expect("the root helper's act")))
 }
 
 const AN_HOUR_BEFORE_THE_RECORDS_UNTIL: i64 = 1_765_310_400 - 3600;
@@ -64,14 +68,11 @@ fn fulcrum_takes_and_answers_every_message_of_the_root_helpers_ask_channel() {
     let thread = field(&threads, "thread");
 
     helper.send(&persons);
-    assert_eq!(
-        shown(&compositor),
-        (field(&persons, "id"), None, field(&persons, "act"))
-    );
+    assert_eq!(shown(&compositor), (field(&persons, "id"), None, act(&persons)));
     let update = contract.request("update");
     helper.send(&update);
     contract.assert_reply("update", &helper.recv());
-    assert_eq!(shown(&compositor), (field(&persons, "id"), None, field(&update, "act")));
+    assert_eq!(shown(&compositor), (field(&persons, "id"), None, act(&update)));
     let cancel = contract.request("cancel");
     helper.send(&cancel);
     contract.assert_reply("cancel", &helper.recv());
@@ -83,6 +84,16 @@ fn fulcrum_takes_and_answers_every_message_of_the_root_helpers_ask_channel() {
     wait_for_ask_ready(&compositor);
     press_confirm_chord(&compositor, InputSource::Human);
     contract.assert_reply("ask.yes", &helper.recv());
+    wait_for_no_ask(&compositor);
+
+    let batch = contract.request("ask.batch");
+    helper.send(&batch);
+    let shown_batch = wait_for_ask(&compositor);
+    assert_eq!(shown_batch.id, field(&batch, "id"));
+    assert_eq!(shown_batch.act.as_deref().map(Json::read), Some(act(&batch)));
+    assert_eq!(shown_batch.title, "2 acts as root");
+    helper.send(&format!(r#"{{"op":"cancel","id":"{}"}}"#, field(&batch, "id")));
+    contract.assert_reply("cancel", &helper.recv());
     wait_for_no_ask(&compositor);
 
     helper.send(&persons);

@@ -1,6 +1,8 @@
 use std::time::Instant;
 
 use super::*;
+#[cfg(any(test, feature = "test-support"))]
+use crate::text::sanitize_for_ask;
 use crate::{State, event_loop::TimerKey};
 
 impl State {
@@ -36,7 +38,7 @@ impl State {
             act_box_desktop: Rect::default(),
             hint_height: HINT_LINE,
             scrollbar_rect_desktop: None,
-            shaped_act: None,
+            body: None,
             chrome: None,
             cached_image: None,
             serial,
@@ -148,15 +150,20 @@ impl State {
     /// A Stop: every thread's ask, shown or waiting, is answered `no`.
     pub(crate) fn refuse_thread_asks(&mut self, reason: &str) {
         for ask in self.asks.take_thread_asks() {
-            let reply = decision_reply(&ask.id, "no", Some(reason), &ask.act);
+            let Some(act) = ask.act.sent() else {
+                continue;
+            };
+            let reply = decision_reply(&ask.id, "no", Some(reason), act);
             self.send_root_helper(ask.conn_id, &reply);
             if !self.flush_root_helper(ask.conn_id) {
                 self.close_root_helper(ask.conn_id);
             }
         }
-        if let Some(active) = self.asks.active().filter(|a| a.caller.is_thread()) {
+        if let Some(active) = self.asks.active().filter(|a| a.caller.is_thread())
+            && let Some(act) = active.act.sent()
+        {
             let conn_id = active.conn_id;
-            let reply = decision_reply(&active.id, "no", Some(reason), &active.act);
+            let reply = decision_reply(&active.id, "no", Some(reason), act);
             self.send_root_helper(conn_id, &reply);
             if !self.flush_root_helper(conn_id) {
                 self.close_root_helper(conn_id);
@@ -391,7 +398,15 @@ impl State {
                 AskCaller::Person => None,
                 AskCaller::Thread(thread) => Some(thread.clone()),
             },
-            act: active.act.clone(),
+            act: active.act.sent().map(Sent::json),
+            title: sanitize_for_ask(active.act.title()),
+            asked_for: sanitize_for_ask(&asked_for(active.own.as_ref(), &active.caller)),
+            body: active.body.as_ref().map_or_default(|body| {
+                body.pieces
+                    .iter()
+                    .map(|piece| (piece.face, piece.shaped.text()))
+                    .collect()
+            }),
             ready: active.ready && self.ask_is_ready(Instant::now()),
             scrollable: active.max_scroll > 0,
             scroll_y: active.scroll_y,
