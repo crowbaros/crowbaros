@@ -18,6 +18,7 @@ mod agent_ops;
 mod agent_socket;
 mod agent_workspaces;
 mod ask;
+mod ask_card;
 mod attacks;
 mod connections;
 mod contract_ask;

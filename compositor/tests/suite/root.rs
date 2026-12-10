@@ -411,16 +411,9 @@ fn allow_this_thread_on_a_waiting_ask_raises_fulcrums_ask_and_its_yes_lets_the_a
     send_thread_ask(&mut rh, "t-1", THREAD, THREAD_ACT);
     let shown = wait_for_ask(&compositor);
     let allow = shown.allow_rect.expect("a thread's ask offers its root allowance");
-    assert!(
-        allow.y + allow.height <= shown.yes_rect.y,
-        "{allow:?} {:?}",
-        shown.yes_rect
-    );
-    assert!(
-        shown.hint_rect.y + shown.hint_rect.height <= allow.y,
-        "{:?} {allow:?}",
-        shown.hint_rect
-    );
+    for answer in [shown.yes_rect, shown.no_rect, shown.hint_rect] {
+        assert!(!allow.overlaps(&answer), "{allow:?} {answer:?}");
+    }
 
     click_rect(&compositor, allow, InputSource::Agent);
     thread::sleep(Duration::from_millis(50));

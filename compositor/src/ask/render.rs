@@ -9,7 +9,7 @@ use crate::{
         ask::{CardButton, CardLayout, CardText},
         ask_act::{Act, OwnWords},
     },
-    text::{TrustedFonts, sanitize_for_ask},
+    text::{TrustedFonts, machine_text, sanitize_for_ask},
 };
 
 impl State {
@@ -129,6 +129,7 @@ impl State {
         let mut shaper = Shaper {
             fonts,
             scale: f32::from(info.scale_120 as u16) / 120.0,
+            thread: named_thread(active),
         };
         let card = lay_out_card(&mut shaper, active, info.region, waiting);
         let region = info.region;
@@ -225,24 +226,48 @@ impl State {
     }
 }
 
-/// Shapes the card's text at its display's scale, every word escaped.
+/// Shapes the card's text at its display's scale, every word escaped. Where
+/// a thread is named in words, its ID is set in monospace, as machine text.
 struct Shaper<'a> {
     fonts: &'a mut TrustedFonts,
     scale: f32,
+    thread: Option<String>,
 }
 
 impl Shaper<'_> {
     /// `text` in `face`, wrapped to `width` logical pixels, at the card's
     /// corner until it is placed.
     fn text(&mut self, text: &str, face: AskFace, kind: look::Type, width: i32, colour: u32) -> CardText {
-        let shaped = self.fonts.shape(
-            &sanitize_for_ask(text),
+        let (size, line, width) = (
             kind.size * self.scale,
             kind.line * self.scale,
             (width.max(1) as f32 * self.scale).max(1.0),
-            kind.mono,
-            kind.weight,
         );
+        let shaped = if kind.mono {
+            self.fonts
+                .shape(&machine_text(text), size, line, width, true, kind.weight)
+        } else {
+            let text = sanitize_for_ask(text);
+            let thread = self
+                .thread
+                .as_deref()
+                .filter(|thread| !thread.is_empty() && text.contains(*thread));
+            match thread {
+                Some(thread) => {
+                    let mut spans = Vec::new();
+                    for (index, part) in text.split(thread).enumerate() {
+                        if index > 0 {
+                            spans.push((thread, true));
+                        }
+                        if !part.is_empty() {
+                            spans.push((part, false));
+                        }
+                    }
+                    self.fonts.shape_spans(&spans, size, line, width, kind.weight)
+                }
+                None => self.fonts.shape(&text, size, line, width, false, kind.weight),
+            }
+        };
         let size = (
             (shaped.width as f32 / self.scale).ceil() as i32,
             ((shaped.height as f32 / self.scale).ceil() as i32).max(kind.line.ceil() as i32),
@@ -275,6 +300,17 @@ struct Card {
     layout: CardLayout,
 }
 
+/// The thread an ask names: the one that asked, or the one a root
+/// allowance is for.
+fn named_thread(active: &ActiveAsk) -> Option<String> {
+    match (&active.own, &active.caller) {
+        (Some(OwnAsk::RootAllowance { thread, .. }), _) | (None, AskCaller::Thread(thread)) => {
+            Some(sanitize_for_ask(thread))
+        }
+        _ => None,
+    }
+}
+
 fn lay_out_card(shaper: &mut Shaper, active: &ActiveAsk, region: Rect, waiting: usize) -> Card {
     let thread = active.caller.is_thread();
     let margin = if region.width < look::NARROW_REGION {
@@ -292,20 +328,19 @@ fn lay_out_card(shaper: &mut Shaper, active: &ActiveAsk, region: Rect, waiting: 
         .min(look::CARD_HEIGHT)
         .max(region.height.min(200))
         .max(1);
-    let pad = if width < look::NARROW_CARD {
-        look::NARROW_PAD
-    } else {
-        look::PAD
-    };
+    let narrow = width < look::NARROW_CARD;
+    let pad = if narrow { look::NARROW_PAD } else { look::PAD };
     let inner = (width - pad * 2).max(1);
     let heavy = active.own.is_some();
     let mark = if heavy { look::MARK_BAND } else { look::MARK_LINE };
 
     let mut head = Vec::new();
-    let mut y = mark + look::HEAD_TOP;
-    let title = shaper.text(active.act.title(), AskFace::Title, look::TITLE, inner, colour::TITLE);
+    let head_top = mark + if narrow { look::NARROW_HEAD_TOP } else { look::HEAD_TOP };
+    let mut y = head_top;
+    let title_type = if narrow { look::NARROW_TITLE } else { look::TITLE };
+    let title = shaper.text(active.act.title(), AskFace::Title, title_type, inner, colour::TITLE);
     y += title.size.1 + look::TITLE_GAP;
-    head.push(placed(title, pad, mark + look::HEAD_TOP));
+    head.push(placed(title, pad, head_top));
     let count = look::waiting(waiting).map(|count| shaper.line(&count, AskFace::Count, look::ASKED_FOR, colour::MUTED));
     let beside = count
         .as_ref()
@@ -336,26 +371,32 @@ fn lay_out_card(shaper: &mut Shaper, active: &ActiveAsk, region: Rect, waiting: 
     } else {
         y += asked_height;
     }
-    let head_height = y + look::HEAD_BOTTOM;
+    let head_height = y + if narrow {
+        look::NARROW_HEAD_BOTTOM
+    } else {
+        look::HEAD_BOTTOM
+    };
 
+    let column = label_column(shaper, &active.act, inner);
     let mut body = Body {
         shaper,
         texts: Vec::new(),
         panels: Vec::new(),
-        y: 0,
+        y: if heavy { look::BAND_GAP } else { 0 },
+        column,
     };
     body.act(&active.act, pad, inner);
     let content_height = body.y + look::BODY_BOTTOM;
     let (mut body_texts, mut panels) = (body.texts, body.panels);
 
     let allow = thread && active.own.is_none();
-    let unscrolled_foot = lay_out_foot(shaper, width, pad, allow, false);
+    let unscrolled_foot = lay_out_foot(shaper, width, pad, narrow, allow, false);
     let natural = head_height + content_height + unscrolled_foot.height;
     let (height, foot, viewport, head_scrolls, content_height) = if natural <= max_height {
         let viewport = Rect::new(0, head_height, width, content_height);
         (natural, unscrolled_foot, viewport, false, content_height)
     } else {
-        let foot = lay_out_foot(shaper, width, pad, allow, true);
+        let foot = lay_out_foot(shaper, width, pad, narrow, allow, true);
         if head_height + look::MIN_BODY + foot.height <= max_height {
             let viewport = Rect::new(0, head_height, width, max_height - head_height - foot.height);
             (max_height, foot, viewport, false, content_height)
@@ -407,12 +448,40 @@ fn lay_out_card(shaper: &mut Shaper, active: &ActiveAsk, region: Rect, waiting: 
     }
 }
 
+/// How far from the rows' inner edge every value starts, one column for the
+/// whole card so values line up from act to act, or `None` where the rows
+/// are too narrow and each label stacks above its value.
+fn label_column(shaper: &mut Shaper, act: &AskAct, width: i32) -> Option<i32> {
+    let inner = (width - look::ROWS_PAD * 2).max(1);
+    if inner < look::ROWS_SIDE_BY_SIDE {
+        return None;
+    }
+    let acts: Vec<&Act> = match act {
+        AskAct::Sent(Sent::One(one)) => vec![one],
+        AskAct::Sent(Sent::Batch { acts, .. }) => acts.iter().collect(),
+        AskAct::Own(_) => Vec::new(),
+    };
+    let widest = acts
+        .iter()
+        .flat_map(|act| act.rows.iter())
+        .map(|row| {
+            shaper
+                .line(&row.label, AskFace::Label, look::LABEL, colour::MUTED)
+                .size
+                .0
+        })
+        .max()
+        .unwrap_or(0);
+    Some((widest + look::LABEL_GAP).min(inner * 2 / 5))
+}
+
 /// The act laid out down what scrolls, from its top.
 struct Body<'s, 'f> {
     shaper: &'s mut Shaper<'f>,
     texts: Vec<CardText>,
     panels: Vec<Rect>,
     y: i32,
+    column: Option<i32>,
 }
 
 impl Body<'_, '_> {
@@ -460,23 +529,6 @@ impl Body<'_, '_> {
         let top = self.y;
         self.y += look::ROWS_PAD;
         let inner = (width - look::ROWS_PAD * 2).max(1);
-        let side_by_side = inner >= look::ROWS_SIDE_BY_SIDE;
-        let column = if side_by_side {
-            let widest = act
-                .rows
-                .iter()
-                .map(|row| {
-                    self.shaper
-                        .line(&row.label, AskFace::Label, look::LABEL, colour::MUTED)
-                        .size
-                        .0
-                })
-                .max()
-                .unwrap_or(0);
-            (widest + look::LABEL_GAP).min(inner * 2 / 5)
-        } else {
-            0
-        };
         let left = x + look::ROWS_PAD;
         for (index, row) in act.rows.iter().enumerate() {
             if index > 0 {
@@ -487,25 +539,28 @@ impl Body<'_, '_> {
             } else {
                 (AskFace::Words, look::WORDS)
             };
-            if side_by_side {
-                let label = self.shaper.text(
-                    &row.label,
-                    AskFace::Label,
-                    look::LABEL,
-                    column - look::LABEL_GAP,
-                    colour::MUTED,
-                );
-                let value = self.shaper.text(&row.value, face, kind, inner - column, colour::VALUE);
-                let label_height = self.push(label, left);
-                let value_height = self.push(value, left + column);
-                self.y += label_height.max(value_height);
-            } else {
-                let label = self
-                    .shaper
-                    .text(&row.label, AskFace::Label, look::LABEL, inner, colour::MUTED);
-                self.y += self.push(label, left) + look::STACK_GAP;
-                let value = self.shaper.text(&row.value, face, kind, inner, colour::VALUE);
-                self.y += self.push(value, left);
+            match self.column {
+                Some(column) => {
+                    let label = self.shaper.text(
+                        &row.label,
+                        AskFace::Label,
+                        look::LABEL,
+                        column - look::LABEL_GAP,
+                        colour::MUTED,
+                    );
+                    let value = self.shaper.text(&row.value, face, kind, inner - column, colour::VALUE);
+                    let label_height = self.push(label, left);
+                    let value_height = self.push(value, left + column);
+                    self.y += label_height.max(value_height);
+                }
+                None => {
+                    let label = self
+                        .shaper
+                        .text(&row.label, AskFace::Label, look::LABEL, inner, colour::MUTED);
+                    self.y += self.push(label, left) + look::STACK_GAP;
+                    let value = self.shaper.text(&row.value, face, kind, inner, colour::VALUE);
+                    self.y += self.push(value, left);
+                }
             }
         }
         self.y += look::ROWS_PAD;
@@ -588,7 +643,7 @@ fn tall_button(rect: Rect, texts: Vec<CardText>) -> CardButton {
 fn button(rect: Rect, texts: Vec<CardText>) -> CardButton {
     let total: i32 =
         texts.iter().map(|text| text.size.0).sum::<i32>() + look::KEY_GAP * (texts.len() as i32 - 1).max(0);
-    let mut x = rect.x + ((rect.width - total) / 2).max(look::BUTTON_PAD.min(rect.width / 4));
+    let mut x = rect.x + ((rect.width - total) / 2).max(0);
     let texts = texts
         .into_iter()
         .map(|text| {
@@ -601,46 +656,50 @@ fn button(rect: Rect, texts: Vec<CardText>) -> CardButton {
     CardButton { rect, texts }
 }
 
-fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, allow: bool, scrolls: bool) -> Foot {
+/// The foot: No and Yes at its right, each key beside its word, or under it
+/// where they cannot sit side by side so; at its left, on the same row where
+/// there is room, the hint while the act scrolls, or else "Let this thread
+/// act as root…"; and what has no room there on a row of its own, the hint
+/// above the answers and "Let this thread act as root…" below them.
+fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: bool, scrolls: bool) -> Foot {
     let inner = (width - pad * 2).max(1);
-    let mut y = look::FOOT_PAD;
-    let hint = scrolls.then(|| {
-        let hint = shaper.text(look::HINT, AskFace::Hint, look::HINT_TYPE, inner, colour::MUTED);
-        let height = hint.size.1;
-        let hint = placed(hint, pad, y);
-        y += height + look::FOOT_GAP;
-        hint
-    });
+    let foot_pad = if narrow { look::NARROW_FOOT_PAD } else { look::FOOT_PAD };
     let (no_texts, no_width, no_under) =
         button_texts(shaper, look::NO_WORD, look::NO_KEY, colour::NO_TEXT, colour::MUTED);
     let (yes_texts, yes_width, yes_under) =
         button_texts(shaper, look::YES_WORD, look::YES_KEY, colour::YES_TEXT, colour::YES_KEY);
+    let answers = no_width + look::BUTTON_GAP + yes_width;
+    let side_by_side = answers <= inner;
+    let room = if side_by_side {
+        inner - answers - look::BUTTON_GAP
+    } else {
+        0
+    };
+    let hint = scrolls.then(|| shaper.text(look::HINT, AskFace::Hint, look::HINT_TYPE, inner, colour::TEXT));
     let allow_text = allow.then(|| {
         shaper.text(
             look::ALLOW,
             AskFace::Button,
             look::ALLOW_TYPE,
-            inner - look::TALL_BUTTON_PAD * 2,
-            colour::TEXT,
+            inner - look::ALLOW_PAD * 2,
+            colour::MUTED,
         )
     });
-    let allow_width = allow_text
-        .as_ref()
-        .map_or(0, |text| (text.size.0 + look::TALL_BUTTON_PAD * 2).min(inner));
-    let answers = no_width + look::BUTTON_GAP + yes_width;
-    let side_by_side = answers <= inner;
-    let allow_beside = side_by_side && allow_width > 0 && allow_width + look::BUTTON_GAP + answers <= inner;
-    let mut allow_button = None;
-    if let Some(text) = allow_text {
-        let height = look::BUTTON_HEIGHT.max(text.size.1 + 8);
-        let rect = Rect::new(pad, y, allow_width, height);
-        allow_button = Some(button(rect, vec![text]));
-        if !allow_beside {
-            y += height + look::FOOT_GAP;
-        }
+    let hint_beside = hint.as_ref().is_some_and(|hint| hint.size.0 <= room);
+    let allow_beside = !hint_beside
+        && allow_text
+            .as_ref()
+            .is_some_and(|text| text.size.0 + look::ALLOW_PAD * 2 <= room);
+
+    let mut y = foot_pad;
+    let (mut hint_above, hint_row) = if hint_beside { (None, hint) } else { (hint, None) };
+    let mut placed_hint = None;
+    if let Some(hint) = hint_above.take() {
+        let height = hint.size.1;
+        placed_hint = Some(placed(hint, pad, y));
+        y += height + look::FOOT_GAP;
     }
-    let keys_under = !side_by_side && no_under + look::BUTTON_GAP + yes_under <= inner;
-    let (no, yes) = if side_by_side {
+    let (no, yes, row_height) = if side_by_side {
         let yes_rect = Rect::new(pad + inner - yes_width, y, yes_width, look::BUTTON_HEIGHT);
         let no_rect = Rect::new(
             yes_rect.x - look::BUTTON_GAP - no_width,
@@ -648,26 +707,59 @@ fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, allow: bool, scrolls:
             no_width,
             look::BUTTON_HEIGHT,
         );
-        y += look::BUTTON_HEIGHT;
-        (button(no_rect, no_texts), button(yes_rect, yes_texts))
-    } else if keys_under {
+        (
+            button(no_rect, no_texts),
+            button(yes_rect, yes_texts),
+            look::BUTTON_HEIGHT,
+        )
+    } else if no_under + look::BUTTON_GAP + yes_under <= inner {
         let half = (inner - look::BUTTON_GAP) / 2;
         let no_w = no_under.max(half).min(inner - look::BUTTON_GAP - yes_under);
         let yes_w = inner - look::BUTTON_GAP - no_w;
         let no_rect = Rect::new(pad, y, no_w, look::TALL_BUTTON_HEIGHT);
         let yes_rect = Rect::new(pad + no_w + look::BUTTON_GAP, y, yes_w, look::TALL_BUTTON_HEIGHT);
-        y += look::TALL_BUTTON_HEIGHT;
-        (tall_button(no_rect, no_texts), tall_button(yes_rect, yes_texts))
+        (
+            tall_button(no_rect, no_texts),
+            tall_button(yes_rect, yes_texts),
+            look::TALL_BUTTON_HEIGHT,
+        )
     } else {
         let no_rect = Rect::new(pad, y, inner, look::BUTTON_HEIGHT);
-        y += look::BUTTON_HEIGHT + look::FOOT_GAP;
-        let yes_rect = Rect::new(pad, y, inner, look::BUTTON_HEIGHT);
-        y += look::BUTTON_HEIGHT;
-        (button(no_rect, no_texts), button(yes_rect, yes_texts))
+        let yes_rect = Rect::new(
+            pad,
+            y + look::BUTTON_HEIGHT + look::FOOT_GAP,
+            inner,
+            look::BUTTON_HEIGHT,
+        );
+        (
+            button(no_rect, no_texts),
+            button(yes_rect, yes_texts),
+            look::BUTTON_HEIGHT * 2 + look::FOOT_GAP,
+        )
     };
+    if let Some(hint) = hint_row {
+        let at = y + (row_height - hint.size.1) / 2;
+        placed_hint = Some(placed(hint, pad, at));
+    }
+    let mut allow_button = None;
+    if let Some(text) = allow_text {
+        let rect_width = (text.size.0 + look::ALLOW_PAD * 2).min(inner);
+        let height = look::ALLOW_HEIGHT.max(text.size.1 + 6);
+        let top = if allow_beside {
+            y + (row_height - height) / 2
+        } else {
+            y + row_height + look::FOOT_GAP
+        };
+        let rect = Rect::new(pad - look::ALLOW_PAD.min(pad / 2), top, rect_width, height);
+        allow_button = Some(button(rect, vec![text]));
+        if !allow_beside {
+            y += height + look::FOOT_GAP;
+        }
+    }
+    y += row_height;
     Foot {
-        height: y + look::FOOT_PAD,
-        hint,
+        height: y + foot_pad,
+        hint: placed_hint,
         no,
         yes,
         allow: allow_button,
@@ -697,43 +789,56 @@ struct Drawn {
     hovered: Option<AskButton>,
 }
 
+/// Fades what scrolls into the card's ground over `height` pixels from the
+/// edge at `y`, downwards when `down`.
+fn fade(image: &mut Image, x: i32, width: i32, y: i32, height: i32, down: bool) {
+    for step in 0..height.max(0) {
+        let strength = 1.0 - (step as f32 + 0.5) / height as f32;
+        let alpha = (strength * 255.0).round() as u32;
+        let row = if down { y + step } else { y - 1 - step };
+        let ground = colour::CARD & 0x00ff_ffff;
+        let premultiplied = |channel: u32| ((((ground >> channel) & 0xff) * alpha + 127) / 255) << channel;
+        let argb = (alpha << 24) | premultiplied(16) | premultiplied(8) | premultiplied(0);
+        image.fill(Rect::new(x, row, width, 1), argb);
+    }
+}
+
 fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Image {
     let px = |logical: i32| -> i32 { ((i64::from(logical) * i64::from(now.scale_120) + 60) / 120) as i32 };
     let on_card = |rect: Rect| Rect::new(px(rect.x), px(rect.y), px(rect.width), px(rect.height));
     let (width, height) = (px(now.size.0).max(1), px(now.size.1).max(1));
     let card = Rect::new(0, 0, width, height);
     let radius = px(look::CARD_RADIUS);
+    let edge = px(1).max(1);
+    let inside = Rect::new(edge, edge, width - 2 * edge, height - 2 * edge);
     let mut image = Image::new(width, height);
-    image.fill_rounded(card, radius, colour::CARD);
+    image.fill_rounded(
+        card,
+        radius,
+        if layout.heavy { colour::HEAVY_EDGE } else { colour::EDGE },
+    );
+    image.fill_rounded(inside, radius - edge, colour::CARD);
 
     let mark = px(if layout.heavy { look::MARK_BAND } else { look::MARK_LINE });
-    if layout.heavy && !layout.head_scrolls {
+    let banded = layout.heavy && !layout.head_scrolls;
+    if banded {
         let head = px(layout.head_height);
-        image.fill_rounded(Rect::new(0, 0, width, head + radius), radius, colour::BAND_GROUND);
-        image.fill(Rect::new(0, head, width, radius), colour::CARD);
+        image.fill_rounded_in(inside, radius - edge, colour::BAND_GROUND, Rect::new(0, 0, width, head));
+        image.fill(Rect::new(edge, head - edge, width - 2 * edge, edge), colour::BAND_EDGE);
     }
-    image.stroke_rounded(card, radius, px(1).max(1), colour::EDGE);
-    let under_mark = if layout.heavy && !layout.head_scrolls {
-        colour::BAND_GROUND
-    } else {
-        colour::CARD
-    };
-    image.fill_rounded(Rect::new(0, 0, width, mark + radius), radius, colour::AMBER);
-    image.fill(
-        Rect::new(px(1).max(1), mark, width - 2 * px(1).max(1), radius),
-        under_mark,
-    );
+    image.fill_rounded_in(inside, radius - edge, colour::AMBER, Rect::new(0, 0, width, mark));
 
     let viewport = on_card(layout.viewport);
     let scroll = px(now.scroll_y);
     let top = viewport.y;
+    let content = Rect::new(edge, viewport.y, width - 2 * edge, viewport.height);
     for panel in &layout.panels {
         let rect = on_card(*panel);
         image.fill_rounded_in(
             Rect::new(rect.x, top + rect.y - scroll, rect.width, rect.height),
             px(look::ROWS_RADIUS),
             colour::ROWS,
-            viewport,
+            content,
         );
     }
     for text in &layout.body {
@@ -762,6 +867,23 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         );
     }
     if now.max_scroll > 0 {
+        let reach = px(look::FADE);
+        if now.scroll_y > 0 {
+            fade(&mut image, content.x, content.width, viewport.y, reach, true);
+            if !banded && !layout.head_scrolls {
+                image.fill(Rect::new(edge, viewport.y, width - 2 * edge, edge), colour::DIVIDER);
+            }
+        }
+        if !now.at_end {
+            fade(
+                &mut image,
+                content.x,
+                content.width,
+                viewport.y + viewport.height,
+                reach,
+                false,
+            );
+        }
         let track = on_card(thumb_track(layout, now.size.0));
         let visible = layout.viewport.height.max(1);
         let total = layout.content_height.max(visible);
@@ -778,12 +900,7 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
     }
 
     image.fill(
-        Rect::new(
-            px(1).max(1),
-            px(layout.foot_top),
-            width - 2 * px(1).max(1),
-            px(1).max(1),
-        ),
+        Rect::new(edge, px(layout.foot_top), width - 2 * edge, edge),
         colour::DIVIDER,
     );
     if let Some(hint) = layout.hint.as_ref().filter(|_| !now.at_end) {
@@ -798,11 +915,9 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
     }
     let button_radius = px(look::BUTTON_RADIUS);
     if let Some(allow) = &layout.allow {
-        let rect = on_card(allow.rect);
         if now.hovered == Some(AskButton::Allow) {
-            image.fill_rounded(rect, button_radius, colour::NO_HOVER);
+            image.fill_rounded(on_card(allow.rect), px(look::BUTTON_RADIUS / 2), colour::NO_HOVER);
         }
-        image.stroke_rounded(rect, button_radius, px(1).max(1), colour::NO_EDGE);
         draw_texts(fonts, &mut image, &allow.texts, &px, card, None);
     }
     let no = on_card(layout.no.rect);
@@ -812,38 +927,34 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         colour::NO
     };
     image.fill_rounded(no, button_radius, no_ground);
-    image.stroke_rounded(no, button_radius, px(1).max(1), colour::NO_EDGE);
+    image.stroke_rounded(no, button_radius, edge, colour::NO_EDGE);
     draw_texts(fonts, &mut image, &layout.no.texts, &px, card, None);
 
     let yes = on_card(layout.yes.rect);
     let ready = now.at_end && now.ready;
     let hovered = now.hovered == Some(AskButton::Yes);
-    let (ground, hover, fill, dim, text, key, dim_text) = if layout.heavy {
+    let (ground, hover, fill, text, key) = if layout.heavy {
         (
             colour::HEAVY_YES,
             colour::HEAVY_YES_HOVER,
             colour::HEAVY_YES_FILL,
-            colour::HEAVY_YES_DIM,
             colour::HEAVY_YES_TEXT,
             colour::HEAVY_YES_KEY,
-            colour::HEAVY_YES_DIM_TEXT,
         )
     } else {
         (
             colour::YES,
             colour::YES_HOVER,
             colour::YES_FILL,
-            colour::YES_DIM,
             colour::YES_TEXT,
             colour::YES_KEY,
-            colour::YES_DIM_TEXT,
         )
     };
     if ready {
         image.fill_rounded(yes, button_radius, if hovered { hover } else { ground });
         draw_texts(fonts, &mut image, &layout.yes.texts, &px, card, Some((text, key)));
     } else {
-        image.fill_rounded(yes, button_radius, dim);
+        image.fill_rounded(yes, button_radius, colour::YES_DIM);
         if now.progress > 0.0 {
             let filled = (yes.width as f32 * now.progress).round() as i32;
             image.fill_rounded_in(yes, button_radius, fill, Rect::new(yes.x, yes.y, filled, yes.height));
@@ -854,7 +965,7 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
             &layout.yes.texts,
             &px,
             card,
-            Some((dim_text, dim_text)),
+            Some((colour::YES_DIM_TEXT, colour::YES_DIM_TEXT)),
         );
     }
     image

@@ -281,7 +281,7 @@ def yes_fill(path):
     """How much of the dim Yes is filled, from 0 to 1, or None when no dim
     Yes shows."""
     width, height, rows = guest.png_pixels(path)
-    dim, fill = bytes((0x16, 0x26, 0x20)), bytes((0x1F, 0x4A, 0x38))
+    dim, fill = bytes((0x1F, 0x26, 0x2E)), bytes((0x1E, 0x4A, 0x39))
     counts = {dim: 0, fill: 0}
     for y in range(height // 2, height, 2):
         row = rows[y]

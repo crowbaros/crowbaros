@@ -105,6 +105,7 @@ impl ShapedText {
             .map(cosmic_text::BufferLine::text)
             .collect::<Vec<_>>()
             .join("\n")
+            .replace(KEEP_TOGETHER, "")
     }
 }
 
@@ -224,6 +225,25 @@ fn verify_root_dir(fd: &rustix::fd::OwnedFd, path: &Path) -> Result<(), String> 
         ));
     }
     Ok(())
+}
+
+/// What Fulcrum sets after a character a line may otherwise break after, so
+/// a line of machine text breaks at its spaces and slashes first. A word on
+/// the card never holds it: [`sanitize_for_ask`] escapes it.
+pub(crate) const KEEP_TOGETHER: char = '\u{2060}';
+
+/// `text`, escaped, with each `-` kept together with what follows it, so
+/// an option or a name holding a hyphen wraps at a space or a `/` rather
+/// than at the hyphen.
+pub(crate) fn machine_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in sanitize_for_ask(text).chars() {
+        out.push(ch);
+        if ch == '-' {
+            out.push(KEEP_TOGETHER);
+        }
+    }
+    out
 }
 
 /// Escapes control characters, line breaks and tabs among them, Unicode
@@ -433,16 +453,32 @@ impl TrustedFonts {
         mono: bool,
         weight: Weight,
     ) -> ShapedText {
+        self.shape_spans(&[(text, mono)], font_size, line_height, max_width, weight)
+    }
+
+    /// Shapes runs of text one after another as one paragraph, each in
+    /// monospace or not, wrapped as `shape` wraps.
+    pub(crate) fn shape_spans(
+        &mut self,
+        spans: &[(&str, bool)],
+        font_size: f32,
+        line_height: f32,
+        max_width: f32,
+        weight: Weight,
+    ) -> ShapedText {
         let mut buffer = Buffer::new(&mut self.font_system, Metrics::new(font_size, line_height));
         buffer.set_wrap(&mut self.font_system, Wrap::WordOrGlyph);
         buffer.set_size(&mut self.font_system, Some(max_width.max(1.0)), None);
-        let family = if mono {
-            self.mono_family.map_or(Family::Monospace, Family::Name)
-        } else {
-            self.sans_family.map_or(Family::SansSerif, Family::Name)
-        };
-        let attrs = Attrs::new().family(family).weight(weight);
-        buffer.set_text(&mut self.font_system, text, &attrs, Shaping::Advanced);
+        let mono = self.mono_family.map_or(Family::Monospace, Family::Name);
+        let sans = self.sans_family.map_or(Family::SansSerif, Family::Name);
+        let attrs = |is_mono: bool| Attrs::new().family(if is_mono { mono } else { sans }).weight(weight);
+        buffer.set_rich_text(
+            &mut self.font_system,
+            spans.iter().map(|(text, is_mono)| (*text, attrs(*is_mono))),
+            &attrs(false),
+            Shaping::Advanced,
+            None,
+        );
         buffer.shape_until_scroll(&mut self.font_system, false);
 
         let mut max_bottom = 0.0f32;

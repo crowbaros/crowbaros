@@ -688,7 +688,10 @@ fn ask_renders_from_root_owned_fonts_above_overlays_and_cannot_be_themed() {
     wait_for_ask_ready(&compositor);
     let before = compositor.screen(0);
     let card = shown.card_rect;
-    assert_eq!(before.pixel(card.x + card.width / 2, card.y), Some(ASK_AUTHORITY_MARK));
+    assert_eq!(
+        before.pixel(card.x + card.width / 2, card.y + 1),
+        Some(ASK_AUTHORITY_MARK)
+    );
     assert_eq!(before.pixel(card.x, card.y + card.height / 2), Some(ASK_CARD_EDGE));
     let mut act_text_pixels = 0usize;
     for y in shown.act_box_rect.y + 4..shown.act_box_rect.y + shown.act_box_rect.height - 4 {
@@ -1137,7 +1140,10 @@ fn ask_is_left_out_of_screencopy_and_a_threads_display_capture() {
     let shown = raise(&mut rh, "copy");
     let card = shown.card_rect;
     let screen = compositor.screen(0);
-    assert_eq!(screen.pixel(card.x + card.width / 2, card.y), Some(ASK_AUTHORITY_MARK));
+    assert_eq!(
+        screen.pixel(card.x + card.width / 2, card.y + 1),
+        Some(ASK_AUTHORITY_MARK)
+    );
     assert_ne!(
         screen.pixel(4, 4),
         copy_before.get(4 * whole.width as usize + 4).copied(),
@@ -1176,7 +1182,7 @@ fn ask_is_left_out_of_screencopy_and_a_threads_display_capture() {
         0,
         "a thread's display capture shows the ask or its scrim"
     );
-    let [r, g, b, _] = capture_during.pixel_rgba((card.x + card.width / 2) as u32, card.y as u32);
+    let [r, g, b, _] = capture_during.pixel_rgba((card.x + card.width / 2) as u32, (card.y + 1) as u32);
     assert_ne!(
         0xff00_0000 | u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b),
         ASK_AUTHORITY_MARK
