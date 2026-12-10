@@ -262,7 +262,9 @@ hosted Models. Lever writes nothing in the person's own OpenCode files. Each
 harness child dies with Lever (`PR_SET_PDEATHSIG`). Lever is the subreaper of
 what its harnesses start and watches `SIGCHLD`: an exited harness or orphaned
 child is detected and reaped right away, even if a surviving descendant still
-holds standard output open. One an idle harness left running when it stopped
+holds standard output open. Lever reaps only what came to it that way: a child
+that Lever started and left in Lever's own process group is left for the code that
+started it to wait for. One an idle harness left running when it stopped
 gracefully for being idle is left to run until the thread is archived or
 deleted.
 
