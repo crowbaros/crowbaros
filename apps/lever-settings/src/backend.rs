@@ -997,10 +997,8 @@ mod tests {
                 .write_all(&encode_frame(&serde_json::json!({"version": VERSION_1})))
                 .unwrap();
             let _ = read_frame_bytes(&mut stream, LARGE_MAX_FRAME).unwrap();
-            for frame in frames {
-                if stream.write_all(&frame).is_err() {
-                    return;
-                }
+            if !write_until_hung_up(&mut stream, frames) {
+                return;
             }
             if !closes {
                 let _ = std::io::Read::read(&mut stream, &mut [0u8; 1]);
@@ -1008,6 +1006,17 @@ mod tests {
         });
         let backend = LiveLeverBackend::new(sock, None, dir.join("launcher.sock"));
         (backend, server, dir)
+    }
+
+    fn write_until_hung_up(stream: &mut impl Write, frames: Vec<Vec<u8>>) -> bool {
+        frames.iter().all(|frame| stream.write_all(frame).is_ok())
+    }
+
+    #[test]
+    fn the_stand_in_lever_stops_writing_once_lever_settings_has_hung_up() {
+        let (mut lever, settings) = std::os::unix::net::UnixStream::pair().unwrap();
+        drop(settings);
+        assert!(!write_until_hung_up(&mut lever, vec![framed(r#"{"reply":"ok"}"#)]));
     }
 
     fn asked(name: &str, frames: &[&str], closes: bool) -> Result<Reply, BackendError> {
