@@ -36,13 +36,24 @@ pub(crate) fn provider_name(id: &str) -> String {
         .map_or_else(|| id.to_string(), |(_, name)| (*name).to_string())
 }
 
+fn data_dir_from<F>(mut lookup: F) -> Option<PathBuf>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    lookup("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(|x| PathBuf::from(x).join("opencode"))
+        .or_else(|| {
+            lookup("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".local/share/opencode"))
+        })
+}
+
 /// OpenCode's data directory (`$XDG_DATA_HOME/opencode`, or
 /// `$HOME/.local/share/opencode`), respecting `env` overrides over Lever's own.
 pub(crate) fn data_dir(env: &[(String, String)]) -> Option<PathBuf> {
-    let var = |key: &str| env_var(env, key);
-    var("XDG_DATA_HOME")
-        .map(|x| PathBuf::from(x).join("opencode"))
-        .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".local/share/opencode")))
+    data_dir_from(|key| env_var(env, key))
 }
 
 /// A variable as a harness of the instance has it: the last its
@@ -61,12 +72,17 @@ pub(super) fn env_var(env: &[(String, String)], key: &str) -> Option<String> {
     configured_var(env, key).filter(|v| !v.is_empty())
 }
 
-/// OpenCode's database, as a release build of OpenCode finds it:
-/// `OPENCODE_DB` when set, or `opencode.db`, taken from its data directory
-/// unless absolute. `None` for one kept in memory, which has no file to
-/// watch.
-pub(crate) fn database_path(env: &[(String, String)]) -> Option<PathBuf> {
-    let name = env_var(env, "OPENCODE_DB").unwrap_or_else(|| "opencode.db".to_string());
+/// Resolves OpenCode's database path from a variable lookup without lexical
+/// collapsing so callers can either normalize lexically or canonicalize
+/// symlinks first. Returns `None` for `:memory:` or when no data directory can
+/// be determined.
+pub(super) fn database_path_from<F>(mut lookup: F) -> Option<PathBuf>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let name = lookup("OPENCODE_DB")
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "opencode.db".to_string());
     if name == ":memory:" {
         return None;
     }
@@ -74,9 +90,17 @@ pub(crate) fn database_path(env: &[(String, String)]) -> Option<PathBuf> {
     let path = if path.is_absolute() {
         path
     } else {
-        data_dir(env)?.join(path)
+        data_dir_from(&mut lookup)?.join(path)
     };
-    Some(sys::normalize_lexical(&path))
+    Some(path)
+}
+
+/// OpenCode's database, as a release build of OpenCode finds it:
+/// `OPENCODE_DB` when set, or `opencode.db`, taken from its data directory
+/// unless absolute. `None` for one kept in memory, which has no file to
+/// watch.
+pub(crate) fn database_path(env: &[(String, String)]) -> Option<PathBuf> {
+    database_path_from(|key| env_var(env, key)).map(|path| sys::normalize_lexical(&path))
 }
 
 /// Where a database that is a link leads, even when the file it leads to is

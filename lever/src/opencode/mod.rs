@@ -96,6 +96,62 @@ fn opencode_skills_dir(instance: &HarnessInstanceConfig, home_dir: &Path, xdg_co
     Some(base.join("skills"))
 }
 
+const OPENCODE_KNOWN_MODES: &[&str] = &["ask-first", "plan", "full-access"];
+
+fn opencode_continuation_key(instance: &HarnessInstanceConfig, home_dir: &Path) -> String {
+    let effective_home = crate::harness::instance_home_dir(instance, home_dir);
+    let inherit_process_env = std::env::var_os("HOME").as_deref() == Some(effective_home.as_os_str());
+
+    let default_config_dir = instance
+        .env
+        .get("XDG_CONFIG_HOME")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|raw| crowbar_protocol::lever::expand_tilde_from(raw, Some(effective_home.as_os_str())))
+        .filter(|p| p.is_absolute())
+        .or_else(|| inherit_process_env.then(|| crowbar_fs::xdg_config_dir().ok()).flatten())
+        .unwrap_or_else(|| effective_home.join(".config"))
+        .join("opencode");
+
+    let derived_xdg_data_home = instance
+        .config_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| crowbar_protocol::lever::expand_tilde_from(raw, Some(effective_home.as_os_str())))
+        .filter(|dir| dir != &default_config_dir)
+        .map(|dir| dir.join("data"));
+
+    let db_path = discoverer::database_path_from(|key| match key {
+        "OPENCODE_DB" => instance
+            .env
+            .get(key)
+            .cloned()
+            .or_else(|| inherit_process_env.then(|| std::env::var(key).ok()).flatten()),
+        "XDG_DATA_HOME" => instance
+            .env
+            .get(key)
+            .cloned()
+            .or_else(|| derived_xdg_data_home.as_ref().map(|p| p.to_string_lossy().into_owned()))
+            .or_else(|| inherit_process_env.then(|| std::env::var(key).ok()).flatten()),
+        "HOME" => Some(effective_home.to_string_lossy().into_owned()),
+        _ => None,
+    });
+
+    match db_path {
+        Some(path) => {
+            let resolved = if path.is_absolute() {
+                path
+            } else {
+                effective_home.join(path)
+            };
+            let canonical = crate::harness::canonicalize_best_effort(&resolved);
+            format!("opencode:db:{}", canonical.to_string_lossy())
+        }
+        None => format!("opencode:memory:{}", instance.id),
+    }
+}
+
 /// Description of the OpenCode harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     default_accent: HarnessKind::OpenCode.default_accent(),
@@ -118,6 +174,8 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     spawn: spawn_opencode,
     sweep_at_start: None,
     skills_dir: opencode_skills_dir,
+    continuation_key: opencode_continuation_key,
+    known_modes: OPENCODE_KNOWN_MODES,
 };
 
 const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::OpenCode.has_small_title_model());

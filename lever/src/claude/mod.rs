@@ -85,6 +85,37 @@ fn claude_skills_dir(instance: &HarnessInstanceConfig, home_dir: &Path, _xdg_con
     Some(base.join("skills"))
 }
 
+fn claude_continuation_key(instance: &HarnessInstanceConfig, home_dir: &Path) -> String {
+    let effective_home = crate::harness::instance_home_dir(instance, home_dir);
+    let configured = match instance.env.get(CLAUDE_CONFIG_DIR_ENV) {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(crowbar_protocol::lever::expand_tilde_from(
+                    trimmed,
+                    Some(effective_home.as_os_str()),
+                ))
+            }
+        }
+        None => instance
+            .config_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|raw| crowbar_protocol::lever::expand_tilde_from(raw, Some(effective_home.as_os_str()))),
+    };
+    let base = configured.unwrap_or_else(|| effective_home.join(".claude"));
+    let path = if base.is_absolute() {
+        base
+    } else {
+        effective_home.join(base)
+    };
+    let canonical = crate::harness::canonicalize_best_effort(&path);
+    format!("claude:home:{}", canonical.to_string_lossy())
+}
+
 /// Description of the Claude Code harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     default_accent: HarnessKind::ClaudeCode.default_accent(),
@@ -107,6 +138,8 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     spawn: spawn_claude,
     sweep_at_start: Some(transport::sweep_stale_mcp_configs),
     skills_dir: claude_skills_dir,
+    continuation_key: claude_continuation_key,
+    known_modes: &format::CLAUDE_MODES,
 };
 
 const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::ClaudeCode.has_small_title_model());
