@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -98,6 +99,16 @@ class KeepCore(unittest.TestCase):
         self.assertEqual(self.kept(),
                          [f'core.program-{n}.{n}.1765300000' for n in (3, 4, 5, 6)]
                          + ['core.program-9.9.1765300000'])
+
+    def test_a_clock_behind_never_prunes_the_core_just_kept(self):
+        future = time.time() + 86400
+        for n in range(6):
+            self.dump(b'core', pid=n, name=f'program-{n}')
+            os.utime(self.cores / f'core.program-{n}.{n}.1765300000', (future + n, future + n))
+        self.dump(b'core', pid=9, name='program-9')
+        kept = self.kept()
+        self.assertEqual(len(kept), 5)
+        self.assertIn('core.program-9.9.1765300000', kept)
 
     def test_a_write_that_fails_leaves_nothing_behind(self):
         tool(self.tools, 'head', 'cat >/dev/null; exit 1\n')
