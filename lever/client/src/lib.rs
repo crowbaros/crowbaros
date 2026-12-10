@@ -77,7 +77,11 @@ pub fn run() -> ExitCode {
             mode.as_deref(),
             message,
         ),
-        Command::SetModel { thread, model } => commands::set_model(&mut lever, thread, model),
+        Command::SetModel {
+            thread,
+            instance,
+            model,
+        } => commands::set_model(&mut lever, thread, instance.as_deref(), model),
         Command::SetMode { thread, mode } => commands::set_mode(&mut lever, thread, mode),
         Command::SetEffort { thread, effort } => commands::set_effort(&mut lever, thread, effort),
         Command::Answer {

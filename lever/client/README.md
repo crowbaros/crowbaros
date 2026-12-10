@@ -16,9 +16,12 @@ crowbar-agent --harness ID ["<req>"]   # start a thread on harness instance ID
 crowbar-agent --list                   # list unarchived threads
 crowbar-agent --archive ID             # hide a thread, retaining its record
 crowbar-agent --delete ID              # delete a stopped thread and its session
-crowbar-agent --resume ID              # go on with a thread
-crowbar-agent --resume ID "<request>"  # one more turn of it, and out
-crowbar-agent --resume ID --model M    # set a thread's Model
+crowbar-agent --resume ID [--harness H]
+                                       # go on with a thread, optionally moving it to harness H
+crowbar-agent --resume ID [--harness H] [--model M] "<request>"
+                                       # one more turn of it, and out
+crowbar-agent --resume ID [--harness H] --model M
+                                       # set a thread's Model, or move it to harness H
 crowbar-agent --model M "<request>"    # start a thread with Model M
 crowbar-agent --resume ID --effort E   # set a thread's effort
 crowbar-agent --resume ID --mode MODE  # set a thread's mode
@@ -54,8 +57,10 @@ crowbar-agent status                   # Lever's status, what works, and what wa
 - **Harness instances.** `crowbar-agent harnesses` lists every configured
   harness instance with its kind, state (`off`, `not-installed`, `not-signed-in`,
   `signed-in`, `ready`, `locked`, or `unsupported-version`), and version.
-  `--harness ID` starts a new thread on that named instance, or queries
-  `models`, `efforts`, `commands`, or `free-models` for it. `harnesses add`,
+  `--harness ID` starts a new thread on that named instance, moves an idle
+  existing thread when paired with `--resume ID` (with `--model M` or a
+  request), or queries `models`, `efforts`, `commands`, or `free-models` for
+  it. `harnesses add`,
   `set`, `remove`, `reset`, and `check` edit or re-probe instances through
   Lever, and `default-start` shows or sets how new threads begin.
 - **Choosing Models before the first turn.** Until the person chooses, Lever
@@ -112,7 +117,8 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   with `--resume ID` alone, changes a thread's mode for its next turn.
 - **The answer is plain text on standard output**, a piece at a time, so it
   reads the same in a terminal and down a pipe. Acts (`[act] ...`), subagents
-  (`[subagent] ...`), requests (`[request] ...`), unrecognized updates
+  (`[subagent] ...`), requests (`[request] ...`), harness moves (`[moved] ...`,
+  `[move pending] ...`, `[move failed] ...`), unrecognized updates
   (`[update] ...`), prompts, and errors go to standard error. `--list` notes
   when a thread has subagents, `--resume ID` shows them with their acts and
   answers, and subagents that outlive their turn keep the watch open so their

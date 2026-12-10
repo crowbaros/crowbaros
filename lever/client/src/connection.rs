@@ -350,6 +350,34 @@ impl Connection {
 }
 
 #[cfg(test)]
+pub(crate) fn mock_lever(
+    requests: usize,
+    replies: Vec<String>,
+) -> (Connection, std::thread::JoinHandle<Vec<ClientRequest>>, [UnixStream; 2]) {
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let (quiet, kept) = UnixStream::pair().unwrap();
+    let handle = std::thread::spawn(move || {
+        let mut received = Vec::with_capacity(requests);
+        let mut length = [0u8; 4];
+        for _ in 0..requests {
+            theirs.read_exact(&mut length).unwrap();
+            let mut body = vec![0u8; u32::from_be_bytes(length) as usize];
+            theirs.read_exact(&mut body).unwrap();
+            let req: ClientRequest = serde_json::from_slice(&body).unwrap();
+            received.push(req);
+        }
+        for reply in &replies {
+            let framed = [&(reply.len() as u32).to_be_bytes(), reply.as_bytes()].concat();
+            theirs.write_all(&framed).unwrap();
+        }
+        let _ = theirs.shutdown(std::net::Shutdown::Write);
+        let _ = theirs.read(&mut length);
+        received
+    });
+    (Connection::over(ours, quiet.as_raw_fd()), handle, [quiet, kept])
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;

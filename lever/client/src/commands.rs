@@ -6,27 +6,78 @@ use crate::connection::{Connection, plain};
 use crate::ended::Ended;
 use crate::render::{mode_name, refused};
 use crowbar_protocol::lever::{
-    ClientRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstancesSnapshot,
-    NewThreadStart, Reply, ThreadState,
+    ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
+    InstancesSnapshot, NewThreadStart, Reply, ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::Result;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// `crowbar-agent --resume ID --model M`: set a thread's Model.
-pub(crate) fn set_model(lever: &mut Connection, thread: &str, model: &str) -> Result<Ended> {
-    let reply = lever.request(&ClientRequest::SetModel {
+fn build_set_model_request(thread: &str, instance: Option<&str>, model: &str) -> ClientRequest {
+    ClientRequest::SetModel {
         thread: thread.to_string(),
         model: model.to_string(),
-        instance: None,
-    })?;
-    if refused(&reply).is_some() {
-        return Ok(Ended::Failed);
+        instance: instance.map(str::to_string),
     }
-    let Reply::ModelSet { thread, model, .. } = reply else {
+}
+
+fn format_model_set(
+    thread: &str,
+    model: &str,
+    instance: Option<&str>,
+    harness_name: Option<&str>,
+    mode: Option<&str>,
+    requested_instance: Option<&str>,
+) -> String {
+    let thread = plain(thread);
+    let model = plain(model);
+    let harness = harness_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| instance.map(str::trim).filter(|s| !s.is_empty()))
+        .or_else(|| requested_instance.map(str::trim).filter(|s| !s.is_empty()))
+        .map(plain);
+    let mode_suffix = mode
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_default(|m| format!(" (Mode: {})", mode_name(m)));
+    match harness {
+        Some(harness) => format!("Model for {thread} set to {model} on {harness}{mode_suffix}."),
+        None => format!("Model for {thread} set to {model}{mode_suffix}."),
+    }
+}
+
+/// `crowbar-agent --resume ID [--harness H] --model M`: set a thread's Model or move it to another harness instance.
+pub(crate) fn set_model(lever: &mut Connection, thread: &str, instance: Option<&str>, model: &str) -> Result<Ended> {
+    let reply = lever.request(&build_set_model_request(thread, instance, model))?;
+    if let Some(code) = refused(&reply) {
+        return Ok(if *code == ErrorCode::Working {
+            Ended::Refused
+        } else {
+            Ended::Failed
+        });
+    }
+    let Reply::ModelSet {
+        thread,
+        model,
+        instance: reply_instance,
+        harness_name,
+        mode,
+    } = reply
+    else {
         return Ok(Ended::Failed);
     };
-    eprintln!("Model for {} set to {}.", plain(&thread), plain(&model));
+    eprintln!(
+        "{}",
+        format_model_set(
+            &thread,
+            &model,
+            reply_instance.as_deref(),
+            harness_name.as_deref(),
+            mode.as_deref(),
+            instance,
+        )
+    );
     Ok(Ended::Done)
 }
 
@@ -836,5 +887,111 @@ mod tests {
         let parsed = parse_answer_responses(r#"{"q-1":"Blue","q-2":"A, B"}"#).unwrap();
         assert_eq!(parsed.get("q-1").map(String::as_str), Some("Blue"));
         assert_eq!(parsed.get("q-2").map(String::as_str), Some("A, B"));
+    }
+
+    #[test]
+    fn builds_set_model_requests_with_and_without_instance() {
+        assert_eq!(
+            build_set_model_request("t-1", None, "stub/stub-2"),
+            ClientRequest::SetModel {
+                thread: "t-1".into(),
+                model: "stub/stub-2".into(),
+                instance: None,
+            }
+        );
+        assert_eq!(
+            build_set_model_request("t-1", Some("claude-code"), "sonnet"),
+            ClientRequest::SetModel {
+                thread: "t-1".into(),
+                model: "sonnet".into(),
+                instance: Some("claude-code".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn formats_model_set_confirmation_with_harness_and_mode_tightening() {
+        assert_eq!(
+            format_model_set("t-1", "stub/stub-2", None, None, None, None),
+            "Model for t-1 set to stub/stub-2."
+        );
+        assert_eq!(
+            format_model_set(
+                "t-1",
+                "openai/gpt-5",
+                Some("opencode"),
+                Some("OpenCode"),
+                None,
+                Some("opencode"),
+            ),
+            "Model for t-1 set to openai/gpt-5 on OpenCode."
+        );
+        assert_eq!(
+            format_model_set(
+                "t-1",
+                "openai/gpt-5",
+                Some("opencode"),
+                Some("OpenCode"),
+                Some("ask-first"),
+                Some("opencode"),
+            ),
+            "Model for t-1 set to openai/gpt-5 on OpenCode (Mode: Ask first)."
+        );
+        assert_eq!(
+            format_model_set("t-1", "sonnet", Some("claude-work"), None, Some("plan"), None),
+            "Model for t-1 set to sonnet on claude-work (Mode: Plan)."
+        );
+    }
+
+    #[test]
+    fn set_model_sends_instance_and_maps_move_refusals_cleanly() {
+        let (mut lever, handle, _quiet) = crate::connection::mock_lever(
+            1,
+            vec![
+                r#"{"reply":"model-set","thread":"t-1","model":"sonnet","instance":"claude-code","harness_name":"Claude Code","mode":"ask-first"}"#
+                    .to_string(),
+            ],
+        );
+        assert_eq!(
+            set_model(&mut lever, "t-1", Some("claude-code"), "sonnet").unwrap(),
+            Ended::Done
+        );
+        drop(lever);
+        assert_eq!(
+            handle.join().unwrap(),
+            vec![ClientRequest::SetModel {
+                thread: "t-1".into(),
+                model: "sonnet".into(),
+                instance: Some("claude-code".into()),
+            }]
+        );
+
+        let (mut lever, handle, _quiet) = crate::connection::mock_lever(
+            1,
+            vec![
+                r#"{"reply":"error","code":"working","message":"This thread is already working on a turn."}"#
+                    .to_string(),
+            ],
+        );
+        assert_eq!(
+            set_model(&mut lever, "t-1", Some("claude-code"), "sonnet").unwrap(),
+            Ended::Refused
+        );
+        drop(lever);
+        handle.join().unwrap();
+
+        for reply in [
+            r#"{"reply":"error","code":"needs-history","message":"Turn OpenCode back on to load this thread's history before moving it."}"#,
+            r#"{"reply":"error","code":"instance-off","message":"Claude Code is off."}"#,
+            r#"{"reply":"error","code":"instance-removed","message":"Work was removed."}"#,
+        ] {
+            let (mut lever, handle, _quiet) = crate::connection::mock_lever(1, vec![reply.to_string()]);
+            assert_eq!(
+                set_model(&mut lever, "t-1", Some("claude-code"), "sonnet").unwrap(),
+                Ended::Failed
+            );
+            drop(lever);
+            handle.join().unwrap();
+        }
     }
 }
