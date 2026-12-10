@@ -385,7 +385,12 @@ class AgentSurface(unittest.TestCase):
         session = self.make_session(responder)
         self.assertEqual(session.count('summon output='), 3)
         self.assertEqual(session.count("agent's surface"), 0)
-        self.assertEqual(asked[0], "grep -c -e 'summon output=' /var/log/crowbar-compositor.log")
+        self.assertEqual(asked[0], desktop_session.service_log('compositor') + " | grep -c -e 'summon output='")
+        session.count('CALC mode=Standard', '/tmp/calc.log')
+        self.assertEqual(asked[-1], "cat /tmp/calc.log | grep -c -e 'CALC mode=Standard'")
+        session.count('op=act:software.install outcome=ok', service='root-helper')
+        self.assertEqual(asked[-1], desktop_session.service_log('root-helper')
+                         + " | grep -c -e 'op=act:software.install outcome=ok'")
 
 
 class EvidenceAndStubSession(unittest.TestCase):

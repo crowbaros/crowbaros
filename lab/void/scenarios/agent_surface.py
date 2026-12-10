@@ -3,7 +3,7 @@ fullscreen stacking, lock preservation, dual-display summon, and idle Lever."""
 import json
 import time
 
-from desktop_session import AGENT_TERMINAL_SETUP, CANVAS, DRAWER_POINT, drawer_reached_lever_idle, like
+from desktop_session import AGENT_TERMINAL_SETUP, CANVAS, DRAWER_POINT, drawer_reached_lever_idle, like, service_log
 
 
 def agent_surface(session):
@@ -40,7 +40,7 @@ def agent_surface(session):
     told = summon(opened)
     session.wait("the Agent's surface shows", lambda: session.count(shown) > shows)
     session.wait("the Agent's surface takes the keyboard", lambda: not active())
-    placed = session.run(f"grep -e '{shown}' /var/log/crowbar-compositor.log | tail -1").strip()
+    placed = session.run(f"{service_log('compositor')} | grep -e '{shown}' | tail -1").strip()
     session.check("Super+Space brings the Agent's surface up on the right of the display the pointer is on, "
                   'its full height and a third of its width',
                   told and 'output=Virtual-1 at=853,0 size=427x960' in placed and drawn('11-agent-surface'), placed)
@@ -143,7 +143,7 @@ def agent_surface(session):
         told = summon(opened, output=output)
         session.wait(f"the Agent's surface shows on {output}", lambda: session.count(shown) > shows)
         session.wait("the Agent's surface takes the keyboard", lambda: not active())
-        placed = session.run(f"grep -e '{shown}' /var/log/crowbar-compositor.log | tail -1").strip()
+        placed = session.run(f"{service_log('compositor')} | grep -e '{shown}' | tail -1").strip()
         asked = f'SHELL agent-surface up=true output={output} width={width}'
         session.check(f"with two displays, Super+Space brings the Agent's surface up on {output}, where the pointer is",
                       told and f'output={output} {place}' in placed and asked in session.shell_log()

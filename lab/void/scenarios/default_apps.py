@@ -71,8 +71,7 @@ ln -s {repo}/nonfree.conf /etc/xbps.d/10-repository-nonfree.conf""")
             session.capture('packages-' + name + '-preview')
             asks = session.count('root helper connected')
             audit = f'op=act:software.{name} outcome=ok'
-            log = '/var/log/crowbar-root-helper.log'
-            completed = session.count(audit, log)
+            completed = session.count(audit, service='root-helper')
             click(632, 873)
             session.wait('Fulcrum receives the ' + name + ' request',
                          lambda: session.count('root helper connected') > asks)
@@ -81,7 +80,7 @@ ln -s {repo}/nonfree.conf /etc/xbps.d/10-repository-nonfree.conf""")
             session.capture('packages-' + name + '-ask')
             session.check(name + ' preview leaves the installed version unchanged', package_version(session) == before)
             session.key('ctrl', 'alt', 'ret')
-            session.wait('the root helper finishes ' + name, lambda: session.count(audit, log) > completed)
+            session.wait('the root helper finishes ' + name, lambda: session.count(audit, service='root-helper') > completed)
             session.check('XBPS registers the expected version after ' + name, package_version(session) == after,
                           after or 'fixture absent')
             if payload is None:

@@ -5,6 +5,7 @@ import os
 import re
 import time
 
+import desktop_session
 import guest
 
 void_base = guest.void_base
@@ -295,7 +296,7 @@ def between_apps(session):
 
 def rendering_and_idle(session):
     """Verify active compositor rendering records and idle zero-commit stillness."""
-    render = session.run('tail -20 /var/log/crowbar-compositor.log')
+    render = session.run(f"{desktop_session.service_log('compositor')} | tail -20")
     frames = [int(value) for value in re.findall(r'frames=(\d+)', render)]
     session.check('compositor records active shell and app rendering',
                   len(frames) >= 2 and frames[-1] > frames[0]

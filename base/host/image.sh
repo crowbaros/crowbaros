@@ -67,8 +67,14 @@ msg "Growing the root to fill its disk..."
 GROW
 
 install -D -m 755 "$REPO_ROOT/base/system/snapshot-mounts" "$R/usr/local/sbin/crowbar-snapshot-mounts"
+install -D -m 755 "$REPO_ROOT/base/system/log-mounts" "$R/usr/local/sbin/crowbar-log-mounts"
+install -m 644 "$REPO_ROOT/base/system/04-crowbar-store-logs.sh" "$R/etc/runit/core-services/04-crowbar-store-logs.sh"
 install -m 644 "$REPO_ROOT/base/system/04-crowbar-snapshots.sh" "$R/etc/runit/core-services/04-crowbar-snapshots.sh"
 install -m 644 "$REPO_ROOT/base/system/05-crowbar-yolo.sh" "$R/etc/runit/core-services/05-crowbar-yolo.sh"
+install -D -m 755 "$REPO_ROOT/base/system/keep-panic-records" "$R/usr/local/sbin/crowbar-keep-panic-records"
+install -m 644 "$REPO_ROOT/base/system/98-crowbar-diagnostics.sh" "$R/etc/runit/core-services/98-crowbar-diagnostics.sh"
+install -D -m 755 "$REPO_ROOT/base/system/keep-core" "$R/usr/local/sbin/crowbar-keep-core"
+install -D -m 644 "$REPO_ROOT/base/system/sysctl.conf" "$R/etc/sysctl.d/30-crowbaros.conf"
 
 # Fixed UIDs (1000 compositor in _seatd, 1001 shell, $PERSON_UID person with socklog log access); tty2 getty disabled for compositor.
 ln -sfn /etc/sv/seatd "$SV/seatd"
@@ -78,6 +84,7 @@ chroot "$R" useradd -m -u 1001 crowbar-shell
 chroot "$R" useradd -m -u "$PERSON_UID" -G netdev,wheel,audio,bluetooth,socklog -s /bin/bash -c "$PERSON_FULL_NAME" "$PERSON"
 for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status; do
   install -D -m 755 "$DESKTOP/$service-run" "$R/etc/sv/crowbar-$service/run"
+  install -D -m 755 "$DESKTOP/log-run" "$R/etc/sv/crowbar-$service/log/run"
   ln -sfn "/etc/sv/crowbar-$service" "$SV/crowbar-$service"
 done
 install -m 755 "$DESKTOP/compositor-finish" "$R/etc/sv/crowbar-compositor/finish"

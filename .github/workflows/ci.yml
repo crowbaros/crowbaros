@@ -79,6 +79,11 @@ jobs:
           sh -n base/checks/root_helper_password_check.sh
           sh -n base/system/04-crowbar-snapshots.sh
           sh -n base/system/05-crowbar-yolo.sh
+          sh -n base/system/04-crowbar-store-logs.sh
+          sh -n base/system/98-crowbar-diagnostics.sh
+          sh -n base/system/keep-core
+          sh -n base/system/keep-panic-records
+          sh -n base/system/log-mounts
           sh -n base/system/grow-root
           sh -n base/system/snapshot-mounts
           sh -n base/desktop/crowbar-session.sh
@@ -88,6 +93,7 @@ jobs:
           sh -n base/desktop/crowbar-foot-pipe
           sh -n base/desktop/ctrl-alt-del-run
           sh -n base/desktop/launcher-run
+          sh -n base/desktop/log-run
           sh -n base/desktop/lever-run
           sh -n base/desktop/monitor-status-run
           sh -n base/desktop/pipewire-run

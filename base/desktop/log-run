@@ -1,0 +1,14 @@
+#!/bin/sh
+# Every desktop service's log service: runsv starts it in /etc/sv/<service>/log, and svlogd keeps the service's output in /var/log/<service>, timestamped and rotated.
+set -eu
+PERSON_UID=1003
+service=$(basename "$(dirname "$(pwd -P)")")
+case $service in
+  crowbar-root-helper) readers=root ;;
+  crowbar-lever|crowbar-pipewire) readers=$(id -gn "$(getent passwd "$PERSON_UID" | cut -d: -f1)") ;;
+  *) readers=socklog ;;
+esac
+dir=/var/log/$service
+install -d -o root -g "$readers" -m 2750 "$dir"
+printf 's4194304\nn10\nN1\n' > "$dir/config"
+exec svlogd -tt "$dir"

@@ -1,12 +1,10 @@
 #!/bin/sh
 set -eu
-exec >>/var/log/crowbar-pipewire.log 2>&1
+exec 2>&1
 PERSON_UID=1003
 PERSON=$(getent passwd "$PERSON_UID" | cut -d: -f1)
 test -n "$PERSON" || { echo "no account has user ID $PERSON_UID"; exit 1; }
 PERSON_HOME=$(getent passwd "$PERSON_UID" | cut -d: -f6)
-chown "$PERSON:$PERSON" /var/log/crowbar-pipewire.log
-chmod 0600 /var/log/crowbar-pipewire.log
 install -d -o "$PERSON" -g "$PERSON" -m 0700 "/run/user/$PERSON_UID"
 # Wait briefly for system dbus (BlueZ) and session bus before starting PipeWire/WirePlumber.
 BUS="/run/user/$PERSON_UID/bus"

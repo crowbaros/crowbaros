@@ -67,7 +67,7 @@ are settled here:
      `/crowbar-lever/lever`, or any peer when `/crowbar-lever/threads` does not
      exist, honors a valid non-empty `thread_id` tag; every other caller is
      attributed to the person's own program. Every request records its
-     attributed caller in `/var/log/crowbar-root-helper.log`.
+     attributed caller in `/var/log/crowbar-root-helper/current`, which only root reads.
    - **Client -> helper (`RootRequest`, tagged by `"op"`, unknown fields rejected):**
      - `{"op":"status","thread_id":"..."}` — read-only liveness and attribution
        check (`thread_id` optional).

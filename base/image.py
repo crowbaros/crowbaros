@@ -270,7 +270,7 @@ def build(force=False, lab_account=False):
     if lack := rootfs.missing_from_root(rootfs.ROOTFS):
         raise SystemExit(f"The Void root at {rootfs.ROOTFS} has {lack}. Install it again with "
                          "`base/void_base.py build --force`")
-    # Lab-only packages (e.g. python3 for guest checks) come from the root's own package index.
+    # Lab-only packages (e.g. squashfs-tools for guest checks) come from the root's own package index.
     lab_packages = rootfs.CFG["lab_packages"] if lab_account else []
     stub_model = str(rootfs.ROOT / "lab/void/stub_model.py") if lab_account else ""
     runtime = str(appimage_runtime()) if lab_account else ""

@@ -1,0 +1,29 @@
+#!/bin/sh
+# The kernel's core dump handler (kernel.core_pattern): crowbar-keep-core PID UID SIGNAL TIME NAME, with the core on stdin.
+set -eu
+umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+CORES=/var/log/crowbar-cores
+LARGEST=536870912
+KEPT=5
+pid=$1 uid=$2 signal=$3 time=$4
+shift 4
+name=$(printf '%s' "$*" | tr -c 'A-Za-z0-9._+-' '_' | cut -c1-32)
+[ -n "$name" ] || name=unnamed
+install -d -o root -g root -m 0700 "$CORES"
+exec 9>"$CORES/.lock"
+flock 9
+find "$CORES" -maxdepth 1 -name 'core.*.part' -delete
+core="$CORES/core.$name.$pid.$time"
+say() { logger -t crowbar-keep-core -- "$*" 2>/dev/null || printf '%s\n' "$*" >&2; }
+if [ -n "$(find "$CORES" -maxdepth 1 -name "core.$name.*" -mmin -1 | head -n 1)" ]; then
+  say "$name (process $pid, user $uid) dumped core on signal $signal; not kept, as one of its cores is under a minute old"
+  exit 0
+fi
+trap 'rm -f "$core.part"; say "$name (process $pid, user $uid) dumped core on signal $signal; it could not be kept"' EXIT
+head -c "$LARGEST" > "$core.part"
+mv -f "$core.part" "$core"
+trap - EXIT
+find "$CORES" -maxdepth 1 -name 'core.*' ! -name '*.part' ! -name "${core##*/}" -printf '%T@ %p\n' | sort -rn |
+  tail -n +"$KEPT" | cut -d' ' -f2- | xargs -r rm -f --
+say "$name (process $pid, user $uid) dumped core on signal $signal: $core"

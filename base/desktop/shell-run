@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-exec >>/var/log/crowbar-shell.log 2>&1
+exec 2>&1
 install -d -o crowbar-shell -g crowbar-shell -m 0700 /run/user/1001
 PERSON_GID=$(getent passwd 1003 | cut -d: -f4)
 test -n "$PERSON_GID" || exit 1
