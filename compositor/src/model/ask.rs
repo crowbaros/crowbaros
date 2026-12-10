@@ -94,7 +94,8 @@ pub(crate) struct CardText {
     pub(crate) size: (i32, i32),
     pub(crate) face: AskFace,
     pub(crate) colour: u32,
-    /// Its type size, in logical pixels.
+    /// Its type size, in logical pixels, for tests.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) font_size: f32,
     pub(crate) shaped: ShapedText,
 }

@@ -277,6 +277,7 @@ impl Shaper<'_> {
             size,
             face,
             colour,
+            #[cfg(any(test, feature = "test-support"))]
             font_size: kind.size,
             shaped,
         }
