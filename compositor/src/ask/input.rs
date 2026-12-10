@@ -20,7 +20,11 @@ impl State {
             return true;
         }
         let conn_id = active.conn_id;
-        let reply = decision_reply(&active.id, "yes", None, &active.act);
+        let Some(act) = active.act.sent() else {
+            self.dismiss_active_ask();
+            return true;
+        };
+        let reply = decision_reply(&active.id, "yes", None, act);
         self.send_root_helper(conn_id, &reply);
         if !self.flush_root_helper(conn_id) {
             self.close_root_helper(conn_id);
@@ -39,7 +43,11 @@ impl State {
             return false;
         };
         let conn_id = active.conn_id;
-        let reply = decision_reply(&active.id, "no", Some("refused"), &active.act);
+        let Some(act) = active.act.sent() else {
+            self.dismiss_active_ask();
+            return true;
+        };
+        let reply = decision_reply(&active.id, "no", Some("refused"), act);
         self.send_root_helper(conn_id, &reply);
         if !self.flush_root_helper(conn_id) {
             self.close_root_helper(conn_id);

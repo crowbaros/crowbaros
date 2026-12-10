@@ -3,6 +3,7 @@ pub(crate) mod agent_input;
 pub(crate) mod agent_ops;
 pub(crate) mod agent_workspaces;
 pub(crate) mod ask;
+pub(crate) mod ask_act;
 pub(crate) mod capture;
 pub(crate) mod clipboard;
 pub(crate) mod connections;

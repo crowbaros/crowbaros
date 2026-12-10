@@ -3,9 +3,11 @@
 //!
 //! The root helper connects to `--root-helper-socket`, checked with
 //! `SO_PEERCRED` against `--root-helper-uid` (0 in Base). It sends the exact
-//! canonical act bytes it will run. Fulcrum draws the ask itself above every
-//! surface on the active display using root-owned system fonts (`text.rs`),
-//! never trusting any client buffer or user font.
+//! act it will run in its own words: a title, a sentence, and rows of label
+//! and value (ADR 0074). Fulcrum draws each in a fixed slot itself, above
+//! every surface on the active display, using root-owned system fonts
+//! (`text.rs`), never trusting any client buffer or user font, and echoes
+//! the act with its answer.
 //!
 //! A `yes` counts only from a real human `Ctrl+Alt+Enter` confirm chord or a
 //! real human pointer click on the Yes button after the ask — and, for a
@@ -27,13 +29,15 @@
 use std::time::Duration;
 
 pub use crate::model::ask::{MAX_ASK_PENDING, RootState};
+pub use crate::model::ask_act::AskFace;
 use crate::{
     geometry::Rect,
     json::quote,
     model::ask::{
-        ActiveAsk, AskButton, AskCaller, AskChrome, OwnAsk, PendingAsk, RootHelperConnection, RootHelperListener,
-        rect_contains,
+        ActiveAsk, AskBody, AskButton, AskCaller, AskChrome, BodyPiece, OwnAsk, PendingAsk, RootHelperConnection,
+        RootHelperListener, rect_contains,
     },
+    model::ask_act::{AskAct, Sent, root_allowance_words, yolo_words},
     model::yolo::{Recorded, Yolo, YoloDuration},
 };
 
@@ -43,8 +47,9 @@ mod lifecycle;
 mod render;
 mod socket;
 
-/// Protocol version spoken on the root helper's ask socket.
-pub const VERSION: u32 = 1;
+/// Protocol version spoken on the root helper's ask socket: version 2
+/// carries each act in its words (ADR 0074).
+pub const VERSION: u32 = 2;
 /// Minimum unchanged, uncovered display time before a real yes counts (ADR 0054).
 pub const ASK_DWELL: Duration = Duration::from_millis(500);
 /// Visual progress repaint interval while the half-second wait is running.
@@ -63,8 +68,6 @@ pub const MAX_QUEUED_ASKS: usize = 64;
 pub const MAX_QUEUED_THREAD_ASKS: usize = 32;
 /// Maximum length of an ask identifier.
 const MAX_ID_BYTES: usize = 128;
-/// Maximum length of the canonical act text in one ask.
-const MAX_ACT_BYTES: usize = 128 * 1024;
 /// Logical scroll step per keyboard arrow or wheel tick.
 const SCROLL_STEP_LOGICAL: i32 = 36;
 /// The hint under the act until its end has been scrolled into view.
@@ -89,7 +92,7 @@ pub const ASK_CARD_BORDER: u32 = 0xfff5_fafc;
 pub const ASK_AUTHORITY_STRIPE: u32 = 0xffe8_a838;
 const ASK_TITLE_TEXT: u32 = 0xfff5_fafc;
 const ASK_SUBTITLE_TEXT: u32 = 0xffb8_c7d4;
-/// Recessed canonical act box ground.
+/// Recessed act box ground.
 pub const ASK_ACT_BG: u32 = 0xff0a_0e12;
 const ASK_ACT_BORDER: u32 = 0xff3b_4a58;
 const ASK_ACT_TEXT: u32 = 0xffe6_f0f5;
@@ -120,7 +123,16 @@ pub struct AskTestState {
     pub id: String,
     /// The thread that asked, or `None` for the person's own ask.
     pub thread: Option<String>,
-    pub act: String,
+    /// The root helper's act as Fulcrum echoes it, or `None` for an ask of
+    /// Fulcrum's own.
+    pub act: Option<String>,
+    /// The title, as drawn.
+    pub title: String,
+    /// The line beneath the title, as drawn.
+    pub asked_for: String,
+    /// Every piece of the act box, in order, with the face it is set in,
+    /// as drawn.
+    pub body: Vec<(AskFace, String)>,
     pub ready: bool,
     pub scrollable: bool,
     pub scroll_y: i32,
@@ -182,44 +194,24 @@ const OWN_ASK_CONN: u64 = u64::MAX;
 const OWN_YOLO_ID: &str = "yolo-mode";
 const OWN_ALLOWANCE_ID: &str = "root-allowance";
 
-/// What a yes to YOLO mode for `duration` opens, as Fulcrum's own ask shows
-/// it.
-fn yolo_act(duration: YoloDuration) -> String {
-    let ends = match duration.words() {
-        Some(time) => format!("It ends in {time}, when you switch it off, or when the machine restarts."),
-        None => "It stays on until you switch it off, through every restart of Fulcrum and of the machine.".to_string(),
-    };
-    format!(
-        "YOLO mode, for the whole machine.\n\
-While it is on, nothing asks:\n\
-- every thread, and every program of yours, may act as root;\n\
-- sudo takes no password, at a console and over SSH too, so anything running as you has full root;\n\
-- the Agent may take the clipboard and captures, and use any app's window, without a share.\n\
-Each take and each use still draws its outline and shows in the mark.\n\
-{ends}\n\
-While the desktop is locked, nothing of yours is taken or used, and acts as root go on."
-    )
-}
-
-fn root_allowance_act(thread: &str) -> String {
-    format!(
-        "A root allowance, for thread {thread}.\n\
-While it is on, thread {thread} acts as root with no ask.\n\
-Other threads still ask. Captures, the clipboard, and use of your windows keep their own shares.\n\
-It ends when you switch it off, when the thread ends, is archived, or is deleted, \
-or when Fulcrum, Lever, or the machine restarts.\n\
-It stays on while the desktop is locked."
-    )
+/// The line beneath the title: who asked.
+fn asked_for(own: Option<&OwnAsk>, caller: &AskCaller) -> String {
+    match (own, caller) {
+        (Some(OwnAsk::YoloMode(_)), _) => "Asked for from the bar".to_string(),
+        (Some(OwnAsk::RootAllowance { .. }), _) => "Asked for from the Agent's surface".to_string(),
+        (None, AskCaller::Person) => "Asked for by your desktop".to_string(),
+        (None, AskCaller::Thread(thread)) => format!("Asked for by the Agent, in thread {thread}"),
+    }
 }
 
 /// Fulcrum's answer to an ask: the `id` and the exact `act` it was for.
-fn decision_reply(id: &str, decision: &str, reason: Option<&str>, act: &str) -> String {
+fn decision_reply(id: &str, decision: &str, reason: Option<&str>, act: &Sent) -> String {
     let reason = reason.map_or(String::new(), |reason| format!(",\"reason\":{}", quote(reason)));
     format!(
         "{{\"reply\":\"ask\",\"id\":{},\"decision\":{}{reason},\"act\":{}}}",
         quote(id),
         quote(decision),
-        quote(act)
+        act.json()
     )
 }
 
@@ -229,6 +221,30 @@ mod tests {
 
     use super::*;
     use crate::State;
+
+    #[test]
+    fn the_line_beneath_the_title_says_who_asked_in_one_form() {
+        let thread = AskCaller::Thread("t-0123456789ab".into());
+        assert_eq!(asked_for(None, &AskCaller::Person), "Asked for by your desktop");
+        assert_eq!(
+            asked_for(None, &thread),
+            "Asked for by the Agent, in thread t-0123456789ab"
+        );
+        assert_eq!(
+            asked_for(Some(&OwnAsk::YoloMode(YoloDuration::OneHour)), &AskCaller::Person),
+            "Asked for from the bar"
+        );
+        assert_eq!(
+            asked_for(
+                Some(&OwnAsk::RootAllowance {
+                    thread: "t-0123456789ab".into(),
+                    session: 1
+                }),
+                &AskCaller::Person
+            ),
+            "Asked for from the Agent's surface"
+        );
+    }
 
     #[test]
     fn dwell_threshold_is_strictly_half_a_second() {
@@ -245,9 +261,9 @@ mod tests {
         state.activate_ask(PendingAsk {
             conn_id: OWN_ASK_CONN,
             id: "theme-test".into(),
-            act: "rm -rf /tmp/example".into(),
+            act: AskAct::Own(yolo_words(YoloDuration::OneHour)),
             caller: AskCaller::Person,
-            own: None,
+            own: Some(OwnAsk::YoloMode(YoloDuration::OneHour)),
         });
         let before_pixels = state.ask_rendered_image().unwrap().1.pixels.clone();
         state.theme_colors = [0xff12_3456, 0xff65_4321, 0xffab_cdef];
@@ -264,7 +280,7 @@ mod tests {
         state.activate_ask(PendingAsk {
             conn_id: OWN_ASK_CONN,
             id: "dwell-click".into(),
-            act: "systemctl restart foo".into(),
+            act: AskAct::Own(yolo_words(YoloDuration::OneHour)),
             caller: AskCaller::Person,
             own: Some(OwnAsk::YoloMode(YoloDuration::OneHour)),
         });

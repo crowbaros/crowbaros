@@ -1,9 +1,10 @@
 use super::Backend;
 use crate::snapshots::Change;
 use crowbar_ipc::root_helper::{
-    ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, CORES_DIR, CORES_IN_HOME, MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS,
-    MAX_PACKAGES_PER_ACT, RootAct, RootAction, RootErrorCode, SERVICE_DIR, SnapshotChange, core_program,
-    is_valid_service_name, is_valid_snapshot_label, is_valid_xbps_package_name, service_act_refusal,
+    ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, ActRow, ActWords, AskAct, CORES_DIR, CORES_IN_HOME,
+    MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, MAX_PACKAGES_PER_ACT, RootAct, RootAction, RootErrorCode, SERVICE_DIR,
+    SnapshotChange, core_program, is_valid_service_name, is_valid_snapshot_label, is_valid_xbps_package_name,
+    service_act_refusal,
 };
 pub(super) use crowbar_ipc::root_helper::{PowerAct, ServiceAct};
 use serde_json::Value;
@@ -164,75 +165,90 @@ impl ResolvedAct {
         }
     }
 
-    /// Canonical, human-readable lines describing this exact act and its command.
-    fn canonical_lines(&self) -> Vec<String> {
-        let command = self.command_spec().map_or_default(|(program, args)| {
-            std::iter::once(program)
-                .chain(args)
-                .map(|word| quote_word(&word))
-                .collect::<Vec<_>>()
-                .join(" ")
-        });
+    /// The act as its ask shows it: the title that names it, the sentence
+    /// that says what it does, and its rows, in the words of ADR 0074.
+    pub(super) fn words(&self) -> ActWords {
+        let command = || {
+            let (program, args) = self.command_spec().unwrap_or_default();
+            ActRow::machine(
+                "Command",
+                std::iter::once(program)
+                    .chain(args)
+                    .map(|word| quote_word(&word))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        };
+        let act = |title: &str, sentence: Option<&str>, rows: Vec<ActRow>| ActWords {
+            title: title.to_string(),
+            sentence: sentence.map(str::to_string),
+            rows,
+        };
         match self {
-            Self::Command { cwd, .. } => vec![format!("command: {command}"), format!("in: {}", quote_word(cwd))],
-            Self::Software(SoftwareAct::Install { packages, .. }) => vec![
-                "action: software install".into(),
-                format!("packages: {}", packages.join(" ")),
-                format!("command: {command}"),
-            ],
-            Self::Software(SoftwareAct::Remove { packages }) => vec![
-                "action: software remove".into(),
-                format!("packages: {}", packages.join(" ")),
-                format!("command: {command}"),
-            ],
-            Self::Software(SoftwareAct::Update) => {
-                vec!["action: software update".into(), format!("command: {command}")]
-            }
-            Self::Power(PowerAct::Restart) => vec![
-                "action: power restart".into(),
-                "effect: the machine restarts now, and apps close without saving".into(),
-                format!("command: {command}"),
-            ],
-            Self::Power(PowerAct::Off) => vec![
-                "action: power off".into(),
-                "effect: the machine powers off now, and apps close without saving".into(),
-                format!("command: {command}"),
-            ],
-            Self::Power(PowerAct::Sleep) => vec![
-                "action: power sleep".into(),
-                "effect: the desktop locks and the machine sleeps".into(),
-                format!("command: {command}"),
-            ],
-            Self::Snapshots(SnapshotAct::Create { label }) => vec![
-                "action: snapshots create".into(),
-                format!("label: {label}"),
-                "effect: a read-only snapshot of the system files; home is not in it".into(),
-            ],
-            Self::Snapshots(SnapshotAct::Restore { label }) => vec![
-                "action: snapshots restore".into(),
-                format!("label: {label}"),
-                "effect: the system files return to this snapshot at the next boot; home stays as it is".into(),
-            ],
-            Self::Service { verb, name } => vec![
-                format!("action: services {}", verb.name()),
-                format!("service: {name}"),
+            Self::Command { cwd, .. } => act(
+                "Run a command as root",
+                None,
+                vec![command(), ActRow::machine("In", quote_word(cwd))],
+            ),
+            Self::Software(SoftwareAct::Install { packages, .. }) => act(
+                "Install software",
+                None,
+                vec![ActRow::machine("Packages", packages.join(" ")), command()],
+            ),
+            Self::Software(SoftwareAct::Remove { packages }) => act(
+                "Remove software",
+                None,
+                vec![ActRow::machine("Packages", packages.join(" ")), command()],
+            ),
+            Self::Software(SoftwareAct::Update) => act("Update all software", None, vec![command()]),
+            Self::Power(PowerAct::Restart) => act(
+                "Restart the machine",
+                Some("The machine restarts now, and apps close without saving."),
+                vec![command()],
+            ),
+            Self::Power(PowerAct::Off) => act(
+                "Power off the machine",
+                Some("The machine powers off now, and apps close without saving."),
+                vec![command()],
+            ),
+            Self::Power(PowerAct::Sleep) => act(
+                "Put the machine to sleep",
+                Some("The desktop locks and the machine sleeps."),
+                vec![command()],
+            ),
+            Self::Snapshots(SnapshotAct::Create { label }) => act(
+                "Create a snapshot",
+                Some("A read-only snapshot of the system files. Your home is not in it."),
+                vec![ActRow::machine("Label", label.clone())],
+            ),
+            Self::Snapshots(SnapshotAct::Restore { label }) => act(
+                "Restore a snapshot",
+                Some("The system files return to this snapshot at the next boot. Your home stays as it is."),
+                vec![ActRow::machine("Label", label.clone())],
+            ),
+            Self::Service { verb, name } => act(
                 match verb {
-                    ServiceAct::Start => "effect: runit starts the service".into(),
-                    ServiceAct::Stop => {
-                        "effect: the service stops until it is started again or the machine restarts".into()
-                    }
-                    ServiceAct::Restart => "effect: the service stops and starts again".into(),
+                    ServiceAct::Start => "Start a service",
+                    ServiceAct::Stop => "Stop a service",
+                    ServiceAct::Restart => "Restart a service",
                 },
-                format!("command: {command}"),
-            ],
-            Self::Core(core) => vec![
-                "action: diagnostics core".into(),
-                format!("core: {}", core.name),
-                format!("program: {}", core.program),
-                format!("size: {}", size_words(core.bytes)),
-                format!("copy: {}, which programs running as you can read, the Agent among them", quote_word(&core.copy)),
-                "effect: a core holds what its program held: one of the shell, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring".into(),
-            ],
+                Some(match verb {
+                    ServiceAct::Start => "runit starts the service.",
+                    ServiceAct::Stop => "The service stops until it is started again or the machine restarts.",
+                    ServiceAct::Restart => "The service stops and starts again.",
+                }),
+                vec![ActRow::machine("Service", name.clone()), command()],
+            ),
+            Self::Core(core) => act(
+                "Copy a core dump",
+                Some(CORE_SENTENCE),
+                vec![
+                    ActRow::machine("Core", core.name.clone()),
+                    ActRow::machine("Program", core.program.clone()),
+                    ActRow::words("Size", size_words(core.bytes)),
+                    ActRow::machine("Copy to", quote_word(&core.copy)),
+                ],
+            ),
         }
     }
 
@@ -341,6 +357,9 @@ impl ResolvedAct {
         }
     }
 }
+
+/// What copying a core dump to the person means, as its ask says it.
+const CORE_SENTENCE: &str = "Programs running as you can read the copy, the Agent among them. A core holds what its program held: one of the shell, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring.";
 
 /// A size as the ask gives it: in the largest of bytes, KiB, MiB, or GiB
 /// that keeps it at 1 or more, with the exact count of bytes beside it.
@@ -626,24 +645,12 @@ pub(super) enum ResolvedPlan {
 }
 
 impl ResolvedPlan {
-    pub(super) fn canonical_act_text(&self) -> String {
+    /// The act or acts as their ask shows them: one act's words, or a
+    /// batch titled by its count with each act's words in order.
+    pub(super) fn ask_act(&self) -> AskAct {
         match self {
-            Self::Single(act) => act.canonical_lines().join("\n"),
-            Self::Batch(acts) => {
-                let mut out = format!("batch ({} acts):", acts.len());
-                for (i, act) in acts.iter().enumerate() {
-                    let lines = act.canonical_lines();
-                    for (j, line) in lines.iter().enumerate() {
-                        out.push('\n');
-                        if j == 0 {
-                            let _ = write!(out, "{}. {line}", i + 1);
-                        } else {
-                            let _ = write!(out, "   {line}");
-                        }
-                    }
-                }
-                out
-            }
+            Self::Single(act) => AskAct::One(act.words()),
+            Self::Batch(acts) => AskAct::batch(acts.iter().map(ResolvedAct::words).collect()),
         }
     }
 

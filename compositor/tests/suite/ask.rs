@@ -1,8 +1,8 @@
 //! Fulcrum's self-rendered asks and root-helper socket (ADR 0054, ADR 0055).
 
 use crate::common;
-use std::fmt::Write as _;
 
+use std::fmt::Write as _;
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
@@ -11,10 +11,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::{Compositor, another_uid, control::Control, own_uid};
+use common::{Compositor, another_uid, control::Control, json::Json, own_uid};
 use crowbar_compositor::{
     ASK_DWELL, InputSource,
-    ask::{ASK_AUTHORITY_STRIPE, ASK_CARD_BG, ASK_CARD_BORDER, MAX_QUEUED_ASKS, VERSION},
+    ask::{ASK_AUTHORITY_STRIPE, ASK_CARD_BG, ASK_CARD_BORDER, AskFace, MAX_QUEUED_ASKS, VERSION},
 };
 use crowbar_probe::{KeyEvent, LayerRequest};
 
@@ -152,13 +152,15 @@ fn root_helper_socket_checks_peer_uid_and_version_handshake() {
     );
 
     let (_compositor, socket) = start_with_root_helper(own_uid());
-    let mut bad_ver = UnixStream::connect(&socket).unwrap();
-    bad_ver.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    write_frame(&mut bad_ver, r#"{"version":99}"#);
-    assert!(
-        read_frame(&mut bad_ver).is_none(),
-        "unsupported version must be disconnected without a reply"
-    );
+    for version in [1, 99] {
+        let mut bad_ver = UnixStream::connect(&socket).unwrap();
+        bad_ver.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        write_frame(&mut bad_ver, &format!(r#"{{"version":{version}}}"#));
+        assert!(
+            read_frame(&mut bad_ver).is_none(),
+            "version {version} must be disconnected without a reply"
+        );
+    }
 
     let _ok = RootHelperClient::connect(&socket);
 }
@@ -174,11 +176,8 @@ fn confirm_chord_answers_yes_only_after_half_second_never_sooner() {
     app.take_keys().unwrap();
 
     let mut rh = RootHelperClient::connect(&socket);
-    let act = "action: software install\npackages: ripgrep\ncommand: /usr/bin/xbps-install -Sy -- ripgrep";
-    rh.send(&format!(
-        r#"{{"op":"ask","id":"ask-1","caller":"person","act":{}}}"#,
-        serde_escape(act)
-    ));
+    let act = install_act("ripgrep");
+    rh.send(&person_ask("ask-1", &act));
     let shown = wait_for_ask(&compositor);
     assert!(!shown.scrollable);
     assert!(!shown.ready);
@@ -221,10 +220,7 @@ fn confirm_chord_answers_yes_only_after_half_second_never_sooner() {
     assert!(reply.contains(r#""reply":"ask""#), "{reply}");
     assert!(reply.contains(r#""id":"ask-1""#), "{reply}");
     assert!(reply.contains(r#""decision":"yes""#), "{reply}");
-    assert!(
-        reply.contains(&serde_escape(act)),
-        "exact act bytes must be echoed: {reply}"
-    );
+    assert!(echoes(&reply, &act), "the exact act must be echoed: {reply}");
     wait_for_no_ask(&compositor);
 }
 
@@ -232,11 +228,15 @@ fn confirm_chord_answers_yes_only_after_half_second_never_sooner() {
 fn real_pointer_click_on_yes_answers_after_half_second_never_sooner() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut rh = RootHelperClient::connect(&socket);
-    let act = "action: software remove\npackages: tree";
-    rh.send(&format!(
-        r#"{{"op":"ask","id":"ask-ptr","caller":"person","act":{}}}"#,
-        serde_escape(act)
-    ));
+    let act = act_json(
+        "Remove software",
+        None,
+        &[
+            ("Packages", "tree", true),
+            ("Command", "/usr/bin/xbps-remove -Ry -- tree", true),
+        ],
+    );
+    rh.send(&person_ask("ask-ptr", &act));
     let shown = wait_for_ask(&compositor);
 
     compositor.with(move |state| {
@@ -257,7 +257,7 @@ fn real_pointer_click_on_yes_answers_after_half_second_never_sooner() {
     click_rect(&compositor, shown.yes_rect, InputSource::Human);
     let reply = rh.recv();
     assert!(reply.contains(r#""decision":"yes""#), "{reply}");
-    assert!(reply.contains(&serde_escape(act)), "{reply}");
+    assert!(echoes(&reply, &act), "{reply}");
     wait_for_no_ask(&compositor);
 }
 
@@ -266,11 +266,7 @@ fn agent_pointer_virtual_input_and_clients_never_count() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut control = Control::connect(&compositor);
     let mut rh = RootHelperClient::connect(&socket);
-    let act = "action: software install\npackages: fd";
-    rh.send(&format!(
-        r#"{{"op":"ask","id":"ask-sec","caller":"person","act":{}}}"#,
-        serde_escape(act)
-    ));
+    rh.send(&person_ask("ask-sec", &install_act("fd")));
     let shown = wait_for_ask(&compositor);
 
     wait_for_ask_ready(&compositor);
@@ -305,11 +301,7 @@ fn covered_locked_or_changed_ask_restarts_the_half_second_wait() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut control = Control::connect(&compositor);
     let mut rh = RootHelperClient::connect(&socket);
-    let act1 = "action: software install\npackages: jq";
-    rh.send(&format!(
-        r#"{{"op":"ask","id":"ask-reset","caller":"person","act":{}}}"#,
-        serde_escape(act1)
-    ));
+    rh.send(&person_ask("ask-reset", &install_act("jq")));
     wait_for_ask(&compositor);
 
     wait_for_ask_ready(&compositor);
@@ -356,11 +348,8 @@ fn covered_locked_or_changed_ask_restarts_the_half_second_wait() {
     );
 
     wait_for_ask_ready(&compositor);
-    let act2 = "action: software install\npackages: jq ripgrep";
-    rh.send(&format!(
-        r#"{{"op":"update","id":"ask-reset","act":{}}}"#,
-        serde_escape(act2)
-    ));
+    let act2 = install_act("jq ripgrep");
+    rh.send(&format!(r#"{{"op":"update","id":"ask-reset","act":{act2}}}"#));
     assert_eq!(rh.recv(), r#"{"reply":"ok"}"#);
     compositor.with(|s| {
         assert!(!s.ask_test_state().unwrap().ready, "update stayed ready");
@@ -398,23 +387,21 @@ fn covered_locked_or_changed_ask_restarts_the_half_second_wait() {
     press_confirm_chord(&compositor, InputSource::Human);
     let reply = rh.recv();
     assert!(reply.contains(r#""decision":"yes""#), "{reply}");
-    assert!(reply.contains(&serde_escape(act2)), "must echo updated act: {reply}");
+    assert!(echoes(&reply, &act2), "must echo updated act: {reply}");
 }
 
 #[test]
 fn long_scrolling_ask_needs_end_in_view_before_wait_starts() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut rh = RootHelperClient::connect(&socket);
-    let mut act = String::from("batch (45 acts):\n");
-    for i in 1..=45 {
-        let _ = writeln!(act, "{i}. action: software install pkg-{i:02}");
-    }
-    rh.send(&format!(
-        r#"{{"op":"ask","id":"ask-long","caller":"person","act":{}}}"#,
-        serde_escape(&act)
-    ));
+    let act = batch_json(
+        &(1..=30)
+            .map(|i| install_act(&format!("pkg-{i:02}")))
+            .collect::<Vec<_>>(),
+    );
+    rh.send(&person_ask("ask-long", &act));
     let shown = wait_for_ask(&compositor);
-    assert!(shown.scrollable, "45-line ask should require scrolling");
+    assert!(shown.scrollable, "a batch of 30 acts should require scrolling");
     assert!(shown.max_scroll > 0);
     assert_eq!(shown.scroll_y, 0);
 
@@ -472,7 +459,150 @@ fn long_scrolling_ask_needs_end_in_view_before_wait_starts() {
     press_confirm_chord(&compositor, InputSource::Human);
     let reply = rh.recv();
     assert!(reply.contains(r#""decision":"yes""#), "{reply}");
-    assert!(reply.contains(&serde_escape(&act)), "{reply}");
+    assert!(echoes(&reply, &act), "{reply}");
+}
+
+#[test]
+fn an_ask_draws_its_title_sentence_and_rows_in_their_slots_and_machine_text_alone_in_monospace() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut rh = RootHelperClient::connect(&socket);
+    let act = act_json(
+        "Copy a core dump",
+        Some("Programs running as you can read the copy, the Agent among them."),
+        &[
+            ("Core", "core.crowbar-lever.812.1765300000", true),
+            ("Program", "crowbar-lever", true),
+            ("Size", "1.5 KiB (1536 bytes)", false),
+            (
+                "Copy to",
+                "/home/crowbar/.cache/crowbaros/cores/core.crowbar-lever.812.1765300000",
+                true,
+            ),
+        ],
+    );
+    rh.send(&person_ask("core", &act));
+    let shown = wait_for_ask(&compositor);
+    assert_eq!(shown.title, "Copy a core dump");
+    assert_eq!(shown.asked_for, "Asked for by your desktop");
+    assert_eq!(
+        shown.body,
+        [
+            (
+                AskFace::Words,
+                "Programs running as you can read the copy, the Agent among them."
+            ),
+            (AskFace::Label, "Core"),
+            (AskFace::Machine, "core.crowbar-lever.812.1765300000"),
+            (AskFace::Label, "Program"),
+            (AskFace::Machine, "crowbar-lever"),
+            (AskFace::Label, "Size"),
+            (AskFace::Words, "1.5 KiB (1536 bytes)"),
+            (AskFace::Label, "Copy to"),
+            (
+                AskFace::Machine,
+                "/home/crowbar/.cache/crowbaros/cores/core.crowbar-lever.812.1765300000"
+            ),
+        ]
+        .map(|(face, text)| (face, text.to_string()))
+    );
+    assert!(shows_act(&shown, &act));
+}
+
+#[test]
+fn a_batch_is_titled_by_its_count_and_each_act_is_a_numbered_group() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut rh = RootHelperClient::connect(&socket);
+    let restart = act_json(
+        "Restart the machine",
+        Some("The machine restarts now, and apps close without saving."),
+        &[("Command", "/usr/bin/reboot", true)],
+    );
+    rh.send(&person_ask("batch", &batch_json(&[install_act("tree"), restart])));
+    let shown = wait_for_ask(&compositor);
+    assert_eq!(shown.title, "2 acts as root");
+    assert_eq!(
+        shown.body,
+        [
+            (AskFace::Heading, "1. Install software"),
+            (AskFace::Label, "Packages"),
+            (AskFace::Machine, "tree"),
+            (AskFace::Label, "Command"),
+            (AskFace::Machine, "/usr/bin/xbps-install -y -- tree"),
+            (AskFace::Heading, "2. Restart the machine"),
+            (
+                AskFace::Words,
+                "The machine restarts now, and apps close without saving."
+            ),
+            (AskFace::Label, "Command"),
+            (AskFace::Machine, "/usr/bin/reboot"),
+        ]
+        .map(|(face, text)| (face, text.to_string()))
+    );
+}
+
+#[test]
+fn a_word_holding_a_line_break_or_a_control_is_drawn_escaped_and_forges_no_title_label_or_row() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut rh = RootHelperClient::connect(&socket);
+    let act = act_json(
+        "Run a command as root\nInstall software",
+        Some("Runs.\nCommand: /usr/bin/true"),
+        &[
+            (
+                "Command\u{202e}",
+                "/usr/bin/sh -c 'x'\nIn: /\u{2066}\t\u{0}\u{1b}[2J\u{200b}",
+                true,
+            ),
+            ("In", "/\r\nPackages: tree", false),
+        ],
+    );
+    rh.send(&person_ask("forged", &act));
+    let shown = wait_for_ask(&compositor);
+    assert_eq!(shown.title, "Run a command as root\\u{000A}Install software");
+    assert_eq!(
+        shown.body,
+        [
+            (AskFace::Words, "Runs.\\u{000A}Command: /usr/bin/true"),
+            (AskFace::Label, "Command\\u{202E}"),
+            (
+                AskFace::Machine,
+                "/usr/bin/sh -c 'x'\\u{000A}In: /\\u{2066}\\u{0009}\\u{0000}\\u{001B}[2J\\u{200B}"
+            ),
+            (AskFace::Label, "In"),
+            (AskFace::Words, "/\\u{000D}\\u{000A}Packages: tree"),
+        ]
+        .map(|(face, text)| (face, text.to_string()))
+    );
+    for (_, text) in &shown.body {
+        assert!(!text.chars().any(char::is_control), "{text:?}");
+        assert!(!text.contains('\u{202e}') && !text.contains('\u{2066}') && !text.contains('\u{200b}'));
+    }
+    wait_for_ask_ready(&compositor);
+    press_confirm_chord(&compositor, InputSource::Human);
+    let reply = rh.recv();
+    assert!(
+        echoes(&reply, &act),
+        "the act is echoed as it was sent, unescaped: {reply}"
+    );
+}
+
+#[test]
+fn an_act_that_is_one_string_or_holds_a_field_fulcrum_does_not_know_is_refused() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut rh = RootHelperClient::connect(&socket);
+    for act in [
+        r#""action: software install\npackages: tree""#.to_string(),
+        r#"{"title":"Install software"}"#.into(),
+        r#"{"title":"Install software","rows":[{"label":"Packages","value":"tree"}]}"#.into(),
+        r#"{"title":"Install software","rows":[{"label":"Packages","value":"tree","machine":true,"x":1}]}"#.into(),
+        r#"{"title":"Install software","rows":[{"label":"Packages","value":"tree","machine":true}],"icon":"x"}"#.into(),
+    ] {
+        rh.send(&person_ask("bad", &act));
+        let reply = rh.recv();
+        assert!(reply.contains(r#""reply":"error""#), "{act}: {reply}");
+        assert!(reply.contains("ask requires an act"), "{act}: {reply}");
+    }
+    assert!(compositor.with(|s| s.ask_test_state()).is_none());
 }
 
 #[test]
@@ -480,7 +610,7 @@ fn escape_and_no_button_refuse_immediately() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut rh = RootHelperClient::connect(&socket);
 
-    rh.send(r#"{"op":"ask","id":"esc-1","caller":"person","act":"action: software install\npackages: htop"}"#);
+    rh.send(&person_ask("esc-1", &install_act("htop")));
     wait_for_ask(&compositor);
     compositor.with(|s| {
         s.handle_key_from(InputSource::Human, KEY_ESC, true, 1);
@@ -491,11 +621,8 @@ fn escape_and_no_button_refuse_immediately() {
     assert!(reply.contains(r#""decision":"no""#), "{reply}");
     wait_for_no_ask(&compositor);
 
-    let long_act = (0..40).map(|i| format!("line {i}\n")).collect::<String>();
-    rh.send(&format!(
-        r#"{{"op":"ask","id":"no-btn","caller":"person","act":{}}}"#,
-        serde_escape(&long_act)
-    ));
+    let long_act = batch_json(&(0..30).map(|i| install_act(&format!("pkg-{i}"))).collect::<Vec<_>>());
+    rh.send(&person_ask("no-btn", &long_act));
     let shown = wait_for_ask(&compositor);
     click_rect(&compositor, shown.no_rect, InputSource::Human);
     let reply = rh.recv();
@@ -510,13 +637,13 @@ fn caller_disconnect_and_cancel_end_the_ask() {
 
     {
         let mut rh = RootHelperClient::connect(&socket);
-        rh.send(r#"{"op":"ask","id":"drop-1","caller":"person","act":"action: software install\npackages: bat"}"#);
+        rh.send(&person_ask("drop-1", &install_act("bat")));
         wait_for_ask(&compositor);
     }
     wait_for_no_ask(&compositor);
 
     let mut rh = RootHelperClient::connect(&socket);
-    rh.send(r#"{"op":"ask","id":"cancel-1","caller":"person","act":"action: software install\npackages: bat"}"#);
+    rh.send(&person_ask("cancel-1", &install_act("bat")));
     wait_for_ask(&compositor);
     rh.send(r#"{"op":"cancel","id":"cancel-1"}"#);
     assert_eq!(rh.recv(), r#"{"reply":"ok"}"#);
@@ -545,7 +672,7 @@ fn ask_renders_from_root_owned_fonts_above_overlays_and_cannot_be_themed() {
     shell.roundtrip().unwrap();
 
     let mut rh = RootHelperClient::connect(&socket);
-    rh.send(r#"{"op":"ask","id":"render-1","caller":"person","act":"action: software install\npackages: ripgrep"}"#);
+    rh.send(&person_ask("render-1", &install_act("ripgrep")));
     let shown = wait_for_ask(&compositor);
 
     let paths = compositor.with(crowbar_compositor::State::ask_loaded_font_paths);
@@ -597,7 +724,7 @@ fn ask_renders_from_root_owned_fonts_above_overlays_and_cannot_be_themed() {
 fn yes_pressed_during_the_wait_and_let_go_after_it_does_not_count() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut rh = RootHelperClient::connect(&socket);
-    rh.send(r#"{"op":"ask","id":"early","caller":"person","act":"action: software install\npackages: jq"}"#);
+    rh.send(&person_ask("early", &install_act("jq")));
     let shown = wait_for_ask(&compositor);
     let (cx, cy) = (
         f64::from(shown.yes_rect.x + shown.yes_rect.width / 2),
@@ -649,7 +776,7 @@ fn keys_and_buttons_held_when_an_ask_appears_do_not_stick() {
     );
 
     let mut rh = RootHelperClient::connect(&socket);
-    rh.send(r#"{"op":"ask","id":"held","caller":"person","act":"action: software install\npackages: jq"}"#);
+    rh.send(&person_ask("held", &install_act("jq")));
     wait_for_ask(&compositor);
     app.roundtrip().unwrap();
     let during = app.take_keys().unwrap();
@@ -701,7 +828,7 @@ fn a_button_held_past_the_end_of_an_ask_leaves_the_pointer_free() {
     assert!(before.contains(&"button"), "the app heard no press: {before:?}");
 
     let mut rh = RootHelperClient::connect(&socket);
-    rh.send(r#"{"op":"ask","id":"held","caller":"person","act":"action: software install\npackages: jq"}"#);
+    rh.send(&person_ask("held", &install_act("jq")));
     wait_for_ask(&compositor);
     compositor.with(|state| {
         assert_eq!(
@@ -731,16 +858,13 @@ fn no_trusted_font_refuses_every_ask() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     compositor.with(crowbar_compositor::State::ask_forget_fonts_for_tests);
     let mut rh = RootHelperClient::connect(&socket);
-    let act = "action: software install\npackages: jq";
-    rh.send(&format!(
-        r#"{{"op":"ask","id":"blind","caller":"person","act":{}}}"#,
-        serde_escape(act)
-    ));
+    let act = install_act("jq");
+    rh.send(&person_ask("blind", &act));
     let reply = rh.recv();
     assert!(reply.contains(r#""id":"blind""#), "{reply}");
     assert!(reply.contains(r#""decision":"no""#), "{reply}");
     assert!(reply.contains(r#""reason":"no-trusted-fonts""#), "{reply}");
-    assert!(reply.contains(&serde_escape(act)), "{reply}");
+    assert!(echoes(&reply, &act), "{reply}");
     assert!(
         compositor.with(|s| s.ask_test_state().is_none()),
         "an ask with no act to read was shown"
@@ -752,16 +876,14 @@ fn asks_waiting_behind_the_one_shown_are_bounded() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut rh = RootHelperClient::connect(&socket);
     for index in 0..=MAX_QUEUED_ASKS {
-        rh.send(&format!(
-            r#"{{"op":"ask","id":"q-{index}","caller":"person","act":"action: software install"}}"#
-        ));
+        rh.send(&person_ask(&format!("q-{index}"), &install_act("jq")));
     }
     wait_for_ask(&compositor);
     assert!(
         rh.try_recv(Duration::from_millis(100)).is_none(),
         "a queued ask was answered"
     );
-    rh.send(r#"{"op":"ask","id":"one-too-many","caller":"person","act":"action: software install"}"#);
+    rh.send(&person_ask("one-too-many", &install_act("jq")));
     let reply = rh.recv();
     assert!(reply.contains(r#""reply":"error""#), "{reply}");
 }
@@ -798,7 +920,7 @@ fn the_wait_starts_when_a_display_shows_the_ask_not_when_it_is_drawn() {
     show_frame();
 
     let mut rh = RootHelperClient::connect(&socket);
-    rh.send(r#"{"op":"ask","id":"slow","caller":"person","act":"action: software install\npackages: jq"}"#);
+    rh.send(&person_ask("slow", &install_act("jq")));
     wait_for_ask(&compositor);
 
     thread::sleep(ASK_DWELL + Duration::from_millis(150));
@@ -830,9 +952,7 @@ fn an_ask_that_follows_another_waits_its_own_half_second() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut rh = RootHelperClient::connect(&socket);
     for id in ["first", "second"] {
-        rh.send(&format!(
-            r#"{{"op":"ask","id":"{id}","caller":"person","act":"action: software install\npackages: {id}"}}"#
-        ));
+        rh.send(&person_ask(id, &install_act(id)));
     }
     assert_eq!(wait_for_ask_ready(&compositor).id, "first");
 
@@ -883,7 +1003,7 @@ fn no_client_has_the_keyboard_back_when_the_desktop_unlocks_under_an_ask() {
     app.take_keys().unwrap();
 
     let mut rh = RootHelperClient::connect(&socket);
-    rh.send(r#"{"op":"ask","id":"locked","caller":"person","act":"action: software install\npackages: jq"}"#);
+    rh.send(&person_ask("locked", &install_act("jq")));
     wait_for_ask(&compositor);
     app.roundtrip().unwrap();
     assert_eq!(app.take_keys().unwrap(), vec![KeyEvent::Leave]);
@@ -999,9 +1119,7 @@ fn ask_is_left_out_of_screencopy_and_a_threads_display_capture() {
     // Clear YOLO mode while raising each ask so it is not auto-approved.
     let raise = |rh: &mut RootHelperClient, id: &str| {
         compositor.with(|state| state.set_yolo_mode(false));
-        rh.send(&format!(
-            r#"{{"op":"ask","id":"{id}","caller":"person","act":"action: software install\npackages: jq"}}"#
-        ));
+        rh.send(&person_ask(id, &install_act("jq")));
         let shown = wait_for_ask_ready(&compositor);
         compositor.with(|state| state.set_yolo_mode(true));
         shown
@@ -1085,7 +1203,7 @@ fn the_agents_click_and_keys_never_answer_an_ask() {
         .to_string();
 
     let mut rh = RootHelperClient::connect(&socket);
-    rh.send(r#"{"op":"ask","id":"agent","caller":"person","act":"action: software install\npackages: jq"}"#);
+    rh.send(&person_ask("agent", &install_act("jq")));
     let shown = wait_for_ask_ready(&compositor);
     // Enable YOLO mode after the ask is shown so the Agent may access the window.
     compositor.with(|state| state.set_yolo_mode(true));
@@ -1129,6 +1247,9 @@ pub(super) fn serde_escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            control if (control as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", control as u32);
+            }
             other => out.push(other),
         }
     }
@@ -1138,13 +1259,78 @@ pub(super) fn serde_escape(s: &str) -> String {
 
 const OVERLAY_LAYER: u32 = 3;
 pub(super) const THREAD: &str = "t-0123456789ab";
-pub(super) const THREAD_ACT: &str =
-    "action: software install\npackages: ripgrep\ncommand: /usr/bin/xbps-install -y -- ripgrep";
+pub(super) const THREAD_ACT: &str = r#"{"title":"Install software","rows":[{"label":"Packages","value":"ripgrep","machine":true},{"label":"Command","value":"/usr/bin/xbps-install -y -- ripgrep","machine":true}]}"#;
+
+/// An act as the root helper sends it: a title, a sentence when there is
+/// one, and rows of label, value, and whether the value is machine text.
+pub(super) fn act_json(title: &str, sentence: Option<&str>, rows: &[(&str, &str, bool)]) -> String {
+    let sentence = sentence.map_or(String::new(), |sentence| {
+        format!(r#","sentence":{}"#, serde_escape(sentence))
+    });
+    let rows = rows
+        .iter()
+        .map(|(label, value, machine)| {
+            format!(
+                r#"{{"label":{},"value":{},"machine":{machine}}}"#,
+                serde_escape(label),
+                serde_escape(value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(r#"{{"title":{}{sentence},"rows":[{rows}]}}"#, serde_escape(title))
+}
+
+/// The act of installing `packages`, as the root helper words it.
+pub(super) fn install_act(packages: &str) -> String {
+    act_json(
+        "Install software",
+        None,
+        &[
+            ("Packages", packages, true),
+            ("Command", &format!("/usr/bin/xbps-install -y -- {packages}"), true),
+        ],
+    )
+}
+
+pub(super) fn update_act() -> String {
+    act_json(
+        "Update all software",
+        None,
+        &[("Command", "/usr/bin/xbps-install -Suy", true)],
+    )
+}
+
+/// A batch of `acts`, in order, titled by its count.
+pub(super) fn batch_json(acts: &[String]) -> String {
+    format!(
+        r#"{{"title":"{} acts as root","acts":[{}]}}"#,
+        acts.len(),
+        acts.join(",")
+    )
+}
+
+/// The person's own ask for `act`.
+pub(super) fn person_ask(id: &str, act: &str) -> String {
+    format!(
+        r#"{{"op":"ask","id":{},"caller":"person","act":{act}}}"#,
+        serde_escape(id)
+    )
+}
+
+/// Whether `reply` echoes `act`, every word of it.
+pub(super) fn echoes(reply: &str, act: &str) -> bool {
+    Json::read(reply).get("act") == Some(&Json::read(act))
+}
+
+/// Whether the ask shows `act`, as the root helper sent it.
+pub(super) fn shows_act(shown: &crowbar_compositor::AskTestState, act: &str) -> bool {
+    shown.act.as_deref().map(Json::read) == Some(Json::read(act))
+}
 
 pub(super) fn send_thread_ask(rh: &mut RootHelperClient, id: &str, thread: &str, act: &str) {
     rh.send(&format!(
-        r#"{{"op":"ask","id":"{id}","caller":"thread","thread":"{thread}","act":{}}}"#,
-        serde_escape(act)
+        r#"{{"op":"ask","id":"{id}","caller":"thread","thread":"{thread}","act":{act}}}"#
     ));
 }
 
@@ -1239,7 +1425,8 @@ fn a_threads_ask_waits_for_the_agents_surface_never_brings_it_up_and_shows_in_th
     let _shell = open_drawer(&compositor);
     let shown = wait_for_ask(&compositor);
     assert_eq!(shown.thread.as_deref(), Some(THREAD));
-    assert_eq!(shown.act, THREAD_ACT);
+    assert!(shows_act(&shown, THREAD_ACT), "{:?}", shown.act);
+    assert_eq!(shown.asked_for, format!("Asked for by the Agent, in thread {THREAD}"));
     assert_eq!(shown.region, drawer_rect());
     assert!(rect_inside(shown.card_rect, drawer_rect()), "{:?}", shown.card_rect);
     assert!(!shown.ready);
@@ -1348,7 +1535,7 @@ fn the_persons_own_ask_goes_first_and_the_threads_waits_again_its_half_second_af
     wait_for_ask_ready(&compositor);
 
     let mut person_rh = RootHelperClient::connect(&socket);
-    person_rh.send(r#"{"op":"ask","id":"ask-p1","caller":"person","act":"action: software update"}"#);
+    person_rh.send(&person_ask("ask-p1", &update_act()));
     let deadline = Instant::now() + Duration::from_secs(2);
     let person = loop {
         if let Some(state) = compositor.with(|s| s.ask_test_state())
@@ -1434,7 +1621,7 @@ fn a_threads_ask_sent_again_after_a_restart_waits_its_half_second_afresh() {
     let mut after = RootHelperClient::connect(&socket);
     send_thread_ask(&mut after, "rh-2-1", THREAD, THREAD_ACT);
     let shown = wait_for_ask(&compositor);
-    assert_eq!(shown.act, THREAD_ACT);
+    assert!(shows_act(&shown, THREAD_ACT), "{:?}", shown.act);
     assert!(!shown.ready, "a re-shown ask waits its half second afresh");
     press_confirm_chord(&compositor, InputSource::Human);
     assert!(after.try_recv(Duration::from_millis(100)).is_none());
@@ -1450,7 +1637,12 @@ fn a_stop_refuses_every_threads_ask_and_leaves_the_persons() {
     let _shell = open_drawer(&compositor);
     let mut rh = RootHelperClient::connect(&socket);
     send_thread_ask(&mut rh, "ask-t6", THREAD, THREAD_ACT);
-    send_thread_ask(&mut rh, "ask-t7", "t-aaaaaaaaaaaa", "command: /usr/bin/true\nin: /");
+    let command = act_json(
+        "Run a command as root",
+        None,
+        &[("Command", "/usr/bin/true", true), ("In", "/", true)],
+    );
+    send_thread_ask(&mut rh, "ask-t7", "t-aaaaaaaaaaaa", &command);
     wait_for_ask(&compositor);
     assert_eq!(
         compositor.with(|s| s.ask_waiting_threads_for_tests()),
@@ -1604,6 +1796,56 @@ fn a_threads_ask_waits_while_too_little_of_the_agents_surface_shows_for_its_card
 }
 
 #[test]
+fn at_the_narrowest_region_a_threads_ask_keeps_its_act_and_hint_clear_of_the_buttons() {
+    use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
+        anchor::{RIGHT, TOP},
+        keyboard_interactivity::ON_DEMAND,
+    };
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut shell = compositor.shell();
+    shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY_LAYER,
+                namespace: crowbar_compositor::agent::AGENT_NAMESPACE,
+                size: (240, 300),
+                anchor: TOP | RIGHT,
+                exclusive_zone: -1,
+                keyboard: ON_DEMAND,
+            },
+            0xff10_2030,
+        )
+        .unwrap();
+    shell.roundtrip().unwrap();
+    let command = act_json(
+        "Run a command as root",
+        None,
+        &[("Command", "/usr/bin/true", true), ("In", "/", true)],
+    );
+    let mut rh = RootHelperClient::connect(&socket);
+    send_thread_ask(&mut rh, "ask-narrowest", THREAD, &command);
+    let shown = wait_for_ask(&compositor);
+    assert_eq!((shown.region.width, shown.region.height), (240, 300));
+    assert!(
+        rect_inside(shown.card_rect, shown.region),
+        "{:?} in {:?}",
+        shown.card_rect,
+        shown.region
+    );
+    let act_bottom = shown.act_box_rect.y + shown.act_box_rect.height;
+    let hint_bottom = shown.hint_rect.y + shown.hint_rect.height;
+    assert!(
+        act_bottom <= shown.hint_rect.y,
+        "{:?} over {:?}",
+        shown.act_box_rect,
+        shown.hint_rect
+    );
+    for button in [shown.yes_rect, shown.no_rect].into_iter().chain(shown.allow_rect) {
+        assert!(hint_bottom <= button.y, "{:?} over {button:?}", shown.hint_rect);
+    }
+}
+
+#[test]
 fn a_window_moved_across_a_threads_ask_follows_the_pointer_and_lets_go_with_it() {
     const KEY_SUPER: u32 = 125;
     let (compositor, socket) = start_with_root_helper(own_uid());
@@ -1666,7 +1908,7 @@ fn threads_asks_have_a_bound_of_their_own_and_the_persons_ask_still_goes_through
     assert!(refused.contains("too many asks are waiting"), "{refused}");
 
     let mut person = RootHelperClient::connect(&socket);
-    person.send(r#"{"op":"ask","id":"ask-person","caller":"person","act":"action: software update"}"#);
+    person.send(&person_ask("ask-person", &update_act()));
     let shown = wait_for_ask(&compositor);
     assert_eq!(shown.id, "ask-person");
     assert!(shown.thread.is_none());
@@ -1689,7 +1931,7 @@ fn a_threads_ask_that_comes_while_the_agent_is_stopped_is_refused() {
         "{reply}"
     );
     assert!(compositor.with(|s| s.ask_test_state()).is_none());
-    rh.send(r#"{"op":"ask","id":"ask-person","caller":"person","act":"action: software update"}"#);
+    rh.send(&person_ask("ask-person", &update_act()));
     assert_eq!(wait_for_ask(&compositor).id, "ask-person");
 }
 

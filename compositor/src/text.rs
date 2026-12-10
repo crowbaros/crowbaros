@@ -95,6 +95,19 @@ pub(crate) struct ShapedText {
     pub(crate) width: i32,
 }
 
+impl ShapedText {
+    /// The text that was shaped.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn text(&self) -> String {
+        self.buffer
+            .lines
+            .iter()
+            .map(cosmic_text::BufferLine::text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 /// Opens a font file only if every directory from `/` down to the file and the
 /// file itself are owned by UID 0, writable by neither group nor others, not a
 /// symlink, and bounded by [`MAX_FONT_FILE_BYTES`].
@@ -213,29 +226,43 @@ fn verify_root_dir(fd: &rustix::fd::OwnedFd, path: &Path) -> Result<(), String> 
     Ok(())
 }
 
-/// Escapes control characters, Unicode bidirectional controls, line and
-/// paragraph separators, and characters that draw nothing (soft hyphen,
-/// zero-width and tag characters), so an argument cannot hide text, reorder
-/// it, or forge a line in an ask card.
+/// Escapes control characters, line breaks and tabs among them, Unicode
+/// bidirectional controls, line and paragraph separators, every space but
+/// the plain one, which would look like it, and every
+/// character Unicode says draws nothing (its default-ignorable code points:
+/// soft hyphen, zero-width, joiner, filler, variation selector, and tag
+/// characters among them), so a word
+/// cannot hide text, reorder it, or forge a line, a row, or a title in an
+/// ask card: each word is drawn in its own slot, on lines of its own.
 pub(crate) fn sanitize_for_ask(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         match ch {
-            '\n' => out.push('\n'),
-            '\t' => out.push_str("    "),
-            '\r' => out.push_str("\\r"),
             c if (c as u32) < 0x20
                 || c == '\u{7f}'
                 || (0x80..=0x9f).contains(&(c as u32))
                 || matches!(
                     c,
-                    '\u{00AD}'
+                    '\u{00A0}'
+                        | '\u{00AD}'
+                        | '\u{034F}'
                         | '\u{061C}'
-                        | '\u{200B}'..='\u{200F}'
-                        | '\u{2028}'..='\u{202E}'
-                        | '\u{2060}'..='\u{2069}'
+                        | '\u{115F}'..='\u{1160}'
+                        | '\u{17B4}'..='\u{17B5}'
+                        | '\u{1680}'
+                        | '\u{180B}'..='\u{180F}'
+                        | '\u{2000}'..='\u{200F}'
+                        | '\u{2028}'..='\u{202F}'
+                        | '\u{205F}'..='\u{206F}'
+                        | '\u{3000}'
+                        | '\u{3164}'
+                        | '\u{FE00}'..='\u{FE0F}'
                         | '\u{FEFF}'
-                        | '\u{E0000}'..='\u{E007F}'
+                        | '\u{FFA0}'
+                        | '\u{FFF0}'..='\u{FFF8}'
+                        | '\u{1BCA0}'..='\u{1BCA3}'
+                        | '\u{1D173}'..='\u{1D17A}'
+                        | '\u{E0000}'..='\u{E0FFF}'
                 ) =>
             {
                 use std::fmt::Write;
@@ -596,9 +623,13 @@ mod tests {
 
     #[test]
     fn sanitize_escapes_control_and_bidi_override_characters() {
-        let input = "echo\t\"ok\"\nline\x1b[31m\u{202E}evil\u{2066}";
+        let input = "echo\t\"ok\"\nline\r\x1b[31m\u{202E}evil\u{2066}";
         let clean = sanitize_for_ask(input);
-        assert!(clean.contains("echo    \"ok\"\nline"));
+        assert_eq!(
+            clean,
+            "echo\\u{0009}\"ok\"\\u{000A}line\\u{000D}\\u{001B}[31m\\u{202E}evil\\u{2066}"
+        );
+        assert!(!clean.contains('\n') && !clean.contains('\t') && !clean.contains('\r'));
         assert!(clean.contains("\\u{001B}"));
         assert!(clean.contains("\\u{202E}"));
         assert!(clean.contains("\\u{2066}"));
@@ -617,6 +648,24 @@ mod tests {
             '\u{2060}',
             '\u{FEFF}',
             '\u{E0041}',
+            '\u{034F}',
+            '\u{00A0}',
+            '\u{1680}',
+            '\u{2003}',
+            '\u{202F}',
+            '\u{205F}',
+            '\u{3000}',
+            '\u{115F}',
+            '\u{17B4}',
+            '\u{180E}',
+            '\u{206A}',
+            '\u{3164}',
+            '\u{FE0F}',
+            '\u{FFA0}',
+            '\u{FFF0}',
+            '\u{1BCA0}',
+            '\u{1D173}',
+            '\u{E0100}',
         ];
         for ch in hidden {
             let clean = sanitize_for_ask(&format!("rm{ch}-rf"));

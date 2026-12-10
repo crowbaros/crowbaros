@@ -8,7 +8,9 @@
 //! directions. Framed JSON carries single-reply read-only queries, streaming
 //! command output ([`RootReply::Output`]), and Fulcrum ask frames
 //! ([`FulcrumAskRequest`] / [`FulcrumAskReply`], and Fulcrum's unprompted
-//! [`FulcrumEvent`]) over the root helper's sockets.
+//! [`FulcrumEvent`]) over the root helper's sockets. The ask channel to
+//! Fulcrum states [`FULCRUM_ASK_VERSION`] in place of version 1, and an ask
+//! carries its act as an [`AskAct`]: the words the ask shows.
 //! Callers should keep the socket open (do not half-close the write side) while
 //! waiting on an ask; the root helper treats peer hangup as caller disconnect
 //! and cancels the ask.
@@ -29,10 +31,12 @@
 //! the handshake, sends one request, and reads the replies one at a time.
 //! What a caller does with each reply, and how long it waits, is its own.
 
+mod act_words;
 mod actions;
 mod ask;
 mod exchange;
 
+pub use act_words::{ActRow, ActWords, AskAct, BatchWords, batch_title};
 pub use actions::{
     ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, CoreCopy, PowerAct, PowerActResult, RootAction, ServiceAct,
     ServiceActResult, Snapshot, SnapshotChange, SnapshotInventory, SoftwareResult, SoftwareUpdateResult,
@@ -68,6 +72,10 @@ pub const DEFAULT_FULCRUM_ASK_SOCKET: &str = "/run/crowbar-trusted/root-helper/c
 
 /// Wire protocol version spoken on the root helper's socket.
 pub const PROTOCOL_VERSION: u32 = frames::VERSION_1;
+
+/// Wire protocol version spoken on Fulcrum's ask socket, where an act is an
+/// [`AskAct`] (ADR 0074).
+pub const FULCRUM_ASK_VERSION: u32 = 2;
 
 /// Maximum request frame accepted by the root helper (256 KiB).
 pub const MAX_REQUEST_FRAME: usize = 256 * 1024;
@@ -358,9 +366,10 @@ pub enum RootReply {
     },
     /// The person's own act, off the desktop or with Fulcrum away, takes the
     /// person's password at the caller's terminal before it runs (ADR 0054).
-    /// `act` is the exact act, as an ask would show it, and `account` the
-    /// person's account. `wrong` says the last password was wrong. The
-    /// caller answers with one [`password_frame`], or hangs up to cancel.
+    /// `act` is the exact act in the words an ask would show, as lines of
+    /// text ([`AskAct::text`]), and `account` the person's account. `wrong`
+    /// says the last password was wrong. The caller answers with one
+    /// [`password_frame`], or hangs up to cancel.
     Password {
         act: String,
         account: String,
@@ -455,7 +464,7 @@ pub enum FulcrumAskRequest {
         /// [`FULCRUM_CALLER_THREAD`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<String>,
-        act: String,
+        act: AskAct,
     },
     Cancel {
         id: String,
@@ -536,8 +545,8 @@ impl FulcrumAskRequest {
         Self::Yolo { state, until }
     }
 
-    /// The ask Fulcrum is sent for `caller`, with the exact canonical `act`.
-    pub fn ask_for(id: String, caller: &CallerIdentity, act: String) -> Self {
+    /// The ask Fulcrum is sent for `caller`, with the exact `act`.
+    pub fn ask_for(id: String, caller: &CallerIdentity, act: AskAct) -> Self {
         match caller {
             CallerIdentity::Person => Self::Ask {
                 id,
@@ -564,7 +573,8 @@ pub enum FulcrumAskReply {
         decision: FulcrumAskDecision,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
-        act: String,
+        /// The act the person was shown, as Fulcrum echoes it.
+        act: AskAct,
     },
     Ok,
     Error {
@@ -743,39 +753,63 @@ mod tests {
         let decoded: RootReply = serde_json::from_slice(&serde_json::to_vec(&out).unwrap()).unwrap();
         assert_eq!(decoded, out);
 
-        let ask = FulcrumAskRequest::ask_for(
-            "ask-1".into(),
-            &CallerIdentity::Person,
-            "action: software install\npackages: ripgrep".into(),
-        );
+        let install = AskAct::One(ActWords {
+            title: "Install software".into(),
+            sentence: None,
+            rows: vec![ActRow::machine("Packages", "ripgrep")],
+        });
+        let ask = FulcrumAskRequest::ask_for("ask-1".into(), &CallerIdentity::Person, install.clone());
         let encoded = serde_json::to_value(&ask).unwrap();
         assert_eq!(
             encoded,
-            json!({"op": "ask", "id": "ask-1", "caller": "person", "act": "action: software install\npackages: ripgrep"})
+            json!({
+                "op": "ask",
+                "id": "ask-1",
+                "caller": "person",
+                "act": {"title": "Install software", "rows": [{"label": "Packages", "value": "ripgrep", "machine": true}]}
+            })
         );
         let decoded_ask: FulcrumAskRequest = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded_ask, ask);
 
+        let command = AskAct::One(ActWords {
+            title: "Run a command as root".into(),
+            sentence: None,
+            rows: vec![ActRow::machine("Command", "/usr/bin/true"), ActRow::machine("In", "/")],
+        });
         let thread_ask = FulcrumAskRequest::ask_for(
             "ask-2".into(),
             &CallerIdentity::Thread {
                 thread_id: "t-0123456789ab".into(),
             },
-            "command: /usr/bin/true\nin: /".into(),
+            command.clone(),
         );
         assert_eq!(
             serde_json::to_value(&thread_ask).unwrap(),
-            json!({"op": "ask", "id": "ask-2", "caller": "thread", "thread": "t-0123456789ab", "act": "command: /usr/bin/true\nin: /"})
+            json!({
+                "op": "ask",
+                "id": "ask-2",
+                "caller": "thread",
+                "thread": "t-0123456789ab",
+                "act": serde_json::to_value(&command).unwrap()
+            })
         );
 
         let reply = FulcrumAskReply::Ask {
             id: "ask-1".into(),
             decision: FulcrumAskDecision::Yes,
             reason: None,
-            act: "action: software install\npackages: ripgrep".into(),
+            act: install,
         };
         let decoded_reply: FulcrumAskReply = serde_json::from_slice(&serde_json::to_vec(&reply).unwrap()).unwrap();
         assert_eq!(decoded_reply, reply);
+        assert!(
+            serde_json::from_value::<FulcrumAskReply>(
+                json!({"reply": "ask", "id": "ask-1", "decision": "yes", "act": "action: software install"})
+            )
+            .is_err(),
+            "an act is never one string"
+        );
 
         assert!(is_valid_xbps_package_name("ripgrep"));
         assert!(is_valid_xbps_package_name("libc++"));
@@ -900,14 +934,14 @@ mod tests {
     #[test]
     fn the_password_reply_round_trips_strictly() {
         let reply = RootReply::Password {
-            act: "action: software install\npackages: tree".into(),
+            act: "Install software\nPackages: tree".into(),
             account: "crowbar".into(),
             wrong: true,
         };
         let encoded = serde_json::to_value(&reply).unwrap();
         assert_eq!(
             encoded,
-            json!({"reply": "password", "act": "action: software install\npackages: tree", "account": "crowbar", "wrong": true})
+            json!({"reply": "password", "act": "Install software\nPackages: tree", "account": "crowbar", "wrong": true})
         );
         assert_eq!(serde_json::from_value::<RootReply>(encoded).unwrap(), reply);
         assert!(
@@ -983,29 +1017,46 @@ mod tests {
     fn fulcrum_ask_requests_and_replies_are_those_of_fulcrums_ask_contract() {
         const PERSONS_ASK: &str = "rh-4242-1";
         const THREADS_ASK: &str = "rh-4242-2";
-        const PERSONS_ACT: &str = "action: software install\npackages: tree\ncommand: /usr/bin/xbps-install -y -- tree";
-        const THREADS_ACT: &str =
-            "action: software install\npackages: ripgrep\ncommand: /usr/bin/xbps-install -y -- ripgrep";
+        let install = |package: &str| ActWords {
+            title: "Install software".into(),
+            sentence: None,
+            rows: vec![
+                ActRow::machine("Packages", package),
+                ActRow::machine("Command", format!("/usr/bin/xbps-install -y -- {package}")),
+            ],
+        };
+        let restart = ActWords {
+            title: "Restart the machine".into(),
+            sentence: Some("The machine restarts now, and apps close without saving.".into()),
+            rows: vec![ActRow::machine("Command", "/usr/bin/reboot")],
+        };
+        let persons_act = AskAct::One(install("tree"));
+        let threads_act = AskAct::One(install("ripgrep"));
+        let persons_batch = AskAct::batch(vec![install("tree"), restart]);
         const YOLO_UNTIL: u64 = 1_765_310_400;
         let thread = CallerIdentity::Thread {
             thread_id: "t-0123456789ab".into(),
         };
-        let answer = |id: &str, decision, reason: Option<&str>, act: &str| FulcrumAskReply::Ask {
+        let answer = |id: &str, decision, reason: Option<&str>, act: &AskAct| FulcrumAskReply::Ask {
             id: id.into(),
             decision,
             reason: reason.map(str::to_string),
-            act: act.into(),
+            act: act.clone(),
         };
         let mut read = std::collections::BTreeSet::new();
 
         for ((file, written), request) in [
             (
                 ask_contract!("ask.person.request"),
-                FulcrumAskRequest::ask_for(PERSONS_ASK.into(), &CallerIdentity::Person, PERSONS_ACT.into()),
+                FulcrumAskRequest::ask_for(PERSONS_ASK.into(), &CallerIdentity::Person, persons_act.clone()),
             ),
             (
                 ask_contract!("ask.thread.request"),
-                FulcrumAskRequest::ask_for(THREADS_ASK.into(), &thread, THREADS_ACT.into()),
+                FulcrumAskRequest::ask_for(THREADS_ASK.into(), &thread, threads_act.clone()),
+            ),
+            (
+                ask_contract!("ask.batch.request"),
+                FulcrumAskRequest::ask_for("rh-4242-3".into(), &CallerIdentity::Person, persons_batch),
             ),
             (
                 ask_contract!("cancel.request"),
@@ -1040,15 +1091,15 @@ mod tests {
         for ((file, written), reply) in [
             (
                 ask_contract!("ask.yes.reply"),
-                answer(PERSONS_ASK, FulcrumAskDecision::Yes, None, PERSONS_ACT),
+                answer(PERSONS_ASK, FulcrumAskDecision::Yes, None, &persons_act),
             ),
             (
                 ask_contract!("ask.no.refused.reply"),
-                answer(PERSONS_ASK, FulcrumAskDecision::No, Some("refused"), PERSONS_ACT),
+                answer(PERSONS_ASK, FulcrumAskDecision::No, Some("refused"), &persons_act),
             ),
             (
                 ask_contract!("ask.no.stopped.reply"),
-                answer(THREADS_ASK, FulcrumAskDecision::No, Some("stopped"), THREADS_ACT),
+                answer(THREADS_ASK, FulcrumAskDecision::No, Some("stopped"), &threads_act),
             ),
             (
                 ask_contract!("ask.no.no-trusted-fonts.reply"),
@@ -1056,12 +1107,12 @@ mod tests {
                     PERSONS_ASK,
                     FulcrumAskDecision::No,
                     Some("no-trusted-fonts"),
-                    PERSONS_ACT,
+                    &persons_act,
                 ),
             ),
             (
                 ask_contract!("ask.yes.yolo-mode.reply"),
-                answer(PERSONS_ASK, FulcrumAskDecision::Yes, Some("yolo-mode"), PERSONS_ACT),
+                answer(PERSONS_ASK, FulcrumAskDecision::Yes, Some("yolo-mode"), &persons_act),
             ),
             (
                 ask_contract!("ask.yes.root-allowance.reply"),
@@ -1069,7 +1120,7 @@ mod tests {
                     THREADS_ASK,
                     FulcrumAskDecision::Yes,
                     Some("root-allowance"),
-                    THREADS_ACT,
+                    &threads_act,
                 ),
             ),
             (ask_contract!("cancel.reply"), FulcrumAskReply::Ok),

@@ -3092,9 +3092,9 @@ class RootHelperPasswordChecks(unittest.TestCase):
             'no-terminal-rc 4\n'
             'asked 1\n'
             'prompt This act as root takes your password:\n'
-            'prompt action: snapshots create\n'
-            'prompt label: ssh-check-1764900000\n'
-            'prompt effect: a read-only snapshot of the system files; home is not in it\n'
+            'prompt Create a snapshot\n'
+            'prompt A read-only snapshot of the system files. Your home is not in it.\n'
+            'prompt Label: ssh-check-1764900000\n'
             f'prompt Password for {image.LAB_ACCOUNT["name"]}:\n'
             'wrong-told 1\n'
             'rc 0\n'
@@ -3132,7 +3132,8 @@ class RootHelperPasswordChecks(unittest.TestCase):
             ('loginuid 1003', 'loginuid 4294967295'),     # unset loginuid (no SSH session)
             ('no-terminal-rc 4', 'no-terminal-rc 0'),
             ('asked 1', 'asked 0'),
-            ('prompt label: ssh-check-1764900000\n', ''),
+            ('prompt Label: ssh-check-1764900000\n', ''),
+            ('prompt Create a snapshot\n', 'prompt action: snapshots create\n'),
             ('wrong-told 1', 'wrong-told 0'),
             ('echoed 0', 'echoed 1'),
             ('rc 0', 'rc 5'),
@@ -3684,9 +3685,18 @@ class CrowbarActionsChecks(unittest.TestCase):
 
     def test_root_helper_max_fulcrum_act_bytes_matches_compositor_ask(self):
         helper_src = (rootfs.HERE / 'helpers/src/root_helper/mod.rs').read_text()
-        ask_src = (rootfs.ROOT / 'compositor/src/ask/mod.rs').read_text()
+        ask_src = (rootfs.ROOT / 'compositor/src/model/ask_act.rs').read_text()
         helper_match = re.search(r'const MAX_FULCRUM_ACT_BYTES:\s*usize\s*=\s*([^;]+);', helper_src)
         ask_match = re.search(r'const MAX_ACT_BYTES:\s*usize\s*=\s*([^;]+);', ask_src)
+        self.assertIsNotNone(helper_match)
+        self.assertIsNotNone(ask_match)
+        self.assertEqual(helper_match.group(1).strip(), ask_match.group(1).strip())
+
+    def test_root_helper_max_fulcrum_frame_matches_compositor_ask_frame(self):
+        helper_src = (rootfs.HERE / 'helpers/src/root_helper/mod.rs').read_text()
+        ask_src = (rootfs.ROOT / 'compositor/src/ask/mod.rs').read_text()
+        helper_match = re.search(r'const MAX_FULCRUM_FRAME:\s*usize\s*=\s*([^;]+);', helper_src)
+        ask_match = re.search(r'pub const MAX_ASK_FRAME:\s*usize\s*=\s*([^;]+);', ask_src)
         self.assertIsNotNone(helper_match)
         self.assertIsNotNone(ask_match)
         self.assertEqual(helper_match.group(1).strip(), ask_match.group(1).strip())

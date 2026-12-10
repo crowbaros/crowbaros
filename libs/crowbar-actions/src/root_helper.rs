@@ -424,7 +424,7 @@ mod tests {
                 framed
                     .write_frame_before(
                         &RootReply::Password {
-                            act: "action: software install\npackages: tree".into(),
+                            act: "Install software\nPackages: tree".into(),
                             account: "crowbar".into(),
                             wrong,
                         },
@@ -523,7 +523,7 @@ mod tests {
         assert_eq!(heard, vec![b"wrong-guess".to_vec(), b"test-only-pw".to_vec()]);
         let asked = asked.into_inner().unwrap();
         assert_eq!(asked.len(), 2);
-        assert_eq!(asked[0].0, "action: software install\npackages: tree");
+        assert_eq!(asked[0].0, "Install software\nPackages: tree");
         assert_eq!(asked[0].1, "crowbar");
         assert_eq!((asked[0].2, asked[1].2), (false, true));
     }

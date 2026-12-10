@@ -5,17 +5,16 @@
 
 use std::{thread, time::Duration};
 
-use crowbar_compositor::InputSource;
+use crowbar_compositor::{InputSource, ask::AskFace};
 
 use super::ask::{
-    RootHelperClient, THREAD, THREAD_ACT, click_rect, control_reply, drawer_rect, open_drawer, press_confirm_chord,
-    send_thread_ask, serde_escape, start_with_root_helper, wait_for_ask, wait_for_ask_ready, wait_for_no_ask,
+    RootHelperClient, THREAD, THREAD_ACT, click_rect, control_reply, drawer_rect, install_act, open_drawer, person_ask,
+    press_confirm_chord, send_thread_ask, start_with_root_helper, wait_for_ask, wait_for_ask_ready, wait_for_no_ask,
 };
 use crate::common::{Compositor, agent_ops::WaylandAgentClient, control::Control, own_uid};
 
 const KEY_ESC: u32 = 1;
 const OTHER_THREAD: &str = "t-ba9876543210";
-const PERSON_ACT: &str = "action: software install\npackages: tree\ncommand: /usr/bin/xbps-install -y -- tree";
 
 /// A real press on the Agent's surface, away from any ask: what the shell's
 /// switch, or a thread's control, is pressed with.
@@ -36,10 +35,7 @@ pub(super) fn next_root_event(control: &mut Control) -> String {
 }
 
 pub(super) fn send_person_ask(rh: &mut RootHelperClient, id: &str) {
-    rh.send(&format!(
-        r#"{{"op":"ask","id":"{id}","caller":"person","act":{}}}"#,
-        serde_escape(PERSON_ACT)
-    ));
+    rh.send(&person_ask(id, &install_act("tree")));
 }
 
 /// The answer the root helper is sent at once, with no ask drawn.
@@ -109,8 +105,7 @@ fn yolo_mode_turns_on_only_through_a_real_yes_and_off_with_one_act() {
     assert_eq!(shown.id, "yolo-mode");
     assert_eq!(shown.thread, None, "it draws as the person's own ask does");
     assert_eq!(shown.allow_rect, None);
-    assert!(shown.act.contains("nothing asks"), "{}", shown.act);
-    assert!(shown.act.contains("without a share"), "{}", shown.act);
+    assert_eq!(shown.title, "Turn on YOLO mode until you switch it off");
     let again = control_reply(&mut control, r#"{"op":"ask_yolo_mode","duration":"until-off"}"#);
     assert!(again.contains("real press on the shell"), "{again}");
 
@@ -259,8 +254,31 @@ fn a_threads_root_allowance_lets_its_own_acts_through_and_no_other_threads() {
     );
     let shown = wait_for_ask(&compositor);
     assert_eq!(shown.id, "root-allowance");
-    assert!(shown.act.contains(THREAD), "{}", shown.act);
-    assert!(shown.act.contains("Other threads still ask"), "{}", shown.act);
+    assert_eq!(shown.title, format!("Let thread {THREAD} act as root"));
+    assert_eq!(shown.asked_for, "Asked for from the Agent's surface");
+    assert_eq!(shown.act, None, "Fulcrum's own ask is sent to no one");
+    assert_eq!(
+        shown.body,
+        [
+            (
+                AskFace::Words,
+                format!("A root allowance for this one thread. While it is on, thread {THREAD} acts as root with no ask.")
+            ),
+            (AskFace::Heading, "Unchanged".into()),
+            (AskFace::Words, "\u{2022} Other threads still ask.".into()),
+            (
+                AskFace::Words,
+                "\u{2022} Captures, the clipboard, and use of your windows keep their own shares.".into()
+            ),
+            (AskFace::Heading, "While locked".into()),
+            (AskFace::Words, "It stays on.".into()),
+            (AskFace::Heading, "Ends".into()),
+            (
+                AskFace::Words,
+                "When you switch it off; when the thread ends, is archived, or is deleted; or when Fulcrum, Lever, or the machine restarts.".into()
+            ),
+        ]
+    );
     click_rect(&compositor, shown.no_rect, InputSource::Human);
     wait_for_no_ask(&compositor);
     assert!(compositor.with(|s| s.root_state()).allowances.is_empty());
@@ -412,7 +430,7 @@ fn allow_this_thread_on_a_waiting_ask_raises_fulcrums_ask_and_its_yes_lets_the_a
     click_rect(&compositor, allow, InputSource::Human);
     let own = wait_for_ask(&compositor);
     assert_eq!(own.id, "root-allowance");
-    assert!(own.act.contains(THREAD));
+    assert_eq!(own.title, format!("Let thread {THREAD} act as root"));
     assert!(!own.ready);
     click_rect(&compositor, own.no_rect, InputSource::Human);
     let back = wait_for_ask(&compositor);

@@ -1329,7 +1329,7 @@ def ssh_act_takes_the_persons_password(out):
             and only(lines, "no-terminal-rc") == "4"
             and only(lines, "asked") == "1"
             and "This act as root takes your password:" in prompt
-            and "action: snapshots create" in prompt and f"label: {label}" in prompt
+            and "Create a snapshot" in prompt and f"Label: {label}" in prompt
             and f"Password for {image.LAB_ACCOUNT['name']}:" in prompt
             and only(lines, "wrong-told") == "1" and only(lines, "echoed") == "0"
             and only(lines, "rc") == "0" and only(lines, "listed") == "0")
@@ -1490,11 +1490,10 @@ CORE_COPY_CHECK = (
     f"PASSWORD={shlex.quote(image.LAB_ACCOUNT['password'])}\n"
     + (rootfs.HERE / "checks/core_copy_check.sh").read_text()
 )
-CORE_COPY_READERS = "which programs running as you can read, the Agent among them"
 CORE_ASK_LINES = (
-    "action: diagnostics core",
-    "program: sleep",
-    "effect: a core holds what its program held: one of the shell, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring",
+    "Copy a core dump",
+    "Programs running as you can read the copy, the Agent among them. A core holds what its program held: one of the shell, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring.",
+    "Program: sleep",
 )
 
 
@@ -1509,15 +1508,14 @@ def person_copies_a_core(out):
     core = only(lines, "core") or ""
     said = lines.get("said", [])
     name = image.LAB_ACCOUNT["name"]
-    size = next((line for line in said if line.startswith("size: ")), "")
-    shown = re.search(r"\((\d+) bytes\)$", size) or re.fullmatch(r"size: (\d+) bytes", size)
+    size = next((line for line in said if line.startswith("Size: ")), "")
+    shown = re.search(r"\((\d+) bytes\)$", size) or re.fullmatch(r"Size: (\d+) bytes", size)
     return (core.startswith("core.sleep.")
             and only(lines, "no-terminal-rc") == "4"
             and only(lines, "asked") == "1" and only(lines, "rc") == "0"
             and all(line in said for line in CORE_ASK_LINES)
-            and f"core: {core}" in said
-            and any(line.startswith("copy: /home/")
-                    and line.endswith(f"/.cache/crowbaros/cores/{core}, {CORE_COPY_READERS}")
+            and f"Core: {core}" in said
+            and any(line.startswith("Copy to: /home/") and line.endswith(f"/.cache/crowbaros/cores/{core}")
                     for line in said)
             and only(lines, "copy") == f"{name} 600" and only(lines, "folder") == f"{name} 700"
             and shown is not None and only(lines, "bytes") == shown.group(1)

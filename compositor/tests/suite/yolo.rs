@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crowbar_compositor::InputSource;
+use crowbar_compositor::{AskTestState, InputSource, ask::AskFace};
 
 use crowbar_compositor::geometry::Rect;
 use crowbar_probe::LayerRequest;
@@ -40,7 +40,7 @@ fn nothing_more(rh: &mut RootHelperClient) {
     }
 }
 
-fn raise(compositor: &Compositor, control: &mut Control, duration: &str) -> String {
+fn raise(compositor: &Compositor, control: &mut Control, duration: &str) -> AskTestState {
     press_on_drawer(compositor);
     assert_eq!(
         control_reply(control, &format!(r#"{{"op":"ask_yolo_mode","duration":"{duration}"}}"#)),
@@ -48,7 +48,7 @@ fn raise(compositor: &Compositor, control: &mut Control, duration: &str) -> Stri
     );
     let shown = wait_for_ask(compositor);
     assert_eq!(shown.id, "yolo-mode");
-    shown.act
+    shown
 }
 
 fn say_yes(compositor: &Compositor) {
@@ -337,35 +337,65 @@ fn a_timed_yolo_mode_ends_at_its_deadline_and_the_keeper_and_the_shell_are_told(
 }
 
 #[test]
-fn the_ask_says_how_long_yolo_mode_lasts_and_that_sudo_takes_no_password() {
+fn the_ask_for_yolo_mode_says_what_it_opens_and_when_it_ends_in_the_words_of_its_duration() {
     let (compositor, _socket, mut control) = start();
     let _shell = open_drawer(&compositor);
-    for (duration, ends) in [
+    for (duration, title, ends) in [
         (
             "15-minutes",
-            "It ends in 15 minutes, when you switch it off, or when the machine restarts.",
+            "Turn on YOLO mode for 15 minutes",
+            "In 15 minutes, when you switch it off, or when the machine restarts.",
         ),
         (
             "1-hour",
-            "It ends in 1 hour, when you switch it off, or when the machine restarts.",
+            "Turn on YOLO mode for 1 hour",
+            "In 1 hour, when you switch it off, or when the machine restarts.",
         ),
         (
             "1-day",
-            "It ends in 1 day, when you switch it off, or when the machine restarts.",
+            "Turn on YOLO mode for 1 day",
+            "In 1 day, when you switch it off, or when the machine restarts.",
         ),
         (
             "until-off",
-            "It stays on until you switch it off, through every restart of Fulcrum and of the machine.",
+            "Turn on YOLO mode until you switch it off",
+            "Only when you switch it off. It stays on through every restart of Fulcrum and of the machine.",
         ),
     ] {
-        let act = raise(&compositor, &mut control, duration);
-        assert!(act.contains(ends), "{act}");
-        assert!(act.contains("sudo takes no password"), "{act}");
-        assert!(act.contains("over SSH"), "{act}");
-        assert!(act.contains("While the desktop is locked"), "{act}");
-        assert!(!act.contains("Fulcrum or the machine restarts"), "{act}");
-        let no = wait_for_ask(&compositor).no_rect;
-        super::ask::click_rect(&compositor, no, InputSource::Human);
+        let shown = raise(&compositor, &mut control, duration);
+        assert_eq!(shown.title, title);
+        assert_eq!(shown.asked_for, "Asked for from the bar");
+        assert_eq!(shown.act, None, "Fulcrum's own ask is sent to no one");
+        assert_eq!(
+            shown.body,
+            [
+                (AskFace::Words, "For the whole machine. While it is on, nothing asks."),
+                (AskFace::Heading, "Opens"),
+                (
+                    AskFace::Words,
+                    "\u{2022} Every thread and every program of yours may act as root."
+                ),
+                (
+                    AskFace::Words,
+                    "\u{2022} sudo takes no password, at a console and over SSH. Anything running as you has full root."
+                ),
+                (
+                    AskFace::Words,
+                    "\u{2022} The Agent may take the clipboard and captures, and use any app's window, with no share."
+                ),
+                (AskFace::Heading, "Still shown"),
+                (
+                    AskFace::Words,
+                    "Each take and each use draws its outline and shows in the mark."
+                ),
+                (AskFace::Heading, "While locked"),
+                (AskFace::Words, "Nothing of yours is taken or used. Acts as root go on."),
+                (AskFace::Heading, "Ends"),
+                (AskFace::Words, ends),
+            ]
+            .map(|(face, text)| (face, text.to_string()))
+        );
+        super::ask::click_rect(&compositor, shown.no_rect, InputSource::Human);
         wait_for_no_ask(&compositor);
     }
     assert!(!compositor.with(|s| s.root_state()).yolo);

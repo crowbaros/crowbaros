@@ -1,8 +1,9 @@
+use super::super::acts::{PowerAct, ResolvedAct, ResolvedPlan, SoftwareAct};
 use super::super::fulcrum::{AskOutcome, ask_fulcrum_on_socket};
 use super::TempSocket;
 use super::yolo::{Linked, Rig, UNTIL, UNTIL_OFF_RULE, UNTIL_RULE, accept_link, next_request};
 use crowbar_ipc::frames::FramedStream;
-use crowbar_ipc::root_helper::{CallerIdentity, MAX_REQUEST_FRAME, PROTOCOL_VERSION, YoloMode};
+use crowbar_ipc::root_helper::{AskAct, CallerIdentity, FULCRUM_ASK_VERSION, MAX_REQUEST_FRAME, YoloMode};
 use serde_json::{Value, json};
 use std::os::unix::net::UnixListener;
 use std::sync::atomic::Ordering;
@@ -30,6 +31,17 @@ fn caller_of(ask: &Value) -> CallerIdentity {
     }
 }
 
+fn act_of(message: &Value) -> AskAct {
+    serde_json::from_value(message["act"].clone()).unwrap()
+}
+
+fn install_tree() -> ResolvedAct {
+    ResolvedAct::Software(SoftwareAct::Install {
+        packages: vec!["tree".into()],
+        sync: false,
+    })
+}
+
 fn with_id(mut message: Value, id: &Value) -> Value {
     if let Some(named) = message.get_mut("id") {
         *named = id.clone();
@@ -51,7 +63,7 @@ fn ask_a_fulcrum_that_answers(ask: &Value, answer: Option<Value>, echo_the_asks_
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
         let stated: Value = framed.read_frame_before(deadline).unwrap();
-        assert_eq!(stated, json!({ "version": PROTOCOL_VERSION }));
+        assert_eq!(stated, json!({ "version": FULCRUM_ASK_VERSION }));
         framed.write_frame_before(&stated, deadline).unwrap();
         let asked: Value = framed.read_frame_before(deadline).unwrap();
         match answer {
@@ -71,12 +83,7 @@ fn ask_a_fulcrum_that_answers(ask: &Value, answer: Option<Value>, echo_the_asks_
             }
         }
     });
-    let outcome = ask_fulcrum_on_socket(
-        &socket.0,
-        &|| caller_went,
-        ask["act"].as_str().unwrap(),
-        &caller_of(ask),
-    );
+    let outcome = ask_fulcrum_on_socket(&socket.0, &|| caller_went, &act_of(ask), &caller_of(ask));
     Asked {
         outcome,
         sent: fulcrum.join().unwrap(),
@@ -119,6 +126,75 @@ fn each_answer_of_fulcrums_ask_contract_is_the_outcome_it_stands_for() {
         let numbered = format!("rh-{}-", std::process::id());
         assert!(sent["id"].as_str().unwrap().starts_with(&numbered), "{sent}");
         assert_eq!(with_id(sent.clone(), &ask["id"]), *ask);
+    }
+}
+
+#[test]
+fn the_root_helper_words_each_act_as_fulcrums_ask_contract_writes_it() {
+    assert_eq!(
+        ResolvedPlan::Single(install_tree()).ask_act(),
+        act_of(&ask_contract!("ask.person.request"))
+    );
+    assert_eq!(
+        ResolvedPlan::Batch(vec![install_tree(), ResolvedAct::Power(PowerAct::Restart)]).ask_act(),
+        act_of(&ask_contract!("ask.batch.request"))
+    );
+
+    let batch = ask_contract!("ask.batch.request");
+    let mut yes = ask_contract!("ask.yes.reply");
+    yes["act"] = batch["act"].clone();
+    let asked = ask_a_fulcrum_that_answers(&batch, Some(yes.clone()), true);
+    assert_eq!(asked.outcome, AskOutcome::Approved);
+    let [sent] = asked.sent.as_slice() else {
+        panic!("more than the ask was sent: {:?}", asked.sent);
+    };
+    assert_eq!(with_id(sent.clone(), &batch["id"]), batch);
+
+    let mut reordered = yes;
+    reordered["act"]["acts"].as_array_mut().unwrap().reverse();
+    let asked = ask_a_fulcrum_that_answers(&batch, Some(reordered), true);
+    assert_eq!(asked.outcome, AskOutcome::MismatchedAct);
+}
+
+#[test]
+fn a_yes_to_an_act_that_differs_in_any_byte_from_the_one_sent_approves_nothing() {
+    let persons = ask_contract!("ask.person.request");
+    let yes = ask_contract!("ask.yes.reply");
+    let changed = |change: &dyn Fn(&mut Value)| {
+        let mut answer = yes.clone();
+        change(&mut answer["act"]);
+        answer
+    };
+    for answer in [
+        changed(&|act| act["rows"][0]["value"] = json!("tre")),
+        changed(&|act| act["rows"][0]["value"] = json!("tree ")),
+        changed(&|act| act["rows"][1]["value"] = json!("/usr/bin/xbps-install -y -- tree\u{202e}")),
+        changed(&|act| act["rows"][0]["machine"] = json!(false)),
+        changed(&|act| act["rows"][0]["label"] = json!("Package")),
+        changed(&|act| act["title"] = json!("Remove software")),
+        changed(&|act| act["sentence"] = json!("Nothing happens.")),
+        changed(&|act| {
+            act["rows"].as_array_mut().unwrap().pop();
+        }),
+        changed(&|act| {
+            act["rows"].as_array_mut().unwrap().reverse();
+        }),
+        changed(&|act| *act = json!({"title": "1 act as root", "acts": [act.clone()]})),
+    ] {
+        let asked = ask_a_fulcrum_that_answers(&persons, Some(answer.clone()), true);
+        assert_eq!(asked.outcome, AskOutcome::MismatchedAct, "{answer}");
+    }
+
+    for answer in [
+        changed(&|act| act["rows"][0]["bold"] = json!(true)),
+        changed(&|act| *act = json!("Install software\nPackages: tree")),
+    ] {
+        let asked = ask_a_fulcrum_that_answers(&persons, Some(answer.clone()), true);
+        assert!(
+            matches!(asked.outcome, AskOutcome::FulcrumUnavailable(_)),
+            "{answer}: {:?}",
+            asked.outcome
+        );
     }
 }
 

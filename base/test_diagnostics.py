@@ -478,12 +478,13 @@ class Checks(unittest.TestCase):
 
     COPY = ('core core.sleep.812.1765300000\nno-terminal-rc 4\nasked 1\nrc 0\n'
             'said This act as root takes your password:\n'
-            'said action: diagnostics core\nsaid core: core.sleep.812.1765300000\nsaid program: sleep\n'
-            'said size: 380.0 KiB (389120 bytes)\n'
-            'said copy: /home/crowbar/.cache/crowbaros/cores/core.sleep.812.1765300000, which programs running as you can read, the Agent among them\n'
-            "said effect: a core holds what its program held: one of the shell, the unlock helper, "
-            "or the root helper may hold your password, and one of Lever, a harness, "
-            "or the keyring's daemon values from the keyring\n"
+            'said Copy a core dump\n'
+            "said Programs running as you can read the copy, the Agent among them. A core holds what its "
+            "program held: one of the shell, the unlock helper, or the root helper may hold your password, "
+            "and one of Lever, a harness, or the keyring's daemon values from the keyring.\n"
+            'said Core: core.sleep.812.1765300000\nsaid Program: sleep\n'
+            'said Size: 380.0 KiB (389120 bytes)\n'
+            'said Copy to: /home/crowbar/.cache/crowbaros/cores/core.sleep.812.1765300000\n'
             'said Password for crowbar:\n'
             'said Copied core.sleep.812.1765300000, which sleep dumped, to '
             '/home/crowbar/.cache/crowbaros/cores/core.sleep.812.1765300000 (389120 bytes).\n'
@@ -495,8 +496,10 @@ class Checks(unittest.TestCase):
         self.assertTrue(ok(self.COPY))
         self.assertFalse(ok(self.COPY.replace('no-terminal-rc 4', 'no-terminal-rc 0')))
         self.assertFalse(ok(self.COPY.replace('rc 0\n', 'rc 1\n')))
-        self.assertFalse(ok(self.COPY.replace("said effect: a core holds", "said effect: it holds")))
-        self.assertFalse(ok(self.COPY.replace('said program: sleep\n', '')))
+        self.assertFalse(ok(self.COPY.replace("said Programs running as you", "said Programs running as root")))
+        self.assertFalse(ok(self.COPY.replace('said Program: sleep\n', '')))
+        self.assertFalse(ok(self.COPY.replace('said Copy a core dump\n', 'said action: diagnostics core\n')))
+        self.assertFalse(ok(self.COPY.replace('said Core: core.sleep.812.1765300000\n', '')))
         self.assertFalse(ok(self.COPY.replace(f"copy {image.LAB_ACCOUNT['name']} 600", f"copy {image.LAB_ACCOUNT['name']} 644")))
         self.assertFalse(ok(self.COPY.replace(f"folder {image.LAB_ACCOUNT['name']} 700", 'folder root 755')))
         self.assertFalse(ok(self.COPY.replace('is ELF', 'is ')))

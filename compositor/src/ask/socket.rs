@@ -15,8 +15,9 @@ use crate::{
     connections::peer_uid,
     event_loop::{Readiness, Token},
     frames::{self, TooLong, Unread},
-    json::{Value, parse_object, quote},
+    json::{Value, parse_object_nested, quote},
     log,
+    model::ask_act::ASK_DEPTH,
 };
 
 impl State {
@@ -163,7 +164,7 @@ impl State {
     }
 
     fn handle_root_helper_request(&mut self, conn_id: u64, message: &str) -> Option<String> {
-        let request = match parse_object(message) {
+        let request = match parse_object_nested(message, ASK_DEPTH) {
             Ok(req) => req,
             Err(error) => return Some(error_reply(&format!("not a request: {error}"))),
         };
@@ -202,9 +203,9 @@ impl State {
                     }
                     _ => return Some(error_reply("ask requires caller \"person\" or \"thread\"")),
                 };
-                let act = match request.get("act") {
-                    Some(Value::String(s)) if !s.is_empty() && s.len() <= MAX_ACT_BYTES => s.clone(),
-                    _ => return Some(error_reply("ask requires a non-empty canonical act")),
+                let act = match Sent::read(request.get("act")) {
+                    Ok(act) => act,
+                    Err(error) => return Some(error_reply(&format!("ask requires an act: {error}"))),
                 };
                 if self.has_ask(conn_id, &id) {
                     return Some(error_reply("an ask with that id is already open"));
@@ -233,7 +234,7 @@ impl State {
                 let pending = PendingAsk {
                     conn_id,
                     id,
-                    act,
+                    act: AskAct::Sent(act),
                     caller,
                     own: None,
                 };
@@ -258,9 +259,9 @@ impl State {
                     Some(Value::String(s)) if !s.is_empty() && s.len() <= MAX_ID_BYTES => s.as_str(),
                     _ => return Some(error_reply("update requires a non-empty string id")),
                 };
-                let act = match request.get("act") {
-                    Some(Value::String(s)) if !s.is_empty() && s.len() <= MAX_ACT_BYTES => s.clone(),
-                    _ => return Some(error_reply("update requires a non-empty canonical act")),
+                let act = match Sent::read(request.get("act")) {
+                    Ok(act) => AskAct::Sent(act),
+                    Err(error) => return Some(error_reply(&format!("update requires an act: {error}"))),
                 };
                 if self.asks.shows(conn_id, id) {
                     self.reset_active_ask_dwell();

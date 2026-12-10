@@ -13,7 +13,7 @@
 use super::yolo::YoloRecord;
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
-    FulcrumAskReply, FulcrumAskRequest, FulcrumEvent, MAX_REPLY_FRAME, PROTOCOL_VERSION, YoloMode,
+    FULCRUM_ASK_VERSION, FulcrumAskReply, FulcrumAskRequest, FulcrumEvent, MAX_REPLY_FRAME, YoloMode,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -67,7 +67,7 @@ impl YoloLink {
             Ok(stream) => stream,
             Err(err) => return (format!("connect_failed:{err}"), false),
         };
-        if let Err(err) = fulcrum.handshake_before(PROTOCOL_VERSION, deadline) {
+        if let Err(err) = fulcrum.handshake_before(FULCRUM_ASK_VERSION, deadline) {
             return (format!("handshake_failed:{err}"), false);
         }
         (self.log)("op=yolo.link outcome=up");

@@ -7,6 +7,7 @@ use crate::{
     State,
     geometry::Rect,
     image::Image,
+    model::ask_act::Act,
     text::{TrustedFonts, sanitize_for_ask},
 };
 
@@ -134,10 +135,34 @@ impl State {
         let act_pad_x = 12;
         let act_pad_y = 10;
         let scrollbar_w = 12;
-        let header_h = 68;
+        let px = |logical: i32| -> i32 { ((i64::from(logical) * i64::from(scale_120) + 60) / 120) as i32 };
+        let logical = |physical: i32| -> i32 { ((physical as f32) / scale).ceil() as i32 };
+        let card_w_px = px(card_w).max(1);
+        let pad_x_px = px(pad_x);
+
+        let fonts = font_store.get_or_insert_with(TrustedFonts::load_system);
+        let title = fonts.shape(
+            &sanitize_for_ask(active.act.title()),
+            (18.0 * scale).max(12.0),
+            (24.0 * scale).max(16.0),
+            (card_w_px - pad_x_px * 2) as f32,
+            false,
+            Weight::BOLD,
+        );
+        let subtitle = fonts.shape(
+            &sanitize_for_ask(&asked_for(active.own.as_ref(), &active.caller)),
+            (12.0 * scale).max(10.0),
+            (16.0 * scale).max(12.0),
+            (card_w_px - pad_x_px * 2) as f32,
+            false,
+            Weight::SEMIBOLD,
+        );
+        let title_top = TITLE_TOP;
+        let subtitle_top = title_top + logical(title.height).max(TITLE_LINE) + 2;
+        let header_h = (subtitle_top + logical(subtitle.height).max(SUBTITLE_LINE) + 8).max(HEADER_MIN);
+
         // Measure wrapped hint height so narrow cards expand the footer instead of overlapping buttons.
         let hint_h = {
-            let fonts = font_store.get_or_insert_with(TrustedFonts::load_system);
             let width = ((card_w - pad_x * 2) as f32 * scale).max(1.0);
             [HINT_SCROLL, HINT_WAIT, HINT_READY]
                 .iter()
@@ -155,46 +180,30 @@ impl State {
                 .max()
                 .unwrap_or(HINT_LINE)
         };
-        let allow =
-            active.caller.is_thread() && active.own.is_none() && region.height >= MIN_THREAD_REGION.1 + ALLOW_ROW;
+        let footer_base = 84 + (hint_h - HINT_LINE).max(0);
+        let allow = active.caller.is_thread()
+            && active.own.is_none()
+            && region.height >= MIN_THREAD_REGION.1 + ALLOW_ROW
+            && header_h + MIN_ACT_BOX + footer_base + ALLOW_ROW <= max_card_h;
         let allow_row = if allow { ALLOW_ROW } else { 0 };
-        let footer_h = 84 + (hint_h - HINT_LINE).max(0) + allow_row;
+        let footer_h = footer_base + allow_row;
 
         let inner_w_no_bar = (card_w - pad_x * 2 - act_pad_x * 2).max(120);
         let inner_w_with_bar = (inner_w_no_bar - scrollbar_w).max(100);
-        let max_act_box_h = (max_card_h - header_h - footer_h).max(72);
+        let max_act_box_h = (max_card_h - header_h - footer_h).max(MIN_ACT_BOX);
 
-        let sanitized = sanitize_for_ask(&active.act);
-        let fonts = font_store.get_or_insert_with(TrustedFonts::load_system);
-        let mono_size = (13.0 * scale).max(10.0);
-        let mono_line = (19.0 * scale).max(14.0);
-
-        let shaped_no_bar = fonts.shape(
-            &sanitized,
-            mono_size,
-            mono_line,
-            inner_w_no_bar as f32 * scale,
-            true,
-            Weight::NORMAL,
-        );
-        let content_h_no_bar_logical = ((shaped_no_bar.height as f32) / scale).ceil() as i32;
+        let body_no_bar = layout_body(fonts, &active.act, px(inner_w_no_bar), scale);
+        let content_h_no_bar_logical = logical(body_no_bar.height);
         let needs_scroll = content_h_no_bar_logical + act_pad_y * 2 > max_act_box_h;
 
-        let (act_box_h, max_scroll, shaped_act) = if needs_scroll {
-            let shaped_bar = fonts.shape(
-                &sanitized,
-                mono_size,
-                mono_line,
-                inner_w_with_bar as f32 * scale,
-                true,
-                Weight::NORMAL,
-            );
-            let content_h_logical = ((shaped_bar.height as f32) / scale).ceil() as i32;
+        let (act_box_h, max_scroll, body) = if needs_scroll {
+            let body_bar = layout_body(fonts, &active.act, px(inner_w_with_bar), scale);
+            let content_h_logical = logical(body_bar.height);
             let viewport_h = (max_act_box_h - act_pad_y * 2).max(24);
-            (max_act_box_h, (content_h_logical - viewport_h).max(1), shaped_bar)
+            (max_act_box_h, (content_h_logical - viewport_h).max(1), body_bar)
         } else {
             let desired = (content_h_no_bar_logical + act_pad_y * 2).max(76);
-            (desired.min(max_act_box_h), 0, shaped_no_bar)
+            (desired.min(max_act_box_h), 0, body_no_bar)
         };
 
         let card_h = (header_h + act_box_h + footer_h).min(max_card_h);
@@ -228,36 +237,15 @@ impl State {
         let allow_w = 176.min(card_w - pad_x * 2);
         let allow_y = btn_y - 10 - ALLOW_BUTTON_H;
 
-        let px = |logical: i32| -> i32 { ((i64::from(logical) * i64::from(scale_120) + 60) / 120) as i32 };
-        let card_w_px = px(card_w).max(1);
-        let pad_x_px = px(pad_x);
         let no_w_px = px(no_w);
         let yes_w_px = px(yes_w);
-        let subtitle = ask_subtitle(active.own.as_ref(), &active.caller);
-        let title = match &active.own {
-            Some(OwnAsk::YoloMode(_)) => "Turn on YOLO mode",
-            Some(OwnAsk::RootAllowance { .. }) => "Let a thread act as root",
-            None => "Confirm root action",
-        };
         let allow_w_px = px(allow_w);
-        let subtitle_str = subtitle.as_str();
         let chrome = AskChrome {
-            title: fonts.shape(
-                title,
-                (18.0 * scale).max(12.0),
-                (24.0 * scale).max(16.0),
-                (card_w_px - pad_x_px * 2) as f32,
-                false,
-                Weight::BOLD,
-            ),
-            subtitle: fonts.shape(
-                subtitle_str,
-                (12.0 * scale).max(10.0),
-                (16.0 * scale).max(12.0),
-                (card_w_px - pad_x_px * 2) as f32,
-                false,
-                Weight::SEMIBOLD,
-            ),
+            title,
+            title_top,
+            subtitle,
+            subtitle_top,
+            header: header_h,
             hint_scroll: fonts.shape(
                 HINT_SCROLL,
                 (11.5 * scale).max(9.0),
@@ -336,7 +324,7 @@ impl State {
         active.act_box_desktop = act_box_desktop;
         active.hint_height = hint_h;
         active.scrollbar_rect_desktop = scrollbar_desktop;
-        active.shaped_act = Some(shaped_act);
+        active.body = Some(body);
         active.chrome = Some(chrome);
         active.yes_rect_desktop = Rect::new(card_desktop.x + yes_x, card_desktop.y + btn_y, yes_w, btn_h);
         active.no_rect_desktop = Rect::new(card_desktop.x + no_x, card_desktop.y + btn_y, no_w, btn_h);
@@ -405,24 +393,29 @@ impl State {
         let act_pad_x = px(12);
         let act_pad_y = px(10);
         let scrollbar_w = px(12);
-        let header_h = px(68);
 
         let fonts = font_store.get_or_insert_with(TrustedFonts::load_system);
 
         if let Some(chrome) = active.chrome.as_ref() {
+            let header = Rect::new(
+                pad_x,
+                border + stripe_h,
+                card_w - pad_x * 2,
+                px(chrome.header) - border - stripe_h,
+            );
             fonts.draw(
                 &mut image,
                 &chrome.title,
-                (pad_x, border + stripe_h + px(12)),
-                Rect::new(pad_x, border + stripe_h, card_w - pad_x * 2, header_h),
+                (pad_x, px(chrome.title_top)),
+                header,
                 0,
                 ASK_TITLE_TEXT,
             );
             fonts.draw(
                 &mut image,
                 &chrome.subtitle,
-                (pad_x, border + stripe_h + px(38)),
-                Rect::new(pad_x, border + stripe_h, card_w - pad_x * 2, header_h),
+                (pad_x, px(chrome.subtitle_top)),
+                header,
                 0,
                 ASK_SUBTITLE_TEXT,
             );
@@ -454,15 +447,22 @@ impl State {
             text_w,
             (act_box.height - act_pad_y * 2).max(1),
         );
-        if let Some(act_shaped) = active.shaped_act.as_ref() {
-            fonts.draw(
-                &mut image,
-                act_shaped,
-                (act_clip.x, act_clip.y),
-                act_clip,
-                px(active.scroll_y),
-                ASK_ACT_TEXT,
-            );
+        if let Some(body) = active.body.as_ref() {
+            for piece in &body.pieces {
+                let colour = match piece.face {
+                    AskFace::Heading => ASK_TITLE_TEXT,
+                    AskFace::Label => ASK_SUBTITLE_TEXT,
+                    AskFace::Words | AskFace::Machine => ASK_ACT_TEXT,
+                };
+                fonts.draw(
+                    &mut image,
+                    &piece.shaped,
+                    (act_clip.x + piece.x, act_clip.y + piece.y),
+                    act_clip,
+                    px(active.scroll_y),
+                    colour,
+                );
+            }
         }
 
         if active.max_scroll > 0 {
@@ -596,15 +596,6 @@ impl State {
     }
 }
 
-fn ask_subtitle(own: Option<&OwnAsk>, caller: &AskCaller) -> String {
-    match (own, caller) {
-        (Some(OwnAsk::YoloMode(_)), _) => "Asked for from the bar".to_string(),
-        (Some(OwnAsk::RootAllowance { .. }), _) => "Asked for from the Agent's surface".to_string(),
-        (None, AskCaller::Person) => "Requested by your desktop".to_string(),
-        (None, AskCaller::Thread(thread)) => format!("Requested by the Agent, in thread {thread}"),
-    }
-}
-
 fn draw_rect_border(image: &mut Image, rect: Rect, width: i32, colour: u32) {
     if rect.is_empty() || width <= 0 {
         return;
@@ -616,31 +607,158 @@ fn draw_rect_border(image: &mut Image, rect: Rect, width: i32, colour: u32) {
     image.fill(Rect::new(rect.x + rect.width - w, rect.y, w, rect.height), colour);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Where the title starts, in logical pixels from the card's top: under the
+/// border and the authority stripe.
+const TITLE_TOP: i32 = 18;
+/// The height of one line of the title, and of the line beneath it.
+const TITLE_LINE: i32 = 24;
+const SUBTITLE_LINE: i32 = 16;
+/// The least height of the head of the card.
+const HEADER_MIN: i32 = 68;
+/// The least height of the act box: one line of the act and its padding.
+/// Where the card has less room than that, the act scrolls within it.
+const MIN_ACT_BOX: i32 = 44;
+/// Below this width, in logical pixels, a row's label stacks above its
+/// value.
+const ROWS_SIDE_BY_SIDE: i32 = 300;
 
-    #[test]
-    fn each_ask_says_where_it_was_asked_for_from() {
-        let thread = AskCaller::Thread("t-0123456789ab".into());
-        assert_eq!(
-            ask_subtitle(Some(&OwnAsk::YoloMode(YoloDuration::OneHour)), &AskCaller::Person),
-            "Asked for from the bar"
-        );
-        assert_eq!(
-            ask_subtitle(
-                Some(&OwnAsk::RootAllowance {
-                    thread: "t-0123456789ab".into(),
-                    session: 1
-                }),
-                &AskCaller::Person
-            ),
-            "Asked for from the Agent's surface"
-        );
-        assert_eq!(ask_subtitle(None, &AskCaller::Person), "Requested by your desktop");
-        assert_eq!(
-            ask_subtitle(None, &thread),
-            "Requested by the Agent, in thread t-0123456789ab"
-        );
+/// The act laid out piece by piece, down the act box.
+struct Layout<'a> {
+    fonts: &'a mut TrustedFonts,
+    width: i32,
+    scale: f32,
+    y: i32,
+    pieces: Vec<BodyPiece>,
+}
+
+impl Layout<'_> {
+    fn px(&self, logical: f32) -> i32 {
+        (logical * self.scale).round() as i32
+    }
+
+    fn gap(&mut self, logical: f32) {
+        self.y += self.px(logical);
+    }
+
+    fn shape(&mut self, text: &str, face: AskFace, width: i32) -> crate::text::ShapedText {
+        let text = sanitize_for_ask(text);
+        let (size, mono, weight) = match face {
+            AskFace::Heading => (13.0, false, Weight::SEMIBOLD),
+            AskFace::Words => (13.0, false, Weight::NORMAL),
+            AskFace::Label => (12.5, false, Weight::SEMIBOLD),
+            AskFace::Machine => (13.0, true, Weight::NORMAL),
+        };
+        self.fonts.shape(
+            &text,
+            (size * self.scale).max(10.0),
+            (19.0 * self.scale).max(14.0),
+            width.max(1) as f32,
+            mono,
+            weight,
+        )
+    }
+
+    fn place(&mut self, x: i32, face: AskFace, shaped: crate::text::ShapedText) -> i32 {
+        let height = shaped.height;
+        self.pieces.push(BodyPiece {
+            x,
+            y: self.y,
+            face,
+            shaped,
+        });
+        height
+    }
+
+    /// A line of its own across the box, wrapped as it needs.
+    fn line(&mut self, text: &str, face: AskFace) {
+        let shaped = self.shape(text, face, self.width);
+        self.y += self.place(0, face, shaped);
+    }
+
+    /// An act's sentence and its rows: each label with its value beside it,
+    /// or above it on a narrow card.
+    fn act(&mut self, act: &Act) {
+        if let Some(sentence) = &act.sentence {
+            self.line(sentence, AskFace::Words);
+            self.gap(8.0);
+        }
+        let side_by_side = self.width >= self.px(ROWS_SIDE_BY_SIDE as f32);
+        let widest = if side_by_side {
+            act.rows
+                .iter()
+                .map(|row| self.shape(&row.label, AskFace::Label, i32::MAX / 2).width)
+                .max()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let column = (widest + self.px(12.0)).min(self.width * 2 / 5);
+        for row in &act.rows {
+            let face = if row.machine { AskFace::Machine } else { AskFace::Words };
+            if side_by_side {
+                let label = self.shape(&row.label, AskFace::Label, column - self.px(12.0));
+                let value = self.shape(&row.value, face, self.width - column);
+                let label_h = self.place(0, AskFace::Label, label);
+                let value_h = self.place(column, face, value);
+                self.y += label_h.max(value_h);
+            } else {
+                self.line(&row.label, AskFace::Label);
+                self.line(&row.value, face);
+            }
+            self.gap(6.0);
+        }
+    }
+}
+
+/// Lays `act` out for the act box, `width` physical pixels wide: every word
+/// in a slot of its own, escaped, in the face its slot sets. Text is never
+/// split to find a slot.
+fn layout_body(fonts: &mut TrustedFonts, act: &AskAct, width: i32, scale: f32) -> AskBody {
+    let mut layout = Layout {
+        fonts,
+        width,
+        scale,
+        y: 0,
+        pieces: Vec::new(),
+    };
+    match act {
+        AskAct::Sent(Sent::One(one)) => layout.act(one),
+        AskAct::Sent(Sent::Batch { acts, .. }) => {
+            for (number, one) in acts.iter().enumerate() {
+                if number > 0 {
+                    layout.gap(10.0);
+                }
+                layout.line(&format!("{}. {}", number + 1, one.title), AskFace::Heading);
+                layout.gap(4.0);
+                layout.act(one);
+            }
+        }
+        AskAct::Own(own) => {
+            layout.line(&own.sentence, AskFace::Words);
+            for section in &own.sections {
+                layout.gap(12.0);
+                layout.line(section.heading, AskFace::Heading);
+                layout.gap(2.0);
+                let list = section.lines.len() > 1;
+                for line in &section.lines {
+                    if list {
+                        layout.line(&format!("\u{2022} {line}"), AskFace::Words);
+                    } else {
+                        layout.line(line, AskFace::Words);
+                    }
+                    layout.gap(2.0);
+                }
+            }
+        }
+    }
+    let height = layout
+        .pieces
+        .iter()
+        .map(|piece| piece.y + piece.shaped.height)
+        .max()
+        .unwrap_or(0);
+    AskBody {
+        pieces: layout.pieces,
+        height,
     }
 }

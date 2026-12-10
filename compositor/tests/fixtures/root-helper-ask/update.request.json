@@ -1,5 +1,19 @@
 {
   "op": "update",
   "id": "rh-4242-1",
-  "act": "action: software install\npackages: tree ripgrep\ncommand: /usr/bin/xbps-install -y -- tree ripgrep"
+  "act": {
+    "title": "Install software",
+    "rows": [
+      {
+        "label": "Packages",
+        "value": "tree ripgrep",
+        "machine": true
+      },
+      {
+        "label": "Command",
+        "value": "/usr/bin/xbps-install -y -- tree ripgrep",
+        "machine": true
+      }
+    ]
+  }
 }

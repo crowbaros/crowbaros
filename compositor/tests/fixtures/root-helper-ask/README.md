@@ -4,7 +4,7 @@ Before the root helper acts as root, it asks Fulcrum, and Fulcrum draws the
 ask and sends back the person's answer
 ([ADR 0054](../../../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)).
 The root helper connects to the socket `--root-helper-socket` names, both ends
-state the version ([`frames/`](../frames/README.md)), and then each message is
+state version 2 ([`frames/`](../frames/README.md)), and then each message is
 one frame. These files are every message of that channel, written once.
 Fulcrum owns them: its reader and its writers are in
 [`src/ask/`](../../../src/ask/).
@@ -16,6 +16,7 @@ between the two where an op has more than one.
 | --- | --- | --- |
 | `ask`, the person's | [`ask.person.request.json`](ask.person.request.json) | The ask for an act the person's own program asked for. It names no thread |
 | `ask`, a thread's | [`ask.thread.request.json`](ask.thread.request.json) | The ask for an act a thread asked for, with the thread's ID |
+| `ask`, a batch | [`ask.batch.request.json`](ask.batch.request.json) | The ask for an ordered list of acts the person's own program asked for, behind one yes |
 | `update` | [`update.request.json`](update.request.json), [`update.reply.json`](update.reply.json) | Changes the act of the person's ask above while it is open. The root helper does not send it yet |
 | `cancel` | [`cancel.request.json`](cancel.request.json), [`cancel.reply.json`](cancel.reply.json) | Ends the person's ask above while it is open |
 | `yolo`, timed | [`yolo.timed.request.json`](yolo.timed.request.json), [`yolo.reply.json`](yolo.reply.json) | YOLO mode's record says it is on until `until`, a Unix time in whole seconds ([ADR 0073](../../../../docs/adr/0073-yolo-mode-grants-passwordless-sudo-for-a-time-or-until-turned-off.md)) |
@@ -23,8 +24,17 @@ between the two where an op has more than one.
 | `yolo`, off | [`yolo.off.request.json`](yolo.off.request.json), [`yolo.reply.json`](yolo.reply.json) | YOLO mode's record says it is off |
 | A refusal | [`error.reply.json`](error.reply.json) | What Fulcrum answers to a request it cannot carry out: here, a `cancel` for an ask that is not open. A peer reads `reply` and that `message` is text. The text is Fulcrum's to word |
 
+An ask's `act` is the words the card shows, which the root helper writes and
+Fulcrum draws in fixed slots ([ADR 0074](../../../../docs/adr/0074-the-root-helper-sends-an-act-in-its-own-words-and-every-ask-says-what-it-is.md)).
+One act is an object with a `title`, a `sentence` when it has one, and its
+`rows`. A row is a `label`, its `value`, and `machine`, which says whether
+the value is machine text, set in monospace, or words. A batch is an object
+with a `title` and its `acts`, in order, each one act as above. Nothing else
+is in an act: Fulcrum refuses a field it does not know.
+
 An `ask` gets no reply until it is answered. Its answer names the ask's `id`
-and carries back the `act` the person was shown, byte for byte:
+and carries back the `act` the person was shown, every word of it byte for
+byte:
 
 | Answer | File | When Fulcrum sends it |
 | --- | --- | --- |
@@ -68,8 +78,9 @@ sends a `yolo` request with what the record now says:
 | `yolo`, until off | [`yolo.until-off.event.json`](yolo.until-off.event.json) | The person turned YOLO mode on until they turn it off |
 | `yolo`, off | [`yolo.off.event.json`](yolo.off.event.json) | The person turned YOLO mode off, or its deadline came |
 
-The person's ask is `rh-4242-1` and the thread's is `rh-4242-2`, as the root
-helper numbers them: `rh-`, its process ID, and a count. The thread is
+The person's ask is `rh-4242-1`, the thread's is `rh-4242-2`, and the
+person's batch is `rh-4242-3`, as the root helper numbers them: `rh-`, its
+process ID, and a count. The thread is
 `t-0123456789ab`.
 
 ## The tests that read them
@@ -81,7 +92,7 @@ test compares parsed JSON, so the spacing here means nothing.
 | --- | --- | --- |
 | Fulcrum | `fulcrum_takes_and_answers_every_message_of_the_root_helpers_ask_channel`, in [`tests/suite/contract_ask.rs`](../../suite/contract_ask.rs) | Each request is taken and does what it names, each reply is what Fulcrum sends when the case in the tables above comes about, and each `yolo` event is what Fulcrum sends the keeper when the person turns YOLO mode on for a time, on until off, or off, and nothing else is sent it |
 | The root helper's messages | `fulcrum_ask_requests_and_replies_are_those_of_fulcrums_ask_contract`, in [`libs/crowbar-ipc/src/root_helper.rs`](../../../../libs/crowbar-ipc/src/root_helper.rs) | `FulcrumAskRequest` writes the `ask` and `cancel` requests, and `FulcrumAskReply` reads each reply as the answer it is. The `update` files are the only ones it leaves unread |
-| The root helper | `each_answer_of_fulcrums_ask_contract_is_the_outcome_it_stands_for` and `an_ask_whose_caller_went_is_cancelled_as_fulcrums_ask_contract_writes`, in [`base/helpers/src/root_helper/tests/fulcrum_contract.rs`](../../../../base/helpers/src/root_helper/tests/fulcrum_contract.rs) | `ask_fulcrum_on_socket` sends each `ask` and the `cancel`, under the ID it numbers them by, and takes each answer, with that ID, as the outcome it stands for. The root helper's end also reads the `yolo` requests, as what it sends for each record, and the `yolo` events, as what it records |
+| The root helper | `the_root_helper_words_each_act_as_fulcrums_ask_contract_writes_it`, `each_answer_of_fulcrums_ask_contract_is_the_outcome_it_stands_for`, and `an_ask_whose_caller_went_is_cancelled_as_fulcrums_ask_contract_writes`, in [`base/helpers/src/root_helper/tests/fulcrum_contract.rs`](../../../../base/helpers/src/root_helper/tests/fulcrum_contract.rs) | The root helper words installing `tree`, and a batch of that and restarting the machine, as the person's ask and the batch hold them. `ask_fulcrum_on_socket` sends each `ask` and the `cancel`, under the ID it numbers them by, and takes each answer, with that ID, as the outcome it stands for. The root helper's end also reads the `yolo` requests, as what it sends for each record, and the `yolo` events, as what it records |
 
 A field renamed at one end fails that end's test. Renamed here to match, it
 fails the tests at the other end. Fulcrum's test fails when a file is here

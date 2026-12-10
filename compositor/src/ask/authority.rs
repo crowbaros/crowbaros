@@ -43,7 +43,7 @@ impl State {
 
     /// Raises an ask of Fulcrum's own, drawn at once as the person's own ask
     /// is. A thread's ask that shows waits again behind it.
-    fn raise_own_ask(&mut self, own: OwnAsk, id: &str, act: String) -> Result<(), String> {
+    fn raise_own_ask(&mut self, own: OwnAsk, id: &str, act: AskAct) -> Result<(), String> {
         if self.locked() {
             return Err("cannot ask while the desktop is locked".into());
         }
@@ -74,7 +74,11 @@ impl State {
             return Ok(());
         }
         log::info!("YOLO mode asks for the person's yes");
-        self.raise_own_ask(OwnAsk::YoloMode(duration), OWN_YOLO_ID, yolo_act(duration))
+        self.raise_own_ask(
+            OwnAsk::YoloMode(duration),
+            OWN_YOLO_ID,
+            AskAct::Own(yolo_words(duration)),
+        )
     }
 
     /// Raises Fulcrum's ask to give `thread` a root allowance, while Lever is
@@ -99,7 +103,7 @@ impl State {
                 session,
             },
             OWN_ALLOWANCE_ID,
-            root_allowance_act(thread),
+            AskAct::Own(root_allowance_words(thread)),
         )
     }
 
@@ -124,8 +128,11 @@ impl State {
     /// `passes` names, as though it had come now.
     fn answer_waiting_asks(&mut self, passes: impl Fn(&AskCaller) -> bool, reason: &str) {
         for ask in self.asks.take_waiting_asks(passes) {
+            let Some(act) = ask.act.sent() else {
+                continue;
+            };
             log::info!("a waiting act as root passes with no ask id={} by={reason}", ask.id);
-            let reply = decision_reply(&ask.id, "yes", Some(reason), &ask.act);
+            let reply = decision_reply(&ask.id, "yes", Some(reason), act);
             self.send_root_helper(ask.conn_id, &reply);
             if !self.flush_root_helper(ask.conn_id) {
                 self.close_root_helper(ask.conn_id);

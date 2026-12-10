@@ -1,8 +1,6 @@
-use super::super::acts::{
-    PowerAct, ResolvedAct, ResolvedPlan, SERVICE_ACT_DEADLINE, ServiceAct, SnapshotAct, SoftwareAct,
-};
+use super::super::acts::{PowerAct, ResolvedAct, SERVICE_ACT_DEADLINE, ServiceAct, SnapshotAct, SoftwareAct};
 use super::super::exec::{StderrScanner, Utf8ChunkDecoder, failure_detail, run_root_act, run_root_act_within};
-use crowbar_ipc::root_helper::{MAX_COMMAND_ARGS, RootAct, RootErrorCode};
+use crowbar_ipc::root_helper::{ActRow, MAX_COMMAND_ARGS, RootAct, RootErrorCode};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -22,8 +20,11 @@ fn a_root_command_resolves_its_program_and_shows_each_argument_exactly() {
     assert_eq!(args, &vec!["two words".to_string(), "it's".into(), "--flag=x".into()]);
     assert_eq!(cwd, "/");
     assert_eq!(
-        ResolvedPlan::Single(resolved.clone()).canonical_act_text(),
-        format!("command: {program} 'two words' 'it'\\''s' --flag=x\nin: /")
+        resolved.words().rows,
+        [
+            ActRow::machine("Command", format!("{program} 'two words' 'it'\\''s' --flag=x")),
+            ActRow::machine("In", "/"),
+        ]
     );
 
     let forged = ResolvedAct::resolve(
@@ -38,11 +39,12 @@ fn a_root_command_resolves_its_program_and_shows_each_argument_exactly() {
         &|| false,
     )
     .unwrap();
-    let text = ResolvedPlan::Single(forged).canonical_act_text();
-    assert_eq!(text.lines().count(), 2, "{text}");
-    assert!(text.contains("$'x\\naction: software update'"), "{text}");
-    assert!(text.contains("$'a\\tb\\\\n'"), "{text}");
-    assert!(!text.contains('\t'), "{text}");
+    let rows = forged.words().rows;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let command = &rows[0].value;
+    assert!(command.contains("$'x\\naction: software update'"), "{command}");
+    assert!(command.contains("$'a\\tb\\\\n'"), "{command}");
+    assert!(!command.contains('\t') && !command.contains('\n'), "{command}");
 
     assert!(
         ResolvedAct::resolve(
@@ -288,16 +290,8 @@ fn power_and_snapshot_acts_show_what_they_do_and_power_runs_voids_own_commands()
         ResolvedAct::Power(PowerAct::Sleep).command_spec(),
         Some(("/usr/bin/zzz".to_string(), Vec::new()))
     );
-    assert_eq!(
-        ResolvedPlan::Single(ResolvedAct::Power(PowerAct::Sleep)).canonical_act_text(),
-        "action: power sleep\neffect: the desktop locks and the machine sleeps\ncommand: /usr/bin/zzz"
-    );
     let restore = ResolvedAct::Snapshots(SnapshotAct::Restore { label: "before".into() });
     assert_eq!(restore.command_spec(), None);
-    assert_eq!(
-        ResolvedPlan::Single(restore).canonical_act_text(),
-        "action: snapshots restore\nlabel: before\neffect: the system files return to this snapshot at the next boot; home stays as it is"
-    );
 }
 
 #[test]
