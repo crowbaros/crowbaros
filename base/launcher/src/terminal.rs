@@ -44,13 +44,27 @@ pub(super) fn entry(places: &Places, path: &str) -> Result<PathBuf, String> {
         runs,
     );
     let system_entries = actions_apps::discover_system_in(&places.system_applications, &locale, runs);
-    let installed = actions_apps::merge_entries(&personal_entries, system_entries, &locale);
-    let personal_mimeapps =
-        actions_apps::read_personal_entry_text(&places.home, Path::new(actions_apps::PERSONAL_MIMEAPPS), places.uid);
+    let installed = actions_apps::merge_entries(&personal_entries, system_entries.clone(), &locale);
+    let personal_mimeapps = personal_mimeapps(places);
     let system_mimeapps = std::fs::read_to_string(&places.system_mimeapps).ok();
     actions_apps::default_terminal(personal_mimeapps.as_deref(), system_mimeapps.as_deref(), &installed)
+        .or_else(|| actions_apps::default_terminal(None, None, &system_entries))
         .map(|entry| entry.path.clone())
         .ok_or_else(|| "No terminal is installed".into())
+}
+
+/// The person's `mimeapps.list`, if it is a regular file of theirs with no
+/// link along its path.
+fn personal_mimeapps(places: &Places) -> Option<String> {
+    let relative = Path::new(actions_apps::PERSONAL_MIMEAPPS);
+    let text = actions_apps::read_personal_entry_text(&places.home, relative, places.uid);
+    if text.is_none() && std::fs::symlink_metadata(places.home.join(relative)).is_ok() {
+        eprintln!(
+            "crowbar-launcher: ~/{} is not a regular file of the person's own, so the default terminal is not read from it",
+            actions_apps::PERSONAL_MIMEAPPS
+        );
+    }
+    text
 }
 
 #[cfg(test)]
@@ -149,6 +163,35 @@ mod tests {
         std::fs::write(&mine, "[Desktop Entry]\nType=Application\nName=Mine\nExec=mine\n").unwrap();
         machine.choose("my-terminal.desktop");
         assert_eq!(entry(&machine.places(), "/usr/bin"), Ok(mine));
+    }
+
+    #[test]
+    fn a_mimeapps_list_that_is_a_link_is_not_read() {
+        let machine = Machine::new();
+        machine.install(GHOSTTY, "Ghostty");
+        let elsewhere = machine.system.path().join("elsewhere.list");
+        std::fs::write(
+            &elsewhere,
+            format!("[Default Applications]\n{}={GHOSTTY}\n", actions_apps::TERMINAL_HANDLER),
+        )
+        .unwrap();
+        let config = machine.home.path().join(".config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, config.join("mimeapps.list")).unwrap();
+        assert_eq!(entry(&machine.places(), "/usr/bin"), Ok(machine.foot()));
+    }
+
+    #[test]
+    fn foot_hidden_from_the_launcher_is_still_the_fallback() {
+        let machine = Machine::new();
+        let apps = machine.home.path().join(actions_apps::PERSONAL_APPLICATIONS);
+        std::fs::create_dir_all(&apps).unwrap();
+        std::fs::write(
+            apps.join(actions_apps::FALLBACK_TERMINAL),
+            "[Desktop Entry]\nType=Application\nName=Foot\nExec=foot\nHidden=true\n",
+        )
+        .unwrap();
+        assert_eq!(entry(&machine.places(), "/usr/bin"), Ok(machine.foot()));
     }
 
     #[test]

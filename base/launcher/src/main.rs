@@ -1651,6 +1651,7 @@ mod tests {
             json!({"op": "dock_pins"}),
             json!({"op": "save_dock_pins", "pins": []}),
             json!({"op": "launcher_entries"}),
+            json!({"op": "open_terminal"}),
             json!({"op": "power", "action": "reboot"}),
             json!({"op": "apply_theme", "id": "nord"}),
             json!({"op": "launch", "desktop": entry, "extra": true}),

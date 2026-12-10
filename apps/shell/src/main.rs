@@ -94,6 +94,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Screenshot => screenshot::start(model, cx),
             Event::Toggle => launcher::toggle(model.clone(), cx),
             Event::Terminal => {
+                close_active_popover(model, cx);
                 let (launcher, compositor, tx) = {
                     let m = model.read(cx);
                     (m.launcher_client.clone(), m.compositor.clone(), m.tx.carrying())

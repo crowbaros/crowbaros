@@ -248,7 +248,7 @@ pub enum Request {
         args: Vec<String>,
     },
     /// Start the person's default terminal: the app their `mimeapps.list`
-    /// names for [`TERMINAL_HANDLER`], or [`FALLBACK_TERMINAL`] when it names
+    /// names for `x-scheme-handler/terminal`, or `foot.desktop` when it names
     /// none that is installed. Replies with [`Done`].
     OpenTerminal {},
     /// Save a screenshot in the person's home. The PNG follows the request

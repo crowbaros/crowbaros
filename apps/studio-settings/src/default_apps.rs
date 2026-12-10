@@ -302,7 +302,7 @@ impl DefaultAppsPaths {
         desktop_dirs.push(PathBuf::from("/usr/share/applications"));
         Self {
             user_mimeapps: user_mimeapps_path().ok(),
-            system_mimeapps: PathBuf::from("/etc/xdg/mimeapps.list"),
+            system_mimeapps: PathBuf::from(crowbar_actions::apps::SYSTEM_MIMEAPPS),
             desktop_dirs,
         }
     }
