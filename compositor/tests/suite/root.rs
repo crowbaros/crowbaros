@@ -572,3 +572,83 @@ fn a_threads_ask_on_a_short_surface_keeps_let_this_thread_act_as_root_clear_of_t
         "{allow:?}"
     );
 }
+
+#[test]
+fn a_thread_is_named_by_its_title_and_its_id_and_a_new_title_starts_the_wait_afresh() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut control = Control::connect(&compositor);
+    let _lever = compositor.lever_wayland();
+    let _shell = open_drawer(&compositor);
+    let title = |thread: &str, title: &str| format!(r#"{{"op":"thread_title","thread":"{thread}","title":"{title}"}}"#);
+
+    let refused = control_reply(&mut control, &title("t 1", "Tidy"));
+    assert!(refused.contains("thread's ID"), "{refused}");
+    let refused = control_reply(&mut control, &title(THREAD, &"a".repeat(81)));
+    assert!(refused.contains("at most 80"), "{refused}");
+    assert_eq!(
+        control_reply(&mut control, &title(THREAD, "Set up  the \u{201c}printer\u{201d}")),
+        r#"{"reply":"ok"}"#
+    );
+
+    let mut rh = RootHelperClient::connect(&socket);
+    send_thread_ask(&mut rh, "t-ask", THREAD, THREAD_ACT);
+    let shown = wait_for_ask(&compositor);
+    assert_eq!(
+        shown.asked_for,
+        format!("Asked for by the Agent, in thread \u{201c}Set up the \"printer\"\u{201d} \u{b7} {THREAD}")
+    );
+    wait_for_ask_ready(&compositor);
+    assert_eq!(
+        control_reply(&mut control, &title(THREAD, "Print a test page")),
+        r#"{"reply":"ok"}"#
+    );
+    let renamed = compositor.with(|s| s.ask_test_state().unwrap());
+    assert_eq!(
+        renamed.asked_for,
+        format!("Asked for by the Agent, in thread \u{201c}Print a test page\u{201d} \u{b7} {THREAD}")
+    );
+    assert!(!renamed.ready, "the card changed, so its wait starts afresh");
+    assert_eq!(
+        control_reply(&mut control, &title(OTHER_THREAD, "Something else")),
+        r#"{"reply":"ok"}"#
+    );
+    wait_for_ask_ready(&compositor);
+    assert_eq!(
+        control_reply(&mut control, &title(OTHER_THREAD, "Something new")),
+        r#"{"reply":"ok"}"#
+    );
+    assert!(
+        compositor.with(|s| s.ask_test_state().unwrap().ready),
+        "another thread's title leaves this ask as it is"
+    );
+    click_rect(&compositor, shown.no_rect, InputSource::Human);
+    assert!(rh.recv().contains(r#""decision":"no""#));
+    wait_for_no_ask(&compositor);
+
+    press_on_drawer(&compositor);
+    assert_eq!(
+        control_reply(
+            &mut control,
+            &format!(r#"{{"op":"ask_root_allowance","thread":"{THREAD}"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let allowance = wait_for_ask(&compositor);
+    assert_eq!(
+        allowance.title,
+        "Let thread \u{201c}Print a test page\u{201d} act as root"
+    );
+    assert!(
+        allowance
+            .body
+            .iter()
+            .any(|(_, words)| words.contains(&format!("thread {THREAD} acts as root"))),
+        "{:?}",
+        allowance.body
+    );
+    assert_eq!(control_reply(&mut control, &title(THREAD, "")), r#"{"reply":"ok"}"#);
+    assert_eq!(
+        compositor.with(|s| s.ask_test_state().unwrap().title),
+        format!("Let thread {THREAD} act as root")
+    );
+}

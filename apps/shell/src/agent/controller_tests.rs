@@ -3706,7 +3706,10 @@ fn the_threads_root_allowance_control_acts_on_the_thread_in_front() {
     assert!(!ctrl.state().thread_has_root_allowance());
     assert_eq!(
         ctrl.handle_intent(AgentIntent::SwitchRootAllowance(true)),
-        vec![AgentEffect::Root(RootOp::AskRootAllowance("t-1".into()))]
+        vec![
+            AgentEffect::Root(RootOp::ThreadTitle("t-1".into(), "Install the tools".into())),
+            AgentEffect::Root(RootOp::AskRootAllowance("t-1".into())),
+        ]
     );
     let _ = ctrl.handle_intent(AgentIntent::RootState {
         yolo: false,
@@ -7071,4 +7074,50 @@ fn pending_intake_from_sent_draft_lands_on_resulting_thread() {
         notice: None,
     });
     assert!(ctrl.render_snapshot().staged_images.is_empty());
+}
+
+fn titled_threads(titles: &[(&str, &str)]) -> AgentEvent {
+    AgentEvent::Threads {
+        threads: titles
+            .iter()
+            .map(|(thread, title)| listed_thread(thread, title, "/home/person"))
+            .collect(),
+        finished: false,
+    }
+}
+
+#[test]
+fn fulcrum_is_told_the_title_of_each_thread_whose_ask_waits_once_and_again_when_it_changes() {
+    use super::controller::RootOp;
+    let titles = |effects: Vec<AgentEffect>| -> Vec<(String, String)> {
+        effects
+            .into_iter()
+            .filter_map(|effect| match effect {
+                AgentEffect::Root(RootOp::ThreadTitle(thread, title)) => Some((thread, title)),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut ctrl = connected_controller();
+    assert!(titles(ctrl.handle_event(titled_threads(&[("t-1", "Set up the printer"), ("t-2", "Tidy")]))).is_empty());
+
+    assert_eq!(
+        titles(ctrl.handle_intent(AgentIntent::AsksWaiting(vec!["t-1".into()]))),
+        [("t-1".to_string(), "Set up the printer".to_string())]
+    );
+    assert!(titles(ctrl.handle_event(titled_threads(&[("t-1", "Set up the printer"), ("t-2", "Tidy")]))).is_empty());
+    assert_eq!(
+        titles(ctrl.handle_event(titled_threads(&[("t-1", "Print a test page"), ("t-2", "Tidy up")]))),
+        [("t-1".to_string(), "Print a test page".to_string())]
+    );
+    assert_eq!(
+        titles(ctrl.handle_intent(AgentIntent::AsksWaiting(vec!["t-1".into(), "t-3".into()]))),
+        [("t-1".to_string(), "Print a test page".to_string())],
+        "Fulcrum is told again with each word of the asks waiting, and of no thread without a title"
+    );
+    assert_eq!(
+        titles(ctrl.handle_event(titled_threads(&[("t-1", "  ")]))),
+        [("t-1".to_string(), String::new())],
+        "a title gone is told as none"
+    );
 }

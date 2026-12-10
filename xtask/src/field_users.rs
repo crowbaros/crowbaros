@@ -138,6 +138,7 @@ pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[
     ("apps/shell/src/agent/controller", "AgentController", "state", "snapshot"),
     ("apps/shell/src/agent/controller", "AgentController", "stop_unconfirmed", "fulcrum"),
     ("apps/shell/src/agent/controller", "AgentController", "stop_unconfirmed", "send"),
+    ("apps/shell/src/agent/controller", "AgentController", "told_titles", "fulcrum"),
     ("apps/shell/src/agent/controller", "AgentController", "unfolded", "actions"),
     ("apps/shell/src/agent/controller", "AgentController", "unfolded", "handle"),
     ("apps/shell/src/agent/controller", "AgentController", "unfolded", "snapshot"),

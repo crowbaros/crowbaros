@@ -109,6 +109,10 @@ impl State {
     pub(super) fn rebuild_active_ask_layout_and_render(&mut self) {
         let output_info = self.active_ask_output_info();
         let waiting = self.asks.person_asks_waiting() + self.asks.thread_asks_waiting();
+        let thread_title = match self.asks.active().map(|active| &active.caller) {
+            Some(AskCaller::Thread(thread)) => self.asks.thread_title(thread).map(str::to_owned),
+            _ => None,
+        };
         let (active, font_store) = self.asks.active_and_font_store();
         let Some(active) = active else {
             return;
@@ -131,7 +135,7 @@ impl State {
             scale: f32::from(info.scale_120 as u16) / 120.0,
             machine: machine_words(active),
         };
-        let card = lay_out_card(&mut shaper, active, info.region, waiting);
+        let card = lay_out_card(&mut shaper, active, info.region, waiting, thread_title.as_deref());
         let region = info.region;
         let (card_w, card_h) = (card.width, card.height);
         let local_x = region.x + ((region.width - card_w) / 2).max(0);
@@ -333,7 +337,13 @@ fn machine_words(active: &ActiveAsk) -> Vec<String> {
     words
 }
 
-fn lay_out_card(shaper: &mut Shaper, active: &ActiveAsk, region: Rect, waiting: usize) -> Card {
+fn lay_out_card(
+    shaper: &mut Shaper,
+    active: &ActiveAsk,
+    region: Rect,
+    waiting: usize,
+    thread_title: Option<&str>,
+) -> Card {
     let thread = active.caller.is_thread();
     let margin = if region.width < look::NARROW_REGION {
         look::NARROW_MARGIN
@@ -395,7 +405,7 @@ fn lay_out_card(shaper: &mut Shaper, active: &ActiveAsk, region: Rect, waiting: 
         _ => inner,
     };
     let asked = shaper.text(
-        &asked_for(active.own.as_ref(), &active.caller),
+        &asked_for(active.own.as_ref(), &active.caller, thread_title),
         AskFace::AskedFor,
         asked_type,
         asked_width,

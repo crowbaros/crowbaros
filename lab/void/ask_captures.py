@@ -537,8 +537,24 @@ def capture(out, shot, scale, name):
         capture_narrowest(out, name, scale)
 
 
+TITLES = {
+    THREAD: "Set up code search",
+    "t-5c1a2e7b9d00": "Add fast code search to the dev setup",
+}
+
+
+def title_threads():
+    """Tells Fulcrum the threads' titles, as the shell does for threads
+    Lever lists: the guest runs no harness, so it lists none."""
+    for thread, title in TITLES.items():
+        reply = shell_control({"op": "thread_title", "thread": thread, "title": title})
+        if '"ok"' not in reply:
+            raise SystemExit(f"Fulcrum took no title for {thread}: {reply}")
+
+
 def capture_all(out, only=None):
     out.mkdir(parents=True, exist_ok=True)
+    title_threads()
     for scale, desktop, shots in VARIANTS:
         wanted = [shot for shot in shots if only is None or shot in only]
         if not wanted:

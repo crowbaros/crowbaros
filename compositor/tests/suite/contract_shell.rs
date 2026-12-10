@@ -351,6 +351,11 @@ fn asks_and_acts_as_root(contract: &mut Contract) {
         r#"{{"op":"ask","id":"rh-4242-2","caller":"thread","thread":"{THREAD}","act":{{"title":"Run a command as root","rows":[{{"label":"Command","value":"/usr/bin/true","machine":true}},{{"label":"In","value":"/","machine":true}}]}}}}"#
     ));
     contract.assert_event("asks", &event(&mut control, "asks"));
+    answered(contract, &mut control, "thread_title");
+    assert_eq!(
+        wait_for_ask(&desk.compositor).asked_for,
+        format!("Asked for by the Agent, in thread \u{201c}Set up the printer\u{201d} \u{b7} {THREAD}")
+    );
     helper.send(r#"{"op":"cancel","id":"rh-4242-2"}"#);
     assert_eq!(helper.recv(), OK);
     wait_for_no_ask(&desk.compositor);

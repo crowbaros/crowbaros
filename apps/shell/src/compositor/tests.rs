@@ -761,6 +761,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
         compositor.yolo_mode_off().unwrap();
         compositor.ask_root_allowance("t-1").unwrap();
         compositor.end_root_allowance("t-1").unwrap();
+        compositor.thread_title("t-1", "Tidy").unwrap();
         compositor.outputs().unwrap();
         compositor.input_config().unwrap();
         compositor.power_config().unwrap();
@@ -827,6 +828,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
             r#"{"op":"yolo_mode_off"}"#,
             r#"{"op":"ask_root_allowance","thread":"t-1"}"#,
             r#"{"op":"end_root_allowance","thread":"t-1"}"#,
+            r#"{"op":"thread_title","thread":"t-1","title":"Tidy"}"#,
             r#"{"op":"outputs"}"#,
             r#"{"op":"input_config"}"#,
             r#"{"op":"power_config"}"#,
@@ -1180,7 +1182,7 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
     );
     covered.insert("error.reply.json".to_string());
 
-    let ack_cases: [(&str, ReplyCall); 24] = [
+    let ack_cases: [(&str, ReplyCall); 25] = [
         ("ask_root_allowance.reply.json", |c| {
             c.ask_root_allowance("t-0123456789ab").map(|()| String::new())
         }),
@@ -1237,6 +1239,10 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
             c.show_agent_workspace("t-1").map(|()| String::new())
         }),
         ("stop_agent.reply.json", |c| c.stop_agent().map(|()| String::new())),
+        ("thread_title.reply.json", |c| {
+            c.thread_title("t-0123456789ab", "Set up the printer")
+                .map(|()| String::new())
+        }),
         ("unfocus_agent.reply.json", |c| {
             c.agent_keyboard(false).map(|()| String::new())
         }),

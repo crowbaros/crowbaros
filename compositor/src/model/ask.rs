@@ -188,6 +188,9 @@ pub(crate) struct ActiveAsk {
     pub(crate) serial: u64,
 }
 
+/// The most threads' titles Fulcrum keeps.
+pub(crate) const MAX_THREAD_TITLES: usize = 64;
+
 /// Maximum queued outbound bytes per root helper connection.
 pub const MAX_ASK_PENDING: usize = 2 * 1024 * 1024;
 
@@ -210,6 +213,8 @@ pub(crate) struct Asks {
     fonts: Option<TrustedFonts>,
     /// The threads that hold a root allowance, in Fulcrum's memory alone.
     root_allowances: std::collections::BTreeSet<String>,
+    /// Threads' titles as the shell last told them, the newest last.
+    thread_titles: VecDeque<(String, String)>,
 }
 
 impl Asks {
@@ -422,6 +427,47 @@ impl Asks {
 
     pub(crate) fn any_root_allowance(&self) -> bool {
         !self.root_allowances.is_empty()
+    }
+
+    /// `thread`'s title as the shell last told it.
+    pub(crate) fn thread_title(&self, thread: &str) -> Option<&str> {
+        self.thread_titles
+            .iter()
+            .find(|(named, _)| named == thread)
+            .map(|(_, title)| title.as_str())
+    }
+
+    /// Keeps `title` as `thread`'s, or forgets the thread's title when
+    /// `title` is empty, keeping no more than [`MAX_THREAD_TITLES`]. Whether
+    /// the thread's title changed.
+    pub(crate) fn set_thread_title(&mut self, thread: &str, title: &str) -> bool {
+        let changed = self.thread_title(thread) != Some(title).filter(|title| !title.is_empty());
+        self.thread_titles.retain(|(named, _)| named != thread);
+        if !title.is_empty() {
+            if self.thread_titles.len() >= MAX_THREAD_TITLES {
+                self.thread_titles.pop_front();
+            }
+            self.thread_titles.push_back((thread.to_string(), title.to_string()));
+        }
+        changed
+    }
+
+    /// Gives every ask for `thread`'s root allowance, the one that shows and
+    /// those waiting, the act `act`. Whether the one that shows is one.
+    pub(crate) fn reword_root_allowance(&mut self, thread: &str, act: &AskAct) -> bool {
+        let is_for = |own: &Option<OwnAsk>| matches!(own, Some(OwnAsk::RootAllowance { thread: t, .. }) if t == thread);
+        for pending in &mut self.queue {
+            if is_for(&pending.own) {
+                pending.act = act.clone();
+            }
+        }
+        match self.active.as_mut() {
+            Some(active) if is_for(&active.own) => {
+                active.act = act.clone();
+                true
+            }
+            _ => false,
+        }
     }
 
     pub(crate) fn give_root_allowance(&mut self, thread: String) {

@@ -232,6 +232,7 @@ impl AgentController {
         } else if (changed || notify_drawer) && self.drawer_up {
             effects.push(AgentEffect::NotifyDrawer);
         }
+        self.tell_thread_titles(None, &mut effects);
 
         effects
     }
@@ -471,7 +472,10 @@ impl AgentController {
                 self.apply_shares_state(allowances, active_uses, active_streams, stopped, &mut effects);
             }
             AgentIntent::AsksWaiting(threads) => {
-                if self.state.set_ask_threads(threads) {
+                self.forget_told_titles();
+                let changed = self.state.set_ask_threads(threads);
+                self.tell_thread_titles(None, &mut effects);
+                if changed {
                     effects.push(AgentEffect::SyncMarkOverlay);
                     effects.push(AgentEffect::NotifyMarkOverlay);
                     effects.push(AgentEffect::RefreshWindows);
@@ -502,6 +506,9 @@ impl AgentController {
             }
             AgentIntent::SwitchRootAllowance(on) => {
                 if let Some(thread) = self.state.thread().map(str::to_string) {
+                    if on {
+                        self.tell_thread_titles(Some(&thread), &mut effects);
+                    }
                     effects.push(AgentEffect::Root(if on {
                         RootOp::AskRootAllowance(thread)
                     } else {

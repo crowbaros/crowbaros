@@ -70,6 +70,8 @@ pub(crate) struct AgentController {
     /// not clear the stop.
     stop_unconfirmed: bool,
     was_choosing: bool,
+    /// The title Fulcrum was last told of each thread its asks name.
+    told_titles: std::collections::HashMap<String, String>,
 }
 
 impl AgentController {
@@ -91,6 +93,7 @@ impl AgentController {
             unfolded: Unfolded::new(),
             stop_unconfirmed: false,
             was_choosing,
+            told_titles: std::collections::HashMap::new(),
         }
     }
 

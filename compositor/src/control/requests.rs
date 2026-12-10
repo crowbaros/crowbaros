@@ -82,6 +82,14 @@ impl State {
                     .map_err(str::to_string),
                 _ => Err("thread must be a thread's ID".to_string()),
             }),
+            "thread_title" => only(&["thread", "title"], &request).and_then(|()| {
+                match (request.get("thread"), request.get("title")) {
+                    (Some(Value::String(thread)), Some(Value::String(title))) => {
+                        self.set_thread_title(thread, title).map(|()| ok_reply())
+                    }
+                    _ => Err("thread_title takes a thread's ID and its title".to_string()),
+                }
+            }),
             "move_window" => only(&["id", "workspace"], &request).and_then(|()| {
                 let surface = self.control_window_argument(&request)?;
                 match request.get("workspace") {

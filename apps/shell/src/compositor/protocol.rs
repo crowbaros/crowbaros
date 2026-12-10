@@ -923,6 +923,10 @@ pub(super) enum ControlRequest<'a> {
     EndRootAllowance {
         thread: &'a str,
     },
+    ThreadTitle {
+        thread: &'a str,
+        title: &'a str,
+    },
     /// A request of the settings bridge, which this channel carries under
     /// the names `crowbar_protocol::settings_bridge` gives it.
     #[serde(untagged)]
@@ -1015,6 +1019,9 @@ pub(crate) trait Adapter: Send + Sync {
     fn ask_root_allowance(&self, thread: &str) -> Result<()>;
     /// Ends `thread`'s root allowance, with no ask.
     fn end_root_allowance(&self, thread: &str) -> Result<()>;
+    /// Tells Fulcrum `thread`'s title, for the asks that name the thread;
+    /// an empty `title` says it has none.
+    fn thread_title(&self, thread: &str, title: &str) -> Result<()>;
 }
 
 /// One event the compositor sent, passed on to the interface.

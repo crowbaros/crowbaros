@@ -291,10 +291,14 @@ pub(crate) fn yolo_words(duration: YoloDuration) -> OwnWords {
 }
 
 /// What a yes to a root allowance for `thread` lets it do, as Fulcrum's own
-/// ask shows it.
-pub(crate) fn root_allowance_words(thread: &str) -> OwnWords {
+/// ask shows it, its title naming the thread by `title` where the shell has
+/// told it one, and by its ID where not.
+pub(crate) fn root_allowance_words(thread: &str, title: Option<&str>) -> OwnWords {
     OwnWords {
-        title: format!("Let thread {thread} act as root"),
+        title: match title {
+            Some(title) => format!("Let thread \u{201c}{title}\u{201d} act as root"),
+            None => format!("Let thread {thread} act as root"),
+        },
         sentence: format!(
             "A root allowance for this one thread. While it is on, thread {thread} acts as root with no ask."
         ),

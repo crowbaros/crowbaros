@@ -81,6 +81,37 @@ impl State {
         )
     }
 
+    /// The shell told `thread`'s title, or that it has none: Fulcrum keeps
+    /// it for the asks that name the thread, and an ask that shows naming
+    /// it is set again in the new words and waits its half second afresh.
+    pub(crate) fn set_thread_title(&mut self, thread: &str, title: &str) -> Result<(), String> {
+        if !is_valid_thread_id(thread) {
+            return Err("thread must be a thread's ID".into());
+        }
+        let Some(title) = thread_title_words(title) else {
+            return Err(format!(
+                "a thread's title is at most {MAX_THREAD_TITLE_CHARS} characters"
+            ));
+        };
+        if !self.asks.set_thread_title(thread, &title) {
+            return Ok(());
+        }
+        let act = AskAct::Own(root_allowance_words(thread, self.asks.thread_title(thread)));
+        let shows_allowance = self.asks.reword_root_allowance(thread, &act);
+        let names_thread = shows_allowance
+            || self
+                .asks
+                .active()
+                .is_some_and(|active| active.own.is_none() && active.caller == AskCaller::Thread(thread.to_string()));
+        if names_thread {
+            self.reset_active_ask_dwell();
+            self.rebuild_active_ask_layout_and_render();
+            self.reconcile_ask_dwell();
+            self.queue_redraw_all();
+        }
+        Ok(())
+    }
+
     /// Raises Fulcrum's ask to give `thread` a root allowance, while Lever is
     /// connected. Nothing happens while the thread holds one, or while its
     /// ask is open.
@@ -103,7 +134,7 @@ impl State {
                 session,
             },
             OWN_ALLOWANCE_ID,
-            AskAct::Own(root_allowance_words(thread)),
+            AskAct::Own(root_allowance_words(thread, self.asks.thread_title(thread))),
         )
     }
 

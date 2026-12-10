@@ -132,6 +132,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
         "yolo_mode_off",
         "ask_root_allowance",
         "end_root_allowance",
+        "thread_title",
     ];
     script.push((contract!("unlock", ".request"), &[contract!("error", ".reply")]));
     read.insert("error.reply.json");
@@ -211,6 +212,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
     compositor.yolo_mode_off().unwrap();
     compositor.ask_root_allowance(THREAD).unwrap();
     compositor.end_root_allowance(THREAD).unwrap();
+    compositor.thread_title(THREAD, "Set up the printer").unwrap();
     let refused = compositor.lock(false).unwrap_err().to_string();
     let why: serde_json::Value = serde_json::from_str(contract!("error", ".reply")).unwrap();
     assert!(refused.contains(why["message"].as_str().unwrap()), "{refused}");

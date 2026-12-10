@@ -177,14 +177,34 @@ const OWN_ASK_CONN: u64 = u64::MAX;
 const OWN_YOLO_ID: &str = "yolo-mode";
 const OWN_ALLOWANCE_ID: &str = "root-allowance";
 
-/// The line beneath the title: who asked.
-fn asked_for(own: Option<&OwnAsk>, caller: &AskCaller) -> String {
-    match (own, caller) {
-        (Some(OwnAsk::YoloMode(_)), _) => "Asked for from the bar".to_string(),
-        (Some(OwnAsk::RootAllowance { .. }), _) => "Asked for from the Agent's surface".to_string(),
-        (None, AskCaller::Person) => "Asked for by your desktop".to_string(),
-        (None, AskCaller::Thread(thread)) => format!("Asked for by the Agent, in thread {thread}"),
+/// The line beneath the title: who asked, naming a thread by `title` and
+/// its ID where the shell has told Fulcrum its title.
+fn asked_for(own: Option<&OwnAsk>, caller: &AskCaller, title: Option<&str>) -> String {
+    match (own, caller, title) {
+        (Some(OwnAsk::YoloMode(_)), ..) => "Asked for from the bar".to_string(),
+        (Some(OwnAsk::RootAllowance { .. }), ..) => "Asked for from the Agent's surface".to_string(),
+        (None, AskCaller::Person, _) => "Asked for by your desktop".to_string(),
+        (None, AskCaller::Thread(thread), Some(title)) => {
+            format!("Asked for by the Agent, in thread \u{201c}{title}\u{201d} \u{b7} {thread}")
+        }
+        (None, AskCaller::Thread(thread), None) => format!("Asked for by the Agent, in thread {thread}"),
     }
+}
+
+/// The longest thread title Fulcrum takes, in characters: the longest
+/// Lever writes.
+const MAX_THREAD_TITLE_CHARS: usize = 80;
+
+/// A thread's title as the card sets it: its runs of white space made one
+/// space, its curly double quotes made straight, so only the card's own
+/// quotes are curly. Empty for no title, and `None` for one too long.
+fn thread_title_words(title: &str) -> Option<String> {
+    let words = title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(['\u{201c}', '\u{201d}'], "\"");
+    (words.chars().count() <= MAX_THREAD_TITLE_CHARS).then_some(words)
 }
 
 /// Fulcrum's answer to an ask: the `id` and the exact `act` it was for.
@@ -208,13 +228,17 @@ mod tests {
     #[test]
     fn the_line_beneath_the_title_says_who_asked_in_one_form() {
         let thread = AskCaller::Thread("t-0123456789ab".into());
-        assert_eq!(asked_for(None, &AskCaller::Person), "Asked for by your desktop");
+        assert_eq!(asked_for(None, &AskCaller::Person, None), "Asked for by your desktop");
         assert_eq!(
-            asked_for(None, &thread),
+            asked_for(None, &thread, None),
             "Asked for by the Agent, in thread t-0123456789ab"
         );
         assert_eq!(
-            asked_for(Some(&OwnAsk::YoloMode(YoloDuration::OneHour)), &AskCaller::Person),
+            asked_for(None, &thread, Some("Set up the printer")),
+            "Asked for by the Agent, in thread \u{201c}Set up the printer\u{201d} \u{b7} t-0123456789ab"
+        );
+        assert_eq!(
+            asked_for(Some(&OwnAsk::YoloMode(YoloDuration::OneHour)), &AskCaller::Person, None),
             "Asked for from the bar"
         );
         assert_eq!(
@@ -223,10 +247,22 @@ mod tests {
                     thread: "t-0123456789ab".into(),
                     session: 1
                 }),
-                &AskCaller::Person
+                &AskCaller::Person,
+                Some("Set up the printer")
             ),
             "Asked for from the Agent's surface"
         );
+    }
+
+    #[test]
+    fn a_thread_title_is_set_in_one_line_with_straight_quotes_and_no_longer_than_lever_writes() {
+        assert_eq!(
+            thread_title_words("  Set up\tthe \u{201c}printer\u{201d}\n").as_deref(),
+            Some("Set up the \"printer\"")
+        );
+        assert_eq!(thread_title_words(" ").as_deref(), Some(""));
+        assert!(thread_title_words(&"a".repeat(MAX_THREAD_TITLE_CHARS)).is_some());
+        assert_eq!(thread_title_words(&"a".repeat(MAX_THREAD_TITLE_CHARS + 1)), None);
     }
 
     #[test]

@@ -499,6 +499,7 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"yolo_mode_off"}` | Turns YOLO mode off, with no ask, and tells the root helper that keeps its record |
 | `{"op":"ask_root_allowance","thread":"t-1"}` | Raises Fulcrum's own ask to give `thread` a root allowance, while Lever is connected. Accepted only while unlocked, with the Agent's surface shown, and within 5 seconds of real human input on it |
 | `{"op":"end_root_allowance","thread":"t-1"}` | Ends `thread`'s root allowance, with no ask, and withdraws its ask for one |
+| `{"op":"thread_title","thread":"t-1","title":"Tidy"}` | Tells Fulcrum `thread`'s title, at most 80 characters, for the asks that name the thread beside its ID; an empty title says it has none. Fulcrum keeps the last 64 it is told. An ask that shows naming the thread is set again and waits its half second afresh (ADR 0076) |
 
 Fulcrum also sends the shell events, at any time, which get no reply:
 
