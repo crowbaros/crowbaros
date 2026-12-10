@@ -230,10 +230,10 @@ impl SkillsSyncWorker {
 
     /// Returns warnings that appeared since the last drain.
     pub(crate) fn drain_new_warnings(&self) -> Vec<String> {
-        self.warnings
-            .lock()
-            .map(|mut guard| guard.drain_pending())
-            .unwrap_or_default()
+        match self.warnings.lock() {
+            Ok(mut guard) => guard.drain_pending(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Waits until every sync queued ahead of this call has completed.
