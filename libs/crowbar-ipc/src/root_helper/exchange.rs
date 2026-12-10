@@ -144,7 +144,7 @@ mod tests {
         states_version(&mut helper, PROTOCOL_VERSION);
         let replies = [
             RootReply::Password {
-                act: "action: software install\npackages: tree".into(),
+                act: "Install software\nPackages: tree".into(),
                 account: "crowbar".into(),
                 wrong: false,
             },

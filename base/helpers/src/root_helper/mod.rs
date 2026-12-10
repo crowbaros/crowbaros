@@ -16,9 +16,10 @@
 //! `snapshots create`, `snapshots restore`, `services start`, `services stop`,
 //! `services restart`, `diagnostics core`, an explicit root command of
 //! `argv` and a working directory, and ordered lists of them), the helper
-//! builds the exact canonical act, sends it to Fulcrum's root-only ask socket
-//! marked as the person's or as a thread's, carries it out only on Fulcrum's
-//! matching `yes` (exact ID and exact act bytes), and streams any output
+//! builds the exact act in the words its ask shows (ADR 0074), sends it to
+//! Fulcrum's root-only ask socket marked as the person's or as a thread's,
+//! carries it out only on Fulcrum's matching `yes` (exact ID, and every word
+//! of the act byte for byte), and streams any output
 //! directly back to the caller. A list stops at the first act that fails,
 //! and says which.
 //!
@@ -58,7 +59,7 @@ use crowbar_ipc::cgroup::{
 };
 use crowbar_ipc::peer::peer_cred;
 use crowbar_ipc::root_helper::{
-    CORES_DIR, CallerIdentity, DEFAULT_FULCRUM_ASK_SOCKET, DEFAULT_SOCKET_PATH, MAX_BATCH_ACTS, OutputStream,
+    AskAct, CORES_DIR, CallerIdentity, DEFAULT_FULCRUM_ASK_SOCKET, DEFAULT_SOCKET_PATH, MAX_BATCH_ACTS, OutputStream,
     RootErrorCode, SERVICE_DIR, SnapshotInventory, core_program, is_valid_service_name,
 };
 use fulcrum::{AskOutcome, ask_fulcrum_on_socket};
@@ -208,10 +209,9 @@ trait Backend: Send + Sync {
     fn core_bytes(&self, name: &str) -> Option<u64>;
     /// The person's home, where their copy of a core goes.
     fn person_home(&self) -> PathBuf;
-    /// Consults Fulcrum's root-only ask socket once for `canonical_act`,
-    /// marked as `caller`'s.
-    fn ask_fulcrum(&self, caller_closed: &dyn Fn() -> bool, canonical_act: &str, caller: &CallerIdentity)
-    -> AskOutcome;
+    /// Consults Fulcrum's root-only ask socket once for `act`, marked as
+    /// `caller`'s.
+    fn ask_fulcrum(&self, caller_closed: &dyn Fn() -> bool, act: &AskAct, caller: &CallerIdentity) -> AskOutcome;
     /// Executes one approved [`ResolvedAct`] as root, streaming output chunks
     /// directly via `on_output`. An explicit command ends when `caller_gone`
     /// says its caller went (a Stop); a software, power, or snapshot act
@@ -306,13 +306,8 @@ impl Backend for SystemBackend {
         self.person.dir.clone()
     }
 
-    fn ask_fulcrum(
-        &self,
-        caller_closed: &dyn Fn() -> bool,
-        canonical_act: &str,
-        caller: &CallerIdentity,
-    ) -> AskOutcome {
-        ask_fulcrum_on_socket(&self.fulcrum_socket, caller_closed, canonical_act, caller)
+    fn ask_fulcrum(&self, caller_closed: &dyn Fn() -> bool, act: &AskAct, caller: &CallerIdentity) -> AskOutcome {
+        ask_fulcrum_on_socket(&self.fulcrum_socket, caller_closed, act, caller)
     }
 
     fn run_resolved_act(

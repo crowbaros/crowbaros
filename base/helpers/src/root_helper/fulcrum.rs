@@ -1,6 +1,7 @@
 use crowbar_ipc::frames::{FrameError, FramedStream};
 use crowbar_ipc::root_helper::{
-    CallerIdentity, FulcrumAskDecision, FulcrumAskReply, FulcrumAskRequest, MAX_REPLY_FRAME, PROTOCOL_VERSION,
+    AskAct, CallerIdentity, FULCRUM_ASK_VERSION, FulcrumAskDecision, FulcrumAskReply, FulcrumAskRequest,
+    MAX_REPLY_FRAME,
 };
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,10 +13,11 @@ const FULCRUM_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 
 static NEXT_ASK_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Result of consulting Fulcrum's root-only ask socket for exact canonical bytes.
+/// Result of consulting Fulcrum's root-only ask socket for an exact act.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum AskOutcome {
-    /// Fulcrum replied `yes` echoing the exact ask ID and exact canonical act bytes.
+    /// Fulcrum replied `yes` echoing the exact ask ID and every word of the
+    /// exact act, byte for byte.
     Approved,
     /// The person refused (`no`, Escape, or No button).
     Refused,
@@ -23,18 +25,20 @@ pub(super) enum AskOutcome {
     Stopped,
     /// The caller disconnected before the person decided; ask was cancelled.
     CallerDisconnected,
-    /// Fulcrum replied `yes` with a mismatched ID or mismatched act bytes.
+    /// Fulcrum replied `yes` with a mismatched ID, or an act that differs
+    /// from the one sent in any byte of any word, in a row's kind, or in
+    /// the order or count of its rows or acts.
     MismatchedAct,
     /// Fulcrum was unreachable, closed the socket, or sent a malformed reply.
     FulcrumUnavailable(String),
 }
 
-/// Asks Fulcrum over its root-only socket for a real `yes` to `canonical_act`,
+/// Asks Fulcrum over its root-only socket for a real `yes` to `act`,
 /// cancelling the ask immediately if `caller_closed` becomes true while waiting.
 pub(super) fn ask_fulcrum_on_socket(
     fulcrum_socket: &Path,
     caller_closed: &dyn Fn() -> bool,
-    canonical_act: &str,
+    act: &AskAct,
     caller: &CallerIdentity,
 ) -> AskOutcome {
     let deadline = Instant::now() + FULCRUM_HANDSHAKE_TIMEOUT;
@@ -42,7 +46,7 @@ pub(super) fn ask_fulcrum_on_socket(
         Ok(stream) => stream,
         Err(err) => return AskOutcome::FulcrumUnavailable(format!("Fulcrum ask socket unavailable: {err}")),
     };
-    if let Err(err) = fulcrum.handshake_before(PROTOCOL_VERSION, deadline) {
+    if let Err(err) = fulcrum.handshake_before(FULCRUM_ASK_VERSION, deadline) {
         return AskOutcome::FulcrumUnavailable(format!("Fulcrum ask handshake failed: {err}"));
     }
     let ask_id = format!(
@@ -50,7 +54,7 @@ pub(super) fn ask_fulcrum_on_socket(
         std::process::id(),
         NEXT_ASK_ID.fetch_add(1, Ordering::Relaxed)
     );
-    let req = FulcrumAskRequest::ask_for(ask_id.clone(), caller, canonical_act.to_string());
+    let req = FulcrumAskRequest::ask_for(ask_id.clone(), caller, act.clone());
     if let Err(err) = fulcrum.write_frame_before(&req, deadline) {
         return AskOutcome::FulcrumUnavailable(format!("Failed sending ask to Fulcrum: {err}"));
     }
@@ -75,13 +79,13 @@ pub(super) fn ask_fulcrum_on_socket(
             FulcrumAskReply::Ask {
                 id,
                 decision,
-                act,
+                act: echoed,
                 reason,
             } => match decision {
                 FulcrumAskDecision::No if reason.as_deref() == Some("stopped") => AskOutcome::Stopped,
                 FulcrumAskDecision::No => AskOutcome::Refused,
                 FulcrumAskDecision::Yes => {
-                    if id == ask_id && act == canonical_act {
+                    if id == ask_id && echoed == *act {
                         AskOutcome::Approved
                     } else {
                         AskOutcome::MismatchedAct

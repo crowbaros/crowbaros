@@ -81,7 +81,7 @@ fn off_the_desktop_the_persons_act_takes_their_password_and_raises_no_ask() {
     assert_eq!(account, "crowbar");
     assert_eq!(
         act,
-        "action: software install\npackages: tree\ncommand: /usr/bin/xbps-install -y -- tree"
+        "Install software\nPackages: tree\nCommand: /usr/bin/xbps-install -y -- tree"
     );
     assert_eq!(frames[2], RootReply::Running, "{frames:?}");
     assert!(matches!(frames.last(), Some(RootReply::Ok { .. })), "{frames:?}");
@@ -335,7 +335,7 @@ fn the_password_reaches_no_log_no_reply_and_not_fulcrum() {
     let leaks = |backend: &FakeBackend, frames: &[RootReply]| {
         let mut seen = format!("{frames:?}{:?}", backend.events());
         for act in backend.asked_acts.lock().unwrap().iter() {
-            seen.push_str(act);
+            seen.push_str(&act.text());
         }
         for event in backend.events() {
             seen.push_str(&event.op);

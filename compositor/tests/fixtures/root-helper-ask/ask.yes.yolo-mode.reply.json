@@ -3,5 +3,19 @@
   "id": "rh-4242-1",
   "decision": "yes",
   "reason": "yolo-mode",
-  "act": "action: software install\npackages: tree\ncommand: /usr/bin/xbps-install -y -- tree"
+  "act": {
+    "title": "Install software",
+    "rows": [
+      {
+        "label": "Packages",
+        "value": "tree",
+        "machine": true
+      },
+      {
+        "label": "Command",
+        "value": "/usr/bin/xbps-install -y -- tree",
+        "machine": true
+      }
+    ]
+  }
 }

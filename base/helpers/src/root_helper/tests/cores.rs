@@ -2,7 +2,7 @@ use super::super::acts::{CoreAct, ResolvedAct};
 use super::super::exec::{copy_core, run_as_person};
 use super::super::fulcrum::AskOutcome;
 use super::{FakeBackend, PERSON_HOME, PERSON_UID, exchange_pair, exchange_stream, person_cred};
-use crowbar_ipc::root_helper::{CoreCopy, RootAct, RootErrorCode, RootReply, RootRequest};
+use crowbar_ipc::root_helper::{ActRow, ActWords, AskAct, CoreCopy, RootAct, RootErrorCode, RootReply, RootRequest};
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
@@ -24,15 +24,18 @@ fn the_ask_names_the_core_its_program_its_size_where_the_copy_goes_and_what_a_co
     let copy = format!("{PERSON_HOME}/.cache/crowbaros/cores/{CORE}");
     assert_eq!(
         backend.asked_acts.lock().unwrap().as_slice(),
-        [[
-            "action: diagnostics core".to_string(),
-            format!("core: {CORE}"),
-            "program: crowbar-lever".to_string(),
-            "size: 3.0 MiB (3145728 bytes)".to_string(),
-            format!("copy: {copy}, which programs running as you can read, the Agent among them"),
-            "effect: a core holds what its program held: one of the shell, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring".to_string(),
-        ]
-        .join("\n")]
+        [AskAct::One(ActWords {
+            title: "Copy a core dump".into(),
+            sentence: Some(
+                "Programs running as you can read the copy, the Agent among them. A core holds what its program held: one of the shell, the unlock helper, or the root helper may hold your password, and one of Lever, a harness, or the keyring's daemon values from the keyring.".into()
+            ),
+            rows: vec![
+                ActRow::machine("Core", CORE),
+                ActRow::machine("Program", "crowbar-lever"),
+                ActRow::words("Size", "3.0 MiB (3145728 bytes)"),
+                ActRow::machine("Copy to", copy.clone()),
+            ],
+        })]
     );
     assert_eq!(
         backend.executed(),

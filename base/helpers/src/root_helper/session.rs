@@ -12,7 +12,7 @@ use crowbar_ipc::peer::PeerCred;
 #[cfg(test)]
 use crowbar_ipc::peer::peer_cred;
 use crowbar_ipc::root_helper::{
-    AskRefusal, CallerIdentity, MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct,
+    AskAct, AskRefusal, CallerIdentity, MAX_PASSWORD_FRAME, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct,
     RootAction, RootErrorCode, RootReply, RootRequest, password_from_frame,
 };
 use serde_json::Value;
@@ -206,18 +206,20 @@ enum Word {
     Yolo,
 }
 
-/// Takes the person's password from the caller for `canonical`, checked
-/// against `/etc/shadow`, a few tries at most.
-fn take_password_word(canonical: &str, backend: &dyn Backend, link: &mut CallerLink) -> Taking {
+/// Takes the person's password from the caller for `act`, checked against
+/// `/etc/shadow`, a few tries at most. The caller is shown the act as lines
+/// of text.
+fn take_password_word(act: &AskAct, backend: &dyn Backend, link: &mut CallerLink) -> Taking {
     let take = &mut *link.take_password;
+    let text = act.text();
     root_password::take_word(
-        &mut |wrong| take(canonical, wrong),
+        &mut |wrong| take(&text, wrong),
         &|password| backend.person_password_matches(password),
         &|| backend.wrong_password_pause(),
     )
 }
 
-/// The word for `canonical`. A thread's comes from Fulcrum alone, waiting
+/// The word for `act`. A thread's comes from Fulcrum alone, waiting
 /// through its restart, and never from a password. The person's comes from
 /// their password when they act from a login, a text console or SSH, and
 /// from Fulcrum's ask on the desktop, or from their password when Fulcrum is
@@ -225,7 +227,7 @@ fn take_password_word(canonical: &str, backend: &dyn Backend, link: &mut CallerL
 /// it comes from YOLO mode instead while its record says it is on
 /// (ADR 0073).
 fn word_for(
-    canonical: &str,
+    act: &AskAct,
     op: &str,
     caller: &CallerIdentity,
     caller_closed: &dyn Fn() -> bool,
@@ -235,9 +237,9 @@ fn word_for(
     // Never prompt for a password inside Lever's cgroup subtree, even if attributed as Person.
     let person = matches!(caller, CallerIdentity::Person) && link.outside_lever;
     if person && link.off_desktop {
-        return password_or_yolo(canonical, backend, link);
+        return password_or_yolo(act, backend, link);
     }
-    let ask_once = || backend.ask_fulcrum(caller_closed, canonical, caller);
+    let ask_once = || backend.ask_fulcrum(caller_closed, act, caller);
     let on_retry = |detail: &str| {
         // Once a second at most, so a long wait leaves a trace and no flood.
         static LAST: Mutex<Option<Instant>> = Mutex::new(None);
@@ -253,17 +255,17 @@ fn word_for(
     };
     match ask_fulcrum_waiting_for_thread(&ask_once, caller_closed, caller, on_retry) {
         AskOutcome::FulcrumUnavailable(detail) if person && !is_protocol_refusal(&detail) => {
-            password_or_yolo(canonical, backend, link)
+            password_or_yolo(act, backend, link)
         }
         outcome => Word::Fulcrum(outcome),
     }
 }
 
-fn password_or_yolo(canonical: &str, backend: &dyn Backend, link: &mut CallerLink) -> Word {
+fn password_or_yolo(act: &AskAct, backend: &dyn Backend, link: &mut CallerLink) -> Word {
     if backend.yolo_on() {
         Word::Yolo
     } else {
-        Word::Password(take_password_word(canonical, backend, link))
+        Word::Password(take_password_word(act, backend, link))
     }
 }
 
@@ -276,21 +278,19 @@ fn execute_plan_behind_ask(
     link: &mut CallerLink,
 ) -> (RootReply, String, String) {
     let op = plan.audit_op();
-    let canonical = plan.canonical_act_text();
-    if canonical.len() > MAX_FULCRUM_ACT_BYTES {
+    let act = plan.ask_act();
+    let act_bytes = serde_json::to_vec(&act).map_or(usize::MAX, |bytes| bytes.len());
+    if act_bytes > MAX_FULCRUM_ACT_BYTES {
         return (
             RootReply::Error {
                 code: RootErrorCode::InvalidInput,
-                message: format!(
-                    "Canonical act ({} bytes) exceeds the {MAX_FULCRUM_ACT_BYTES}-byte ask limit.",
-                    canonical.len()
-                ),
+                message: format!("The act ({act_bytes} bytes) exceeds the {MAX_FULCRUM_ACT_BYTES}-byte ask limit."),
             },
             op,
             "error:act_too_long".to_string(),
         );
     }
-    let word = word_for(&canonical, &op, caller, caller_closed, backend, link);
+    let word = word_for(&act, &op, caller, caller_closed, backend, link);
     let taking = match &word {
         Word::Password(taking) => Some(*taking),
         Word::Fulcrum(_) | Word::Yolo => None,

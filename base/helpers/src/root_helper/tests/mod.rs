@@ -6,6 +6,7 @@ mod fulcrum_contract;
 mod password;
 mod requests;
 mod results;
+mod words;
 mod yolo;
 
 use super::acts::ResolvedAct;
@@ -15,8 +16,9 @@ use crowbar_ipc::cgroup::{CgroupCaller, DEFAULT_LEVER_CGROUP_PATH, caller_from_p
 use crowbar_ipc::frames::{self, FrameError, FramedStream};
 use crowbar_ipc::peer::PeerCred;
 use crowbar_ipc::root_helper::{
-    CallerIdentity, FulcrumAskDecision, FulcrumAskReply, FulcrumAskRequest, MAX_REPLY_FRAME, MAX_REQUEST_FRAME,
-    OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest, Snapshot, SnapshotInventory,
+    AskAct, CallerIdentity, FULCRUM_ASK_VERSION, FulcrumAskDecision, FulcrumAskReply, FulcrumAskRequest,
+    MAX_REPLY_FRAME, MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
+    Snapshot, SnapshotInventory,
 };
 use serde_json::{Value, json};
 use std::io;
@@ -49,7 +51,7 @@ pub(super) struct FakeBackend {
     /// Who each ask to Fulcrum was marked as, in order.
     pub(super) asked_as: Mutex<Vec<CallerIdentity>>,
     /// Each act's exact text as Fulcrum was asked it.
-    pub(super) asked_acts: Mutex<Vec<String>>,
+    pub(super) asked_acts: Mutex<Vec<AskAct>>,
     pub(super) thread_acts: AtomicUsize,
     /// The services enabled in the stand-in's `/var/service`.
     pub(super) services: Vec<&'static str>,
@@ -172,16 +174,11 @@ impl Backend for FakeBackend {
         PathBuf::from(PERSON_HOME)
     }
 
-    fn ask_fulcrum(
-        &self,
-        caller_closed: &dyn Fn() -> bool,
-        canonical_act: &str,
-        caller: &CallerIdentity,
-    ) -> AskOutcome {
+    fn ask_fulcrum(&self, caller_closed: &dyn Fn() -> bool, act: &AskAct, caller: &CallerIdentity) -> AskOutcome {
         self.asked_as.lock().unwrap().push(caller.clone());
-        self.asked_acts.lock().unwrap().push(canonical_act.to_string());
+        self.asked_acts.lock().unwrap().push(act.clone());
         if let Some(socket) = &self.fulcrum_socket {
-            ask_fulcrum_on_socket(socket, caller_closed, canonical_act, caller)
+            ask_fulcrum_on_socket(socket, caller_closed, act, caller)
         } else {
             self.ask_outcome.clone()
         }
@@ -288,9 +285,9 @@ where
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
         let hello = framed.read_frame_bytes_before(deadline).unwrap();
-        assert!(frames::states_version(&hello, PROTOCOL_VERSION));
+        assert!(frames::states_version(&hello, FULCRUM_ASK_VERSION));
         framed
-            .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
+            .write_frame_before(&json!({ "version": FULCRUM_ASK_VERSION }), deadline)
             .unwrap();
         let req: FulcrumAskRequest = framed.read_frame_before(deadline).unwrap();
         handler(framed, req);
@@ -338,14 +335,14 @@ pub(super) fn service_request(act: &str, args: Value) -> RootRequest {
 
 /// Answers one ask on `listener` with yes, after checking it is marked
 /// as `thread`'s; returns the act it was shown.
-pub(super) fn answer_yes_as_fulcrum(listener: &UnixListener, thread: &str) -> String {
+pub(super) fn answer_yes_as_fulcrum(listener: &UnixListener, thread: &str) -> AskAct {
     let (stream, _) = listener.accept().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
     let hello = framed.read_frame_bytes_before(deadline).unwrap();
-    assert!(frames::states_version(&hello, PROTOCOL_VERSION));
+    assert!(frames::states_version(&hello, FULCRUM_ASK_VERSION));
     framed
-        .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
+        .write_frame_before(&json!({ "version": FULCRUM_ASK_VERSION }), deadline)
         .unwrap();
     let req: FulcrumAskRequest = framed.read_frame_before(deadline).unwrap();
     let FulcrumAskRequest::Ask {

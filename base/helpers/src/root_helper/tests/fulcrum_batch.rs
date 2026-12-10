@@ -8,8 +8,9 @@ use super::{
 use crowbar_ipc::frames::FramedStream;
 use crowbar_ipc::peer::PeerCred;
 use crowbar_ipc::root_helper::{
-    CallerIdentity, FulcrumAskDecision, FulcrumAskReply, FulcrumAskRequest, MAX_BATCH_ACTS, MAX_PACKAGES_PER_ACT,
-    MAX_REPLY_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootErrorCode, RootReply, RootRequest,
+    ActRow, ActWords, AskAct, CallerIdentity, FULCRUM_ASK_VERSION, FulcrumAskDecision, FulcrumAskReply,
+    FulcrumAskRequest, MAX_BATCH_ACTS, MAX_PACKAGES_PER_ACT, MAX_REPLY_FRAME, OutputStream, PROTOCOL_VERSION, RootAct,
+    RootErrorCode, RootReply, RootRequest,
 };
 use serde_json::{Value, json};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -30,9 +31,17 @@ fn exact_fulcrum_yes_runs_software_install_and_streams_output() {
         };
         assert_eq!(caller, "person");
         assert_eq!(thread, None);
-        assert!(act.contains("action: software install"));
-        assert!(act.contains("packages: ripgrep"));
-        assert!(act.contains("/usr/bin/xbps-install -y -- ripgrep"));
+        assert_eq!(
+            act,
+            AskAct::One(ActWords {
+                title: "Install software".into(),
+                sentence: None,
+                rows: vec![
+                    ActRow::machine("Packages", "ripgrep"),
+                    ActRow::machine("Command", "/usr/bin/xbps-install -y -- ripgrep"),
+                ],
+            })
+        );
         framed
             .write_frame(&FulcrumAskReply::Ask {
                 id,
@@ -141,7 +150,11 @@ fn fulcrum_no_lost_connection_and_mismatched_act_each_run_nothing() {
                 id,
                 decision: FulcrumAskDecision::Yes,
                 reason: None,
-                act: "action: software remove\npackages: something-else".into(),
+                act: AskAct::One(ActWords {
+                    title: "Remove software".into(),
+                    sentence: None,
+                    rows: vec![ActRow::machine("Packages", "something-else")],
+                }),
             })
             .unwrap();
     });
@@ -246,9 +259,7 @@ fn batch_runs_in_order_behind_one_ask_and_stops_on_first_failure() {
         let FulcrumAskRequest::Ask { id, act, .. } = req else {
             panic!("expected ask");
         };
-        assert!(act.starts_with("batch (2 acts):"), "{act}");
-        assert!(act.contains("1. action: software install"));
-        assert!(act.contains("2. action: software remove"));
+        assert_eq!(titles(&act), ["2 acts as root", "Install software", "Remove software"]);
         framed
             .write_frame(&FulcrumAskReply::Ask {
                 id,
@@ -426,7 +437,7 @@ fn a_threads_act_reaches_fulcrum_as_that_threads_and_runs_on_yes() {
         };
         assert_eq!(caller, "thread");
         assert_eq!(thread.as_deref(), Some("t-0123456789ab"));
-        assert!(act.contains("packages: ripgrep"), "{act}");
+        assert!(act.text().contains("Packages: ripgrep"), "{act:?}");
         framed
             .write_frame(&FulcrumAskReply::Ask {
                 id,
@@ -560,7 +571,7 @@ fn a_threads_ask_waits_through_fulcrum_restarting_and_is_sent_again() {
             let mut framed = FramedStream::from_stream(stream, super::MAX_REQUEST_FRAME);
             let _hello = framed.read_frame_bytes_before(deadline).unwrap();
             framed
-                .write_frame_before(&json!({ "version": PROTOCOL_VERSION }), deadline)
+                .write_frame_before(&json!({ "version": FULCRUM_ASK_VERSION }), deadline)
                 .unwrap();
             let first: FulcrumAskRequest = framed.read_frame_before(deadline).unwrap();
             assert!(matches!(first, FulcrumAskRequest::Ask { .. }));
@@ -592,7 +603,7 @@ fn a_threads_ask_waits_through_fulcrum_restarting_and_is_sent_again() {
     let reply = client.join().unwrap();
     let act = fulcrum.join().unwrap();
     assert!(matches!(reply, RootReply::Ok { .. }), "{reply:?}");
-    assert!(act.contains("packages: ripgrep"));
+    assert!(act.text().contains("Packages: ripgrep"), "{act:?}");
     assert_eq!(backend.executed().len(), 1);
     assert!(backend.asked_as().len() >= 3, "asked while away, then twice more");
 }
@@ -682,9 +693,16 @@ fn a_threads_list_of_a_command_and_an_action_names_the_act_that_failed() {
             panic!("expected ask");
         };
         assert_eq!(thread.as_deref(), Some("t-0123456789ab"));
-        assert!(
-            act.starts_with("batch (2 acts):\n1. command: /usr/bin/true\n   in: /\n2. action: software install"),
-            "{act}"
+        assert_eq!(
+            titles(&act),
+            ["2 acts as root", "Run a command as root", "Install software"]
+        );
+        let AskAct::Batch(batch) = &act else {
+            panic!("a list is asked as a batch: {act:?}");
+        };
+        assert_eq!(
+            batch.acts[0].rows,
+            [ActRow::machine("Command", "/usr/bin/true"), ActRow::machine("In", "/")]
         );
         framed
             .write_frame(&FulcrumAskReply::Ask {
@@ -759,7 +777,7 @@ fn power_and_snapshot_acts_run_only_on_fulcrums_yes_to_their_exact_act() {
             ResolvedAct::Snapshots(SnapshotAct::Create {
                 label: "before-update".into(),
             }),
-            "label: before-update",
+            "Label: before-update",
         ),
         (
             "snapshots",
@@ -781,15 +799,15 @@ fn power_and_snapshot_acts_run_only_on_fulcrums_yes_to_their_exact_act() {
             thread_id: None,
         };
         for decision in [FulcrumAskDecision::No, FulcrumAskDecision::Yes] {
-            let heading = format!("action: {thing} {act}");
+            let exact = ResolvedPlan::Single(expected.clone()).ask_act();
             let shown = shown.to_string();
             let (sock, fulcrum) = spawn_mock_fulcrum(move |mut framed, req| {
                 let FulcrumAskRequest::Ask { id, caller, act, .. } = req else {
                     panic!("expected ask request, got {req:?}");
                 };
                 assert_eq!(caller, "person");
-                assert!(act.starts_with(&heading), "{act}");
-                assert!(act.contains(&shown), "{act}");
+                assert_eq!(act, exact);
+                assert!(act.text().contains(&shown), "{act:?}");
                 framed
                     .write_frame(&FulcrumAskReply::Ask {
                         id,
@@ -866,7 +884,7 @@ fn bad_power_and_snapshot_arguments_are_rejected_before_asking_fulcrum() {
 }
 
 #[test]
-fn oversized_batch_canonical_act_returns_invalid_input_before_asking_fulcrum() {
+fn an_oversized_batch_act_returns_invalid_input_before_asking_fulcrum() {
     let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
     backend.ask_outcome = AskOutcome::Approved;
     let cred = PeerCred {
@@ -907,24 +925,36 @@ fn a_service_act_runs_only_on_fulcrums_yes_to_its_exact_act() {
         uid: PERSON_UID,
         gid: PERSON_UID,
     };
-    for (act, verb, effect) in [
-        ("start", ServiceAct::Start, "effect: runit starts the service"),
+    for (act, verb, title, sentence) in [
+        (
+            "start",
+            ServiceAct::Start,
+            "Start a service",
+            "runit starts the service.",
+        ),
         (
             "stop",
             ServiceAct::Stop,
-            "effect: the service stops until it is started again or the machine restarts",
+            "Stop a service",
+            "The service stops until it is started again or the machine restarts.",
         ),
         (
             "restart",
             ServiceAct::Restart,
-            "effect: the service stops and starts again",
+            "Restart a service",
+            "The service stops and starts again.",
         ),
     ] {
-        let expected_text = format!(
-            "action: services {act}\nservice: crowbar-pipewire\n{effect}\ncommand: /usr/bin/sv {act} /var/service/crowbar-pipewire"
-        );
+        let expected_act = AskAct::One(ActWords {
+            title: title.into(),
+            sentence: Some(sentence.into()),
+            rows: vec![
+                ActRow::machine("Service", "crowbar-pipewire"),
+                ActRow::machine("Command", format!("/usr/bin/sv {act} /var/service/crowbar-pipewire")),
+            ],
+        });
         for decision in [FulcrumAskDecision::No, FulcrumAskDecision::Yes] {
-            let expected = expected_text.clone();
+            let expected = expected_act.clone();
             let (sock, fulcrum) = spawn_mock_fulcrum(move |mut framed, req| {
                 let FulcrumAskRequest::Ask { id, caller, act, .. } = req else {
                     panic!("expected ask request, got {req:?}");
@@ -979,7 +1009,8 @@ fn a_service_act_runs_only_on_fulcrums_yes_to_its_exact_act() {
                 id,
                 decision: FulcrumAskDecision::Yes,
                 reason: None,
-                act: act.replace("crowbar-pipewire", "sshd"),
+                act: serde_json::from_str(&serde_json::to_string(&act).unwrap().replace("crowbar-pipewire", "sshd"))
+                    .unwrap(),
             })
             .unwrap();
     });
@@ -1029,15 +1060,11 @@ fn a_threads_service_act_is_asked_for_as_the_threads() {
     assert!(backend.executed().is_empty());
 }
 
-/// Regression check for the exact canonical act layout (`ResolvedPlan::Single`).
-#[test]
-fn canonical_act_format_is_unchanged() {
-    let install = ResolvedAct::Software(SoftwareAct::Install {
-        packages: vec!["ripgrep".into()],
-        sync: false,
-    });
-    assert_eq!(
-        ResolvedPlan::Single(install).canonical_act_text(),
-        "action: software install\npackages: ripgrep\ncommand: /usr/bin/xbps-install -y -- ripgrep"
-    );
+fn titles(act: &AskAct) -> Vec<String> {
+    match act {
+        AskAct::One(one) => vec![one.title.clone()],
+        AskAct::Batch(batch) => std::iter::once(batch.title.clone())
+            .chain(batch.acts.iter().map(|act| act.title.clone()))
+            .collect(),
+    }
 }

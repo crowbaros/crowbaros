@@ -506,10 +506,10 @@ mod tests {
 
     #[test]
     fn the_prompt_shows_the_exact_act_and_whose_password_it_takes() {
-        let act = "action: software install\npackages: tree\ncommand: /usr/bin/xbps-install -y -- tree";
+        let act = "Install software\nPackages: tree\nCommand: /usr/bin/xbps-install -y -- tree";
         assert_eq!(
             prompt_text(act, "crowbar", false),
-            "This act as root takes your password:\n  action: software install\n  packages: tree\n  command: /usr/bin/xbps-install -y -- tree\nPassword for crowbar: "
+            "This act as root takes your password:\n  Install software\n  Packages: tree\n  Command: /usr/bin/xbps-install -y -- tree\nPassword for crowbar: "
         );
         assert_eq!(
             prompt_text(act, "crowbar", true),
@@ -592,12 +592,7 @@ mod tests {
                 (&master).write_all(b"test-only-pw\r").unwrap();
             })
         };
-        let answer = terminal.ask(
-            "action: snapshots create\nlabel: x",
-            "crowbar",
-            false,
-            helper_end.as_fd(),
-        );
+        let answer = terminal.ask("Create a snapshot\nLabel: x", "crowbar", false, helper_end.as_fd());
         typist.join().unwrap();
         assert_eq!(password(answer).as_bytes(), b"test-only-pw");
         assert_eq!(modes(terminal.tty()), quiet);

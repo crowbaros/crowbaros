@@ -1,0 +1,36 @@
+{
+  "op": "ask",
+  "id": "rh-4242-3",
+  "caller": "person",
+  "act": {
+    "title": "2 acts as root",
+    "acts": [
+      {
+        "title": "Install software",
+        "rows": [
+          {
+            "label": "Packages",
+            "value": "tree",
+            "machine": true
+          },
+          {
+            "label": "Command",
+            "value": "/usr/bin/xbps-install -y -- tree",
+            "machine": true
+          }
+        ]
+      },
+      {
+        "title": "Restart the machine",
+        "sentence": "The machine restarts now, and apps close without saving.",
+        "rows": [
+          {
+            "label": "Command",
+            "value": "/usr/bin/reboot",
+            "machine": true
+          }
+        ]
+      }
+    ]
+  }
+}

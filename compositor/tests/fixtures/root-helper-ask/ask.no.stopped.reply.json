@@ -3,5 +3,19 @@
   "id": "rh-4242-2",
   "decision": "no",
   "reason": "stopped",
-  "act": "action: software install\npackages: ripgrep\ncommand: /usr/bin/xbps-install -y -- ripgrep"
+  "act": {
+    "title": "Install software",
+    "rows": [
+      {
+        "label": "Packages",
+        "value": "ripgrep",
+        "machine": true
+      },
+      {
+        "label": "Command",
+        "value": "/usr/bin/xbps-install -y -- ripgrep",
+        "machine": true
+      }
+    ]
+  }
 }

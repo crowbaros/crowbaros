@@ -5,7 +5,7 @@ use super::super::yolo::{
 use super::super::yolo_link::YoloLink;
 use super::TempSocket;
 use crowbar_ipc::frames::FramedStream;
-use crowbar_ipc::root_helper::{MAX_REQUEST_FRAME, PROTOCOL_VERSION, YoloMode};
+use crowbar_ipc::root_helper::{FULCRUM_ASK_VERSION, MAX_REQUEST_FRAME, YoloMode};
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -172,7 +172,7 @@ pub(super) fn accept_link(listener: &UnixListener) -> FramedStream {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut framed = FramedStream::from_stream(stream, MAX_REQUEST_FRAME);
     let stated: Value = framed.read_frame_before(deadline).unwrap();
-    assert_eq!(stated, json!({ "version": PROTOCOL_VERSION }));
+    assert_eq!(stated, json!({ "version": FULCRUM_ASK_VERSION }));
     framed.write_frame_before(&stated, deadline).unwrap();
     framed
 }
