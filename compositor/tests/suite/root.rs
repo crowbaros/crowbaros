@@ -265,11 +265,10 @@ fn a_threads_root_allowance_lets_its_own_acts_through_and_no_other_threads() {
                 format!("A root allowance for this one thread. While it is on, thread {THREAD} acts as root with no ask.")
             ),
             (AskFace::Heading, "Unchanged".into()),
-            (AskFace::Words, "\u{2022} Other threads still ask.".into()),
-            (
-                AskFace::Words,
-                "\u{2022} Captures, the clipboard, and use of your windows keep their own shares.".into()
-            ),
+            (AskFace::Words, "\u{2022}".into()),
+            (AskFace::Words, "Other threads still ask.".into()),
+            (AskFace::Words, "\u{2022}".into()),
+            (AskFace::Words, "Captures, the clipboard, and use of your windows keep their own shares.".into()),
             (AskFace::Heading, "While locked".into()),
             (AskFace::Words, "It stays on.".into()),
             (AskFace::Heading, "Ends".into()),
@@ -543,7 +542,7 @@ fn a_root_allowance_lets_a_thread_act_as_root_and_nothing_else() {
 }
 
 #[test]
-fn a_threads_ask_on_a_surface_too_short_for_allow_this_thread_shows_without_it() {
+fn a_threads_ask_on_a_short_surface_keeps_let_this_thread_act_as_root_clear_of_the_answers() {
     use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
         anchor::{RIGHT, TOP},
         keyboard_interactivity::ON_DEMAND,
@@ -569,7 +568,11 @@ fn a_threads_ask_on_a_surface_too_short_for_allow_this_thread_shows_without_it()
     send_thread_ask(&mut rh, "t-short", THREAD, THREAD_ACT);
     let shown = wait_for_ask(&compositor);
     assert_eq!(shown.region.height, 320);
-    assert_eq!(shown.allow_rect, None, "no room for Allow this thread…");
+    let allow = shown.allow_rect.expect("a thread's ask offers its root allowance");
+    assert!(
+        !allow.overlaps(&shown.yes_rect) && !allow.overlaps(&shown.no_rect),
+        "{allow:?}"
+    );
     assert!(shown.card_rect.y + shown.card_rect.height <= shown.region.y + shown.region.height);
-    assert!(shown.hint_rect.y + shown.hint_rect.height <= shown.yes_rect.y);
+    assert!(shown.hint_rect.y + shown.hint_rect.height <= shown.yes_rect.y.min(allow.y));
 }

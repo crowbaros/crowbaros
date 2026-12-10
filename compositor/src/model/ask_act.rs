@@ -25,7 +25,7 @@ const MAX_ACT_BYTES: usize = 128 * 1024;
 /// rows, and a row.
 pub(crate) const ASK_DEPTH: usize = 5;
 
-/// The face a piece of an ask's act is set in.
+/// What a piece of text on an ask's card is, which sets its face.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AskFace {
@@ -37,6 +37,18 @@ pub enum AskFace {
     Label,
     /// A value that is machine text, in monospace.
     Machine,
+    /// The title.
+    Title,
+    /// The line beneath the title.
+    AskedFor,
+    /// How many asks wait behind this one.
+    Count,
+    /// "Scroll to the end to answer."
+    Hint,
+    /// A button's word.
+    Button,
+    /// A button's key.
+    Key,
 }
 
 /// One row of an act: a label in fixed words, and its value.

@@ -14,7 +14,7 @@ use std::{
 use common::{Compositor, another_uid, control::Control, json::Json, own_uid};
 use crowbar_compositor::{
     ASK_DWELL, InputSource,
-    ask::{ASK_AUTHORITY_STRIPE, ASK_CARD_BG, ASK_CARD_BORDER, AskFace, MAX_QUEUED_ASKS, VERSION},
+    ask::{ASK_AUTHORITY_MARK, ASK_CARD_BG, ASK_CARD_EDGE, ASK_ROWS_BG, AskFace, MAX_QUEUED_ASKS, VERSION},
 };
 use crowbar_probe::{KeyEvent, LayerRequest};
 
@@ -688,13 +688,13 @@ fn ask_renders_from_root_owned_fonts_above_overlays_and_cannot_be_themed() {
     wait_for_ask_ready(&compositor);
     let before = compositor.screen(0);
     let card = shown.card_rect;
-    assert_eq!(before.pixel(card.x + 10, card.y), Some(ASK_CARD_BORDER));
-    assert_eq!(before.pixel(card.x + 10, card.y + 3), Some(ASK_AUTHORITY_STRIPE));
+    assert_eq!(before.pixel(card.x + card.width / 2, card.y), Some(ASK_AUTHORITY_MARK));
+    assert_eq!(before.pixel(card.x, card.y + card.height / 2), Some(ASK_CARD_EDGE));
     let mut act_text_pixels = 0usize;
     for y in shown.act_box_rect.y + 4..shown.act_box_rect.y + shown.act_box_rect.height - 4 {
         for x in shown.act_box_rect.x + 4..shown.act_box_rect.x + shown.act_box_rect.width - 4 {
             if let Some(p) = before.pixel(x, y)
-                && p != crowbar_compositor::ask::ASK_ACT_BG
+                && p != ASK_ROWS_BG
                 && p != ASK_CARD_BG
             {
                 act_text_pixels += 1;
@@ -1137,7 +1137,7 @@ fn ask_is_left_out_of_screencopy_and_a_threads_display_capture() {
     let shown = raise(&mut rh, "copy");
     let card = shown.card_rect;
     let screen = compositor.screen(0);
-    assert_eq!(screen.pixel(card.x + 10, card.y), Some(ASK_CARD_BORDER));
+    assert_eq!(screen.pixel(card.x + card.width / 2, card.y), Some(ASK_AUTHORITY_MARK));
     assert_ne!(
         screen.pixel(4, 4),
         copy_before.get(4 * whole.width as usize + 4).copied(),
@@ -1176,10 +1176,10 @@ fn ask_is_left_out_of_screencopy_and_a_threads_display_capture() {
         0,
         "a thread's display capture shows the ask or its scrim"
     );
-    let [r, g, b, _] = capture_during.pixel_rgba((card.x + 10) as u32, card.y as u32);
+    let [r, g, b, _] = capture_during.pixel_rgba((card.x + card.width / 2) as u32, card.y as u32);
     assert_ne!(
         0xff00_0000 | u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b),
-        ASK_CARD_BORDER
+        ASK_AUTHORITY_MARK
     );
 }
 
@@ -1430,7 +1430,11 @@ fn a_threads_ask_waits_for_the_agents_surface_never_brings_it_up_and_shows_in_th
     assert_eq!(shown.region, drawer_rect());
     assert!(rect_inside(shown.card_rect, drawer_rect()), "{:?}", shown.card_rect);
     assert!(!shown.ready);
-    assert!(shown.hint_rect.height > 15, "{:?}", shown.hint_rect);
+    assert_eq!(
+        shown.hint_rect.height, 0,
+        "an act that fits needs no hint: {:?}",
+        shown.hint_rect
+    );
     assert!(
         shown.hint_rect.y + shown.hint_rect.height <= shown.yes_rect.y.min(shown.no_rect.y),
         "hint {:?} runs under the buttons {:?}",
