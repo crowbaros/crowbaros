@@ -232,15 +232,24 @@ fn verify_root_dir(fd: &rustix::fd::OwnedFd, path: &Path) -> Result<(), String> 
 /// the card never holds it: [`sanitize_for_ask`] escapes it.
 pub(crate) const KEEP_TOGETHER: char = '\u{2060}';
 
-/// `text`, escaped, with each `-` kept together with what follows it, so
-/// an option or a name holding a hyphen wraps at a space or a `/` rather
-/// than at the hyphen.
-pub(crate) fn machine_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in sanitize_for_ask(text).chars() {
-        out.push(ch);
-        if ch == '-' {
-            out.push(KEEP_TOGETHER);
+/// `text`, escaped, set to wrap at its spaces: each run between spaces of
+/// no more than `line_chars` characters, a line of monospace, is kept
+/// whole, and a longer one wraps where it must, at a `/` rather than at a
+/// `-`.
+pub(crate) fn machine_text(text: &str, line_chars: usize) -> String {
+    let text = sanitize_for_ask(text);
+    let mut out = String::with_capacity(text.len() * 2);
+    for (index, token) in text.split(' ').enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        let whole = token.chars().count() <= line_chars;
+        let mut chars = token.chars().peekable();
+        while let Some(ch) = chars.next() {
+            out.push(ch);
+            if chars.peek().is_some() && (whole || ch == '-') {
+                out.push(KEEP_TOGETHER);
+            }
         }
     }
     out
@@ -639,6 +648,22 @@ fn blend_over(source: u32, destination: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn machine_text_keeps_a_run_that_fits_a_line_whole_and_lets_a_longer_one_wrap_at_a_slash() {
+        let kept = machine_text("ls /var/cache/xbps -y", 16);
+        assert_eq!(kept.replace(KEEP_TOGETHER, ""), "ls /var/cache/xbps -y");
+        for token in kept.split(' ') {
+            let chars: Vec<char> = token.chars().filter(|&ch| ch != KEEP_TOGETHER).collect();
+            assert_eq!(
+                token.matches(KEEP_TOGETHER).count(),
+                chars.len() - 1,
+                "{token:?} is not kept whole"
+            );
+        }
+        let long = machine_text("/run/media/backup-disk", 8);
+        assert_eq!(long, format!("/run/media/backup-{KEEP_TOGETHER}disk"));
+    }
     use std::os::unix::fs::symlink;
 
     #[test]

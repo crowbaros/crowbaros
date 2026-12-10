@@ -28,25 +28,27 @@ pub(crate) mod colour {
     pub(crate) const MUTED: u32 = 0xffa3_b4c1;
     /// The line beneath the title, and the count of asks waiting, on the
     /// card and over the band.
-    pub(crate) const ASKED_FOR: u32 = 0xffb9_c5ce;
-    pub(crate) const BAND_ASKED_FOR: u32 = 0xffcb_c0aa;
+    pub(crate) const ASKED_FOR: u32 = 0xffd0_dae1;
+    pub(crate) const BAND_ASKED_FOR: u32 = 0xffd8_ccb4;
     /// The lines of a section of an ask that turns asks off.
     pub(crate) const SECTION_LINE: u32 = 0xffc5_ced6;
     /// "Let this thread act as root…".
-    pub(crate) const ALLOW_TEXT: u32 = 0xffc3_ced6;
+    pub(crate) const ALLOW_TEXT: u32 = 0xffa3_b4c1;
     /// The ground of an act's rows.
     pub(crate) const ROWS: u32 = 0xff0a_0f14;
     /// A row's value.
     pub(crate) const VALUE: u32 = 0xffee_f3f6;
     /// The line above the foot, and under the head while the act scrolls.
     pub(crate) const DIVIDER: u32 = 0xff2a_343f;
-    /// The scroll thumb.
-    pub(crate) const THUMB: u32 = 0xff5c_6f7f;
+    /// The scroll thumb, and the track it runs in.
+    pub(crate) const THUMB: u32 = 0xff6b_7c8a;
+    pub(crate) const THUMB_TRACK: u32 = 0xff1c_242c;
     /// No; "Let this thread act as root…" takes No's hover alone.
     pub(crate) const NO: u32 = 0xff1c_252e;
     pub(crate) const NO_HOVER: u32 = 0xff26_323d;
     pub(crate) const NO_EDGE: u32 = 0xff3e_4c59;
     pub(crate) const NO_TEXT: u32 = 0xfff4_f8fa;
+    pub(crate) const NO_KEY: u32 = 0xffb9_c5ce;
     /// Yes on a one-off act: green, ready.
     pub(crate) const YES: u32 = 0xff1a_7350;
     pub(crate) const YES_HOVER: u32 = 0xff13_5c3e;
@@ -89,7 +91,7 @@ const fn sans(size: f32, line: f32, weight: Weight) -> Type {
 
 pub(crate) const TITLE: Type = sans(20.0, 26.0, Weight::BOLD);
 pub(crate) const NARROW_TITLE: Type = sans(16.0, 22.0, Weight::BOLD);
-pub(crate) const ASKED_FOR: Type = sans(13.0, 18.0, Weight::NORMAL);
+pub(crate) const ASKED_FOR: Type = sans(14.0, 20.0, Weight::NORMAL);
 pub(crate) const NARROW_ASKED_FOR: Type = sans(12.0, 16.0, Weight::NORMAL);
 /// The first sentence of an ask that turns asks off.
 pub(crate) const LEAD: Type = sans(16.0, 24.0, Weight::NORMAL);
@@ -178,7 +180,7 @@ pub(crate) const NARROW_BODY_BOTTOM: i32 = 8;
 pub(crate) const MIN_BODY: i32 = 48;
 /// Around the foot, and on a narrow card.
 pub(crate) const FOOT_PAD: i32 = 16;
-pub(crate) const NARROW_FOOT_PAD: i32 = 8;
+pub(crate) const NARROW_FOOT_PAD: i32 = 10;
 /// Between rows of the foot, and on a narrow card.
 pub(crate) const FOOT_GAP: i32 = 10;
 pub(crate) const NARROW_FOOT_GAP: i32 = 6;
@@ -203,13 +205,17 @@ pub(crate) const ALLOW_UNDERLINE: i32 = 1;
 pub(crate) const ALLOW_PAD: i32 = 10;
 pub(crate) const ALLOW_RADIUS: i32 = 6;
 /// How far the fades at the scrolling act's edges reach.
-pub(crate) const FADE: i32 = 24;
+pub(crate) const FADE: i32 = 36;
+/// How much of the fade, at the edge, hides what scrolls entirely.
+pub(crate) const FADE_SOLID: i32 = 10;
 /// The scroll thumb's width.
 pub(crate) const THUMB_WIDTH: i32 = 4;
 pub(crate) const THUMB_MIN: i32 = 24;
 
 /// The bar along Yes's foot that fills through the half-second wait.
 pub(crate) const WAIT_BAR: i32 = 3;
+/// How far the bar sits inside Yes's outline.
+pub(crate) const WAIT_BAR_INSET: i32 = 2;
 /// The authority mark at the head's right: its size and corner, and the
 /// keyhole cut from it.
 pub(crate) const MARK_SIZE: i32 = 18;
@@ -287,8 +293,8 @@ mod tests {
                 ("a label", MUTED, ROWS),
                 ("No", NO_TEXT, NO),
                 ("No, hovered", NO_TEXT, NO_HOVER),
-                ("No's key", MUTED, NO),
-                ("No's key, hovered", MUTED, NO_HOVER),
+                ("No's key", NO_KEY, NO),
+                ("No's key, hovered", NO_KEY, NO_HOVER),
                 ("Yes", YES_TEXT, YES),
                 ("Yes, hovered", YES_TEXT, YES_HOVER),
                 ("Yes's key", YES_KEY, YES),

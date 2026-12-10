@@ -256,8 +256,18 @@ impl Shaper<'_> {
             (width.max(1) as f32 * self.scale).max(1.0),
         );
         let shaped = if kind.mono {
+            let advance = self
+                .fonts
+                .shape("0000000000", size, line, f32::MAX, true, kind.weight)
+                .width as f32
+                / 10.0;
+            let line_chars = if advance > 0.0 {
+                (width / advance).floor() as usize
+            } else {
+                0
+            };
             self.fonts
-                .shape(&machine_text(text), size, line, width, true, kind.weight)
+                .shape(&machine_text(text, line_chars), size, line, width, true, kind.weight)
         } else {
             let text = sanitize_for_ask(text);
             let spans = machine_spans(&text, &self.machine);
@@ -738,7 +748,7 @@ fn lay_out_foot(shaper: &mut Shaper, width: i32, pad: i32, narrow: bool, allow: 
     let foot_pad = if narrow { look::NARROW_FOOT_PAD } else { look::FOOT_PAD };
     let gap = if narrow { look::NARROW_FOOT_GAP } else { look::FOOT_GAP };
     let (no_texts, no_width, no_under) =
-        button_texts(shaper, look::NO_WORD, look::NO_KEY, colour::NO_TEXT, colour::MUTED);
+        button_texts(shaper, look::NO_WORD, look::NO_KEY, colour::NO_TEXT, colour::NO_KEY);
     let (yes_texts, yes_width, yes_under) =
         button_texts(shaper, look::YES_WORD, look::YES_KEY, colour::YES_TEXT, colour::YES_KEY);
     let answers = no_width + look::BUTTON_GAP + yes_width;
@@ -844,9 +854,13 @@ struct Drawn {
 
 /// Fades what scrolls into the card's ground over `height` pixels from the
 /// edge at `y`, downwards when `down`.
-fn fade(image: &mut Image, x: i32, width: i32, y: i32, height: i32, down: bool) {
+fn fade(image: &mut Image, x: i32, width: i32, y: i32, height: i32, solid: i32, down: bool) {
     for step in 0..height.max(0) {
-        let strength = 1.0 - (step as f32 + 0.5) / height as f32;
+        let strength = if step < solid {
+            1.0
+        } else {
+            1.0 - (step - solid) as f32 / (height - solid).max(1) as f32
+        };
         let alpha = (strength * 255.0).round() as u32;
         let row = if down { y + step } else { y - 1 - step };
         let ground = colour::CARD & 0x00ff_ffff;
@@ -865,14 +879,16 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
     let edge = px(1).max(1);
     let inside = Rect::new(edge, edge, width - 2 * edge, height - 2 * edge);
     let mut image = Image::new(width, height);
-    image.fill_rounded(
+    let mark = px(if layout.heavy { look::MARK_BAND } else { look::MARK_LINE });
+    let below_mark = Rect::new(0, mark, width, height - mark);
+    image.fill_rounded_in(
         card,
         radius,
         if layout.heavy { colour::HEAVY_EDGE } else { colour::EDGE },
+        below_mark,
     );
-    image.fill_rounded(inside, radius - edge, colour::CARD);
+    image.fill_rounded_in(inside, radius - edge, colour::CARD, below_mark);
 
-    let mark = px(if layout.heavy { look::MARK_BAND } else { look::MARK_LINE });
     let banded = layout.heavy && !layout.head_scrolls;
     if banded {
         let head = px(layout.head_height);
@@ -924,9 +940,9 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         );
     }
     if now.max_scroll > 0 {
-        let reach = px(look::FADE);
+        let (reach, solid) = (px(look::FADE), px(look::FADE_SOLID));
         if now.scroll_y > 0 {
-            fade(&mut image, content.x, content.width, viewport.y, reach, true);
+            fade(&mut image, content.x, content.width, viewport.y, reach, solid, true);
             if !banded && !layout.head_scrolls {
                 image.fill(Rect::new(edge, viewport.y, width - 2 * edge, edge), colour::DIVIDER);
             }
@@ -938,10 +954,12 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
                 content.width,
                 viewport.y + viewport.height,
                 reach,
+                solid,
                 false,
             );
         }
         let track = on_card(thumb_track(layout, now.size.0));
+        image.fill_rounded(track, track.width / 2, colour::THUMB_TRACK);
         let visible = layout.viewport.height.max(1);
         let total = layout.content_height.max(visible);
         let thumb_h = ((i64::from(track.height) * i64::from(visible)) / i64::from(total))
@@ -1011,13 +1029,14 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, now: &Drawn) -> Imag
         image.fill_rounded(yes, button_radius, wash);
         image.stroke_rounded(yes, button_radius, edge, colour::YES_DIM_EDGE);
         if now.progress > 0.0 {
-            let filled = (yes.width as f32 * now.progress).round() as i32;
             let bar = px(look::WAIT_BAR).max(2);
-            image.fill_rounded_in(
-                yes,
-                button_radius,
+            let inset = edge + px(look::WAIT_BAR_INSET);
+            let run = yes.width - 2 * inset;
+            let filled = ((run as f32 * now.progress).round() as i32).max(bar);
+            image.fill_rounded(
+                Rect::new(yes.x + inset, yes.y + yes.height - inset - bar, filled, bar),
+                bar / 2,
                 fill,
-                Rect::new(yes.x, yes.y + yes.height - bar, filled, bar),
             );
         }
         draw_texts(
