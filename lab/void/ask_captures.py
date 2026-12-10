@@ -4,12 +4,19 @@ through QEMU's screendump, since a screencopy leaves the ask out.
 
 Boot Base with `base/void_base.py boot --window` first, with Fulcrum and the
 root helper of this checkout pushed into it. The captures go in the folder
-named, one PNG for each ask, at the scales and over the desktops #707 lists.
+named, one PNG for each ask: all twelve at 1x over a dark desktop, three
+again at 2x, and two again over a light one, as #707 lists them.
 
 Every act on the card is fixed here, so each run shows the same words. The
 person's asks are raised on Fulcrum's root helper socket as root; YOLO mode
 and a root allowance are asked for as the shell asks for them, after a press
 on the shell made through a tablet the guest's kernel sees as real.
+
+Two small programs run in the guest. `HOLD` holds asks open on the root
+helper's socket: it states version 2, sends each message it is given, and
+stays connected until its stdin closes. `TABLET` is that tablet: it reads one
+act a line, `at x y` (a fraction of the display), `press`, `release`,
+`super` (held down), or `unsuper`.
 """
 
 import argparse
@@ -42,8 +49,6 @@ CONTROL = "/run/crowbar-trusted/compositor/control"
 SHELL = "crowbar-shell"
 THREAD = "t-5c1a2e7b9d04"
 
-# A process in the guest that holds asks open: it states version 2, sends
-# each message given, and stays connected until its stdin closes.
 HOLD = r"""
 import json, socket, struct, sys
 path, *messages = sys.argv[1:]
@@ -56,9 +61,6 @@ for m in messages: send(json.loads(m))
 sys.stdin.read()
 """
 
-# A tablet the guest's kernel creates, whose input reaches Fulcrum as the
-# person's own: one line on stdin for each act, `at x y` (a fraction of the
-# display), `press`, `release`, `super` (held down), or `unsuper`.
 TABLET = r"""
 import fcntl, struct, sys, time
 UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_ABSBIT, UI_DEV_CREATE, UI_DEV_DESTROY = 0x40045564, 0x40045565, 0x40045567, 0x5501, 0x5502
@@ -471,8 +473,6 @@ SHOTS = [
     "10-root-allowance", "11-thread-ask", "12-thread-ask-narrowest",
 ]
 
-# #707's set: all twelve at 1x over a dark desktop, three again at 2x, and
-# two again over a light one.
 VARIANTS = [
     ("1x", "dark", SHOTS),
     ("2x", "dark", ["01-remove-software", "08-yolo-until-off", "12-thread-ask-narrowest"]),
