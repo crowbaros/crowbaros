@@ -219,3 +219,41 @@ fn no_word_from_a_caller_reaches_a_title_or_a_label() {
         "/usr/bin/true 'Install software' $'x\\nCommand: /usr/bin/true'"
     );
 }
+
+#[test]
+fn a_word_that_would_hide_or_reorder_text_is_escaped_where_the_person_reads_it() {
+    let tricky = ResolvedAct::Command {
+        program: "/usr/bin/rm".into(),
+        args: vec![
+            "-rf".into(),
+            "/home/crowbar/\u{202e}txt.exe".into(),
+            "a\u{200b}b".into(),
+        ],
+        cwd: "/home/crowbar/two\u{a0}words".into(),
+    };
+    let plan = ResolvedPlan::Single(tricky);
+    let words = match plan.ask_act() {
+        AskAct::One(words) => words,
+        AskAct::Batch(_) => panic!("one act is asked as one"),
+    };
+    assert_eq!(
+        words.rows[0].value,
+        "/usr/bin/rm -rf $'/home/crowbar/\\u{202E}txt.exe' $'a\\u{200B}b'"
+    );
+    assert_eq!(words.rows[1].value, "$'/home/crowbar/two\\u{00A0}words'");
+    let text = plan.ask_act().text();
+    assert!(
+        text.chars().all(|c| c == '\n' || c.is_ascii_graphic() || c == ' '),
+        "the terminal prints {text:?} as it is, so it holds nothing to hide or reorder"
+    );
+}
+
+#[test]
+fn a_word_of_other_scripts_is_quoted_as_it_is() {
+    let act = ResolvedAct::Command {
+        program: "/usr/bin/touch".into(),
+        args: vec!["naïve パッケージ".into()],
+        cwd: "/".into(),
+    };
+    assert_eq!(act.words().rows[0].value, "/usr/bin/touch 'naïve パッケージ'");
+}

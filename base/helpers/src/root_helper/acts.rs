@@ -374,9 +374,10 @@ fn size_words(bytes: u64) -> String {
 /// Quotes one word of a command for the ask so the person sees exactly where
 /// each argument begins and ends: a word of only plain characters stands as
 /// it is, and any other is put in single quotes. A word holding a control
-/// character or a backslash is written `$'...'`, with each of them escaped,
-/// so no argument can break a line of the ask, hide in white space, or pose
-/// as another field of it.
+/// character, a character that [`hides_or_reorders`] text, or a backslash is
+/// written `$'...'`, with each of them escaped, so no argument can break a
+/// line of the ask, hide in white space, reorder what the person reads, or
+/// pose as another field of it, on the card or at a terminal.
 fn quote_word(word: &str) -> String {
     let plain = !word.is_empty()
         && word
@@ -385,7 +386,10 @@ fn quote_word(word: &str) -> String {
     if plain {
         return word.to_string();
     }
-    if !word.chars().any(|c| c.is_control() || c == '\\') {
+    if !word
+        .chars()
+        .any(|c| c.is_control() || hides_or_reorders(c) || c == '\\')
+    {
         return format!("'{}'", word.replace('\'', "'\\''"));
     }
     let mut out = String::from("$'");
@@ -396,7 +400,7 @@ fn quote_word(word: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
-            c if c.is_control() => {
+            c if c.is_control() || hides_or_reorders(c) => {
                 let _ = write!(out, "\\u{{{:04X}}}", c as u32);
             }
             c => out.push(c),
@@ -404,6 +408,35 @@ fn quote_word(word: &str) -> String {
     }
     out.push('\'');
     out
+}
+
+/// Whether a character draws nothing, draws as a space other than U+0020, or
+/// reorders the text around it: the format characters, the default-ignorable
+/// code points, and the other spaces. Fulcrum's card escapes the same set.
+fn hides_or_reorders(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00A0}'
+            | '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{1680}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{2000}'..='\u{200F}'
+            | '\u{2028}'..='\u{202F}'
+            | '\u{205F}'..='\u{206F}'
+            | '\u{3000}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
 }
 
 /// Validates an explicit root command into a [`ResolvedAct::Command`]: one
