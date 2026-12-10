@@ -132,6 +132,7 @@ class KeepCore(unittest.TestCase):
         self.assertEqual(arguments, ['%P', '%u', '%s', '%t', '%e'])
         self.assertEqual(settings['fs.suid_dumpable'], '2')
         self.assertEqual(settings['kernel.panic'], '10')
+        self.assertEqual(settings['kernel.core_pipe_limit'], '4')
 
 
 class KeepPanicRecords(unittest.TestCase):
@@ -144,6 +145,7 @@ class KeepPanicRecords(unittest.TestCase):
         self.tools = self.root / 'bin'
         self.tools.mkdir()
         tool(self.tools, 'mountpoint', 'exit 0\n')
+        tool(self.tools, 'findmnt', 'echo /.crowbar-store/log\n')
         self.calls = self.root / 'calls'
         fake_install(self.tools, self.calls)
         self.group = grp.getgrgid(os.getgid()).gr_name
@@ -204,6 +206,35 @@ class KeepPanicRecords(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual([p.name for p in self.pstore.iterdir()], ['dmesg-efi_pstore-1'])
         self.assertEqual(list(self.records.iterdir()), [])
+
+    def test_records_stay_in_the_firmware_until_the_disk_holds_them(self):
+        tool(self.tools, 'sync', 'exit 1\n')
+        (self.pstore / 'dmesg-efi_pstore-1').write_text('Panic#1 Part1\n')
+        result = self.keep()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([p.name for p in self.pstore.iterdir()], ['dmesg-efi_pstore-1'])
+
+    def test_records_stay_in_the_firmware_while_var_log_is_not_the_stores(self):
+        tool(self.tools, 'findmnt', 'echo /\n')
+        (self.pstore / 'dmesg-efi_pstore-1').write_text('Panic#1 Part1\n')
+        result = self.keep()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([p.name for p in self.pstore.iterdir()], ['dmesg-efi_pstore-1'])
+        [kept] = self.records.iterdir()
+        self.assertEqual([p.name for p in kept.iterdir()], ['dmesg-efi_pstore-1'])
+        self.assertIn('left them in the firmware too', result.stdout)
+
+    def test_a_clock_behind_never_prunes_the_panic_just_kept(self):
+        tool(self.tools, 'date', 'echo 19700101T000000Z\n')
+        self.records.mkdir()
+        for n in range(25):
+            (self.records / f'2026010{n // 10}T0000{n % 10:02d}Z').mkdir()
+        (self.pstore / 'dmesg-efi_pstore-1').write_text('Panic#1 Part1\n')
+        self.keep()
+        kept = sorted(p.name for p in self.records.iterdir())
+        self.assertEqual(len(kept), 20)
+        self.assertIn('19700101T000000Z', kept)
+        self.assertEqual((self.records / '19700101T000000Z' / 'dmesg-efi_pstore-1').read_text(), 'Panic#1 Part1\n')
 
     def test_only_the_twenty_newest_panics_are_kept(self):
         self.records.mkdir()
@@ -331,7 +362,8 @@ class LogRun(unittest.TestCase):
                 f'install -d -o root -g {readers} -m 2750 {directory}',
                 f'svlogd -tt {directory}'], service)
             self.assertEqual((directory / 'config').read_text(),
-                             f'{boot_checks.LOG_SIZE}\n{boot_checks.LOG_FILES}\n')
+                             f'{boot_checks.LOG_SIZE}\n{boot_checks.LOG_FILES}\n'
+                             f'{boot_checks.LOG_FILES_ON_A_FULL_DISK}\n')
 
     def test_every_desktop_service_has_it_and_sends_its_errors_there(self):
         image_sh = (HERE / 'host/image.sh').read_text()
@@ -387,7 +419,7 @@ class Checks(unittest.TestCase):
         self.assertFalse(ok(every.replace('found perf\n', '')))
 
     LOGS = (''.join(f'reads {s}\nsvlogd {s}\n' for s in boot_checks.LOGGED_SERVICES if s != 'root-helper')
-            + 'denied root-helper\nsvlogd root-helper\nconfig s4194304 n10\n'
+            + 'denied root-helper\nsvlogd root-helper\nconfig s4194304 n10 N1\n'
             'first 2026-12-09_21:04:05.12345 INFO crowbar_compositor: session locked by=start\n'
             'apps 0\ndmesg 0\nold \n')
 
@@ -398,7 +430,7 @@ class Checks(unittest.TestCase):
         self.assertFalse(ok(self.LOGS.replace('reads lever\n', 'denied lever\n')))
         self.assertFalse(ok(self.LOGS.replace('svlogd shell\n', '')))
         self.assertFalse(ok(self.LOGS.replace('first 2026-12-09_21:04:05.12345 ', 'first ')))
-        self.assertFalse(ok(self.LOGS.replace('config s4194304 n10', 'config ')))
+        self.assertFalse(ok(self.LOGS.replace('config s4194304 n10 N1', 'config s4194304 n10')))
         self.assertFalse(ok(self.LOGS.replace('dmesg 0', 'dmesg 1')))
         self.assertFalse(ok(self.LOGS.replace('old \n', 'old /var/log/crowbar-shell.log\n')))
 
@@ -425,11 +457,12 @@ class Checks(unittest.TestCase):
     def test_panic(self):
         root = self.checks["the boot after a kernel panic keeps the panic's records"]
         person = self.checks["the person reads the kernel panic's last messages"]
-        self.assertTrue(root('kept 1\nmessage 1\npstore 0\npanic 10\n'))
-        self.assertFalse(root('kept 1\nmessage 0\npstore 0\npanic 10\n'))
-        self.assertFalse(root('kept 1\nmessage 1\npstore 3\npanic 10\n'))
-        self.assertFalse(root('kept 0\nmessage 1\npstore 0\npanic 10\n'))
-        self.assertFalse(root('kept 1\nmessage 1\npstore 0\npanic 0\n'))
+        self.assertTrue(root('kept 1\nmessage 1\npstore 0\nvariables 0\npanic 10\n'))
+        self.assertFalse(root('kept 1\nmessage 1\npstore 0\nvariables 15\npanic 10\n'))
+        self.assertFalse(root('kept 1\nmessage 0\npstore 0\nvariables 0\npanic 10\n'))
+        self.assertFalse(root('kept 1\nmessage 1\npstore 3\nvariables 0\npanic 10\n'))
+        self.assertFalse(root('kept 0\nmessage 1\npstore 0\nvariables 0\npanic 10\n'))
+        self.assertFalse(root('kept 1\nmessage 1\npstore 0\nvariables 0\npanic 0\n'))
         self.assertTrue(person('message 1\n'))
         self.assertFalse(person('message 0\n'))
         users = {name: user for name, user, *_ in boot_checks.checks_after_a_panic()}

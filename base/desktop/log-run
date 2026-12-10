@@ -10,5 +10,5 @@ case $service in
 esac
 dir=/var/log/$service
 install -d -o root -g "$readers" -m 2750 "$dir"
-printf 's4194304\nn10\n' > "$dir/config"
+printf 's4194304\nn10\nN1\n' > "$dir/config"
 exec svlogd -tt "$dir"

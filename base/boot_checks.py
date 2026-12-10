@@ -1390,6 +1390,7 @@ LOGGED_SERVICES = ("compositor", "shell", "launcher", "unlock", "ctrl-alt-del", 
                    "lever", "pipewire", "monitor-status")
 LOG_SIZE = "s4194304"
 LOG_FILES = "n10"
+LOG_FILES_ON_A_FULL_DISK = "N1"
 SVLOGD_STAMP = re.compile(r"\d{4}-\d\d-\d\d_\d\d:\d\d:\d\d\.\d+ ")
 
 
@@ -1404,7 +1405,7 @@ def desktop_logs_kept(out):
     return (set(lines.get("reads", [])) == set(LOGGED_SERVICES) - {"root-helper"}
             and lines.get("denied", []) == ["root-helper"]
             and set(lines.get("svlogd", [])) == set(LOGGED_SERVICES)
-            and only(lines, "config") == f"{LOG_SIZE} {LOG_FILES}"
+            and only(lines, "config") == f"{LOG_SIZE} {LOG_FILES} {LOG_FILES_ON_A_FULL_DISK}"
             and SVLOGD_STAMP.match(first) is not None
             and only(lines, "apps") == "0" and only(lines, "dmesg") == "0"
             and only(lines, "old") == "")
@@ -1460,10 +1461,12 @@ PANIC_MESSAGE = "Kernel panic - not syncing: sysrq triggered crash"
 def panic_kept(out):
     """Whether the boot after the panic kept one set of its records in
     `PANIC_RECORDS`, the panic's message among them, and freed the room the
-    firmware held them in."""
+    firmware held them in: no record left in pstore, and no UEFI variable
+    efi_pstore writes."""
     lines = labelled(out)
     return (only(lines, "kept") == "1" and only(lines, "message") not in (None, "0")
-            and only(lines, "pstore") == "0" and only(lines, "panic") == "10")
+            and only(lines, "pstore") == "0" and only(lines, "variables") == "0"
+            and only(lines, "panic") == "10")
 
 
 def person_reads_the_panic(out):
@@ -2014,7 +2017,9 @@ AFTER_A_PANIC = [
     ("the boot after a kernel panic keeps the panic's records",
      f"echo \"kept $(ls {PANIC_RECORDS} | wc -l)\"; "
      f"echo \"message $(cat {PANIC_RECORDS}/*/* | grep -cF {shlex.quote(PANIC_MESSAGE)})\"; "
-     "echo \"pstore $(ls -A /sys/fs/pstore | wc -l)\"; echo \"panic $(cat /proc/sys/kernel/panic)\"",
+     "echo \"pstore $(ls -A /sys/fs/pstore | wc -l)\"; "
+     "echo \"variables $(ls /sys/firmware/efi/efivars | grep -c '^dump-type')\"; "
+     "echo \"panic $(cat /proc/sys/kernel/panic)\"",
      lambda out: panic_kept(out)),
     ("the person reads the kernel panic's last messages",
      f"echo \"message $(cat {PANIC_RECORDS}/*/* | grep -cF {shlex.quote(PANIC_MESSAGE)})\"",
