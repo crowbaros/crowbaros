@@ -89,6 +89,7 @@ fn wayland_image_clipboard_routes_offers_and_transfers_through_the_tested_select
 fn files_clipboard_and_drag_reach_the_app() {
     let app = source("gpui/src/app.rs");
     assert!(app.contains("pub fn clipboard_revision(&self) -> u64"));
+    assert!(app.contains("pub fn clipboard_mime_types(&self) -> Option<Vec<String>>"));
     assert!(app.contains("pub fn open_clipboard_mime(&self, mime: &str)"));
     let window = source("gpui/src/window.rs");
     assert!(window.contains("pub fn start_external_drag(&self, payload: &crate::ExternalDragPayload)"));

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use crowbar_fs::ReadError;
+use crowbar_protocol::launcher::{AttachmentInspected, AttachmentKind};
 use crowbar_protocol::lever::{MAX_DOCUMENT_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES};
 
 use crate::agent::{IntakeContext, StagedDocument, StagedImage};
@@ -19,7 +20,8 @@ pub(crate) const PASTE_IMAGE_MIMES: &[(&str, image::ImageFormat)] = &[
     ("image/webp", image::ImageFormat::WebP),
     ("image/gif", image::ImageFormat::Gif),
 ];
-pub(crate) const PASTE_TEXT_MIMES: &[&str] = &["text/plain;charset=utf-8", "text/plain"];
+pub(crate) const PASTE_TEXT_MIMES: &[&str] = &["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
+const UNSUPPORTED_IMAGE_MIMES: &[&str] = &["image/bmp", "image/tiff", "image/svg+xml"];
 
 pub(crate) const MAX_CLIPBOARD_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 pub(crate) const MAX_CLIPBOARD_TEXT_BYTES: usize = 256 * 1024;
@@ -29,12 +31,12 @@ const MAX_DECODED_EDGE: u32 = 8192;
 const MAX_DECODED_PIXELS: usize = 16 * 1024 * 1024;
 const MAX_DECODED_ALLOC: u64 = 128 * 1024 * 1024;
 
-#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ClipboardOfferKind {
     UriList,
     Image(image::ImageFormat),
     Text,
+    UnsupportedImage,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -251,6 +253,7 @@ struct SkipCounts {
     duplicate: usize,
     oversized_doc: usize,
     oversized_image: usize,
+    oversized_raw_image: usize,
     image_cap: usize,
     document_cap: usize,
     unreadable: usize,
@@ -272,6 +275,13 @@ impl SkipCounts {
                 "Skipped 1 file over 25 MiB".to_string()
             } else {
                 format!("Skipped {} files over 25 MiB", self.oversized_doc)
+            });
+        }
+        if self.oversized_raw_image > 0 {
+            parts.push(if self.oversized_raw_image == 1 {
+                "Skipped 1 image over 32 MiB".to_string()
+            } else {
+                format!("Skipped {} images over 32 MiB", self.oversized_raw_image)
             });
         }
         if self.oversized_image > 0 {
@@ -312,15 +322,20 @@ impl SkipCounts {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn intake_paths(paths: &[PathBuf], ctx: &IntakeContext) -> IntakeOutcome {
-    intake_paths_with_skipped_uris(paths, 0, ctx)
+    intake_paths_with_inspector(paths, 0, ctx, |_| None)
 }
 
-pub(crate) fn intake_paths_with_skipped_uris(
+pub(crate) fn intake_paths_with_inspector<F>(
     paths: &[PathBuf],
     skipped_uris: usize,
     ctx: &IntakeContext,
-) -> IntakeOutcome {
+    inspect: F,
+) -> IntakeOutcome
+where
+    F: Fn(&Path) -> Option<AttachmentInspected>,
+{
     let mut seen_images = ctx.existing_image_paths.clone();
     let mut seen_docs = ctx.existing_document_paths.clone();
     let mut img_count = ctx.existing_image_count;
@@ -360,23 +375,39 @@ pub(crate) fn intake_paths_with_skipped_uris(
                     Err(_) => skips.unreadable += 1,
                 },
                 Err(ReadError::NotRegularFile) => skips.non_regular += 1,
-                Err(ReadError::TooLarge { .. }) => skips.oversized_image += 1,
-                Err(ReadError::PermissionDenied(_)) => {
-                    if seen_docs.contains(&dedup_key) {
-                        skips.duplicate += 1;
-                    } else if doc_count >= MAX_SEND_DOCUMENTS {
-                        skips.document_cap += 1;
-                    } else {
-                        seen_docs.insert(dedup_key.clone());
-                        doc_count += 1;
-                        documents.push(StagedDocument {
-                            id: 0,
-                            name,
-                            path: path.to_string_lossy().into_owned(),
-                            size: None,
-                        });
+                Err(ReadError::TooLarge { .. }) => skips.oversized_raw_image += 1,
+                Err(ReadError::PermissionDenied(_)) => match inspect(path) {
+                    Some(inspected) => {
+                        let resolved_key = inspected.canonical_path.unwrap_or(dedup_key);
+                        match inspected.kind {
+                            AttachmentKind::Image => {
+                                if seen_images.contains(&resolved_key) {
+                                    skips.duplicate += 1;
+                                } else if let Some(b64) = inspected.data_base64
+                                    && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64)
+                                {
+                                    match normalize_image_bytes(&bytes, format, name, Some(resolved_key.clone())) {
+                                        Ok(staged) => {
+                                            seen_images.insert(resolved_key);
+                                            img_count += 1;
+                                            images.push(staged);
+                                        }
+                                        Err(msg) if msg.contains("2 MiB") => skips.oversized_image += 1,
+                                        Err(_) => skips.unreadable += 1,
+                                    }
+                                } else {
+                                    skips.unreadable += 1;
+                                }
+                            }
+                            AttachmentKind::NotRegular => skips.non_regular += 1,
+                            AttachmentKind::TooLarge => skips.oversized_raw_image += 1,
+                            AttachmentKind::NotFound | AttachmentKind::UnsupportedImage | AttachmentKind::Document => {
+                                skips.unreadable += 1;
+                            }
+                        }
                     }
-                }
+                    None => skips.unreadable += 1,
+                },
                 Err(_) => skips.unreadable += 1,
             }
             continue;
@@ -400,25 +431,44 @@ pub(crate) fn intake_paths_with_skipped_uris(
                     skips.oversized_doc += 1;
                     continue;
                 }
-                seen_docs.insert(dedup_key);
+                seen_docs.insert(dedup_key.clone());
                 doc_count += 1;
                 documents.push(StagedDocument {
                     id: 0,
                     name,
                     path: path.to_string_lossy().into_owned(),
+                    canonical_path: dedup_key,
                     size: Some(meta.len()),
                 });
             }
-            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
-                seen_docs.insert(dedup_key);
-                doc_count += 1;
-                documents.push(StagedDocument {
-                    id: 0,
-                    name,
-                    path: path.to_string_lossy().into_owned(),
-                    size: None,
-                });
-            }
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => match inspect(path) {
+                Some(inspected) => {
+                    let resolved_key = inspected.canonical_path.unwrap_or(dedup_key);
+                    match inspected.kind {
+                        AttachmentKind::Document => {
+                            if seen_docs.contains(&resolved_key) {
+                                skips.duplicate += 1;
+                            } else {
+                                seen_docs.insert(resolved_key.clone());
+                                doc_count += 1;
+                                documents.push(StagedDocument {
+                                    id: 0,
+                                    name,
+                                    path: path.to_string_lossy().into_owned(),
+                                    canonical_path: resolved_key,
+                                    size: inspected.size,
+                                });
+                            }
+                        }
+                        AttachmentKind::NotRegular => skips.non_regular += 1,
+                        AttachmentKind::TooLarge => skips.oversized_doc += 1,
+                        AttachmentKind::NotFound | AttachmentKind::Image | AttachmentKind::UnsupportedImage => {
+                            skips.unreadable += 1;
+                        }
+                    }
+                }
+                None => skips.unreadable += 1,
+            },
             Err(_) => skips.unreadable += 1,
         }
     }
@@ -453,7 +503,17 @@ pub(crate) fn intake_clipboard_image(bytes: &[u8], format: image::ImageFormat, c
     }
 }
 
-#[cfg(test)]
+/// Selects the highest-precedence plain-text MIME offer from available clipboard MIME types.
+pub(crate) fn select_text_mime<'a>(offered: &[&'a str]) -> Option<&'a str> {
+    for target in PASTE_TEXT_MIMES {
+        if let Some(&mime) = offered.iter().find(|m| **m == *target) {
+            return Some(mime);
+        }
+    }
+    None
+}
+
+/// Selects the highest-precedence MIME offer for rich composer paste (`text/uri-list` > image > plain text).
 pub(crate) fn select_paste_mime<'a>(offered: &[&'a str]) -> Option<(&'a str, ClipboardOfferKind)> {
     if let Some(&mime) = offered.iter().find(|m| **m == PASTE_URI_MIME) {
         return Some((mime, ClipboardOfferKind::UriList));
@@ -463,9 +523,12 @@ pub(crate) fn select_paste_mime<'a>(offered: &[&'a str]) -> Option<(&'a str, Cli
             return Some((mime, ClipboardOfferKind::Image(*fmt)));
         }
     }
-    for target in PASTE_TEXT_MIMES {
+    if let Some(mime) = select_text_mime(offered) {
+        return Some((mime, ClipboardOfferKind::Text));
+    }
+    for target in UNSUPPORTED_IMAGE_MIMES {
         if let Some(&mime) = offered.iter().find(|m| **m == *target) {
-            return Some((mime, ClipboardOfferKind::Text));
+            return Some((mime, ClipboardOfferKind::UnsupportedImage));
         }
     }
     None
@@ -512,6 +575,14 @@ mod tests {
         assert_eq!(
             select_paste_mime(&["text/plain;charset=utf-8", "text/plain"]),
             Some(("text/plain;charset=utf-8", ClipboardOfferKind::Text))
+        );
+        assert_eq!(
+            select_paste_mime(&["UTF8_STRING"]),
+            Some(("UTF8_STRING", ClipboardOfferKind::Text))
+        );
+        assert_eq!(
+            select_paste_mime(&["image/bmp"]),
+            Some(("image/bmp", ClipboardOfferKind::UnsupportedImage))
         );
         assert_eq!(select_paste_mime(&["application/x-custom"]), None);
     }
@@ -611,5 +682,58 @@ mod tests {
         assert_eq!(format_byte_size(1536), "1.5 KB");
         assert_eq!(format_byte_size(250 * 1024), "250 KB");
         assert_eq!(format_byte_size(2 * 1024 * 1024 + 512 * 1024), "2.5 MB");
+    }
+
+    #[test]
+    fn permission_denied_image_and_document_use_inspector_callback() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = temp_dir("perm");
+        let private_dir = root.join("private");
+        fs::create_dir(&private_dir).unwrap();
+        let img_path = private_dir.join("photo.png");
+        let doc_path = private_dir.join("notes.pdf");
+        let png = sample_png_bytes(16, 12);
+        fs::write(&img_path, &png).unwrap();
+        fs::write(&doc_path, b"%PDF-1.7\n").unwrap();
+        fs::set_permissions(&private_dir, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let png_b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+        let outcome = intake_paths_with_inspector(
+            &[img_path.clone(), doc_path.clone()],
+            0,
+            &IntakeContext::default(),
+            |p| {
+                if p == img_path {
+                    Some(AttachmentInspected {
+                        kind: AttachmentKind::Image,
+                        canonical_path: Some("/canon/photo.png".into()),
+                        size: Some(png.len() as u64),
+                        data_base64: Some(png_b64.clone()),
+                    })
+                } else if p == doc_path {
+                    Some(AttachmentInspected {
+                        kind: AttachmentKind::Document,
+                        canonical_path: Some("/canon/notes.pdf".into()),
+                        size: Some(9),
+                        data_base64: None,
+                    })
+                } else {
+                    None
+                }
+            },
+        );
+
+        fs::set_permissions(&private_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(outcome.images.len(), 1);
+        assert_eq!(outcome.images[0].label.as_deref(), Some("photo.png"));
+        assert_eq!(outcome.images[0].source_path.as_deref(), Some("/canon/photo.png"));
+        assert_eq!(outcome.documents.len(), 1);
+        assert_eq!(outcome.documents[0].name, "notes.pdf");
+        assert_eq!(outcome.documents[0].canonical_path, "/canon/notes.pdf");
+        assert_eq!(outcome.documents[0].size, Some(9));
+        assert!(outcome.notice.is_none());
     }
 }

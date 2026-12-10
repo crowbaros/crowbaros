@@ -438,6 +438,7 @@ pub(crate) struct StagedDocument {
     pub(crate) id: u64,
     pub(crate) name: String,
     pub(crate) path: String,
+    pub(crate) canonical_path: String,
     pub(crate) size: Option<u64>,
 }
 

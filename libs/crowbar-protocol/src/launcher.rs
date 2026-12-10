@@ -81,6 +81,10 @@ pub const MAX_THEMES_REPLY_BYTES: usize = 512 * 1024;
 /// launcher service writes no more and the shell reads no more.
 pub const MAX_ENTRIES_REPLY_BYTES: usize = 4 << 20;
 
+/// The longest reply to [`Request::InspectAttachment`], newline included,
+/// carrying a base64-encoded image up to 32 MiB plus JSON framing.
+pub const MAX_ATTACHMENT_INSPECT_REPLY_BYTES: usize = 48 << 20;
+
 /// Each icon in the reply to [`Request::LauncherEntries`] is a square this
 /// many pixels on a side, as straight RGBA.
 pub const ICON_EDGE: u32 = 48;
@@ -267,6 +271,14 @@ pub enum Request {
         /// Whether multiple files may be selected at once.
         #[serde(default)]
         multiple: bool,
+    },
+    /// Inspect an attachment path as the person's account when the shell cannot
+    /// stat or read it directly. Returns bounded metadata for documents (never
+    /// document contents) and verified raw image bytes for real image files.
+    /// Replies with [`AttachmentInspected`].
+    InspectAttachment {
+        /// Full absolute path to inspect.
+        path: String,
     },
     /// The state of audio, Wi-Fi, Bluetooth, and the display's backlight.
     /// Replies with [`QuickStatus`].
@@ -629,6 +641,42 @@ pub struct PickedFiles {
     pub paths: Vec<String>,
 }
 
+/// Classification of a local file inspected by [`Request::InspectAttachment`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
+    /// Verified image file whose raw bytes are returned in `data_base64`.
+    Image,
+    /// Regular non-image file within the document size limit (no bytes returned).
+    Document,
+    /// Path is a directory, symlink to non-regular, FIFO, device, or socket.
+    #[default]
+    NotRegular,
+    /// File exceeds the image or document byte limit.
+    TooLarge,
+    /// Path does not exist.
+    NotFound,
+    /// Path has an image extension but does not start with valid image magic bytes.
+    UnsupportedImage,
+}
+
+/// The reply to [`Request::InspectAttachment`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentInspected {
+    /// Classification of the inspected path.
+    #[serde(default)]
+    pub kind: AttachmentKind,
+    /// Canonical filesystem path when resolved, used for deduplication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canonical_path: Option<String>,
+    /// File size in bytes when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// Base64-encoded raw bytes for [`AttachmentKind::Image`] only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_base64: Option<String>,
+}
+
 /// The reply to [`Request::SaveScreenshot`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenshotSaved {
@@ -852,7 +900,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 28;
+    const REQUEST_VARIANTS: usize = 29;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -874,16 +922,17 @@ mod tests {
             Request::OpenScreenshot { .. } => 15,
             Request::OpenFile { .. } => 16,
             Request::PickFiles { .. } => 17,
-            Request::QuickStatus {} => 18,
-            Request::SetVolume { .. } => 19,
-            Request::StepVolume { .. } => 20,
-            Request::ToggleMute {} => 21,
-            Request::ToggleMicMute {} => 22,
-            Request::SetBrightness { .. } => 23,
-            Request::StepBrightness { .. } => 24,
-            Request::SetWifiPower { .. } => 25,
-            Request::SetBluetoothPower { .. } => 26,
-            Request::Power { .. } => 27,
+            Request::InspectAttachment { .. } => 18,
+            Request::QuickStatus {} => 19,
+            Request::SetVolume { .. } => 20,
+            Request::StepVolume { .. } => 21,
+            Request::ToggleMute {} => 22,
+            Request::ToggleMicMute {} => 23,
+            Request::SetBrightness { .. } => 24,
+            Request::StepBrightness { .. } => 25,
+            Request::SetWifiPower { .. } => 26,
+            Request::SetBluetoothPower { .. } => 27,
+            Request::Power { .. } => 28,
         }
     }
 
@@ -981,6 +1030,12 @@ mod tests {
             (
                 Request::PickFiles { multiple: true },
                 json!({"op": "pick_files", "multiple": true}),
+            ),
+            (
+                Request::InspectAttachment {
+                    path: "/home/alex/photo.png".into(),
+                },
+                json!({"op": "inspect_attachment", "path": "/home/alex/photo.png"}),
             ),
             (Request::QuickStatus {}, json!({"op": "quick_status"})),
             (

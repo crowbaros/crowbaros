@@ -964,11 +964,21 @@ impl Service {
         } else {
             request.pre_saved_documents.clone()
         };
+        let images_json = (!turn_images.is_empty())
+            .then(|| serde_json::to_string(&turn_images).ok())
+            .flatten();
+        let documents_json = (!turn_documents.is_empty())
+            .then(|| serde_json::to_string(&turn_documents).ok())
+            .flatten();
         let turn = match self.record().turn_begun(
             &target.thread_id,
             thread,
             parsed.text,
             parsed.requested_mode.filter(|_| !target.new_thread),
+            crate::store::TurnAttachments {
+                images: images_json.as_deref(),
+                documents: documents_json.as_deref(),
+            },
             now,
         ) {
             Ok(turn) => turn,
@@ -987,16 +997,6 @@ impl Service {
                 return outcome;
             }
         };
-        if !turn_images.is_empty()
-            && let Ok(json) = serde_json::to_string(&turn_images)
-        {
-            self.record().turn_images(&target.thread_id, turn, &json, log);
-        }
-        if !turn_documents.is_empty()
-            && let Ok(json) = serde_json::to_string(&turn_documents)
-        {
-            self.record().turn_documents(&target.thread_id, turn, &json, log);
-        }
 
         let msg_event = WireEvent::Message {
             thread: target.thread_id.clone(),

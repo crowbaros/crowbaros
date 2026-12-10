@@ -482,6 +482,7 @@ impl Render for GlobalQuotePopover {
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
             .child(card)
+            .children(Composer::context_menu_overlay(&self.comment_input, window, cx))
     }
 }
 

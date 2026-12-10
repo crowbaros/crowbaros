@@ -708,13 +708,11 @@ impl Service {
         if taken.is_err() {
             return self.queue_untaken(pending, log);
         }
-        self.record().queued_forgotten(&pending.queued.id, log);
         let thread_id = pending.thread_id;
         if let Some((seq, snapshot)) = pending.ambient_snapshot {
             self.turns
                 .remember_desktop_context(&thread_id, &pending.session_id, seq, snapshot);
         }
-        // Broadcast even if insert_steer failed; could_not_save marks the turn unsaved.
         let context_json = pending.context.as_ref().map(|context| to_wire(context).to_string());
         let shares_json = (!pending.shares.is_empty())
             .then(|| serde_json::to_string(&pending.shares).ok())
@@ -725,16 +723,19 @@ impl Service {
         let documents_json = (!pending.documents.is_empty())
             .then(|| serde_json::to_string(&pending.documents).ok())
             .flatten();
-        if let Err(err) = self.record().steer_taken(crate::store::NewSteer {
-            thread_id: &thread_id,
-            turn_number: pending.turn,
-            text: &pending.text,
-            context: context_json.as_deref(),
-            shares: shares_json.as_deref(),
-            images: images_json.as_deref(),
-            documents: documents_json.as_deref(),
-            now: super::unix_now(),
-        }) {
+        if let Err(err) = self.record().steer_taken(
+            &pending.queued.id,
+            crate::store::NewSteer {
+                thread_id: &thread_id,
+                turn_number: pending.turn,
+                text: &pending.text,
+                context: context_json.as_deref(),
+                shares: shares_json.as_deref(),
+                images: images_json.as_deref(),
+                documents: documents_json.as_deref(),
+                now: super::unix_now(),
+            },
+        ) {
             self.record().could_not_save(&thread_id, &err, log);
         }
         let event = WireEvent::Steered {

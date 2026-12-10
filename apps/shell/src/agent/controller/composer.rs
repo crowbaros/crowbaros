@@ -115,30 +115,35 @@ impl Composer {
         documents: Vec<StagedDocument>,
         mut notice: Option<String>,
     ) -> bool {
-        let mut key = if !target_key.is_empty() {
-            target_key.to_string()
-        } else {
-            self.active_key(state)
-        };
-        if key.is_empty() && (!images.is_empty() || !documents.is_empty()) {
-            let id = self.allocate_unsent();
-            if state.thread().is_none() && self.active_unsent.is_none() {
-                self.active_unsent = Some(id.clone());
+        let mut key = target_key.to_string();
+        if key.is_empty() {
+            if !images.is_empty() || !documents.is_empty() {
+                let id = self.allocate_unsent();
+                if state.thread().is_none() && self.active_unsent.is_none() {
+                    self.active_unsent = Some(id.clone());
+                }
+                key = id;
             }
-            key = id;
-        }
-        if key.starts_with(UNSENT_DRAFT_PREFIX)
-            && self.active_unsent.as_deref() != Some(key.as_str())
-            && !self.unsent_threads.iter().any(|d| d.id == key)
-            && !target_key.is_empty()
-        {
+        } else if key.starts_with(UNSENT_DRAFT_PREFIX) {
+            if self.active_unsent.as_deref() != Some(key.as_str()) && !self.unsent_threads.iter().any(|d| d.id == key) {
+                return false;
+            }
+        } else if state.thread() != Some(key.as_str()) && !state.threads().iter().any(|t| t.thread == key) {
             return false;
         }
         let quote_image_count: usize = self
             .quotes
             .get(&key)
             .map_or(0, |list| list.iter().map(|q| q.images.len()).sum());
+        let mut live_image_labels: Vec<String> = self
+            .quotes
+            .get(&key)
+            .into_iter()
+            .flat_map(|list| list.iter().flat_map(|q| q.images.iter()))
+            .filter_map(|img| img.label.clone())
+            .collect();
         let mut staged_images = self.attached_images.get(&key).cloned().unwrap_or_default();
+        live_image_labels.extend(staged_images.iter().filter_map(|img| img.label.clone()));
         let mut staged_docs = self.attached_documents.get(&key).cloned().unwrap_or_default();
         let mut added = false;
         let mut extra_notices: Vec<String> = Vec::new();
@@ -157,6 +162,17 @@ impl Composer {
                 skipped_img_cap = true;
                 continue;
             }
+            if img.source_path.is_none()
+                && img.label.as_deref().is_some_and(|label| {
+                    is_auto_clipboard_image_label(label) && live_image_labels.iter().any(|l| l == label)
+                })
+            {
+                let renamed = next_auto_clipboard_image_label(&live_image_labels);
+                img.label = Some(renamed);
+            }
+            if let Some(label) = img.label.clone() {
+                live_image_labels.push(label);
+            }
             img.id = self.next_image_id;
             self.next_image_id += 1;
             staged_images.push(img);
@@ -164,7 +180,7 @@ impl Composer {
         }
 
         for mut doc in documents {
-            if staged_docs.iter().any(|e| e.path == doc.path) {
+            if staged_docs.iter().any(|e| e.canonical_path == doc.canonical_path) {
                 skipped_dup += 1;
                 continue;
             }
@@ -214,8 +230,11 @@ impl Composer {
         if added && key.starts_with(UNSENT_DRAFT_PREFIX) {
             self.ensure_unsent_row(state, &key, fallback_title);
         }
-        let notice_changed = notice != self.attachment_notice;
-        self.attachment_notice = notice;
+        let notice_for_active = key == self.active_key(state);
+        let notice_changed = notice_for_active && notice != self.attachment_notice;
+        if notice_for_active {
+            self.attachment_notice = notice;
+        }
         added || notice_changed
     }
 
@@ -871,4 +890,27 @@ pub(crate) fn reconcile_draft_on_sent(
             None
         }
     }
+}
+
+fn is_auto_clipboard_image_label(label: &str) -> bool {
+    if label == "image.png" {
+        return true;
+    }
+    label
+        .strip_prefix("image-")
+        .and_then(|rest| rest.strip_suffix(".png"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn next_auto_clipboard_image_label(existing: &[String]) -> String {
+    if !existing.iter().any(|l| l == "image.png") {
+        return "image.png".to_string();
+    }
+    for idx in 2..=10_000 {
+        let candidate = format!("image-{idx}.png");
+        if !existing.iter().any(|l| l == &candidate) {
+            return candidate;
+        }
+    }
+    "image-extra.png".to_string()
 }

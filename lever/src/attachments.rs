@@ -3,15 +3,17 @@
 use crate::fulcrum::{decode_base64, downscale_rgba_bilinear, encode_base64, encode_png_with};
 use crate::harness::{PromptDocument, PromptImage};
 use crate::sys;
-use crowbar_fs::ReadError;
 use crowbar_protocol::lever::{
     DocumentAttachmentWire, ImageAttachmentWire, MAX_DOCUMENT_BYTES, MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, SendDocument,
     SendImage,
 };
-use std::fs::{self, OpenOptions};
-use std::io::{Cursor, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Cursor, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+
+const MIME_SNIFF_BYTES: usize = 8192;
+const STREAM_COPY_BUF_BYTES: usize = 8192;
 
 pub(crate) const MAX_ATTACHMENT_EDGE: u32 = 1920;
 pub(crate) const THUMBNAIL_MAX_EDGE: u32 = 240;
@@ -310,9 +312,9 @@ pub(crate) fn format_attached_image_path(label: Option<&str>, mime_type: &str, p
 pub(crate) struct PreparedDocument {
     pub(crate) id: String,
     pub(crate) name: String,
+    pub(crate) source_path: PathBuf,
     pub(crate) mime_type: String,
     pub(crate) size: u64,
-    pub(crate) bytes: Vec<u8>,
 }
 
 impl PreparedDocument {
@@ -325,6 +327,39 @@ impl PreparedDocument {
             path: snapshot_path.map(|p| p.to_string_lossy().into_owned()),
         }
     }
+}
+
+fn open_regular_source(path: &Path) -> Result<(File, u64), String> {
+    let pre = fs::metadata(path).map_err(|err| match err.kind() {
+        io::ErrorKind::NotFound => format!("Attached document '{}' was not found.", path.display()),
+        io::ErrorKind::PermissionDenied => format!("Permission denied reading '{}'.", path.display()),
+        _ => format!("Could not read attached document '{}': {err}", path.display()),
+    })?;
+    if !pre.is_file() {
+        return Err(format!("Attached path '{}' is not a regular file.", path.display()));
+    }
+    if pre.len() > MAX_DOCUMENT_BYTES {
+        return Err("Attached document exceeds the 25 MiB size limit.".to_string());
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|err| match err.kind() {
+            io::ErrorKind::NotFound => format!("Attached document '{}' was not found.", path.display()),
+            io::ErrorKind::PermissionDenied => format!("Permission denied reading '{}'.", path.display()),
+            _ => format!("Could not read attached document '{}': {err}", path.display()),
+        })?;
+    let meta = file
+        .metadata()
+        .map_err(|err| format!("Could not inspect attached document '{}': {err}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("Attached path '{}' is not a regular file.", path.display()));
+    }
+    if meta.len() > MAX_DOCUMENT_BYTES {
+        return Err("Attached document exceeds the 25 MiB size limit.".to_string());
+    }
+    Ok((file, meta.len()))
 }
 
 fn sanitize_document_name(name: Option<&str>, path: &Path) -> String {
@@ -467,25 +502,44 @@ pub(crate) fn prepare_send_documents(documents: &[SendDocument]) -> Result<Vec<P
         if !path.is_absolute() {
             return Err("Attached document path must be absolute.".into());
         }
-        let bytes = crowbar_fs::read_regular_bounded(path, MAX_DOCUMENT_BYTES).map_err(|err| match err {
-            ReadError::TooLarge { .. } => "Attached document exceeds the 25 MiB size limit.".to_string(),
-            ReadError::NotRegularFile => format!("Attached path '{}' is not a regular file.", path.display()),
-            ReadError::NotFound(_) => format!("Attached document '{}' was not found.", path.display()),
-            ReadError::PermissionDenied(_) => format!("Permission denied reading '{}'.", path.display()),
-            ReadError::Io(e) => format!("Could not read attached document '{}': {e}", path.display()),
-        })?;
+        let (mut file, size) = open_regular_source(path)?;
+        let mut sample = Vec::with_capacity(MIME_SNIFF_BYTES.min(size as usize));
+        Read::take(&mut file, MIME_SNIFF_BYTES as u64)
+            .read_to_end(&mut sample)
+            .map_err(|err| format!("Could not read attached document '{}': {err}", path.display()))?;
         let name = sanitize_document_name(doc.name.as_deref(), path);
-        let mime_type = detect_document_mime(&name, &bytes);
-        let size = bytes.len() as u64;
+        let mime_type = detect_document_mime(&name, &sample);
         out.push(PreparedDocument {
             id: format!("doc-{}", sys::random_hex(6)),
             name,
+            source_path: path.to_path_buf(),
             mime_type,
             size,
-            bytes,
         });
     }
     Ok(out)
+}
+
+fn stream_copy_bounded(src: &mut File, dst: &mut File, limit: u64) -> Result<u64, String> {
+    let mut buf = [0u8; STREAM_COPY_BUF_BYTES];
+    let mut total: u64 = 0;
+    loop {
+        let n = src
+            .read(&mut buf)
+            .map_err(|e| format!("could not read attached document: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > limit {
+            return Err("Attached document exceeds the 25 MiB size limit.".to_string());
+        }
+        dst.write_all(&buf[..n])
+            .map_err(|e| format!("could not write document attachment: {e}"))?;
+    }
+    dst.flush()
+        .map_err(|e| format!("could not flush document attachment: {e}"))?;
+    Ok(total)
 }
 
 pub(crate) fn save_document_attachments(
@@ -510,26 +564,36 @@ pub(crate) fn save_document_attachments(
             return Err("Invalid attachment id.".into());
         };
         let tmp = dir.join(format!(".{}.tmp", doc.id));
-        let write_result = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)
-            .and_then(|mut file| {
-                file.write_all(&doc.bytes)?;
-                file.flush()
-            })
-            .and_then(|()| fs::rename(&tmp, &path));
-        if let Err(e) = write_result {
-            let _ = fs::remove_file(&tmp);
-            for written in &written_paths {
-                let _ = fs::remove_file(written);
+        let copy_result = (|| -> Result<u64, String> {
+            let (mut src, _) = open_regular_source(&doc.source_path)?;
+            let mut dst = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)
+                .map_err(|e| format!("could not write document attachment {}: {e}", path.display()))?;
+            let written = stream_copy_bounded(&mut src, &mut dst, MAX_DOCUMENT_BYTES)?;
+            drop(dst);
+            fs::rename(&tmp, &path)
+                .map_err(|e| format!("could not write document attachment {}: {e}", path.display()))?;
+            Ok(written)
+        })();
+        match copy_result {
+            Ok(written) => {
+                let mut wire = doc.to_wire(Some(&path));
+                wire.size = written;
+                wires.push(wire);
+                written_paths.push(path);
             }
-            return Err(format!("could not write document attachment {}: {e}", path.display()));
+            Err(err) => {
+                let _ = fs::remove_file(&tmp);
+                for written in &written_paths {
+                    let _ = fs::remove_file(written);
+                }
+                return Err(err);
+            }
         }
-        wires.push(doc.to_wire(Some(&path)));
-        written_paths.push(path);
     }
     Ok(wires)
 }

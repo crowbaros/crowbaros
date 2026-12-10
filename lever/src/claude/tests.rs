@@ -1161,5 +1161,25 @@ fn user_message_line_embeds_pdf_documents_and_falls_back_for_other_or_oversized(
     );
     assert_eq!(text_blocks.last().copied(), Some("summarize"));
 
+    let attachment_only = user_message_line("ses-1", "uuid-2", None, &[], &docs[..1], "");
+    let only_content = attachment_only["message"]["content"].as_array().expect("content array");
+    assert_eq!(only_content.len(), 1);
+    assert_eq!(only_content[0]["type"], "document");
+
+    let image_only = user_message_line(
+        "ses-1",
+        "uuid-3",
+        None,
+        &[PromptImage {
+            mime_type: "image/png".into(),
+            data_base64: "iVBORw0KGgo=".into(),
+        }],
+        &[],
+        "",
+    );
+    let img_content = image_only["message"]["content"].as_array().expect("content array");
+    assert_eq!(img_content.len(), 1);
+    assert_eq!(img_content[0]["type"], "image");
+
     let _ = std::fs::remove_dir_all(&dir);
 }

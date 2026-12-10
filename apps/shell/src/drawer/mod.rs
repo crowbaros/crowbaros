@@ -1286,84 +1286,110 @@ impl AgentSurface {
 
     pub(crate) fn handle_composer_paste(&mut self, cx: &mut Context<Self>) {
         use crate::composer_attachments::{
-            MAX_CLIPBOARD_IMAGE_BYTES, MAX_CLIPBOARD_TEXT_BYTES, PASTE_IMAGE_MIMES, PASTE_TEXT_MIMES, PASTE_URI_MIME,
-            intake_clipboard_image, intake_paths_with_skipped_uris, parse_uri_list_bytes, read_bounded,
+            ClipboardOfferKind, MAX_CLIPBOARD_IMAGE_BYTES, MAX_CLIPBOARD_TEXT_BYTES, intake_clipboard_image,
+            intake_paths_with_inspector, parse_uri_list_bytes, read_bounded, select_paste_mime,
         };
 
         let (target_key, intake_ctx) = self.model.read(cx).agent.attachment_intake_context();
+        let launcher = self.model.read(cx).launcher_client.clone();
 
-        if let Some((_, reader)) = cx.open_clipboard_mime(PASTE_URI_MIME) {
-            let task = cx.background_executor().spawn(async move {
-                match read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES) {
-                    Ok(bytes) => {
-                        let (paths, skipped) = parse_uri_list_bytes(&bytes);
-                        intake_paths_with_skipped_uris(&paths, skipped, &intake_ctx)
-                    }
-                    Err(err) => crate::composer_attachments::IntakeOutcome {
-                        notice: Some(err),
-                        ..Default::default()
-                    },
-                }
-            });
-            cx.spawn(async move |this, cx| {
-                let outcome = task.await;
-                let _ = this.update(cx, |this, cx| {
-                    this.apply_intake_outcome(target_key, outcome, None, cx);
-                });
-            })
-            .detach();
-            return;
-        }
-
-        for &(mime, fmt) in PASTE_IMAGE_MIMES {
-            if let Some((_, reader)) = cx.open_clipboard_mime(mime) {
-                let task = cx.background_executor().spawn(async move {
-                    match read_bounded(reader, MAX_CLIPBOARD_IMAGE_BYTES) {
-                        Ok(bytes) => intake_clipboard_image(&bytes, fmt, &intake_ctx),
-                        Err(err) => crate::composer_attachments::IntakeOutcome {
-                            notice: Some(err),
-                            ..Default::default()
-                        },
-                    }
-                });
-                cx.spawn(async move |this, cx| {
-                    let outcome = task.await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.apply_intake_outcome(target_key, outcome, None, cx);
-                    });
-                })
-                .detach();
+        if let Some(offered) = cx.clipboard_mime_types() {
+            let refs: Vec<&str> = offered.iter().map(String::as_str).collect();
+            let Some((mime, kind)) = select_paste_mime(&refs) else {
                 return;
-            }
-        }
-
-        for &mime in PASTE_TEXT_MIMES {
-            if let Some((owned, reader)) = cx.open_clipboard_mime(mime) {
-                if owned {
-                    if let Ok(bytes) = read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES)
-                        && !bytes.is_empty()
-                    {
-                        let text = String::from_utf8_lossy(&bytes).into_owned();
-                        self.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
-                    }
-                } else {
+            };
+            match kind {
+                ClipboardOfferKind::UriList => {
+                    let Some((_, reader)) = cx.open_clipboard_mime(mime) else {
+                        return;
+                    };
                     let task = cx.background_executor().spawn(async move {
-                        read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES)
-                            .ok()
-                            .filter(|b| !b.is_empty())
-                            .map(|b| String::from_utf8_lossy(&b).into_owned())
+                        match read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES) {
+                            Ok(bytes) => {
+                                let (paths, skipped) = parse_uri_list_bytes(&bytes);
+                                intake_paths_with_inspector(&paths, skipped, &intake_ctx, |p| {
+                                    launcher.inspect_attachment(p).ok()
+                                })
+                            }
+                            Err(err) => crate::composer_attachments::IntakeOutcome {
+                                notice: Some(err),
+                                ..Default::default()
+                            },
+                        }
                     });
                     cx.spawn(async move |this, cx| {
-                        if let Some(text) = task.await {
-                            let _ = this.update(cx, |this, cx| {
-                                this.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
-                            });
-                        }
+                        let outcome = task.await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.apply_intake_outcome(target_key, outcome, None, cx);
+                        });
                     })
                     .detach();
                 }
-                return;
+                ClipboardOfferKind::Image(fmt) => {
+                    let Some((_, reader)) = cx.open_clipboard_mime(mime) else {
+                        return;
+                    };
+                    let task = cx.background_executor().spawn(async move {
+                        match read_bounded(reader, MAX_CLIPBOARD_IMAGE_BYTES) {
+                            Ok(bytes) => intake_clipboard_image(&bytes, fmt, &intake_ctx),
+                            Err(err) => crate::composer_attachments::IntakeOutcome {
+                                notice: Some(err),
+                                ..Default::default()
+                            },
+                        }
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let outcome = task.await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.apply_intake_outcome(target_key, outcome, None, cx);
+                        });
+                    })
+                    .detach();
+                }
+                ClipboardOfferKind::Text => {
+                    let Some((owned, reader)) = cx.open_clipboard_mime(mime) else {
+                        return;
+                    };
+                    if owned {
+                        if let Ok(bytes) = read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES)
+                            && !bytes.is_empty()
+                        {
+                            let text = String::from_utf8_lossy(&bytes).into_owned();
+                            self.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
+                        }
+                    } else {
+                        let task = cx.background_executor().spawn(async move {
+                            read_bounded(reader, MAX_CLIPBOARD_TEXT_BYTES)
+                                .ok()
+                                .filter(|b| !b.is_empty())
+                                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                        });
+                        cx.spawn(async move |this, cx| {
+                            if let Some(text) = task.await {
+                                let _ = this.update(cx, |this, cx| {
+                                    let agent = &this.model.read(cx).agent;
+                                    if agent.composer_visible() && agent.active_attachment_key() == target_key {
+                                        this.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
+                                    }
+                                });
+                            }
+                        })
+                        .detach();
+                    }
+                }
+                ClipboardOfferKind::UnsupportedImage => {
+                    self.apply_intake_outcome(
+                        target_key,
+                        crate::composer_attachments::IntakeOutcome {
+                            notice: Some("Unsupported clipboard image format (supported: PNG, JPEG, WebP, GIF)".into()),
+                            ..Default::default()
+                        },
+                        None,
+                        cx,
+                    );
+                }
             }
+            return;
         }
 
         if let Some(item) = cx.read_from_clipboard() {
@@ -1372,11 +1398,23 @@ impl AgentSurface {
                 _ => None,
             }) {
                 let fmt = match img_entry.format() {
-                    gpui::ImageFormat::Png => image::ImageFormat::Png,
-                    gpui::ImageFormat::Jpeg => image::ImageFormat::Jpeg,
-                    gpui::ImageFormat::Webp => image::ImageFormat::WebP,
-                    gpui::ImageFormat::Gif => image::ImageFormat::Gif,
-                    _ => image::ImageFormat::Png,
+                    gpui::ImageFormat::Png => Some(image::ImageFormat::Png),
+                    gpui::ImageFormat::Jpeg => Some(image::ImageFormat::Jpeg),
+                    gpui::ImageFormat::Webp => Some(image::ImageFormat::WebP),
+                    gpui::ImageFormat::Gif => Some(image::ImageFormat::Gif),
+                    _ => None,
+                };
+                let Some(fmt) = fmt else {
+                    self.apply_intake_outcome(
+                        target_key,
+                        crate::composer_attachments::IntakeOutcome {
+                            notice: Some("Unsupported clipboard image format (supported: PNG, JPEG, WebP, GIF)".into()),
+                            ..Default::default()
+                        },
+                        None,
+                        cx,
+                    );
+                    return;
                 };
                 let bytes = img_entry.bytes().to_vec();
                 let task = cx
@@ -1415,9 +1453,12 @@ impl AgentSurface {
         if use_launcher_directly {
             let task = cx.background_executor().spawn(async move {
                 match launcher.pick_files(true) {
-                    Ok(paths) if !paths.is_empty() => {
-                        Some(crate::composer_attachments::intake_paths(&paths, &intake_ctx))
-                    }
+                    Ok(paths) if !paths.is_empty() => Some(crate::composer_attachments::intake_paths_with_inspector(
+                        &paths,
+                        0,
+                        &intake_ctx,
+                        |p| launcher.inspect_attachment(p).ok(),
+                    )),
                     Ok(_) => None,
                     Err(err) => Some(crate::composer_attachments::IntakeOutcome {
                         notice: Some(err.to_string()),
@@ -1432,8 +1473,10 @@ impl AgentSurface {
                     if let Some(outcome) = outcome {
                         this.apply_intake_outcome(target_key, outcome, Some(window), cx);
                     }
-                    window.focus(&this.input.focus_handle(cx), cx);
-                    this.model.read(cx).compositor.agent_keyboard(true);
+                    if this.model.read(cx).agent.composer_visible() {
+                        window.focus(&this.input.focus_handle(cx), cx);
+                        this.model.read(cx).compositor.agent_keyboard(true);
+                    }
                     cx.notify();
                 });
             })
@@ -1457,16 +1500,22 @@ impl AgentSurface {
             let bg = cx.background_executor().clone();
             let outcome = match picked {
                 Ok(paths) if !paths.is_empty() => Some(
-                    bg.spawn(async move { crate::composer_attachments::intake_paths(&paths, &intake_ctx) })
-                        .await,
+                    bg.spawn(async move {
+                        crate::composer_attachments::intake_paths_with_inspector(&paths, 0, &intake_ctx, |p| {
+                            launcher.inspect_attachment(p).ok()
+                        })
+                    })
+                    .await,
                 ),
                 Ok(_) => None,
                 Err(_) if launcher.is_configured() => {
                     bg.spawn(async move {
                         match launcher.pick_files(true) {
-                            Ok(paths) if !paths.is_empty() => {
-                                Some(crate::composer_attachments::intake_paths(&paths, &intake_ctx))
-                            }
+                            Ok(paths) if !paths.is_empty() => Some(
+                                crate::composer_attachments::intake_paths_with_inspector(&paths, 0, &intake_ctx, |p| {
+                                    launcher.inspect_attachment(p).ok()
+                                }),
+                            ),
                             Ok(_) => None,
                             Err(err) => Some(crate::composer_attachments::IntakeOutcome {
                                 notice: Some(err.to_string()),
@@ -1486,8 +1535,10 @@ impl AgentSurface {
                 if let Some(outcome) = outcome {
                     this.apply_intake_outcome(target_key, outcome, Some(window), cx);
                 }
-                window.focus(&this.input.focus_handle(cx), cx);
-                this.model.read(cx).compositor.agent_keyboard(true);
+                if this.model.read(cx).agent.composer_visible() {
+                    window.focus(&this.input.focus_handle(cx), cx);
+                    this.model.read(cx).compositor.agent_keyboard(true);
+                }
                 cx.notify();
             });
         })

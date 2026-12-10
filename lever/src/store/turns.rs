@@ -12,6 +12,13 @@ pub use crowbar_protocol::lever::ANSWER_BREAK;
 /// and detail, and where in the answer it falls.
 type ExistingAct = (String, u64, String, String, ActState, Option<String>, Option<u64>);
 
+/// Serialized JSON metadata for image and document attachments persisted with a turn.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TurnAttachments<'a> {
+    pub images: Option<&'a str>,
+    pub documents: Option<&'a str>,
+}
+
 pub(crate) struct NewSteer<'a> {
     pub(crate) thread_id: &'a str,
     pub(crate) turn_number: u64,
@@ -83,6 +90,40 @@ impl Store {
                 .map_err(|e| format!("could not set thread mode: {e}"))?;
         }
         let turn = self.create_turn(thread_id, message, context, now)?;
+        all.commit().map_err(|e| format!("could not begin a turn: {e}"))?;
+        Ok(turn)
+    }
+
+    /// Atomically begins a turn together with its serialized image and document
+    /// attachment metadata in a single SQLite transaction.
+    pub fn begin_turn_with_attachments(
+        &self,
+        thread_id: &str,
+        new_thread: Option<NewThread<'_>>,
+        message: &str,
+        mode: Option<&str>,
+        attachments: TurnAttachments<'_>,
+        now: i64,
+    ) -> Result<u64, String> {
+        let all = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("could not begin a turn: {e}"))?;
+        if let Some(thread) = new_thread {
+            self.create_thread(thread_id, &thread, now)?;
+        }
+        if let Some(mode) = mode {
+            self.conn
+                .execute("UPDATE threads SET mode = ?1 WHERE id = ?2", params![mode, thread_id])
+                .map_err(|e| format!("could not set thread mode: {e}"))?;
+        }
+        let turn = self.create_turn(thread_id, message, None, now)?;
+        if let Some(images) = attachments.images {
+            self.set_turn_images(thread_id, turn, images)?;
+        }
+        if let Some(documents) = attachments.documents {
+            self.set_turn_documents(thread_id, turn, documents)?;
+        }
         all.commit().map_err(|e| format!("could not begin a turn: {e}"))?;
         Ok(turn)
     }
@@ -281,6 +322,19 @@ impl Store {
         }
         self.touch_thread(thread_id, now)?;
         Ok(())
+    }
+
+    /// Atomically promotes a steering reservation in `queued` into a durable
+    /// `steers` row so a failure never drops the reservation before recording
+    /// the steer and its attachments.
+    pub(crate) fn accept_queued_steer(&self, queued_id: &str, steer: NewSteer<'_>) -> Result<(), String> {
+        self.all_or_none("record accepted steer", || {
+            self.insert_steer(steer)?;
+            self.conn
+                .execute("DELETE FROM queued WHERE id = ?1", params![queued_id])
+                .map_err(|e| format!("could not remove steering reservation: {e}"))?;
+            Ok(())
+        })
     }
 
     /// The harness's tool call IDs of a thread's recorded acts (including its

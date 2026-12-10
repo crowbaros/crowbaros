@@ -89,8 +89,6 @@ trait CommandRunner {
     /// Asks Base's root helper for a power act without waiting for the
     /// person's answer at Fulcrum's ask.
     fn power(&mut self, act: PowerAct) -> Result<(), String>;
-    /// Opens the desktop file picker portal on the person's session bus.
-    fn pick_files(&mut self, person: &Account, multiple: bool) -> Result<Vec<String>, String>;
 }
 
 struct SystemRunner;
@@ -112,9 +110,13 @@ impl CommandRunner for SystemRunner {
     fn power(&mut self, act: PowerAct) -> Result<(), String> {
         quick_controls::ask_root_helper(act)
     }
+}
 
-    fn pick_files(&mut self, person: &Account, multiple: bool) -> Result<Vec<String>, String> {
-        file_picker::pick_files_on_bus(&session_bus::address(person.uid), multiple)
+struct PickerBusyGuard(Arc<AtomicBool>);
+
+impl Drop for PickerBusyGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -211,9 +213,10 @@ fn dispatch(
             )?;
             Ok(done())
         }
-        Request::PickFiles { multiple } => {
-            let paths = runner.pick_files(person, multiple)?;
-            Ok(Reply::Accepted(PickedFiles { paths }).to_value())
+        Request::PickFiles { .. } => Err("PickFiles must be served on its own thread".into()),
+        Request::InspectAttachment { path } => {
+            let inspected = file_picker::inspect_attachment(&path)?;
+            Ok(Reply::Accepted(inspected).to_value())
         }
         Request::QuickStatus {} => Ok(quick_controls::quick_status(person, backlight_root, runner)),
         Request::SetVolume { percent } => quick_controls::set_volume(person, percent, runner),
@@ -356,14 +359,14 @@ fn serve_one(
             let _ = connection.write_all(format!("{}\n", refusal("A file picker is already open")).as_bytes());
             return;
         }
-        let busy = Arc::clone(picker_busy);
+        let busy = PickerBusyGuard(Arc::clone(picker_busy));
         let bus_address = session_bus::address(person.uid);
         std::thread::spawn(move || {
+            let _guard = busy;
             let reply = match file_picker::pick_files_on_bus(&bus_address, multiple) {
                 Ok(paths) => Reply::Accepted(PickedFiles { paths }).to_value(),
                 Err(error) => refusal(error),
             };
-            busy.store(false, Ordering::Release);
             let _ = connection.write_all(format!("{reply}\n").as_bytes());
         });
         return;
@@ -605,10 +608,6 @@ mod tests {
         fn power(&mut self, act: PowerAct) -> Result<(), String> {
             self.powered.push(act);
             Ok(())
-        }
-
-        fn pick_files(&mut self, _person: &Account, _multiple: bool) -> Result<Vec<String>, String> {
-            Ok(vec!["/home/alex/spec.pdf".into()])
         }
     }
 
@@ -2198,5 +2197,50 @@ mod tests {
         }
         assert!(!home.folder().join("dock.json").exists());
         assert!(!home.folder().join("drawer.json").exists());
+    }
+
+    #[test]
+    fn serve_one_refuses_concurrent_pick_files_and_inspects_attachments() {
+        use std::os::unix::net::UnixStream;
+
+        let dir = TempDir::new().unwrap();
+        let socket_path = dir.path().join("launch.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let backlight = TempDir::new().unwrap();
+        let person = person(dir.path());
+        let shell_uid = sys::uid();
+        let mut runner = FakeRunner::new();
+        let busy = Arc::new(AtomicBool::new(true));
+
+        let client_path = socket_path.clone();
+        let client = std::thread::spawn(move || {
+            let mut stream = UnixStream::connect(&client_path).unwrap();
+            stream
+                .write_all(b"{\"op\":\"pick_files\",\"multiple\":true}\n")
+                .unwrap();
+            let mut out = String::new();
+            stream.read_to_string(&mut out).unwrap();
+            serde_json::from_str::<Value>(&out).unwrap()
+        });
+        serve_one(&listener, shell_uid, &person, backlight.path(), &busy, &mut runner);
+        let reply = client.join().unwrap();
+        assert_eq!(reply, json!({"ok": false, "error": "A file picker is already open"}));
+
+        let guard = PickerBusyGuard(Arc::clone(&busy));
+        drop(guard);
+        assert!(!busy.load(Ordering::Acquire));
+
+        let doc = dir.path().join("notes.txt");
+        std::fs::write(&doc, b"hello").unwrap();
+        let inspected = ask_with(
+            json!({"op": "inspect_attachment", "path": doc.to_str().unwrap()}),
+            &person,
+            backlight.path(),
+            &mut runner,
+        );
+        assert_eq!(inspected["ok"], true);
+        assert_eq!(inspected["kind"], "document");
+        assert_eq!(inspected["size"], 5);
+        assert!(inspected.get("data_base64").is_none());
     }
 }

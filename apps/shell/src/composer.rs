@@ -55,17 +55,6 @@ const MENU_PAD: f32 = 5.;
 const MENU_EDGE: f32 = 8.;
 const MENU_ITEM_COUNT: usize = 4;
 
-const TEXT_CLIPBOARD_MIMES: &[&str] = &["text/plain;charset=utf-8", "text/plain"];
-const RICH_CLIPBOARD_MIMES: &[&str] = &[
-    "text/uri-list",
-    "image/png",
-    "image/jpeg",
-    "image/webp",
-    "image/gif",
-    "text/plain;charset=utf-8",
-    "text/plain",
-];
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ComposerEvent {
     PasteRequested,
@@ -113,13 +102,13 @@ fn place_context_menu(anchor: (f32, f32), viewport: (f32, f32)) -> (f32, f32) {
 }
 
 fn clipboard_has_pasteable_content(accepts_attachments: bool, cx: &App) -> bool {
-    let mimes = if accepts_attachments {
-        RICH_CLIPBOARD_MIMES
-    } else {
-        TEXT_CLIPBOARD_MIMES
-    };
-    if mimes.iter().any(|mime| cx.open_clipboard_mime(mime).is_some()) {
-        return true;
+    if let Some(offered) = cx.clipboard_mime_types() {
+        let refs: Vec<&str> = offered.iter().map(String::as_str).collect();
+        return if accepts_attachments {
+            crate::composer_attachments::select_paste_mime(&refs).is_some()
+        } else {
+            crate::composer_attachments::select_text_mime(&refs).is_some()
+        };
     }
     cx.read_from_clipboard().is_some_and(|item| {
         item.text().is_some_and(|t| !t.is_empty())
@@ -468,8 +457,11 @@ impl Composer {
             cx.emit(ComposerEvent::PasteRequested);
             return;
         }
-        for mime in TEXT_CLIPBOARD_MIMES {
-            if let Some((owned, reader)) = cx.open_clipboard_mime(mime) {
+        if let Some(offered) = cx.clipboard_mime_types() {
+            let refs: Vec<&str> = offered.iter().map(String::as_str).collect();
+            if let Some(mime) = crate::composer_attachments::select_text_mime(&refs)
+                && let Some((owned, reader)) = cx.open_clipboard_mime(mime)
+            {
                 if owned {
                     if let Some(text) = read_text_stream_bounded(reader) {
                         self.paste_text(&text, cx);
@@ -485,8 +477,8 @@ impl Composer {
                     })
                     .detach();
                 }
-                return;
             }
+            return;
         }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.paste_text(&text, cx);
@@ -526,9 +518,12 @@ impl Composer {
         cx.notify();
     }
 
-    fn render_context_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<Deferred> {
-        let menu = self.context_menu?;
-        let p = self.palette;
+    /// Renders the composer's right-click menu and full-window dismiss backdrop when open.
+    /// Must be attached at the window root so coordinates and backdrop span the full viewport.
+    pub(crate) fn context_menu_overlay(entity: &Entity<Self>, window: &Window, cx: &App) -> Option<Deferred> {
+        let state = entity.read(cx);
+        let menu = state.context_menu?;
+        let p = state.palette;
         let viewport = window.viewport_size();
         let (left, top) = place_context_menu(
             (menu.position.x.into(), menu.position.y.into()),
@@ -570,14 +565,14 @@ impl Composer {
                 .child(div().child(label))
                 .child(div().text_size(px(11.)).text_color(rgb(p.muted)).child(shortcut));
             if enabled {
+                let target = entity.clone();
                 item = item
                     .text_color(rgb(p.text))
                     .cursor_pointer()
                     .hover(move |s| s.bg(rgb(hover_bg)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        target.update(cx, |this, cx| {
                             this.context_menu = None;
                             window.focus(&this.focus_handle, cx);
                             match action {
@@ -587,8 +582,8 @@ impl Composer {
                                 MenuAction::SelectAll => this.select_all(&SelectAll, window, cx),
                             }
                             cx.notify();
-                        }),
-                    );
+                        });
+                    });
             } else {
                 item = item
                     .text_color(rgb(p.muted))
@@ -645,6 +640,8 @@ impl Composer {
                 MenuAction::SelectAll,
             ));
 
+        let dismiss_left = entity.clone();
+        let dismiss_right = entity.clone();
         Some(
             deferred(
                 div()
@@ -652,20 +649,14 @@ impl Composer {
                     .absolute()
                     .inset_0()
                     .occlude()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.close_context_menu(cx);
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.close_context_menu(cx);
-                        }),
-                    )
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        dismiss_left.update(cx, Self::close_context_menu);
+                    })
+                    .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                        cx.stop_propagation();
+                        dismiss_right.update(cx, Self::close_context_menu);
+                    })
                     .child(panel),
             )
             .with_priority(4),
@@ -1043,8 +1034,7 @@ impl Element for ComposerElement {
 }
 
 impl Render for Composer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let context_menu = self.render_context_menu(window, cx);
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .w_full()
@@ -1086,7 +1076,6 @@ impl Render for Composer {
                     .overflow_hidden()
                     .child(ComposerElement { input: cx.entity() }),
             )
-            .children(context_menu)
     }
 }
 

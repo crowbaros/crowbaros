@@ -156,6 +156,11 @@ impl AgentController {
         self.shares.current_use_share(&self.state)
     }
 
+    /// Active attachment key (thread ID, unsent draft ID, or empty for a blank new thread).
+    pub(crate) fn active_attachment_key(&self) -> String {
+        self.composer.active_key(&self.state)
+    }
+
     /// Active attachment key (thread ID or unsent draft ID) and intake context snapshot
     /// for clipboard paste / file-picker workers.
     pub(crate) fn attachment_intake_context(&self) -> (String, IntakeContext) {
@@ -165,7 +170,7 @@ impl AgentController {
         let draft_docs = self.composer.current_documents(&self.state);
         let existing_image_count = quotes.iter().map(|q| q.images.len()).sum::<usize>() + draft_images.len();
         let existing_image_paths = draft_images.iter().filter_map(|img| img.source_path.clone()).collect();
-        let existing_document_paths = draft_docs.iter().map(|doc| doc.path.clone()).collect();
+        let existing_document_paths = draft_docs.iter().map(|doc| doc.canonical_path.clone()).collect();
         let mut existing_image_labels: Vec<String> = quotes
             .iter()
             .flat_map(|q| q.images.iter())

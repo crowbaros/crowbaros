@@ -123,7 +123,9 @@ pub(super) fn prompt_blocks(
                 .annotations(Annotations::new().audience(vec![Role::Assistant])),
         ));
     }
-    blocks.push(ContentBlock::from(text.to_string()));
+    if !text.is_empty() || blocks.is_empty() {
+        blocks.push(ContentBlock::from(text.to_string()));
+    }
     blocks
 }
 
@@ -623,6 +625,10 @@ mod share_tests {
             .collect();
         assert_eq!(link_names, vec!["my notes.md", "spec.pdf", "archive.bin"]);
         assert!(!linked.iter().any(|b| matches!(b, ContentBlock::Resource(_))));
+
+        let attachment_only = prompt_blocks(None, &[], &docs[..1], false, "");
+        assert_eq!(attachment_only.len(), 1);
+        assert!(matches!(attachment_only[0], ContentBlock::ResourceLink(_)));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

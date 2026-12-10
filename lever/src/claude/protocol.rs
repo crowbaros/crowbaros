@@ -294,10 +294,12 @@ pub(crate) fn user_message_line(
             }));
         }
     }
-    content.push(json!({
-        "type": "text",
-        "text": text,
-    }));
+    if !text.is_empty() || content.is_empty() {
+        content.push(json!({
+            "type": "text",
+            "text": text,
+        }));
+    }
     json!({
         "type": "user",
         "session_id": session_id,

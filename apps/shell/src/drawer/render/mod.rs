@@ -1036,6 +1036,12 @@ impl Render for AgentSurface {
             .children(self.quote_popover_layer(p, window, cx))
             .children(self.lightbox_layer(p, cx))
             .children(self.thread_menu_layer(&controller, p, window, cx))
+            .children(crate::composer::Composer::context_menu_overlay(&self.input, window, cx))
+            .children(crate::composer::Composer::context_menu_overlay(
+                &self.quote_comment_entity(),
+                window,
+                cx,
+            ))
             .when(!self.popped, |root| {
                 root.child(self.resize_handle(controller.share_menu.is_some() || self.picker_open, p, cx))
             })

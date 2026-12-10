@@ -6728,6 +6728,7 @@ fn composer_attachments_persist_per_thread_and_unsent_draft_reconcile_on_send_an
         id: 0,
         name: name.into(),
         path: path.into(),
+        canonical_path: path.into(),
         size: Some(128),
     };
 
@@ -6869,6 +6870,7 @@ fn composer_attachments_enforce_combined_six_image_and_six_document_caps() {
                 id: 0,
                 name: format!("d{idx}.txt"),
                 path: format!("/tmp/d{idx}.txt"),
+                canonical_path: format!("/tmp/d{idx}.txt"),
                 size: Some(10),
             })
             .collect(),
@@ -6878,4 +6880,62 @@ fn composer_attachments_enforce_combined_six_image_and_six_document_caps() {
     assert_eq!(snap.staged_images.len(), 2);
     assert_eq!(snap.staged_documents.len(), 6);
     assert!(snap.attachment_notice.is_some());
+}
+
+#[test]
+fn composer_attachments_drop_deleted_thread_renumber_rapid_clipboard_images_and_dedup_canonical_docs() {
+    use super::controller::{StagedDocument, StagedImage};
+
+    let mut ctrl = controller_with_two_threads();
+    let clip_img = || StagedImage {
+        id: 0,
+        mime_type: "image/png".into(),
+        width: 4,
+        height: 4,
+        label: Some("image.png".into()),
+        data_base64: "iVBORw0KGgo=".into(),
+        source_path: None,
+    };
+
+    let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
+        target_key: "t-1".into(),
+        images: vec![clip_img()],
+        documents: vec![StagedDocument {
+            id: 0,
+            name: "link.pdf".into(),
+            path: "/tmp/link.pdf".into(),
+            canonical_path: "/tmp/real.pdf".into(),
+            size: Some(42),
+        }],
+        notice: None,
+    });
+    let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
+        target_key: "t-1".into(),
+        images: vec![clip_img()],
+        documents: vec![StagedDocument {
+            id: 0,
+            name: "real.pdf".into(),
+            path: "/tmp/real.pdf".into(),
+            canonical_path: "/tmp/real.pdf".into(),
+            size: Some(42),
+        }],
+        notice: None,
+    });
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.staged_images.len(), 2);
+    assert_eq!(snap.staged_images[0].label.as_deref(), Some("image.png"));
+    assert_eq!(snap.staged_images[1].label.as_deref(), Some("image-2.png"));
+    assert_eq!(snap.staged_documents.len(), 1);
+
+    let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
+        target_key: "t-deleted".into(),
+        images: vec![clip_img()],
+        documents: Vec::new(),
+        notice: Some("stale notice".into()),
+    });
+    assert!(!ctrl.render_snapshot().draft_threads.contains("t-deleted"));
+    assert_ne!(
+        ctrl.render_snapshot().attachment_notice.as_deref(),
+        Some("stale notice")
+    );
 }

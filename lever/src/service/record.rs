@@ -408,18 +408,22 @@ impl<'a> Recorder<'a> {
         self.journal.flush(self.store);
     }
 
-    /// Begins a turn with the person's message, on a thread that begins
-    /// with it when `new_thread` says what the thread is. A Stop that held
-    /// until their next message holds no longer.
+    /// Begins a turn with the person's message and attachment metadata in one
+    /// SQLite transaction, on a thread that begins with it when `new_thread`
+    /// says what the thread is. A Stop that held until their next message
+    /// holds no longer.
     pub(super) fn turn_begun(
         &mut self,
         thread_id: &str,
         new_thread: Option<NewThread<'_>>,
         message: &str,
         mode: Option<&str>,
+        attachments: crate::store::TurnAttachments<'_>,
         now: i64,
     ) -> Result<u64, String> {
-        let turn = self.store.begin_turn(thread_id, new_thread, message, None, mode, now)?;
+        let turn = self
+            .store
+            .begin_turn_with_attachments(thread_id, new_thread, message, mode, attachments, now)?;
         self.turns.lift_held_stop(thread_id);
         Ok(turn)
     }
@@ -467,20 +471,6 @@ impl<'a> Recorder<'a> {
     /// they held.
     pub(super) fn turn_shares(&mut self, thread_id: &str, turn: u64, shares: &str, log: &mut Log) {
         if let Err(err) = self.store.set_turn_shares(thread_id, turn, shares) {
-            self.could_not_save(thread_id, &err, log);
-        }
-    }
-
-    /// Writes the persisted image attachment metadata carried by a turn.
-    pub(super) fn turn_images(&mut self, thread_id: &str, turn: u64, images: &str, log: &mut Log) {
-        if let Err(err) = self.store.set_turn_images(thread_id, turn, images) {
-            self.could_not_save(thread_id, &err, log);
-        }
-    }
-
-    /// Writes the persisted document attachment metadata carried by a turn.
-    pub(super) fn turn_documents(&mut self, thread_id: &str, turn: u64, documents: &str, log: &mut Log) {
-        if let Err(err) = self.store.set_turn_documents(thread_id, turn, documents) {
             self.could_not_save(thread_id, &err, log);
         }
     }
@@ -540,9 +530,10 @@ impl<'a> Recorder<'a> {
         self.store.remove_queued(thread_id, queued_id)
     }
 
-    /// Keeps a message the harness took into a turn with that turn.
-    pub(super) fn steer_taken(&mut self, steer: crate::store::NewSteer<'_>) -> Result<(), String> {
-        self.store.insert_steer(steer)
+    /// Keeps a message the harness took into a turn with that turn and removes
+    /// its steering reservation in one SQLite transaction.
+    pub(super) fn steer_taken(&mut self, queued_id: &str, steer: crate::store::NewSteer<'_>) -> Result<(), String> {
+        self.store.accept_queued_steer(queued_id, steer)
     }
 
     /// Keeps a wait that outlasts its turn.

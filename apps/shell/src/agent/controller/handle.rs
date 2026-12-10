@@ -236,6 +236,14 @@ impl AgentController {
         effects
     }
 
+    /// Whether the Agent's surface is open and currently displaying a thread/new-thread composer.
+    pub(crate) fn composer_visible(&self) -> bool {
+        self.drawer_up
+            && !self.state.list_view()
+            && !self.state.needs_first_run_card()
+            && !self.in_hand.confirm_delete()
+    }
+
     /// Handles an intent from the person or shell.
     pub(crate) fn handle_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
         let mut effects = Vec::new();
