@@ -31,6 +31,7 @@ mod quick_controls;
 mod session_bus;
 #[expect(unsafe_code, reason = "POSIX credential, session, and parent-death syscalls")]
 mod sys;
+mod terminal;
 
 use crowbar_actions::input::INPUT_FILE_NAME;
 use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
@@ -187,6 +188,11 @@ fn dispatch(
             &app::app_path(person),
         )),
         Request::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
+        Request::OpenTerminal {} => {
+            let entry = terminal::entry(&terminal::Places::for_person(person), &app::app_path(person))?;
+            runner.launch(&mut app::launch_command(&entry, &[], person))?;
+            Ok(done())
+        }
         Request::SaveScreenshot { stamp, bytes } => {
             let name = crowbar_fs::screenshot::save(&person.dir, &stamp, bytes, payload).map_err(|e| e.to_string())?;
             Ok(Reply::Accepted(ScreenshotSaved { name }).to_value())

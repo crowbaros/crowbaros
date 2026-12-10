@@ -6,6 +6,8 @@ pub(crate) enum Event {
     Wallpaper(Option<crate::wallpaper::CustomWallpaper>),
     Themes(crate::theme::ThemeCatalog),
     Toggle,
+    /// The person pressed Super+Enter for their default terminal.
+    Terminal,
     Screenshot,
     Picker(crate::compositor::Kind),
     ClipboardChanged,
@@ -43,6 +45,8 @@ pub(crate) enum Event {
     AgentLaunch(Result<(), String>),
     /// Launching Lever Settings through Base's launcher service.
     SettingsLaunch(Result<(), String>),
+    /// Starting the person's default terminal through Base's launcher service.
+    TerminalLaunch(Result<(), String>),
     /// The unlock helper's answer to the person's password: `Ok` once the
     /// compositor unlocked, or why not.
     Unlock(Result<(), String>),
@@ -97,6 +101,7 @@ impl From<crate::compositor::Event> for Event {
         use crate::compositor::Event as Told;
         match event {
             Told::Toggle => Event::Toggle,
+            Told::Terminal => Event::Terminal,
             Told::Screenshot => Event::Screenshot,
             Told::Picker(kind) => Event::Picker(kind),
             Told::ClipboardChanged => Event::ClipboardChanged,
@@ -123,6 +128,7 @@ impl From<crate::launcher_client::Event> for Event {
             Launched::Launch(result) => Event::Launch(result),
             Launched::AgentLaunch(result) => Event::AgentLaunch(result),
             Launched::SettingsLaunch(result) => Event::SettingsLaunch(result),
+            Launched::TerminalLaunch(result) => Event::TerminalLaunch(result),
         }
     }
 }

@@ -192,6 +192,7 @@ impl State {
     /// | Super+Left, Super+Right | Snaps it to that half, or restores it |
     /// | Super+Down | Restores it |
     /// | Super+L | Locks the desktop |
+    /// | Super+Enter | Asks the shell to open the person's default terminal |
     /// | Super+Q | Quotes the focused window's selection or clipboard into the Agent's surface |
     /// | Super+V | Toggles the shell clipboard history |
     /// | Super+. | Toggles the shell character picker |
@@ -203,6 +204,9 @@ impl State {
     /// with Super is taken and does nothing yet.
     pub(crate) fn compositor_key(&mut self, key: u32, shift: bool) {
         use crate::model::modes::Mode;
+        if ENTER.contains(&key) {
+            return self.control_event("terminal");
+        }
         match key {
             KEY_ESC => return self.trigger_global_stop_from_key(),
             KEY_L => return self.lock("key"),

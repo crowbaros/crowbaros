@@ -39,7 +39,9 @@ impl AppCategory {
     pub(crate) fn description(self) -> &'static str {
         match self {
             Self::Browser => "Opens web links and HTML documents",
-            Self::Terminal => "Default terminal emulator",
+            Self::Terminal => {
+                "Opens with Super+Enter. The Agent reads text only in foot; in other terminals it sees pictures"
+            }
             Self::FileManager => "Opens folders and directories",
             Self::TextEditor => "Opens plain text and Markdown files",
             Self::Viewer => "Opens images and PDF documents",
@@ -55,7 +57,7 @@ impl AppCategory {
                 "text/html",
                 "application/xhtml+xml",
             ],
-            Self::Terminal => &["x-scheme-handler/terminal"],
+            Self::Terminal => &[crowbar_actions::apps::TERMINAL_HANDLER],
             Self::FileManager => &["inode/directory"],
             Self::TextEditor => &["text/plain", "text/markdown"],
             Self::Viewer => &["image/png", "image/jpeg", "image/webp", "application/pdf"],
@@ -425,6 +427,56 @@ text/plain=foot.desktop
         assert_eq!(parsed.get_default("x-scheme-handler/https"), Some("firefox.desktop"));
         assert_eq!(parsed.get_default("text/html"), Some("firefox.desktop"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_installed_ghostty_can_be_chosen_as_the_terminal() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path();
+        let apps = dir.join("applications");
+        fs::create_dir_all(&apps).unwrap();
+        fs::write(
+            apps.join("com.mitchellh.ghostty.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Ghostty\nExec=ghostty\nCategories=System;TerminalEmulator;\n",
+        )
+        .unwrap();
+        fs::write(
+            apps.join("foot.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Foot\nExec=foot\nCategories=System;TerminalEmulator;\n",
+        )
+        .unwrap();
+        let paths = DefaultAppsPaths {
+            user_mimeapps: Some(dir.join("mimeapps.list")),
+            system_mimeapps: dir.join("system-mimeapps.list"),
+            desktop_dirs: vec![apps],
+        };
+        let terminal = |paths: &DefaultAppsPaths| {
+            load_default_apps_from(paths)
+                .into_iter()
+                .find(|state| state.category == AppCategory::Terminal)
+                .unwrap()
+        };
+
+        let before = terminal(&paths);
+        assert_eq!(before.current, None);
+        let names: Vec<_> = before.candidates.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Foot", "Ghostty"]);
+
+        set_category_default_at(
+            paths.user_mimeapps.as_ref().unwrap(),
+            AppCategory::Terminal,
+            "com.mitchellh.ghostty.desktop",
+        )
+        .unwrap();
+        assert_eq!(
+            terminal(&paths).current.as_deref(),
+            Some("com.mitchellh.ghostty.desktop")
+        );
+        let written = fs::read_to_string(paths.user_mimeapps.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            crowbar_actions::apps::default_apps_for(&written, crowbar_actions::apps::TERMINAL_HANDLER),
+            ["com.mitchellh.ghostty.desktop"]
+        );
     }
 
     #[test]

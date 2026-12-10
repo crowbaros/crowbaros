@@ -183,6 +183,13 @@ historical behavior evidence, not a current Fedora workflow.
 - Super tapped alone toggles the launcher, an app the shell launches takes the
   keyboard with its first window, and the bar and dock mark a window that
   wants attention.
+- Super+Enter opens the person's default terminal: the app Studio Settings
+  saved for Terminal in Default Applications (`x-scheme-handler/terminal` in
+  `mimeapps.list`), or foot, which Base ships, when none is chosen or the one
+  chosen is gone. The shell cannot read the person's settings, so it asks the
+  launcher service (`open_terminal`), which picks the entry and starts it.
+  Locked, the chord does nothing. The Agent reads a terminal's text only in
+  foot (ADR 0046); in another terminal it sees pictures.
 - Super+Space, the summon gesture, brings up the Agent's surface
   ([ADR 0035](../../docs/adr/0035-fulcrum-draws-every-ask-and-holds-what-the-agent-may-take.md)):
   a drawer on the right of the display the pointer is on, that display's

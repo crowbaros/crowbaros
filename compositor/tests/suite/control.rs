@@ -462,10 +462,15 @@ fn shell_theme_updates_frames_and_background_atomically() {
 }
 
 #[test]
-fn clipboard_and_character_chords_reach_only_the_unlocked_shell() {
+fn clipboard_character_and_terminal_chords_reach_only_the_unlocked_shell() {
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
-    for (key, event) in [(47, "clipboard"), (52, "characters")] {
+    for (key, event) in [
+        (47, "clipboard"),
+        (52, "characters"),
+        (28, "terminal"),
+        (96, "terminal"),
+    ] {
         compositor.key(KEY_LEFTMETA, true);
         compositor.key(key, true);
         compositor.key(key, false);
@@ -474,7 +479,7 @@ fn clipboard_and_character_chords_reach_only_the_unlocked_shell() {
     }
     compositor.with(|s| s.lock("test"));
     assert_eq!(control.message(), r#"{"event":"locked"}"#);
-    for key in [47, 52] {
+    for key in [47, 52, 28, 96] {
         compositor.key(KEY_LEFTMETA, true);
         compositor.key(key, true);
         compositor.key(key, false);

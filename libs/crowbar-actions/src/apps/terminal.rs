@@ -1,0 +1,147 @@
+//! The person's default terminal: the app `mimeapps.list` names for
+//! [`TERMINAL_HANDLER`], which Studio Settings writes, or foot, which Base
+//! ships.
+
+use super::types::DesktopEntry;
+
+/// The MIME type whose default app is the person's terminal.
+pub const TERMINAL_HANDLER: &str = "x-scheme-handler/terminal";
+
+/// The terminal started when `mimeapps.list` names none that is installed.
+pub const FALLBACK_TERMINAL: &str = "foot.desktop";
+
+/// The person's `mimeapps.list`, as a path below their home.
+pub const PERSONAL_MIMEAPPS: &str = ".config/mimeapps.list";
+
+/// The system's `mimeapps.list`, which the person's overrides.
+pub const SYSTEM_MIMEAPPS: &str = "/etc/xdg/mimeapps.list";
+
+/// The desktop entry IDs a `mimeapps.list` names as the default apps for
+/// `mime`, in its order.
+pub fn default_apps_for<'a>(mimeapps: &'a str, mime: &str) -> Vec<&'a str> {
+    let mut in_defaults = false;
+    let mut named = Vec::new();
+    for line in mimeapps.lines().map(str::trim) {
+        if line.starts_with('[') && line.ends_with(']') {
+            in_defaults = line == "[Default Applications]";
+            continue;
+        }
+        if !in_defaults {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim() == mime
+        {
+            named = value.split(';').map(str::trim).filter(|id| !id.is_empty()).collect();
+        }
+    }
+    named
+}
+
+/// The terminal to start among the installed `entries`: the first default
+/// that the person's `mimeapps.list` names and then the system's, or
+/// [`FALLBACK_TERMINAL`] when none of them is installed.
+pub fn default_terminal<'a>(
+    personal_mimeapps: Option<&str>,
+    system_mimeapps: Option<&str>,
+    entries: &'a [DesktopEntry],
+) -> Option<&'a DesktopEntry> {
+    let find = |id: &str| entries.iter().find(|entry| entry.id == id);
+    [personal_mimeapps, system_mimeapps]
+        .into_iter()
+        .flatten()
+        .flat_map(|text| default_apps_for(text, TERMINAL_HANDLER))
+        .find_map(find)
+        .or_else(|| find(FALLBACK_TERMINAL))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn entry(id: &str) -> DesktopEntry {
+        DesktopEntry {
+            id: id.into(),
+            name: id.trim_end_matches(".desktop").into(),
+            description: String::new(),
+            path: PathBuf::from("/usr/share/applications").join(id),
+            wm_class: String::new(),
+            keywords: String::new(),
+            icon_name: String::new(),
+            mime_types: Vec::new(),
+        }
+    }
+
+    const GHOSTTY: &str = "com.mitchellh.ghostty.desktop";
+
+    fn chosen(personal: Option<&str>, system: Option<&str>, installed: &[&str]) -> Option<String> {
+        let entries: Vec<_> = installed.iter().map(|id| entry(id)).collect();
+        default_terminal(personal, system, &entries).map(|e| e.id.clone())
+    }
+
+    #[test]
+    fn the_terminal_the_person_chose_is_started() {
+        let personal = format!("[Default Applications]\n{TERMINAL_HANDLER}={GHOSTTY}\n");
+        assert_eq!(
+            chosen(Some(&personal), None, &[FALLBACK_TERMINAL, GHOSTTY]),
+            Some(GHOSTTY.into())
+        );
+    }
+
+    #[test]
+    fn with_no_terminal_chosen_foot_is_started() {
+        let browser = "[Default Applications]\nx-scheme-handler/https=chromium.desktop\n";
+        assert_eq!(
+            chosen(Some(browser), None, &[FALLBACK_TERMINAL, GHOSTTY]),
+            Some(FALLBACK_TERMINAL.into())
+        );
+        assert_eq!(
+            chosen(None, None, &[FALLBACK_TERMINAL, GHOSTTY]),
+            Some(FALLBACK_TERMINAL.into())
+        );
+    }
+
+    #[test]
+    fn a_chosen_terminal_that_was_removed_gives_way_to_foot() {
+        let personal = format!("[Default Applications]\n{TERMINAL_HANDLER}={GHOSTTY}\n");
+        assert_eq!(
+            chosen(Some(&personal), None, &[FALLBACK_TERMINAL]),
+            Some(FALLBACK_TERMINAL.into())
+        );
+    }
+
+    #[test]
+    fn the_persons_choice_comes_before_the_systems() {
+        let personal = format!("[Default Applications]\n{TERMINAL_HANDLER}={GHOSTTY}\n");
+        let system = format!("[Default Applications]\n{TERMINAL_HANDLER}=kitty.desktop\n");
+        let installed = [FALLBACK_TERMINAL, GHOSTTY, "kitty.desktop"];
+        assert_eq!(chosen(Some(&personal), Some(&system), &installed), Some(GHOSTTY.into()));
+        assert_eq!(chosen(None, Some(&system), &installed), Some("kitty.desktop".into()));
+    }
+
+    #[test]
+    fn only_the_default_applications_section_names_a_default() {
+        let personal = format!(
+            "[Added Associations]\n{TERMINAL_HANDLER}={GHOSTTY}\n\n[Default Applications]\ntext/plain=foot.desktop\n"
+        );
+        assert_eq!(
+            chosen(Some(&personal), None, &[FALLBACK_TERMINAL, GHOSTTY]),
+            Some(FALLBACK_TERMINAL.into())
+        );
+    }
+
+    #[test]
+    fn the_first_installed_of_several_defaults_is_started() {
+        let personal = format!("[Default Applications]\n{TERMINAL_HANDLER}=gone.desktop;{GHOSTTY};\n");
+        assert_eq!(
+            chosen(Some(&personal), None, &[FALLBACK_TERMINAL, GHOSTTY]),
+            Some(GHOSTTY.into())
+        );
+    }
+
+    #[test]
+    fn with_no_terminal_installed_there_is_none_to_start() {
+        assert_eq!(chosen(None, None, &[]), None);
+    }
+}
