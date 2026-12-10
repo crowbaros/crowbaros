@@ -1,0 +1,743 @@
+// SPDX-License-Identifier: MIT
+//! OS-wide floating Quote popover (`Super+Q`) and right-edge confirmation pill.
+
+use std::{sync::Arc, time::Duration};
+
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
+
+use crate::{
+    agent::{AgentIntent, MAX_SEND_IMAGES, QuoteSource, QuoteTarget, StagedImage},
+    composer::Composer,
+    compositor::QuoteGesture,
+    drawer,
+    model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
+    theme::Palette,
+    ui::{Close, icon, layer, with_margin},
+};
+
+const POPOVER_WIDTH: f32 = 420.;
+const POPOVER_EST_HEIGHT: f32 = 250.;
+const VIEWPORT_PAD: f32 = 14.;
+const LANDING_WIDTH: f32 = 340.;
+const LANDING_HEIGHT: f32 = 44.;
+
+/// Computes `(left, top)` placement for the floating Quote popover near the pointer,
+/// clamped within the display viewport (or centered when pointer coords are `(0, 0)`).
+pub(crate) fn place_popover(pointer: (i32, i32), viewport: (f32, f32), width: f32, height: f32) -> (f32, f32) {
+    let (vw, vh) = viewport;
+    let max_x = (vw - width - VIEWPORT_PAD).max(VIEWPORT_PAD);
+    let max_y = (vh - height - VIEWPORT_PAD).max(VIEWPORT_PAD);
+    if pointer == (0, 0) {
+        let x = ((vw - width) * 0.5).clamp(VIEWPORT_PAD, max_x);
+        let y = (vh * 0.24).clamp(VIEWPORT_PAD, max_y);
+        return (x, y);
+    }
+    let px = pointer.0 as f32;
+    let py = pointer.1 as f32;
+    let x = (px - width * 0.5).clamp(VIEWPORT_PAD, max_x);
+    let above = py - height - 16.;
+    let y = if above >= 40. {
+        above.clamp(VIEWPORT_PAD, max_y)
+    } else {
+        (py + 18.).clamp(VIEWPORT_PAD, max_y)
+    };
+    (x, y)
+}
+
+#[derive(Clone)]
+struct PendingImage {
+    staged: StagedImage,
+    render: Arc<RenderImage>,
+}
+
+struct GlobalQuotePopover {
+    model: Entity<Model>,
+    output: String,
+    pointer: (i32, i32),
+    text: String,
+    source: QuoteSource,
+    images: Vec<PendingImage>,
+    target: QuoteTarget,
+    target_label: String,
+    target_menu_open: bool,
+    comment_input: Entity<Composer>,
+    _comment_sub: Subscription,
+}
+
+impl Popover for GlobalQuotePopover {
+    fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
+        w.remove_window();
+    }
+}
+
+impl GlobalQuotePopover {
+    fn confirm(&mut self, open_drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let comment = self.comment_input.read(cx).text().trim().to_string();
+        let staged_images: Vec<StagedImage> = self.images.iter().map(|i| i.staged.clone()).collect();
+        if self.text.trim().is_empty() && staged_images.is_empty() {
+            self.close(window, cx);
+            return;
+        }
+        let preview = if !self.text.trim().is_empty() {
+            self.text.clone()
+        } else if staged_images.len() == 1 {
+            "Image".to_string()
+        } else {
+            format!("{} images", staged_images.len())
+        };
+        let intent = AgentIntent::AddGlobalQuote(Box::new(crate::agent::controller::GlobalQuoteInput {
+            target: self.target.clone(),
+            preview,
+            markdown: self.text.clone(),
+            is_code: false,
+            code_language: None,
+            comment,
+            source: Some(self.source.clone()),
+            images: staged_images,
+        }));
+        let (effects, landed_key, landed_title, landed_count, drawer_up, display_width) =
+            self.model.update(cx, |m, _| {
+                let effects = m.agent.handle_intent(intent);
+                let key = m
+                    .agent
+                    .sticky_quote_target()
+                    .map(str::to_string)
+                    .or_else(|| m.agent.primary_quoted_target());
+                let title = key
+                    .as_deref()
+                    .map_or_else(|| "New thread".to_string(), |k| m.agent.target_label(k));
+                let count = key
+                    .as_deref()
+                    .map_or_else(|| m.agent.total_staged_quotes(), |k| m.agent.staged_quotes_for_key(k));
+                let drawer_up = m.agent_window.is_some();
+                let width = m
+                    .agent_view
+                    .lock()
+                    .map_or(1280., |v| if v.bar_width > 0. { v.bar_width } else { 1280. });
+                (effects, key, title, count, drawer_up, width)
+            });
+        let model = self.model.clone();
+        let output = self.output.clone();
+        self.close(window, cx);
+        let refresh = drawer::apply_effects_from_app(&model, effects, cx);
+        if open_drawer {
+            drawer::open_to_target(&model, landed_key, output, display_width, cx);
+        } else if !drawer_up {
+            show_landing_pill(
+                &model,
+                landed_key,
+                landed_title,
+                landed_count,
+                output,
+                display_width,
+                cx,
+            );
+        }
+        if refresh {
+            cx.refresh_windows();
+        }
+    }
+
+    fn remove_image(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.images.retain(|img| img.staged.id != id);
+        cx.notify();
+    }
+}
+
+impl Render for GlobalQuotePopover {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.model.read(cx).palette();
+        let ui_palette = p;
+        self.comment_input.update(cx, |input, _| input.palette = ui_palette);
+        let viewport = window.viewport_size();
+        let (left, top) = place_popover(
+            self.pointer,
+            (viewport.width.into(), viewport.height.into()),
+            POPOVER_WIDTH,
+            POPOVER_EST_HEIGHT,
+        );
+        let source_label = self.source.card_label();
+        let options = self.model.read(cx).agent.quote_target_options();
+        let target_label = self.target_label.clone();
+        let preview = compact_preview(&self.text, 220);
+        let has_preview = !preview.is_empty();
+        let has_images = !self.images.is_empty();
+        let can_confirm = !self.text.trim().is_empty() || has_images;
+        let menu_open = self.target_menu_open;
+
+        let mut thumbs = div().flex().flex_wrap().items_center().gap(px(6.));
+        for img_item in &self.images {
+            let id = img_item.staged.id;
+            let render = img_item.render.clone();
+            thumbs = thumbs.child(
+                div()
+                    .relative()
+                    .w(px(76.))
+                    .h(px(56.))
+                    .rounded(px(6.))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .bg(rgb(p.canvas))
+                    .child(img(render).size_full().object_fit(ObjectFit::Cover))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("global-quote-img-rm-{id}")))
+                            .absolute()
+                            .top(px(3.))
+                            .right(px(3.))
+                            .size(px(16.))
+                            .rounded_full()
+                            .bg(rgba(0x0000_00b0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .child(icon("close", 0xffff_ffff, 10.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.remove_image(id, cx);
+                            })),
+                    ),
+            );
+        }
+
+        let mut card = div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(POPOVER_WIDTH))
+            .p(px(12.))
+            .rounded(px(10.))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(icon("robot", p.accent, 14.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.text))
+                                    .child(source_label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("global-quote-target")
+                            .max_w(px(180.))
+                            .h(px(22.))
+                            .px(px(7.))
+                            .rounded(px(5.))
+                            .bg(rgb(p.surface))
+                            .border_1()
+                            .border_color(rgb(p.line))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .cursor_pointer()
+                            .hover(move |s| s.border_color(rgb(p.accent)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.target_menu_open = !this.target_menu_open;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text))
+                                    .child(target_label),
+                            )
+                            .child(icon("chevron-down", p.muted, 11.)),
+                    ),
+            );
+
+        if menu_open {
+            let mut list = div()
+                .id("global-quote-target-list")
+                .w_full()
+                .max_h(px(160.))
+                .overflow_y_scroll()
+                .rounded(px(6.))
+                .bg(rgb(p.canvas))
+                .border_1()
+                .border_color(rgb(p.line))
+                .p(px(4.))
+                .flex()
+                .flex_col()
+                .gap(px(2.));
+            for (ix, (opt_target, opt_label)) in options.into_iter().enumerate() {
+                let selected = opt_target == self.target;
+                let t_pick = opt_target;
+                let l_pick = opt_label.clone();
+                list = list.child(
+                    div()
+                        .id(SharedString::from(format!("global-quote-opt-{ix}")))
+                        .w_full()
+                        .px(px(8.))
+                        .py(px(5.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .when(selected, |el| el.bg(rgb(p.surface)))
+                        .hover(move |s| s.bg(rgb(p.surface)))
+                        .text_size(px(12.))
+                        .text_color(rgb(if selected { p.accent } else { p.text }))
+                        .text_ellipsis()
+                        .child(opt_label)
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.target = t_pick.clone();
+                            this.target_label.clone_from(&l_pick);
+                            this.target_menu_open = false;
+                            w.focus(&this.comment_input.focus_handle(cx), cx);
+                            cx.notify();
+                        })),
+                );
+            }
+            card = card.child(list);
+        }
+
+        if has_preview {
+            card = card.child(
+                div()
+                    .w_full()
+                    .px(px(9.))
+                    .py(px(7.))
+                    .rounded(px(6.))
+                    .bg(rgb(p.canvas))
+                    .border_l_2()
+                    .border_color(rgb(p.accent))
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(rgb(p.muted))
+                    .child(preview),
+            );
+        }
+
+        if has_images {
+            card = card.child(thumbs);
+        }
+
+        card = card
+            .child(
+                div()
+                    .w_full()
+                    .rounded(px(6.))
+                    .bg(rgb(p.canvas))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .child(self.comment_input.clone()),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(p.muted))
+                            .child("Enter to stage · Ctrl+Enter to open"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .id("global-quote-cancel")
+                                    .h(px(26.))
+                                    .px(px(9.))
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(p.muted))
+                                    .hover(move |s| s.bg(rgb(p.surface)).text_color(rgb(p.text)))
+                                    .child("Cancel")
+                                    .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
+                            )
+                            .child(
+                                div()
+                                    .id("global-quote-confirm")
+                                    .h(px(26.))
+                                    .px(px(11.))
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .bg(rgb(if can_confirm { p.accent } else { p.surface }))
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(if can_confirm { p.on_accent } else { p.muted }))
+                                    .when(can_confirm, |el| {
+                                        el.cursor_pointer()
+                                            .on_click(cx.listener(|this, _, w, cx| this.confirm(false, w, cx)))
+                                    })
+                                    .child("Quote"),
+                            ),
+                    ),
+            );
+
+        div()
+            .id("global-quote-backdrop")
+            .key_context("GlobalQuote")
+            .size_full()
+            .font_family("Manrope")
+            .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                let key = event.keystroke.key.as_str();
+                let mods = event.keystroke.modifiers;
+                if key == "escape" {
+                    cx.stop_propagation();
+                    if this.target_menu_open {
+                        this.target_menu_open = false;
+                        w.focus(&this.comment_input.focus_handle(cx), cx);
+                        cx.notify();
+                    } else {
+                        this.close(w, cx);
+                    }
+                } else if key == "enter" && !mods.shift && !mods.alt {
+                    cx.stop_propagation();
+                    this.confirm(mods.control, w, cx);
+                }
+            }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
+            .child(card)
+    }
+}
+
+struct QuoteLandingPill {
+    model: Entity<Model>,
+    target_key: Option<String>,
+    message: String,
+    output: String,
+    display_width: f32,
+    can_open: bool,
+    _dismiss: Task<()>,
+}
+
+impl Render for QuoteLandingPill {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p: Palette = self.model.read(cx).palette();
+        let message = self.message.clone();
+        let can_open = self.can_open;
+        div()
+            .size_full()
+            .font_family("Manrope")
+            .flex()
+            .items_center()
+            .justify_end()
+            .child(
+                div()
+                    .w_full()
+                    .h(px(LANDING_HEIGHT))
+                    .px(px(12.))
+                    .rounded(px(8.))
+                    .bg(rgb(p.elevated()))
+                    .border_1()
+                    .border_color(rgb(p.accent))
+                    .shadow_md()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .child(icon("robot", p.accent, 14.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_ellipsis()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(p.text))
+                                    .child(message),
+                            ),
+                    )
+                    .when(can_open, |row| {
+                        row.child(
+                            div()
+                                .id("quote-landing-open")
+                                .flex_none()
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(5.))
+                                .bg(rgb(p.accent))
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.on_accent))
+                                .cursor_pointer()
+                                .child("Open")
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    let model = this.model.clone();
+                                    let target = this.target_key.clone();
+                                    let output = this.output.clone();
+                                    let width = this.display_width;
+                                    w.remove_window();
+                                    drawer::open_to_target(&model, target, output, width, cx);
+                                })),
+                        )
+                    }),
+            )
+    }
+}
+
+struct LandingPillSpec {
+    target_key: Option<String>,
+    message: String,
+    output: String,
+    display_width: f32,
+    can_open: bool,
+    ttl: Duration,
+}
+
+fn show_landing_pill(
+    model: &Entity<Model>,
+    target_key: Option<String>,
+    target_title: String,
+    staged_count: usize,
+    output: String,
+    display_width: f32,
+    cx: &mut App,
+) {
+    let short = compact_preview(&target_title, 28);
+    open_right_edge_pill(
+        model,
+        LandingPillSpec {
+            target_key,
+            message: format!("Quoted to \"{short}\" · {staged_count} staged"),
+            output,
+            display_width,
+            can_open: true,
+            ttl: Duration::from_secs(3),
+        },
+        cx,
+    );
+}
+
+fn show_hint_pill(model: &Entity<Model>, message: &str, cx: &mut App) {
+    open_right_edge_pill(
+        model,
+        LandingPillSpec {
+            target_key: None,
+            message: message.to_string(),
+            output: String::new(),
+            display_width: 1280.,
+            can_open: false,
+            ttl: Duration::from_millis(2400),
+        },
+        cx,
+    );
+}
+
+fn open_right_edge_pill(model: &Entity<Model>, spec: LandingPillSpec, cx: &mut App) {
+    let LandingPillSpec {
+        target_key,
+        message,
+        output,
+        display_width,
+        can_open,
+        ttl,
+    } = spec;
+    let view_model = model.clone();
+    let opts = with_margin(
+        layer(
+            "quote-landing",
+            Layer::Overlay,
+            Anchor::TOP | Anchor::RIGHT,
+            LANDING_WIDTH,
+            LANDING_HEIGHT,
+            None,
+            KeyboardInteractivity::None,
+        ),
+        (px(34.), px(12.), px(0.), px(0.)),
+    );
+    let _ = cx.open_window(opts, move |window, cx| {
+        let handle = window.window_handle();
+        let dismiss = cx.spawn(async move |cx| {
+            cx.background_executor().timer(ttl).await;
+            cx.update(|cx| {
+                let _ = handle.update(cx, |_, w, _| w.remove_window());
+            });
+        });
+        cx.new(|_| QuoteLandingPill {
+            model: view_model,
+            target_key,
+            message,
+            output,
+            display_width,
+            can_open,
+            _dismiss: dismiss,
+        })
+    });
+}
+
+fn compact_preview(text: &str, max_chars: usize) -> String {
+    let single = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single.chars().count() <= max_chars {
+        return single;
+    }
+    let mut out: String = single.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// Handles a Fulcrum `Super+Q` quote gesture.
+pub(crate) fn handle_quote_gesture(model: &Entity<Model>, gesture: QuoteGesture, cx: &mut App) {
+    if model.read(cx).snapshot.locked {
+        return;
+    }
+    if gesture.in_agent {
+        drawer::trigger_in_drawer_quote(model, cx);
+        return;
+    }
+    if gesture.too_large {
+        show_hint_pill(model, "Selection exceeds the 2 MiB quote limit", cx);
+        return;
+    }
+    let text = gesture.text.unwrap_or_default();
+    let mut images = Vec::new();
+    if let Some(b64) = gesture.image_base64.as_deref()
+        && let Some((width, height, render)) = drawer::decode_png_base64(b64)
+        && images.len() < MAX_SEND_IMAGES
+    {
+        images.push(PendingImage {
+            staged: StagedImage {
+                id: 1,
+                mime_type: gesture.image_mime.unwrap_or_else(|| "image/png".to_string()),
+                width,
+                height,
+                label: if gesture.from_clipboard {
+                    Some("From clipboard".to_string())
+                } else {
+                    gesture.title.clone()
+                },
+                data_base64: b64.to_string(),
+            },
+            render,
+        });
+    }
+    if gesture.empty || (text.trim().is_empty() && images.is_empty()) {
+        show_hint_pill(model, "Nothing selected to quote", cx);
+        return;
+    }
+
+    let source = QuoteSource {
+        app_id: gesture.app_id,
+        title: gesture.title,
+        window_id: gesture.window_id,
+        workspace: gesture.workspace,
+        url: None,
+        file_path: None,
+        from_clipboard: gesture.from_clipboard,
+    };
+
+    close_active_popover(model, cx);
+    let (target, target_label, palette) = {
+        let m = model.read(cx);
+        let (target, label) = m.agent.default_global_quote_target();
+        (target, label, m.palette())
+    };
+    let view_model = model.clone();
+    let output = gesture.output;
+    let pointer = (gesture.x, gesture.y);
+    let opened = cx.open_window(
+        layer(
+            "global-quote",
+            Layer::Overlay,
+            Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+            0.,
+            0.,
+            Some(-1.),
+            KeyboardInteractivity::Exclusive,
+        ),
+        move |w, cx| {
+            let comment_input = cx.new(|cx| {
+                let mut c = Composer::new("Add a comment…", 4096, cx);
+                c.palette = palette;
+                c.trap_tab = true;
+                c
+            });
+            w.focus(&comment_input.focus_handle(cx), cx);
+            cx.new(|cx| {
+                let comment_sub = cx.observe(&comment_input, |_, _, cx| cx.notify());
+                GlobalQuotePopover {
+                    model: view_model,
+                    output,
+                    pointer,
+                    text,
+                    source,
+                    images,
+                    target,
+                    target_label,
+                    target_menu_open: false,
+                    comment_input,
+                    _comment_sub: comment_sub,
+                }
+            })
+        },
+    );
+    match opened {
+        Ok(w) => {
+            model.update(cx, |m, _| {
+                m.active_popover = Some(ActivePopover::new(w));
+            });
+        }
+        Err(error) => log::error!("Opening global quote popover: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{VIEWPORT_PAD, place_popover};
+
+    #[test]
+    fn places_popover_near_pointer_and_clamps_to_viewport() {
+        let (x, y) = place_popover((600, 400), (1280., 800.), 420., 250.);
+        assert!((x - 390.).abs() < 1.0);
+        assert!((VIEWPORT_PAD..=400.).contains(&y));
+
+        let (edge_x, edge_y) = place_popover((1275, 10), (1280., 800.), 420., 250.);
+        assert!(edge_x + 420. <= 1280. - VIEWPORT_PAD + 0.5);
+        assert!(edge_y >= 20.);
+
+        let (cx, cy) = place_popover((0, 0), (1280., 800.), 420., 250.);
+        assert!((cx - 430.).abs() < 1.0);
+        assert!(cy > 100. && cy < 300.);
+    }
+}

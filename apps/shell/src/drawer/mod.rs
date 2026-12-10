@@ -20,8 +20,10 @@ pub(crate) use effects::{
     agent_window, apply_effects_from_app, stop_all_from_mark, sync_mark_overlay, yolo_off_from_mark,
 };
 pub(crate) use mark::{bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign};
+pub(crate) use selection::decode_png_base64;
 pub(crate) use window::{
-    handle_agent_event, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place, summoned,
+    handle_agent_event, open_to_target, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place,
+    summoned, toggle_from_bar, trigger_in_drawer_quote,
 };
 
 use effects::{RoutedEffect, ViewEffect, classify_effect, execute_shell_effect};
@@ -1208,6 +1210,93 @@ impl AgentSurface {
         self.quotes.comment_input.update(cx, |input, cx| input.set_text("", cx));
         window.focus(&self.focus, cx);
         cx.notify();
+    }
+
+    pub(crate) fn has_lightbox(&self) -> bool {
+        self.quotes.lightbox.is_some()
+    }
+
+    pub(crate) fn lightbox_snapshot(&self) -> Option<selection::LightboxState> {
+        self.quotes.lightbox.clone()
+    }
+
+    pub(crate) fn cached_thumbnail(&self, cache_key: &str, b64: &str) -> Option<std::sync::Arc<RenderImage>> {
+        if let Some(img) = self.quotes.thumb_cache.borrow().get(cache_key) {
+            return Some(img.clone());
+        }
+        let (_, _, render) = selection::decode_png_base64(b64)?;
+        let mut cache = self.quotes.thumb_cache.borrow_mut();
+        if cache.len() >= 128 {
+            cache.clear();
+        }
+        cache.insert(cache_key.to_string(), render.clone());
+        Some(render)
+    }
+
+    pub(crate) fn open_lightbox_staged(&mut self, image: &agent::StagedImage, cx: &mut Context<Self>) {
+        let render = self.cached_thumbnail(&format!("staged-{}", image.id), &image.data_base64);
+        self.quotes.lightbox = Some(selection::LightboxState {
+            title: image.label.clone(),
+            attachment_id: None,
+            image: render,
+            loading: false,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn open_lightbox_attachment(
+        &mut self,
+        thread: String,
+        att: &agent::ImageAttachmentWire,
+        cx: &mut Context<Self>,
+    ) {
+        let preview = att
+            .thumbnail_base64
+            .as_deref()
+            .and_then(|b64| self.cached_thumbnail(&format!("att-{}", att.id), b64));
+        self.quotes.lightbox = Some(selection::LightboxState {
+            title: att.label.clone(),
+            attachment_id: Some(att.id.clone()),
+            image: preview,
+            loading: true,
+            error: None,
+        });
+        let lever = self.model.read(cx).agent_tx.clone();
+        if let Some(lever) = lever {
+            lever.dispatch(agent::types::AgentCommand::ReadAttachment {
+                thread,
+                id: att.id.clone(),
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn deliver_lightbox_attachment(&mut self, id: &str, data_base64: &str, cx: &mut Context<Self>) {
+        let Some(lb) = self.quotes.lightbox.as_mut() else {
+            return;
+        };
+        if lb.attachment_id.as_deref() != Some(id) {
+            return;
+        }
+        match selection::decode_png_base64(data_base64) {
+            Some((_, _, render)) => {
+                lb.image = Some(render);
+                lb.loading = false;
+                lb.error = None;
+            }
+            None => {
+                lb.loading = false;
+                lb.error = Some("Could not decode image.".to_string());
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn close_lightbox(&mut self, cx: &mut Context<Self>) {
+        if self.quotes.lightbox.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// Sets the drawer's width, as near `width` as its display allows.

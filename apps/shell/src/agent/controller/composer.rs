@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 use std::collections::{HashMap, HashSet};
 
-use super::types::{AgentEffect, StagedQuote, UnsentThreadDraft};
+use super::types::{AgentEffect, QuoteSource, QuoteTarget, StagedImage, StagedQuote, UnsentThreadDraft};
 use crate::agent::slash;
 use crate::agent::state::AgentState;
-use crate::agent::types::draft_after_send;
+use crate::agent::types::{MAX_SEND_IMAGES, SendImage, draft_after_send};
 
 const UNSENT_DRAFT_PREFIX: &str = "draft:";
 
@@ -18,6 +18,7 @@ pub(super) struct Composer {
     pub(super) said_of: Option<String>,
     pub(super) unsent_threads: Vec<UnsentThreadDraft>,
     pub(super) active_unsent: Option<String>,
+    pub(super) sticky_quote_target: Option<String>,
     next_quote_id: u64,
     next_unsent_id: u64,
 }
@@ -33,6 +34,7 @@ impl Composer {
             said_of: None,
             unsent_threads: Vec::new(),
             active_unsent: None,
+            sticky_quote_target: None,
             next_quote_id: 1,
             next_unsent_id: 1,
         }
@@ -66,9 +68,27 @@ impl Composer {
 
     pub(super) fn clear_quotes(&mut self, state: &AgentState) -> bool {
         let key = self.active_key(state);
-        self.quotes.remove(&key).is_some_and(|list| !list.is_empty())
+        let removed = self.quotes.remove(&key).is_some_and(|list| !list.is_empty());
+        if removed {
+            self.prune_unsent_if_empty(&key);
+        }
+        removed
     }
+}
 
+pub(super) struct NewStagedQuote {
+    pub(super) target: QuoteTarget,
+    pub(super) preview: String,
+    pub(super) markdown: String,
+    pub(super) is_code: bool,
+    pub(super) code_language: Option<String>,
+    pub(super) comment: String,
+    pub(super) source: Option<QuoteSource>,
+    pub(super) images: Vec<StagedImage>,
+    pub(super) set_sticky: bool,
+}
+
+impl Composer {
     pub(super) fn add_quote(
         &mut self,
         state: &AgentState,
@@ -78,18 +98,108 @@ impl Composer {
         code_language: Option<String>,
         comment: String,
     ) -> u64 {
+        let key = self.active_key(state);
+        let target = if key.is_empty() {
+            let id = self.allocate_unsent();
+            self.active_unsent = Some(id.clone());
+            QuoteTarget::Draft(id)
+        } else if key.starts_with(UNSENT_DRAFT_PREFIX) {
+            QuoteTarget::Draft(key)
+        } else {
+            QuoteTarget::Thread(key)
+        };
+        let (id, _) = self.add_quote_to_target(
+            state,
+            NewStagedQuote {
+                target,
+                preview,
+                markdown,
+                is_code,
+                code_language,
+                comment,
+                source: None,
+                images: Vec::new(),
+                set_sticky: false,
+            },
+        );
+        id
+    }
+
+    pub(super) fn add_quote_to_target(&mut self, state: &AgentState, input: NewStagedQuote) -> (u64, String) {
+        let NewStagedQuote {
+            target,
+            preview,
+            markdown,
+            is_code,
+            code_language,
+            comment,
+            source,
+            images,
+            set_sticky,
+        } = input;
         let id = self.next_quote_id;
         self.next_quote_id += 1;
-        let key = self.active_key(state);
-        self.quotes.entry(key).or_default().push(StagedQuote {
+        let key = match target {
+            QuoteTarget::Thread(tid) => tid,
+            QuoteTarget::Draft(did) => did,
+            QuoteTarget::NewThread => self.allocate_unsent(),
+        };
+        let fallback_title = quote_fallback_title(&comment, source.as_ref(), &preview, !images.is_empty());
+        self.quotes.entry(key.clone()).or_default().push(StagedQuote {
             id,
             preview,
             markdown,
             is_code,
             code_language,
             comment,
+            source,
+            images,
         });
-        id
+        if key.starts_with(UNSENT_DRAFT_PREFIX) {
+            self.ensure_unsent_row(state, &key, fallback_title);
+        }
+        if set_sticky {
+            self.sticky_quote_target = Some(key.clone());
+        }
+        (id, key)
+    }
+}
+
+impl Composer {
+    fn ensure_unsent_row(&mut self, state: &AgentState, id: &str, fallback_title: Option<String>) {
+        if let Some(existing) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
+            if existing.fallback_title.is_none() {
+                existing.fallback_title = fallback_title;
+            }
+        } else {
+            let text = self.drafts.get(id).cloned().unwrap_or_default();
+            self.unsent_threads.insert(
+                0,
+                UnsentThreadDraft {
+                    id: id.to_string(),
+                    text,
+                    fallback_title,
+                    instance: state.active_instance().map(str::to_string),
+                    model: state.new_thread_model(),
+                },
+            );
+        }
+    }
+
+    fn prune_unsent_if_empty(&mut self, key: &str) {
+        if !key.starts_with(UNSENT_DRAFT_PREFIX) {
+            return;
+        }
+        let has_text = self.drafts.get(key).is_some_and(|t| has_meaningful_draft_text(t));
+        let has_quotes = self.quotes.get(key).is_some_and(|q| !q.is_empty());
+        if !has_text && !has_quotes {
+            self.drafts.remove(key);
+            self.quotes.remove(key);
+            self.unsent_threads.retain(|d| d.id != key);
+            if self.sticky_quote_target.as_deref() == Some(key) {
+                self.sticky_quote_target = None;
+            }
+        }
     }
 
     pub(super) fn update_quote(&mut self, state: &AgentState, id: u64, comment: String) -> bool {
@@ -109,6 +219,29 @@ impl Composer {
         true
     }
 
+    pub(super) fn remove_quote_image(&mut self, state: &AgentState, quote_id: u64, image_id: u64) -> bool {
+        let key = self.active_key(state);
+        let Some(list) = self.quotes.get_mut(&key) else {
+            return false;
+        };
+        let Some(pos) = list.iter().position(|q| q.id == quote_id) else {
+            return false;
+        };
+        let before = list[pos].images.len();
+        list[pos].images.retain(|img| img.id != image_id);
+        if list[pos].images.len() == before {
+            return false;
+        }
+        if list[pos].images.is_empty() && list[pos].markdown.trim().is_empty() && list[pos].comment.trim().is_empty() {
+            list.remove(pos);
+        }
+        if list.is_empty() {
+            self.quotes.remove(&key);
+            self.prune_unsent_if_empty(&key);
+        }
+        true
+    }
+
     pub(super) fn remove_quote(&mut self, state: &AgentState, id: u64) -> bool {
         let key = self.active_key(state);
         let Some(list) = self.quotes.get_mut(&key) else {
@@ -119,8 +252,33 @@ impl Composer {
         let removed = list.len() != before;
         if list.is_empty() {
             self.quotes.remove(&key);
+            self.prune_unsent_if_empty(&key);
         }
         removed
+    }
+
+    pub(super) fn total_staged_quotes(&self) -> usize {
+        self.quotes.values().map(Vec::len).sum()
+    }
+
+    pub(super) fn staged_quotes_for_key(&self, key: &str) -> usize {
+        self.quotes.get(key).map_or(0, Vec::len)
+    }
+
+    pub(super) fn primary_quoted_target(&self, state: &AgentState) -> Option<String> {
+        if let Some(sticky) = self.sticky_quote_target.as_deref()
+            && self.quotes.get(sticky).is_some_and(|q| !q.is_empty())
+        {
+            return Some(sticky.to_string());
+        }
+        let active = self.active_key(state);
+        if !active.is_empty() && self.quotes.get(&active).is_some_and(|q| !q.is_empty()) {
+            return Some(active);
+        }
+        self.quotes
+            .iter()
+            .find(|(k, v)| !k.is_empty() && !v.is_empty())
+            .map(|(k, _)| k.clone())
     }
 
     pub(super) fn sync_current_text(&mut self, state: &AgentState, text: &str) {
@@ -146,9 +304,15 @@ impl Composer {
                 }
             };
             self.drafts.insert(id.clone(), text.to_string());
+            let fallback_title = self
+                .unsent_threads
+                .iter()
+                .find(|d| d.id == id)
+                .and_then(|d| d.fallback_title.clone());
             let entry = UnsentThreadDraft {
                 id: id.clone(),
                 text: text.to_string(),
+                fallback_title,
                 instance: state.active_instance().map(str::to_string),
                 model: state.new_thread_model(),
             };
@@ -159,7 +323,13 @@ impl Composer {
             }
         } else if let Some(id) = self.active_unsent.clone() {
             self.drafts.remove(&id);
-            self.unsent_threads.retain(|d| d.id != id);
+            if self.quotes.get(&id).is_some_and(|q| !q.is_empty()) {
+                if let Some(existing) = self.unsent_threads.iter_mut().find(|d| d.id == id) {
+                    existing.text.clear();
+                }
+            } else {
+                self.unsent_threads.retain(|d| d.id != id);
+            }
         } else {
             self.drafts.remove("");
         }
@@ -170,6 +340,9 @@ impl Composer {
         self.unsent_threads.retain(|d| d.id != id);
         self.drafts.remove(id);
         self.quotes.remove(id);
+        if self.sticky_quote_target.as_deref() == Some(id) {
+            self.sticky_quote_target = None;
+        }
         let was_active = self.active_unsent.as_deref() == Some(id);
         if was_active {
             self.active_unsent = None;
@@ -179,13 +352,16 @@ impl Composer {
 
     /// Drops only the virtual unsent-thread row after Lever acknowledges `Sent`,
     /// never removing reconciled drafts or quotes on real threads.
-    pub(super) fn finish_sent_unsent(&mut self, key: &str) {
+    pub(super) fn finish_sent_unsent(&mut self, key: &str, new_thread_key: &str) {
         if !key.starts_with(UNSENT_DRAFT_PREFIX) {
             return;
         }
         self.unsent_threads.retain(|d| d.id != key);
         if self.active_unsent.as_deref() == Some(key) {
             self.active_unsent = None;
+        }
+        if self.sticky_quote_target.as_deref() == Some(key) {
+            self.sticky_quote_target = (!new_thread_key.is_empty()).then(|| new_thread_key.to_string());
         }
     }
 
@@ -257,22 +433,70 @@ pub(crate) fn compose_message_with_quotes(quotes: &[StagedQuote], draft: &str) -
     }
     let mut sections: Vec<String> = Vec::with_capacity(quotes.len() + usize::from(!trimmed_draft.is_empty()));
     for quote in quotes {
-        let quoted = if quote.is_code {
-            quote.markdown.trim_end().to_string()
+        let header = quote.source.as_ref().and_then(QuoteSource::markdown_header);
+        let body = if quote.markdown.trim().is_empty() {
+            None
+        } else if quote.is_code {
+            Some(quote.markdown.trim_end().to_string())
         } else {
-            blockquote_lines(quote.markdown.trim_end())
+            Some(blockquote_lines(quote.markdown.trim_end()))
         };
         let comment = quote.comment.trim();
-        if comment.is_empty() {
-            sections.push(quoted);
-        } else {
-            sections.push(format!("{quoted}\n\n{comment}"));
+        let mut parts: Vec<String> = Vec::new();
+        match (header, body) {
+            (Some(h), Some(b)) => parts.push(format!("{h}\n{b}")),
+            (Some(h), None) => parts.push(h),
+            (None, Some(b)) => parts.push(b),
+            (None, None) => {}
+        }
+        if !comment.is_empty() {
+            parts.push(comment.to_string());
+        }
+        if !parts.is_empty() {
+            sections.push(parts.join("\n\n"));
         }
     }
     if !trimmed_draft.is_empty() {
         sections.push(trimmed_draft.to_string());
     }
     sections.join("\n\n")
+}
+
+/// Collects staged images from quote cards into `SendImage` payloads (capped at `MAX_SEND_IMAGES`).
+pub(crate) fn collect_quote_images(quotes: &[StagedQuote]) -> Vec<SendImage> {
+    let mut out = Vec::new();
+    for quote in quotes {
+        let source_label = quote.source.as_ref().map(QuoteSource::card_label);
+        for img in &quote.images {
+            if out.len() >= MAX_SEND_IMAGES {
+                return out;
+            }
+            out.push(SendImage {
+                mime_type: img.mime_type.clone(),
+                data_base64: img.data_base64.clone(),
+                label: img.label.clone().or_else(|| source_label.clone()),
+            });
+        }
+    }
+    out
+}
+
+fn quote_fallback_title(
+    comment: &str,
+    source: Option<&QuoteSource>,
+    preview: &str,
+    has_images: bool,
+) -> Option<String> {
+    if let Some(line) = comment.lines().map(str::trim).find(|l| !l.is_empty()) {
+        return Some(line.to_string());
+    }
+    if let Some(line) = preview.lines().map(str::trim).find(|l| !l.is_empty()) {
+        return Some(line.to_string());
+    }
+    if let Some(src) = source {
+        return Some(src.card_label());
+    }
+    has_images.then(|| "Quoted image".to_string())
 }
 
 fn blockquote_lines(text: &str) -> String {

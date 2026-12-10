@@ -63,6 +63,7 @@ impl AssetSource for Assets {
             "alert" => include_bytes!("../assets/alert.svg"),
             "pointer" => include_bytes!("../assets/pointer.svg"),
             "clock" => include_bytes!("../assets/clock.svg"),
+            "robot" => include_bytes!("../assets/robot.svg"),
             "mark-micro" => include_bytes!("../assets/mark-micro.png"),
             "mark-dark" => include_bytes!("../assets/mark-dark.png"),
             "mark-frost" => include_bytes!("../assets/mark-frost.png"),
@@ -158,6 +159,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("up", Previous, Some("ClipboardPicker")),
         KeyBinding::new("enter", Open, Some("ClipboardPicker")),
         KeyBinding::new("escape", Close, Some("ClipboardPicker")),
+        KeyBinding::new("escape", Close, Some("GlobalQuote")),
         KeyBinding::new("down", Next, Some("Launcher")),
         KeyBinding::new("up", Previous, Some("Launcher")),
         KeyBinding::new("tab", Next, Some("Launcher")),
@@ -188,6 +190,7 @@ mod key_tests {
         for context in [
             "Screenshot",
             "ClipboardPicker",
+            "GlobalQuote",
             "Launcher",
             "ThemeSwitcher",
             "QuickSettings",

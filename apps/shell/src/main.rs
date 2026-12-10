@@ -20,6 +20,7 @@ mod drawer_place;
 mod events;
 #[cfg(feature = "gallery")]
 mod gallery;
+mod global_quote;
 mod icons;
 mod launcher;
 mod launcher_client;
@@ -91,6 +92,9 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Toggle => launcher::toggle(model.clone(), cx),
             Event::Summon(summon) => {
                 drawer::summoned(model, summon, cx);
+            }
+            Event::Quote(gesture) => {
+                global_quote::handle_quote_gesture(model, gesture, cx);
             }
             Event::MediaKey(key) => quick_settings::handle_media_key(model, key, cx),
             Event::QuickStatus(status) => {

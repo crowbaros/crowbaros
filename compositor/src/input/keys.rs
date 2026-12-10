@@ -4,8 +4,8 @@ use crate::{
     State,
     model::{human_holds::HumanInput, shares::InputSource},
     seat::{
-        ALT, CTRL, ENTER, KEY_0, KEY_1, KEY_9, KEY_DOWN, KEY_ESC, KEY_F, KEY_L, KEY_LEFT, KEY_PRINT, KEY_RIGHT, KEY_S,
-        KEY_SPACE, KEY_UP, KEY_W, MODIFIERS, SHIFT, SUPER, media_key_event,
+        ALT, CTRL, ENTER, KEY_0, KEY_1, KEY_9, KEY_DOWN, KEY_ESC, KEY_F, KEY_L, KEY_LEFT, KEY_PRINT, KEY_Q, KEY_RIGHT,
+        KEY_S, KEY_SPACE, KEY_UP, KEY_W, MODIFIERS, SHIFT, SUPER, media_key_event,
     },
 };
 
@@ -192,6 +192,7 @@ impl State {
     /// | Super+Left, Super+Right | Snaps it to that half, or restores it |
     /// | Super+Down | Restores it |
     /// | Super+L | Locks the desktop |
+    /// | Super+Q | Quotes the focused window's selection or clipboard into the Agent's surface |
     /// | Super+V | Toggles the shell clipboard history |
     /// | Super+. | Toggles the shell character picker |
     /// | Super+Space | The summon gesture: tells the shell (see `agent.rs`) |
@@ -205,6 +206,7 @@ impl State {
         match key {
             KEY_ESC => return self.trigger_global_stop_from_key(),
             KEY_L => return self.lock("key"),
+            KEY_Q => return self.quote_selection(),
             KEY_SPACE => return self.summon(),
             KEY_W => return self.close_focused_window(),
             47 => return self.control_event("clipboard"),  // Super+V

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Selectable text elements and cross-block selection state for the Agent's surface.
 
-use std::{borrow::Cow, cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 
+use base64::Engine as _;
 use gpui::{prelude::*, *};
 
 use super::AgentSurface;
@@ -28,8 +29,32 @@ pub(crate) struct QuotePopoverState {
     pub(crate) anchor: Option<Bounds<Pixels>>,
 }
 
-/// View-local state for thread text selection and the floating Quote comment popover,
-/// owned by `AgentSurface` through one encapsulated field.
+/// Open state of the in-shell full-size image lightbox.
+#[derive(Clone)]
+pub(crate) struct LightboxState {
+    pub(crate) title: Option<String>,
+    pub(crate) attachment_id: Option<String>,
+    pub(crate) image: Option<Arc<RenderImage>>,
+    pub(crate) loading: bool,
+    pub(crate) error: Option<String>,
+}
+
+/// Decodes a base64-encoded PNG image into `(width, height, RenderImage)`.
+pub(crate) fn decode_png_base64(data_base64: &str) -> Option<(u32, u32, Arc<RenderImage>)> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.trim())
+        .ok()?;
+    let rgba = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    let (width, height) = rgba.dimensions();
+    let render = crowbar_ui::render_image_from_rgba(width, height, rgba.into_raw())?;
+    Some((width, height, render))
+}
+
+/// View-local state for thread text selection, the floating Quote comment popover,
+/// thumbnail image decoding cache, and full-size image lightbox, owned by
+/// `AgentSurface` through one encapsulated field.
 pub(crate) struct QuoteSelection {
     pub(crate) next_frame: Rc<RefCell<SelectionFrame>>,
     pub(crate) last_frame: Rc<RefCell<SelectionFrame>>,
@@ -40,6 +65,8 @@ pub(crate) struct QuoteSelection {
     pub(crate) copied: bool,
     pub(crate) popover: Option<QuotePopoverState>,
     pub(crate) comment_input: Entity<Composer>,
+    pub(crate) thumb_cache: RefCell<HashMap<String, Arc<RenderImage>>>,
+    pub(crate) lightbox: Option<LightboxState>,
     _comment_sub: Subscription,
 }
 
@@ -62,6 +89,8 @@ impl QuoteSelection {
             copied: false,
             popover: None,
             comment_input,
+            thumb_cache: RefCell::new(HashMap::new()),
+            lightbox: None,
             _comment_sub: comment_sub,
         }
     }
@@ -73,6 +102,7 @@ impl QuoteSelection {
         self.pending_link = None;
         self.copied = false;
         self.popover = None;
+        self.lightbox = None;
     }
 }
 

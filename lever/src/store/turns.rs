@@ -12,6 +12,16 @@ pub use crowbar_protocol::lever::ANSWER_BREAK;
 /// and detail, and where in the answer it falls.
 type ExistingAct = (String, u64, String, String, ActState, Option<String>, Option<u64>);
 
+pub(crate) struct NewSteer<'a> {
+    pub(crate) thread_id: &'a str,
+    pub(crate) turn_number: u64,
+    pub(crate) text: &'a str,
+    pub(crate) context: Option<&'a str>,
+    pub(crate) shares: Option<&'a str>,
+    pub(crate) images: Option<&'a str>,
+    pub(crate) now: i64,
+}
+
 pub(crate) struct NewQueuedTurn<'a> {
     pub(crate) thread_id: &'a str,
     pub(crate) turn_number: u64,
@@ -19,6 +29,7 @@ pub(crate) struct NewQueuedTurn<'a> {
     pub(crate) context: Option<&'a str>,
     pub(crate) from_surface: bool,
     pub(crate) had_shares: bool,
+    pub(crate) images: Option<&'a str>,
     pub(crate) state: QueuedState,
     pub(crate) now: i64,
 }
@@ -175,6 +186,16 @@ impl Store {
                 params![shares, thread_id, turn_number as i64],
             )
             .map_err(|e| format!("could not save turn shares: {e}"))?;
+        Ok(())
+    }
+
+    pub fn set_turn_images(&self, thread_id: &str, turn_number: u64, images: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET images = ?1 WHERE thread_id = ?2 AND turn_number = ?3",
+                params![images, thread_id, turn_number as i64],
+            )
+            .map_err(|e| format!("could not save turn images: {e}"))?;
         Ok(())
     }
 
@@ -457,22 +478,23 @@ impl Store {
 
     /// Keeps a message the harness took into a turn under way, at the place
     /// in the turn's answer it had come to.
-    pub fn insert_steer(
-        &self,
-        thread_id: &str,
-        turn_number: u64,
-        text: &str,
-        context: Option<&str>,
-        shares: Option<&str>,
-        now: i64,
-    ) -> Result<(), String> {
+    pub(crate) fn insert_steer(&self, steer: NewSteer<'_>) -> Result<(), String> {
+        let NewSteer {
+            thread_id,
+            turn_number,
+            text,
+            context,
+            shares,
+            images,
+            now,
+        } = steer;
         let kept = self
             .conn
             .execute(
-                "INSERT INTO steers (thread_id, turn_number, text, context, shares, at, created_at) \
-                 SELECT ?1, ?2, ?3, ?4, ?5, length(CAST(answer AS BLOB)), ?6 FROM turns \
+                "INSERT INTO steers (thread_id, turn_number, text, context, shares, images, at, created_at) \
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, length(CAST(answer AS BLOB)), ?7 FROM turns \
                  WHERE thread_id = ?1 AND turn_number = ?2",
-                params![thread_id, turn_number as i64, text, context, shares, now],
+                params![thread_id, turn_number as i64, text, context, shares, images, now],
             )
             .map_err(|e| format!("could not insert steered message: {e}"))?;
         if kept == 0 {
@@ -493,6 +515,7 @@ impl Store {
             context,
             from_surface,
             had_shares,
+            images,
             state,
             now,
         } = queued;
@@ -500,8 +523,8 @@ impl Store {
         self.all_or_none("queue the message", || {
             self.conn
                 .execute(
-                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, had_shares, state, created_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    "INSERT INTO queued (id, thread_id, turn_number, text, context, from_surface, had_shares, images, state, created_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                     params![
                         id,
                         thread_id,
@@ -510,6 +533,7 @@ impl Store {
                         context,
                         i64::from(from_surface),
                         i64::from(had_shares),
+                        images,
                         state.as_str(),
                         now
                     ],
@@ -524,6 +548,7 @@ impl Store {
             from_surface,
             had_shares,
             state,
+            images: images.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default(),
         })
     }
 
@@ -533,13 +558,14 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT turn_number, id, text, context, from_surface, had_shares, state FROM queued \
+                "SELECT turn_number, id, text, context, from_surface, had_shares, state, images FROM queued \
                  WHERE thread_id = ?1 AND (state = 'queued' OR (?2 AND state = 'dropped')) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
         let rows = stmt
             .query_map(params![thread_id, dropped], |r| {
                 let raw_context: Option<String> = r.get(3)?;
+                let raw_images: Option<String> = r.get(7)?;
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     QueuedRecord {
@@ -549,6 +575,9 @@ impl Store {
                         from_surface: r.get::<_, i64>(4)? != 0,
                         had_shares: r.get::<_, i64>(5)? != 0,
                         state: QueuedState::from(r.get::<_, String>(6)?),
+                        images: raw_images
+                            .and_then(|s| serde_json::from_str(&s).ok())
+                            .unwrap_or_default(),
                     },
                 ))
             })

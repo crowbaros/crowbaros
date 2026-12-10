@@ -39,6 +39,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
         | ClientRequest::Send { .. }
+        | ClientRequest::ReadAttachment { .. }
         | ClientRequest::Stop { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
@@ -117,6 +118,11 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             model: None,
             effort: None,
             shares: Vec::new(),
+            images: Vec::new(),
+        },
+        ClientRequest::ReadAttachment {
+            thread: thread(),
+            id: "img-missing".into(),
         },
         ClientRequest::Stop {
             thread: thread(),

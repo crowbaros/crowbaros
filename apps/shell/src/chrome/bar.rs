@@ -272,6 +272,50 @@ impl Render for Bar {
                             })
                         },
                     )
+                    .child({
+                        let staged_quotes = m.agent.total_staged_quotes();
+                        let drawer_up = m.agent_window.is_some();
+                        let has_waiting_quotes = staged_quotes > 0 && !drawer_up;
+                        let waiting_attention = matches!(m.agent.state().mark(), agent::Mark::Waiting) && !drawer_up;
+                        let highlight = has_waiting_quotes || waiting_attention;
+                        let icon_color = if has_waiting_quotes {
+                            p.on_accent
+                        } else if waiting_attention {
+                            p.accent
+                        } else {
+                            p.muted
+                        };
+                        let mut btn = div()
+                            .id("agent-summon")
+                            .h(px(20.))
+                            .px(px(if has_waiting_quotes { 6. } else { 4. }))
+                            .min_w(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(4.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .when(has_waiting_quotes, |d| d.bg(rgb(p.accent)))
+                            .when(!has_waiting_quotes, |d| {
+                                d.hover(move |s| s.bg(rgb(p.surface)))
+                                    .when(highlight, |d| d.bg(rgb(p.surface)))
+                            })
+                            .child(icon("robot", icon_color, 15.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                drawer::toggle_from_bar(&this.model, bar_w, cx);
+                            }));
+                        if has_waiting_quotes {
+                            btn = btn.child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.on_accent))
+                                    .child(staged_quotes.to_string()),
+                            );
+                        }
+                        btn
+                    })
                     .child(
                         div()
                             .id("theme-switcher")

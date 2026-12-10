@@ -50,6 +50,7 @@ impl CommandSender {
             model: None,
             effort: None,
             shares: Vec::new(),
+            images: Vec::new(),
         });
     }
 
@@ -159,6 +160,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::MakeProject { .. } => "make-project",
                 AgentCommand::ListDirs { .. } => "list-dirs",
                 AgentCommand::Send { .. } => "send",
+                AgentCommand::ReadAttachment { .. } => "read-attachment",
                 AgentCommand::SetModel { .. } => "set-model",
                 AgentCommand::SetEffort { .. } => "set-effort",
                 AgentCommand::FetchEfforts { .. } => "efforts",
@@ -213,6 +215,7 @@ pub(super) fn start_with_stream_clone(
                     model,
                     effort,
                     shares,
+                    images,
                 } => ClientRequest::Send {
                     thread,
                     text,
@@ -222,7 +225,9 @@ pub(super) fn start_with_stream_clone(
                     model,
                     effort,
                     shares,
+                    images,
                 },
+                AgentCommand::ReadAttachment { thread, id } => ClientRequest::ReadAttachment { thread, id },
                 AgentCommand::SetModel { thread, model } => ClientRequest::SetModel { thread, model },
                 AgentCommand::SetEffort { thread, effort } => ClientRequest::SetEffort { thread, effort },
                 AgentCommand::FetchEfforts { instance, model } => ClientRequest::Efforts { instance, model },

@@ -250,6 +250,19 @@ fn is_the_event_written(event: &str, read: &Event) -> bool {
                     keyboard: false,
                 }
         }
+        ("quote", Event::Quote(quote)) => {
+            *quote
+                == QuoteGesture {
+                    output: DISPLAY.into(),
+                    window_id: Some(PERSONS_WINDOW.into()),
+                    app_id: Some("org.example.Editor".into()),
+                    title: Some("notes.md".into()),
+                    workspace: Some(1),
+                    from_clipboard: true,
+                    empty: true,
+                    ..QuoteGesture::default()
+                }
+        }
         ("outputs", Event::Displays(displays)) => displays == &[DISPLAY, "HDMI-A-1"],
         ("shares_changed", Event::SharesChanged(shares)) => {
             *shares
@@ -293,6 +306,7 @@ fn the_shell_reads_each_event_of_fulcrums_control_contract_as_what_it_tells_of()
         "snapshot",
         "launcher",
         "summon",
+        "quote",
         "locked",
         "unlocked",
         "screenshot",

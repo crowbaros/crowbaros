@@ -215,4 +215,18 @@ impl State {
     pub(crate) fn forget_primary_offer(&mut self, offer: PrimaryOfferId) {
         self.primary.offers.remove(&offer);
     }
+
+    /// Returns `(client_id, object_id, mime)` when `client_id` currently owns
+    /// the person's primary selection and offers UTF-8 text.
+    pub(crate) fn primary_selection_for_client(&self, client_id: ClientId) -> Option<(ClientId, u32, String)> {
+        let source_id = self.primary.selection?;
+        let data = self.primary.sources.get(&source_id)?;
+        if data.client != client_id {
+            return None;
+        }
+        let mime = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"]
+            .into_iter()
+            .find(|mime| data.mime_types.iter().any(|m| m == mime))?;
+        Some((data.client, data.object, mime.to_string()))
+    }
 }

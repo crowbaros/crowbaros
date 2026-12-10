@@ -135,6 +135,7 @@ fn turn(
         model: model.map(str::to_string),
         effort: None,
         shares: Vec::new(),
+        images: Vec::new(),
     };
     let reply = lever.request(&req).inspect_err(|error| {
         if error.kind() == ErrorKind::Interrupted {

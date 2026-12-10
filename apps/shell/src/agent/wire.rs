@@ -204,6 +204,19 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         } => Some(AgentEvent::Error { code, message, request }),
         WireReply::Waits { waits } => Some(AgentEvent::Waits(waits)),
         WireReply::Transcript { thread, markdown } => Some(AgentEvent::Transcript { thread, markdown }),
+        WireReply::Attachment {
+            id,
+            mime_type,
+            width,
+            height,
+            data_base64,
+        } => Some(AgentEvent::Attachment {
+            id,
+            mime_type,
+            width,
+            height,
+            data_base64,
+        }),
         WireReply::ThreadRefused { thread, message, .. } => Some(AgentEvent::RowRefused { thread, message }),
         WireReply::TitleModel { .. }
         | WireReply::McpTools { .. }
@@ -268,6 +281,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             text,
             context,
             origin,
+            images,
         } => Some(AgentEvent::Message {
             thread,
             turn,
@@ -275,6 +289,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             context,
             from_harness: origin == Some(TurnOrigin::Harness),
             from_wait: origin == Some(TurnOrigin::Wait),
+            images,
         }),
         WireEvent::TurnContext { thread, turn, context } => Some(AgentEvent::TurnContext { thread, turn, context }),
         WireEvent::TurnShares { thread, turn, shares } => Some(AgentEvent::TurnShares { thread, turn, shares }),
@@ -362,6 +377,7 @@ fn queued_from_wire(q: QueuedWire) -> Queued {
         id: q.id,
         text: q.text,
         state: q.state,
+        images: q.images,
     }
 }
 
@@ -371,6 +387,7 @@ fn steer_from_wire(s: SteerWire, fallback_at: usize) -> Steer {
         at: s.at.and_then(|v| usize::try_from(v).ok()).unwrap_or(fallback_at),
         context: s.context,
         shares: s.shares,
+        images: s.images,
     }
 }
 
@@ -485,6 +502,7 @@ fn turn_from_wire(t: TurnWire) -> Turn {
         message: t.message,
         context: t.context,
         shares: t.shares,
+        images: t.images,
         acts: t.acts.into_iter().map(act_from_wire).collect(),
         notes: t.notes.into_iter().map(note_from_wire).collect(),
         requests: t.requests.into_iter().map(request_from_wire).collect(),

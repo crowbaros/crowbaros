@@ -154,7 +154,7 @@ impl Service {
                 }),
                 None => None,
             };
-            let outcome = match SendRequest::to_thread(&thread_id, &queued.text) {
+            let outcome = match SendRequest::to_thread_with_images(&thread_id, &queued.text, queued.images.clone()) {
                 Ok(request) => self.send_message_with_shares(0, is_person, &request, true, effective_share, log),
                 Err(outcome) => outcome,
             };
@@ -837,6 +837,15 @@ impl Service {
             AttachedSharePayload::default()
         };
 
+        let prepared_images = if !request.images.is_empty() {
+            match crate::attachments::prepare_send_images(&request.images) {
+                Ok(prepared) => prepared,
+                Err(err) => return error_outcome(ErrorCode::InvalidRequest, &err),
+            }
+        } else {
+            Vec::new()
+        };
+
         // Read keyring before begin_turn when spawning with sensitive_env so locked keyrings leave no orphaned thread (ADR 0062, #631).
         let thread_key = HarnessKey::Thread(target.thread_id.clone());
         let needs_spawn = self.harness_would_start(&thread_key);
@@ -866,7 +875,15 @@ impl Service {
         };
 
         let now = unix_now();
-        let title = initial_title(parsed.text);
+        let title = if parsed.text.trim().is_empty() {
+            prepared_images
+                .first()
+                .and_then(|img| img.label.as_deref())
+                .or_else(|| request.pre_saved_images.first().and_then(|img| img.label.as_deref()))
+                .map_or_else(|| "Quoted image".to_string(), initial_title)
+        } else {
+            initial_title(parsed.text)
+        };
 
         // Persist a new thread's requested Model only after the harness accepts it so a rejected model never sticks.
         let thread = target.new_thread.then_some(NewThread {
@@ -906,12 +923,32 @@ impl Service {
             }
         };
 
+        let turn_images: Vec<crowbar_protocol::lever::ImageAttachmentWire> = if !prepared_images.is_empty() {
+            if let Some(dir) = self.recorded().attachments_dir(&target.thread_id)
+                && let Err(err) = crate::attachments::save_attachments(&dir, &prepared_images)
+            {
+                store_failed(log, &err);
+            }
+            prepared_images
+                .iter()
+                .map(crate::attachments::PreparedImage::to_wire)
+                .collect()
+        } else {
+            request.pre_saved_images.clone()
+        };
+        if !turn_images.is_empty()
+            && let Ok(json) = serde_json::to_string(&turn_images)
+        {
+            self.record().turn_images(&target.thread_id, turn, &json, log);
+        }
+
         let msg_event = WireEvent::Message {
             thread: target.thread_id.clone(),
             turn,
             text: parsed.text.to_string(),
             context: None,
             origin: None,
+            images: turn_images.clone(),
         }
         .into();
         if target.mode_changed {
@@ -991,6 +1028,7 @@ impl Service {
                 share_prompt: attached.prompt,
                 share_images: attached.images,
                 share_audits: attached.audits,
+                user_images: turn_images,
                 cwd: target.cwd,
                 existing_session_id: target.existing_session_id,
                 desired_model: target.desired_model,

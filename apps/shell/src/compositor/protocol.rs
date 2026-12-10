@@ -59,6 +59,39 @@ pub(crate) struct Summon {
     pub(crate) keyboard: bool,
 }
 
+/// The global `Super+Q` quote gesture, as Fulcrum sends it over the control channel.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub(crate) struct QuoteGesture {
+    #[serde(default)]
+    pub(crate) in_agent: bool,
+    #[serde(default)]
+    pub(crate) output: String,
+    #[serde(default)]
+    pub(crate) x: i32,
+    #[serde(default)]
+    pub(crate) y: i32,
+    #[serde(default)]
+    pub(crate) window_id: Option<String>,
+    #[serde(default)]
+    pub(crate) app_id: Option<String>,
+    #[serde(default)]
+    pub(crate) title: Option<String>,
+    #[serde(default)]
+    pub(crate) workspace: Option<u32>,
+    #[serde(default)]
+    pub(crate) from_clipboard: bool,
+    #[serde(default)]
+    pub(crate) text: Option<String>,
+    #[serde(default)]
+    pub(crate) image_mime: Option<String>,
+    #[serde(default)]
+    pub(crate) image_base64: Option<String>,
+    #[serde(default)]
+    pub(crate) empty: bool,
+    #[serde(default)]
+    pub(crate) too_large: bool,
+}
+
 /// A hardware volume, mute, or brightness key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MediaKey {
@@ -169,6 +202,7 @@ enum WireEvent {
     BrightnessUp,
     BrightnessDown,
     Summon(Summon),
+    Quote(QuoteGesture),
     StopAgent,
     PutAgentAway,
     Snapshot(SnapshotPayload),
@@ -202,6 +236,7 @@ impl WireEvent {
             Self::BrightnessUp => Some(Event::MediaKey(MediaKey::BrightnessUp)),
             Self::BrightnessDown => Some(Event::MediaKey(MediaKey::BrightnessDown)),
             Self::Summon(summon) => Some(Event::Summon(summon)),
+            Self::Quote(quote) => Some(Event::Quote(quote)),
             Self::StopAgent => Some(Event::StopAgent),
             Self::PutAgentAway => Some(Event::PutAgentAway),
             Self::Snapshot(payload) => Some(Event::Snapshot(payload.into_snapshot())),
@@ -482,6 +517,7 @@ pub(crate) enum Event {
     Picker(Kind),
     ClipboardChanged,
     Summon(Summon),
+    Quote(QuoteGesture),
     StopAgent,
     PutAgentAway,
     MediaKey(MediaKey),

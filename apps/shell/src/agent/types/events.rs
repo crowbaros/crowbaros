@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use super::requests::{Request, ShareRequest};
 use super::turn::{Act, Note, Queued, Steer, Subagent, Turn};
 use super::{
-    CommandInfo, DesktopContext, DirListing, EffortInfo, ErrorCode, InstancesSnapshot, LastPick, NewThreadStart, Offer,
-    SendShare, ShareAudit, ThreadSummary, WaitWire,
+    CommandInfo, DesktopContext, DirListing, EffortInfo, ErrorCode, ImageAttachmentWire, InstancesSnapshot, LastPick,
+    NewThreadStart, Offer, SendImage, SendShare, ShareAudit, ThreadSummary, WaitWire,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,10 +47,6 @@ pub(crate) struct ResumedThread {
 /// Events sent from the surface-socket client to the shell's UI loop
 /// (carried inside `Event::Agent(Box<AgentEvent>)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "AgentEvent is already boxed inside Event::Agent(Box<AgentEvent>)"
-)]
 pub(crate) enum AgentEvent {
     Threads {
         threads: Vec<ThreadSummary>,
@@ -100,6 +96,14 @@ pub(crate) enum AgentEvent {
         context: Option<DesktopContext>,
         from_harness: bool,
         from_wait: bool,
+        images: Vec<ImageAttachmentWire>,
+    },
+    Attachment {
+        id: String,
+        mime_type: String,
+        width: u32,
+        height: u32,
+        data_base64: String,
     },
     TurnContext {
         thread: String,
@@ -302,6 +306,11 @@ pub(crate) enum AgentCommand {
         model: Option<String>,
         effort: Option<String>,
         shares: Vec<SendShare>,
+        images: Vec<SendImage>,
+    },
+    ReadAttachment {
+        thread: String,
+        id: String,
     },
     SetModel {
         thread: String,

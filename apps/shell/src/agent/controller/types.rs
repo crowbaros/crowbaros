@@ -223,6 +223,148 @@ pub(crate) enum ThreadAction {
     DiscardDraft(String),
 }
 
+/// Provenance metadata for a quote captured outside the current thread.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct QuoteSource {
+    pub(crate) app_id: Option<String>,
+    pub(crate) title: Option<String>,
+    pub(crate) window_id: Option<String>,
+    pub(crate) workspace: Option<u32>,
+    pub(crate) url: Option<String>,
+    pub(crate) file_path: Option<String>,
+    pub(crate) from_clipboard: bool,
+}
+
+impl QuoteSource {
+    fn app_label(&self) -> Option<String> {
+        let raw = self.app_id.as_deref()?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let lower = raw.to_ascii_lowercase();
+        if lower.contains("chromium") || lower.contains("chrome") {
+            return Some("Chromium".to_string());
+        }
+        if lower == "foot" || lower == "footclient" {
+            return Some("Terminal".to_string());
+        }
+        let tail = raw.rsplit('.').next().unwrap_or(raw);
+        let mut chars = tail.chars();
+        let first = chars.next()?;
+        Some(format!("{}{}", first.to_uppercase(), chars.as_str()))
+    }
+
+    fn clean_title(&self) -> Option<String> {
+        let raw = self.title.as_deref()?.trim();
+        if raw.is_empty() {
+            return None;
+        }
+        let stripped = raw
+            .strip_suffix(" - Chromium")
+            .or_else(|| raw.strip_suffix(" — Chromium"))
+            .or_else(|| raw.strip_suffix(" - Google Chrome"))
+            .unwrap_or(raw)
+            .trim();
+        (!stripped.is_empty()).then(|| stripped.to_string())
+    }
+
+    pub(crate) fn card_label(&self) -> String {
+        if self.from_clipboard {
+            return "From clipboard".to_string();
+        }
+        let app = self.app_label();
+        let title = self.clean_title();
+        let raw = match (app, title) {
+            (Some(a), Some(t)) if !a.eq_ignore_ascii_case(&t) => format!("{a} · {t}"),
+            (Some(a), _) => a,
+            (None, Some(t)) => t,
+            (None, None) => "External".to_string(),
+        };
+        truncate_chars(&raw, 64)
+    }
+
+    pub(crate) fn markdown_header(&self) -> Option<String> {
+        if self.from_clipboard {
+            return Some("From clipboard:".to_string());
+        }
+        let app = self.app_label();
+        let title = self.clean_title().map(|t| truncate_chars(&t, 96));
+        let subject = match (app, title) {
+            (Some(a), Some(t)) if !a.eq_ignore_ascii_case(&t) => format!("{a} — {t}"),
+            (Some(a), _) => a,
+            (None, Some(t)) => t,
+            (None, None) => String::new(),
+        };
+        let mut coords = Vec::new();
+        if let Some(id) = self.window_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            coords.push(format!("window id: {id}"));
+        }
+        if let Some(app_id) = self.app_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            coords.push(format!("app_id: {app_id}"));
+        }
+        if let Some(ws) = self.workspace {
+            coords.push(format!("workspace: {ws}"));
+        }
+        if let Some(url) = self.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            coords.push(format!("url: {}", truncate_chars(url, 160)));
+        }
+        if let Some(path) = self.file_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            coords.push(format!("file: {}", truncate_chars(path, 160)));
+        }
+        if subject.is_empty() && coords.is_empty() {
+            return None;
+        }
+        if coords.is_empty() {
+            Some(format!("From {subject}:"))
+        } else if subject.is_empty() {
+            Some(format!("From ({}):", coords.join(", ")))
+        } else {
+            Some(format!("From {subject} ({}):", coords.join(", ")))
+        }
+    }
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// One PNG image staged inside a quote card before sending to Lever.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StagedImage {
+    pub(crate) id: u64,
+    pub(crate) mime_type: String,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) label: Option<String>,
+    pub(crate) data_base64: String,
+}
+
+/// Destination for a global quote staged from outside the drawer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum QuoteTarget {
+    Thread(String),
+    Draft(String),
+    NewThread,
+}
+
+/// Payload for staging a global quote (with optional external source and images).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GlobalQuoteInput {
+    pub(crate) target: QuoteTarget,
+    pub(crate) preview: String,
+    pub(crate) markdown: String,
+    pub(crate) is_code: bool,
+    pub(crate) code_language: Option<String>,
+    pub(crate) comment: String,
+    pub(crate) source: Option<QuoteSource>,
+    pub(crate) images: Vec<StagedImage>,
+}
+
 /// One quoted excerpt paired with an optional comment, staged above the message box.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StagedQuote {
@@ -232,25 +374,36 @@ pub(crate) struct StagedQuote {
     pub(crate) is_code: bool,
     pub(crate) code_language: Option<String>,
     pub(crate) comment: String,
+    pub(crate) source: Option<QuoteSource>,
+    pub(crate) images: Vec<StagedImage>,
 }
 
-/// An unsent new thread with typed text, shown as a `Draft` row at the top of the thread list.
+/// An unsent new thread with typed text or staged quotes, shown as a `Draft` row at the top of the thread list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct UnsentThreadDraft {
     pub(crate) id: String,
     pub(crate) text: String,
+    pub(crate) fallback_title: Option<String>,
     pub(crate) instance: Option<String>,
     pub(crate) model: Option<String>,
 }
 
 impl UnsentThreadDraft {
-    /// First non-empty trimmed line of the draft text, used as the row's title.
+    /// First non-empty trimmed line of the draft text (or first quote fallback), used as the row's title.
     pub(crate) fn title(&self) -> String {
         self.text
             .lines()
             .map(str::trim)
             .find(|line| !line.is_empty())
-            .map_or_else(|| "New thread".to_string(), str::to_string)
+            .map(str::to_string)
+            .or_else(|| {
+                self.fallback_title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "New thread".to_string())
     }
 }
 
@@ -434,10 +587,17 @@ pub(crate) enum AgentIntent {
         code_language: Option<String>,
         comment: String,
     },
+    /// Stage a global quote (with optional external source and images) into a chosen thread or draft.
+    AddGlobalQuote(Box<GlobalQuoteInput>),
     /// Update the comment on an already-staged quote card.
     UpdateQuote {
         id: u64,
         comment: String,
+    },
+    /// Remove a single image thumbnail from a staged quote card (dropping the card if empty).
+    RemoveQuoteImage {
+        quote_id: u64,
+        image_id: u64,
     },
     /// Remove a staged quote card from the current thread.
     RemoveQuote(u64),

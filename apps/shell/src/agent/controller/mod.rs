@@ -28,7 +28,7 @@ mod types;
 mod unfolded;
 
 use asks::{Asks, PendingQuestionState, QueuedAsk, active_ask_queue, active_structured_question};
-use composer::{Composer, draft_key};
+use composer::{Composer, collect_quote_images, draft_key};
 pub(crate) use composer::{compose_message_with_quotes, reconcile_draft_on_sent};
 use desktop::Desktop;
 use fetches::CatalogFetches;
@@ -154,6 +154,100 @@ impl AgentController {
 
     pub(crate) fn current_use_share(&self) -> VisualShareMode {
         self.shares.current_use_share(&self.state)
+    }
+
+    /// Total staged quotes across all threads and unsent drafts (shown on the top-bar robot icon).
+    pub(crate) fn total_staged_quotes(&self) -> usize {
+        self.composer.total_staged_quotes()
+    }
+
+    /// Key of the thread or unsent draft that should open when clicking the top-bar quote indicator.
+    pub(crate) fn primary_quoted_target(&self) -> Option<String> {
+        self.composer.primary_quoted_target(&self.state)
+    }
+
+    /// Last target key (`thread_id` or `draft:...`) chosen in the global Quote popover.
+    pub(crate) fn sticky_quote_target(&self) -> Option<&str> {
+        self.composer.sticky_quote_target.as_deref()
+    }
+
+    /// Number of staged quotes currently held for a specific thread or draft key.
+    pub(crate) fn staged_quotes_for_key(&self, key: &str) -> usize {
+        self.composer.staged_quotes_for_key(key)
+    }
+
+    /// Display title for a thread ID or unsent draft ID.
+    pub(crate) fn target_label(&self, key: &str) -> String {
+        if let Some(draft) = self.composer.unsent_threads.iter().find(|d| d.id == key) {
+            return draft.title();
+        }
+        if let Some(thread) = self.state.threads().iter().find(|t| t.thread == key)
+            && !thread.title.trim().is_empty()
+        {
+            return thread.title.clone();
+        }
+        if self.state.thread() == Some(key)
+            && let Some(title) = self.state.title()
+            && !title.trim().is_empty()
+        {
+            return title.to_string();
+        }
+        "New thread".to_string()
+    }
+
+    /// Default target `(QuoteTarget, display_label)` when opening the global Quote popover.
+    pub(crate) fn default_global_quote_target(&self) -> (QuoteTarget, String) {
+        if let Some(sticky) = self.composer.sticky_quote_target.as_deref() {
+            if self.composer.unsent_threads.iter().any(|d| d.id == sticky) {
+                return (QuoteTarget::Draft(sticky.to_string()), self.target_label(sticky));
+            }
+            if self.state.threads().iter().any(|t| t.thread == sticky) || self.state.thread() == Some(sticky) {
+                return (QuoteTarget::Thread(sticky.to_string()), self.target_label(sticky));
+            }
+        }
+        if let Some(tid) = self.state.thread() {
+            return (QuoteTarget::Thread(tid.to_string()), self.target_label(tid));
+        }
+        if let Some(did) = self.composer.active_unsent.as_deref()
+            && self.composer.unsent_threads.iter().any(|d| d.id == did)
+        {
+            return (QuoteTarget::Draft(did.to_string()), self.target_label(did));
+        }
+        (QuoteTarget::NewThread, "New thread".to_string())
+    }
+
+    /// Ordered destination choices for the global Quote popover header selector.
+    pub(crate) fn quote_target_options(&self) -> Vec<(QuoteTarget, String)> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let (default_target, default_label) = self.default_global_quote_target();
+        match &default_target {
+            QuoteTarget::Thread(id) | QuoteTarget::Draft(id) => {
+                seen.insert(id.clone());
+                out.push((default_target, default_label));
+            }
+            QuoteTarget::NewThread => {}
+        }
+        for draft in &self.composer.unsent_threads {
+            if seen.insert(draft.id.clone()) {
+                out.push((
+                    QuoteTarget::Draft(draft.id.clone()),
+                    format!("{} (Draft)", draft.title()),
+                ));
+            }
+        }
+        for thread in self.state.threads().iter().take(8) {
+            if seen.insert(thread.thread.clone()) {
+                let title = if thread.title.trim().is_empty() {
+                    "Untitled thread".to_string()
+                } else {
+                    thread.title.clone()
+                };
+                out.push((QuoteTarget::Thread(thread.thread.clone()), title));
+            }
+        }
+        out.push((QuoteTarget::NewThread, "+ New thread".to_string()));
+        out
     }
 
     pub(crate) fn active_use_allowances(&self) -> Vec<VisualShareTarget> {

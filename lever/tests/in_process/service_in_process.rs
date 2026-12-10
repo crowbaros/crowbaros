@@ -12798,3 +12798,125 @@ fn a_whole_tree_fulcrum_refuses_is_not_sent_again_and_again() {
     assert!((1..=2).contains(&commits), "{commits} whole trees in the read's 6 s");
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn in_process_image_attachments_persist_read_and_clean_up_on_delete() {
+    use base64::Engine as _;
+
+    let mut png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png, 4, 3);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().unwrap();
+        writer.write_image_data(&[0x88; 4 * 3 * 4]).unwrap();
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+
+    let dir = TempDir::new();
+    let mut caps = full_capabilities();
+    caps.supports_prompt_images = true;
+    let (mut svc, handle, mut log, _) = build_service(&dir, caps, None);
+
+    let out = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({
+            "op": "send",
+            "text": "",
+            "images": [{
+                "mime_type": "image/png",
+                "data_base64": encoded,
+                "label": "diagram.png",
+            }]
+        }),
+        &mut log,
+    );
+    let reply = out.reply.unwrap();
+    assert_eq!(reply["reply"], "sent", "{reply}");
+    let thread_id = reply["thread"].as_str().unwrap().to_string();
+
+    let msg_event = out
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "message")
+        .expect("message broadcast");
+    let broadcast_images = msg_event.message["images"].as_array().expect("images array");
+    assert_eq!(broadcast_images.len(), 1);
+    let attachment_id = broadcast_images[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(broadcast_images[0]["width"], 4);
+    assert_eq!(broadcast_images[0]["height"], 3);
+    assert_eq!(broadcast_images[0]["label"], "diagram.png");
+    assert!(!broadcast_images[0]["thumbnail_base64"].as_str().unwrap().is_empty());
+
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread_id, "s-img", "ask-first");
+
+    let calls = handle.take_calls();
+    assert!(calls.iter().any(|c| matches!(
+        c,
+        RecordedCall::SendPrompt { thread_id: tid, images, .. }
+            if tid == &thread_id && images.len() == 1 && images[0].mime_type == "image/png"
+    )));
+
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread_id.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    svc.on_harness_readable(&mut log);
+
+    let resumed = svc
+        .handle_request(
+            2,
+            true,
+            false,
+            &json!({ "op": "resume", "thread": thread_id }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    let persisted = resumed["turns"][0]["images"].as_array().expect("persisted images");
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0]["id"], attachment_id);
+    assert_eq!(persisted[0]["width"], 4);
+    assert_eq!(persisted[0]["height"], 3);
+
+    let read = svc
+        .handle_request(
+            3,
+            true,
+            false,
+            &json!({ "op": "read-attachment", "thread": thread_id, "id": attachment_id }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(read["reply"], "attachment", "{read}");
+    assert_eq!(read["mime_type"], "image/png");
+    assert_eq!(read["width"], 4);
+    assert_eq!(read["height"], 3);
+    assert!(!read["data_base64"].as_str().unwrap().is_empty());
+
+    let attachment_dir = dir.0.join("attachments").join(&thread_id);
+    assert!(attachment_dir.exists(), "attachment dir exists on disk");
+
+    let _ = svc.handle_request(
+        4,
+        true,
+        false,
+        &json!({ "op": "delete", "thread": thread_id }),
+        &mut log,
+    );
+    handle.push_event(HarnessEvent::SessionDeleted {
+        thread_id: thread_id.clone(),
+        result: Ok(()),
+    });
+    let effects = svc.on_harness_readable(&mut log);
+    assert!(effects.replies.iter().any(|r| r.message["reply"] == "deleted"));
+    assert!(
+        !attachment_dir.exists(),
+        "attachment dir is cleaned up when thread is deleted"
+    );
+    svc.shutdown(&mut log).unwrap();
+}

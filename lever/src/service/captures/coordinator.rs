@@ -43,7 +43,7 @@ pub(super) enum PendingCaptureKind {
     SendAttach {
         peer_id: u64,
         is_person: bool,
-        request: SendRequest,
+        request: Box<SendRequest>,
         from_queue: bool,
         thread_id: String,
         pre_attached: AttachedSharePayload,

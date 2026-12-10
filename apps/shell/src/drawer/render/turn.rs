@@ -656,12 +656,18 @@ impl AgentSurface {
                     .child(div().min_w_0().text_ellipsis().child(wait_came_line(&turn.message))),
             );
         } else {
-            turn_col = turn_col.child(message_bubble(
-                &format!("turn-user-{}", turn.turn),
-                turn.message.clone(),
-                p,
-                sel,
-            ));
+            let thread_id = controller.state.thread().map(str::to_string);
+            if let Some(thumbs) = self.attachment_thumbnails_row(thread_id.as_deref(), &turn.images, p, cx) {
+                turn_col = turn_col.child(thumbs);
+            }
+            if !turn.message.trim().is_empty() || turn.images.is_empty() {
+                turn_col = turn_col.child(message_bubble(
+                    &format!("turn-user-{}", turn.turn),
+                    turn.message.clone(),
+                    p,
+                    sel,
+                ));
+            }
         }
         let elapsed = turn.elapsed(now).map(|seconds| match seconds {
             0 if !working => "under a second".to_string(),
@@ -949,12 +955,22 @@ impl AgentSurface {
                     &self.code_view(cx),
                     sel,
                 ),
-                agent::AnswerPart::Steered(steer) => message_bubble(
-                    &format!("turn-ans-steer-{}-{part_ix}", turn.turn),
-                    steer.text.clone(),
-                    p,
-                    sel,
-                ),
+                agent::AnswerPart::Steered(steer) => {
+                    let thread_id = controller.state.thread().map(str::to_string);
+                    let mut col = div().w_full().flex().flex_col().gap(px(6.));
+                    if let Some(thumbs) = self.attachment_thumbnails_row(thread_id.as_deref(), &steer.images, p, cx) {
+                        col = col.child(thumbs);
+                    }
+                    if !steer.text.trim().is_empty() || steer.images.is_empty() {
+                        col = col.child(message_bubble(
+                            &format!("turn-ans-steer-{}-{part_ix}", turn.turn),
+                            steer.text.clone(),
+                            p,
+                            sel,
+                        ));
+                    }
+                    col
+                }
             });
         }
         let ended = match &turn.state {
@@ -1047,15 +1063,63 @@ impl AgentSurface {
                     .flex_col()
                     .items_end()
                     .gap(px(6.))
-                    .child(div().w_full().opacity(0.75).child(message_bubble(
-                        &format!("turn-queued-{}", queued.id),
-                        queued.text.clone(),
-                        p,
-                        sel,
-                    )))
+                    .when_some(
+                        self.attachment_thumbnails_row(controller.state.thread(), &queued.images, p, cx),
+                        |col, thumbs| col.child(div().w_full().opacity(0.75).child(thumbs)),
+                    )
+                    .when(!queued.text.trim().is_empty() || queued.images.is_empty(), |col| {
+                        col.child(div().w_full().opacity(0.75).child(message_bubble(
+                            &format!("turn-queued-{}", queued.id),
+                            queued.text.clone(),
+                            p,
+                            sel,
+                        )))
+                    })
                     .child(note),
             );
         }
         turn_col
+    }
+
+    fn attachment_thumbnails_row(
+        &self,
+        thread_id: Option<&str>,
+        images: &[agent::ImageAttachmentWire],
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if images.is_empty() {
+            return None;
+        }
+        let mut row = div().w_full().flex().flex_wrap().justify_end().gap(px(8.));
+        for att in images {
+            let render = att
+                .thumbnail_base64
+                .as_deref()
+                .and_then(|b64| self.cached_thumbnail(&format!("att-{}", att.id), b64));
+            let att_clone = att.clone();
+            let thread_clone = thread_id.map(str::to_string);
+            let card = div()
+                .id(SharedString::from(format!("turn-img-{}", att.id)))
+                .w(px(132.))
+                .h(px(92.))
+                .rounded(px(style::RADIUS_M))
+                .overflow_hidden()
+                .border_1()
+                .border_color(rgb(style::hairline(p)))
+                .bg(rgb(p.surface))
+                .cursor_pointer()
+                .hover(move |s| s.border_color(rgb(p.accent)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(tid) = thread_clone.clone() {
+                        this.open_lightbox_attachment(tid, &att_clone, cx);
+                    }
+                }))
+                .when_some(render, |el, r| {
+                    el.child(img(r).size_full().object_fit(ObjectFit::Cover))
+                });
+            row = row.child(card);
+        }
+        Some(row)
     }
 }

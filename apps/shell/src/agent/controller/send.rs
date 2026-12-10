@@ -358,6 +358,7 @@ impl AgentController {
             (None, None, None)
         };
         let text = compose_message_with_quotes(&staged_quotes, trimmed);
+        let images = collect_quote_images(&staged_quotes);
         let key = self.composer.active_key(&self.state);
         self.shares.close_share_menu();
 
@@ -382,6 +383,7 @@ impl AgentController {
             model,
             effort,
             shares,
+            images,
         };
         if self.state.hands_stopped() {
             // Keep `hands_stopped` until Fulcrum confirms `stopped: false` so a failed resume retries on next send.

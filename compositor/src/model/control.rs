@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// The most reply bytes that may wait for a connection that does not read.
-pub const MAX_PENDING: usize = 1024 * 1024;
+pub const MAX_PENDING: usize = 4 * 1024 * 1024;
 
 pub(crate) struct ControlListener {
     pub(crate) listener: UnixListener,

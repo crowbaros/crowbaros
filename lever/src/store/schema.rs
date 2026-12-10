@@ -204,6 +204,9 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "queued", "had_shares", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "turns", "shares", "TEXT")?;
     ensure_column(conn, "steers", "shares", "TEXT")?;
+    ensure_column(conn, "turns", "images", "TEXT")?;
+    ensure_column(conn, "steers", "images", "TEXT")?;
+    ensure_column(conn, "queued", "images", "TEXT")?;
     ensure_column(conn, "threads", "waits_stopped", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "threads", "harness_instance", "TEXT")?;
     ensure_column(conn, "requests", "questions", "TEXT")?;

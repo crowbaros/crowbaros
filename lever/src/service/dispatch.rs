@@ -221,6 +221,7 @@ impl Service {
                 model,
                 effort,
                 shares,
+                images,
             } => {
                 let request = SendRequest {
                     thread,
@@ -231,6 +232,8 @@ impl Service {
                     model,
                     effort,
                     shares,
+                    images,
+                    pre_saved_images: Vec::new(),
                 };
                 let outcome = self.send_message(peer_id, is_person, &request, false, log);
                 // Only user-initiated sends lift a Stop wait hold; thread-originated sends do not (ADR 0058).
@@ -240,6 +243,7 @@ impl Service {
                     self.lift_holds_on_message(outcome, log)
                 }
             }
+            ClientRequest::ReadAttachment { thread, id } => self.handle_read_attachment(&thread, &id),
             ClientRequest::Waits { thread, watch } => self.handle_waits(thread.as_deref(), watch, log),
             ClientRequest::EndWait { wait } => self.handle_end_wait(&wait, log),
             ClientRequest::Unqueue { thread, queued } => self.handle_unqueue(&thread, &queued, log),

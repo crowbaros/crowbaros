@@ -221,6 +221,31 @@ pub struct SubagentEventWire {
     pub acts: Vec<ActWire>,
 }
 
+/// Maximum number of images attached to one `send` request.
+pub const MAX_SEND_IMAGES: usize = 6;
+
+/// One image attached by the person to a `send` request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendImage {
+    pub mime_type: String,
+    pub data_base64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// One persisted image attachment shown on a turn, steered message, or queued message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageAttachmentWire {
+    pub id: String,
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail_base64: Option<String>,
+}
+
 /// A queued message on the wire (inside a turn or `queued` event).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueuedWire {
@@ -234,6 +259,12 @@ pub struct QueuedWire {
         deserialize_with = "deserialize_lenient_context"
     )]
     pub context: Option<DesktopContext>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub images: Vec<ImageAttachmentWire>,
 }
 
 /// A steered message on the wire (inside a turn or `steered` event).
@@ -254,6 +285,12 @@ pub struct SteerWire {
         deserialize_with = "deserialize_lenient_vec"
     )]
     pub shares: Vec<ShareAudit>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub images: Vec<ImageAttachmentWire>,
 }
 
 /// What stands between the words before an act and the words after it in a
@@ -291,6 +328,12 @@ pub struct TurnWire {
         deserialize_with = "deserialize_lenient_vec"
     )]
     pub shares: Vec<ShareAudit>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub images: Vec<ImageAttachmentWire>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub acts: Vec<ActWire>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]

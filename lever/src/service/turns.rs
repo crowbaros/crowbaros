@@ -77,6 +77,8 @@ pub(super) struct WorkingTurn {
     pub(super) share_images: Vec<AttachedShareImage>,
     /// Lightweight audit metadata for explicit Shares attached to this turn.
     pub(super) share_audits: Vec<ShareAudit>,
+    /// Persisted user-attached images for this turn.
+    pub(super) user_images: Vec<crowbar_protocol::lever::ImageAttachmentWire>,
     pub(super) cwd: String,
     pub(super) existing_session_id: Option<String>,
     pub(super) desired_model: Option<String>,
@@ -144,6 +146,8 @@ pub(super) struct PendingSteer {
     /// In-memory share images kept so a steer that falls back to the queue
     /// retains its exact send-time clipboard/capture image payload.
     pub(super) share_images: Vec<AttachedShareImage>,
+    /// Persisted user-attached images carried by this steer.
+    pub(super) images: Vec<crowbar_protocol::lever::ImageAttachmentWire>,
     /// Sequenced snapshot to record in `last_sent_desktop_context` once the
     /// harness confirms it took this steer (`None` when unchanged or when
     /// overlapping steers make harness application order uncertain).
@@ -1354,6 +1358,7 @@ impl Service {
             share_prompt,
             share_images,
             share_audits,
+            user_images,
             desired_effort,
             mode,
         ) = {
@@ -1368,6 +1373,7 @@ impl Service {
                 active.share_prompt.clone(),
                 active.share_images.clone(),
                 active.share_audits.clone(),
+                active.user_images.clone(),
                 active.desired_effort.clone(),
                 active.mode.clone(),
             )
@@ -1410,8 +1416,28 @@ impl Service {
         // Bounded by fulcrum::SNAPSHOT_TIMEOUT (1 s) so a stalled Fulcrum cannot block harness dispatch.
         let ambient = self.ambient_desktop_context(!from_surface, thread_id, Some(&session_id));
         let mut share_audits = share_audits;
-        let (resolved_images, image_fallback_blocks) =
+        let (mut resolved_images, mut image_fallback_blocks) =
             self.resolve_share_images(thread_id, share_images, &mut share_audits);
+        if !user_images.is_empty()
+            && let Some(att_dir) = self.recorded().attachments_dir(thread_id)
+        {
+            let supports_images = self
+                .thread_harness(thread_id)
+                .is_some_and(|h| h.capabilities().supports_prompt_images);
+            for att in &user_images {
+                if let Some((prompt_image, path)) = crate::attachments::load_prompt_image(&att_dir, &att.id) {
+                    if supports_images {
+                        resolved_images.push(prompt_image);
+                    } else {
+                        image_fallback_blocks.push(crate::attachments::format_attached_image_path(
+                            att.label.as_deref(),
+                            &att.mime_type,
+                            &path,
+                        ));
+                    }
+                }
+            }
+        }
         let mut context_parts = Vec::new();
         if let Some(handoff) = &handoff_prompt {
             context_parts.push(handoff.as_str());
@@ -1700,6 +1726,7 @@ impl Service {
                 share_prompt: None,
                 share_images: Vec::new(),
                 share_audits: Vec::new(),
+                user_images: Vec::new(),
                 cwd: meta.cwd,
                 existing_session_id: meta.harness_session_id,
                 desired_model: None,
@@ -1724,6 +1751,7 @@ impl Service {
                 text: String::new(),
                 context: None,
                 origin: Some(TurnOrigin::Harness),
+                images: Vec::new(),
             }
             .into(),
         });

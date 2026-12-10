@@ -455,6 +455,7 @@ fn mark_transitions_and_drawer_lifecycle_emit_overlay_keyboard_and_reset_ephemer
         context: None,
         from_harness: false,
         from_wait: false,
+        images: Vec::new(),
     });
     assert_eq!(ctrl.state().mark(), Mark::Working);
     assert!(effects.contains(&AgentEffect::LogMarkChange {
@@ -590,6 +591,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             message: "run".into(),
             context: None,
             shares: Vec::new(),
+            images: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
             notes: Vec::new(),
@@ -1309,6 +1311,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             message: "read it".into(),
             context: None,
             shares: Vec::new(),
+            images: Vec::new(),
             acts: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
@@ -1899,6 +1902,7 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             message: "look at Editor".into(),
             context: None,
             shares: Vec::new(),
+            images: Vec::new(),
             acts: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
@@ -2043,6 +2047,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
             message: "look at Calc".into(),
             context: None,
             shares: Vec::new(),
+            images: Vec::new(),
             acts: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
@@ -2324,6 +2329,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
             message: "check".into(),
             context: None,
             shares: Vec::new(),
+            images: Vec::new(),
             acts: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
@@ -2623,6 +2629,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         text: "click in editor".into(),
         from_harness: false,
         from_wait: false,
+        images: Vec::new(),
         context: None,
     });
     assert!(
@@ -2866,6 +2873,7 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
             id: "q-1".into(),
             text: "already queued".into(),
             state: "queued".into(),
+            images: Vec::new(),
         },
     });
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::PickUseShare {
@@ -3235,6 +3243,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             message: "open terminal".into(),
             context: None,
             shares: Vec::new(),
+            images: Vec::new(),
             acts: Vec::new(),
             notes: Vec::new(),
             requests: Vec::new(),
@@ -4651,6 +4660,7 @@ fn answering_structured_question_emits_answer_question_command() {
             message: "choose".into(),
             context: None,
             shares: Vec::new(),
+            images: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
             notes: Vec::new(),
@@ -4747,6 +4757,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
             message: "help".into(),
             context: None,
             shares: Vec::new(),
+            images: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
             notes: Vec::new(),
@@ -4946,6 +4957,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             message: "check".into(),
             context: None,
             shares: Vec::new(),
+            images: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
             notes: Vec::new(),
@@ -5166,6 +5178,7 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
                 message: "ask".into(),
                 context: None,
                 shares: Vec::new(),
+                images: Vec::new(),
                 answer: String::new(),
                 acts: Vec::new(),
                 notes: Vec::new(),
@@ -5347,6 +5360,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
             message: "go".into(),
             context: None,
             shares: Vec::new(),
+            images: Vec::new(),
             answer: String::new(),
             acts: Vec::new(),
             notes: Vec::new(),
@@ -6370,4 +6384,114 @@ fn harness_slash_command_on_blank_new_thread_creates_no_draft_row() {
     let _ = act(&mut ctrl, ThreadAction::New);
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/compact".into()));
     assert!(ctrl.render_snapshot().unsent_threads.is_empty());
+}
+
+#[test]
+fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_sends_images() {
+    use super::controller::{GlobalQuoteInput, QuoteSource, QuoteTarget, StagedImage};
+
+    let mut ctrl = controller_with_two_threads();
+    let source = QuoteSource {
+        app_id: Some("chromium".into()),
+        title: Some("Rust docs - Chromium".into()),
+        window_id: Some("0x1f".into()),
+        workspace: Some(2),
+        url: None,
+        file_path: None,
+        from_clipboard: false,
+    };
+    let image = StagedImage {
+        id: 1,
+        mime_type: "image/png".into(),
+        width: 4,
+        height: 3,
+        label: Some("screenshot.png".into()),
+        data_base64: "iVBORw0KGgo=".into(),
+    };
+
+    let _ = ctrl.handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
+        target: QuoteTarget::NewThread,
+        preview: "Borrow checker error".into(),
+        markdown: "Borrow checker error".into(),
+        is_code: false,
+        code_language: None,
+        comment: "Why does this fail?".into(),
+        source: Some(source),
+        images: vec![image.clone()],
+    })));
+
+    assert_eq!(ctrl.total_staged_quotes(), 1);
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.unsent_threads.len(), 1);
+    let draft_id = snap.unsent_threads[0].id.clone();
+    assert_eq!(snap.unsent_threads[0].title(), "Why does this fail?");
+    assert_eq!(
+        ctrl.default_global_quote_target().0,
+        QuoteTarget::Draft(draft_id.clone())
+    );
+    assert_eq!(ctrl.primary_quoted_target(), Some(draft_id.clone()));
+
+    let _ = ctrl.handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
+        target: ctrl.default_global_quote_target().0,
+        preview: String::new(),
+        markdown: String::new(),
+        is_code: false,
+        code_language: None,
+        comment: String::new(),
+        source: Some(QuoteSource {
+            from_clipboard: true,
+            ..Default::default()
+        }),
+        images: vec![StagedImage { id: 2, ..image.clone() }],
+    })));
+    assert_eq!(ctrl.total_staged_quotes(), 2);
+
+    let _ = act(&mut ctrl, ThreadAction::OpenDraft(draft_id.clone()));
+    let staged = ctrl.render_snapshot().staged_quotes;
+    assert_eq!(staged.len(), 2);
+    let second_quote_id = staged[1].id;
+    let second_image_id = staged[1].images[0].id;
+    let _ = ctrl.handle_intent(AgentIntent::RemoveQuoteImage {
+        quote_id: second_quote_id,
+        image_id: second_image_id,
+    });
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 1);
+
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    let sent = effects.iter().find_map(|e| match e {
+        AgentEffect::SendLeverCommand(AgentCommand::Send { text, images, .. }) => Some((text.clone(), images.clone())),
+        _ => None,
+    });
+    let (text, images) = sent.expect("Send command emitted");
+    assert!(
+        text.contains("From Chromium — Rust docs (window id: 0x1f, app_id: chromium, workspace: 2):"),
+        "{text}"
+    );
+    assert!(text.contains("> Borrow checker error"), "{text}");
+    assert!(text.contains("Why does this fail?"), "{text}");
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].data_base64, "iVBORw0KGgo=");
+    assert_eq!(images[0].label.as_deref(), Some("screenshot.png"));
+
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-3".into(),
+        turn: 1,
+    });
+    assert_eq!(ctrl.total_staged_quotes(), 0);
+    assert_eq!(ctrl.default_global_quote_target().0, QuoteTarget::Thread("t-3".into()));
+
+    let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        thread: "t-2".into(),
+        title: "Second".into(),
+        cwd: "/home/person".into(),
+        instance: None,
+        harness_name: None,
+        model: None,
+        effort: None,
+        mode: None,
+        working: false,
+        turns: Vec::new(),
+    }));
+    assert_eq!(ctrl.default_global_quote_target().0, QuoteTarget::Thread("t-2".into()));
 }

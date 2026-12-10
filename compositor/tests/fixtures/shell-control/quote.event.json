@@ -1,0 +1,12 @@
+{
+  "event": "quote",
+  "output": "DP-1",
+  "x": 0,
+  "y": 0,
+  "window_id": "0x1",
+  "app_id": "org.example.Editor",
+  "title": "notes.md",
+  "workspace": 1,
+  "from_clipboard": true,
+  "empty": true
+}

@@ -1,0 +1,335 @@
+//! Persisted image attachments sent by the person with a message or quote.
+
+use crate::fulcrum::{decode_base64, downscale_rgba_bilinear, encode_base64, encode_png_with};
+use crate::harness::PromptImage;
+use crate::sys;
+use crowbar_protocol::lever::{ImageAttachmentWire, MAX_SEND_IMAGES, SendImage};
+use std::fs::{self, OpenOptions};
+use std::io::{Cursor, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+pub(crate) const MAX_ATTACHMENT_EDGE: u32 = 1920;
+pub(crate) const THUMBNAIL_MAX_EDGE: u32 = 240;
+pub(crate) const MAX_ATTACHMENT_PNG_BYTES: usize = 2 * 1024 * 1024;
+const MAX_DECODED_PIXELS: usize = 32 * 1024 * 1024;
+const MAX_LABEL_CHARS: usize = 128;
+
+#[derive(Clone, Debug)]
+pub(crate) struct PreparedImage {
+    pub(crate) id: String,
+    pub(crate) mime_type: String,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) label: Option<String>,
+    pub(crate) png_bytes: Vec<u8>,
+    pub(crate) data_base64: String,
+    pub(crate) thumbnail_base64: String,
+}
+
+impl PreparedImage {
+    pub(crate) fn to_wire(&self) -> ImageAttachmentWire {
+        ImageAttachmentWire {
+            id: self.id.clone(),
+            mime_type: self.mime_type.clone(),
+            width: self.width,
+            height: self.height,
+            label: self.label.clone(),
+            thumbnail_base64: Some(self.thumbnail_base64.clone()),
+        }
+    }
+
+    pub(crate) fn to_prompt_image(&self) -> PromptImage {
+        PromptImage {
+            mime_type: self.mime_type.clone(),
+            data_base64: self.data_base64.clone(),
+        }
+    }
+}
+
+pub(crate) fn is_plain_attachment_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('.')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn fit_edge(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
+    let longest = width.max(height);
+    if longest <= max_edge || longest == 0 {
+        return (width, height);
+    }
+    let scale = f64::from(max_edge) / f64::from(longest);
+    let new_w = ((f64::from(width) * scale).round() as u32).max(1);
+    let new_h = ((f64::from(height) * scale).round() as u32).max(1);
+    (new_w, new_h)
+}
+
+fn sanitize_label(label: Option<&str>) -> Option<String> {
+    let raw = label?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).take(MAX_LABEL_CHARS).collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decoder.set_transformations(
+        png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
+    );
+    let mut reader = decoder
+        .read_info()
+        .map_err(|e| format!("Attached image is not a valid PNG: {e}"))?;
+    let info = reader.info();
+    let width = info.width;
+    let height = info.height;
+    if width == 0 || height == 0 {
+        return Err("Attached image has zero dimensions.".into());
+    }
+    let pixels = (width as usize).saturating_mul(height as usize);
+    if pixels > MAX_DECODED_PIXELS {
+        return Err("Attached image dimensions are too large.".into());
+    }
+    let buf_size = reader
+        .output_buffer_size()
+        .ok_or_else(|| "Attached image dimensions overflowed.".to_string())?;
+    let mut buf = vec![0u8; buf_size];
+    let frame = reader
+        .next_frame(&mut buf)
+        .map_err(|e| format!("Could not decode attached PNG image: {e}"))?;
+    let raw = &buf[..frame.buffer_size()];
+    let rgba = match frame.color_type {
+        png::ColorType::Rgba => raw.to_vec(),
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity(pixels * 4);
+            for chunk in raw.as_chunks::<3>().0 {
+                out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
+            }
+            out
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let mut out = Vec::with_capacity(pixels * 4);
+            for chunk in raw.as_chunks::<2>().0 {
+                out.extend_from_slice(&[chunk[0], chunk[0], chunk[0], chunk[1]]);
+            }
+            out
+        }
+        png::ColorType::Grayscale => {
+            let mut out = Vec::with_capacity(pixels * 4);
+            for &g in raw {
+                out.extend_from_slice(&[g, g, g, 255]);
+            }
+            out
+        }
+        png::ColorType::Indexed => return Err("Unsupported indexed PNG color type.".into()),
+    };
+    if rgba.len() != pixels * 4 {
+        return Err("Decoded PNG buffer size did not match image dimensions.".into());
+    }
+    Ok((width, height, rgba))
+}
+
+pub(crate) fn prepare_send_images(images: &[SendImage]) -> Result<Vec<PreparedImage>, String> {
+    if images.len() > MAX_SEND_IMAGES {
+        return Err(format!(
+            "At most {MAX_SEND_IMAGES} images may be attached to one message."
+        ));
+    }
+    let mut out = Vec::with_capacity(images.len());
+    for image in images {
+        if image.mime_type != "image/png" {
+            return Err(format!(
+                "Unsupported attached image type '{}': expected image/png.",
+                image.mime_type
+            ));
+        }
+        let raw_bytes =
+            decode_base64(&image.data_base64).ok_or_else(|| "Attached image data is not valid base64.".to_string())?;
+        if raw_bytes.is_empty() {
+            return Err("Attached image is empty.".into());
+        }
+        if raw_bytes.len() > MAX_ATTACHMENT_PNG_BYTES {
+            return Err("Attached image exceeds the 2 MiB size limit.".into());
+        }
+        let (src_w, src_h, src_rgba) = decode_png_rgba(&raw_bytes)?;
+        let (width, height, rgba, png_bytes) = if src_w > MAX_ATTACHMENT_EDGE || src_h > MAX_ATTACHMENT_EDGE {
+            let (dst_w, dst_h) = fit_edge(src_w, src_h, MAX_ATTACHMENT_EDGE);
+            let scaled = downscale_rgba_bilinear(&src_rgba, src_w, src_h, dst_w, dst_h);
+            let encoded = encode_png_with(
+                dst_w,
+                dst_h,
+                &scaled,
+                png::ColorType::Rgba,
+                png::Compression::Fast,
+                None,
+            )?;
+            (dst_w, dst_h, scaled, encoded)
+        } else {
+            (src_w, src_h, src_rgba, raw_bytes)
+        };
+        let (thumb_w, thumb_h) = fit_edge(width, height, THUMBNAIL_MAX_EDGE);
+        let thumb_rgba = if thumb_w == width && thumb_h == height {
+            rgba
+        } else {
+            downscale_rgba_bilinear(&rgba, width, height, thumb_w, thumb_h)
+        };
+        let thumb_png = encode_png_with(
+            thumb_w,
+            thumb_h,
+            &thumb_rgba,
+            png::ColorType::Rgba,
+            png::Compression::Fast,
+            None,
+        )?;
+        let data_base64 = encode_base64(&png_bytes);
+        let thumbnail_base64 = encode_base64(&thumb_png);
+        out.push(PreparedImage {
+            id: format!("img-{}", sys::random_hex(6)),
+            mime_type: "image/png".to_string(),
+            width,
+            height,
+            label: sanitize_label(image.label.as_deref()),
+            png_bytes,
+            data_base64,
+            thumbnail_base64,
+        });
+    }
+    Ok(out)
+}
+
+pub(crate) fn save_attachments(dir: &Path, images: &[PreparedImage]) -> Result<Vec<PathBuf>, String> {
+    if images.is_empty() {
+        return Ok(Vec::new());
+    }
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("could not create attachments directory {}: {e}", dir.display()))?;
+    let mut paths = Vec::with_capacity(images.len());
+    for image in images {
+        if !is_plain_attachment_id(&image.id) {
+            return Err("Invalid attachment id.".into());
+        }
+        let path = dir.join(format!("{}.png", image.id));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| format!("could not write attachment {}: {e}", path.display()))?;
+        file.write_all(&image.png_bytes)
+            .map_err(|e| format!("could not write attachment {}: {e}", path.display()))?;
+        paths.push(path);
+    }
+    Ok(paths)
+}
+
+pub(crate) fn read_attachment(dir: &Path, id: &str) -> Result<(String, u32, u32, String), String> {
+    if !is_plain_attachment_id(id) {
+        return Err("Invalid attachment id.".into());
+    }
+    let path = dir.join(format!("{id}.png"));
+    let bytes = fs::read(&path).map_err(|e| format!("Attachment not found: {e}"))?;
+    let decoder = png::Decoder::new(Cursor::new(&bytes));
+    let reader = decoder
+        .read_info()
+        .map_err(|e| format!("Stored attachment is unreadable: {e}"))?;
+    let info = reader.info();
+    Ok(("image/png".to_string(), info.width, info.height, encode_base64(&bytes)))
+}
+
+pub(crate) fn load_prompt_image(dir: &Path, id: &str) -> Option<(PromptImage, PathBuf)> {
+    if !is_plain_attachment_id(id) {
+        return None;
+    }
+    let path = dir.join(format!("{id}.png"));
+    let bytes = fs::read(&path).ok()?;
+    Some((
+        PromptImage {
+            mime_type: "image/png".to_string(),
+            data_base64: encode_base64(&bytes),
+        },
+        path,
+    ))
+}
+
+pub(crate) fn format_attached_image_path(label: Option<&str>, mime_type: &str, path: &Path) -> String {
+    let desc = match label {
+        Some(l) if !l.is_empty() => format!("Attached image ({l}, {mime_type})"),
+        _ => format!("Attached image ({mime_type})"),
+    };
+    format!("[{desc} saved at {}]", path.display())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_png(width: u32, height: u32) -> Vec<u8> {
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                rgba.extend_from_slice(&[(x % 256) as u8, (y % 256) as u8, 128, 255]);
+            }
+        }
+        encode_png_with(width, height, &rgba, png::ColorType::Rgba, png::Compression::Fast, None).unwrap()
+    }
+
+    #[test]
+    fn prepares_downscales_and_roundtrips_attachment_on_disk() {
+        let png = sample_png(480, 240);
+        let prepared = prepare_send_images(&[SendImage {
+            mime_type: "image/png".into(),
+            data_base64: encode_base64(&png),
+            label: Some("Chromium · Rust docs".into()),
+        }])
+        .unwrap();
+        assert_eq!(prepared.len(), 1);
+        let img = &prepared[0];
+        assert_eq!((img.width, img.height), (480, 240));
+        assert_eq!(img.label.as_deref(), Some("Chromium · Rust docs"));
+
+        let thumb_bytes = decode_base64(&img.thumbnail_base64).unwrap();
+        let (tw, th, _) = decode_png_rgba(&thumb_bytes).unwrap();
+        assert_eq!((tw, th), (240, 120));
+
+        let dir = std::env::temp_dir().join(format!("crowbar-att-test-{}", sys::random_hex(4)));
+        let paths = save_attachments(&dir, &prepared).unwrap();
+        assert_eq!(paths.len(), 1);
+        let (mime, rw, rh, b64) = read_attachment(&dir, &img.id).unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!((rw, rh), (480, 240));
+        assert_eq!(b64, img.data_base64);
+        assert!(read_attachment(&dir, "../escape").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_too_many_images_or_non_png() {
+        let png = encode_base64(&sample_png(4, 4));
+        let too_many: Vec<SendImage> = (0..=MAX_SEND_IMAGES)
+            .map(|_| SendImage {
+                mime_type: "image/png".into(),
+                data_base64: png.clone(),
+                label: None,
+            })
+            .collect();
+        assert!(prepare_send_images(&too_many).is_err());
+
+        assert!(
+            prepare_send_images(&[SendImage {
+                mime_type: "image/gif".into(),
+                data_base64: png,
+                label: None,
+            }])
+            .is_err()
+        );
+    }
+}

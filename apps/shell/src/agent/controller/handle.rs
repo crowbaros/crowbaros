@@ -173,7 +173,8 @@ impl AgentController {
                     self.composer.current_draft.clone_from(&next);
                     effects.push(AgentEffect::SetComposerText(next));
                 }
-                self.composer.finish_sent_unsent(&key);
+                self.composer.finish_sent_unsent(&key, &new_key);
+                effects.push(AgentEffect::RefreshWindows);
             } else if let Some((key, sent_ids)) = submitted_quotes {
                 reconcile_quotes_on_sent(&mut self.composer.quotes, &key, &new_key, &sent_ids);
             }
@@ -544,11 +545,56 @@ impl AgentController {
                 self.state.clear_error();
                 self.asks.sync_composer_placeholder(&self.state, true, &mut effects);
                 effects.push(AgentEffect::SyncAgentView);
+                effects.push(AgentEffect::RefreshWindows);
                 effects.push(AgentEffect::NotifyDrawer);
+            }
+            AgentIntent::AddGlobalQuote(input) => {
+                let super::types::GlobalQuoteInput {
+                    target,
+                    preview,
+                    markdown,
+                    is_code,
+                    code_language,
+                    comment,
+                    source,
+                    images,
+                } = *input;
+                self.composer.add_quote_to_target(
+                    &self.state,
+                    super::composer::NewStagedQuote {
+                        target,
+                        preview,
+                        markdown,
+                        is_code,
+                        code_language,
+                        comment,
+                        source,
+                        images,
+                        set_sticky: true,
+                    },
+                );
+                let has_quotes = self.composer.has_current_quotes(&self.state);
+                self.asks
+                    .sync_composer_placeholder(&self.state, has_quotes, &mut effects);
+                effects.push(AgentEffect::SyncAgentView);
+                effects.push(AgentEffect::RefreshWindows);
+                if self.drawer_up {
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
             }
             AgentIntent::UpdateQuote { id, comment } => {
                 if self.composer.update_quote(&self.state, id, comment) {
                     effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
+            AgentIntent::RemoveQuoteImage { quote_id, image_id } => {
+                if self.composer.remove_quote_image(&self.state, quote_id, image_id) {
+                    let has_quotes = self.composer.has_current_quotes(&self.state);
+                    self.asks
+                        .sync_composer_placeholder(&self.state, has_quotes, &mut effects);
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::RefreshWindows);
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
@@ -558,6 +604,7 @@ impl AgentController {
                     self.asks
                         .sync_composer_placeholder(&self.state, has_quotes, &mut effects);
                     effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::RefreshWindows);
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
@@ -565,6 +612,7 @@ impl AgentController {
                 if self.composer.clear_quotes(&self.state) {
                     self.asks.sync_composer_placeholder(&self.state, false, &mut effects);
                     effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::RefreshWindows);
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
@@ -609,6 +657,9 @@ impl AgentController {
     fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
         self.composer.drafts.remove(thread);
         self.composer.quotes.remove(thread);
+        if self.composer.sticky_quote_target.as_deref() == Some(thread) {
+            self.composer.sticky_quote_target = None;
+        }
         self.shares.forget_ended_thread(thread, effects);
     }
 }

@@ -509,3 +509,232 @@ fn screenshot_shortcuts_only_request_a_persons_unlocked_display() {
     compositor.chord(&[125, 42, 31]);
     assert!(control.ask(r#"{"op":"prepare_screenshot"}"#).contains("desktop locked"));
 }
+
+#[test]
+fn super_q_captures_primary_selection_clipboard_fallback_and_agent_focus() {
+    use crowbar_compositor::agent::AGENT_NAMESPACE;
+    use crowbar_probe::LayerRequest;
+    use fulcrum_wire::{
+        Arg, ObjectId,
+        protocol::{
+            primary_selection_unstable_v1::{
+                zwp_primary_selection_device_manager_v1, zwp_primary_selection_device_v1,
+                zwp_primary_selection_source_v1,
+            },
+            wayland::{wl_data_device, wl_data_device_manager, wl_data_source, wl_seat},
+            wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
+                anchor::{BOTTOM, RIGHT, TOP},
+                keyboard_interactivity::ON_DEMAND,
+            },
+        },
+    };
+
+    const KEY_Q: u32 = 16;
+
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let _ = control.snapshot_event();
+
+    let mut first = compositor.app();
+    first.listen_to_keyboard().unwrap();
+    first
+        .open_toplevel("Rust docs - Chromium", "chromium", (300, 200), 0xffff_0000)
+        .unwrap();
+    first.roundtrip().unwrap();
+    let _ = control.snapshot_event();
+
+    let ps_mgr = first.bind(zwp_primary_selection_device_manager_v1::NAME, 1).unwrap();
+    let seat_first = first.bind(wl_seat::NAME, 7).unwrap();
+    let ps_dev = first.new_id(zwp_primary_selection_device_v1::NAME);
+    first
+        .request(
+            ps_mgr,
+            zwp_primary_selection_device_manager_v1::Request::GetDevice {
+                id: ps_dev,
+                seat: ObjectId(seat_first),
+            },
+        )
+        .unwrap();
+    let ps_src = first.new_id(zwp_primary_selection_source_v1::NAME);
+    first
+        .request(
+            ps_mgr,
+            zwp_primary_selection_device_manager_v1::Request::CreateSource { id: ps_src },
+        )
+        .unwrap();
+    first
+        .request(
+            ps_src.0,
+            zwp_primary_selection_source_v1::Request::Offer {
+                mime_type: "text/plain;charset=utf-8".into(),
+            },
+        )
+        .unwrap();
+    first
+        .request(
+            ps_dev.0,
+            zwp_primary_selection_device_v1::Request::SetSelection {
+                source: Some(ObjectId(ps_src.0)),
+                serial: 0,
+            },
+        )
+        .unwrap();
+    first.roundtrip().unwrap();
+
+    compositor.chord(&[KEY_LEFTMETA, KEY_Q]);
+    first.roundtrip().unwrap();
+    let send = first
+        .take_event(ps_src.0, "send")
+        .expect("focused primary selection source asked for bytes");
+    let [Arg::String(Some(_)), Arg::Fd(fd)] = send.args.as_slice() else {
+        panic!("unexpected send args: {:?}", send.args);
+    };
+    std::fs::File::from(fd.try_clone().unwrap())
+        .write_all(b"selected from chromium")
+        .unwrap();
+    drop(send);
+
+    let event = control.message();
+    assert!(event.contains(r#""event":"quote""#), "{event}");
+    assert!(event.contains(r#""text":"selected from chromium""#), "{event}");
+    assert!(event.contains(r#""app_id":"chromium""#), "{event}");
+    assert!(event.contains(r#""title":"Rust docs - Chromium""#), "{event}");
+    assert!(event.contains(r#""workspace":1"#), "{event}");
+    assert!(!event.contains(r#""from_clipboard":true"#), "{event}");
+
+    let mut second = compositor.app();
+    second.listen_to_keyboard().unwrap();
+    second
+        .open_toplevel("Notes", "test.notes", (300, 200), 0xff00_00ff)
+        .unwrap();
+    second.roundtrip().unwrap();
+    let _ = control.snapshot_event();
+
+    let dd_mgr = second.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let seat_second = second.bind(wl_seat::NAME, 7).unwrap();
+    let dd = second.new_id(wl_data_device::NAME);
+    second
+        .request(
+            dd_mgr,
+            wl_data_device_manager::Request::GetDataDevice {
+                id: dd,
+                seat: ObjectId(seat_second),
+            },
+        )
+        .unwrap();
+    let clip_src = second.new_id(wl_data_source::NAME);
+    second
+        .request(
+            dd_mgr,
+            wl_data_device_manager::Request::CreateDataSource { id: clip_src },
+        )
+        .unwrap();
+    second
+        .request(
+            clip_src.0,
+            wl_data_source::Request::Offer {
+                mime_type: "text/plain;charset=utf-8".into(),
+            },
+        )
+        .unwrap();
+    second
+        .request(
+            dd.0,
+            wl_data_device::Request::SetSelection {
+                source: Some(ObjectId(clip_src.0)),
+                serial: 0,
+            },
+        )
+        .unwrap();
+    second.roundtrip().unwrap();
+
+    compositor.chord(&[KEY_LEFTMETA, KEY_Q]);
+    second.roundtrip().unwrap();
+    let send = second
+        .take_event(clip_src.0, "send")
+        .expect("clipboard fallback asked for bytes when focused window has no primary selection");
+    let [Arg::String(Some(_)), Arg::Fd(fd)] = send.args.as_slice() else {
+        panic!("unexpected clipboard send args: {:?}", send.args);
+    };
+    std::fs::File::from(fd.try_clone().unwrap())
+        .write_all(b"copied note")
+        .unwrap();
+    drop(send);
+
+    let event = control.message();
+    assert!(event.contains(r#""event":"quote""#), "{event}");
+    assert!(event.contains(r#""text":"copied note""#), "{event}");
+    assert!(event.contains(r#""from_clipboard":true"#), "{event}");
+    assert!(event.contains(r#""app_id":"test.notes""#), "{event}");
+
+    let png_src = second.new_id(wl_data_source::NAME);
+    second
+        .request(
+            dd_mgr,
+            wl_data_device_manager::Request::CreateDataSource { id: png_src },
+        )
+        .unwrap();
+    second
+        .request(
+            png_src.0,
+            wl_data_source::Request::Offer {
+                mime_type: "image/png".into(),
+            },
+        )
+        .unwrap();
+    second
+        .request(
+            dd.0,
+            wl_data_device::Request::SetSelection {
+                source: Some(ObjectId(png_src.0)),
+                serial: 0,
+            },
+        )
+        .unwrap();
+    second.roundtrip().unwrap();
+
+    compositor.chord(&[KEY_LEFTMETA, KEY_Q]);
+    second.roundtrip().unwrap();
+    let send = second
+        .take_event(png_src.0, "send")
+        .expect("clipboard PNG source asked for bytes");
+    let [Arg::String(Some(_)), Arg::Fd(fd)] = send.args.as_slice() else {
+        panic!("unexpected png send args: {:?}", send.args);
+    };
+    std::fs::File::from(fd.try_clone().unwrap())
+        .write_all(b"\x89PNG\r\n\x1a\n")
+        .unwrap();
+    drop(send);
+
+    let event = control.message();
+    assert!(event.contains(r#""event":"quote""#), "{event}");
+    assert!(event.contains(r#""image_mime":"image/png""#), "{event}");
+    assert!(event.contains(r#""image_base64":"iVBORw0KGgo=""#), "{event}");
+    assert!(event.contains(r#""from_clipboard":true"#), "{event}");
+
+    assert_eq!(control.ask(r#"{"op":"lock"}"#), r#"{"event":"locked"}"#);
+    assert_eq!(control.message(), r#"{"reply":"ok"}"#);
+    compositor.chord(&[KEY_LEFTMETA, KEY_Q]);
+    assert_eq!(control.ask(r#"{"op":"unlock"}"#), r#"{"event":"unlocked"}"#);
+    assert_eq!(control.message(), r#"{"reply":"ok"}"#);
+
+    let mut shell = compositor.shell();
+    let _drawer = shell
+        .open_layer(
+            LayerRequest {
+                namespace: AGENT_NAMESPACE,
+                layer: 3,
+                anchor: TOP | BOTTOM | RIGHT,
+                size: (400, 0),
+                exclusive_zone: -1,
+                keyboard: ON_DEMAND,
+            },
+            0xff20_2020,
+        )
+        .unwrap();
+    assert_eq!(control.ask(r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
+    compositor.chord(&[KEY_LEFTMETA, KEY_Q]);
+    let event = control.message();
+    assert!(event.contains(r#""event":"quote""#), "{event}");
+    assert!(event.contains(r#""in_agent":true"#), "{event}");
+}

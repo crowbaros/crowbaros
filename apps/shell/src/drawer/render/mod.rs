@@ -921,17 +921,15 @@ impl Render for AgentSurface {
                             cx.stop_propagation();
                             this.action(ThreadAction::New, w, cx);
                         }
-                        "l" if has_sel && !modifiers.alt && !modifiers.platform => {
-                            cx.stop_propagation();
-                            this.close_thread_menu(cx);
-                            this.open_quote_popover_from_selection(w, cx);
-                        }
                         "l" => {
                             cx.stop_propagation();
                             this.action(ThreadAction::List, w, cx);
                         }
                         _ => {}
                     }
+                } else if key == "escape" && this.has_lightbox() {
+                    cx.stop_propagation();
+                    this.close_lightbox(cx);
                 } else if key == "escape" && this.has_selection() {
                     cx.stop_propagation();
                     this.clear_text_selection(cx);
@@ -1011,6 +1009,7 @@ impl Render for AgentSurface {
             .child(main)
             .children(self.selection_pill(p, window, cx))
             .children(self.quote_popover_layer(p, window, cx))
+            .children(self.lightbox_layer(p, cx))
             .children(self.thread_menu_layer(&controller, p, window, cx))
             .when(!self.popped, |root| {
                 root.child(self.resize_handle(controller.share_menu.is_some() || self.picker_open, p, cx))

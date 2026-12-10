@@ -384,6 +384,7 @@ mod tests {
             message: message.to_string(),
             context: None,
             shares: Vec::new(),
+            images: Vec::new(),
             answer: answer.to_string(),
             state: TurnState::Done,
             error: None,
@@ -439,6 +440,7 @@ mod tests {
             text: "Use plain Markdown files".into(),
             context: None,
             shares: Vec::new(),
+            images: Vec::new(),
             at: 5,
         });
         let t2 = sample_turn(2, "Make this a project", "Created ~/Projects/notes.");
