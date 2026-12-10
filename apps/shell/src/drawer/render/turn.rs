@@ -1096,7 +1096,7 @@ impl AgentSurface {
             let render = att
                 .thumbnail_base64
                 .as_deref()
-                .and_then(|b64| self.cached_thumbnail(&format!("att-{}", att.id), b64));
+                .and_then(|b64| self.cached_thumbnail(&format!("att-{}", att.id), b64, cx));
             let att_clone = att.clone();
             let thread_clone = thread_id.map(str::to_string);
             let card = div()
@@ -1110,9 +1110,9 @@ impl AgentSurface {
                 .bg(rgb(p.surface))
                 .cursor_pointer()
                 .hover(move |s| s.border_color(rgb(p.accent)))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, w, cx| {
                     if let Some(tid) = thread_clone.clone() {
-                        this.open_lightbox_attachment(tid, &att_clone, cx);
+                        this.open_lightbox_attachment(tid, &att_clone, w, cx);
                     }
                 }))
                 .when_some(render, |el, r| {

@@ -20,7 +20,7 @@ pub(crate) use effects::{
     agent_window, apply_effects_from_app, stop_all_from_mark, sync_mark_overlay, yolo_off_from_mark,
 };
 pub(crate) use mark::{bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign};
-pub(crate) use selection::decode_png_base64;
+pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
     handle_agent_event, open_to_target, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place,
     summoned, toggle_from_bar, trigger_in_drawer_quote,
@@ -1220,25 +1220,48 @@ impl AgentSurface {
         self.quotes.lightbox.clone()
     }
 
-    pub(crate) fn cached_thumbnail(&self, cache_key: &str, b64: &str) -> Option<std::sync::Arc<RenderImage>> {
+    pub(crate) fn cached_thumbnail(
+        &self,
+        cache_key: &str,
+        b64: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<std::sync::Arc<RenderImage>> {
         if let Some(img) = self.quotes.thumb_cache.borrow().get(cache_key) {
             return Some(img.clone());
         }
-        let (_, _, render) = selection::decode_png_base64(b64)?;
+        let (_, _, render) = selection::decode_png_thumbnail_base64(b64)?;
         let mut cache = self.quotes.thumb_cache.borrow_mut();
         if cache.len() >= 128 {
-            cache.clear();
+            for (_, old) in cache.drain() {
+                cx.drop_image(old, None);
+            }
         }
         cache.insert(cache_key.to_string(), render.clone());
         Some(render)
     }
 
-    pub(crate) fn open_lightbox_staged(&mut self, image: &agent::StagedImage, cx: &mut Context<Self>) {
-        let render = self.cached_thumbnail(&format!("staged-{}", image.id), &image.data_base64);
+    fn drop_lightbox_image(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if let Some(lb) = self.quotes.lightbox.take()
+            && lb.owns_image
+            && let Some(img) = lb.image
+        {
+            cx.drop_image(img, window);
+        }
+    }
+
+    pub(crate) fn open_lightbox_staged(
+        &mut self,
+        image: &agent::StagedImage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_lightbox_image(Some(window), cx);
+        let render = selection::decode_png_base64(&image.data_base64).map(|(_, _, r)| r);
         self.quotes.lightbox = Some(selection::LightboxState {
             title: image.label.clone(),
             attachment_id: None,
             image: render,
+            owns_image: true,
             loading: false,
             error: None,
         });
@@ -1249,30 +1272,42 @@ impl AgentSurface {
         &mut self,
         thread: String,
         att: &agent::ImageAttachmentWire,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.drop_lightbox_image(Some(window), cx);
         let preview = att
             .thumbnail_base64
             .as_deref()
-            .and_then(|b64| self.cached_thumbnail(&format!("att-{}", att.id), b64));
-        self.quotes.lightbox = Some(selection::LightboxState {
-            title: att.label.clone(),
-            attachment_id: Some(att.id.clone()),
-            image: preview,
-            loading: true,
-            error: None,
-        });
+            .and_then(|b64| self.cached_thumbnail(&format!("att-{}", att.id), b64, cx));
         let lever = self.model.read(cx).agent_tx.clone();
-        if let Some(lever) = lever {
+        let (loading, error) = if let Some(lever) = lever {
             lever.dispatch(agent::types::AgentCommand::ReadAttachment {
                 thread,
                 id: att.id.clone(),
             });
-        }
+            (true, None)
+        } else {
+            (false, Some("The Agent is not reachable right now.".to_string()))
+        };
+        self.quotes.lightbox = Some(selection::LightboxState {
+            title: att.label.clone(),
+            attachment_id: Some(att.id.clone()),
+            image: preview,
+            owns_image: false,
+            loading,
+            error,
+        });
         cx.notify();
     }
 
-    pub(crate) fn deliver_lightbox_attachment(&mut self, id: &str, data_base64: &str, cx: &mut Context<Self>) {
+    pub(crate) fn deliver_lightbox_attachment(
+        &mut self,
+        id: &str,
+        data_base64: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(lb) = self.quotes.lightbox.as_mut() else {
             return;
         };
@@ -1281,7 +1316,13 @@ impl AgentSurface {
         }
         match selection::decode_png_base64(data_base64) {
             Some((_, _, render)) => {
+                if lb.owns_image
+                    && let Some(old) = lb.image.take()
+                {
+                    cx.drop_image(old, Some(window));
+                }
                 lb.image = Some(render);
+                lb.owns_image = true;
                 lb.loading = false;
                 lb.error = None;
             }
@@ -1293,8 +1334,21 @@ impl AgentSurface {
         cx.notify();
     }
 
-    pub(crate) fn close_lightbox(&mut self, cx: &mut Context<Self>) {
-        if self.quotes.lightbox.take().is_some() {
+    pub(crate) fn fail_lightbox_loading(&mut self, message: &str, cx: &mut Context<Self>) {
+        let Some(lb) = self.quotes.lightbox.as_mut() else {
+            return;
+        };
+        if !lb.loading {
+            return;
+        }
+        lb.loading = false;
+        lb.error = Some(message.to_string());
+        cx.notify();
+    }
+
+    pub(crate) fn close_lightbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quotes.lightbox.is_some() {
+            self.drop_lightbox_image(Some(window), cx);
             cx.notify();
         }
     }
@@ -1409,6 +1463,10 @@ impl AgentSurface {
     /// it, if the surface holds it. A working turn keeps going behind it.
     pub(crate) fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         log::info!("SHELL agent-surface up=false");
+        self.drop_lightbox_image(Some(window), cx);
+        for (_, old) in self.quotes.thumb_cache.borrow_mut().drain() {
+            cx.drop_image(old, Some(window));
+        }
         let effects = self.model.update(cx, |m, _| {
             m.agent_window = None;
             m.agent.handle_intent(AgentIntent::DrawerClosed)

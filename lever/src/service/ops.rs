@@ -905,7 +905,22 @@ impl Service {
                 return outcome;
             }
         }
-        // Pass None context to begin_turn; compute ambient context at prompt dispatch so early stops/failures record no phantom context.
+        let turn_images: Vec<crowbar_protocol::lever::ImageAttachmentWire> = if !prepared_images.is_empty() {
+            if let Some(dir) = self.recorded().attachments_dir(&target.thread_id)
+                && let Err(err) = crate::attachments::save_attachments(&dir, &prepared_images)
+            {
+                store_failed(log, &err);
+                let mut outcome = error_outcome(ErrorCode::StorageError, &err);
+                outcome.broadcasts = broadcasts;
+                return outcome;
+            }
+            prepared_images
+                .iter()
+                .map(crate::attachments::PreparedImage::to_wire)
+                .collect()
+        } else {
+            request.pre_saved_images.clone()
+        };
         let turn = match self.record().turn_begun(
             &target.thread_id,
             thread,
@@ -915,26 +930,16 @@ impl Service {
         ) {
             Ok(turn) => turn,
             Err(err) => {
+                if !prepared_images.is_empty()
+                    && let Some(dir) = self.recorded().attachments_dir(&target.thread_id)
+                {
+                    crate::attachments::remove_attachments(&dir, &turn_images);
+                }
                 store_failed(log, &err);
-                // Keep broadcasts from ending the woken harness turn even though begin_turn failed.
                 let mut outcome = error_outcome(ErrorCode::StorageError, &err);
                 outcome.broadcasts = broadcasts;
                 return outcome;
             }
-        };
-
-        let turn_images: Vec<crowbar_protocol::lever::ImageAttachmentWire> = if !prepared_images.is_empty() {
-            if let Some(dir) = self.recorded().attachments_dir(&target.thread_id)
-                && let Err(err) = crate::attachments::save_attachments(&dir, &prepared_images)
-            {
-                store_failed(log, &err);
-            }
-            prepared_images
-                .iter()
-                .map(crate::attachments::PreparedImage::to_wire)
-                .collect()
-        } else {
-            request.pre_saved_images.clone()
         };
         if !turn_images.is_empty()
             && let Ok(json) = serde_json::to_string(&turn_images)

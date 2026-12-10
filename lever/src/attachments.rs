@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 pub(crate) const MAX_ATTACHMENT_EDGE: u32 = 1920;
 pub(crate) const THUMBNAIL_MAX_EDGE: u32 = 240;
 pub(crate) const MAX_ATTACHMENT_PNG_BYTES: usize = 2 * 1024 * 1024;
-const MAX_DECODED_PIXELS: usize = 32 * 1024 * 1024;
+const MAX_DECODED_PIXELS: usize = 16 * 1024 * 1024;
 const MAX_LABEL_CHARS: usize = 128;
 
 #[derive(Clone, Debug)]
@@ -160,7 +160,7 @@ pub(crate) fn prepare_send_images(images: &[SendImage]) -> Result<Vec<PreparedIm
         let (width, height, rgba, png_bytes) = if src_w > MAX_ATTACHMENT_EDGE || src_h > MAX_ATTACHMENT_EDGE {
             let (dst_w, dst_h) = fit_edge(src_w, src_h, MAX_ATTACHMENT_EDGE);
             let scaled = downscale_rgba_bilinear(&src_rgba, src_w, src_h, dst_w, dst_h);
-            let encoded = encode_png_with(
+            let mut encoded = encode_png_with(
                 dst_w,
                 dst_h,
                 &scaled,
@@ -168,6 +168,19 @@ pub(crate) fn prepare_send_images(images: &[SendImage]) -> Result<Vec<PreparedIm
                 png::Compression::Fast,
                 None,
             )?;
+            if encoded.len() > MAX_ATTACHMENT_PNG_BYTES {
+                encoded = encode_png_with(
+                    dst_w,
+                    dst_h,
+                    &scaled,
+                    png::ColorType::Rgba,
+                    png::Compression::High,
+                    None,
+                )?;
+            }
+            if encoded.len() > MAX_ATTACHMENT_PNG_BYTES {
+                return Err("Attached image exceeds the 2 MiB size limit after downscaling.".into());
+            }
             (dst_w, dst_h, scaled, encoded)
         } else {
             (src_w, src_h, src_rgba, raw_bytes)
@@ -214,21 +227,42 @@ pub(crate) fn save_attachments(dir: &Path, images: &[PreparedImage]) -> Result<V
     let mut paths = Vec::with_capacity(images.len());
     for image in images {
         if !is_plain_attachment_id(&image.id) {
+            for written in &paths {
+                let _ = fs::remove_file(written);
+            }
             return Err("Invalid attachment id.".into());
         }
         let path = dir.join(format!("{}.png", image.id));
-        let mut file = OpenOptions::new()
+        let tmp = dir.join(format!(".{}.png.tmp", image.id));
+        let write_result = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .open(&path)
-            .map_err(|e| format!("could not write attachment {}: {e}", path.display()))?;
-        file.write_all(&image.png_bytes)
-            .map_err(|e| format!("could not write attachment {}: {e}", path.display()))?;
+            .open(&tmp)
+            .and_then(|mut file| {
+                file.write_all(&image.png_bytes)?;
+                file.flush()
+            })
+            .and_then(|()| fs::rename(&tmp, &path));
+        if let Err(e) = write_result {
+            let _ = fs::remove_file(&tmp);
+            for written in &paths {
+                let _ = fs::remove_file(written);
+            }
+            return Err(format!("could not write attachment {}: {e}", path.display()));
+        }
         paths.push(path);
     }
     Ok(paths)
+}
+
+pub(crate) fn remove_attachments(dir: &Path, images: &[ImageAttachmentWire]) {
+    for image in images {
+        if is_plain_attachment_id(&image.id) {
+            let _ = fs::remove_file(dir.join(format!("{}.png", image.id)));
+        }
+    }
 }
 
 pub(crate) fn read_attachment(dir: &Path, id: &str) -> Result<(String, u32, u32, String), String> {
@@ -303,12 +337,32 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("crowbar-att-test-{}", sys::random_hex(4)));
         let paths = save_attachments(&dir, &prepared).unwrap();
         assert_eq!(paths.len(), 1);
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(&paths[0]).unwrap().permissions().mode() & 0o777, 0o600);
         let (mime, rw, rh, b64) = read_attachment(&dir, &img.id).unwrap();
         assert_eq!(mime, "image/png");
         assert_eq!((rw, rh), (480, 240));
         assert_eq!(b64, img.data_base64);
         assert!(read_attachment(&dir, "../escape").is_err());
+
+        remove_attachments(&dir, &[img.to_wire()]);
+        assert!(!paths[0].exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn downscales_images_above_max_attachment_edge() {
+        let png = sample_png(2400, 1200);
+        let prepared = prepare_send_images(&[SendImage {
+            mime_type: "image/png".into(),
+            data_base64: encode_base64(&png),
+            label: None,
+        }])
+        .unwrap();
+        assert_eq!((prepared[0].width, prepared[0].height), (1920, 960));
+        let (dw, dh, _) = decode_png_rgba(&prepared[0].png_bytes).unwrap();
+        assert_eq!((dw, dh), (1920, 960));
     }
 
     #[test]

@@ -16,8 +16,16 @@ Empty, invalid UTF-8, and oversized selections are skipped, not truncated.
 Consecutive duplicate text is stored once. Fulcrum reads one selection at
 a time through a nonblocking pipe, with a two-second deadline. Replacing
 the selection cancels the previous read. It accepts UTF-8 plain text,
-`UTF8_STRING`, or `text/plain`; it does not capture primary selection,
-images, files, or drag data.
+`UTF8_STRING`, or `text/plain`; passive clipboard history does not capture
+primary selection, images, files, or drag data.
+
+Separate from clipboard history, the person's explicit `Super+Q` Quote gesture
+may capture a bounded UTF-8 primary selection (only when owned by the focused
+window's client, up to 64 KiB) or fall back to clipboard UTF-8 text (64 KiB) or
+`image/png` (2 MiB) on demand and forward that single payload to the shell on
+the same UID-checked control channel without storing it in history. Like
+clipboard history, `Super+Q` is ignored while locked and any in-flight quote
+capture is cancelled immediately on lock.
 
 Only the shell control channel can read or clear history. The Agent and
 unlock authority receive neither its contents nor its change events.

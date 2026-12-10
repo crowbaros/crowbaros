@@ -310,6 +310,17 @@ impl AgentController {
         if !self.state.can_send() || !self.state.configured() {
             return;
         }
+        let staged_image_count: usize = staged_quotes.iter().map(|q| q.images.len()).sum();
+        if staged_image_count > crate::agent::types::MAX_SEND_IMAGES {
+            self.refuse(
+                format!(
+                    "At most {} images can be sent in one message; remove an image before sending.",
+                    crate::agent::types::MAX_SEND_IMAGES
+                ),
+                effects,
+            );
+            return;
+        }
         let thread = self.state.thread().map(str::to_string);
         // Validate staged visual targets before consuming them so workspace switches preserve them for retry.
         let staged_visual_to_attach =

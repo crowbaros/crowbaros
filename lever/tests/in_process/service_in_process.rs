@@ -12920,3 +12920,94 @@ fn in_process_image_attachments_persist_read_and_clean_up_on_delete() {
     );
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn in_process_non_vision_image_fallback_and_unqueue_cleans_disk() {
+    use base64::Engine as _;
+
+    let mut png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png, 4, 3);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().unwrap();
+        writer.write_image_data(&[0x55; 4 * 3 * 4]).unwrap();
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+
+    let dir = TempDir::new();
+    let mut caps = full_capabilities();
+    caps.supports_prompt_images = false;
+    caps.supports_steering = false;
+    let (mut svc, handle, mut log, _) = build_service(&dir, caps, None);
+
+    let out = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({
+            "op": "send",
+            "text": "check this",
+            "images": [{
+                "mime_type": "image/png",
+                "data_base64": encoded,
+                "label": "chart.png",
+            }]
+        }),
+        &mut log,
+    );
+    let thread_id = out.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread_id, "s-novis", "ask-first");
+
+    let calls = handle.take_calls();
+    assert!(calls.iter().any(|c| matches!(
+        c,
+        RecordedCall::SendPrompt { thread_id: tid, images, context, .. }
+            if tid == &thread_id
+                && images.is_empty()
+                && context.as_deref().is_some_and(|ctx| ctx.contains("chart.png") && ctx.contains("attachments/"))
+    )));
+
+    let queued = svc
+        .handle_request(
+            2,
+            true,
+            false,
+            &json!({
+                "op": "send",
+                "thread": thread_id,
+                "text": "queued img",
+                "images": [{
+                    "mime_type": "image/png",
+                    "data_base64": encoded,
+                    "label": "queued.png",
+                }]
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let queued_id = queued["queued"].as_str().unwrap().to_string();
+
+    let att_dir = dir.0.join("attachments").join(&thread_id);
+    assert_eq!(std::fs::read_dir(&att_dir).unwrap().count(), 2);
+
+    let unqueued = svc
+        .handle_request(
+            3,
+            true,
+            false,
+            &json!({ "op": "unqueue", "thread": thread_id, "queued": queued_id }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(unqueued["reply"], "ok", "{unqueued}");
+    assert_eq!(
+        std::fs::read_dir(&att_dir).unwrap().count(),
+        1,
+        "unqueuing removes the unqueued message's attachment file"
+    );
+    svc.shutdown(&mut log).unwrap();
+}

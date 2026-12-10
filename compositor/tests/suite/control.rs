@@ -738,3 +738,96 @@ fn super_q_captures_primary_selection_clipboard_fallback_and_agent_focus() {
     assert!(event.contains(r#""event":"quote""#), "{event}");
     assert!(event.contains(r#""in_agent":true"#), "{event}");
 }
+
+#[test]
+fn super_q_reports_too_large_empty_and_cancels_in_flight_capture_on_lock() {
+    use fulcrum_wire::{
+        Arg, ObjectId,
+        protocol::wayland::{wl_data_device, wl_data_device_manager, wl_data_source, wl_seat},
+    };
+
+    const KEY_Q: u32 = 16;
+
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let _ = control.snapshot_event();
+
+    let mut app = compositor.app();
+    app.listen_to_keyboard().unwrap();
+    app.open_toplevel("Big Doc", "test.big", (300, 200), 0xffff_0000)
+        .unwrap();
+    app.roundtrip().unwrap();
+    let _ = control.snapshot_event();
+
+    compositor.chord(&[KEY_LEFTMETA, KEY_Q]);
+    let empty_event = control.message();
+    assert!(empty_event.contains(r#""event":"quote""#), "{empty_event}");
+    assert!(empty_event.contains(r#""empty":true"#), "{empty_event}");
+
+    let dd_mgr = app.bind(wl_data_device_manager::NAME, 3).unwrap();
+    let seat = app.bind(wl_seat::NAME, 7).unwrap();
+    let dd = app.new_id(wl_data_device::NAME);
+    app.request(
+        dd_mgr,
+        wl_data_device_manager::Request::GetDataDevice {
+            id: dd,
+            seat: ObjectId(seat),
+        },
+    )
+    .unwrap();
+    let src = app.new_id(wl_data_source::NAME);
+    app.request(dd_mgr, wl_data_device_manager::Request::CreateDataSource { id: src })
+        .unwrap();
+    app.request(
+        src.0,
+        wl_data_source::Request::Offer {
+            mime_type: "text/plain;charset=utf-8".into(),
+        },
+    )
+    .unwrap();
+    app.request(
+        dd.0,
+        wl_data_device::Request::SetSelection {
+            source: Some(ObjectId(src.0)),
+            serial: 0,
+        },
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+
+    compositor.chord(&[KEY_LEFTMETA, KEY_Q]);
+    app.roundtrip().unwrap();
+    let send = app.take_event(src.0, "send").expect("asked for text");
+    let [Arg::String(Some(_)), Arg::Fd(fd)] = send.args.as_slice() else {
+        panic!("unexpected args: {:?}", send.args);
+    };
+    let _ = std::fs::File::from(fd.try_clone().unwrap()).write_all(&vec![b'a'; 70 * 1024]);
+    drop(send);
+
+    let too_large = control.message();
+    assert!(too_large.contains(r#""event":"quote""#), "{too_large}");
+    assert!(too_large.contains(r#""too_large":true"#), "{too_large}");
+    assert!(!too_large.contains(r#""image_mime""#), "{too_large}");
+
+    compositor.chord(&[KEY_LEFTMETA, KEY_Q]);
+    app.roundtrip().unwrap();
+    let send = app.take_event(src.0, "send").expect("in-flight quote capture");
+    let [Arg::String(Some(_)), Arg::Fd(fd)] = send.args.as_slice() else {
+        panic!("unexpected args: {:?}", send.args);
+    };
+    let mut held = std::fs::File::from(fd.try_clone().unwrap());
+    drop(send);
+
+    assert_eq!(control.ask(r#"{"op":"lock"}"#), r#"{"event":"locked"}"#);
+    assert_eq!(control.message(), r#"{"reply":"ok"}"#);
+    assert_eq!(control.ask(r#"{"op":"unlock"}"#), r#"{"event":"unlocked"}"#);
+    assert_eq!(control.message(), r#"{"reply":"ok"}"#);
+
+    let _ = held.write_all(b"stale pre-lock text");
+    drop(held);
+    let reply = control.ask(r#"{"op":"snapshot"}"#);
+    assert!(
+        reply.starts_with(r#"{"reply":"snapshot""#),
+        "lock must cancel in-flight quote capture before unlock: {reply}"
+    );
+}

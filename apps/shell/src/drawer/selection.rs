@@ -35,21 +35,54 @@ pub(crate) struct LightboxState {
     pub(crate) title: Option<String>,
     pub(crate) attachment_id: Option<String>,
     pub(crate) image: Option<Arc<RenderImage>>,
+    pub(crate) owns_image: bool,
     pub(crate) loading: bool,
     pub(crate) error: Option<String>,
 }
 
-/// Decodes a base64-encoded PNG image into `(width, height, RenderImage)`.
-pub(crate) fn decode_png_base64(data_base64: &str) -> Option<(u32, u32, Arc<RenderImage>)> {
+const MAX_PNG_DECODE_EDGE: u32 = 8192;
+const MAX_PNG_DECODE_ALLOC: u64 = 128 * 1024 * 1024;
+const LIGHTBOX_MAX_EDGE: u32 = 1920;
+const THUMB_MAX_EDGE: u32 = 240;
+
+fn decode_png_base64_bounded(data_base64: &str, max_edge: u32) -> Option<(u32, u32, Arc<RenderImage>)> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_base64.trim())
         .ok()?;
-    let rgba = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
-        .ok()?
-        .into_rgba8();
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_PNG_DECODE_EDGE);
+    limits.max_image_height = Some(MAX_PNG_DECODE_EDGE);
+    limits.max_alloc = Some(MAX_PNG_DECODE_ALLOC);
+    reader.limits(limits);
+    let decoded = reader.decode().ok()?;
+    let (orig_w, orig_h) = (decoded.width(), decoded.height());
+    let rgba = if orig_w > max_edge || orig_h > max_edge {
+        let scale = f64::from(max_edge) / f64::from(orig_w.max(orig_h));
+        let dst_w = ((f64::from(orig_w) * scale).round() as u32).max(1);
+        let dst_h = ((f64::from(orig_h) * scale).round() as u32).max(1);
+        image::imageops::resize(
+            &decoded.into_rgba8(),
+            dst_w,
+            dst_h,
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        decoded.into_rgba8()
+    };
     let (width, height) = rgba.dimensions();
     let render = crowbar_ui::render_image_from_rgba(width, height, rgba.into_raw())?;
-    Some((width, height, render))
+    Some((orig_w, orig_h, render))
+}
+
+/// Decodes a base64-encoded PNG image with strict bounds for full-size lightbox display.
+pub(crate) fn decode_png_base64(data_base64: &str) -> Option<(u32, u32, Arc<RenderImage>)> {
+    decode_png_base64_bounded(data_base64, LIGHTBOX_MAX_EDGE)
+}
+
+/// Decodes a base64-encoded PNG image with strict bounds, downscaled for compact tray/popover thumbnails.
+pub(crate) fn decode_png_thumbnail_base64(data_base64: &str) -> Option<(u32, u32, Arc<RenderImage>)> {
+    decode_png_base64_bounded(data_base64, THUMB_MAX_EDGE)
 }
 
 /// View-local state for thread text selection, the floating Quote comment popover,

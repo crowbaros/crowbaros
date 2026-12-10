@@ -69,6 +69,8 @@ pub(crate) struct QuoteMeta {
     pub(crate) workspace: Option<u32>,
     pub(crate) from_clipboard: bool,
     pub(crate) is_image: bool,
+    pub(crate) clipboard_source: Option<(crate::model::ids::ClientId, u32)>,
+    pub(crate) try_image_on_text_fail: bool,
 }
 
 pub(crate) enum QuoteReadResult {
@@ -105,6 +107,7 @@ pub(crate) struct Clipboard {
     history: History,
     capture: Option<Capture>,
     quote_capture: Option<QuoteCapture>,
+    quote_output: Option<u64>,
 }
 
 impl Clipboard {
@@ -142,7 +145,17 @@ impl Clipboard {
 
     pub(crate) fn clear_history(&mut self, event_loop: &mut EventLoop) {
         self.cancel_capture(event_loop);
+        self.cancel_quote_capture(event_loop);
+        self.quote_output = None;
         self.history.clear();
+    }
+
+    pub(crate) fn set_quote_output(&mut self, output: Option<u64>) {
+        self.quote_output = output;
+    }
+
+    pub(crate) fn quote_output(&self) -> Option<u64> {
+        self.quote_output
     }
 
     pub(crate) fn cancel_capture(&mut self, event_loop: &mut EventLoop) {

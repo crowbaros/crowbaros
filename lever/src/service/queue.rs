@@ -71,14 +71,6 @@ impl Service {
         if wanted.changes(meta) {
             return error_outcome(ErrorCode::Working, STEER_CHANGES_MESSAGE);
         }
-        let prepared_images = if !request.images.is_empty() {
-            match crate::attachments::prepare_send_images(&request.images) {
-                Ok(prepared) => prepared,
-                Err(err) => return error_outcome(ErrorCode::InvalidRequest, &err),
-            }
-        } else {
-            Vec::new()
-        };
         let mut attached = if let Some(pre) = pre_attached {
             pre
         } else if !is_person && !shares.is_empty() {
@@ -108,6 +100,14 @@ impl Service {
         } else {
             AttachedSharePayload::default()
         };
+        let prepared_images = if !request.images.is_empty() {
+            match crate::attachments::prepare_send_images(&request.images) {
+                Ok(prepared) => prepared,
+                Err(err) => return error_outcome(ErrorCode::InvalidRequest, &err),
+            }
+        } else {
+            Vec::new()
+        };
         // Send a fresh baseline and invalidate cached context on overlapping steers (e.g. OpenCode out-of-order RPCs).
         let overlapped = self.turns.has_pending_context_steer(thread_id, session_id);
         let delta_base = (!overlapped).then_some(session_id);
@@ -124,7 +124,7 @@ impl Service {
                     Ok(paths) => paths,
                     Err(err) => {
                         store_failed(log, &err);
-                        Vec::new()
+                        return error_outcome(ErrorCode::StorageError, &err);
                     }
                 },
                 None => Vec::new(),
@@ -155,6 +155,11 @@ impl Service {
         }) {
             Ok(queued) => queued,
             Err(err) => {
+                if !wire_images.is_empty()
+                    && let Some(dir) = self.recorded().attachments_dir(thread_id)
+                {
+                    crate::attachments::remove_attachments(&dir, &wire_images);
+                }
                 store_failed(log, &err);
                 return error_outcome(ErrorCode::StorageError, &err);
             }
@@ -265,14 +270,6 @@ impl Service {
         if wanted.changes(meta) {
             return error_outcome(ErrorCode::Working, STEER_CHANGES_MESSAGE);
         }
-        let prepared_images = if !request.images.is_empty() {
-            match crate::attachments::prepare_send_images(&request.images) {
-                Ok(prepared) => prepared,
-                Err(err) => return error_outcome(ErrorCode::InvalidRequest, &err),
-            }
-        } else {
-            Vec::new()
-        };
         let attached = if let Some(pre) = pre_attached {
             Some(pre)
         } else if !is_person && !shares.is_empty() {
@@ -308,6 +305,14 @@ impl Service {
         } else {
             None
         };
+        let prepared_images = if !request.images.is_empty() {
+            match crate::attachments::prepare_send_images(&request.images) {
+                Ok(prepared) => prepared,
+                Err(err) => return error_outcome(ErrorCode::InvalidRequest, &err),
+            }
+        } else {
+            Vec::new()
+        };
         let turn = match self.recorded().latest_turn(thread_id) {
             Ok(Some((turn, _, _))) => turn,
             Ok(None) => 0,
@@ -318,6 +323,7 @@ impl Service {
                 && let Err(err) = crate::attachments::save_attachments(&dir, &prepared_images)
             {
                 store_failed(log, &err);
+                return error_outcome(ErrorCode::StorageError, &err);
             }
             prepared_images
                 .iter()
@@ -512,11 +518,17 @@ impl Service {
     pub(super) fn drop_queued(&mut self, thread_id: &str, turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
         self.turns.drain_done(thread_id);
         let mut dropped_images = false;
+        let att_dir = self.recorded().attachments_dir(thread_id);
         let dropped = self.record().queued_dropped(thread_id, turn);
         let broadcasts = match dropped {
             Ok(dropped) => dropped
                 .into_iter()
                 .map(|(turn, q)| {
+                    if let Some(dir) = att_dir.as_deref()
+                        && !q.images.is_empty()
+                    {
+                        crate::attachments::remove_attachments(dir, &q.images);
+                    }
                     if self
                         .turns
                         .shares_mut()
@@ -562,6 +574,11 @@ impl Service {
                 store_failed(log, &err);
                 return error_outcome(ErrorCode::StorageError, &err);
             }
+        }
+        if !queued.images.is_empty()
+            && let Some(dir) = self.recorded().attachments_dir(thread_id)
+        {
+            crate::attachments::remove_attachments(&dir, &queued.images);
         }
         if self
             .turns

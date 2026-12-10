@@ -20,6 +20,7 @@ pub(super) struct Composer {
     pub(super) active_unsent: Option<String>,
     pub(super) sticky_quote_target: Option<String>,
     next_quote_id: u64,
+    next_image_id: u64,
     next_unsent_id: u64,
 }
 
@@ -36,6 +37,7 @@ impl Composer {
             active_unsent: None,
             sticky_quote_target: None,
             next_quote_id: 1,
+            next_image_id: 1,
             next_unsent_id: 1,
         }
     }
@@ -134,14 +136,27 @@ impl Composer {
             code_language,
             comment,
             source,
-            images,
+            mut images,
             set_sticky,
         } = input;
         let id = self.next_quote_id;
         self.next_quote_id += 1;
+        for image in &mut images {
+            image.id = self.next_image_id;
+            self.next_image_id += 1;
+        }
         let key = match target {
-            QuoteTarget::Thread(tid) => tid,
-            QuoteTarget::Draft(did) => did,
+            QuoteTarget::Thread(tid) => {
+                let exists = state.thread() == Some(tid.as_str()) || state.threads().iter().any(|t| t.thread == tid);
+                if exists { tid } else { self.allocate_unsent() }
+            }
+            QuoteTarget::Draft(did) => {
+                if self.unsent_threads.iter().any(|d| d.id == did) {
+                    did
+                } else {
+                    self.allocate_unsent()
+                }
+            }
             QuoteTarget::NewThread => self.allocate_unsent(),
         };
         let fallback_title = quote_fallback_title(&comment, source.as_ref(), &preview, !images.is_empty());

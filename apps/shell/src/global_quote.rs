@@ -66,6 +66,9 @@ struct GlobalQuotePopover {
 
 impl Popover for GlobalQuotePopover {
     fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        for img in self.images.drain(..) {
+            cx.drop_image(img.render, Some(w));
+        }
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         w.remove_window();
     }
@@ -139,9 +142,12 @@ impl GlobalQuotePopover {
         }
     }
 
-    fn remove_image(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.images.retain(|img| img.staged.id != id);
-        cx.notify();
+    fn remove_image(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pos) = self.images.iter().position(|img| img.staged.id == id) {
+            let removed = self.images.remove(pos);
+            cx.drop_image(removed.render, Some(w));
+            cx.notify();
+        }
     }
 }
 
@@ -195,9 +201,9 @@ impl Render for GlobalQuotePopover {
                             .justify_center()
                             .cursor_pointer()
                             .child(icon("close", 0xffff_ffff, 10.))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, w, cx| {
                                 cx.stop_propagation();
-                                this.remove_image(id, cx);
+                                this.remove_image(id, w, cx);
                             })),
                     ),
             );
@@ -413,7 +419,24 @@ impl Render for GlobalQuotePopover {
             .key_context("GlobalQuote")
             .size_full()
             .font_family("Manrope")
-            .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
+            .on_action(cx.listener(|this, _: &Close, w, cx| {
+                if this.target_menu_open {
+                    this.target_menu_open = false;
+                    w.focus(&this.comment_input.focus_handle(cx), cx);
+                    cx.notify();
+                } else {
+                    this.close(w, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::composer::Dismiss, w, cx| {
+                if this.target_menu_open {
+                    this.target_menu_open = false;
+                    w.focus(&this.comment_input.focus_handle(cx), cx);
+                    cx.notify();
+                } else {
+                    this.close(w, cx);
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
                 let mods = event.keystroke.modifiers;
@@ -426,7 +449,13 @@ impl Render for GlobalQuotePopover {
                     } else {
                         this.close(w, cx);
                     }
-                } else if key == "enter" && !mods.shift && !mods.alt {
+                } else if key == "enter"
+                    && !event.is_held
+                    && !mods.shift
+                    && !mods.alt
+                    && !mods.platform
+                    && !this.target_menu_open
+                {
                     cx.stop_propagation();
                     this.confirm(mods.control, w, cx);
                 }
@@ -443,7 +472,6 @@ struct QuoteLandingPill {
     output: String,
     display_width: f32,
     can_open: bool,
-    _dismiss: Task<()>,
 }
 
 impl Render for QuoteLandingPill {
@@ -508,6 +536,12 @@ impl Render for QuoteLandingPill {
                                     let target = this.target_key.clone();
                                     let output = this.output.clone();
                                     let width = this.display_width;
+                                    let handle = w.window_handle();
+                                    model.update(cx, |m, _| {
+                                        if m.quote_landing == Some(handle) {
+                                            m.quote_landing = None;
+                                        }
+                                    });
                                     w.remove_window();
                                     drawer::open_to_target(&model, target, output, width, cx);
                                 })),
@@ -565,7 +599,15 @@ fn show_hint_pill(model: &Entity<Model>, message: &str, cx: &mut App) {
     );
 }
 
+/// Closes any active global-quote landing or hint pill (e.g. on desktop lock or replacement).
+pub(crate) fn close_landing_pill(model: &Entity<Model>, cx: &mut App) {
+    if let Some(view) = model.update(cx, |m, _| m.quote_landing.take()) {
+        let _ = view.update(cx, |_, w, _| w.remove_window());
+    }
+}
+
 fn open_right_edge_pill(model: &Entity<Model>, spec: LandingPillSpec, cx: &mut App) {
+    close_landing_pill(model, cx);
     let LandingPillSpec {
         target_key,
         message,
@@ -577,7 +619,7 @@ fn open_right_edge_pill(model: &Entity<Model>, spec: LandingPillSpec, cx: &mut A
     let view_model = model.clone();
     let opts = with_margin(
         layer(
-            "quote-landing",
+            crate::ui::QUOTE_LANDING_LAYER,
             Layer::Overlay,
             Anchor::TOP | Anchor::RIGHT,
             LANDING_WIDTH,
@@ -587,14 +629,7 @@ fn open_right_edge_pill(model: &Entity<Model>, spec: LandingPillSpec, cx: &mut A
         ),
         (px(34.), px(12.), px(0.), px(0.)),
     );
-    let _ = cx.open_window(opts, move |window, cx| {
-        let handle = window.window_handle();
-        let dismiss = cx.spawn(async move |cx| {
-            cx.background_executor().timer(ttl).await;
-            cx.update(|cx| {
-                let _ = handle.update(cx, |_, w, _| w.remove_window());
-            });
-        });
+    let Ok(view) = cx.open_window(opts, move |_window, cx| {
         cx.new(|_| QuoteLandingPill {
             model: view_model,
             target_key,
@@ -602,9 +637,22 @@ fn open_right_edge_pill(model: &Entity<Model>, spec: LandingPillSpec, cx: &mut A
             output,
             display_width,
             can_open,
-            _dismiss: dismiss,
         })
-    });
+    }) else {
+        return;
+    };
+    let handle: AnyWindowHandle = view.into();
+    model.update(cx, |m, _| m.quote_landing = Some(handle));
+    let timer_model = model.clone();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(ttl).await;
+        cx.update(|cx| {
+            if timer_model.read(cx).quote_landing == Some(handle) {
+                close_landing_pill(&timer_model, cx);
+            }
+        });
+    })
+    .detach();
 }
 
 fn compact_preview(text: &str, max_chars: usize) -> String {
@@ -627,13 +675,18 @@ pub(crate) fn handle_quote_gesture(model: &Entity<Model>, gesture: QuoteGesture,
         return;
     }
     if gesture.too_large {
-        show_hint_pill(model, "Selection exceeds the 2 MiB quote limit", cx);
+        let hint = if gesture.image_mime.is_some() {
+            "Image exceeds the 2 MiB quote limit"
+        } else {
+            "Text exceeds the 64 KiB quote limit"
+        };
+        show_hint_pill(model, hint, cx);
         return;
     }
     let text = gesture.text.unwrap_or_default();
     let mut images = Vec::new();
     if let Some(b64) = gesture.image_base64.as_deref()
-        && let Some((width, height, render)) = drawer::decode_png_base64(b64)
+        && let Some((width, height, render)) = drawer::decode_png_thumbnail_base64(b64)
         && images.len() < MAX_SEND_IMAGES
     {
         images.push(PendingImage {
@@ -678,7 +731,7 @@ pub(crate) fn handle_quote_gesture(model: &Entity<Model>, gesture: QuoteGesture,
     let pointer = (gesture.x, gesture.y);
     let opened = cx.open_window(
         layer(
-            "global-quote",
+            crate::ui::QUOTE_LAYER,
             Layer::Overlay,
             Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
             0.,

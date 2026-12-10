@@ -68,9 +68,27 @@ pub(crate) fn handle_agent_event(model: &Entity<Model>, agent_event: agent::Agen
         if let Some(w) = agent_window(model.read(cx)) {
             let id = id.clone();
             let b64 = data_base64.clone();
-            let _ = w.update(cx, |surface, _, cx| surface.deliver_lightbox_attachment(&id, &b64, cx));
+            let _ = w.update(cx, |surface, window, cx| {
+                surface.deliver_lightbox_attachment(&id, &b64, window, cx);
+            });
         }
         return false;
+    }
+    match &agent_event {
+        agent::AgentEvent::Error { message, .. } => {
+            if let Some(w) = agent_window(model.read(cx)) {
+                let msg = message.clone();
+                let _ = w.update(cx, |surface, _, cx| surface.fail_lightbox_loading(&msg, cx));
+            }
+        }
+        agent::AgentEvent::Disconnected => {
+            if let Some(w) = agent_window(model.read(cx)) {
+                let _ = w.update(cx, |surface, _, cx| {
+                    surface.fail_lightbox_loading("The Agent is not reachable right now.", cx);
+                });
+            }
+        }
+        _ => {}
     }
     let live = agent_window(model.read(cx)).is_some_and(|w| w.update(cx, |_, _, _| ()).is_ok());
     let (closed_externally, effects) = model.update(cx, |m, _| {
@@ -340,10 +358,14 @@ pub(crate) fn open_to_target(
     if let Some(key) = target_key {
         let action = if key.starts_with("draft:") {
             Some(agent::ThreadAction::OpenDraft(key))
-        } else if model.read(cx).agent.state().thread() != Some(key.as_str()) {
-            Some(agent::ThreadAction::Open(key))
         } else {
-            None
+            let m = model.read(cx);
+            let state = m.agent.state();
+            if state.list_view() || state.thread() != Some(key.as_str()) {
+                Some(agent::ThreadAction::Open(key))
+            } else {
+                None
+            }
         };
         if let Some(action) = action {
             let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::Action(action)));

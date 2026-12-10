@@ -6495,3 +6495,80 @@ fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_send
     }));
     assert_eq!(ctrl.default_global_quote_target().0, QuoteTarget::Thread("t-2".into()));
 }
+
+#[test]
+fn global_quotes_assign_unique_image_ids_refuse_over_six_images_guard_deleted_thread_and_sanitize_header() {
+    use super::controller::{GlobalQuoteInput, QuoteSource, QuoteTarget, StagedImage};
+
+    let mut ctrl = controller_with_two_threads();
+    let img = |b64: &str| StagedImage {
+        id: 1,
+        mime_type: "image/png".into(),
+        width: 4,
+        height: 4,
+        label: None,
+        data_base64: b64.into(),
+    };
+
+    for idx in 0..7 {
+        let _ = ctrl.handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
+            target: QuoteTarget::Thread("t-1".into()),
+            preview: String::new(),
+            markdown: String::new(),
+            is_code: false,
+            code_language: None,
+            comment: format!("img {idx}"),
+            source: None,
+            images: vec![img(&format!("b64-{idx}"))],
+        })));
+    }
+    let staged = ctrl.render_snapshot().staged_quotes;
+    assert_eq!(staged.len(), 7);
+    let ids: std::collections::HashSet<u64> = staged.iter().map(|q| q.images[0].id).collect();
+    assert_eq!(ids.len(), 7, "every staged image must get a distinct ID");
+
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        !has_command(&effects, |c| matches!(c, AgentCommand::Send { .. })),
+        "sending more than 6 staged images must be refused without dropping the 7th"
+    );
+    assert!(ctrl.state().error().is_some_and(|e| e.contains("At most 6 images")));
+    assert_eq!(ctrl.render_snapshot().staged_quotes.len(), 7);
+
+    let _ = ctrl.handle_intent(AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
+        target: QuoteTarget::Thread("t-deleted".into()),
+        preview: "orphaned".into(),
+        markdown: "orphaned".into(),
+        is_code: false,
+        code_language: None,
+        comment: String::new(),
+        source: Some(QuoteSource {
+            app_id: Some("chromium\n# injected".into()),
+            title: Some("Line one\r\nLine two".into()),
+            window_id: Some("0x2a".into()),
+            workspace: Some(1),
+            url: None,
+            file_path: None,
+            from_clipboard: false,
+        }),
+        images: Vec::new(),
+    })));
+    let snap = ctrl.render_snapshot();
+    assert_eq!(
+        snap.unsent_threads.len(),
+        1,
+        "deleted target thread must fall back to an unsent draft"
+    );
+    let header = QuoteSource {
+        app_id: Some("chromium\n# injected".into()),
+        title: Some("Line one\r\nLine two".into()),
+        window_id: Some("0x2a".into()),
+        workspace: Some(1),
+        url: None,
+        file_path: None,
+        from_clipboard: false,
+    }
+    .markdown_header()
+    .unwrap();
+    assert!(!header.contains('\n') && !header.contains('\r'), "{header:?}");
+}

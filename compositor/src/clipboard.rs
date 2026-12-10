@@ -9,6 +9,9 @@ use crate::{
 use fulcrum_wire::protocol::{primary_selection_unstable_v1::zwp_primary_selection_source_v1, wayland::wl_data_source};
 use rustix::pipe::{PipeFlags, pipe_with};
 
+pub(crate) const QUOTE_NAMESPACE: &str = "crowbaros-global-quote";
+pub(crate) const QUOTE_LANDING_NAMESPACE: &str = "crowbaros-quote-landing";
+
 const TEXT_MIMES: &[&str] = &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 const PNG_MIME: &str = "image/png";
 
@@ -49,6 +52,8 @@ fn format_quote_fields(
     if let Some(b64) = image_base64 {
         parts.push(format!("\"image_mime\":{}", quote(PNG_MIME)));
         parts.push(format!("\"image_base64\":{}", quote(b64)));
+    } else if too_large && meta.is_image {
+        parts.push(format!("\"image_mime\":{}", quote(PNG_MIME)));
     }
     if empty {
         parts.push("\"empty\":true".to_string());
@@ -126,6 +131,13 @@ impl State {
         }
     }
 
+    pub(crate) fn output_for_quote_surface(&self) -> Option<u64> {
+        self.clipboard
+            .quote_output()
+            .filter(|number| self.outputs().iter().any(|o| o.number == *number))
+            .or_else(|| self.output_for_new_window())
+    }
+
     /// Global `Super+Q` gesture: routes to the Agent's surface when focused,
     /// otherwise captures the focused window's primary selection or falls back
     /// to clipboard text/PNG and sends a `quote` event to the shell.
@@ -133,11 +145,21 @@ impl State {
         if self.locked() {
             return;
         }
-        let (px, py) = (self.pointer_at().0.floor() as i32, self.pointer_at().1.floor() as i32);
-        let output = self
+        let target_output = self
             .output_for_new_window()
-            .and_then(|number| self.outputs().iter().find(|o| o.number == number))
-            .map_or_default(|o| o.name.clone());
+            .and_then(|number| self.outputs().iter().find(|o| o.number == number));
+        let (output, out_number, ox, oy) = match target_output {
+            Some(o) => {
+                let rect = o.rect();
+                (o.name.clone(), Some(o.number), rect.x, rect.y)
+            }
+            None => (String::new(), None, 0, 0),
+        };
+        self.clipboard.set_quote_output(out_number);
+        let (px, py) = (
+            self.pointer_at().0.floor() as i32 - ox,
+            self.pointer_at().1.floor() as i32 - oy,
+        );
 
         if self.agent_has_keyboard() {
             let fields = format!("\"in_agent\":true,\"output\":{},\"x\":{px},\"y\":{py}", quote(&output));
@@ -162,6 +184,7 @@ impl State {
             (None, None, None, None)
         };
 
+        let clipboard_source = self.data.selection_source().map(|s| (s.client, s.object));
         let meta = QuoteMeta {
             output,
             pointer_x: px,
@@ -172,6 +195,8 @@ impl State {
             workspace,
             from_clipboard: false,
             is_image: false,
+            clipboard_source,
+            try_image_on_text_fail: false,
         };
 
         if let Some(client_id) = focused_client
@@ -195,30 +220,39 @@ impl State {
             return;
         }
 
-        self.start_quote_clipboard_capture(meta);
+        self.start_quote_clipboard_capture(meta, false);
     }
 
-    fn start_quote_clipboard_capture(&mut self, mut meta: QuoteMeta) {
+    fn start_quote_clipboard_capture(&mut self, mut meta: QuoteMeta, image_only: bool) {
         meta.from_clipboard = true;
+        meta.try_image_on_text_fail = false;
         let target = self.data.selection_source().and_then(|source| {
-            if let Some(mime) = TEXT_MIMES
-                .iter()
-                .copied()
-                .find(|mime| source.mime_types.iter().any(|m| m == mime))
+            if let Some(expected) = meta.clipboard_source
+                && (source.client, source.object) != expected
             {
-                Some((source.client, source.object, mime, false, QUOTE_TEXT_BYTES))
-            } else if source.mime_types.iter().any(|m| m == PNG_MIME) {
-                Some((source.client, source.object, PNG_MIME, true, QUOTE_IMAGE_BYTES))
+                return None;
+            }
+            let has_png = source.mime_types.iter().any(|m| m == PNG_MIME);
+            if !image_only
+                && let Some(mime) = TEXT_MIMES
+                    .iter()
+                    .copied()
+                    .find(|mime| source.mime_types.iter().any(|m| m == mime))
+            {
+                Some((source.client, source.object, mime, false, QUOTE_TEXT_BYTES, has_png))
+            } else if has_png {
+                Some((source.client, source.object, PNG_MIME, true, QUOTE_IMAGE_BYTES, false))
             } else {
                 None
             }
         });
-        let Some((client_id, object, mime, is_image, max_bytes)) = target else {
+        let Some((client_id, object, mime, is_image, max_bytes, has_png_fallback)) = target else {
             let fields = format_quote_fields(&meta, None, None, true, false);
             self.control_event_with("quote", &fields);
             return;
         };
         meta.is_image = is_image;
+        meta.try_image_on_text_fail = has_png_fallback;
         if self.may_hold_descriptor(client_id).is_err() {
             let fields = format_quote_fields(&meta, None, None, true, false);
             self.control_event_with("quote", &fields);
@@ -280,7 +314,9 @@ impl State {
                     let fields = format_quote_fields(&meta, Some(&text), None, false, false);
                     self.control_event_with("quote", &fields);
                 } else if fallback_to_clipboard {
-                    self.start_quote_clipboard_capture(meta);
+                    self.start_quote_clipboard_capture(meta, false);
+                } else if meta.try_image_on_text_fail {
+                    self.start_quote_clipboard_capture(meta, true);
                 } else {
                     let fields = format_quote_fields(&meta, None, None, true, false);
                     self.control_event_with("quote", &fields);
@@ -295,7 +331,9 @@ impl State {
                 fallback_to_clipboard,
             } => {
                 if fallback_to_clipboard {
-                    self.start_quote_clipboard_capture(meta);
+                    self.start_quote_clipboard_capture(meta, false);
+                } else if meta.try_image_on_text_fail {
+                    self.start_quote_clipboard_capture(meta, true);
                 } else {
                     let fields = format_quote_fields(&meta, None, None, true, false);
                     self.control_event_with("quote", &fields);
@@ -312,7 +350,9 @@ impl State {
             return;
         }
         if fallback_to_clipboard {
-            self.start_quote_clipboard_capture(meta);
+            self.start_quote_clipboard_capture(meta, false);
+        } else if meta.try_image_on_text_fail {
+            self.start_quote_clipboard_capture(meta, true);
         } else {
             let fields = format_quote_fields(&meta, None, None, true, false);
             self.control_event_with("quote", &fields);

@@ -753,7 +753,9 @@ impl Render for AgentSurface {
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
-                if this.has_quote_popover() {
+                if this.has_lightbox() {
+                    this.close_lightbox(w, cx);
+                } else if this.has_quote_popover() {
                     this.cancel_quote_popover(w, cx);
                 } else if this.has_selection() {
                     this.clear_text_selection(cx);
@@ -929,7 +931,7 @@ impl Render for AgentSurface {
                     }
                 } else if key == "escape" && this.has_lightbox() {
                     cx.stop_propagation();
-                    this.close_lightbox(cx);
+                    this.close_lightbox(w, cx);
                 } else if key == "escape" && this.has_selection() {
                     cx.stop_propagation();
                     this.clear_text_selection(cx);

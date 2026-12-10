@@ -47,7 +47,7 @@ pub(crate) fn place_in_rect(anchor: Bounds<Pixels>, overlay: (f32, f32), area: B
 
 impl AgentSurface {
     /// Floating pill anchored above an active non-empty thread text selection:
-    /// Copy, Copy Markdown (when formatting is present), and Quote (`Ctrl+L`).
+    /// Copy, Copy Markdown (when formatting is present), and Quote (`Super+Q`).
     pub(super) fn selection_pill(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> Option<Deferred> {
         let super::super::selection::SelectionPillSnapshot {
             extracted,
@@ -405,7 +405,7 @@ impl AgentSurface {
             for image in &quote.images {
                 let img_clone = image.clone();
                 let img_id = image.id;
-                let render = self.cached_thumbnail(&format!("staged-{img_id}"), &image.data_base64);
+                let render = self.cached_thumbnail(&format!("staged-{img_id}"), &image.data_base64, cx);
                 let thumb = div()
                     .relative()
                     .w(px(52.))
@@ -420,9 +420,9 @@ impl AgentSurface {
                             .id(SharedString::from(format!("staged-img-{q_id}-{img_id}")))
                             .size_full()
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, w, cx| {
                                 cx.stop_propagation();
-                                this.open_lightbox_staged(&img_clone, cx);
+                                this.open_lightbox_staged(&img_clone, w, cx);
                             }))
                             .when_some(render, |el, r| {
                                 el.child(img(r).size_full().object_fit(ObjectFit::Cover))
@@ -651,7 +651,7 @@ impl AgentSurface {
                             .cursor_pointer()
                             .hover(move |s| s.bg(rgb(style::hover_fill(p))))
                             .child(icon("close", p.muted, 13.))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_lightbox(cx))),
+                            .on_click(cx.listener(|this, _, w, cx| this.close_lightbox(w, cx))),
                     ),
             )
             .child(
@@ -703,9 +703,9 @@ impl AgentSurface {
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, w, cx| {
                     cx.stop_propagation();
-                    this.close_lightbox(cx);
+                    this.close_lightbox(w, cx);
                 }),
             )
             .child(card);

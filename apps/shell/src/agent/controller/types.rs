@@ -237,7 +237,7 @@ pub(crate) struct QuoteSource {
 
 impl QuoteSource {
     fn app_label(&self) -> Option<String> {
-        let raw = self.app_id.as_deref()?.trim();
+        let raw = sanitize_single_line(self.app_id.as_deref()?);
         if raw.is_empty() {
             return None;
         }
@@ -248,14 +248,14 @@ impl QuoteSource {
         if lower == "foot" || lower == "footclient" {
             return Some("Terminal".to_string());
         }
-        let tail = raw.rsplit('.').next().unwrap_or(raw);
+        let tail = raw.rsplit('.').next().unwrap_or(&raw);
         let mut chars = tail.chars();
         let first = chars.next()?;
         Some(format!("{}{}", first.to_uppercase(), chars.as_str()))
     }
 
     fn clean_title(&self) -> Option<String> {
-        let raw = self.title.as_deref()?.trim();
+        let raw = sanitize_single_line(self.title.as_deref()?);
         if raw.is_empty() {
             return None;
         }
@@ -263,7 +263,7 @@ impl QuoteSource {
             .strip_suffix(" - Chromium")
             .or_else(|| raw.strip_suffix(" — Chromium"))
             .or_else(|| raw.strip_suffix(" - Google Chrome"))
-            .unwrap_or(raw)
+            .unwrap_or(&raw)
             .trim();
         (!stripped.is_empty()).then(|| stripped.to_string())
     }
@@ -296,20 +296,35 @@ impl QuoteSource {
             (None, None) => String::new(),
         };
         let mut coords = Vec::new();
-        if let Some(id) = self.window_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(id) = self
+            .window_id
+            .as_deref()
+            .map(sanitize_single_line)
+            .filter(|s| !s.is_empty())
+        {
             coords.push(format!("window id: {id}"));
         }
-        if let Some(app_id) = self.app_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(app_id) = self
+            .app_id
+            .as_deref()
+            .map(sanitize_single_line)
+            .filter(|s| !s.is_empty())
+        {
             coords.push(format!("app_id: {app_id}"));
         }
         if let Some(ws) = self.workspace {
             coords.push(format!("workspace: {ws}"));
         }
-        if let Some(url) = self.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            coords.push(format!("url: {}", truncate_chars(url, 160)));
+        if let Some(url) = self.url.as_deref().map(sanitize_single_line).filter(|s| !s.is_empty()) {
+            coords.push(format!("url: {}", truncate_chars(&url, 160)));
         }
-        if let Some(path) = self.file_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            coords.push(format!("file: {}", truncate_chars(path, 160)));
+        if let Some(path) = self
+            .file_path
+            .as_deref()
+            .map(sanitize_single_line)
+            .filter(|s| !s.is_empty())
+        {
+            coords.push(format!("file: {}", truncate_chars(&path, 160)));
         }
         if subject.is_empty() && coords.is_empty() {
             return None;
@@ -322,6 +337,26 @@ impl QuoteSource {
             Some(format!("From {subject} ({}):", coords.join(", ")))
         }
     }
+}
+
+fn sanitize_single_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last_space = true;
+    for ch in text.chars() {
+        if matches!(ch, '\n' | '\r' | '\t' | ' ') {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+        } else if !ch.is_control() {
+            out.push(ch);
+            last_space = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
 }
 
 fn truncate_chars(text: &str, max: usize) -> String {

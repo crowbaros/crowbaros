@@ -528,6 +528,7 @@ adds shell-only messages on the existing control channel:
 | `{"event":"clipboard_changed"}` | A captured text selection completed; no contents in the event |
 | `{"event":"clipboard"}` | Super+V, while unlocked |
 | `{"event":"characters"}` | Super+., while unlocked |
+| `{"event":"quote","output":"DP-1","x":120,"y":90,...}` | Super+Q, while unlocked: either `in_agent: true` when the Agent's surface has focus, or the focused client's UTF-8 primary selection (≤ 64 KiB) with window metadata (`window_id`, `app_id`, `title`, `workspace`), falling back to clipboard UTF-8 text or `image/png` (≤ 2 MiB, `from_clipboard: true`), or `empty` / `too_large` |
 
 The clipboard history (`src/model/clipboard.rs`, `src/clipboard.rs`) holds up
 to 50 UTF-8 items, 8 KiB each and 64 KiB total, with consecutive

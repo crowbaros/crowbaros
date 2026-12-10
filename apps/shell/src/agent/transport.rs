@@ -314,7 +314,7 @@ pub(super) fn start_with_stream_clone(
                 };
                 match op {
                     "send" | "resume" | "lifecycle" | "make-project" | "list-dirs" | "rename" | "regenerate-title"
-                    | "transcript" => {
+                    | "transcript" | "read-attachment" => {
                         let _ = events_for_cmds.send(AgentEvent::Error {
                             code: DISCONNECTED.into(),
                             message: "The Agent is not reachable right now.".into(),

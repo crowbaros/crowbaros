@@ -2,5 +2,7 @@
   "agent": "crowbaros-agent",
   "mark": "crowbaros-mark",
   "lock": "crowbaros-lock",
-  "capture": "crowbaros-capture"
+  "capture": "crowbaros-capture",
+  "quote": "crowbaros-global-quote",
+  "quote_landing": "crowbaros-quote-landing"
 }

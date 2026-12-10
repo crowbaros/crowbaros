@@ -87,6 +87,7 @@ word.
 | `screenshot` | [`screenshot.event.json`](screenshot.event.json) | The person pressed Print |
 | `clipboard` | [`clipboard.event.json`](clipboard.event.json) | The person pressed Super+V |
 | `characters` | [`characters.event.json`](characters.event.json) | The person pressed Super+. |
+| `quote` | [`quote.event.json`](quote.event.json) | The person pressed Super+Q to quote the focused selection or clipboard |
 | `clipboard_changed` | [`clipboard_changed.event.json`](clipboard_changed.event.json) | A copy reached the clipboard history |
 | `volume_up` | [`volume_up.event.json`](volume_up.event.json) | The volume-up key |
 | `volume_down` | [`volume_down.event.json`](volume_down.event.json) | The volume-down key |
