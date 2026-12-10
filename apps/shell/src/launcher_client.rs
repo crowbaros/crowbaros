@@ -40,6 +40,8 @@ pub(crate) enum Event {
     AgentLaunch(Result<(), String>),
     /// Launching Lever Settings.
     SettingsLaunch(Result<(), String>),
+    /// Starting the person's default terminal.
+    TerminalLaunch(Result<(), String>),
 }
 
 pub(crate) const LEVER_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.LeverSettings.desktop";
@@ -394,6 +396,19 @@ impl LauncherClient {
         });
     }
 
+    /// Starts the person's default terminal through the launcher service,
+    /// which reads which it is from their `mimeapps.list`.
+    pub(crate) fn open_terminal(&self, compositor: CompositorClient, tx: Sender<Event>) {
+        let client = self.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = compositor.launching() {
+                log::warn!("Launching: {e}");
+            }
+            let result = client.done(&Request::OpenTerminal {}).map_err(|e| e.to_string());
+            let _ = tx.send(Event::TerminalLaunch(result));
+        });
+    }
+
     pub(crate) fn launch(&self, path: PathBuf, compositor: CompositorClient, tx: Sender<Event>) {
         self.launch_desktop_async(path, Vec::new(), compositor, tx, Event::Launch);
     }
@@ -447,6 +462,19 @@ mod tests {
     }
 
     #[test]
+    fn opening_the_terminal_with_no_launcher_service_is_refused() {
+        let (tx, rx) = crate::channel::channel();
+
+        LauncherClient::default().open_terminal(CompositorClient::disconnected(), tx);
+
+        let event = rx.recv_blocking().ok();
+        assert!(
+            matches!(&event, Some(Event::TerminalLaunch(Err(text))) if text == "No launcher service"),
+            "{event:?}"
+        );
+    }
+
+    #[test]
     fn typed_launcher_client_sends_expected_wire_ops_and_decodes_replies() {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let base = std::env::temp_dir();
@@ -477,6 +505,7 @@ mod tests {
                     json!({"ok":true,"audio":{"available":true,"volume":100,"muted":false,"sink_name":"Speakers","mic_available":false,"mic_muted":false}}),
                 ),
                 (json!({"op":"power","action":"suspend"}), json!({"ok":true})),
+                (json!({"op":"open_terminal"}), json!({"ok":true})),
             ];
             for (expected, reply) in expectations {
                 let (stream, _) = listener.accept().unwrap();
@@ -501,6 +530,9 @@ mod tests {
         assert_eq!(audio.volume, 100);
         assert_eq!(audio.sink_name, "Speakers");
         client.power_action(PowerAct::Sleep).unwrap();
+        let (tx, rx) = crate::channel::channel();
+        client.open_terminal(CompositorClient::disconnected(), tx);
+        assert!(matches!(rx.recv_blocking(), Ok(Event::TerminalLaunch(Ok(())))));
 
         peer.join().unwrap();
     }

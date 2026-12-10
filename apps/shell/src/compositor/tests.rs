@@ -923,6 +923,7 @@ fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str
     let matches = match (&actual, &expected) {
         (None, None) => true,
         (Some(Event::Toggle), Some(Event::Toggle))
+        | (Some(Event::Terminal), Some(Event::Terminal))
         | (Some(Event::Screenshot), Some(Event::Screenshot))
         | (Some(Event::ClipboardChanged), Some(Event::ClipboardChanged))
         | (Some(Event::StopAgent), Some(Event::StopAgent))
@@ -1079,6 +1080,7 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
         ),
         ("snapshot.event.json", Event::Snapshot(pinned_desk())),
         ("stop_agent.event.json", Event::StopAgent),
+        ("terminal.event.json", Event::Terminal),
         (
             "summon.event.json",
             Event::Summon(Summon {

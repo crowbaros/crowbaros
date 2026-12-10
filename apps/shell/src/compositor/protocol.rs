@@ -192,6 +192,7 @@ enum WireEvent {
     ClipboardChanged,
     Clipboard,
     Characters,
+    Terminal,
     Launcher,
     Locked,
     Unlocked,
@@ -226,6 +227,7 @@ impl WireEvent {
             Self::ClipboardChanged => Some(Event::ClipboardChanged),
             Self::Clipboard => Some(Event::Picker(Kind::History)),
             Self::Characters => Some(Event::Picker(Kind::Characters)),
+            Self::Terminal => Some(Event::Terminal),
             Self::Launcher => Some(Event::Toggle),
             Self::Locked => Some(Event::Lock(true)),
             Self::Unlocked => Some(Event::Lock(false)),
@@ -513,6 +515,7 @@ impl Request {
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
     Toggle,
+    Terminal,
     Screenshot,
     Picker(Kind),
     ClipboardChanged,

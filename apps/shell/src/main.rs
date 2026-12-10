@@ -93,6 +93,14 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Picker(kind) => clipboard_picker::toggle(model.clone(), kind, cx),
             Event::Screenshot => screenshot::start(model, cx),
             Event::Toggle => launcher::toggle(model.clone(), cx),
+            Event::Terminal => {
+                close_active_popover(model, cx);
+                let (launcher, compositor, tx) = {
+                    let m = model.read(cx);
+                    (m.launcher_client.clone(), m.compositor.clone(), m.tx.carrying())
+                };
+                launcher.open_terminal(compositor, tx);
+            }
             Event::Summon(summon) => {
                 drawer::summoned(model, summon, cx);
             }
@@ -280,6 +288,10 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
             }
+            Event::TerminalLaunch(result) => match result {
+                Ok(()) => log::info!("SHELL terminal launched=true"),
+                Err(error) => log::warn!("SHELL terminal launched=false error={error}"),
+            },
             Event::SettingsLaunch(result) => match result {
                 Ok(()) => log::info!("SHELL lever-settings launched=true"),
                 Err(error) => log::warn!("SHELL lever-settings launched=false error={error}"),

@@ -28,6 +28,7 @@
 mod catalog;
 mod desktop_entry;
 mod launch;
+mod terminal;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -49,6 +50,9 @@ pub(crate) use launch::start_with;
 pub use launch::{
     APPS_LOG, ENV_LAUNCH_SOCKET, LaunchEnd, MAX_START_ARG_BYTES, MAX_START_ARGS, default_launcher_socket_path,
     launch_desktop_at, read_launch_diagnostic, start, start_as, wait_for_launch,
+};
+pub use terminal::{
+    FALLBACK_TERMINAL, PERSONAL_MIMEAPPS, SYSTEM_MIMEAPPS, TERMINAL_HANDLER, default_apps_for, default_terminal,
 };
 pub use types::{
     AppInfo, AppList, AppStartResult, AppsListArgs, AppsStartArgs, Caller, DesktopEntry, Launch, StartFor,

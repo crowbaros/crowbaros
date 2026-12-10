@@ -31,6 +31,7 @@ mod quick_controls;
 mod session_bus;
 #[expect(unsafe_code, reason = "POSIX credential, session, and parent-death syscalls")]
 mod sys;
+mod terminal;
 
 use crowbar_actions::input::INPUT_FILE_NAME;
 use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
@@ -187,6 +188,11 @@ fn dispatch(
             &app::app_path(person),
         )),
         Request::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
+        Request::OpenTerminal {} => {
+            let entry = terminal::entry(&terminal::Places::for_person(person), &app::app_path(person))?;
+            runner.launch(&mut app::launch_command(&entry, &[], person))?;
+            Ok(done())
+        }
         Request::SaveScreenshot { stamp, bytes } => {
             let name = crowbar_fs::screenshot::save(&person.dir, &stamp, bytes, payload).map_err(|e| e.to_string())?;
             Ok(Reply::Accepted(ScreenshotSaved { name }).to_value())
@@ -1645,6 +1651,7 @@ mod tests {
             json!({"op": "dock_pins"}),
             json!({"op": "save_dock_pins", "pins": []}),
             json!({"op": "launcher_entries"}),
+            json!({"op": "open_terminal"}),
             json!({"op": "power", "action": "reboot"}),
             json!({"op": "apply_theme", "id": "nord"}),
             json!({"op": "launch", "desktop": entry, "extra": true}),
@@ -1655,6 +1662,15 @@ mod tests {
             assert_eq!(reply["ok"], false, "{bad}");
             assert!(runner.launched.is_empty());
         }
+
+        let mut runner = FakeRunner::new();
+        let reply = answer_person(alex.uid, &mut &b"{\"op\":\"open_terminal\"}\n"[..], &alex, &mut runner);
+        assert!(
+            reply["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("unknown variant `open_terminal`")),
+            "{reply}"
+        );
 
         let sock_dir = PathBuf::from("/tmp").join(format!("cb-hlp-person-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&sock_dir);

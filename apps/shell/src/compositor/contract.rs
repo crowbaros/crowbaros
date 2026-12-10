@@ -235,6 +235,7 @@ fn is_the_event_written(event: &str, read: &Event) -> bool {
         | ("screenshot", Event::Screenshot)
         | ("clipboard", Event::Picker(Kind::History))
         | ("characters", Event::Picker(Kind::Characters))
+        | ("terminal", Event::Terminal)
         | ("clipboard_changed", Event::ClipboardChanged)
         | ("volume_up", Event::MediaKey(MediaKey::VolumeUp))
         | ("volume_down", Event::MediaKey(MediaKey::VolumeDown))
@@ -315,6 +316,7 @@ fn the_shell_reads_each_event_of_fulcrums_control_contract_as_what_it_tells_of()
         "screenshot",
         "clipboard",
         "characters",
+        "terminal",
         "clipboard_changed",
         "volume_up",
         "volume_down",

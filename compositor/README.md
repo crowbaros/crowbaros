@@ -159,6 +159,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   Super tapped alone sends the shell a `launcher` event on its control
   channel. ADR 0032 accepts the launcher event, the `launching` request,
   and the snapshot's `attention`.
+- Super+Enter sends the shell a `terminal` event, for it to open the
+  person's default terminal. Locked, it is taken and nothing is sent.
 - **The summon gesture and the Agent's surface**
   ([ADR 0035](../docs/adr/0035-fulcrum-draws-every-ask-and-holds-what-the-agent-may-take.md)):
   Super+Space sends the shell a `summon` event, and no client hears the
@@ -542,6 +544,7 @@ adds shell-only messages on the existing control channel:
 | `{"event":"clipboard_changed"}` | A captured text selection completed; no contents in the event |
 | `{"event":"clipboard"}` | Super+V, while unlocked |
 | `{"event":"characters"}` | Super+., while unlocked |
+| `{"event":"terminal"}` | Super+Enter, while unlocked |
 | `{"event":"quote","output":"DP-1","x":120,"y":90,...}` | Super+Q, while unlocked: either `in_agent: true` when the Agent's surface has focus, or the focused client's UTF-8 primary selection (≤ 64 KiB) with window metadata (`window_id`, `app_id`, `title`, `workspace`), falling back to clipboard UTF-8 text or `image/png` (≤ 2 MiB, `from_clipboard: true`), or `empty` / `too_large` |
 
 The clipboard history (`src/model/clipboard.rs`, `src/clipboard.rs`) holds up

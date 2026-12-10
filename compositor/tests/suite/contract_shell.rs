@@ -201,6 +201,7 @@ fn keys_and_displays(contract: &mut Contract) {
         (&[KEY_PRINT][..], "screenshot"),
         (&[KEY_LEFTMETA, KEY_V][..], "clipboard"),
         (&[KEY_LEFTMETA, KEY_DOT][..], "characters"),
+        (&[KEY_LEFTMETA, KEY_ENTER][..], "terminal"),
         (&[KEY_LEFTMETA, KEY_Q][..], "quote"),
         (&[KEY_VOLUMEUP][..], "volume_up"),
         (&[KEY_VOLUMEDOWN][..], "volume_down"),

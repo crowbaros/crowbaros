@@ -247,6 +247,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         args: Vec<String>,
     },
+    /// Start the person's default terminal: the app their `mimeapps.list`
+    /// names for `x-scheme-handler/terminal`, or `foot.desktop` when it names
+    /// none that is installed. Replies with [`Done`].
+    OpenTerminal {},
     /// Save a screenshot in the person's home. The PNG follows the request
     /// line on the same connection. Replies with [`ScreenshotSaved`].
     SaveScreenshot {
@@ -900,7 +904,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 29;
+    const REQUEST_VARIANTS: usize = 30;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -933,6 +937,7 @@ mod tests {
             Request::SetWifiPower { .. } => 26,
             Request::SetBluetoothPower { .. } => 27,
             Request::Power { .. } => 28,
+            Request::OpenTerminal {} => 29,
         }
     }
 
@@ -1008,6 +1013,7 @@ mod tests {
                 },
                 json!({"op": "launch", "desktop": FOOT, "args": ["/home/alex/notes.md", "https://example.org"]}),
             ),
+            (Request::OpenTerminal {}, json!({"op": "open_terminal"})),
             (
                 Request::SaveScreenshot {
                     stamp: "20261204-132244".into(),
