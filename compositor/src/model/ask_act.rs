@@ -10,10 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     json::{Value, quote},
-    model::{
-        ask::{AskCaller, OwnAsk},
-        yolo::YoloDuration,
-    },
+    model::yolo::YoloDuration,
 };
 
 /// Most rows in one act.
@@ -242,16 +239,6 @@ fn read_act(object: &BTreeMap<String, Value>, bytes: &mut usize) -> Result<Act, 
     Ok(Act { title, sentence, rows })
 }
 
-/// The line beneath the title: who asked.
-pub(crate) fn asked_for(own: Option<&OwnAsk>, caller: &AskCaller) -> String {
-    match (own, caller) {
-        (Some(OwnAsk::YoloMode(_)), _) => "Asked for from the bar".to_string(),
-        (Some(OwnAsk::RootAllowance { .. }), _) => "Asked for from the Agent's surface".to_string(),
-        (None, AskCaller::Person) => "Asked for by your desktop".to_string(),
-        (None, AskCaller::Thread(thread)) => format!("Asked for by the Agent, in thread {thread}"),
-    }
-}
-
 /// What a yes to YOLO mode for `duration` opens, as Fulcrum's own ask
 /// shows it.
 pub(crate) fn yolo_words(duration: YoloDuration) -> OwnWords {
@@ -417,30 +404,6 @@ mod tests {
                 r#"{{"title":"t","rows":[{{"label":"l","value":"{huge}","machine":true}}]}}"#
             ))
             .is_err()
-        );
-    }
-
-    #[test]
-    fn the_line_beneath_the_title_says_who_asked_in_one_form() {
-        let thread = AskCaller::Thread("t-0123456789ab".into());
-        assert_eq!(asked_for(None, &AskCaller::Person), "Asked for by your desktop");
-        assert_eq!(
-            asked_for(None, &thread),
-            "Asked for by the Agent, in thread t-0123456789ab"
-        );
-        assert_eq!(
-            asked_for(Some(&OwnAsk::YoloMode(YoloDuration::OneHour)), &AskCaller::Person),
-            "Asked for from the bar"
-        );
-        assert_eq!(
-            asked_for(
-                Some(&OwnAsk::RootAllowance {
-                    thread: "t-0123456789ab".into(),
-                    session: 1
-                }),
-                &AskCaller::Person
-            ),
-            "Asked for from the Agent's surface"
         );
     }
 

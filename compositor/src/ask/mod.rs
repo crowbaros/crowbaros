@@ -37,7 +37,7 @@ use crate::{
         ActiveAsk, AskBody, AskButton, AskCaller, AskChrome, BodyPiece, OwnAsk, PendingAsk, RootHelperConnection,
         RootHelperListener, rect_contains,
     },
-    model::ask_act::{AskAct, Sent, asked_for, root_allowance_words, yolo_words},
+    model::ask_act::{AskAct, Sent, root_allowance_words, yolo_words},
     model::yolo::{Recorded, Yolo, YoloDuration},
 };
 
@@ -194,6 +194,16 @@ const OWN_ASK_CONN: u64 = u64::MAX;
 const OWN_YOLO_ID: &str = "yolo-mode";
 const OWN_ALLOWANCE_ID: &str = "root-allowance";
 
+/// The line beneath the title: who asked.
+fn asked_for(own: Option<&OwnAsk>, caller: &AskCaller) -> String {
+    match (own, caller) {
+        (Some(OwnAsk::YoloMode(_)), _) => "Asked for from the bar".to_string(),
+        (Some(OwnAsk::RootAllowance { .. }), _) => "Asked for from the Agent's surface".to_string(),
+        (None, AskCaller::Person) => "Asked for by your desktop".to_string(),
+        (None, AskCaller::Thread(thread)) => format!("Asked for by the Agent, in thread {thread}"),
+    }
+}
+
 /// Fulcrum's answer to an ask: the `id` and the exact `act` it was for.
 fn decision_reply(id: &str, decision: &str, reason: Option<&str>, act: &Sent) -> String {
     let reason = reason.map_or(String::new(), |reason| format!(",\"reason\":{}", quote(reason)));
@@ -211,6 +221,30 @@ mod tests {
 
     use super::*;
     use crate::State;
+
+    #[test]
+    fn the_line_beneath_the_title_says_who_asked_in_one_form() {
+        let thread = AskCaller::Thread("t-0123456789ab".into());
+        assert_eq!(asked_for(None, &AskCaller::Person), "Asked for by your desktop");
+        assert_eq!(
+            asked_for(None, &thread),
+            "Asked for by the Agent, in thread t-0123456789ab"
+        );
+        assert_eq!(
+            asked_for(Some(&OwnAsk::YoloMode(YoloDuration::OneHour)), &AskCaller::Person),
+            "Asked for from the bar"
+        );
+        assert_eq!(
+            asked_for(
+                Some(&OwnAsk::RootAllowance {
+                    thread: "t-0123456789ab".into(),
+                    session: 1
+                }),
+                &AskCaller::Person
+            ),
+            "Asked for from the Agent's surface"
+        );
+    }
 
     #[test]
     fn dwell_threshold_is_strictly_half_a_second() {

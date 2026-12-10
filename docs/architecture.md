@@ -225,8 +225,10 @@ that takes no other program's word for who is asking.
 
 - **The root helper acts only on Fulcrum's word** ([ADR 0054][adr-0054]). It
   takes callers of the person's account alone. For an act that changes the
-  system it sends Fulcrum the exact act it will carry out, and runs it only
-  when Fulcrum answers yes with the same act, byte for byte. A no, a dropped
+  system it sends Fulcrum the exact act it will carry out, in the words its
+  ask shows: a title, a sentence, and rows ([ADR 0074][adr-0074]). It runs
+  the act only when Fulcrum answers yes with the same act, every word byte
+  for byte. A no, a dropped
   connection, or a mismatch runs nothing. Lever's word is never enough.
 - **Fulcrum draws every ask itself**, with text it shapes from system fonts
   root owns ([ADR 0055][adr-0055]), and answers no at once when it has none.
@@ -1280,3 +1282,4 @@ alone, `Base boots`. `CI passed` passes when the jobs a change needs do.
 [adr-0070]: adr/0070-the-crowbar-command-is-the-one-way-to-install-a-vendor-app-from-a-terminal.md
 [adr-0071]: adr/0071-bases-launcher-is-the-one-way-the-shell-and-lever-settings-reach-the-persons-settings.md
 [adr-0072]: adr/0072-the-labs-programs-are-installed-in-a-lab-image-alone.md
+[adr-0074]: adr/0074-the-root-helper-sends-an-act-in-its-own-words-and-every-ask-says-what-it-is.md
