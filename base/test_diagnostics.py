@@ -104,6 +104,8 @@ class KeepCore(unittest.TestCase):
         result = self.dump(b'core')
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.kept(), [])
+        self.assertIn('logger crowbaros-shell (process 42, user 1003) dumped core on signal 6; '
+                      'it could not be kept', self.said())
 
     def test_a_core_left_half_written_is_removed_by_the_next(self):
         self.cores.mkdir()
@@ -132,7 +134,7 @@ class KeepCore(unittest.TestCase):
         self.assertEqual(arguments, ['%P', '%u', '%s', '%t', '%e'])
         self.assertEqual(settings['fs.suid_dumpable'], '2')
         self.assertEqual(settings['kernel.panic'], '10')
-        self.assertEqual(settings['kernel.core_pipe_limit'], '4')
+        self.assertNotIn('kernel.core_pipe_limit', settings)
 
 
 class KeepPanicRecords(unittest.TestCase):
@@ -223,6 +225,13 @@ class KeepPanicRecords(unittest.TestCase):
         [kept] = self.records.iterdir()
         self.assertEqual([p.name for p in kept.iterdir()], ['dmesg-efi_pstore-1'])
         self.assertIn('left them in the firmware too', result.stdout)
+
+    def test_a_copy_cut_short_by_a_power_loss_is_cleared_by_the_next_boot(self):
+        (self.records / '20261201T000000Z.part').mkdir(parents=True)
+        (self.records / '20261201T000000Z.part' / 'dmesg-efi_pstore-1').write_text('half\n')
+        (self.pstore / 'dmesg-efi_pstore-1').write_text('Panic#1 Part1\n')
+        self.keep()
+        self.assertFalse([p for p in self.records.iterdir() if p.name.endswith('.part')])
 
     def test_a_clock_behind_never_prunes_the_panic_just_kept(self):
         tool(self.tools, 'date', 'echo 19700101T000000Z\n')

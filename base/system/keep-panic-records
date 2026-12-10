@@ -9,6 +9,7 @@ mountpoint -q "$PSTORE" || mount -t pstore -o nosuid,noexec,nodev pstore "$PSTOR
 set -- "$PSTORE"/*
 [ -e "$1" ] || exit 0
 install -d -o root -g "$READERS" -m 2750 "$RECORDS"
+find "$RECORDS" -mindepth 1 -maxdepth 1 -type d -name '*.part' -exec rm -rf -- {} +
 kept="$RECORDS/$(date -u +%Y%m%dT%H%M%SZ)"
 trap 'rm -rf -- "$kept.part"' EXIT
 mkdir -p "$kept.part"

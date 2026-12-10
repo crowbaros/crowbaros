@@ -295,7 +295,8 @@ the system's root, and says so.
 - **A crash.** `kernel.core_pattern` hands every core dump to
   `crowbar-keep-core` ([`system/keep-core`](system/keep-core)), run as root,
   which keeps its first 512 MiB for root alone, and says where it went in the
-  system's log. Dumps that come at once take turns, so the limits hold. Piped to a handler, a dump does not
+  system's log, or that it could not keep it. Dumps that come at once take
+  turns, so the limits hold. Piped to a handler, a dump does not
   wait on the program's own size limit, so every desktop service leaves one.
   When the same program left a core less than a minute before, it keeps none,
   so a service that crashes as it starts does not fill the disk.

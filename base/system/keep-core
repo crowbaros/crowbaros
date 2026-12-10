@@ -20,7 +20,7 @@ if [ -n "$(find "$CORES" -maxdepth 1 -name "core.$name.*" -mmin -1 | head -n 1)"
   say "$name (process $pid, user $uid) dumped core on signal $signal; not kept, as one of its cores is under a minute old"
   exit 0
 fi
-trap 'rm -f "$core.part"' EXIT
+trap 'rm -f "$core.part"; say "$name (process $pid, user $uid) dumped core on signal $signal; it could not be kept"' EXIT
 head -c "$LARGEST" > "$core.part"
 mv -f "$core.part" "$core"
 trap - EXIT
