@@ -419,7 +419,7 @@ fn full_state() -> AgentState {
             "came": true
         }, { "wait": "w-2", "thread": "t-2", "on": "window_opened", "what": "a window of foot" }])),
         ask_threads: vec!["t-3".into()],
-        yolo_mode: true,
+        yolo_mode: super::YoloMode::Until(1_765_310_400),
         root_allowances: vec!["t-1".into()],
         active_allowances: vec![
             ShareAllowance {
@@ -622,7 +622,8 @@ const FULL_VIEW: &str = concat!(
     r##""thread":"t-1","on":"time","what":"every morning","repeat":true,"held":"stop","##,
     r##""next":1700003600,"set":1700000000,"turns":2,"came":true},{"wait":"w-2","##,
     r##""thread":"t-2","on":"window_opened","what":"a window of foot","repeat":false,"##,
-    r##""set":0,"turns":0}],"ask_threads":["t-3"],"yolo_mode":true,"root_allowances":["t-1"],"##,
+    r##""set":0,"turns":0}],"ask_threads":["t-3"],"yolo_mode":{"until":1765310400},"##,
+    r##""root_allowances":["t-1"],"##,
     r##""active_allowances":[{"thread":"t-1","kind":"use_window","target":"0x2","##,
     r##""turn_only":true},{"thread":"t-2","kind":"clipboard"}],"active_uses":[{"thread":"t-1","##,
     r##""window":"0x2"}],"active_streams":[{"thread":"t-1","kind":"display","target":"DP-1"}],"##,

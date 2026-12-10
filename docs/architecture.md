@@ -641,7 +641,7 @@ it. Where no check does, a reviewer holds it.
     from that module. The names of the Secret Service on the bus are
     `crowbar_ipc::secret_service`, which Base and Lever share. The root
     helper, which links no Domain crate, spells
-    XBPS's tools, `/usr/bin/sv`, and the keyring daemon itself; the power
+    XBPS's tools, `/usr/bin/sv`, `visudo`, and the keyring daemon itself; the power
     programs (`/usr/bin/reboot`, `/usr/bin/poweroff`, `/usr/bin/zzz`) are
     named by `crowbar_ipc::root_helper::PowerAct::program`, which the root
     helper and the action catalog both use. Who spells an outside program and
@@ -1024,8 +1024,8 @@ the programs a crate starts is
   `xbps-install`, `xbps-remove`, and `/var/db/xbps` (`crowbar-actions` and
   `base/helpers`); `wpctl`, `pw-mon`, `net.connman.iwd`, and `org.bluez`
   (`crowbar-actions`); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
-  `/usr/bin/zzz` (`crowbar-ipc`, through `PowerAct::program`); `/usr/bin/sv`
-  and `/usr/bin/gnome-keyring-daemon` (`base/helpers`); and `org.a11y.Bus`
+  `/usr/bin/zzz` (`crowbar-ipc`, through `PowerAct::program`); `/usr/bin/sv`,
+  `visudo`, and `/usr/bin/gnome-keyring-daemon` (`base/helpers`); and `org.a11y.Bus`
   (`crowbar-protocol`, in `crowbar_protocol::buses`).
 - **Every program a crate starts has an owner.** Every program a crate starts
   by a string or constant is listed with its starters in `started_by`:

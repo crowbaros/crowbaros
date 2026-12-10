@@ -49,6 +49,7 @@ impl AssetSource for Assets {
             "clipboard" => include_bytes!("../assets/clipboard.svg"),
             "check" => include_bytes!("../assets/check.svg"),
             "wrap" => include_bytes!("../assets/wrap.svg"),
+            "shield" => include_bytes!("../assets/shield.svg"),
             "shield-off" => include_bytes!("../assets/shield-off.svg"),
             "shield-root" => include_bytes!("../assets/shield-root.svg"),
             "chevron-left" => include_bytes!("../assets/chevron-left.svg"),
@@ -172,6 +173,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", Close, Some("QuickSettings")),
         KeyBinding::new("escape", Close, Some("Calendar")),
         KeyBinding::new("escape", Close, Some("DockMenu")),
+        KeyBinding::new("escape", Close, Some("Yolo")),
         KeyBinding::new("left", PrevMonth, Some("Calendar")),
         KeyBinding::new("right", NextMonth, Some("Calendar")),
         KeyBinding::new("enter", Unlock, Some("Lock")),
@@ -198,6 +200,7 @@ mod key_tests {
             "QuickSettings",
             "Calendar",
             "DockMenu",
+            "Yolo",
         ] {
             let contexts = [KeyContext::parse(context).unwrap()];
             let closes = key_bindings().iter().any(|binding| {

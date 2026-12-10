@@ -1,7 +1,15 @@
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use super::*;
-use crate::{State, json::Value, log};
+use crate::{State, event_loop::TimerKey, json::Value, log};
+
+/// The longest Fulcrum waits before it looks at the wall clock again for a
+/// timed YOLO mode's deadline, so a suspend or a clock change cannot hold
+/// it on for long past its deadline.
+const YOLO_DEADLINE_CHECK: Duration = Duration::from_secs(60);
 
 impl State {
     /// Why an act as root from `caller` passes with no ask, if it does:
@@ -20,8 +28,10 @@ impl State {
     /// told of them.
     #[doc(hidden)]
     pub fn root_state(&self) -> RootState {
+        let yolo = self.shares.yolo().current();
         RootState {
-            yolo: self.shares.yolo_mode(),
+            yolo: yolo.is_on(),
+            until: yolo.until(),
             allowances: self.asks.root_allowances(),
         }
     }
@@ -57,14 +67,14 @@ impl State {
         Ok(())
     }
 
-    /// Raises Fulcrum's ask to turn YOLO mode on. Nothing happens while it is
-    /// on already, or while its ask is open.
-    pub(crate) fn raise_yolo_mode_ask(&mut self) -> Result<(), String> {
-        if self.shares.yolo_mode() || self.own_ask_open(|own| *own == OwnAsk::YoloMode) {
+    /// Raises Fulcrum's ask to turn YOLO mode on for `duration`. Nothing
+    /// happens while it is on already, or while its ask is open.
+    pub(crate) fn raise_yolo_mode_ask(&mut self, duration: YoloDuration) -> Result<(), String> {
+        if self.shares.yolo_mode() || self.own_ask_open(|own| matches!(own, OwnAsk::YoloMode(_))) {
             return Ok(());
         }
         log::info!("YOLO mode asks for the person's yes");
-        self.raise_own_ask(OwnAsk::YoloMode, OWN_YOLO_ID, YOLO_ACT.to_string())
+        self.raise_own_ask(OwnAsk::YoloMode(duration), OWN_YOLO_ID, yolo_act(duration))
     }
 
     /// Raises Fulcrum's ask to give `thread` a root allowance, while Lever is
@@ -97,11 +107,7 @@ impl State {
     /// on, and every waiting act it now lets through is answered `yes`.
     pub(super) fn own_ask_granted(&mut self, own: OwnAsk) {
         match own {
-            OwnAsk::YoloMode => {
-                log::info!("YOLO mode is on");
-                self.shares.set_yolo_mode(true);
-                self.answer_waiting_asks(|_| true, "yolo-mode");
-            }
+            OwnAsk::YoloMode(duration) => self.yolo_mode_granted(duration),
             OwnAsk::RootAllowance { thread, session } => {
                 if self.active_agent_session_id() != Some(session) {
                     log::warning!("gave no root allowance to {thread}: Lever restarted while its ask waited");
@@ -155,11 +161,16 @@ impl State {
         }
     }
 
-    /// Shell control op `ask_yolo_mode`: the person pressed YOLO mode's
-    /// switch on the Agent's surface.
-    pub(crate) fn control_ask_yolo_mode(&mut self) -> Result<(), String> {
-        self.check_ask_from_agents_surface()?;
-        self.raise_yolo_mode_ask()
+    /// Shell control op `ask_yolo_mode`: the person picked how long YOLO
+    /// mode lasts, with a press on the shell.
+    pub(crate) fn control_ask_yolo_mode(&mut self, request: &BTreeMap<String, Value>) -> Result<(), String> {
+        let duration = match request.get("duration") {
+            Some(Value::String(name)) => YoloDuration::named(name),
+            _ => None,
+        }
+        .ok_or("ask_yolo_mode names its duration: \"15-minutes\", \"1-hour\", \"1-day\", or \"until-off\"")?;
+        self.check_ask_from_shell()?;
+        self.raise_yolo_mode_ask(duration)
     }
 
     /// Shell control op `ask_root_allowance`: the person pressed a thread's
@@ -196,7 +207,146 @@ impl State {
         if !self.shares.has_recent_human_input(Instant::now()) {
             return Err("asking requires recent real human input on the Agent's surface".into());
         }
-        self.shares.clear_human_input();
+        self.shares.spend_human_input();
         Ok(())
+    }
+
+    /// The shell asks for YOLO mode only on the person's own press on one of
+    /// its surfaces, the bar's switch or its menu: each press is good for
+    /// one.
+    fn check_ask_from_shell(&mut self) -> Result<(), String> {
+        if self.locked() {
+            return Err("cannot ask while the desktop is locked".into());
+        }
+        if !self.shares.has_recent_human_input_on_shell(Instant::now()) {
+            return Err("asking for YOLO mode requires a recent real press on the shell".into());
+        }
+        self.shares.spend_human_input();
+        Ok(())
+    }
+
+    /// Turns YOLO mode on until it is turned off, or off, as the person's
+    /// word: the root helper that keeps its record is told to record it.
+    pub fn set_yolo_mode(&mut self, enabled: bool) {
+        self.yolo_word(if enabled { Yolo::On { until: None } } else { Yolo::Off });
+    }
+
+    /// Holds the wall clock YOLO mode's deadline is read against at the
+    /// Unix time `now`, or lets it run with `None`.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn set_wall_clock_for_tests(&mut self, now: Option<i64>) {
+        self.shares.yolo_mut().fix_clock(now);
+    }
+
+    /// Turns YOLO mode off, with one act and no yes.
+    pub(crate) fn yolo_mode_off(&mut self) {
+        if self.shares.yolo().held().is_on() {
+            log::info!("YOLO mode is off");
+        }
+        self.yolo_word(Yolo::Off);
+    }
+
+    /// The person said yes to YOLO mode for `duration`.
+    fn yolo_mode_granted(&mut self, duration: YoloDuration) {
+        let until = duration
+            .seconds()
+            .map(|seconds| self.shares.yolo().now().saturating_add(seconds));
+        match until {
+            Some(until) => log::info!("YOLO mode is on until {until}"),
+            None => log::info!("YOLO mode is on until it is turned off"),
+        }
+        self.yolo_word(Yolo::On { until });
+    }
+
+    /// YOLO mode is `to` by the person's word, or by its deadline, and the
+    /// root helper that keeps its record, if one is connected, is told.
+    fn yolo_word(&mut self, to: Yolo) {
+        if let Some(Some(keeper)) = self.shares.yolo_mut().word(to) {
+            self.tell_yolo_keeper(keeper, to);
+        }
+        self.yolo_changed();
+    }
+
+    /// The root helper's connection `conn` says what YOLO mode's record
+    /// holds, and keeps the record from now on.
+    pub(super) fn yolo_recorded(&mut self, conn: u64, record: Yolo) {
+        let was_on = self.shares.yolo().held().is_on();
+        match self.shares.yolo_mut().recorded(conn, record) {
+            Recorded::Adopted => {
+                let on = self.shares.yolo_mode();
+                if on != was_on {
+                    log::info!("YOLO mode is {}, as its record says", if on { "on" } else { "off" });
+                }
+                if on {
+                    self.withdraw_own_asks(|own| matches!(own, OwnAsk::YoloMode(_)));
+                }
+            }
+            Recorded::Refused => {
+                let on = self.shares.yolo_mode();
+                log::warning!(
+                    "the root helper could not record the person's word on YOLO mode: YOLO mode is {}, as its record says",
+                    if on { "on" } else { "off" }
+                );
+                if on {
+                    self.withdraw_own_asks(|own| matches!(own, OwnAsk::YoloMode(_)));
+                }
+            }
+            Recorded::Kept => {}
+            Recorded::Tell(word) => {
+                log::info!("the root helper is told to record YOLO mode as Fulcrum holds it");
+                self.tell_yolo_keeper(conn, word);
+            }
+        }
+        self.yolo_changed();
+    }
+
+    fn tell_yolo_keeper(&mut self, keeper: u64, word: Yolo) {
+        self.send_root_helper(keeper, &word.event());
+        if !self.flush_root_helper(keeper) {
+            self.close_root_helper(keeper);
+        }
+    }
+
+    /// YOLO mode may have changed. The Agent's input lets go of what only
+    /// YOLO mode let it use at the end of the turn.
+    fn yolo_changed(&mut self) {
+        if self.shares.yolo_mode() {
+            self.answer_waiting_asks(|_| true, "yolo-mode");
+        }
+        self.arm_yolo_deadline();
+    }
+
+    fn arm_yolo_deadline(&mut self) {
+        if let Some(timer) = self.shares.yolo_mut().take_deadline_timer() {
+            self.cancel_timer(timer);
+        }
+        let Some(until) = self.shares.yolo().held().until() else {
+            return;
+        };
+        let left = u64::try_from(until.saturating_sub(self.shares.yolo().now())).unwrap_or(0);
+        let wait = Duration::from_secs(left).min(YOLO_DEADLINE_CHECK);
+        let timer = self.set_timer(Instant::now() + wait, TimerKey::YoloDeadline);
+        self.shares.yolo_mut().set_deadline_timer(timer);
+    }
+
+    /// A timed YOLO mode's deadline may have come: it ends, and the root
+    /// helper that keeps its record is told.
+    pub(crate) fn yolo_deadline_timer(&mut self) {
+        if self
+            .shares
+            .yolo()
+            .deadline_timer()
+            .is_some_and(|timer| self.timer_is_set(timer))
+        {
+            return;
+        }
+        let yolo = self.shares.yolo();
+        if yolo.held().is_on() && !yolo.is_on() {
+            log::info!("YOLO mode is off: its time is up");
+            self.yolo_word(Yolo::Off);
+        } else {
+            self.arm_yolo_deadline();
+        }
     }
 }

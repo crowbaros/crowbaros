@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// The bar gallery's scenes, by name.
-pub(crate) const BAR_SCENES: [&str; 5] = ["plain", "agent-workspaces", "visiting", "menu", "themes"];
+pub(crate) const BAR_SCENES: [&str; 6] = ["plain", "agent-workspaces", "visiting", "menu", "themes", "yolo"];
 
 /// What the bar gallery shows: a scene, in a theme.
 pub(super) struct BarOptions {
@@ -181,6 +181,16 @@ pub(crate) fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
                     }],
                     active_streams: Vec::new(),
                     stopped: false,
+                })
+            });
+            apply_effects_from_app(&model, effects, cx);
+        }
+        if scene == "yolo" {
+            let effects = model.update(cx, |m, _| {
+                m.agent.handle_intent(AgentIntent::RootState {
+                    yolo: true,
+                    until: None,
+                    allowances: Vec::new(),
                 })
             });
             apply_effects_from_app(&model, effects, cx);

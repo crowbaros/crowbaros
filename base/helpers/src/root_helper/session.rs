@@ -200,10 +200,12 @@ fn handle_request(
     }
 }
 
-/// How the word for an act came: Fulcrum's answer, or the person's password.
+/// How the word for an act came: Fulcrum's answer, the person's password,
+/// or YOLO mode's record in place of the password.
 enum Word {
     Fulcrum(AskOutcome),
     Password(Taking),
+    Yolo,
 }
 
 /// Takes the person's password from the caller for `canonical`, checked
@@ -221,7 +223,9 @@ fn take_password_word(canonical: &str, backend: &dyn Backend, link: &mut CallerL
 /// through its restart, and never from a password. The person's comes from
 /// their password when they act from a login, a text console or SSH, and
 /// from Fulcrum's ask on the desktop, or from their password when Fulcrum is
-/// not there to ask (ADR 0054).
+/// not there to ask (ADR 0054). Where it would come from their password,
+/// it comes from YOLO mode instead while its record says it is on
+/// (ADR 0073).
 fn word_for(
     canonical: &str,
     op: &str,
@@ -233,7 +237,7 @@ fn word_for(
     // Never prompt for a password inside Lever's cgroup subtree, even if attributed as Person.
     let person = matches!(caller, CallerIdentity::Person) && link.outside_lever;
     if person && link.off_desktop {
-        return Word::Password(take_password_word(canonical, backend, link));
+        return password_or_yolo(canonical, backend, link);
     }
     let ask_once = || backend.ask_fulcrum(caller_closed, canonical, caller);
     let on_retry = |detail: &str| {
@@ -251,9 +255,17 @@ fn word_for(
     };
     match ask_fulcrum_waiting_for_thread(&ask_once, caller_closed, caller, on_retry) {
         AskOutcome::FulcrumUnavailable(detail) if person && !is_protocol_refusal(&detail) => {
-            Word::Password(take_password_word(canonical, backend, link))
+            password_or_yolo(canonical, backend, link)
         }
         outcome => Word::Fulcrum(outcome),
+    }
+}
+
+fn password_or_yolo(canonical: &str, backend: &dyn Backend, link: &mut CallerLink) -> Word {
+    if backend.yolo_on() {
+        Word::Yolo
+    } else {
+        Word::Password(take_password_word(canonical, backend, link))
     }
 }
 
@@ -283,10 +295,12 @@ fn execute_plan_behind_ask(
     let word = word_for(&canonical, &op, caller, caller_closed, backend, link);
     let taking = match &word {
         Word::Password(taking) => Some(*taking),
-        Word::Fulcrum(_) => None,
+        Word::Fulcrum(_) | Word::Yolo => None,
     };
+    let yolo = matches!(word, Word::Yolo);
     let (code, message, outcome) = match word {
         Word::Fulcrum(AskOutcome::Approved)
+        | Word::Yolo
         | Word::Password(Taking {
             word: PasswordWord::Right,
             ..
@@ -297,6 +311,7 @@ fn execute_plan_behind_ask(
                 Some(taking) if outcome == "ok" => taking.outcome(true),
                 Some(taking) if taking.wrong > 0 => format!("{outcome}:password:wrong={}", taking.wrong),
                 Some(_) => format!("{outcome}:password"),
+                None if yolo => format!("{outcome}:yolo-mode"),
                 None => outcome,
             };
             return (reply, op, outcome);

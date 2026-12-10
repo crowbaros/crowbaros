@@ -68,6 +68,7 @@ GROW
 
 install -D -m 755 "$REPO_ROOT/base/system/snapshot-mounts" "$R/usr/local/sbin/crowbar-snapshot-mounts"
 install -m 644 "$REPO_ROOT/base/system/04-crowbar-snapshots.sh" "$R/etc/runit/core-services/04-crowbar-snapshots.sh"
+install -m 644 "$REPO_ROOT/base/system/05-crowbar-yolo.sh" "$R/etc/runit/core-services/05-crowbar-yolo.sh"
 
 # Fixed UIDs (1000 compositor in _seatd, 1001 shell, $PERSON_UID person with socklog log access); tty2 getty disabled for compositor.
 ln -sfn /etc/sv/seatd "$SV/seatd"

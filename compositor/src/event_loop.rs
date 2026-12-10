@@ -151,6 +151,8 @@ pub enum TimerKey {
     TreeWait(u64),
     /// No thread has read a watched window's tree for a while.
     TreeIdle(u64),
+    /// A timed YOLO mode's deadline may have come (ADR 0073).
+    YoloDeadline,
     /// A thread's queue of virtual keyboard and pointer events may run again
     /// (`virtual_input/queue.rs`).
     VirtualInput(u64),

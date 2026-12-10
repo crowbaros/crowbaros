@@ -1,5 +1,6 @@
 {
   "event": "root",
   "yolo": true,
+  "until": 1765310400,
   "allowances": ["t-0123456789ab"]
 }

@@ -371,3 +371,68 @@ fn the_password_reaches_no_log_no_reply_and_not_fulcrum() {
     assert!(matches!(frames.last(), Some(RootReply::Ok { .. })), "{frames:?}");
     assert!(!leaks(&backend, &frames), "{frames:?} {:?}", backend.events());
 }
+
+#[test]
+fn while_yolo_mode_is_on_the_persons_act_off_the_desktop_takes_no_password() {
+    let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+    backend.logged_in = true;
+    backend.yolo_on = true;
+    let frames = at_terminal(&backend, person_cred(), install_request("tree", None), vec![]);
+    assert!(prompts(&frames).is_empty(), "{frames:?}");
+    assert!(backend.asked_as().is_empty(), "no ask on the local display");
+    assert!(matches!(frames.last(), Some(RootReply::Ok { .. })), "{frames:?}");
+    assert_eq!(backend.executed().len(), 1);
+    assert_eq!(backend.password_pauses.load(Ordering::Relaxed), 0);
+    assert_eq!(backend.events()[0].outcome, "ok:yolo-mode");
+
+    let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+    backend.logged_in = true;
+    backend.yolo_on = true;
+    backend.fail_on_act = Some(0);
+    let frames = at_terminal(&backend, person_cred(), install_request("tree", None), vec![]);
+    assert!(matches!(frames.last(), Some(RootReply::Error { .. })), "{frames:?}");
+    assert_eq!(backend.events()[0].outcome, "error:io-error:yolo-mode");
+}
+
+#[test]
+fn while_yolo_mode_is_on_and_fulcrum_is_away_the_persons_act_takes_no_password() {
+    let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+    backend.yolo_on = true;
+    backend.ask_outcome =
+        AskOutcome::FulcrumUnavailable("Fulcrum ask socket unavailable: No such file or directory".into());
+    let frames = at_terminal(&backend, person_cred(), install_request("tree", None), vec![]);
+    assert_eq!(backend.asked_as(), vec![CallerIdentity::Person]);
+    assert!(prompts(&frames).is_empty(), "{frames:?}");
+    assert!(matches!(frames.last(), Some(RootReply::Ok { .. })), "{frames:?}");
+    assert_eq!(backend.events()[0].outcome, "ok:yolo-mode");
+
+    let mut backend = FakeBackend::new("0::/user.slice/user-1003.slice\n");
+    backend.yolo_on = true;
+    backend.ask_outcome = AskOutcome::Refused;
+    let frames = at_terminal(&backend, person_cred(), install_request("tree", None), vec![]);
+    assert!(backend.executed().is_empty(), "a no at Fulcrum stays a no: {frames:?}");
+    assert_eq!(backend.events()[0].outcome, "refused:person_no");
+}
+
+#[test]
+fn yolo_mode_opens_nothing_for_a_thread_or_a_caller_inside_levers_subtree() {
+    let mut backend = FakeBackend::new("0::/crowbar-lever/threads/t-0123456789ab\n");
+    backend.logged_in = true;
+    backend.yolo_on = true;
+    backend.ask_outcome = AskOutcome::Refused;
+    let frames = at_terminal(&backend, thread_cred(), install_request("tree", None), vec![]);
+    assert!(prompts(&frames).is_empty(), "{frames:?}");
+    assert_eq!(backend.asked_as().len(), 1);
+    assert!(matches!(backend.asked_as()[0], CallerIdentity::Thread { .. }));
+    assert!(backend.executed().is_empty());
+    assert_eq!(backend.events()[0].outcome, "refused:person_no");
+
+    let mut backend = FakeBackend::new("0::/crowbar-lever/made-by-a-thread\n");
+    backend.logged_in = true;
+    backend.yolo_on = true;
+    backend.ask_outcome =
+        AskOutcome::FulcrumUnavailable("Fulcrum ask socket unavailable: No such file or directory".into());
+    let frames = at_terminal(&backend, person_cred(), install_request("tree", None), vec![]);
+    assert!(backend.executed().is_empty(), "{frames:?}");
+    assert_eq!(backend.events()[0].outcome, "refused:fulcrum_unavailable");
+}

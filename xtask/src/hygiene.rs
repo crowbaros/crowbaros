@@ -185,6 +185,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &[],
     },
     OutsideInterface {
+        name: "visudo",
+        spelled_by: &["base/helpers"],
+        started_by: &["base/helpers"],
+    },
+    OutsideInterface {
         name: "wpctl",
         spelled_by: &["libs/crowbar-actions"],
         started_by: &["apps/studio-settings", "base/launcher"],

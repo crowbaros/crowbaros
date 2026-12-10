@@ -8,7 +8,7 @@ use std::{io::Write, os::unix::net::UnixStream, sync::Mutex, time::Duration};
 use super::protocol::{
     Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, Frames, IncomingMessage, IncomingReply,
     ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload, SharesSnapshot, Snapshot, SnapshotPayload,
-    Target, deliver_compositor_event, frame,
+    Target, YoloDuration, deliver_compositor_event, frame,
 };
 use crate::channel::Sender;
 
@@ -332,8 +332,8 @@ impl Adapter for Compositor {
         self.request(&ControlRequest::ResumeAgent).map(drop)
     }
 
-    fn ask_yolo_mode(&self) -> Result<()> {
-        self.request(&ControlRequest::AskYoloMode).map(drop)
+    fn ask_yolo_mode(&self, duration: YoloDuration) -> Result<()> {
+        self.request(&ControlRequest::AskYoloMode { duration }).map(drop)
     }
 
     fn yolo_mode_off(&self) -> Result<()> {

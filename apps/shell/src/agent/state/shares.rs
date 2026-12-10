@@ -6,6 +6,34 @@ use super::super::types::{Mark, RequestView, RootSign, request_view, share_reque
 use super::AgentState;
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, ShareKind};
 
+/// Whether YOLO mode is on, and for how long, as Fulcrum holds it
+/// (ADR 0073).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum YoloMode {
+    #[default]
+    Off,
+    /// On until this time, in Unix seconds.
+    Until(u64),
+    UntilOff,
+}
+
+impl YoloMode {
+    /// YOLO mode as Fulcrum's `root` event says it: on or off, and the
+    /// deadline of a timed one.
+    pub(crate) fn of(on: bool, until: Option<u64>) -> Self {
+        match (on, until) {
+            (false, _) => YoloMode::Off,
+            (true, Some(until)) => YoloMode::Until(until),
+            (true, None) => YoloMode::UntilOff,
+        }
+    }
+
+    pub(crate) fn is_off(&self) -> bool {
+        *self == YoloMode::Off
+    }
+}
+
 impl AgentState {
     pub(crate) fn has_allowance(&self, thread: &str, kind: ShareKind, target: Option<&str>) -> bool {
         self.active_allowances
@@ -113,7 +141,7 @@ impl AgentState {
     }
 
     pub(crate) fn yolo_mode(&self) -> bool {
-        self.yolo_mode
+        !self.yolo_mode.is_off()
     }
 
     pub(crate) fn mark_highlighted(&self) -> bool {
@@ -128,9 +156,10 @@ impl AgentState {
         }
     }
 
-    /// Sets YOLO mode and the threads' root allowances as Fulcrum holds
-    /// them. Returns whether anything changed.
-    pub(crate) fn set_root_state(&mut self, yolo: bool, allowances: Vec<String>) -> bool {
+    /// Sets YOLO mode, when a timed YOLO mode ends, and the threads' root
+    /// allowances as Fulcrum holds them. Returns whether anything changed.
+    pub(crate) fn set_root_state(&mut self, yolo: bool, until: Option<u64>, allowances: Vec<String>) -> bool {
+        let yolo = YoloMode::of(yolo, until);
         let changed = self.yolo_mode != yolo || self.root_allowances != allowances;
         self.yolo_mode = yolo;
         self.root_allowances = allowances;
@@ -147,7 +176,7 @@ impl AgentState {
     /// What the mark shows of root, beside its state: YOLO mode, or that
     /// some thread holds a root allowance.
     pub(crate) fn root_sign(&self) -> Option<RootSign> {
-        if self.yolo_mode {
+        if self.yolo_mode() {
             Some(RootSign::Yolo)
         } else if !self.root_allowances.is_empty() {
             Some(RootSign::Allowance)

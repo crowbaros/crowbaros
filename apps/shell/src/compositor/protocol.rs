@@ -661,12 +661,50 @@ pub(crate) struct SharesSnapshot {
 }
 
 /// YOLO mode and the threads that hold a root allowance, as Fulcrum holds
-/// them in its memory (`root`, ADR 0054).
+/// them (`root`, ADR 0054 and ADR 0073).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RootState {
     pub(crate) yolo: bool,
+    /// When YOLO mode turned on for a time ends, in Unix seconds. `None`
+    /// while it is off, or on until the person turns it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) until: Option<u64>,
     #[serde(default)]
     pub(crate) allowances: Vec<String>,
+}
+
+/// How long YOLO mode stays on, as the person picks it when they turn it on
+/// (ADR 0073). Each is written on the control channel as
+/// [`YoloDuration::as_str`] gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(crate) enum YoloDuration {
+    #[serde(rename = "15-minutes")]
+    FifteenMinutes,
+    #[serde(rename = "1-hour")]
+    OneHour,
+    #[serde(rename = "1-day")]
+    OneDay,
+    #[serde(rename = "until-off")]
+    UntilOff,
+}
+
+impl YoloDuration {
+    /// Every duration, in the order the switch's menu offers them.
+    pub(crate) const ALL: [YoloDuration; 4] = [
+        YoloDuration::FifteenMinutes,
+        YoloDuration::OneHour,
+        YoloDuration::OneDay,
+        YoloDuration::UntilOff,
+    ];
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            YoloDuration::FifteenMinutes => "15-minutes",
+            YoloDuration::OneHour => "1-hour",
+            YoloDuration::OneDay => "1-day",
+            YoloDuration::UntilOff => "until-off",
+        }
+    }
 }
 
 fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -875,7 +913,9 @@ pub(super) enum ControlRequest<'a> {
     ListShares,
     StopAgent,
     ResumeAgent,
-    AskYoloMode,
+    AskYoloMode {
+        duration: YoloDuration,
+    },
     YoloModeOff,
     AskRootAllowance {
         thread: &'a str,
@@ -966,9 +1006,9 @@ pub(crate) trait Adapter: Send + Sync {
     fn list_shares(&self) -> Result<SharesSnapshot>;
     fn stop_agent(&self) -> Result<()>;
     fn resume_agent(&self) -> Result<()>;
-    /// Asks Fulcrum to raise its own ask to turn YOLO mode on, after the
-    /// person's press on the Agent's surface.
-    fn ask_yolo_mode(&self) -> Result<()>;
+    /// Asks Fulcrum to raise its own ask to turn YOLO mode on for
+    /// `duration`, after the person's pick in the bar.
+    fn ask_yolo_mode(&self, duration: YoloDuration) -> Result<()>;
     /// Turns YOLO mode off, with no ask.
     fn yolo_mode_off(&self) -> Result<()>;
     /// Asks Fulcrum to raise its own ask to give `thread` a root allowance.

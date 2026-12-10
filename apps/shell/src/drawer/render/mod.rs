@@ -561,7 +561,6 @@ impl Render for AgentSurface {
                 window,
                 cx,
             ))
-            .when_some(self.yolo_strip(&controller.state, p, cx), gpui::ParentElement::child)
             .child({
                 let frame = self.frame.clone();
                 div()

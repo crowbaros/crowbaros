@@ -1,9 +1,11 @@
 use super::super::fulcrum::{AskOutcome, ask_fulcrum_on_socket};
 use super::TempSocket;
+use super::yolo::{Linked, Rig, UNTIL, UNTIL_OFF_RULE, UNTIL_RULE, accept_link, next_request};
 use crowbar_ipc::frames::FramedStream;
-use crowbar_ipc::root_helper::{CallerIdentity, MAX_REQUEST_FRAME, PROTOCOL_VERSION};
+use crowbar_ipc::root_helper::{CallerIdentity, MAX_REQUEST_FRAME, PROTOCOL_VERSION, YoloMode};
 use serde_json::{Value, json};
 use std::os::unix::net::UnixListener;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 macro_rules! ask_contract {
@@ -141,4 +143,138 @@ fn an_ask_whose_caller_went_is_cancelled_as_fulcrums_ask_contract_writes() {
     };
     assert_eq!(cancel["id"], ask["id"]);
     assert_eq!(with_id(cancel.clone(), &persons["id"]), ask_contract!("cancel.request"));
+}
+
+#[test]
+fn the_root_helper_tells_fulcrum_its_record_as_fulcrums_yolo_contract_writes() {
+    for (placed, request) in [
+        (None, ask_contract!("yolo.off.request")),
+        (
+            Some(YoloMode::Timed { until: UNTIL }),
+            ask_contract!("yolo.timed.request"),
+        ),
+        (Some(YoloMode::UntilOff), ask_contract!("yolo.until-off.request")),
+    ] {
+        let rig = Rig::new();
+        let record = rig.record();
+        if let Some(mode) = placed {
+            record.set(mode, UNTIL - 3600).unwrap();
+        }
+        let socket = TempSocket::new("yolo-told");
+        let listener = UnixListener::bind(&socket.0).unwrap();
+        let _link = Linked::start(&socket.0, record, UNTIL - 3600, &rig.logs);
+
+        let mut fulcrum = accept_link(&listener);
+
+        assert_eq!(next_request(&mut fulcrum), request);
+        fulcrum.write_frame(&ask_contract!("yolo.reply")).unwrap();
+    }
+}
+
+#[test]
+fn each_yolo_event_of_fulcrums_contract_is_recorded_and_the_record_told_back() {
+    let rig = Rig::new();
+    let socket = TempSocket::new("yolo-events");
+    let listener = UnixListener::bind(&socket.0).unwrap();
+    let _link = Linked::start(&socket.0, rig.record(), UNTIL - 3600, &rig.logs);
+    let mut fulcrum = accept_link(&listener);
+    assert_eq!(next_request(&mut fulcrum), ask_contract!("yolo.off.request"));
+
+    for (event, request, rule) in [
+        (
+            ask_contract!("yolo.timed.event"),
+            ask_contract!("yolo.timed.request"),
+            Some(UNTIL_RULE),
+        ),
+        (
+            ask_contract!("yolo.until-off.event"),
+            ask_contract!("yolo.until-off.request"),
+            Some(UNTIL_OFF_RULE),
+        ),
+        (ask_contract!("yolo.off.event"), ask_contract!("yolo.off.request"), None),
+    ] {
+        fulcrum.write_frame(&event).unwrap();
+
+        assert_eq!(next_request(&mut fulcrum), request, "{event}");
+        assert_eq!(rig.text().as_deref(), rule, "{event}");
+        fulcrum.write_frame(&ask_contract!("yolo.reply")).unwrap();
+    }
+}
+
+#[test]
+fn a_yolo_event_the_record_refuses_changes_nothing_and_fulcrum_is_told_the_record() {
+    let rig = Rig::new();
+    let socket = TempSocket::new("yolo-refused");
+    let listener = UnixListener::bind(&socket.0).unwrap();
+    let _link = Linked::start(&socket.0, rig.record(), UNTIL - 3 * 24 * 3600, &rig.logs);
+    let mut fulcrum = accept_link(&listener);
+    assert_eq!(next_request(&mut fulcrum), ask_contract!("yolo.off.request"));
+
+    fulcrum.write_frame(&ask_contract!("yolo.timed.event")).unwrap();
+    assert_eq!(next_request(&mut fulcrum), ask_contract!("yolo.off.request"));
+    fulcrum
+        .write_frame(&json!({ "event": "yolo", "state": "off", "until": UNTIL }))
+        .unwrap();
+    assert_eq!(next_request(&mut fulcrum), ask_contract!("yolo.off.request"));
+
+    assert_eq!(rig.text(), None);
+    let logs = rig.logs();
+    assert_eq!(
+        logs.iter()
+            .filter(|line| line.contains("op=yolo.set outcome=refused"))
+            .count(),
+        2,
+        "{logs:?}"
+    );
+}
+
+#[test]
+fn a_timed_rule_is_removed_at_its_deadline_with_nothing_sent_and_fulcrums_off_is_answered_off() {
+    let rig = Rig::new();
+    let record = rig.record();
+    record.set(YoloMode::Timed { until: UNTIL }, UNTIL - 60).unwrap();
+    let socket = TempSocket::new("yolo-deadline");
+    let listener = UnixListener::bind(&socket.0).unwrap();
+    let link = Linked::start(&socket.0, record, UNTIL - 60, &rig.logs);
+    let mut fulcrum = accept_link(&listener);
+    assert_eq!(next_request(&mut fulcrum), ask_contract!("yolo.timed.request"));
+
+    link.clock.store(UNTIL, Ordering::Relaxed);
+
+    let until = Instant::now() + Duration::from_secs(2);
+    while rig.text().is_some() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(rig.text(), None);
+    let unasked = fulcrum.read_frame_before::<Value>(Instant::now() + Duration::from_millis(200));
+    assert!(unasked.is_err(), "nothing is sent at the deadline: {unasked:?}");
+
+    fulcrum.write_frame(&ask_contract!("yolo.off.event")).unwrap();
+    assert_eq!(next_request(&mut fulcrum), ask_contract!("yolo.off.request"));
+    let unasked = fulcrum.read_frame_before::<Value>(Instant::now() + Duration::from_millis(200));
+    assert!(unasked.is_err(), "one record answers the event: {unasked:?}");
+}
+
+#[test]
+fn the_link_waits_for_fulcrum_and_connects_again_when_it_goes() {
+    let rig = Rig::new();
+    let record = rig.record();
+    record.set(YoloMode::UntilOff, UNTIL).unwrap();
+    let socket = TempSocket::new("yolo-again");
+    let _link = Linked::start(&socket.0, record, UNTIL, &rig.logs);
+    std::thread::sleep(Duration::from_millis(150));
+    let listener = UnixListener::bind(&socket.0).unwrap();
+
+    let mut fulcrum = accept_link(&listener);
+    assert_eq!(next_request(&mut fulcrum), ask_contract!("yolo.until-off.request"));
+    drop(fulcrum);
+
+    let mut fulcrum = accept_link(&listener);
+    assert_eq!(next_request(&mut fulcrum), ask_contract!("yolo.until-off.request"));
+    let downs = rig
+        .logs()
+        .iter()
+        .filter(|line| line.contains("outcome=down detail=connect_failed"))
+        .count();
+    assert_eq!(downs, 1, "a long wait for Fulcrum leaves one line: {:?}", rig.logs());
 }

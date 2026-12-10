@@ -31,6 +31,12 @@
 //! SSH, as its login user ID says, or when Fulcrum is not there, the helper
 //! asks the caller for the person's password and checks it with libcrypt
 //! against `/etc/shadow`. No ask appears on the local display for it.
+//!
+//! YOLO mode's record is a sudoers rule the root helper alone writes
+//! (ADR 0073, [`yolo`]). A link thread holds a connection open to Fulcrum's
+//! ask socket and keeps Fulcrum and the record agreed ([`yolo_link`]). While
+//! the record says YOLO mode is on, the person's own act that would take
+//! their password takes none.
 
 mod acts;
 mod exec;
@@ -38,6 +44,8 @@ mod fulcrum;
 mod session;
 #[cfg(test)]
 mod tests;
+mod yolo;
+mod yolo_link;
 
 use crate::root_password;
 use crate::snapshots;
@@ -60,14 +68,19 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
+use yolo::YoloRecord;
+use yolo_link::YoloLink;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONCURRENT_CONNECTIONS: usize = 16;
 const MAX_THREAD_ACTS: usize = MAX_CONCURRENT_CONNECTIONS / 2;
 const MAX_FULCRUM_ACT_BYTES: usize = 128 * 1024;
+/// YOLO mode's record: the sudoers rule the root helper writes (ADR 0073).
+const DEFAULT_YOLO_RULE: &str = "/etc/sudoers.d/90-crowbaros-yolo";
+const YOLO_LINK_RETRY: Duration = Duration::from_secs(1);
 
 /// Parsed CLI configuration for `crowbar-root-helper`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +90,7 @@ struct Config {
     cgroup_dir: PathBuf,
     lever_subtree: String,
     fulcrum_socket: PathBuf,
+    yolo_rule: PathBuf,
 }
 
 impl Default for Config {
@@ -87,12 +101,13 @@ impl Default for Config {
             cgroup_dir: PathBuf::from(DEFAULT_LEVER_CGROUP_DIR),
             lever_subtree: DEFAULT_LEVER_CGROUP_PATH.to_string(),
             fulcrum_socket: PathBuf::from(DEFAULT_FULCRUM_ASK_SOCKET),
+            yolo_rule: PathBuf::from(DEFAULT_YOLO_RULE),
         }
     }
 }
 
-/// Parses optional `--socket`, `--person-uid`, `--cgroup-dir`, and
-/// `--fulcrum-socket` flags.
+/// Parses optional `--socket`, `--person-uid`, `--cgroup-dir`,
+/// `--fulcrum-socket`, and `--yolo-rule` flags.
 fn parse_args(args: &[String]) -> Result<Config, String> {
     let mut cfg = Config::default();
     let mut i = 0;
@@ -136,9 +151,16 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 }
                 cfg.fulcrum_socket = PathBuf::from(val);
             }
+            "--yolo-rule" => {
+                let val = next(&mut i)?;
+                if val.is_empty() || Path::new(val).file_name().is_none() {
+                    return Err("--yolo-rule must name a file".into());
+                }
+                cfg.yolo_rule = PathBuf::from(val);
+            }
             other => {
                 return Err(format!(
-                    "unknown argument '{other}'; usage: crowbar-root-helper [--socket PATH] [--person-uid UID] [--cgroup-dir PATH] [--fulcrum-socket PATH]"
+                    "unknown argument '{other}'; usage: crowbar-root-helper [--socket PATH] [--person-uid UID] [--cgroup-dir PATH] [--fulcrum-socket PATH] [--yolo-rule PATH]"
                 ));
             }
         }
@@ -170,6 +192,8 @@ trait Backend: Send + Sync {
     fn person_password_matches(&self, password: &[u8]) -> bool;
     /// The wait after a wrong password.
     fn wrong_password_pause(&self);
+    /// Whether YOLO mode's record says it is on now (ADR 0073).
+    fn yolo_on(&self) -> bool;
     /// Whether `<cgroup-dir>/threads` exists on disk (thread cgroups active).
     fn threads_dir_exists(&self) -> bool;
     /// Lists read-only system snapshots.
@@ -205,6 +229,7 @@ struct SystemBackend {
     cgroup_dir: PathBuf,
     lever_subtree: String,
     fulcrum_socket: PathBuf,
+    yolo: Arc<YoloRecord>,
 }
 
 impl Backend for SystemBackend {
@@ -227,6 +252,10 @@ impl Backend for SystemBackend {
 
     fn wrong_password_pause(&self) {
         std::thread::sleep(root_password::WRONG_PAUSE);
+    }
+
+    fn yolo_on(&self) -> bool {
+        self.yolo.is_on(yolo::unix_now())
     }
 
     fn threads_dir_exists(&self) -> bool {
@@ -322,7 +351,30 @@ impl<C: Deref<Target = AtomicUsize>> Drop for AtomicSlot<C> {
     }
 }
 
-/// `crowbar-root-helper [--socket PATH] [--person-uid UID] [--cgroup-dir PATH] [--fulcrum-socket PATH]`.
+fn log_yolo(line: &str) {
+    println!("ROOT_HELPER caller=none {line}");
+}
+
+/// Starts the thread that keeps YOLO mode's link to Fulcrum for as long as
+/// the root helper runs.
+fn start_yolo_link(fulcrum_socket: PathBuf, record: Arc<YoloRecord>) -> Result<(), String> {
+    let link = YoloLink {
+        fulcrum_socket,
+        record,
+        now: Box::new(yolo::unix_now),
+        poll: YOLO_LINK_RETRY,
+        retry: YOLO_LINK_RETRY,
+        log: Box::new(log_yolo),
+    };
+    static NEVER: AtomicBool = AtomicBool::new(false);
+    std::thread::Builder::new()
+        .name("root-helper-yolo".into())
+        .spawn(move || link.keep(&NEVER))
+        .map(drop)
+        .map_err(|err| format!("could not start YOLO mode's link to Fulcrum: {err}"))
+}
+
+/// `crowbar-root-helper [--socket PATH] [--person-uid UID] [--cgroup-dir PATH] [--fulcrum-socket PATH] [--yolo-rule PATH]`.
 pub(crate) fn main(args: &[String]) -> Result<(), String> {
     let cfg = parse_args(args)?;
     let person = sys::require(
@@ -330,19 +382,29 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
         &format!("for person UID {}", cfg.person_uid),
     )?;
     let listener = sys::listen_as(&cfg.socket, sys::uid(), person.gid).map_err(|e| e.to_string())?;
+    let yolo = Arc::new(YoloRecord::new(
+        cfg.yolo_rule.clone(),
+        person.name.clone(),
+        (0, 0),
+        Box::new(yolo::visudo_check),
+        Box::new(log_yolo),
+    ));
+    start_yolo_link(cfg.fulcrum_socket.clone(), Arc::clone(&yolo))?;
     let backend: Arc<dyn Backend> = Arc::new(SystemBackend {
         thread_acts: AtomicUsize::new(0),
         person_account: person.name.clone(),
         cgroup_dir: cfg.cgroup_dir,
         lever_subtree: cfg.lever_subtree,
         fulcrum_socket: cfg.fulcrum_socket.clone(),
+        yolo,
     });
     let active = Arc::new(AtomicUsize::new(0));
     println!(
-        "ROOT_HELPER listening socket={} person_uid={} fulcrum_socket={}",
+        "ROOT_HELPER listening socket={} person_uid={} fulcrum_socket={} yolo_rule={}",
         cfg.socket.display(),
         cfg.person_uid,
-        cfg.fulcrum_socket.display()
+        cfg.fulcrum_socket.display(),
+        cfg.yolo_rule.display()
     );
     loop {
         let Ok((stream, _)) = listener.accept() else {

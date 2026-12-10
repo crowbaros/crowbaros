@@ -171,9 +171,19 @@ pub(crate) struct AgentInput {
     /// The virtual keyboard keymap each client's `wl_keyboard`s were last
     /// sent. A client with no entry has the person's keymap.
     client_keymap: HashMap<ClientId, Arc<SealedKeymap>>,
+    /// Whether YOLO mode was on when the Agent's input last looked.
+    yolo_seen: bool,
 }
 
 impl AgentInput {
+    /// Notes whether YOLO mode is `on`, and says whether it went off since
+    /// the last look.
+    pub(crate) fn yolo_went_off(&mut self, on: bool) -> bool {
+        let went_off = self.yolo_seen && !on;
+        self.yolo_seen = on;
+        went_off
+    }
+
     pub(crate) fn record_serial(&mut self, serial: u32, thread: &str) {
         if self.agent_serials.len() >= MAX_AGENT_SERIALS {
             self.agent_serials.pop_front();

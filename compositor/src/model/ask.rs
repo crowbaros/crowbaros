@@ -14,6 +14,7 @@ use crate::{
     geometry::Rect,
     image::Image,
     log,
+    model::yolo::YoloDuration,
     text::TrustedFonts,
 };
 
@@ -43,14 +44,12 @@ pub(crate) enum AskButton {
 /// to no connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OwnAsk {
-    YoloMode,
+    /// YOLO mode, for as long as the person picked.
+    YoloMode(YoloDuration),
     /// A root allowance for the thread, asked while Lever's connection
     /// `session` was the one Fulcrum had. A yes after Lever restarted gives
     /// nothing.
-    RootAllowance {
-        thread: String,
-        session: u64,
-    },
+    RootAllowance { thread: String, session: u64 },
 }
 
 /// The thread's root allowances and YOLO mode, as the shell is told of them.
@@ -58,6 +57,8 @@ pub(crate) enum OwnAsk {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RootState {
     pub yolo: bool,
+    /// When a timed YOLO mode ends, in Unix seconds.
+    pub until: Option<i64>,
     pub allowances: Vec<String>,
 }
 

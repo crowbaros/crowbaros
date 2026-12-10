@@ -374,6 +374,7 @@ impl State {
 
     pub(super) fn close_root_helper(&mut self, id: u64) {
         self.asks.close_connection(&mut self.event_loop, id);
+        self.shares.yolo_mut().connection_gone(id);
         if self.asks.shows_ask_from(id) {
             self.dismiss_active_ask();
         }

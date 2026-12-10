@@ -609,13 +609,25 @@ fn shares_changed_parses_allowances_turn_uses_active_uses_and_active_streams() {
 }
 
 #[test]
-fn root_event_says_whether_yolo_mode_is_on_and_which_threads_hold_a_root_allowance() {
+fn root_event_says_whether_yolo_mode_is_on_until_when_and_which_threads_hold_a_root_allowance() {
     match shell_event(&serde_json::json!({"event": "root", "yolo": true, "allowances": ["t-1"]})) {
         Some(Event::RootState(root)) => assert_eq!(
             root,
             RootState {
                 yolo: true,
+                until: None,
                 allowances: vec!["t-1".into()]
+            }
+        ),
+        other => panic!("expected Event::RootState, got {other:?}"),
+    }
+    match shell_event(&serde_json::json!({"event": "root", "yolo": true, "until": 1_765_310_400, "allowances": []})) {
+        Some(Event::RootState(root)) => assert_eq!(
+            root,
+            RootState {
+                yolo: true,
+                until: Some(1_765_310_400),
+                allowances: Vec::new()
             }
         ),
         other => panic!("expected Event::RootState, got {other:?}"),
@@ -743,7 +755,9 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
         let _ = compositor.list_shares();
         compositor.stop_agent().unwrap();
         compositor.resume_agent().unwrap();
-        compositor.ask_yolo_mode().unwrap();
+        for duration in YoloDuration::ALL {
+            compositor.ask_yolo_mode(duration).unwrap();
+        }
         compositor.yolo_mode_off().unwrap();
         compositor.ask_root_allowance("t-1").unwrap();
         compositor.end_root_allowance("t-1").unwrap();
@@ -806,7 +820,10 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
             r#"{"op":"list_shares"}"#,
             r#"{"op":"stop_agent"}"#,
             r#"{"op":"resume_agent"}"#,
-            r#"{"op":"ask_yolo_mode"}"#,
+            r#"{"op":"ask_yolo_mode","duration":"15-minutes"}"#,
+            r#"{"op":"ask_yolo_mode","duration":"1-hour"}"#,
+            r#"{"op":"ask_yolo_mode","duration":"1-day"}"#,
+            r#"{"op":"ask_yolo_mode","duration":"until-off"}"#,
             r#"{"op":"yolo_mode_off"}"#,
             r#"{"op":"ask_root_allowance","thread":"t-1"}"#,
             r#"{"op":"end_root_allowance","thread":"t-1"}"#,
@@ -1041,6 +1058,7 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
             "root.event.json",
             Event::RootState(RootState {
                 yolo: true,
+                until: Some(1_765_310_400),
                 allowances: vec!["t-0123456789ab".into()],
             }),
         ),
@@ -1167,7 +1185,7 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
             c.ask_root_allowance("t-0123456789ab").map(|()| String::new())
         }),
         ("ask_yolo_mode.reply.json", |c| {
-            c.ask_yolo_mode().map(|()| String::new())
+            c.ask_yolo_mode(YoloDuration::OneHour).map(|()| String::new())
         }),
         ("bind_share.reply.json", |c| {
             c.bind_share("pending:1", "t-1").map(|()| String::new())
@@ -1342,6 +1360,14 @@ fn every_event_handles_missing_and_wrong_type_fields_with_its_exact_leniency() {
         ("root wrong yolo", r#"{"event":"root","yolo":"yes","allowances":[]}"#),
         ("root null yolo", r#"{"event":"root","yolo":null,"allowances":[]}"#),
         (
+            "root wrong until",
+            r#"{"event":"root","yolo":true,"until":"soon","allowances":[]}"#,
+        ),
+        (
+            "root negative until",
+            r#"{"event":"root","yolo":true,"until":-1,"allowances":[]}"#,
+        ),
+        (
             "root null allowances",
             r#"{"event":"root","yolo":true,"allowances":null}"#,
         ),
@@ -1460,6 +1486,7 @@ fn every_event_handles_missing_and_wrong_type_fields_with_its_exact_leniency() {
             r#"{"event":"root","yolo":true}"#,
             Event::RootState(RootState {
                 yolo: true,
+                until: None,
                 allowances: Vec::new(),
             }),
         ),

@@ -6,6 +6,7 @@ use serde::Serialize;
 mod events;
 mod models;
 mod shares;
+pub(crate) use shares::YoloMode;
 #[cfg(test)]
 mod snapshot_tests;
 #[cfg(test)]
@@ -147,9 +148,10 @@ pub(crate) struct AgentState {
     /// from Fulcrum's `asks` event. Fulcrum draws each; the mark shows them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ask_threads: Vec<String>,
-    /// Whether YOLO mode is on, from Fulcrum's `root` event (ADR 0054).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    yolo_mode: bool,
+    /// Whether YOLO mode is on, and until when, from Fulcrum's `root` event
+    /// (ADR 0054, ADR 0073).
+    #[serde(default, skip_serializing_if = "YoloMode::is_off")]
+    yolo_mode: YoloMode,
     /// The threads that hold a root allowance, from Fulcrum's `root` event.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     root_allowances: Vec<String>,

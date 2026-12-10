@@ -13,4 +13,5 @@ exec /usr/local/bin/crowbar-root-helper \
   --socket /run/crowbar-root-helper/socket \
   --person-uid "$PERSON_UID" \
   --cgroup-dir /sys/fs/cgroup/crowbar-lever \
-  --fulcrum-socket /run/crowbar-trusted/root-helper/compositor
+  --fulcrum-socket /run/crowbar-trusted/root-helper/compositor \
+  --yolo-rule /etc/sudoers.d/90-crowbaros-yolo

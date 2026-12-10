@@ -20,7 +20,7 @@ pub(crate) use controller::{
     AgentController, AgentEffect, AgentIntent, AgentRenderSnapshot, ClipboardShareMode, CopyWhat, FocusTarget,
     PendingAskKind, PendingAskSnapshot, PendingQuestionSnapshot, QuoteSource, QuoteTarget, RootOp, ShareGrant,
     ShareMenuKind, ShareScope, StagedImage, StagedQuote, ThreadAction, UnsentThreadDraft, VisualShareMode,
-    VisualShareTarget, WINDOW_APP_ID, display_folder_path, join_project_place, validate_project_form,
+    VisualShareTarget, WINDOW_APP_ID, YoloDuration, display_folder_path, join_project_place, validate_project_form,
 };
 pub(crate) use state::AgentState;
 pub(crate) use transport::{CommandSender, start_from_env};

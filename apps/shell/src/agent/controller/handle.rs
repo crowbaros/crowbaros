@@ -443,8 +443,12 @@ impl AgentController {
                     }
                 }
             }
-            AgentIntent::RootState { yolo, allowances } => {
-                if self.state.set_root_state(yolo, allowances) {
+            AgentIntent::RootState {
+                yolo,
+                until,
+                allowances,
+            } => {
+                if self.state.set_root_state(yolo, until, allowances) {
                     effects.push(AgentEffect::SyncMarkOverlay);
                     effects.push(AgentEffect::NotifyMarkOverlay);
                     effects.push(AgentEffect::RefreshWindows);
@@ -453,12 +457,11 @@ impl AgentController {
                     }
                 }
             }
-            AgentIntent::SwitchYoloMode(on) => {
-                effects.push(AgentEffect::Root(if on {
-                    RootOp::AskYoloMode
-                } else {
-                    RootOp::YoloModeOff
-                }));
+            AgentIntent::AskYoloMode(duration) => {
+                effects.push(AgentEffect::Root(RootOp::AskYoloMode(duration)));
+            }
+            AgentIntent::YoloModeOff => {
+                effects.push(AgentEffect::Root(RootOp::YoloModeOff));
             }
             AgentIntent::SwitchRootAllowance(on) => {
                 if let Some(thread) = self.state.thread().map(str::to_string) {

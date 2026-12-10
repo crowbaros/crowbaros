@@ -43,3 +43,4 @@ pub(crate) mod wlr_toplevels;
 pub(crate) mod workspaces;
 pub(crate) mod xdg;
 pub(crate) mod xdg_foreign;
+pub(crate) mod yolo;

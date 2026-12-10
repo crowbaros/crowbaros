@@ -22,7 +22,7 @@ use protocol::shell_event;
 pub(crate) use protocol::{
     AGENT_WORKSPACE, ActiveCaptureStream, ActiveWindowUse, Adapter, Client, Event, Kind, MediaKey, QuoteGesture,
     Request, RootState, ShareAllowance, ShareKind, ShareScope, ShareTake, SharesGrantRequest, SharesSnapshot, Snapshot,
-    Summon, Target,
+    Summon, Target, YoloDuration,
 };
 
 #[cfg(test)]

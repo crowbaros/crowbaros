@@ -344,6 +344,13 @@ says. Nothing in the desktop runs as root to start an app.
   the same `crowbar` commands take the person's password. There, `reboot`
   and `poweroff` in `/usr/local/bin` run Void's own through `sudo`, which
   takes it too.
+- YOLO mode is the one exception ([ADR 0073](../docs/adr/0073-yolo-mode-grants-passwordless-sudo-for-a-time-or-until-turned-off.md)).
+  While the person has it on, the root helper keeps
+  `/etc/sudoers.d/90-crowbaros-yolo`, root's and `0440`, which gives them
+  `sudo` with no password, until the deadline they picked (sudo's own
+  `NOTAFTER`) or until they turn it off. Base ships no such rule, and a boot
+  removes a timed one before any service starts
+  (`system/05-crowbar-yolo.sh`, a runit core service).
 - `crowbar-ctrl-alt-del` is a root service. The
   compositor reads the keyboard itself, so the kernel never sees
   Ctrl+Alt+Del. The compositor says it at a socket only its group may reach,
@@ -372,6 +379,9 @@ says. Nothing in the desktop runs as root to start an app.
   or with Fulcrum away, takes their password at the terminal instead, checked
   against `/etc/shadow`, three tries at most; a thread's never does
   ([its README](helpers/README.md#the-root-helper-crowbar-root-helper)).
+  While YOLO mode's rule says it is on, that act takes no password. The root
+  helper writes and removes the rule, and holds a connection open to
+  Fulcrum's ask socket so the two agree on YOLO mode.
 - The person's secret store is `gnome-keyring`, with `libsecret` and its
   `secret-tool`
   ([ADR 0041](../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)),
