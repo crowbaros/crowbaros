@@ -4,6 +4,7 @@
 //! same bus, compositor socket, and locale as one the other starts.
 
 use crate::account::Account;
+use crate::graphics_drivers::driver_environment;
 use crowbar_ipc::settings_bridge;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -72,7 +73,9 @@ pub fn app_path(person: &Account) -> String {
 
 /// What a login gives the person, and what the desktop adds, with the
 /// session bus the launcher keeps for them, and what tells an app to offer
-/// the tree of its controls on the accessibility bus.
+/// the tree of its controls on the accessibility bus, and, on a machine with
+/// no NVIDIA display device, what keeps NVIDIA's driver out of the app
+/// ([`driver_environment`]).
 ///
 /// It sets no `BROWSER`: programs that read it open links there instead of
 /// the person's default browser, and `xdg-settings` refuses to change the
@@ -109,6 +112,7 @@ pub fn app_environment(person: &Account, locale: &str) -> Vec<(String, String)> 
             .map(|(name, value)| (name, value.to_string())),
     )
     .map(|(name, value)| (name.to_string(), value))
+    .chain(driver_environment())
     .collect()
 }
 
@@ -202,6 +206,14 @@ mod tests {
                 .iter()
                 .any(|(name, _)| name == "NO_AT_BRIDGE" || name == "GTK_A11Y")
         );
+    }
+
+    #[test]
+    fn an_app_is_kept_from_nvidias_driver_where_the_machine_has_no_nvidia_display() {
+        let apps = app_environment(&person(Path::new("/home/alex")), "C.UTF-8");
+        for pair in driver_environment() {
+            assert!(apps.contains(&pair), "{pair:?} is missing from {apps:?}");
+        }
     }
 
     #[test]
