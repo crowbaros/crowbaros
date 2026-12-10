@@ -192,8 +192,8 @@ fn asked_for(own: Option<&OwnAsk>, caller: &AskCaller, title: Option<&str>) -> S
 }
 
 /// The longest thread title Fulcrum takes, in characters: the longest
-/// Lever writes.
-const MAX_THREAD_TITLE_CHARS: usize = 80;
+/// Lever takes, which is a person's own name for a thread.
+const MAX_THREAD_TITLE_CHARS: usize = 200;
 
 /// A thread's title as the card sets it: its runs of white space made one
 /// space, its curly double quotes made straight, so only the card's own

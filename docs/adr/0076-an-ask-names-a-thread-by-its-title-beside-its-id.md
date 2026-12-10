@@ -5,7 +5,7 @@
 These are the facts as read on `main` at `815035fb`.
 
 - **An ask names a thread by its ID.** The line beneath the title of a thread's ask reads "Asked for by the Agent, in thread t-5c1a2e7b9d04", and a root allowance's title reads "Let thread t-5c1a2e7b9d04 act as root". The root helper learns the ID from the control group the caller runs in.
-- **The person knows a thread by its title.** A Model writes each thread's title (`lever/src/service/titles.rs`, at most 80 characters), and the shell's thread list shows each thread by it.
+- **The person knows a thread by its title.** A Model writes each thread's title (`lever/src/service/titles.rs`, at most 80 characters), a person may rename a thread with up to 200, and the shell's thread list shows each thread by its title.
 - **Fulcrum knows no thread's title.** The shell holds the thread list, and its control channel carries nothing of titles.
 
 ## The decision
@@ -13,7 +13,7 @@ These are the facts as read on `main` at `815035fb`.
 - **An ask names a thread by its title and its ID**: "Asked for by the Agent, in thread “Set up the printer” · t-5c1a2e7b9d04". The title is in curly quotes and the sans face, and the ID follows in monospace. A thread with no title yet is named by its ID alone, as before.
 - **A root allowance's title names the thread by its title**: "Let thread “Set up the printer” act as root". Its sentence keeps the ID: "While it is on, thread t-5c1a2e7b9d04 acts as root with no ask."
 - **The shell tells Fulcrum a thread's title** over its control channel, with `thread_title`: for each thread whose ask waits, again when one of those titles changes, and before it asks for a thread's root allowance. An empty title says the thread has none.
-- **Fulcrum takes a title of at most 80 characters**, makes each run of white space one space and each curly double quote straight, so the only curly quotes on the card are its own, and draws it escaped like every other text on the card. It keeps the last 64 titles it is told.
+- **Fulcrum takes a title of at most 200 characters**, the most Lever takes, makes each run of white space one space and each curly double quote straight, so the only curly quotes on the card are its own, and draws it escaped like every other text on the card. It keeps the last 64 titles it is told.
 - **A title that changes while its ask shows sets the card again**, and the half-second wait starts afresh, as for any change to what the card shows.
 
 The rest of ADR 0074 stays. The title is the one text on the card that is neither a fixed phrase nor a value the root helper sends, and it never takes the ID's place.

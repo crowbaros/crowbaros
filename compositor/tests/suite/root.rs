@@ -583,8 +583,13 @@ fn a_thread_is_named_by_its_title_and_its_id_and_a_new_title_starts_the_wait_afr
 
     let refused = control_reply(&mut control, &title("t 1", "Tidy"));
     assert!(refused.contains("thread's ID"), "{refused}");
-    let refused = control_reply(&mut control, &title(THREAD, &"a".repeat(81)));
-    assert!(refused.contains("at most 80"), "{refused}");
+    let refused = control_reply(&mut control, &title(THREAD, &"a".repeat(201)));
+    assert!(refused.contains("at most 200"), "{refused}");
+    assert_eq!(
+        control_reply(&mut control, &title(OTHER_THREAD, &"a".repeat(200))),
+        r#"{"reply":"ok"}"#,
+        "a name the person gives a thread is as long as 200 characters"
+    );
     assert_eq!(
         control_reply(&mut control, &title(THREAD, "Set up  the \u{201c}printer\u{201d}")),
         r#"{"reply":"ok"}"#
