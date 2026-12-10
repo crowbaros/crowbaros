@@ -39,10 +39,12 @@ fn thread_updated_distinguishes_absent_null_and_set_effort() {
             title: Some("Hi".into()),
             cwd: None,
             instance: None,
+            session_instance: None,
             harness_name: None,
             mode: None,
             model: None,
             effort: None,
+            pending_move: None,
             unread: None,
             titling: None,
         })
@@ -57,10 +59,12 @@ fn thread_updated_distinguishes_absent_null_and_set_effort() {
             title: None,
             cwd: None,
             instance: None,
+            session_instance: None,
             harness_name: None,
             mode: None,
             model: None,
             effort: Some(None),
+            pending_move: None,
             unread: None,
             titling: None,
         })
@@ -75,10 +79,12 @@ fn thread_updated_distinguishes_absent_null_and_set_effort() {
             title: None,
             cwd: None,
             instance: None,
+            session_instance: None,
             harness_name: None,
             mode: None,
             model: None,
             effort: Some(Some("high".into())),
+            pending_move: None,
             unread: None,
             titling: None,
         })
@@ -1448,4 +1454,313 @@ fn a_reply_is_read_past_the_events_before_it_which_the_caller_is_handed_in_their
     assert_eq!(ServerMessage::Event(done(1)).as_event(), Some(&done(1)));
     assert_eq!(ServerMessage::Reply(Reply::Ok).into_event(), Err(Reply::Ok));
     assert_eq!(ServerMessage::Event(done(1)).into_event(), Ok(done(1)));
+}
+
+#[test]
+fn set_model_and_model_set_carry_optional_instance_and_keep_old_json_compatible() {
+    let legacy_req: ClientRequest =
+        serde_json::from_value(json!({ "op": "set-model", "thread": "t-1", "model": "sonnet" })).unwrap();
+    assert_eq!(
+        legacy_req,
+        ClientRequest::SetModel {
+            thread: "t-1".into(),
+            model: "sonnet".into(),
+            instance: None,
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&legacy_req).unwrap(),
+        json!({ "op": "set-model", "thread": "t-1", "model": "sonnet" })
+    );
+
+    let moved_req = ClientRequest::SetModel {
+        thread: "t-1".into(),
+        model: "openai/gpt-5".into(),
+        instance: Some("opencode".into()),
+    };
+    let moved_req_json = serde_json::to_value(&moved_req).unwrap();
+    assert_eq!(
+        moved_req_json,
+        json!({
+            "op": "set-model",
+            "thread": "t-1",
+            "model": "openai/gpt-5",
+            "instance": "opencode"
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<ClientRequest>(moved_req_json).unwrap(),
+        moved_req
+    );
+
+    let legacy_reply: ServerMessage =
+        serde_json::from_value(json!({ "reply": "model-set", "thread": "t-1", "model": "sonnet" })).unwrap();
+    assert_eq!(
+        legacy_reply,
+        ServerMessage::Reply(Reply::ModelSet {
+            thread: "t-1".into(),
+            model: "sonnet".into(),
+            instance: None,
+            harness_name: None,
+            mode: None,
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(&legacy_reply).unwrap(),
+        json!({ "reply": "model-set", "thread": "t-1", "model": "sonnet" })
+    );
+
+    let moved_reply = ServerMessage::Reply(Reply::ModelSet {
+        thread: "t-1".into(),
+        model: "openai/gpt-5".into(),
+        instance: Some("opencode".into()),
+        harness_name: Some("OpenCode".into()),
+        mode: Some("ask-first".into()),
+    });
+    let moved_reply_json = serde_json::to_value(&moved_reply).unwrap();
+    assert_eq!(
+        moved_reply_json,
+        json!({
+            "reply": "model-set",
+            "thread": "t-1",
+            "model": "openai/gpt-5",
+            "instance": "opencode",
+            "harness_name": "OpenCode",
+            "mode": "ask-first"
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<ServerMessage>(moved_reply_json).unwrap(),
+        moved_reply
+    );
+}
+
+#[test]
+fn thread_updated_distinguishes_absent_null_and_set_pending_move() {
+    let pending = PendingMoveWire {
+        from_instance: "claude-code".into(),
+        from_harness_name: "Claude Code".into(),
+        from_kind: Some(HarnessKind::ClaudeCode),
+        from_accent: Some("#D97757".into()),
+        from_model: Some("sonnet".into()),
+        to_instance: "opencode".into(),
+        to_harness_name: "OpenCode".into(),
+        to_kind: Some(HarnessKind::OpenCode),
+        to_accent: Some("#49D7E8".into()),
+        to_model: Some("openai/gpt-5".into()),
+        mode_changed_to: Some("ask-first".into()),
+        pre_pending_mode: Some("accept-edits".into()),
+    };
+
+    let absent: ServerMessage = serde_json::from_value(json!({
+        "event": "thread-updated",
+        "thread": "t-1",
+        "session_instance": "claude-code"
+    }))
+    .unwrap();
+    assert_eq!(
+        absent,
+        ServerMessage::Event(Event::ThreadUpdated {
+            thread: "t-1".into(),
+            title: None,
+            cwd: None,
+            instance: None,
+            session_instance: Some("claude-code".into()),
+            harness_name: None,
+            mode: None,
+            model: None,
+            effort: None,
+            pending_move: None,
+            unread: None,
+            titling: None,
+        })
+    );
+    let absent_json = serde_json::to_value(&absent).unwrap();
+    assert!(absent_json.get("pending_move").is_none());
+    assert_eq!(absent_json["session_instance"], "claude-code");
+
+    let cleared: ServerMessage = serde_json::from_value(json!({
+        "event": "thread-updated",
+        "thread": "t-1",
+        "pending_move": null
+    }))
+    .unwrap();
+    assert_eq!(
+        cleared,
+        ServerMessage::Event(Event::ThreadUpdated {
+            thread: "t-1".into(),
+            title: None,
+            cwd: None,
+            instance: None,
+            session_instance: None,
+            harness_name: None,
+            mode: None,
+            model: None,
+            effort: None,
+            pending_move: Some(None),
+            unread: None,
+            titling: None,
+        })
+    );
+    let cleared_json = serde_json::to_value(&cleared).unwrap();
+    assert!(cleared_json.as_object().unwrap().contains_key("pending_move"));
+    assert!(cleared_json["pending_move"].is_null());
+
+    let set = ServerMessage::Event(Event::ThreadUpdated {
+        thread: "t-1".into(),
+        title: None,
+        cwd: None,
+        instance: Some("opencode".into()),
+        session_instance: Some("claude-code".into()),
+        harness_name: Some("OpenCode".into()),
+        mode: Some("ask-first".into()),
+        model: Some("openai/gpt-5".into()),
+        effort: None,
+        pending_move: Some(Some(pending)),
+        unread: None,
+        titling: None,
+    });
+    let set_json = serde_json::to_value(&set).unwrap();
+    assert_eq!(set_json["pending_move"]["from_instance"], "claude-code");
+    assert_eq!(set_json["pending_move"]["to_instance"], "opencode");
+    assert_eq!(set_json["pending_move"]["from_kind"], "claude-code");
+    assert_eq!(set_json["pending_move"]["to_kind"], "opencode");
+    assert_eq!(set_json["pending_move"]["mode_changed_to"], "ask-first");
+    assert_eq!(set_json["pending_move"]["pre_pending_mode"], "accept-edits");
+    assert_eq!(serde_json::from_value::<ServerMessage>(set_json).unwrap(), set);
+}
+
+#[test]
+fn thread_moved_event_and_resumed_moves_roundtrip_and_keep_old_json_compatible() {
+    let committed = ServerMessage::Event(Event::ThreadMoved {
+        thread: "t-1".into(),
+        moved: ThreadMoveWire {
+            turn: 3,
+            from_instance: "claude-code".into(),
+            from_harness_name: "Claude Code".into(),
+            from_kind: Some(HarnessKind::ClaudeCode),
+            from_accent: Some("#D97757".into()),
+            from_model: Some("sonnet".into()),
+            to_instance: "opencode".into(),
+            to_harness_name: "OpenCode".into(),
+            to_kind: Some(HarnessKind::OpenCode),
+            to_accent: Some("#49D7E8".into()),
+            to_model: Some("openai/gpt-5".into()),
+            mode_changed_to: Some("ask-first".into()),
+            failed: false,
+            error: None,
+        },
+    });
+    let committed_json = serde_json::to_value(&committed).unwrap();
+    assert_eq!(committed_json["event"], "thread-moved");
+    assert_eq!(committed_json["thread"], "t-1");
+    assert_eq!(committed_json["turn"], 3);
+    assert_eq!(committed_json["from_instance"], "claude-code");
+    assert_eq!(committed_json["to_instance"], "opencode");
+    assert!(committed_json.get("failed").is_none());
+    assert!(committed_json.get("error").is_none());
+    assert_eq!(
+        serde_json::from_value::<ServerMessage>(committed_json.clone()).unwrap(),
+        committed
+    );
+    assert_eq!(ServerMessage::try_from_value(&committed_json).unwrap(), committed);
+    assert_eq!(
+        serde_json::from_str::<ServerMessage>(&serde_json::to_string(&committed).unwrap()).unwrap(),
+        committed
+    );
+
+    let failed = ServerMessage::Event(Event::ThreadMoved {
+        thread: "t-1".into(),
+        moved: ThreadMoveWire {
+            turn: 4,
+            from_instance: "opencode".into(),
+            from_harness_name: "OpenCode".into(),
+            from_kind: Some(HarnessKind::OpenCode),
+            from_accent: Some("#49D7E8".into()),
+            from_model: Some("openai/gpt-5".into()),
+            to_instance: "acp-1".into(),
+            to_harness_name: "Local ACP".into(),
+            to_kind: Some(HarnessKind::Acp),
+            to_accent: Some("#6D8191".into()),
+            to_model: None,
+            mode_changed_to: None,
+            failed: true,
+            error: Some("harness failed to start".into()),
+        },
+    });
+    let failed_json = serde_json::to_value(&failed).unwrap();
+    assert_eq!(failed_json["failed"], true);
+    assert_eq!(failed_json["error"], "harness failed to start");
+    assert_eq!(serde_json::from_value::<ServerMessage>(failed_json).unwrap(), failed);
+
+    let legacy_resumed: ResumedWire = serde_json::from_value(json!({
+        "thread": "t-1",
+        "title": "Old thread",
+        "cwd": "/home/alice",
+        "instance": "claude-code",
+        "turns": []
+    }))
+    .unwrap();
+    assert_eq!(legacy_resumed.session_instance, None);
+    assert_eq!(legacy_resumed.pending_move, None);
+    assert!(legacy_resumed.moves.is_empty());
+    let legacy_resumed_json = serde_json::to_value(&legacy_resumed).unwrap();
+    assert!(legacy_resumed_json.get("session_instance").is_none());
+    assert!(legacy_resumed_json.get("pending_move").is_none());
+    assert!(legacy_resumed_json.get("moves").is_none());
+
+    let ServerMessage::Event(Event::ThreadMoved { moved: first_move, .. }) = committed else {
+        panic!("expected thread-moved event");
+    };
+    let resumed_with_moves = ResumedWire {
+        thread: "t-1".into(),
+        title: "Moved thread".into(),
+        cwd: "/home/alice/work".into(),
+        instance: Some("claude-code".into()),
+        session_instance: Some("opencode".into()),
+        harness_name: Some("Claude Code".into()),
+        started: 100,
+        updated: 200,
+        working: false,
+        mode: Some("ask-first".into()),
+        model: Some("sonnet".into()),
+        effort: None,
+        pending_move: Some(PendingMoveWire {
+            from_instance: "opencode".into(),
+            from_harness_name: "OpenCode".into(),
+            from_kind: Some(HarnessKind::OpenCode),
+            from_accent: Some("#49D7E8".into()),
+            from_model: Some("openai/gpt-5".into()),
+            to_instance: "claude-code".into(),
+            to_harness_name: "Claude Code".into(),
+            to_kind: Some(HarnessKind::ClaudeCode),
+            to_accent: Some("#D97757".into()),
+            to_model: Some("sonnet".into()),
+            mode_changed_to: None,
+            pre_pending_mode: None,
+        }),
+        moves: vec![first_move],
+        turns: Vec::new(),
+    };
+    let resumed_json = serde_json::to_value(&resumed_with_moves).unwrap();
+    assert_eq!(resumed_json["session_instance"], "opencode");
+    assert_eq!(resumed_json["pending_move"]["to_instance"], "claude-code");
+    assert_eq!(resumed_json["moves"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        serde_json::from_value::<ResumedWire>(resumed_json).unwrap(),
+        resumed_with_moves
+    );
+
+    let tolerant: ResumedWire = serde_json::from_value(json!({
+        "thread": "t-1",
+        "moves": [
+            { "broken": true },
+            { "turn": 2, "from_instance": "a", "to_instance": "b" }
+        ]
+    }))
+    .unwrap();
+    assert_eq!(tolerant.moves.len(), 1);
+    assert_eq!(tolerant.moves[0].turn, 2);
+    assert_eq!(tolerant.moves[0].from_harness_name, "");
+    assert!(!tolerant.moves[0].failed);
 }

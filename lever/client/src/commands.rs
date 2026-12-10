@@ -18,11 +18,12 @@ pub(crate) fn set_model(lever: &mut Connection, thread: &str, model: &str) -> Re
     let reply = lever.request(&ClientRequest::SetModel {
         thread: thread.to_string(),
         model: model.to_string(),
+        instance: None,
     })?;
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
     }
-    let Reply::ModelSet { thread, model } = reply else {
+    let Reply::ModelSet { thread, model, .. } = reply else {
         return Ok(Ended::Failed);
     };
     eprintln!("Model for {} set to {}.", plain(&thread), plain(&model));

@@ -160,7 +160,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             commands,
             known,
         }),
-        WireReply::ModelSet { thread, model } => Some(AgentEvent::ModelSet { thread, model }),
+        WireReply::ModelSet { thread, model, .. } => Some(AgentEvent::ModelSet { thread, model }),
         WireReply::EffortSet { thread, effort } => Some(AgentEvent::EffortSet { thread, effort }),
         WireReply::ModeSet { thread, mode } => Some(AgentEvent::ModeSet { thread, mode }),
         WireReply::DefaultMode { mode } => Some(AgentEvent::DefaultMode(mode)),
@@ -363,7 +363,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             ended: state == "ended",
             wait,
         }),
-        WireEvent::Unknown => None,
+        WireEvent::ThreadMoved { .. } | WireEvent::Unknown => None,
     }
 }
 

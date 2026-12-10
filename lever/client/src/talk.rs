@@ -269,6 +269,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         Event::Archived { thread, .. }
         | Event::Deleted { thread }
         | Event::ThreadUpdated { thread, .. }
+        | Event::ThreadMoved { thread, .. }
         | Event::TitleFailed { thread, .. }
         | Event::Message { thread, .. }
         | Event::TurnContext { thread, .. }

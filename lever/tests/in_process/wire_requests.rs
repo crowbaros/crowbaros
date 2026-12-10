@@ -179,6 +179,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::SetModel {
             thread: thread(),
             model: "a/model".into(),
+            instance: None,
         },
         ClientRequest::Efforts {
             instance: None,

@@ -231,7 +231,11 @@ pub(super) fn start_with_stream_clone(
                     documents,
                 },
                 AgentCommand::ReadAttachment { thread, id } => ClientRequest::ReadAttachment { thread, id },
-                AgentCommand::SetModel { thread, model } => ClientRequest::SetModel { thread, model },
+                AgentCommand::SetModel { thread, model } => ClientRequest::SetModel {
+                    thread,
+                    model,
+                    instance: None,
+                },
                 AgentCommand::SetEffort { thread, effort } => ClientRequest::SetEffort { thread, effort },
                 AgentCommand::FetchEfforts { instance, model } => ClientRequest::Efforts { instance, model },
                 AgentCommand::FetchCommands { thread, instance } => ClientRequest::Commands { thread, instance },

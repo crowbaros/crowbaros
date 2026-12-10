@@ -399,6 +399,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             ClientRequest::SetModel {
                 thread,
                 model: model.to_string(),
+                instance: optional_filled(value, "instance", INSTANCE_OR_NULL)?,
             }
         }
         "efforts" => {
@@ -943,6 +944,7 @@ mod tests {
             ClientRequest::SetModel {
                 thread: thread(),
                 model: "a/model".into(),
+                instance: None,
             },
             ClientRequest::Efforts {
                 instance: some("opencode"),

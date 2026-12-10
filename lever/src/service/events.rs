@@ -502,6 +502,9 @@ impl Service {
                     message: WireReply::ModelSet {
                         thread: thread_id.to_string(),
                         model: model.to_string(),
+                        instance: None,
+                        harness_name: None,
+                        mode: None,
                     }
                     .into(),
                     subscribe: None,

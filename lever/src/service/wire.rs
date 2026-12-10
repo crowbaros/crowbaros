@@ -151,10 +151,12 @@ pub(super) fn thread_updated(thread_id: &str, change: ThreadChange) -> Broadcast
             title: change.title,
             cwd: change.cwd,
             instance: change.instance,
+            session_instance: None,
             harness_name: None,
             mode: change.mode,
             model: change.model,
             effort: change.effort,
+            pending_move: None,
             unread: change.unread,
             titling: change.titling,
         }
@@ -384,6 +386,7 @@ pub(super) fn resumed_reply(r: &ThreadRecord, harness_name: Option<String>) -> R
         title: r.title.clone(),
         cwd: r.cwd.clone(),
         instance: r.harness_instance.clone(),
+        session_instance: None,
         harness_name: harness_name.or_else(|| r.harness_name.clone()),
         started: r.started,
         updated: r.updated,
@@ -391,6 +394,8 @@ pub(super) fn resumed_reply(r: &ThreadRecord, harness_name: Option<String>) -> R
         mode: Some(r.mode.clone()),
         model: r.model.clone(),
         effort: r.effort.clone(),
+        pending_move: None,
+        moves: Vec::new(),
         turns: r.turns.iter().map(turn_wire).collect(),
     })
     .into()
