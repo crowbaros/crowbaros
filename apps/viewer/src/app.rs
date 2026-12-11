@@ -23,6 +23,7 @@ pub(crate) enum Prompt {
 }
 pub(crate) struct Viewer {
     pub(crate) focus: FocusHandle,
+    pub(crate) window_controls_focus: crowbar_ui::WindowControlFocus,
     pub(crate) field: Entity<InputState>,
     pub(crate) text_field: Entity<TextareaState>,
     window: AnyWindowHandle,
@@ -65,6 +66,7 @@ impl Viewer {
         });
         let mut s = Self {
             focus: cx.focus_handle(),
+            window_controls_focus: crowbar_ui::WindowControlFocus::new(cx),
             field: cx.new(|cx| InputState::new(w, cx)),
             text_field: cx.new(|cx| TextareaState::new(w, cx)),
             window: w.window_handle(),

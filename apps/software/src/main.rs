@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 mod workflow;
 use crowbar_ui::{
-    ButtonVariant, FONT_MONO, FONT_UI, FocusPool, UiPalette, action_button, bootstrap_component_app, titlebar,
-    watch_component_theme,
+    ButtonVariant, FONT_MONO, FONT_UI, FocusPool, UiPalette, WindowControlFocus, action_button,
+    bootstrap_component_app, titlebar, watch_component_theme, window_controls,
 };
 use crowbaros_software::transactions::Operation;
 use crowbaros_software::{Filter, Package, installed};
@@ -22,7 +22,6 @@ actions!(packages, [Find, Quit, Tab, BackTab]);
 enum Control {
     Filter(Filter),
     Refresh,
-    Close,
 }
 
 enum Inventory {
@@ -39,6 +38,7 @@ struct Packages {
     scroll: UniformListScrollHandle,
     input: Entity<InputState>,
     palette: UiPalette,
+    window_controls_focus: WindowControlFocus,
     controls: FocusPool<Control>,
     _input: Subscription,
 }
@@ -65,6 +65,7 @@ impl Packages {
             scroll: UniformListScrollHandle::default(),
             input,
             palette,
+            window_controls_focus: WindowControlFocus::new(cx),
             controls: FocusPool::new(),
             _input: subscription,
         };
@@ -115,7 +116,6 @@ impl Packages {
             Control::Filter(f) => f.label(),
             Control::Refresh if matches!(self.inventory, Inventory::Error(_)) => "Retry",
             Control::Refresh => "Refresh",
-            Control::Close => "Close",
         };
         let variant = if action == Control::Filter(self.filter) {
             ButtonVariant::Primary
@@ -133,9 +133,8 @@ impl Packages {
             w,
             variant,
             enabled,
-            move |w, cx| {
+            move |_, cx| {
                 let _ = entity.update(cx, |app, cx| match action {
-                    Control::Close => w.remove_window(),
                     Control::Refresh if !matches!(app.inventory, Inventory::Loading) => app.load(cx),
                     Control::Refresh => (),
                     Control::Filter(filter) => {
@@ -151,7 +150,6 @@ impl Packages {
 impl Render for Packages {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let close = self.control(Control::Close, w, cx);
         let frame = div()
             .size_full()
             .flex()
@@ -164,7 +162,11 @@ impl Render for Packages {
             .on_action(|_: &Quit, w, _| w.remove_window())
             .on_action(|_: &Tab, w, cx| w.focus_next(cx))
             .on_action(|_: &BackTab, w, cx| w.focus_prev(cx))
-            .child(titlebar("Packages", close, p));
+            .child(titlebar(
+                "Packages",
+                window_controls(p, w, |w, _| w.remove_window()).focus(&self.window_controls_focus),
+                p,
+            ));
         if !matches!(self.workflow.page, Page::Installed) {
             return frame.child(self.workflow_body(w, cx));
         }

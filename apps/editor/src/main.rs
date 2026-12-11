@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 mod appearance;
 mod document;
-use crowbar_ui::{FONT_MONO, FONT_UI, UiPalette, bootstrap_component_app, prompt_bar, watch_user_palette};
+use crowbar_ui::{
+    FONT_MONO, FONT_UI, UiPalette, WindowControlFocus, bootstrap_component_app, prompt_bar, titlebar,
+    watch_user_palette, window_controls,
+};
 use gpui::{
     Action, App, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyBinding, Subscription, Window,
     WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
@@ -89,6 +92,7 @@ struct Editor {
     prompt: Option<Prompt>,
     field: Entity<InputState>,
     focus: FocusHandle,
+    window_controls_focus: WindowControlFocus,
     message: String,
     palette: UiPalette,
     numbers: bool,
@@ -110,6 +114,7 @@ impl Editor {
             prompt: None,
             field,
             focus: cx.focus_handle(),
+            window_controls_focus: WindowControlFocus::new(cx),
             message: String::new(),
             palette,
             numbers: true,
@@ -387,7 +392,18 @@ impl Render for Editor {
                 s.focus_buffer(w, cx);
                 cx.notify();
             }))
-            .on_action(cx.listener(|s, _: &Confirm, w, cx| s.submit(w, cx)));
+            .on_action(cx.listener(|s, _: &Confirm, w, cx| s.submit(w, cx)))
+            .child(titlebar(
+                format!("{} — Editor", self.tab().name()),
+                window_controls(p, w, {
+                    let entity = cx.weak_entity();
+                    move |w, cx| {
+                        let _ = entity.update(cx, |s, cx| s.request_close(true, w, cx));
+                    }
+                })
+                .focus(&self.window_controls_focus),
+                p,
+            ));
         let mut tabs = div()
             .id("tabs")
             .flex()

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use crowbar_theme::{Appearance, Theme as Bundle, ThemeColors, ThemeStore, extract, images};
 use crowbar_ui::{
-    ButtonVariant, DraftGuard, FONT_MONO, FONT_UI, FocusPool, UiPalette, action_button, bootstrap_component_app,
-    confirm_bar, status_footer, watch_component_theme,
+    ButtonVariant, DraftGuard, FONT_MONO, FONT_UI, FocusPool, UiPalette, WindowControlFocus, action_button,
+    bootstrap_component_app, confirm_bar, status_footer, watch_component_theme, window_controls,
 };
 use gpui::{actions, prelude::*, *};
 use gpui_component::{
@@ -32,7 +32,6 @@ enum StudioControl {
     Mode(Appearance),
     Refresh,
     Save,
-    Close,
     KeepEditing,
     DiscardClose,
     Accent(u32),
@@ -68,6 +67,7 @@ struct Studio {
     busy: bool,
     confirm_delete: Option<String>,
     focus: FocusHandle,
+    window_controls_focus: WindowControlFocus,
     controls: FocusPool<StudioControl>,
     draft: DraftGuard,
     _name_subscription: Subscription,
@@ -116,6 +116,7 @@ impl Studio {
             busy: false,
             confirm_delete: None,
             focus: cx.focus_handle(),
+            window_controls_focus: WindowControlFocus::new(cx),
             controls: FocusPool::new(),
         };
         let weak = cx.weak_entity();
@@ -599,21 +600,18 @@ impl Render for Studio {
             .h_full()
             .overflow_y_scroll()
             .child(editor_content);
-        let refresh_btn = self.control(
-            ControlSpec::new(
-                "refresh-themes",
-                StudioControl::Refresh,
-                "Refresh themes",
-                Action::Refresh,
-            ),
-            w,
-            cx,
-        );
-        let close_btn = self.control(
-            ControlSpec::new("close-studio", StudioControl::Close, "Close", Action::Close),
-            w,
-            cx,
-        );
+        let refresh_btn = self
+            .control(
+                ControlSpec::new(
+                    "refresh-themes",
+                    StudioControl::Refresh,
+                    "Refresh themes",
+                    Action::Refresh,
+                ),
+                w,
+                cx,
+            )
+            .h(px(30.));
         let footer = if self.draft.confirming_close {
             let keep_btn = self.control(
                 ControlSpec::new(
@@ -667,11 +665,20 @@ impl Render for Studio {
             }))
             .on_action(cx.listener(|_, _: &Tab, w, cx| w.focus_next(cx)))
             .on_action(cx.listener(|_, _: &BackTab, w, cx| w.focus_prev(cx)))
-            .child(crowbar_ui::titlebar(
-                "Theme Studio",
-                div().flex().gap(px(8.)).child(refresh_btn).child(close_btn),
-                p,
-            ))
+            .child(
+                crowbar_ui::titlebar(
+                    "Theme Studio",
+                    window_controls(p, w, {
+                        let entity = cx.weak_entity();
+                        move |w, cx| {
+                            let _ = entity.update(cx, |s, cx| s.execute(Action::Close, w, cx));
+                        }
+                    })
+                    .focus(&self.window_controls_focus),
+                    p,
+                )
+                .trailing(refresh_btn),
+            )
             .child(div().flex_1().min_h_0().flex().child(library).child(editor))
             .child(footer)
     }

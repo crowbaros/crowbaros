@@ -120,6 +120,17 @@ components:
     textColor: "{colors.frost}"
     typography: "{typography.supporting}"
     padding: "12px 24px"
+  window-titlebar:
+    backgroundColor: "{colors.abyss}"
+    textColor: "{colors.frost}"
+    typography: "{typography.label}"
+    padding: "0 16px"
+    height: "48px"
+  window-control:
+    textColor: "{colors.secondary-text}"
+    rounded: "{rounded.theme-preview}"
+    width: "30px"
+    height: "30px"
 ---
 
 # Design System: CrowbarOS
@@ -204,9 +215,29 @@ Native controls use the established gently rounded control shape. Theme cards us
 
 ### Buttons and navigation
 
-Buttons are compact and direct: 40px high, with 16px horizontal padding, the control radius, a two-pixel border and semibold label type. Primary uses accent/on-accent; secondary uses surface/text with the line border. Focus uses the State Separation Rule. Enabled hover and disabled opacity are recorded under Elevation & Depth. The titlebar Close control is a shorter 30px variant.
+Buttons are compact and direct: 40px high, with 16px horizontal padding, the control radius, a two-pixel border and semibold label type. Primary uses accent/on-accent; secondary uses surface/text with the line border. Focus uses the State Separation Rule. Enabled hover and disabled opacity are recorded under Elevation & Depth.
 
-Appearance and About reuse these controls in the sidebar; the active destination uses the primary fill. Native tab focus follows visible controls. The titlebar displays “Studio Settings,” supports dragging, and the source explicitly sets the Wayland window title. Native focus/accessibility semantics are not inferred from the HTML examples in the sidecar.
+Appearance and About reuse these controls in the sidebar; the active destination uses the primary fill. Native tab focus follows visible controls. Native focus/accessibility semantics are not inferred from the HTML examples in the sidecar.
+
+### Window titlebar and controls
+
+Every standalone CrowbarOS default app shares the uniform 48px `crowbar_ui::titlebar`: `surface` fill, a 1px `line` bottom divider, and 16px horizontal padding. The title area drags the window on a single left-click (`start_window_move`) and toggles maximize on double-click (`zoom_window`). Apps may place leading controls (such as navigation and breadcrumbs in Files, or Open in Viewer), custom draggable title content (such as Lever Settings' breadcrumb), or trailing app actions (such as Theme Studio's Refresh button, separated from the window controls by a 1px × 16px vertical `line` hairline) without breaking the 48px height or drag region.
+
+Right-aligned window controls (`crowbar_ui::window_controls`) appear in **Minimize**, **Maximize / Restore**, **Close** order with a 4px gap:
+
+- **Geometry:** 30 × 30px quiet icon buttons with 6px radius (`theme-preview`) and 12 × 12px geometric vector strokes (1.5px stroke width): a centered horizontal rule for Minimize, a square outline for Maximize, an overlapping double-square for Restore when the window is maximized (`window.is_maximized()`), and a cross for Close.
+- **States:** Resting controls use a transparent fill and `muted` ink. Hovering Minimize or Maximize/Restore applies a subtle 9% `text`-on-`surface` wash with `text` ink; hovering Close fills `danger` with high-contrast `on_danger` ink. Keyboard focus draws a 2px dashed `focus` border and lifts the icon to `text` ink, keeping focus distinct from hover under the State Separation Rule. A disabled Close control (such as during an in-flight save) renders at 50% opacity.
+- **Accessibility:** Each control publishes `Role::Button` with the accessible name `"Minimize"`, `"Maximize"` (or `"Restore"` when maximized), or `"Close"`, and activates on pointer click or unmodified `Enter`/`Space`.
+- **Popped-out Agent's surface:** When popped out into a window, the Agent's surface adds matching Minimize and Maximize/Restore controls beside Dock and Close.
+
+### Minimized window cues in the bar and dock
+
+The 24px bar stays quiet and carries no window taskbar; the dock is the primary surface for restoring minimized windows:
+
+- **Bar workspace chips:** A numbered workspace whose windows are all minimized replaces its filled occupied dot with a 3px hollow ring and muted workspace number, while retaining the accent attention cue if any window on that workspace wants attention.
+- **Bar Agent thread chips:** A thread chip's right-click window menu reflects each window's minimized state and offers Minimize or Restore alongside Bring here and Send back.
+- **Dock app icons:** When every window of an app is minimized, its dock icon replaces the filled running dot with a 4px hollow ring (preserving attention styling). Clicking the icon cycles visible windows first and restores a minimized window when none is visible; clicking an already-focused window never minimizes it. Right-clicking lists each window (title, workspace when not current, and minimized state) with a subtle Minimize action on visible rows.
+- **Dock minimized shelf:** Inside the dock pill, to the right of a 1px vertical `line` divider (omitted entirely when no windows are minimized), every minimized window across all workspaces appears in minimize order — including multi-window apps, windows without a `.desktop` entry (generic window icon), and thread windows on person workspaces (Agent mark). Each shelf item renders at ~65% opacity with a hollow dot underneath and a `"<Title> · Workspace N"` (or thread title) hover tooltip; left-click restores and right-click offers Close. Past five minimized windows, extras collapse into a `+N` pill opening a popover to restore or close the remaining windows.
 
 ### Theme choices
 

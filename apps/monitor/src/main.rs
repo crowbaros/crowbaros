@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crowbar_ui::{
-    ButtonVariant, FONT_MONO, FONT_UI, FocusPool, UiPalette, action_button, bootstrap_component_app, confirm_bar,
-    watch_component_theme,
+    ButtonVariant, FONT_MONO, FONT_UI, FocusPool, UiPalette, WindowControlFocus, action_button,
+    bootstrap_component_app, confirm_bar, watch_component_theme, window_controls,
 };
 use crowbaros_monitor::services::{self as service_actions, ServiceAct, ServiceState};
 use crowbaros_monitor::{metrics::*, system::*};
@@ -58,6 +58,7 @@ struct Monitor {
     busy: bool,
     service_busy: bool,
     focus: FocusHandle,
+    window_controls_focus: WindowControlFocus,
     controls: FocusPool<Control>,
     _search: Subscription,
     _poll: Task<()>,
@@ -126,6 +127,7 @@ impl Monitor {
             busy: false,
             service_busy: false,
             focus,
+            window_controls_focus: WindowControlFocus::new(cx),
             controls: FocusPool::new(),
             _search: search,
             _poll: poll,
@@ -813,9 +815,6 @@ impl Render for Monitor {
             Page::Processes => self.processes(w, cx),
             Page::Services => self.services(w, cx),
         };
-        let close_btn = self
-            .control("monitor-close", "Close", Control::Close, true, w, cx)
-            .h(px(30.));
         let overview_btn = self.control("page-overview", "Overview", Control::Page(Page::Overview), true, w, cx);
         let processes_btn = self.control(
             "page-processes",
@@ -863,7 +862,17 @@ impl Render for Monitor {
             .on_action(cx.listener(|m, _: &Quit, w, cx| m.execute(Control::Close, w, cx)))
             .on_action(|_: &Tab, w, cx| w.focus_next(cx))
             .on_action(|_: &BackTab, w, cx| w.focus_prev(cx))
-            .child(crowbar_ui::titlebar("Monitor", close_btn, p))
+            .child(crowbar_ui::titlebar(
+                "Monitor",
+                window_controls(p, w, {
+                    let entity = cx.weak_entity();
+                    move |w, cx| {
+                        let _ = entity.update(cx, |m, cx| m.execute(Control::Close, w, cx));
+                    }
+                })
+                .focus(&self.window_controls_focus),
+                p,
+            ))
             .child(
                 div()
                     .flex()
