@@ -63,13 +63,19 @@ impl DisplaysData {
         outputs: Vec<OutputInfo>,
         previous_name: Option<&str>,
     ) -> String {
+        let mut took = applied.to_vec();
         let mut pending = Vec::new();
         let drafts = outputs
             .iter()
             .map(|output| match self.edit_of(output) {
                 Some((before, draft)) if !applied.contains(&output.name) => {
-                    pending.push(output.name.clone());
-                    draft.carried_onto(before, output)
+                    let kept = draft.carried_onto(before, output);
+                    if kept.matches_output(output) {
+                        took.push(output.name.clone());
+                    } else {
+                        pending.push(output.name.clone());
+                    }
+                    kept
                 }
                 _ => OutputDraft::from_output(output),
             })
@@ -90,12 +96,12 @@ impl DisplaysData {
         let mut settled = Self::from_outputs(outputs, previous_name);
         settled.drafts = drafts;
         *self = settled;
-        if applied.is_empty() && gone.is_empty() {
+        if took.is_empty() && gone.is_empty() {
             return "Display changes not applied.".into();
         }
         let mut said = Vec::new();
-        if !applied.is_empty() {
-            said.push(format!("Applied to {}.", applied.join(", ")));
+        if !took.is_empty() {
+            said.push(format!("Applied to {}.", took.join(", ")));
         }
         if !pending.is_empty() {
             said.push(format!("Not applied to {}.", pending.join(", ")));
@@ -110,6 +116,28 @@ impl DisplaysData {
         if applied.is_empty() {
             return "Display settings applied, but the displays could not be read again.".into();
         }
+        self.keep_acknowledged(applied);
+        format!(
+            "Applied to {}, but the displays could not be read again.",
+            applied.join(", ")
+        )
+    }
+
+    fn settle_after_unread_failure(&mut self, applied: &[String], error: &DisplayError) -> String {
+        if !applied.is_empty() {
+            self.keep_acknowledged(applied);
+            return format!(
+                "Applied to {}. Could not read the displays again to check the rest.",
+                applied.join(", ")
+            );
+        }
+        match error {
+            DisplayError::Unavailable(_) => "Display changes not applied.".into(),
+            DisplayError::Failed(_) => "Could not read the displays again to tell which changes took.".into(),
+        }
+    }
+
+    fn keep_acknowledged(&mut self, applied: &[String]) {
         for (output, draft) in self.outputs.iter_mut().zip(&self.drafts) {
             if applied.contains(&output.name) {
                 output.width = draft.width;
@@ -120,10 +148,6 @@ impl DisplaysData {
                 output.scale = draft.scale;
             }
         }
-        format!(
-            "Applied to {}, but the displays could not be read again.",
-            applied.join(", ")
-        )
     }
 }
 
@@ -278,6 +302,17 @@ impl DisplaysState {
                         Some(data),
                     ) => {
                         let status = data.settle_after_failed_apply(&applied, outputs, previous_name);
+                        (error, status)
+                    }
+                    (
+                        ApplyFailure::Apply {
+                            applied,
+                            error,
+                            outputs: None,
+                        },
+                        Some(data),
+                    ) => {
+                        let status = data.settle_after_unread_failure(&applied, &error);
                         (error, status)
                     }
                     (ApplyFailure::Reread { applied, error }, Some(data)) => {
@@ -1095,9 +1130,56 @@ mod tests {
         assert!(state.finish_apply(result, sel_name.as_deref()).is_err());
         assert_eq!(
             state.footer_status(),
-            "Could not read the displays again to tell which changes took."
+            "Applied to DP-1. Could not read the displays again to check the rest."
         );
         assert_eq!(state.async_state.error(), Some("mode rejected"));
+        let data = state.async_state.value().unwrap();
+        assert!(
+            data.drafts[0].matches_output(&data.outputs[0]),
+            "DP-1 is not sent again"
+        );
+        assert!(
+            !data.drafts[1].matches_output(&data.outputs[1]),
+            "HDMI-1 is still pending"
+        );
+    }
+
+    #[test]
+    fn an_apply_that_reached_no_fulcrum_says_nothing_was_applied() {
+        let mut state = loaded(&FakeFulcrum {
+            outputs: Mutex::new(Ok(vec![output("DP-1", 120)])),
+            refuses: None,
+        });
+        assert!(state.set_scale(0, 150));
+        let (_, _, sel_name) = state.begin_apply().unwrap();
+        let failure = ApplyFailure::Apply {
+            applied: Vec::new(),
+            error: DisplayError::Unavailable("gone".into()),
+            outputs: None,
+        };
+
+        assert!(state.finish_apply(Err(failure), sel_name.as_deref()).is_err());
+        assert_eq!(state.footer_status(), "Display changes not applied.");
+        assert!(state.dirty());
+    }
+
+    #[test]
+    fn a_change_the_displays_show_counts_as_applied_though_fulcrum_did_not_answer() {
+        let mut state = loaded(&FakeFulcrum {
+            outputs: Mutex::new(Ok(vec![output("DP-1", 120)])),
+            refuses: None,
+        });
+        assert!(state.set_scale(0, 150));
+        let (_, _, sel_name) = state.begin_apply().unwrap();
+        let failure = ApplyFailure::Apply {
+            applied: Vec::new(),
+            error: DisplayError::Failed("no reply".into()),
+            outputs: Some(vec![output("DP-1", 150)]),
+        };
+
+        assert!(state.finish_apply(Err(failure), sel_name.as_deref()).is_err());
+        assert_eq!(state.footer_status(), "Applied to DP-1.");
+        assert!(!state.dirty());
     }
 
     #[test]
