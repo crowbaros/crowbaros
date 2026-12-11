@@ -374,6 +374,25 @@ class AppsRun(unittest.TestCase):
             subprocess.run(['sh', '-c', finish], check=True)
             self.assertFalse(os.path.lexists(link))
 
+    def test_the_persons_group_may_write_to_the_pipe_and_no_one_else_may_read_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tools = root / 'bin'
+            tools.mkdir()
+            group = grp.getgrgid(os.getgid()).gr_name
+            tool(tools, 'getent', '[ "$1 $2" = "passwd 1003" ] && echo "jim:x:1003:1003::/home/jim:/bin/bash"\n')
+            tool(tools, 'id', f'case "$1" in -gn) echo {group} ;; -Gn) echo {group} ;; esac\n')
+            tool(tools, 'chpst', f'stat -L -c "%a %g" {root}/crowbar-apps-output > {root}/seen\n')
+            run = (HERE / 'desktop/apps-run').read_text().replace('/run/', f'{root}/')
+            read, write = os.pipe()
+            try:
+                subprocess.run(['sh', '-c', run + '\n'], stdout=write, check=True,
+                               env=dict(os.environ, PATH=f'{tools}{os.pathsep}{os.environ["PATH"]}'))
+            finally:
+                os.close(write)
+                os.close(read)
+            self.assertEqual((root / 'seen').read_text().split(), ['620', str(os.getgid())])
+
 
 class LogRun(unittest.TestCase):
     def setUp(self):

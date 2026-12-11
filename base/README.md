@@ -279,7 +279,8 @@ credentials to `gh` with `user.name` and `user.email` unset, and the root-owned
 `~/.config/opencode/skills/crowbaros`, that svlogd keeps each desktop service's
 log, timestamped, with the size and number of files it rotates at, that the
 person reads each but the root helper's, and the kernel's messages from the
-boot, that a line written into the apps' pipe reaches the apps' log, that a program of the person's and a service as root,
+boot, that a line written into the apps' pipe reaches the apps' log, that a
+program of the person's and a service as root,
 each sent `SIGABRT`, leave a core dump only root reads and the `socklog` group, the person among it, lists,
 with a line in the system's log, that over SSH the person takes a core with
 their password at the terminal, the act naming the core, its program, where

@@ -175,6 +175,10 @@ mod tests {
         let mark = LogMark::now(&log);
         append(&log, "gio: plain\n");
         assert_eq!(mark.launch_diagnostic(Duration::ZERO).as_deref(), Some("gio: plain"));
+
+        let mark = LogMark::now(&log);
+        append(&log, "2026-12-11_10:00:02.00001 an app mentioned gio: mid-line\n");
+        assert_eq!(mark.launch_diagnostic(Duration::ZERO), None);
     }
 
     #[test]
