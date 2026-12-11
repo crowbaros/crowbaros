@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use crowbar_calc::{Error, Value};
 use crowbar_ui::{
-    ButtonVariant, FONT_MONO, FONT_UI, FocusPool, UiPalette, action_button, bootstrap_component_app,
-    watch_component_theme,
+    ButtonVariant, FONT_MONO, FONT_UI, FocusPool, UiPalette, WindowControlFocus, action_button,
+    bootstrap_component_app, watch_component_theme, window_controls,
 };
 use crowbaros_calc::{Calculator, Page};
 use gpui::{
@@ -41,7 +41,6 @@ enum FocusKey {
     Copy,
     ClearHistory,
     Reuse(usize),
-    Close,
 }
 struct Calc {
     calculator: Calculator,
@@ -50,6 +49,7 @@ struct Calc {
     palette: UiPalette,
     message: String,
     focus: FocusHandle,
+    window_controls_focus: WindowControlFocus,
     controls: FocusPool<FocusKey>,
     _input: Subscription,
 }
@@ -78,6 +78,7 @@ impl Calc {
             palette,
             message: String::new(),
             focus: cx.focus_handle(),
+            window_controls_focus: WindowControlFocus::new(cx),
             controls: FocusPool::new(),
             _input: subscription,
         }
@@ -423,13 +424,6 @@ impl Render for Calc {
                     .child(clear_history_btn),
             )
             .child(history_list);
-        let close_btn = self
-            .control(
-                ControlSpec::new("calc-close", FocusKey::Close, "Close", Control::Close),
-                w,
-                cx,
-            )
-            .h(px(30.));
         let mut mode_bar = div()
             .flex()
             .gap_2()
@@ -492,7 +486,17 @@ impl Render for Calc {
             .on_action(cx.listener(|m, _: &Quit, w, cx| m.execute(Control::Close, w, cx)))
             .on_action(|_: &Tab, w, cx| w.focus_next(cx))
             .on_action(|_: &BackTab, w, cx| w.focus_prev(cx))
-            .child(crowbar_ui::titlebar("Calculator", close_btn, p))
+            .child(crowbar_ui::titlebar(
+                "Calculator",
+                window_controls(p, w, {
+                    let entity = cx.weak_entity();
+                    move |w, cx| {
+                        let _ = entity.update(cx, |m, cx| m.execute(Control::Close, w, cx));
+                    }
+                })
+                .focus(&self.window_controls_focus),
+                p,
+            ))
             .child(mode_bar)
             .child(
                 div()

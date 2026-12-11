@@ -131,7 +131,7 @@ impl State {
         let shown: Vec<SurfaceId> = self
             .window_stack()
             .iter()
-            .filter(|window| self.workspace_on_output(number) == window.workspace)
+            .filter(|window| self.workspace_on_output(number) == window.workspace && !window.minimized)
             .map(|window| window.surface)
             .chain(self.layer_surfaces())
             .filter(|surface| self.surface(*surface).and_then(|s| s.entered.first()) == Some(&number))

@@ -18,7 +18,15 @@ use crate::{
 };
 
 /// The bar gallery's scenes, by name.
-pub(crate) const BAR_SCENES: [&str; 6] = ["plain", "agent-workspaces", "visiting", "menu", "themes", "yolo"];
+pub(crate) const BAR_SCENES: [&str; 7] = [
+    "plain",
+    "agent-workspaces",
+    "visiting",
+    "menu",
+    "themes",
+    "yolo",
+    "minimized",
+];
 
 /// What the bar gallery shows: a scene, in a theme.
 pub(super) struct BarOptions {
@@ -69,12 +77,37 @@ pub(super) fn bar_snapshot(scene: &str) -> Snapshot {
         workspace: Workspace { id: workspace },
         attention: false,
         fullscreen: false,
+        minimized: false,
         output: "Virtual-1".into(),
         thread: thread.map(str::to_string),
     };
-    let foot = window("0x2", "foot", "foot — ~/src", 1, None);
-    let mut clients = vec![foot.clone()];
+    let mut foot = window("0x2", "foot", "foot — ~/src", 1, None);
+    if scene == "minimized" {
+        foot.minimized = true;
+    }
+    let active = if scene == "minimized" {
+        Client::default()
+    } else {
+        foot.clone()
+    };
+    let mut clients = vec![foot];
+    if scene == "minimized" {
+        let mut ws3_min = window("0x6", "com.crowbaros.Editor", "notes.md", 3, None);
+        ws3_min.minimized = true;
+        let mut ws5_urgent = window("0x7", "com.crowbaros.Files", "Downloads", 5, None);
+        ws5_urgent.minimized = true;
+        ws5_urgent.attention = true;
+        clients.extend([
+            window("0x8", "chromium-browser", "CrowbarOS", 2, None),
+            ws3_min,
+            ws5_urgent,
+        ]);
+    }
     if scene != "plain" {
+        let mut ws2_thread = window("0x4", "foot", "make check", 2, Some("t-build"));
+        if scene == "menu" || scene == "minimized" {
+            ws2_thread.minimized = true;
+        }
         clients.extend([
             window(
                 "0x3",
@@ -83,7 +116,7 @@ pub(super) fn bar_snapshot(scene: &str) -> Snapshot {
                 crate::compositor::AGENT_WORKSPACE,
                 Some("t-build"),
             ),
-            window("0x4", "foot", "make check", 2, Some("t-build")),
+            ws2_thread,
             window(
                 "0x5",
                 "chromium",
@@ -96,7 +129,7 @@ pub(super) fn bar_snapshot(scene: &str) -> Snapshot {
     Snapshot {
         workspace: 1,
         clients,
-        active: foot,
+        active,
         connected: true,
         locked: false,
         visiting: (scene == "visiting").then(|| "t-build".to_string()),

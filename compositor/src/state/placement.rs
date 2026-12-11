@@ -166,6 +166,9 @@ impl State {
     /// a window sits completely off every display.
     pub(crate) fn window_display_and_workspace_for_use(&self, surface: SurfaceId) -> Option<(String, u32)> {
         let window = self.windows.iter().find(|w| w.surface == surface)?;
+        if window.minimized {
+            return None;
+        }
         // Agent-workspace windows count as on a display only while shown there.
         if is_agent_workspace(window.workspace) {
             let number = self.display_of_window(surface)?;
@@ -199,6 +202,7 @@ impl State {
                     disp_ws,
                     app_id,
                     title,
+                    minimized: w.minimized,
                 }
             })
             .collect()

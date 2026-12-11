@@ -43,6 +43,7 @@ fn sample_context() -> DesktopContext {
             mode: None,
             rect: None,
             attention: false,
+            minimized: false,
             thread: None,
         }),
         locked: false,
@@ -57,6 +58,7 @@ fn sample_context() -> DesktopContext {
                 mode: None,
                 rect: None,
                 attention: false,
+                minimized: false,
                 thread: None,
             },
             DesktopWindow {
@@ -68,6 +70,7 @@ fn sample_context() -> DesktopContext {
                 mode: None,
                 rect: None,
                 attention: false,
+                minimized: false,
                 thread: None,
             },
         ],
@@ -522,6 +525,7 @@ fn fullscreen_mark_overlay_visibility_and_output_rules() {
             workspace: compositor::Workspace { id: 1 },
             attention: false,
             fullscreen: true,
+            minimized: false,
             output: "Virtual-2".into(),
             thread: None,
         }],
@@ -552,6 +556,13 @@ fn fullscreen_mark_overlay_visibility_and_output_rules() {
     snap.locked = false;
     snap.workspace = 2;
     assert_eq!(fullscreen_mark_overlay_output(Mark::Working, None, &snap, false), None);
+    snap.workspace = 1;
+    snap.clients[0].minimized = true;
+    assert_eq!(fullscreen_mark_overlay_output(Mark::Working, None, &snap, false), None);
+    assert_eq!(
+        fullscreen_mark_overlay_output(Mark::Idle, Some(RootSign::Yolo), &snap, false),
+        None
+    );
 }
 
 #[test]
@@ -2506,6 +2517,7 @@ fn the_mark_overlay_shows_waiting_over_a_fullscreen_window() {
             workspace: compositor::Workspace { id: 1 },
             attention: false,
             fullscreen: true,
+            minimized: false,
             output: "Virtual-1".into(),
             thread: None,
         }],
@@ -5050,6 +5062,7 @@ fn format_context_summary_renders_deltas_clearly() {
         mode: None,
         rect: None,
         attention: false,
+        minimized: false,
         thread: None,
     };
     let ctx = DesktopContext {
@@ -5073,11 +5086,29 @@ fn format_context_summary_renders_deltas_clearly() {
                 previous_app_id: None,
                 window: win,
             }],
+            minimized: vec![DesktopWindow {
+                id: "0x4".into(),
+                app_id: "foot".into(),
+                title: "logs".into(),
+                workspace: 2,
+                display: None,
+                mode: None,
+                rect: None,
+                attention: false,
+                minimized: true,
+                thread: None,
+            }],
+            unminimized: Vec::new(),
         })),
     };
     let lines = format_context_summary(&ctx);
     assert_eq!(lines[0], "Workspace 1 → 2");
     assert_eq!(lines[1], "Active: notes.md (com.crowbaros.Editor) [0x3]");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("Minimized:") && l.contains("minimized"))
+    );
     assert_eq!(lines[2], "Opened: W2: notes.md (com.crowbaros.Editor) [0x3]");
     assert_eq!(lines[3], "Moved: notes.md (com.crowbaros.Editor) [0x3] W1 → W2");
     assert_eq!(

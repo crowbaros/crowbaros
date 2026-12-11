@@ -234,6 +234,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 workspace: Workspace { id: 1 },
                 attention: false,
                 fullscreen: false,
+                minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
             };
@@ -244,6 +245,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 workspace: Workspace { id: 1 },
                 attention: false,
                 fullscreen: false,
+                minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
             };
@@ -254,6 +256,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 workspace: Workspace { id: 2 },
                 attention: false,
                 fullscreen: false,
+                minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
             };
@@ -389,6 +392,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 workspace: Workspace { id: 1 },
                 attention: false,
                 fullscreen: false,
+                minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
             };
@@ -399,6 +403,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 workspace: Workspace { id: 1 },
                 attention: false,
                 fullscreen: false,
+                minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
             };
@@ -409,6 +414,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 workspace: Workspace { id: 2 },
                 attention: false,
                 fullscreen: false,
+                minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
             };
@@ -458,6 +464,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 workspace: Workspace { id: 1 },
                 attention: false,
                 fullscreen: false,
+                minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
             };
@@ -468,6 +475,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 workspace: Workspace { id: 1 },
                 attention: false,
                 fullscreen: false,
+                minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
             };

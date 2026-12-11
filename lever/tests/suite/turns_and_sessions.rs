@@ -884,7 +884,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                                         wl_registry::Event::Global {
                                             name: 2,
                                             interface: crowbar_agent_context_v1::NAME.into(),
-                                            version: 1,
+                                            version: crowbar_agent_context_v1::VERSION,
                                         },
                                     );
                                 }
@@ -2503,7 +2503,7 @@ fn idle_lever_main_poll_loop_wakes_and_reconnects_after_fulcrum_restart() {
                                 wl_registry::Event::Global {
                                     name: 2,
                                     interface: crowbar_agent_context_v1::NAME.into(),
-                                    version: 1,
+                                    version: crowbar_agent_context_v1::VERSION,
                                 },
                             );
                         }

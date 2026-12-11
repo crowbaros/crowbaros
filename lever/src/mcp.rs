@@ -193,7 +193,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_DESKTOP_CONTEXT,
-            "description": "Inspect the current desktop state from Fulcrum: active workspace, active window, all open windows (with stable IDs, app_id, title, workspace, display, layout mode, rect geometry, and attention flag), connected displays, pointer display, and whether the desktop is locked. Returns metadata only — never window contents or clipboard.",
+            "description": "Inspect the current desktop state from Fulcrum: active workspace, active window, all open windows (with stable IDs, app_id, title, workspace, display, layout mode, rect geometry, attention flag, and minimized flag), connected displays, pointer display, and whether the desktop is locked. Returns metadata only — never window contents or clipboard.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},

@@ -331,6 +331,9 @@ impl State {
                 self.xdg_mut(surface).toplevel.parent = parent;
                 self.foreign.parent_changed(surface);
                 if let Some(parent) = parent {
+                    if self.xdg_surface(surface).is_some_and(|xdg| xdg.mapped) {
+                        self.sync_reparented_minimized(surface, parent);
+                    }
                     self.lift_children(parent);
                 }
             }
@@ -387,8 +390,12 @@ impl State {
                     self.start_resize(surface, button, edges);
                 }
             }
-            // Ignore window menu and minimize requests; the bar and workspaces replace them.
-            xdg_toplevel::Request::ShowWindowMenu { .. } | xdg_toplevel::Request::SetMinimized => {}
+            xdg_toplevel::Request::ShowWindowMenu { .. } => {}
+            xdg_toplevel::Request::SetMinimized => {
+                if !self.locked() {
+                    self.minimize_window(surface);
+                }
+            }
         }
         Ok(())
     }

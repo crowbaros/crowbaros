@@ -163,6 +163,7 @@ impl AgentSurface {
     /// the list where it is beside a thread.
     fn new_thread_button(&self, enabled: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         style::icon_button("new-agent-thread", "new-thread", "New thread (Ctrl+N)", enabled, p)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(tracked(&self.frame, "new-thread".into(), false))
             .on_click(cx.listener(move |this, _, w, cx| {
                 if enabled {
@@ -237,7 +238,7 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         meta: HeaderContext,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let HeaderContext {
@@ -253,6 +254,7 @@ impl AgentSurface {
         // Beside the list, the title starts at the thread column's edge.
         let main_width = f32::from(window.viewport_size().width) - style::SIDEBAR_WIDTH;
         let title_inset = ((main_width - style::COLUMN_MAX) / 2.).max(0.) + style::GUTTER;
+        let popped = self.popped;
         let mut bar = div()
             .flex_none()
             .h(px(AGENT_HEADER_HEIGHT))
@@ -268,7 +270,16 @@ impl AgentSurface {
             .items_center()
             .gap(px(4.))
             .border_b_1()
-            .border_color(rgb(style::hairline(p)));
+            .border_color(rgb(style::hairline(p)))
+            .when(popped, |d| {
+                d.on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
+                    if event.click_count >= 2 {
+                        window.zoom_window();
+                    } else {
+                        window.start_window_move();
+                    }
+                })
+            });
         if titled {
             if !split {
                 let fill = style::hover_fill(p);
@@ -300,6 +311,7 @@ impl AgentSurface {
                             },
                             false,
                         ))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, w, cx| {
                             let back = if view != View::Form {
                                 ThreadAction::List
@@ -375,6 +387,7 @@ impl AgentSurface {
         if let Some(thread) = workspace_thread {
             bar = bar.child(
                 style::icon_button("agent-workspace", "display", "Go to the Agent's workspace", true, p)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(tracked(&self.frame, "agent-workspace".into(), false))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         log::info!("SHELL agent workspace show thread={thread}");
@@ -418,6 +431,7 @@ impl AgentSurface {
                     })
                     .child(icon(glyph, p.muted, 15.))
                     .child(label)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             };
             if !state.thread_has_root_allowance() {
                 bar = bar.child(
@@ -443,6 +457,7 @@ impl AgentSurface {
         if in_thread && !split {
             bar = bar.child(
                 style::icon_button("agent-thread-more", "more", "More for this thread", true, p)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .when(controller.header_menu, |b| b.bg(rgb(style::hover_fill(p))))
                     .child(tracked(&self.frame, "thread-more".into(), false))
                     .on_click(cx.listener(|this, _, w, cx| {
@@ -450,39 +465,59 @@ impl AgentSurface {
                     })),
             );
         }
-        let popped = self.popped;
-        bar = bar.child(
-            div()
-                .flex_none()
-                .mx(px(4.))
-                .w(px(1.))
-                .h(px(16.))
-                .bg(rgb(style::hairline(p))),
-        );
-        bar.child(
-            style::icon_button(
-                "agent-pop-out",
-                if popped { "dock-right" } else { "pop-out" },
-                if popped {
-                    "Back to the drawer (Ctrl+O)"
-                } else {
-                    "Pop out into a window (Ctrl+O)"
-                },
-                !controller.project_form_open,
-                p,
-            )
-            .child(tracked(
-                &self.frame,
-                if popped { "dock".into() } else { "pop-out".into() },
-                false,
-            ))
-            .on_click(cx.listener(move |this, _, w, cx| this.move_to(!popped, w, cx))),
+        let dock_button = style::icon_button(
+            "agent-pop-out",
+            if popped { "dock-right" } else { "pop-out" },
+            if popped {
+                "Back to the drawer (Ctrl+O)"
+            } else {
+                "Pop out into a window (Ctrl+O)"
+            },
+            !controller.project_form_open,
+            p,
         )
-        .child(
-            style::icon_button("close-agent-surface", "close", "Put away (Super+Space)", true, p)
-                .child(tracked(&self.frame, "close".into(), false))
-                .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx))),
-        )
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(tracked(
+            &self.frame,
+            if popped { "dock".into() } else { "pop-out".into() },
+            false,
+        ))
+        .on_click(cx.listener(move |this, _, w, cx| this.move_to(!popped, w, cx)));
+
+        if !popped {
+            return bar
+                .child(
+                    div()
+                        .flex_none()
+                        .mx(px(4.))
+                        .w(px(1.))
+                        .h(px(16.))
+                        .bg(rgb(style::hairline(p))),
+                )
+                .child(dock_button)
+                .child(
+                    style::icon_button("close-agent-surface", "close", "Put away (Super+Space)", true, p)
+                        .child(tracked(&self.frame, "close".into(), false))
+                        .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx))),
+                );
+        }
+
+        let controls_focus = window
+            .use_keyed_state("agent-window-controls-focus", cx, |_, cx| {
+                crowbar_ui::WindowControlFocus::new(cx)
+            })
+            .read(cx)
+            .clone();
+        let surface = cx.entity().downgrade();
+        let controls = crowbar_ui::window_controls(p.to_ui_palette(), window, move |w, cx| {
+            let _ = surface.update(cx, |this, cx| this.put_away(w, cx));
+        })
+        .id_prefix("agent-window")
+        .focus(&controls_focus);
+
+        bar.child(dock_button)
+            .child(div().flex_none().mx(px(4.)).w(px(1.)).h(px(16.)).bg(rgb(p.line)))
+            .child(controls)
     }
 
     /// The further actions of a thread, under its header where the drawer is
@@ -632,6 +667,7 @@ impl AgentSurface {
                 .child("Root")
                 .child(icon("close", p.text, 12.))
                 .child(tracked(&self.frame, "root-allowance".into(), false))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .tooltip(move |_, cx| {
                     cx.new(|_| style::Tip {
                         label: format!("Thread {thread} acts as root. Click to end it.").into(),

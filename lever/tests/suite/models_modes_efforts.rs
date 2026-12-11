@@ -431,7 +431,7 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
                                 wl_registry::Event::Global {
                                     name: 2,
                                     interface: crowbar_agent_context_v1::NAME.into(),
-                                    version: 1,
+                                    version: crowbar_agent_context_v1::VERSION,
                                 },
                             );
                         }
@@ -643,7 +643,7 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
                                 wl_registry::Event::Global {
                                     name: 2,
                                     interface: crowbar_agent_context_v1::NAME.into(),
-                                    version: 1,
+                                    version: crowbar_agent_context_v1::VERSION,
                                 },
                             );
                         }

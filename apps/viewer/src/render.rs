@@ -404,22 +404,23 @@ impl Render for Viewer {
                 cx.notify();
             }))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .h(px(48.))
-                    .flex_shrink_0()
-                    .px_3()
-                    .border_b_1()
-                    .border_color(rgb(p.line))
-                    .child(self.button("open", "Open", Open, !self.busy, w))
-                    .child(div().flex_1().min_w_0().overflow_hidden().child(title))
-                    .child(self.button("prev", "Previous", Previous, has && !self.busy, w))
-                    .child(self.button("next", "Next", Next, has && !self.busy, w))
-                    .child(self.button("minus", "Zoom out", ZoomOut, has, w))
-                    .child(self.button("fit", "Fit", Fit, has, w))
-                    .child(self.button("plus", "Zoom in", ZoomIn, has, w)),
+                crowbar_ui::titlebar(
+                    title,
+                    crowbar_ui::window_controls(p, w, |w, _| w.remove_window()).focus(&self.window_controls_focus),
+                    p,
+                )
+                .leading(self.button("open", "Open", Open, !self.busy, w))
+                .trailing(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(self.button("prev", "Previous", Previous, has && !self.busy, w))
+                        .child(self.button("next", "Next", Next, has && !self.busy, w))
+                        .child(self.button("minus", "Zoom out", ZoomOut, has, w))
+                        .child(self.button("fit", "Fit", Fit, has, w))
+                        .child(self.button("plus", "Zoom in", ZoomIn, has, w)),
+                ),
             )
             .child(
                 div()

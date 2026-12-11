@@ -22,8 +22,8 @@ pub(crate) use mark::{bar_mark_asset, render_mark_pill, render_mark_stop, render
 pub(crate) use render::TRAY_ROWS;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
-    handle_agent_event, open_to_target, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place,
-    summoned, toggle_from_bar, trigger_in_drawer_quote,
+    handle_agent_event, open_to_target, put_agent_surface_away, put_drawer_away, reconcile_drawer_window,
+    spawn_sync_external_drawer_place, summoned, toggle_from_bar, trigger_in_drawer_quote,
 };
 
 use effects::{RoutedEffect, ViewEffect, classify_effect, execute_shell_effect};

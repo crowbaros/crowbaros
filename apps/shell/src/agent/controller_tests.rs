@@ -1711,6 +1711,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
         workspace: Workspace { id: ws },
         attention: false,
         fullscreen: false,
+        minimized: false,
         output: "Virtual-1".into(),
         thread: None,
     };
@@ -2166,6 +2167,7 @@ fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_
         workspace: Workspace { id: ws },
         attention: false,
         fullscreen: false,
+        minimized: false,
         output: "Virtual-1".into(),
         thread: None,
     };
@@ -2300,6 +2302,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
         workspace: Workspace { id: ws },
         attention: false,
         fullscreen: false,
+        minimized: false,
         output: "Virtual-1".into(),
         thread: None,
     };
@@ -2455,6 +2458,7 @@ fn round3_display_unplug_is_authoritative_and_send_preserves_off_workspace_stage
         workspace: Workspace { id: ws },
         attention: false,
         fullscreen: false,
+        minimized: false,
         output: output.into(),
         thread: None,
     };
@@ -2596,6 +2600,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         workspace: Workspace { id: 1 },
         attention: false,
         fullscreen: false,
+        minimized: false,
         output: "Virtual-1".into(),
         thread: None,
     };
@@ -2606,6 +2611,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         workspace: Workspace { id: 1 },
         attention: false,
         fullscreen: false,
+        minimized: false,
         output: "Virtual-1".into(),
         thread: None,
     };
@@ -2804,6 +2810,7 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
         workspace: Workspace { id: 1 },
         attention: false,
         fullscreen: false,
+        minimized: false,
         output: "Virtual-1".into(),
         thread: None,
     };
@@ -2814,6 +2821,7 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
         workspace: Workspace { id: 1 },
         attention: false,
         fullscreen: false,
+        minimized: false,
         output: "Virtual-1".into(),
         thread: None,
     };
@@ -2995,6 +3003,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
             workspace: Workspace { id: 1 },
             attention: false,
             fullscreen: true,
+            minimized: false,
             output: "DP-1".into(),
             thread: None,
         }],
@@ -3126,6 +3135,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
             workspace: Workspace { id: 1 },
             attention: false,
             fullscreen: true,
+            minimized: false,
             output: "DP-1".into(),
             thread: None,
         }],
@@ -3425,6 +3435,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         workspace: Workspace { id: 1 },
         attention: false,
         fullscreen: false,
+        minimized: false,
         output: "Virtual-1".into(),
         thread: None,
     };

@@ -259,10 +259,25 @@ pub(crate) fn spawn_sync_external_drawer_place(model: &Entity<Model>, cx: &mut A
     .detach();
 }
 
-/// The summon gesture: closes any active exclusive shell popover (so it cannot
-/// retain keyboard focus over the Agent's surface), reconciles any external
-/// compositor close of the drawer window, then brings the surface up, takes the
-/// keyboard back, or puts it away.
+/// Puts the Agent's surface away whether it is docked or popped out as a window.
+pub(crate) fn put_agent_surface_away(model: &Entity<Model>, cx: &mut App) {
+    if reconcile_drawer_window(model, cx) {
+        cx.refresh_windows();
+    }
+    let Some(w) = agent_window(model.read(cx)) else {
+        return;
+    };
+    log::info!("SHELL agent-surface put-away source=shelf-close");
+    let _ = w.update(cx, super::AgentSurface::put_away);
+}
+
+/// Whether the popped-out Agent window is currently minimized in Fulcrum's snapshot.
+pub(super) fn agent_window_minimized(clients: &[compositor::Client]) -> bool {
+    clients
+        .iter()
+        .any(|client| client.class == agent::WINDOW_APP_ID && client.minimized)
+}
+
 /// Puts the drawer away, as Fulcrum asks when a window opens too wide for
 /// the room beside it. A surface popped out into a window covers nothing,
 /// and stays.
@@ -278,6 +293,10 @@ pub(crate) fn put_drawer_away(model: &Entity<Model>, cx: &mut App) {
     let _ = w.update(cx, super::AgentSurface::put_away);
 }
 
+/// The summon gesture: closes any active exclusive shell popover (so it cannot
+/// retain keyboard focus over the Agent's surface), reconciles any external
+/// compositor close of the drawer window, then brings the surface up, takes the
+/// keyboard back, or puts it away.
 pub(crate) fn summoned(model: &Entity<Model>, summon: compositor::Summon, cx: &mut App) {
     close_active_popover(model, cx);
     if reconcile_drawer_window(model, cx) {
@@ -317,12 +336,21 @@ pub(crate) fn toggle_from_bar(model: &Entity<Model>, bar_width: f32, cx: &mut Ap
     if reconcile_drawer_window(model, cx) {
         cx.refresh_windows();
     }
-    let (agent, target, output) = {
+    let (agent, target, output, minimized) = {
         let m = model.read(cx);
         let output = m.displays.first().cloned().unwrap_or_default();
-        (agent_window(m), m.agent.primary_quoted_target(), output)
+        let minimized = agent_window_minimized(&m.snapshot.clients);
+        (agent_window(m), m.agent.primary_quoted_target(), output, minimized)
     };
     if let Some(w) = agent {
+        if minimized {
+            log::info!("SHELL agent-surface restore source=bar");
+            let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::TakeKeyboard));
+            if apply_effects_from_app(model, effects, cx) {
+                cx.refresh_windows();
+            }
+            return;
+        }
         let _ = w.update(cx, super::AgentSurface::put_away);
         return;
     }

@@ -4,8 +4,8 @@ use crate::{
     State,
     model::{human_holds::HumanInput, shares::InputSource},
     seat::{
-        ALT, CTRL, ENTER, KEY_0, KEY_1, KEY_9, KEY_DOWN, KEY_ESC, KEY_F, KEY_L, KEY_LEFT, KEY_PRINT, KEY_Q, KEY_RIGHT,
-        KEY_S, KEY_SPACE, KEY_UP, KEY_W, MODIFIERS, SHIFT, SUPER, media_key_event,
+        ALT, CTRL, ENTER, KEY_0, KEY_1, KEY_9, KEY_DOWN, KEY_ESC, KEY_F, KEY_L, KEY_LEFT, KEY_M, KEY_PRINT, KEY_Q,
+        KEY_RIGHT, KEY_S, KEY_SPACE, KEY_UP, KEY_W, MODIFIERS, SHIFT, SUPER, media_key_event,
     },
 };
 
@@ -180,6 +180,23 @@ impl State {
         }
     }
 
+    pub(crate) fn minimize_focused_window(&mut self) {
+        if let Some(window) = self.focused_window() {
+            self.minimize_window(window);
+        }
+    }
+
+    pub(crate) fn step_down_focused_window(&mut self) {
+        let Some(window) = self.focused_window() else {
+            return;
+        };
+        if self.mode_of(window) == crate::model::modes::Mode::Floating {
+            self.minimize_window(window);
+        } else {
+            self.set_mode(window, crate::model::modes::Mode::Floating);
+        }
+    }
+
     /// A chord with Super: one of the compositor's keys.
     ///
     /// | Chord | What it does |
@@ -190,7 +207,8 @@ impl State {
     /// | Super+Up | Maximizes the window with the keyboard, or restores it |
     /// | Super+F | Makes it fullscreen, or restores it |
     /// | Super+Left, Super+Right | Snaps it to that half, or restores it |
-    /// | Super+Down | Restores it |
+    /// | Super+Down | Restores a maximized, snapped, or fullscreen window to floating, or minimizes a floating window |
+    /// | Super+M | Minimizes the window with the keyboard |
     /// | Super+L | Locks the desktop |
     /// | Super+Enter | Asks the shell to open the person's default terminal |
     /// | Super+Q | Quotes the focused window's selection or clipboard into the Agent's surface |
@@ -219,7 +237,8 @@ impl State {
             KEY_F => return self.toggle_mode(Mode::Fullscreen),
             KEY_LEFT => return self.toggle_mode(Mode::Left),
             KEY_RIGHT => return self.toggle_mode(Mode::Right),
-            KEY_DOWN => return self.toggle_mode(Mode::Floating),
+            KEY_DOWN => return self.step_down_focused_window(),
+            KEY_M => return self.minimize_focused_window(),
             _ => {}
         }
         if key == KEY_0 {

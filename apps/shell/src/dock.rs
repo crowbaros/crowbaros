@@ -9,7 +9,7 @@ use crowbar_protocol::launcher::{MAX_DOCK_PINS, MAX_SHELL_REQUEST_BYTES, Request
 
 use crate::{
     catalog::AppEntry,
-    compositor::{Client, Snapshot},
+    compositor::{Client, Snapshot, update_minimized_order},
     launcher_client::LauncherClient,
 };
 
@@ -31,6 +31,10 @@ fn fits(pins: &[String]) -> bool {
             .is_ok_and(|line| line.len() < MAX_SHELL_REQUEST_BYTES)
 }
 
+/// The most minimized window icons shown directly on the dock shelf before
+/// additional windows collapse into a `+N` overflow pill.
+pub(crate) const MAX_SHELF_ICONS: usize = 5;
+
 /// What the dock holds.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Dock {
@@ -39,6 +43,8 @@ pub(crate) struct Dock {
     pub(crate) pins: Vec<String>,
     /// The apps the dock shows, by launcher entry ID, in their slots.
     pub(crate) slots: Vec<String>,
+    /// Minimized window addresses in the order they were minimized.
+    pub(crate) minimized_order: Vec<String>,
 }
 
 impl Default for Dock {
@@ -52,6 +58,7 @@ impl Dock {
         Dock {
             pins,
             slots: Vec::new(),
+            minimized_order: Vec::new(),
         }
     }
 
@@ -89,7 +96,8 @@ impl Dock {
         }
         let changed = slots != self.slots;
         self.slots = slots;
-        changed
+        let order_changed = update_minimized_order(&mut self.minimized_order, clients);
+        changed || order_changed
     }
 
     /// Whether the dock can keep one more app, as the launcher service
@@ -192,16 +200,122 @@ pub(crate) fn windows_of<'a>(pins: &[String], apps: &[AppEntry], id: &str, snaps
     front
 }
 
-/// The window a click on an app brings forward: the first of its windows,
-/// or the one after the window that has the keyboard, if that is one of
-/// them. None when it has no window, and the click starts it.
+/// The window a click on an app brings forward: cycles visible windows first
+/// (current workspace before others), or restores a minimized window when none
+/// is visible. Clicking an already-focused window does not minimize it. None
+/// when the app has no window, so the click starts it.
 pub(crate) fn window_to_focus(pins: &[String], apps: &[AppEntry], id: &str, snapshot: &Snapshot) -> Option<String> {
     let windows = windows_of(pins, apps, id, snapshot);
-    let focused = windows
-        .iter()
-        .position(|client| !snapshot.active.address.is_empty() && client.address == snapshot.active.address);
-    let next = focused.map_or(0, |at| (at + 1) % windows.len());
-    windows.get(next).map(|client| client.address.clone())
+    let visible: Vec<&Client> = windows.iter().copied().filter(|client| !client.minimized).collect();
+    if !visible.is_empty() {
+        let focused = visible
+            .iter()
+            .position(|client| !snapshot.active.address.is_empty() && client.address == snapshot.active.address);
+        let next = focused.map_or(0, |at| (at + 1) % visible.len());
+        return visible.get(next).map(|client| client.address.clone());
+    }
+    windows.first().map(|client| client.address.clone())
+}
+
+/// Which icon a minimized shelf entry draws.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ShelfIcon {
+    App(String),
+    AgentMark,
+    Generic,
+}
+
+/// One minimized window entry shown on the dock's right-hand minimized shelf
+/// or in its `+N` overflow popover.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ShelfEntry {
+    pub(crate) address: String,
+    pub(crate) title: String,
+    pub(crate) place: String,
+    pub(crate) tooltip: String,
+    pub(crate) icon: ShelfIcon,
+    pub(crate) attention: bool,
+}
+
+/// Every minimized window on person workspaces (`workspace > 0`, including
+/// thread windows on person workspaces and the popped-out Agent window) in
+/// minimize order, prepared for the dock shelf and overflow popover.
+/// Agent-workspace-only thread windows (`workspace == 0`) stay in the bar's
+/// Agent thread chip menu.
+pub(crate) fn minimized_shelf_entries(
+    pins: &[String],
+    apps: &[AppEntry],
+    minimized_order: &[String],
+    snapshot: &Snapshot,
+) -> Vec<ShelfEntry> {
+    let on_shelf = |c: &Client| c.minimized && c.workspace.id > 0;
+    let mut ordered: Vec<&Client> = Vec::new();
+    for address in minimized_order {
+        if let Some(client) = snapshot.clients.iter().find(|c| on_shelf(c) && c.address == *address) {
+            ordered.push(client);
+        }
+    }
+    for client in &snapshot.clients {
+        if on_shelf(client) && !ordered.iter().any(|c| c.address == client.address) {
+            ordered.push(client);
+        }
+    }
+    ordered
+        .into_iter()
+        .map(|client| {
+            let matched_app = app_for(pins, apps, client);
+            let icon = if client.thread.is_some() || client.class == crate::agent::WINDOW_APP_ID {
+                ShelfIcon::AgentMark
+            } else if let Some(app) = matched_app {
+                ShelfIcon::App(app.id.clone())
+            } else {
+                ShelfIcon::Generic
+            };
+            let title = {
+                let trimmed = client.title.trim();
+                if !trimmed.is_empty() {
+                    trimmed.to_string()
+                } else if let Some(app) = matched_app {
+                    app.name.clone()
+                } else if !client.class.trim().is_empty() {
+                    client.class.trim().to_string()
+                } else {
+                    "Window".to_string()
+                }
+            };
+            let place = format!("Workspace {}", client.workspace.id);
+            let tooltip = format!("{title} · {place}");
+            ShelfEntry {
+                address: client.address.clone(),
+                title,
+                place,
+                tooltip,
+                icon,
+                attention: client.attention,
+            }
+        })
+        .collect()
+}
+
+/// Splits minimized shelf entries into the icons shown directly on the dock
+/// (at most [`MAX_SHELF_ICONS`]) and the remaining entries collapsed into `+N`.
+pub(crate) fn shelf_split(entries: &[ShelfEntry]) -> (&[ShelfEntry], &[ShelfEntry]) {
+    if entries.len() > MAX_SHELF_ICONS {
+        entries.split_at(MAX_SHELF_ICONS)
+    } else {
+        (entries, &[])
+    }
+}
+
+/// How many shelf slots the dock renders (icons plus optional `+N` pill).
+pub(crate) fn shelf_slot_count(minimized_count: usize) -> usize {
+    if minimized_count == 0 {
+        0
+    } else if minimized_count <= MAX_SHELF_ICONS {
+        minimized_count
+    } else {
+        MAX_SHELF_ICONS + 1
+    }
 }
 
 /// The pins a saved value names, or none when it names no list of them.
@@ -504,5 +618,121 @@ mod tests {
         assert_eq!(keeper.read(), ids(&BASE_PINS));
         keeper.keep(&ids(&["foot.desktop"]));
         assert_eq!(keeper.read(), ids(&BASE_PINS));
+    }
+
+    #[test]
+    fn left_click_cycles_visible_windows_first_and_restores_minimized_when_none_visible() {
+        let apps = apps();
+        let mut hidden_ws2 = window("0x2", "foot", 2);
+        hidden_ws2.minimized = true;
+        let visible_ws2 = window("0x1", "foot", 2);
+        let visible_ws3 = window("0x3", "foot", 3);
+        let mut snapshot = Snapshot {
+            workspace: 2,
+            clients: vec![visible_ws2.clone(), hidden_ws2.clone(), visible_ws3.clone()],
+            active: visible_ws2.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            window_to_focus(&[], &apps, "foot.desktop", &snapshot).as_deref(),
+            Some("0x3")
+        );
+        snapshot.active = visible_ws3;
+        assert_eq!(
+            window_to_focus(&[], &apps, "foot.desktop", &snapshot).as_deref(),
+            Some("0x1")
+        );
+
+        let single_visible = Snapshot {
+            workspace: 2,
+            clients: vec![visible_ws2.clone(), hidden_ws2.clone()],
+            active: visible_ws2,
+            ..Default::default()
+        };
+        assert_eq!(
+            window_to_focus(&[], &apps, "foot.desktop", &single_visible).as_deref(),
+            Some("0x1")
+        );
+
+        let mut hidden_ws1 = window("0x4", "foot", 1);
+        hidden_ws1.minimized = true;
+        let all_hidden = Snapshot {
+            workspace: 2,
+            clients: vec![hidden_ws1, hidden_ws2],
+            active: Client::default(),
+            ..Default::default()
+        };
+        assert_eq!(
+            window_to_focus(&[], &apps, "foot.desktop", &all_hidden).as_deref(),
+            Some("0x2")
+        );
+    }
+
+    #[test]
+    fn minimized_shelf_orders_entries_handles_special_icons_and_overflows_past_five() {
+        use crate::compositor::AGENT_WORKSPACE;
+        let apps = apps();
+        let mut dock = Dock::with_pins(ids(&["files.desktop"]));
+        let make = |addr: &str, class: &str, title: &str, ws: i32, minimized: bool, thread: Option<&str>| Client {
+            address: addr.into(),
+            class: class.into(),
+            title: title.into(),
+            workspace: Workspace { id: ws },
+            minimized,
+            thread: thread.map(str::to_string),
+            ..Default::default()
+        };
+
+        let step1 = vec![
+            make("0x1", "files", "Docs", 2, true, None),
+            make("0x2", "custom-tool", "Scratch", 1, false, None),
+            make("0x3", "foot", "make check", 2, true, Some("t-build")),
+        ];
+        assert!(dock.reconcile(&apps, &step1));
+        assert_eq!(dock.minimized_order, ids(&["0x1", "0x3"]));
+
+        let step2 = vec![
+            make("0x1", "files", "Docs", 2, true, None),
+            make("0x2", "custom-tool", "Scratch", 1, true, None),
+            make("0x3", "foot", "make check", 2, true, Some("t-build")),
+            make("0x4", "foot", "~/build", AGENT_WORKSPACE, true, Some("t-build")),
+            make("0x5", "editor", "a.rs", 3, true, None),
+            make("0x6", "editor", "b.rs", 3, true, None),
+            make("0x7", crate::agent::WINDOW_APP_ID, "Agent", 1, true, None),
+            make("0x8", "foot", "logs", 4, true, None),
+        ];
+        assert!(dock.reconcile(&apps, &step2));
+        assert_eq!(
+            dock.minimized_order,
+            ids(&["0x1", "0x3", "0x2", "0x4", "0x5", "0x6", "0x7", "0x8"])
+        );
+
+        let snap = Snapshot {
+            workspace: 1,
+            clients: step2,
+            connected: true,
+            ..Default::default()
+        };
+        let entries = minimized_shelf_entries(&dock.pins, &apps, &dock.minimized_order, &snap);
+        assert_eq!(entries.len(), 7);
+        assert!(!entries.iter().any(|e| e.address == "0x4"));
+        assert_eq!(entries[0].icon, ShelfIcon::App("files.desktop".into()));
+        assert_eq!(entries[0].tooltip, "Docs · Workspace 2");
+        assert_eq!(entries[1].icon, ShelfIcon::AgentMark);
+        assert_eq!(entries[1].tooltip, "make check · Workspace 2");
+        assert_eq!(entries[2].icon, ShelfIcon::Generic);
+        assert_eq!(entries[2].tooltip, "Scratch · Workspace 1");
+        assert_eq!(entries[5].icon, ShelfIcon::AgentMark);
+        assert_eq!(entries[5].tooltip, "Agent · Workspace 1");
+
+        let (shown, overflow) = shelf_split(&entries);
+        assert_eq!(shown.len(), MAX_SHELF_ICONS);
+        assert_eq!(overflow.len(), 2);
+        assert_eq!(overflow[0].address, "0x7");
+        assert_eq!(overflow[1].address, "0x8");
+        assert_eq!(shelf_slot_count(0), 0);
+        assert_eq!(shelf_slot_count(3), 3);
+        assert_eq!(shelf_slot_count(5), 5);
+        assert_eq!(shelf_slot_count(7), 6);
     }
 }

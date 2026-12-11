@@ -21,7 +21,9 @@ use crate::{
     transfer,
 };
 use crowbar_theme::ActiveTheme;
-use crowbar_ui::{FONT_UI, TextInput, TextInputEvent, TextInputStyle, UiPalette, spawn_theme_watcher};
+use crowbar_ui::{
+    FONT_UI, TextInput, TextInputEvent, TextInputStyle, UiPalette, WindowControlFocus, spawn_theme_watcher,
+};
 use gpui::{
     Context, Div, Entity, FocusHandle, Focusable, ImgResourceLoader, Resource, ScrollHandle, Subscription, Window, div,
     prelude::*, rgb,
@@ -42,6 +44,7 @@ struct PendingFileDrag {
 pub(crate) struct FilesApp {
     pending_drag: Option<PendingFileDrag>,
     focus: FocusHandle,
+    pub(crate) window_controls_focus: WindowControlFocus,
     active_theme: ActiveTheme,
     pub(crate) controller: FilesController,
     pub(crate) pane_scrolls: Vec<ScrollHandle>,
@@ -103,6 +106,7 @@ impl FilesApp {
         let mut app = Self {
             pending_drag: None,
             focus,
+            window_controls_focus: WindowControlFocus::new(cx),
             active_theme,
             controller,
             pane_scrolls: vec![ScrollHandle::new()],

@@ -384,6 +384,8 @@ mod tests {
         );
         assert!(report.find(Role::Button, "Undo").unwrap().disabled);
         assert!(report.find(Role::Button, "Save changes").unwrap().disabled);
+        assert!(!report.find(Role::Button, "Minimize").unwrap().disabled);
+        assert!(!report.find(Role::Button, "Maximize").unwrap().disabled);
         assert!(!report.find(Role::Button, "Close").unwrap().disabled);
 
         click_control(cx, Role::RadioButton, "Theme: Light");

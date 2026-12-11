@@ -41,6 +41,80 @@ fn context_window(id: &str, workspace: u32, thread: Option<&str>) -> crowbar_age
 }
 
 #[test]
+fn context_cache_tracks_minimized_across_snapshots_and_diffs_while_preserving_mode() {
+    let mut cache = ContextCache::default();
+    let window = |id: &str, title: &str, mode: u32| crowbar_agent_context_v1::Event::Window {
+        id: id.to_string(),
+        app_id: "foot".to_string(),
+        title: title.to_string(),
+        workspace: 1,
+        display: Some("DP-1".to_string()),
+        mode,
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+        attention: 0,
+        thread: None,
+    };
+    let minimized = |id: &str, flag: u32| crowbar_agent_context_v1::Event::WindowMinimized {
+        id: id.to_string(),
+        minimized: flag,
+    };
+    cache.apply(window("0x1", "0x1", crowbar_agent_context_v1::window_mode::FLOATING));
+    cache.apply(minimized("0x1", 0));
+    cache.apply(window("0x2", "0x2", crowbar_agent_context_v1::window_mode::MAXIMIZED));
+    cache.apply(minimized("0x2", 1));
+    cache.apply(minimized("0x3", 1));
+    cache.apply(window("0x3", "0x3", crowbar_agent_context_v1::window_mode::FULLSCREEN));
+    cache.apply(window("0x4", "0x4", crowbar_agent_context_v1::window_mode::TILED));
+    cache.apply(crowbar_agent_context_v1::Event::Done);
+
+    let snap = cache.to_desktop_context();
+    let by_id =
+        |ctx: &crate::fulcrum::DesktopContext, id: &str| ctx.windows.iter().find(|w| w.id == id).unwrap().clone();
+    assert_eq!(by_id(&snap, "0x1").mode.as_deref(), Some("floating"));
+    assert!(!by_id(&snap, "0x1").minimized);
+    assert_eq!(by_id(&snap, "0x2").mode.as_deref(), Some("maximized"));
+    assert!(by_id(&snap, "0x2").minimized);
+    assert_eq!(by_id(&snap, "0x3").mode.as_deref(), Some("fullscreen"));
+    assert!(by_id(&snap, "0x3").minimized);
+    assert_eq!(by_id(&snap, "0x4").mode.as_deref(), Some("tiled"));
+    assert!(!by_id(&snap, "0x4").minimized);
+
+    cache.apply(minimized("0x4", 1));
+    cache.apply(minimized("0x2", 0));
+    cache.apply(window(
+        "0x3",
+        "0x3-renamed",
+        crowbar_agent_context_v1::window_mode::FULLSCREEN,
+    ));
+    cache.apply(crowbar_agent_context_v1::Event::Done);
+
+    let after = cache.to_desktop_context();
+    assert_eq!(by_id(&after, "0x4").mode.as_deref(), Some("tiled"));
+    assert!(by_id(&after, "0x4").minimized);
+    assert_eq!(by_id(&after, "0x2").mode.as_deref(), Some("maximized"));
+    assert!(!by_id(&after, "0x2").minimized);
+    assert_eq!(by_id(&after, "0x3").title, "0x3-renamed");
+    assert!(
+        by_id(&after, "0x3").minimized,
+        "window metadata update must preserve minimized state when window_minimized is unchanged"
+    );
+
+    let delta = crate::fulcrum::compute_delta(&snap, &after);
+    assert_eq!(delta.minimized.len(), 1);
+    assert_eq!(delta.minimized[0].id, "0x4");
+    assert_eq!(delta.unminimized.len(), 1);
+    assert_eq!(delta.unminimized[0].id, "0x2");
+    assert_eq!(delta.retitled.len(), 1);
+    assert_eq!(delta.retitled[0].window.id, "0x3");
+    assert!(delta.retitled[0].window.minimized);
+    assert!(delta.opened.is_empty());
+    assert!(delta.closed.is_empty());
+}
+
+#[test]
 fn context_cache_reads_the_thread_that_opened_a_window() {
     let mut cache = ContextCache::default();
     cache.apply(context_window("0x7", 0, Some("t-1")));
@@ -1693,4 +1767,127 @@ fn refresh_tree_watch_scales_emits_updated_watch_when_display_scale_changes() {
 
     refresh_tree_watch_scales(&context, &mut watches, &mut events);
     assert!(events.is_empty());
+}
+
+#[test]
+fn manager_binds_agent_context_v1_and_v2_and_decodes_window_minimized() {
+    for offered_version in [1u32, crowbar_agent_context_v1::VERSION] {
+        let dir = std::env::temp_dir().join(format!(
+            "lever-wl-ctx-v{offered_version}-{}-{}",
+            std::process::id(),
+            crate::sys::random_hex(4)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mgr_path = dir.join("mgr");
+        let listener = UnixListener::bind(&mgr_path).unwrap();
+
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut conn = Connection::new(stream).unwrap();
+            let mut reg_id = 0u32;
+            let mut ctx_id = 0u32;
+            let mut bound_version = 0u32;
+            while let Some(msg) = next_msg(&mut conn) {
+                let mut reader = ArgReader::new(&msg.body, conn.fds());
+                let obj = msg.header.object;
+                if obj == 1 {
+                    if let Ok(req) = wl_display::Request::decode(msg.header.opcode, &mut reader) {
+                        match req {
+                            wl_display::Request::Sync { callback } => {
+                                send_msg(&mut conn, callback.0, wl_callback::Event::Done { callback_data: 0 });
+                            }
+                            wl_display::Request::GetRegistry { registry } => {
+                                reg_id = registry.0;
+                                send_msg(
+                                    &mut conn,
+                                    reg_id,
+                                    wl_registry::Event::Global {
+                                        name: 1,
+                                        interface: crowbar_agent_manager_v1::NAME.to_string(),
+                                        version: 1,
+                                    },
+                                );
+                                send_msg(
+                                    &mut conn,
+                                    reg_id,
+                                    wl_registry::Event::Global {
+                                        name: 2,
+                                        interface: crowbar_agent_context_v1::NAME.to_string(),
+                                        version: offered_version,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                } else if obj == reg_id {
+                    if let Ok(wl_registry::Request::Bind { id, .. }) =
+                        wl_registry::Request::decode(msg.header.opcode, &mut reader)
+                        && id.interface == crowbar_agent_context_v1::NAME
+                    {
+                        ctx_id = id.id;
+                        bound_version = id.version;
+                        send_msg(
+                            &mut conn,
+                            ctx_id,
+                            crowbar_agent_context_v1::Event::State {
+                                workspace: 1,
+                                active_window: None,
+                                locked: 0,
+                                pointer_display: None,
+                            },
+                        );
+                        send_msg(
+                            &mut conn,
+                            ctx_id,
+                            crowbar_agent_context_v1::Event::Window {
+                                id: "0x5".into(),
+                                app_id: "foot".into(),
+                                title: "shell".into(),
+                                workspace: 1,
+                                display: Some("DP-1".into()),
+                                mode: crowbar_agent_context_v1::window_mode::MAXIMIZED,
+                                x: 0,
+                                y: 24,
+                                width: 1280,
+                                height: 700,
+                                attention: 0,
+                                thread: None,
+                            },
+                        );
+                        if bound_version >= 2 {
+                            send_msg(
+                                &mut conn,
+                                ctx_id,
+                                crowbar_agent_context_v1::Event::WindowMinimized {
+                                    id: "0x5".into(),
+                                    minimized: 1,
+                                },
+                            );
+                        }
+                        send_msg(&mut conn, ctx_id, crowbar_agent_context_v1::Event::Done);
+                    }
+                } else if obj == ctx_id
+                    && let Ok(crowbar_agent_context_v1::Request::Refresh) =
+                        crowbar_agent_context_v1::Request::decode(msg.header.opcode, &mut reader)
+                {
+                    send_msg(&mut conn, ctx_id, crowbar_agent_context_v1::Event::Done);
+                }
+            }
+            bound_version
+        });
+
+        let mut mgr = FulcrumWaylandManager::new(mgr_path);
+        let snap = mgr
+            .fetch_snapshot(Duration::from_secs(2))
+            .expect("snapshot over agent context");
+        assert_eq!(snap.windows.len(), 1);
+        assert_eq!(snap.windows[0].id, "0x5");
+        assert_eq!(snap.windows[0].mode.as_deref(), Some("maximized"));
+        assert_eq!(snap.windows[0].minimized, offered_version >= 2);
+
+        mgr.shutdown();
+        let bound_version = server.join().unwrap();
+        assert_eq!(bound_version, offered_version);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

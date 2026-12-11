@@ -19,8 +19,7 @@ pub(crate) const CLOSE_WAIT: Duration = Duration::from_millis(1500);
 /// A close whose answer waits on what becomes of the window.
 #[derive(Debug)]
 pub(crate) struct PendingClose {
-    pub(crate) client: ClientId,
-    pub(crate) object: u32,
+    pub(crate) reply: Option<(ClientId, u32)>,
     pub(crate) window: SurfaceId,
     pub(crate) timer: TimerId,
 }
@@ -122,7 +121,7 @@ impl WindowActionsState {
 
     /// Takes the closes whose answer was to come on `client`'s `object`.
     pub(crate) fn take_closes_answered_on(&mut self, client: ClientId, object: u32) -> Vec<PendingClose> {
-        self.take_closes_where(|close| close.client == client && close.object == object)
+        self.take_closes_where(|close| close.reply == Some((client, object)))
     }
 
     fn take_closes_where(&mut self, taken: impl Fn(&PendingClose) -> bool) -> Vec<PendingClose> {

@@ -33,7 +33,8 @@ use crate::vendor_apps::{
 #[cfg(test)]
 use crate::windows::SocketWindows;
 use crate::windows::{
-    self, WindowsCloseArgs, WindowsFocusArgs, WindowsListArgs, WindowsMoveArgs, WindowsPort, WorkspacesShowArgs,
+    self, WindowsCloseArgs, WindowsFocusArgs, WindowsListArgs, WindowsMinimizeArgs, WindowsMoveArgs, WindowsPort,
+    WindowsUnminimizeArgs, WorkspacesShowArgs,
 };
 use crowbar_ipc::root_helper::OutputStream;
 use serde_json::Value;
@@ -305,6 +306,18 @@ pub fn run_json_streaming_in(
             let parsed: WindowsCloseArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for windows close: {e}")))?;
             let result = windows::close_window(ctx.windows, &parsed)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::WindowsMinimize => {
+            let parsed: WindowsMinimizeArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for windows minimize: {e}")))?;
+            let result = windows::minimize_window(ctx.windows, &parsed)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::WindowsUnminimize => {
+            let parsed: WindowsUnminimizeArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for windows unminimize: {e}")))?;
+            let result = windows::unminimize_window(ctx.windows, &parsed)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::VendorAppsList => {

@@ -19,13 +19,17 @@ use crate::{
     event_loop::TimerKey,
     image::format,
     model::{
-        capture::ForeignToplevelHandle,
+        capture::{CaptureSourceKind, ForeignToplevelHandle},
         ids::{ClientId, SurfaceId, window_id},
     },
 };
 
 impl State {
     pub(super) fn stop_capture_session(&mut self, session_id: CaptureSessionId) {
+        let window = self.captures.session(session_id).and_then(|s| match s.source {
+            CaptureSourceKind::Window(surface) => Some(surface),
+            CaptureSourceKind::Output(_) | CaptureSourceKind::Closed => None,
+        });
         let stopped = self.captures.stop_session(session_id);
         for timer in stopped.cancel_timers {
             self.cancel_timer(timer);
@@ -44,6 +48,9 @@ impl State {
             && let Some(client) = self.client_mut(client_id)
         {
             client.send(object, ext_image_copy_capture_session_v1::Event::Stopped);
+        }
+        if let Some(surface) = window {
+            self.deactivate_offscreen_window_if_inactive(surface);
         }
         if let Some(source) = stopped.redraw_source
             && self.capture_source_outline_visible(source)
@@ -75,6 +82,7 @@ impl State {
         for w in self.window_stack() {
             w.surface.hash(&mut h);
             w.workspace.hash(&mut h);
+            w.minimized.hash(&mut h);
             let rect = self.window_rect(w);
             rect.x.hash(&mut h);
             rect.y.hash(&mut h);
@@ -309,9 +317,16 @@ impl State {
     }
 
     pub(crate) fn forget_capture_session_object(&mut self, session_id: CaptureSessionId) {
+        let window = self.captures.session(session_id).and_then(|s| match s.source {
+            CaptureSourceKind::Window(surface) => Some(surface),
+            CaptureSourceKind::Output(_) | CaptureSourceKind::Closed => None,
+        });
         let (cancel_timers, redraw_source) = self.captures.forget_session_object(session_id);
         for timer in cancel_timers {
             self.cancel_timer(timer);
+        }
+        if let Some(surface) = window {
+            self.deactivate_offscreen_window_if_inactive(surface);
         }
         if let Some(source) = redraw_source
             && self.capture_source_outline_visible(source)
@@ -338,9 +353,13 @@ impl State {
 
     /// Cleans up all capture and foreign toplevel state held by `client_id`.
     pub(crate) fn forget_client_captures(&mut self, client_id: ClientId) {
+        let windows = self.captures.active_window_sessions_of(client_id);
         let (timers, redraw_sources) = self.captures.forget_client(client_id);
         for timer in timers {
             self.cancel_timer(timer);
+        }
+        for surface in windows {
+            self.deactivate_offscreen_window_if_inactive(surface);
         }
         if redraw_sources
             .into_iter()

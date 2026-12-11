@@ -625,7 +625,7 @@ ACP today:
   `~/Projects/<name>` (or `<place>/<name>` when `place` is given, using an
   existing directory as-is) and ties the calling thread to it; read-only
   `desktop_context()`, which returns Fulcrum's full enriched snapshot
-  (workspaces, active window, all windows with stable IDs/display/mode/rect/attention,
+  (workspaces, active window, all windows with stable IDs/display/mode/rect/attention/minimized,
   displays, `pointer_display`, and `locked`); Fulcrum-gated `read_clipboard(source?)`,
   `read_selection(source?)` (default `source: "person"` reads the person's shared clipboard/primary selection; `source: "agent"` reads this thread's own isolated Agent clipboard/primary selection copied inside a shared window without requiring a Clipboard Share, falling back to a new thread's pending share alias until the shell binds it), `capture_window(id, fresh?)`, `capture_display(name, fresh?)`, `capture(id, fresh?)`,
   `zoom(id, x, y, width, height)` (native-resolution cropped window capture),

@@ -107,6 +107,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
         "prepare_screenshot",
         "focus_workspace",
         "focus_window",
+        "minimize_window",
         "move_window",
         "close_window",
         "show_agent_workspace",
@@ -147,6 +148,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
     );
     compositor.focus_workspace(2).unwrap();
     compositor.focus_window(PERSONS_WINDOW).unwrap();
+    compositor.minimize_window(PERSONS_WINDOW).unwrap();
     compositor.move_window(PERSONS_WINDOW, 3).unwrap();
     compositor.close_window(PERSONS_WINDOW).unwrap();
     compositor.show_agent_workspace(THREAD).unwrap();

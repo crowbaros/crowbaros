@@ -551,6 +551,8 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "WindowsMove",
             "WindowsFocus",
             "WindowsClose",
+            "WindowsMinimize",
+            "WindowsUnminimize",
         ],
         // The shell keeps its own control channel (`required_calls: &[]`), only banning direct protocol clients.
         required_calls: &[],

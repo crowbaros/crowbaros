@@ -9,6 +9,8 @@ pub(super) enum Action {
     WindowsMove,
     WindowsFocus,
     WindowsClose,
+    WindowsMinimize,
+    WindowsUnminimize,
 }
 
 /// What every action on windows says about where it is refused.
@@ -149,7 +151,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "List the person's windows and the workspace that shows.".to_string(),
-            description: format!("List every window on the desktop with its ID, app, title, workspace, and display, and whether it has the person's keyboard, as the desktop context gives them, and the workspace that shows. It never gives what a window holds. {WINDOWS_DOOR_NOTE}"),
+            description: format!("List every window on the desktop with its ID, app, title, workspace, and display, whether it has the person's keyboard, and whether it is minimized, as the desktop context gives them, and the workspace that shows. It never gives what a window holds. {WINDOWS_DOOR_NOTE}"),
             mutates: false,
             needs_root: false,
             input_schema: empty_input_schema(),
@@ -180,9 +182,13 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                                 "focused": {
                                     "type": "boolean",
                                     "description": "Whether the window has the person's keyboard."
+                                },
+                                "minimized": {
+                                    "type": "boolean",
+                                    "description": "Whether the window is minimized."
                                 }
                             },
-                            "required": ["id", "app_id", "title", "workspace", "display", "focused"],
+                            "required": ["id", "app_id", "title", "workspace", "display", "focused", "minimized"],
                             "additionalProperties": false
                         }
                     }
@@ -253,7 +259,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Give one of the person's windows the keyboard.".to_string(),
-            description: format!("Show a window's workspace, raise the window, and give it the person's keyboard. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
+            description: format!("Show a window's workspace, unminimize it if minimized, raise the window, and give it the person's keyboard. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -303,6 +309,62 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "dialog": window_id_schema("Given only when the window is still open and its app opened a dialog for it: the dialog's ID.")
                 },
                 "required": ["window", "closed"],
+                "additionalProperties": false
+            }),
+        },
+        Action::WindowsMinimize => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Minimize one of the person's windows.".to_string(),
+            description: format!("Hide a window in place on its workspace, preserving its workspace and layout mode. Refused for typing for a thread when the window holds the person's keyboard or is the focus-return target behind the Agent's surface, launcher, or an ask. {WINDOWS_KEYBOARD_NOTE} {WINDOWS_DOOR_NOTE}"),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "window": window_id_schema("The window's ID from 'windows list'.")
+                },
+                "required": ["window"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "window": window_id_schema("The window that was minimized."),
+                    "minimized": {
+                        "type": "boolean",
+                        "description": "Always true when Fulcrum minimized the window."
+                    }
+                },
+                "required": ["window", "minimized"],
+                "additionalProperties": false
+            }),
+        },
+        Action::WindowsUnminimize => ActionDescriptor {
+            thing: id.thing().to_string(),
+            act: id.act().to_string(),
+            summary: "Unminimize one of the person's windows without moving the keyboard.".to_string(),
+            description: format!("Restore a minimized window in place on its workspace without switching workspaces or moving the person's keyboard. Never refused while the person types. {WINDOWS_DOOR_NOTE}"),
+            mutates: true,
+            needs_root: false,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "window": window_id_schema("The window's ID from 'windows list'.")
+                },
+                "required": ["window"],
+                "additionalProperties": false
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": {
+                    "window": window_id_schema("The window that was unminimized."),
+                    "unminimized": {
+                        "type": "boolean",
+                        "description": "Always true when Fulcrum unminimized the window."
+                    }
+                },
+                "required": ["window", "unminimized"],
                 "additionalProperties": false
             }),
         },

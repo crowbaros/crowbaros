@@ -26,6 +26,8 @@ pub(crate) struct Client {
     pub(crate) attention: bool,
     /// Whether the window is fullscreen (covering the bar).
     pub(crate) fullscreen: bool,
+    /// Whether the window is minimized (hidden in-place on its workspace).
+    pub(crate) minimized: bool,
     /// The display this window is on, as Fulcrum names it.
     pub(crate) output: String,
     /// The thread whose program opened this window, which makes it that
@@ -491,13 +493,15 @@ pub(super) struct ClipboardHistory {
     pub(super) items: Vec<String>,
 }
 
-/// A request to the compositor for an Agent's workspace.
+/// A request to the compositor for an Agent's workspace or window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Request {
     Show { thread: String },
     Move { window: String, workspace: i32 },
     Return { window: String },
     FocusWorkspace(i32),
+    Focus { window: String },
+    Minimize { window: String },
 }
 
 impl Request {
@@ -507,8 +511,25 @@ impl Request {
             Request::Move { window, workspace } => adapter.move_window(window, *workspace),
             Request::Return { window } => adapter.return_window(window),
             Request::FocusWorkspace(id) => adapter.focus_workspace(*id),
+            Request::Focus { window } => adapter.focus_window(window),
+            Request::Minimize { window } => adapter.minimize_window(window),
         }
     }
+}
+
+/// Updates the ordered list of minimized window addresses against a new
+/// snapshot: prunes windows that are no longer minimized or have closed, and
+/// appends newly minimized windows in snapshot order. Returns `true` if the
+/// order changed.
+pub(crate) fn update_minimized_order(order: &mut Vec<String>, clients: &[Client]) -> bool {
+    let before = order.clone();
+    order.retain(|id| clients.iter().any(|c| c.minimized && c.address == *id));
+    for client in clients {
+        if client.minimized && !order.iter().any(|id| id == &client.address) {
+            order.push(client.address.clone());
+        }
+    }
+    *order != before
 }
 
 /// What the compositor tells the shell without being asked.
@@ -859,6 +880,9 @@ pub(super) enum ControlRequest<'a> {
     FocusWindow {
         id: &'a str,
     },
+    MinimizeWindow {
+        id: &'a str,
+    },
     MoveWindow {
         id: &'a str,
         workspace: i32,
@@ -949,6 +973,8 @@ pub(crate) trait Adapter: Send + Sync {
     fn snapshot(&self) -> Result<Snapshot>;
     fn focus_workspace(&self, id: i32) -> Result<()>;
     fn focus_window(&self, address: &str) -> Result<()>;
+    /// Minimizes a window in-place on its workspace.
+    fn minimize_window(&self, address: &str) -> Result<()>;
     /// Shows a thread's Agent's workspace in place of the person's, on the
     /// display the pointer is on.
     fn show_agent_workspace(&self, thread: &str) -> Result<()>;
@@ -1060,6 +1086,8 @@ struct WireWindow {
     #[serde(default)]
     fullscreen: bool,
     #[serde(default)]
+    minimized: bool,
+    #[serde(default)]
     output: String,
     #[serde(default)]
     thread: Option<String>,
@@ -1089,6 +1117,7 @@ impl SnapshotPayload {
                 workspace: Workspace { id: w.workspace },
                 attention: w.attention,
                 fullscreen: w.fullscreen,
+                minimized: w.minimized,
                 output: w.output,
                 thread: w.thread,
             })

@@ -13,7 +13,10 @@ use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsRemoveArgs, VendorAppsShowArgs,
     VendorAppsUpdateArgs,
 };
-use crate::windows::{WindowsCloseArgs, WindowsFocusArgs, WindowsListArgs, WindowsMoveArgs, WorkspacesShowArgs};
+use crate::windows::{
+    WindowsCloseArgs, WindowsFocusArgs, WindowsListArgs, WindowsMinimizeArgs, WindowsMoveArgs, WindowsUnminimizeArgs,
+    WorkspacesShowArgs,
+};
 use serde::de::DeserializeOwned;
 use serde_json::Map;
 
@@ -54,6 +57,8 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::WindowsMove => args_type::<WindowsMoveArgs>(),
         ActionId::WindowsFocus => args_type::<WindowsFocusArgs>(),
         ActionId::WindowsClose => args_type::<WindowsCloseArgs>(),
+        ActionId::WindowsMinimize => args_type::<WindowsMinimizeArgs>(),
+        ActionId::WindowsUnminimize => args_type::<WindowsUnminimizeArgs>(),
         ActionId::ServicesList => args_type::<ServicesListArgs>(),
         ActionId::ServicesShow | ActionId::ServicesStart | ActionId::ServicesStop | ActionId::ServicesRestart => {
             args_type::<ServiceNameArgs>()

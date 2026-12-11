@@ -19,8 +19,8 @@ use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
 use crowbar_actions::watch::{AppearanceWatcher, InputWatcher, PowerWatcher, WatchHandle};
 use crowbar_ui::{
-    DraftGuard, FONT_UI, SIDEBAR_WIDTH, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar, status_footer,
-    titlebar,
+    DraftGuard, FONT_UI, SIDEBAR_WIDTH, WindowControlFocus, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar,
+    status_footer, titlebar, window_controls,
 };
 use gpui::{
     App, Bounds, Context, FocusHandle, KeyBinding, Role, TitlebarOptions, Window, WindowBounds, WindowOptions, actions,
@@ -33,7 +33,7 @@ actions!(studio, [Next, Previous, Save, Undo, Reload, Quit, CancelClose]);
 
 pub(crate) struct Settings {
     root: FocusHandle,
-    close_focus: FocusHandle,
+    window_controls_focus: WindowControlFocus,
     sidebar_focus: [FocusHandle; PageId::ALL.len()],
     reload_focus: FocusHandle,
     keep_editing_focus: FocusHandle,
@@ -138,7 +138,7 @@ impl Settings {
 
         Self {
             root: cx.focus_handle(),
-            close_focus: tab_focus(cx),
+            window_controls_focus: WindowControlFocus::new(cx),
             sidebar_focus: std::array::from_fn(|_| tab_focus(cx)),
             reload_focus: tab_focus(cx),
             keep_editing_focus: tab_focus(cx),
@@ -389,20 +389,14 @@ impl Render for Settings {
             .font_family(FONT_UI)
             .child(titlebar(
                 "Studio Settings",
-                page_action_button(
-                    PageAction {
-                        id: "titlebar-close".into(),
-                        focus: &self.close_focus,
-                        label: "Close".into(),
-                        p,
-                        primary: false,
-                        enabled: !save_busy,
-                    },
-                    window,
-                    cx,
-                    |this, w, cx| this.quit(&Quit, w, cx),
-                )
-                .h(px(30.)),
+                window_controls(p, window, {
+                    let entity = cx.weak_entity();
+                    move |w, cx| {
+                        let _ = entity.update(cx, |this, cx| this.quit(&Quit, w, cx));
+                    }
+                })
+                .focus(&self.window_controls_focus)
+                .close_enabled(!save_busy),
                 p,
             ))
             .child(

@@ -6,8 +6,9 @@ use crate::{
     TITLEBAR_HEIGHT, UiPalette,
 };
 use gpui::{
-    App, Div, ElementId, FocusHandle, FontWeight, IntoElement, KeyDownEvent, MouseButton, Role, SharedString, Stateful,
-    Window, div, prelude::*, px, rgb, transparent_black,
+    AnyElement, App, Div, ElementId, FocusHandle, FontWeight, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    PathBuilder, RenderOnce, Role, SharedString, Stateful, Window, canvas, div, point, prelude::*, px, rgb,
+    transparent_black,
 };
 use std::rc::Rc;
 
@@ -180,32 +181,415 @@ pub fn action_chip(
         .child(label)
 }
 
-/// Standard 48px native window titlebar with a left-draggable title region
-/// (`window.start_window_move()`) and a right-aligned close/action slot.
-pub fn titlebar(title: impl Into<SharedString>, close_button: impl IntoElement, palette: UiPalette) -> Div {
-    div()
-        .h(px(TITLEBAR_HEIGHT))
-        .flex_shrink_0()
-        .px_4()
+/// Stable tab-stoppable focus handles for the standard window control buttons
+/// (`Minimize`, `Maximize`/`Restore`, and `Close`).
+#[derive(Clone, Debug)]
+pub struct WindowControlFocus {
+    pub minimize: FocusHandle,
+    pub maximize: FocusHandle,
+    pub close: FocusHandle,
+}
+
+impl WindowControlFocus {
+    /// Allocate tab-stoppable focus handles in Minimize, Maximize/Restore, Close order.
+    pub fn new(cx: &mut App) -> Self {
+        Self {
+            minimize: cx.focus_handle().tab_stop(true),
+            maximize: cx.focus_handle().tab_stop(true),
+            close: cx.focus_handle().tab_stop(true),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WindowControlIcon {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+fn window_control_glyph(icon: WindowControlIcon) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let color = window.text_style().color;
+            let sx = f32::from(bounds.size.width) / 12.0;
+            let sy = f32::from(bounds.size.height) / 12.0;
+            let pt = |x: f32, y: f32| bounds.origin + point(px(x * sx), px(y * sy));
+            let stroke = |start: (f32, f32), points: &[(f32, f32)], close: bool, window: &mut Window| {
+                let mut path = PathBuilder::stroke(px(1.5));
+                path.move_to(pt(start.0, start.1));
+                for &(x, y) in points {
+                    path.line_to(pt(x, y));
+                }
+                if close {
+                    path.close();
+                }
+                if let Ok(built) = path.build() {
+                    window.paint_path(built, color);
+                }
+            };
+            match icon {
+                WindowControlIcon::Minimize => {
+                    stroke((1.5, 6.0), &[(10.5, 6.0)], false, window);
+                }
+                WindowControlIcon::Maximize => {
+                    stroke((1.5, 1.5), &[(10.5, 1.5), (10.5, 10.5), (1.5, 10.5)], true, window);
+                }
+                WindowControlIcon::Restore => {
+                    stroke((1.5, 3.5), &[(8.5, 3.5), (8.5, 10.5), (1.5, 10.5)], true, window);
+                    stroke((3.5, 1.5), &[(10.5, 1.5), (10.5, 8.5)], false, window);
+                }
+                WindowControlIcon::Close => {
+                    stroke((2.0, 2.0), &[(10.0, 10.0)], false, window);
+                    stroke((10.0, 2.0), &[(2.0, 10.0)], false, window);
+                }
+            }
+        },
+    )
+    .size(px(12.))
+}
+
+type WindowCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+struct WindowControlButtonSpec<'a> {
+    id: ElementId,
+    label: &'static str,
+    icon: WindowControlIcon,
+    focus_handle: Option<&'a FocusHandle>,
+    palette: UiPalette,
+    enabled: bool,
+    danger_hover: bool,
+    on_activate: WindowCallback,
+}
+
+fn window_control_button(spec: WindowControlButtonSpec<'_>, window: &Window) -> Stateful<Div> {
+    let focused = spec.focus_handle.is_some_and(|h| h.is_focused(window));
+    let palette = spec.palette;
+    let hover_bg = crowbar_theme::mix(palette.surface, palette.text, 0.09);
+    let on_danger = palette.on_danger();
+    let danger_hover = spec.danger_hover;
+    let on_activate = spec.on_activate;
+
+    let base = div()
+        .id(spec.id)
+        .role(Role::Button)
+        .aria_label(spec.label)
+        .aria_disabled(!spec.enabled)
+        .when_some(spec.focus_handle, gpui::InteractiveElement::track_focus)
+        .size(px(30.))
+        .flex_none()
         .flex()
         .items_center()
-        .justify_between()
-        .bg(rgb(palette.surface))
-        .border_b_1()
-        .border_color(rgb(palette.line))
-        .child(
-            div()
-                .flex_1()
-                .h_full()
-                .flex()
-                .items_center()
-                .text_size(px(TEXT_LABEL))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(palette.text))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-                .child(title.into()),
-        )
-        .child(close_button)
+        .justify_center()
+        .rounded(px(RADIUS_PREVIEW))
+        .border_2()
+        .when(focused, gpui::Styled::border_dashed)
+        .border_color(if focused {
+            rgb(palette.focus).into()
+        } else {
+            transparent_black()
+        })
+        .text_color(rgb(if focused { palette.text } else { palette.muted }))
+        .when(spec.enabled, |d| {
+            d.cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .hover(move |s| {
+                    if danger_hover {
+                        s.bg(rgb(palette.danger)).text_color(rgb(on_danger))
+                    } else {
+                        s.bg(rgb(hover_bg)).text_color(rgb(palette.text))
+                    }
+                })
+        })
+        .when(!spec.enabled, |d| d.opacity(0.5))
+        .child(window_control_glyph(spec.icon));
+
+    bind_activate(base, spec.enabled, move |w, cx| on_activate(w, cx))
+}
+
+/// Quiet Minimize, Maximize/Restore, and Close icon buttons for a window titlebar (`DESIGN.md`).
+///
+/// Reflects [`Window::is_maximized`] for the Maximize/Restore icon and accessible label, invokes
+/// [`Window::minimize_window`] and [`Window::zoom_window`] by default, and runs the caller's
+/// close callback on Close.
+#[derive(IntoElement)]
+pub struct WindowControls {
+    id_prefix: SharedString,
+    palette: UiPalette,
+    maximized: bool,
+    minimize_focus: Option<FocusHandle>,
+    maximize_focus: Option<FocusHandle>,
+    close_focus: Option<FocusHandle>,
+    close_enabled: bool,
+    on_minimize: WindowCallback,
+    on_maximize: WindowCallback,
+    on_close: WindowCallback,
+}
+
+impl WindowControls {
+    /// Override the element ID prefix (`"titlebar"` by default, yielding
+    /// `"<prefix>-minimize"`, `"<prefix>-maximize"`, `"<prefix>-close"`).
+    pub fn id_prefix(mut self, prefix: impl Into<SharedString>) -> Self {
+        self.id_prefix = prefix.into();
+        self
+    }
+
+    /// Attach a [`WindowControlFocus`] bundle for keyboard Tab focus and dashed focus rings.
+    pub fn focus(mut self, focus: &WindowControlFocus) -> Self {
+        self.minimize_focus = Some(focus.minimize.clone());
+        self.maximize_focus = Some(focus.maximize.clone());
+        self.close_focus = Some(focus.close.clone());
+        self
+    }
+
+    /// Attach optional individual [`FocusHandle`]s for Minimize, Maximize/Restore, and Close.
+    pub fn focus_handles(
+        mut self,
+        minimize: Option<FocusHandle>,
+        maximize: Option<FocusHandle>,
+        close: Option<FocusHandle>,
+    ) -> Self {
+        self.minimize_focus = minimize;
+        self.maximize_focus = maximize;
+        self.close_focus = close;
+        self
+    }
+
+    /// Enable or disable the Close button (for example, while an in-flight save cannot be interrupted).
+    pub fn close_enabled(mut self, enabled: bool) -> Self {
+        self.close_enabled = enabled;
+        self
+    }
+
+    /// Override the maximized visual and accessible state (defaults to [`Window::is_maximized`]).
+    pub fn maximized(mut self, maximized: bool) -> Self {
+        self.maximized = maximized;
+        self
+    }
+
+    /// Override the Minimize activation handler (defaults to [`Window::minimize_window`]).
+    pub fn on_minimize<F>(mut self, handler: F) -> Self
+    where
+        F: Fn(&mut Window, &mut App) + 'static,
+    {
+        self.on_minimize = Rc::new(handler);
+        self
+    }
+
+    /// Override the Maximize/Restore activation handler (defaults to [`Window::zoom_window`]).
+    pub fn on_maximize<F>(mut self, handler: F) -> Self
+    where
+        F: Fn(&mut Window, &mut App) + 'static,
+    {
+        self.on_maximize = Rc::new(handler);
+        self
+    }
+}
+
+impl RenderOnce for WindowControls {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let prefix = self.id_prefix;
+        let max_label = if self.maximized { "Restore" } else { "Maximize" };
+        let max_icon = if self.maximized {
+            WindowControlIcon::Restore
+        } else {
+            WindowControlIcon::Maximize
+        };
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(window_control_button(
+                WindowControlButtonSpec {
+                    id: ElementId::from(SharedString::from(format!("{prefix}-minimize"))),
+                    label: "Minimize",
+                    icon: WindowControlIcon::Minimize,
+                    focus_handle: self.minimize_focus.as_ref(),
+                    palette: self.palette,
+                    enabled: true,
+                    danger_hover: false,
+                    on_activate: self.on_minimize,
+                },
+                window,
+            ))
+            .child(window_control_button(
+                WindowControlButtonSpec {
+                    id: ElementId::from(SharedString::from(format!("{prefix}-maximize"))),
+                    label: max_label,
+                    icon: max_icon,
+                    focus_handle: self.maximize_focus.as_ref(),
+                    palette: self.palette,
+                    enabled: true,
+                    danger_hover: false,
+                    on_activate: self.on_maximize,
+                },
+                window,
+            ))
+            .child(window_control_button(
+                WindowControlButtonSpec {
+                    id: ElementId::from(SharedString::from(format!("{prefix}-close"))),
+                    label: "Close",
+                    icon: WindowControlIcon::Close,
+                    focus_handle: self.close_focus.as_ref(),
+                    palette: self.palette,
+                    enabled: self.close_enabled,
+                    danger_hover: true,
+                    on_activate: self.on_close,
+                },
+                window,
+            ))
+    }
+}
+
+/// Build the standard Minimize, Maximize/Restore, and Close window controls (`DESIGN.md`).
+///
+/// Calls [`Window::minimize_window`] on Minimize, [`Window::zoom_window`] on Maximize/Restore
+/// (reflecting [`Window::is_maximized`]), and `on_close` on Close.
+pub fn window_controls<F>(palette: UiPalette, window: &Window, on_close: F) -> WindowControls
+where
+    F: Fn(&mut Window, &mut App) + 'static,
+{
+    WindowControls {
+        id_prefix: "titlebar".into(),
+        palette,
+        maximized: window.is_maximized(),
+        minimize_focus: None,
+        maximize_focus: None,
+        close_focus: None,
+        close_enabled: true,
+        on_minimize: Rc::new(|window, _| window.minimize_window()),
+        on_maximize: Rc::new(|window, _| window.zoom_window()),
+        on_close: Rc::new(on_close),
+    }
+}
+
+/// Standard 48px native window titlebar (`DESIGN.md`) with single-click drag, double-click
+/// maximize toggle, optional leading and trailing app content, and right-aligned window controls.
+#[derive(IntoElement)]
+pub struct Titlebar {
+    title: SharedString,
+    leading: Option<AnyElement>,
+    title_content: Option<AnyElement>,
+    trailing: Option<AnyElement>,
+    controls: AnyElement,
+    palette: UiPalette,
+    on_drag: WindowCallback,
+    on_double_click: WindowCallback,
+}
+
+impl Titlebar {
+    /// Add interactive leading app content (such as navigation controls or breadcrumbs) to the
+    /// left of the draggable region.
+    pub fn leading(mut self, element: impl IntoElement) -> Self {
+        self.leading = Some(element.into_any_element());
+        self
+    }
+
+    /// Replace the plain title text inside the draggable, double-click-maximizable region with
+    /// custom content (such as a non-interactive breadcrumb).
+    pub fn title_content(mut self, element: impl IntoElement) -> Self {
+        self.title_content = Some(element.into_any_element());
+        self
+    }
+
+    /// Add optional app controls immediately left of the window controls, separated by a quiet
+    /// vertical hairline divider.
+    pub fn trailing(mut self, element: impl IntoElement) -> Self {
+        self.trailing = Some(element.into_any_element());
+        self
+    }
+
+    /// Override the single-click drag handler (defaults to [`Window::start_window_move`]).
+    pub fn on_drag<F>(mut self, handler: F) -> Self
+    where
+        F: Fn(&mut Window, &mut App) + 'static,
+    {
+        self.on_drag = Rc::new(handler);
+        self
+    }
+
+    /// Override the double-click handler (defaults to [`Window::zoom_window`]).
+    pub fn on_double_click<F>(mut self, handler: F) -> Self
+    where
+        F: Fn(&mut Window, &mut App) + 'static,
+    {
+        self.on_double_click = Rc::new(handler);
+        self
+    }
+}
+
+impl RenderOnce for Titlebar {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let on_drag = self.on_drag;
+        let on_double_click = self.on_double_click;
+        let show_title = self.title_content.is_none() && !self.title.is_empty();
+        let drag_region = div()
+            .id("titlebar-drag")
+            .flex_1()
+            .min_w(px(24.))
+            .h_full()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .text_size(px(TEXT_LABEL))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(self.palette.text))
+            .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
+                if event.click_count >= 2 {
+                    on_double_click(window, cx);
+                } else {
+                    on_drag(window, cx);
+                }
+            })
+            .when_some(self.title_content, gpui::ParentElement::child)
+            .when(show_title, |d| {
+                d.child(div().min_w(px(0.)).truncate().child(self.title))
+            });
+
+        div()
+            .id("window-titlebar")
+            .h(px(TITLEBAR_HEIGHT))
+            .flex_shrink_0()
+            .px_4()
+            .flex()
+            .items_center()
+            .gap_2()
+            .bg(rgb(self.palette.surface))
+            .border_b_1()
+            .border_color(rgb(self.palette.line))
+            .when_some(self.leading, gpui::ParentElement::child)
+            .child(drag_region)
+            .when_some(self.trailing, |d, trailing| {
+                d.child(div().flex_none().flex().items_center().gap_2().child(trailing))
+                    .child(
+                        div()
+                            .flex_none()
+                            .mx(px(4.))
+                            .w(px(1.))
+                            .h(px(16.))
+                            .bg(rgb(self.palette.line)),
+                    )
+            })
+            .child(self.controls)
+    }
+}
+
+/// Standard 48px native window titlebar (`DESIGN.md`) with a single-click draggable,
+/// double-click maximizable region and right-aligned window controls.
+pub fn titlebar(title: impl Into<SharedString>, controls: impl IntoElement, palette: UiPalette) -> Titlebar {
+    Titlebar {
+        title: title.into(),
+        leading: None,
+        title_content: None,
+        trailing: None,
+        controls: controls.into_any_element(),
+        palette,
+        on_drag: Rc::new(|window, _| window.start_window_move()),
+        on_double_click: Rc::new(|window, _| window.zoom_window()),
+    }
 }
 
 /// Standard navigation sidebar (`DESIGN.md`: 176px width, surface fill, right 1px divider).
@@ -515,5 +899,171 @@ mod tests {
         press_and_release(cx, "enter");
         press_and_release(cx, "space");
         assert_eq!(disabled_hits.get(), 0, "disabled button never activates");
+    }
+
+    struct TitlebarHost {
+        focus: WindowControlFocus,
+        maximized: bool,
+        close_enabled: bool,
+        minimize_hits: Rc<Cell<usize>>,
+        maximize_hits: Rc<Cell<usize>>,
+        close_hits: Rc<Cell<usize>>,
+        drag_hits: Rc<Cell<usize>>,
+        double_click_hits: Rc<Cell<usize>>,
+        trailing_hits: Rc<Cell<usize>>,
+    }
+
+    impl Render for TitlebarHost {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let p = UiPalette::default();
+            let min_hits = self.minimize_hits.clone();
+            let max_hits = self.maximize_hits.clone();
+            let close_hits = self.close_hits.clone();
+            let drag_hits = self.drag_hits.clone();
+            let dbl_hits = self.double_click_hits.clone();
+            let trailing_hits = self.trailing_hits.clone();
+            let controls = window_controls(p, window, move |_, _| close_hits.set(close_hits.get() + 1))
+                .focus(&self.focus)
+                .maximized(self.maximized)
+                .close_enabled(self.close_enabled)
+                .on_minimize(move |_, _| min_hits.set(min_hits.get() + 1))
+                .on_maximize(move |_, _| max_hits.set(max_hits.get() + 1));
+            let refresh = action_button(
+                "trailing-refresh",
+                None,
+                "Refresh",
+                p,
+                window,
+                ButtonVariant::Secondary,
+                true,
+                move |_, _| {
+                    trailing_hits.set(trailing_hits.get() + 1);
+                },
+            )
+            .h(px(30.));
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    titlebar("Sample App", controls, p)
+                        .trailing(refresh)
+                        .on_drag(move |_, _| drag_hits.set(drag_hits.get() + 1))
+                        .on_double_click(move |_, _| dbl_hits.set(dbl_hits.get() + 1)),
+                )
+                .child(div().flex_1())
+        }
+    }
+
+    #[gpui::test]
+    fn titlebar_and_window_controls_publish_accesskit_names_and_handle_drag_zoom_and_activation(
+        cx: &mut TestAppContext,
+    ) {
+        let minimize_hits = Rc::new(Cell::new(0));
+        let maximize_hits = Rc::new(Cell::new(0));
+        let close_hits = Rc::new(Cell::new(0));
+        let drag_hits = Rc::new(Cell::new(0));
+        let double_click_hits = Rc::new(Cell::new(0));
+        let trailing_hits = Rc::new(Cell::new(0));
+        let (view, cx): (Entity<TitlebarHost>, &mut VisualTestContext) = cx.add_window_view(|_, cx| TitlebarHost {
+            focus: WindowControlFocus::new(cx),
+            maximized: false,
+            close_enabled: true,
+            minimize_hits: minimize_hits.clone(),
+            maximize_hits: maximize_hits.clone(),
+            close_hits: close_hits.clone(),
+            drag_hits: drag_hits.clone(),
+            double_click_hits: double_click_hits.clone(),
+            trailing_hits: trailing_hits.clone(),
+        });
+
+        let report = crate::assert_window_tree(cx);
+        let min_ctrl = report.find(Role::Button, "Minimize").expect("Minimize control");
+        let max_ctrl = report.find(Role::Button, "Maximize").expect("Maximize control");
+        let close_ctrl = report.find(Role::Button, "Close").expect("Close control");
+        let refresh_ctrl = report.find(Role::Button, "Refresh").expect("Refresh trailing control");
+        assert!(report.find(Role::Button, "Restore").is_none());
+        assert!(!min_ctrl.disabled);
+        assert!(!max_ctrl.disabled);
+        assert!(!close_ctrl.disabled);
+
+        let scale = cx.update(|w, _| w.scale_factor());
+        let min_bounds = min_ctrl.bounds.expect("Minimize bounds");
+        let max_bounds = max_ctrl.bounds.expect("Maximize bounds");
+        let close_bounds = close_ctrl.bounds.expect("Close bounds");
+        let refresh_bounds = refresh_ctrl.bounds.expect("Refresh bounds");
+        assert!(
+            refresh_bounds.x1 < min_bounds.x0,
+            "trailing button sits left of window controls"
+        );
+        assert!(
+            min_bounds.x1 < max_bounds.x0 && max_bounds.x1 < close_bounds.x0,
+            "order is Minimize, Maximize, Close"
+        );
+        assert!(
+            close_bounds.y1 / f64::from(scale) <= f64::from(TITLEBAR_HEIGHT),
+            "controls stay within the 48px titlebar"
+        );
+
+        let min_center = min_ctrl.center_logical(scale).unwrap();
+        let max_center = max_ctrl.center_logical(scale).unwrap();
+        let close_center = close_ctrl.center_logical(scale).unwrap();
+        cx.simulate_click(min_center, gpui::Modifiers::none());
+        cx.simulate_click(max_center, gpui::Modifiers::none());
+        cx.simulate_click(close_center, gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(minimize_hits.get(), 1);
+        assert_eq!(maximize_hits.get(), 1);
+        assert_eq!(close_hits.get(), 1);
+        assert_eq!(
+            drag_hits.get(),
+            0,
+            "clicking window controls must not start window drag"
+        );
+
+        let drag_point = point(px(36.), px(TITLEBAR_HEIGHT / 2.0));
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: drag_point,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: drag_point,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.run_until_parked();
+        assert_eq!(drag_hits.get(), 1, "single-click on titlebar starts window drag");
+        assert_eq!(double_click_hits.get(), 1, "double-click on titlebar toggles maximize");
+
+        view.update(cx, |host, cx| {
+            host.maximized = true;
+            host.close_enabled = false;
+            cx.notify();
+        });
+        let report_max = crate::assert_window_tree(cx);
+        assert!(report_max.find(Role::Button, "Restore").is_some());
+        assert!(report_max.find(Role::Button, "Maximize").is_none());
+        assert!(report_max.find(Role::Button, "Close").unwrap().disabled);
+
+        cx.update(|window, cx| {
+            let h = view.read(cx).focus.minimize.clone();
+            window.focus(&h, cx);
+        });
+        cx.run_until_parked();
+        press_and_release(cx, "enter");
+        assert_eq!(minimize_hits.get(), 2, "Enter activates focused Minimize button");
+
+        cx.update(|window, cx| {
+            let h = view.read(cx).focus.close.clone();
+            window.focus(&h, cx);
+        });
+        cx.run_until_parked();
+        press_and_release(cx, "enter");
+        assert_eq!(close_hits.get(), 1, "disabled Close button does not activate");
     }
 }

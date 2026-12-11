@@ -13,8 +13,8 @@ use crate::backend::{BackendError, LeverBackend, LiveEvent};
 use crate::state::{LeverSettingsState, PageId, PendingConfirm};
 use crowbar_protocol::lever::DEFAULT_OPENCODE_PROGRAM;
 use crowbar_ui::{
-    FONT_UI, FocusPool, SIDEBAR_WIDTH, TEXT_BODY, TEXT_SUPPORTING, TextInput, TextInputEvent, UiPalette,
-    watch_user_palette,
+    FONT_UI, FocusPool, SIDEBAR_WIDTH, TEXT_BODY, TEXT_SUPPORTING, TextInput, TextInputEvent, UiPalette, titlebar,
+    watch_user_palette, window_controls,
 };
 use gpui::{
     Context, Entity, FocusHandle, FontWeight, IntoElement, Role, Subscription, Window, actions, div, prelude::*, px,
@@ -23,7 +23,7 @@ use gpui::{
 use inputs::{make_input, make_masked_input};
 use std::cell::RefCell;
 use std::sync::Arc;
-use widgets::{WidgetCtx, attach_activation_custom_border, ghost_action, ghost_icon_action, subtle_button};
+use widgets::{WidgetCtx, attach_activation_custom_border, ghost_action, subtle_button};
 
 actions!(lever_settings, [Next, Previous, Escape, Quit]);
 
@@ -687,52 +687,47 @@ impl Render for LeverSettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
         let page_title = self.state.page.label();
+        let min_focus = self.focus_for("titlebar-minimize", cx);
+        let max_focus = self.focus_for("titlebar-maximize", cx);
         let close_focus = self.focus_for("titlebar-close", cx);
-        let close_focused = close_focus.is_focused(window);
+        let on_close = self.action_cb(cx, |this, w, cx| this.on_quit(&Quit, w, cx));
 
-        let topbar = div()
-            .w_full()
-            .h(px(44.0))
-            .flex_none()
-            .px(px(16.0))
-            .bg(rgb(palette.canvas))
-            .border_b_1()
-            .border_color(rgb(palette.line))
+        let breadcrumb = div()
             .flex()
             .items_center()
-            .justify_between()
+            .gap(px(8.0))
             .child(
                 div()
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.start_window_move())
-                    .child(
-                        div()
-                            .text_size(px(TEXT_BODY))
-                            .text_color(rgb(palette.muted))
-                            .child("Lever Settings"),
-                    )
-                    .child(div().text_size(px(TEXT_BODY)).text_color(rgb(palette.line)).child("/"))
-                    .child(
-                        div()
-                            .text_size(px(TEXT_BODY))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(palette.text))
-                            .child(page_title),
-                    ),
+                    .text_size(px(TEXT_BODY))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(rgb(palette.muted))
+                    .child("Lever Settings"),
             )
-            .child(ghost_icon_action(
-                "titlebar-close",
-                "×",
-                "Close Lever Settings",
-                false,
-                true,
-                WidgetCtx::new(&close_focus, close_focused, palette),
-                self.action_cb(cx, |this, w, cx| this.on_quit(&Quit, w, cx)),
-            ));
+            .child(
+                div()
+                    .text_size(px(TEXT_BODY))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(rgb(palette.line))
+                    .child("/"),
+            )
+            .child(
+                div()
+                    .text_size(px(TEXT_BODY))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(palette.text))
+                    .child(page_title),
+            );
+
+        let topbar = titlebar(
+            "",
+            window_controls(palette, window, move |w, cx| on_close(w, cx)).focus_handles(
+                Some(min_focus),
+                Some(max_focus),
+                Some(close_focus),
+            ),
+            palette,
+        )
+        .title_content(breadcrumb);
 
         let is_harnesses = self.state.page == PageId::Harnesses;
         let page_content: gpui::AnyElement = match self.state.page {

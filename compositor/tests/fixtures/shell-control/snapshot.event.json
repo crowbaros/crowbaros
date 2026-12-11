@@ -12,6 +12,7 @@
       "workspace": 1,
       "attention": false,
       "fullscreen": false,
+      "minimized": false,
       "output": "DP-1",
       "thread": null
     },
@@ -22,6 +23,7 @@
       "workspace": 0,
       "attention": false,
       "fullscreen": false,
+      "minimized": false,
       "output": "",
       "thread": "t-0123456789ab"
     }

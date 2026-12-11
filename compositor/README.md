@@ -84,15 +84,31 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   does nothing: its import is told it is destroyed, and the parent it gave
   is taken back. No client is ended for what another does. The shell and
   every app are offered it.
-- **Windows maximize, go fullscreen, snap to a half, and close**: a window
+- **Windows maximize, go fullscreen, snap to a half, minimize, and close**: a window
   maximizes, goes fullscreen, or snaps to a half of its output at a client's
   request or by Super+Up, Super+F, and Super+Left or Right, and goes back to
-  where and as it floated. Super+W, with or without another modifier, asks
-  the window with the keyboard to close (`xdg_toplevel.close`). A maximized
-  or snapped window fills the room the shell's layers leave and fits it again
-  when it changes.
+  where and as it floated. Super+M minimizes the window with the keyboard, and
+  Super+Down is two-step (maximized, snapped, or fullscreen to floating;
+  floating to minimized); `xdg_toplevel.wm_capabilities` advertises `MINIMIZE`
+  and `xdg_toplevel.set_minimized` minimizes. Minimizing hides a window (and
+  its parent/child dialog family) in place on its workspace, preserves its
+  prior mode and saved floating geometry, ends any active move or resize grab,
+  returns keyboard focus to the previous visible window on that workspace (or
+  none), sends `wl_surface.leave` and `xdg_toplevel::state::SUSPENDED` (v6)
+  while idle-minimized, omits it from rendering, hit-testing, screenshots,
+  idle-inhibit, and `Display`/`UseDisplay` shares, while keeping `Window`/
+  `UseWindow` shares and thread-owned windows capturable, tree-readable, and
+  drivable off-screen at 60 Hz with `SUSPENDED` cleared while Agent-active and
+  outlines hidden. Only `focus_window`, explicit `unminimize`, `focus_agent`
+  (for a popped-out Agent's surface), or hidden-prompt auto-restore (a new
+  child dialog mapping, or staying open past `CLOSE_WAIT` after
+  `close_window`) restores a minimized window. Super+W, with or without
+  another modifier, asks the window with the keyboard to close
+  (`xdg_toplevel.close`). A maximized or snapped window fills the room the
+  shell's layers leave and fits it again when it changes.
   A fullscreen window covers the bar and the dock, and nothing else the shell
-  draws.
+  draws; minimizing it uncovers them and hides the fullscreen mark overlay
+  when no other fullscreen window shows.
 - **Windows move and resize with the pointer**: when a client asks during a
   press on its window, or when the person holds Super and drags with the
   left button to move or the right button to resize from the nearest corner.
@@ -472,9 +488,10 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 
 | Request | What it does |
 | --- | --- |
-| `{"op":"snapshot"}` | Lists every window with its workspace, the workspace that shows, the window with the keyboard, whether the desktop is locked, and the thread whose Agent's workspace the person is looking at. Its reply: `{"reply":"snapshot","workspace":1,"active":"0x2","locked":false,"visiting":null,"windows":[{"id":"0x2","app_id":"foot","title":"~","workspace":1,"attention":false,"fullscreen":false,"output":"DP-1","thread":null}]}`. `thread` names the thread that opened a window, and a window in its Agent's workspace is on workspace 0, with an empty `output` while nobody looks at it. `active` is null when no window on the workspace that shows has the keyboard. `attention` marks a window that opened without the keyboard and has not had it since, for the bar to show, `fullscreen` marks a window that covers its output, and `output` names the display it is on. A shell overlay of namespace `crowbaros-mark` opened with no output is placed on the fullscreen window's display |
+| `{"op":"snapshot"}` | Lists every window with its workspace, the workspace that shows, the window with the keyboard, whether the desktop is locked, and the thread whose Agent's workspace the person is looking at. Its reply: `{"reply":"snapshot","workspace":1,"active":"0x2","locked":false,"visiting":null,"windows":[{"id":"0x2","app_id":"foot","title":"~","workspace":1,"attention":false,"fullscreen":false,"minimized":false,"output":"DP-1","thread":null}]}`. `thread` names the thread that opened a window, and a window in its Agent's workspace is on workspace 0, with an empty `output` while nobody looks at it. `active` is null when no window on the workspace that shows has the keyboard. `attention` marks a window that opened without the keyboard and has not had it since (or was auto-restored on a hidden workspace), for the bar to show, `fullscreen` marks a non-minimized window that covers its output, `minimized` marks a minimized window, and `output` names the display it is on. A shell overlay of namespace `crowbaros-mark` opened with no output is placed on the fullscreen window's display |
 | `{"op":"focus_workspace","id":2}` | Shows a workspace, from 1 to 9 |
-| `{"op":"focus_window","id":"0x2"}` | Shows a window's workspace, raises the window, and gives it the keyboard. For a window in an Agent's workspace, the person goes there. A window a display shows already is focused where it is |
+| `{"op":"focus_window","id":"0x2"}` | Shows a window's workspace, unminimizes the window if minimized, raises the window, and gives it the keyboard. For a window in an Agent's workspace, the person goes there. A window a display shows already is focused where it is |
+| `{"op":"minimize_window","id":"0x2"}` | Minimizes a window (and its parent/child family) in place on its workspace. Refused while locked |
 | `{"op":"show_agent_workspace","thread":"t-1"}` | The person goes to a thread's Agent's workspace, on the display the pointer is on. Refused while locked, with no display, or for a thread with no window. `focus_workspace` ends the visit |
 | `{"op":"move_window","id":"0x2","workspace":3}` | Moves an app's window to one of the nine, a thread's window too. It takes no keyboard, and the workspace that shows stays. Refused while locked |
 | `{"op":"close_window","id":"0x2"}` | Asks an app's window to close, as its own close button would; the app may ask first or refuse. Refused for the Agent's surface, and while locked |
@@ -636,12 +653,12 @@ Fulcrum listens for Lever's persistent Wayland manager connection (accepting
   for that thread immediately) and `revoke_thread_shares` when a
   thread is archived or deleted. Disconnecting Lever's manager socket clears
   all Shares, Allowances, thread sockets, and Agent input state in memory.
-- **`crowbar_agent_context_v1`**: delivers desktop context (the workspace that
+- **`crowbar_agent_context_v1`** (version 2): delivers desktop context (the workspace that
   shows, the window with the keyboard or the one that had it when the Agent's
   surface took it, lock state, `pointer_display`, every display, and every
-  window by workspace with `display`, `mode`, `rect`, and `attention`,
-  excluding the Agent's surface; never window contents), pushed on change and
-  on explicit `refresh`.
+  window by workspace with `display`, `mode`, `rect`, `attention`, and
+  `thread`, plus version-2 `window_minimized` events, excluding the Agent's
+  surface; never window contents), pushed on change and on explicit `refresh`.
 
 - **`crowbar_agent_tree_bridge_v1`** (`src/trees/bridge.rs`, #530): Lever's bridge
   from the accessibility bus. At most one is bound. Fulcrum sends `watch`
@@ -891,17 +908,18 @@ on the shell's or the person's apps' socket), Fulcrum offers:
     before it counts.
 - **`zwlr_foreign_toplevel_manager_v1`** (version 3, `src/wlr_toplevels.rs`): the windows `ext_foreign_toplevel_list_v1` lists, for tools
   written for the wlr list. `activate` is `give_keyboard`, dropped when
-  refused, and a handle shows `activated` while its window has the thread's
-  Agent's keyboard. A handle the client destroys is not announced again
+  refused, and a handle reports `activated` while its window has the thread's
+  Agent's keyboard and `minimized` while the window is minimized. A handle the client destroys is not announced again
   while its window stays in sight, as for the `ext` list. Its other requests
   are dropped: arranging is `crowbar_windows_v1`'s.
 
 ### The actions on windows and workspaces
 
 A caller that is not the shell has the actions on windows and workspaces:
-`crowbar windows list`, `workspaces show`, `windows move`, `windows focus`, and
+`crowbar windows list`, `workspaces show`, `windows move`, `windows focus`,
+`windows minimize`, `windows unminimize`, and
 `windows close`. `src/window_actions.rs` serves them, over
-`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 3. It also
+`crowbar_windows_v1` (`protocols/crowbar-windows-v1.xml`), version 4. It also
 hears `starting_app`, which `crowbar apps start` sends before a thread starts
 an app (#612).
 
@@ -940,10 +958,12 @@ or `invalid_request`. From version 3, a close that is not refused answers
 
 | Request | What it does |
 | --- | --- |
-| `list` | Sends a `window` event for each window, with its ID (`0x...`), app ID, title, workspace, display (or null), and whether it has the person's keyboard, then `done` with the workspace that shows. Never what a window holds |
+| `list` | Sends a `window` event for each window, with its ID (`0x...`), app ID, title, workspace, display (or null), and whether it has the person's keyboard, plus a version-4 `window_minimized` event (0 or 1) when bound at version 4 or newer, then `done` with the workspace that shows. Never what a window holds |
 | `show_workspace(workspace)` | Shows a workspace, from 1 to 9 |
-| `move_window(window, workspace)` | Moves a window to a workspace. The workspace that shows stays |
-| `focus_window(window)` | Shows the window's workspace, raises it, and gives it the keyboard, as the shell's `focus_window` does |
+| `move_window(window, workspace)` | Moves a window to a workspace, keeping its minimized state. The workspace that shows stays |
+| `focus_window(window)` | Shows the window's workspace, unminimizes it if minimized, raises it, and gives it the keyboard, as the shell's `focus_window` does |
+| `minimize_window(window)` (version 4) | Minimizes a window (and its parent/child family) in place on its workspace. Refused `typing` for a thread when the target window or its family holds the person's keyboard or is the focus-return target behind the Agent's surface, launcher, or an ask |
+| `unminimize_window(window)` (version 4) | Clears minimized on the window's workspace without switching workspaces or moving the person's keyboard (never refused for `typing`) |
 | `close_window(window)` | Sends the window `xdg_toplevel.close`, as Super+W does. The app may ask the person first, or refuse. Before version 3, answered `done` once asked. From version 3, Fulcrum watches the window for up to one and a half seconds (`CLOSE_WAIT`) and answers `closed` when it goes, `still_open` with a dialog's ID when the app maps a window whose parent is this one, or `still_open` with no dialog when the time runs out: the app may then be asking something inside the window, such as whether to save |
 | `starting_app` (version 2) | Says a thread is about to start an app. For twenty seconds after (`STARTING_APP_HOLD`), a window of the person's apps with no parent that maps while the person types does not take their keyboard: it opens beneath the window their keys go to, which stays raised, and wants attention. A window that maps once they have stopped typing takes the keyboard, as any new window does. Answered `done`, locked or not, since it changes no window |
 
@@ -1031,6 +1051,7 @@ alike.
 | `src/input/` | The person's keys, pointer, and buttons as a backend reads them: `keys.rs` (each key, and the compositor's Super chords) and `pointer.rs` (motion, buttons, and the wheel) |
 | `src/workspaces.rs` | The nine workspaces |
 | `src/modes.rs` | Maximized, fullscreen, and snapped windows |
+| `src/minimize.rs` | Minimizing and restoring windows, parent/child families, output refit on restore, and hidden-prompt auto-restore |
 | `src/grabs.rs` | Moving and resizing windows with the pointer |
 | `src/control/`, `src/frames.rs`, `src/json.rs` | The shell's control channel and the unlock authority's socket (`mod.rs` for the two sockets and what the shell is told, `requests.rs` for each request and its reply, `shares.rs` for the requests that grant, bind, revoke, and list shares), the framing of both channels, and the flat JSON a request is |
 | `src/ask/`, `src/text.rs` | Fulcrum's asks: `socket.rs` (the root helper's ask socket), `render.rs` (unthemed self-rendered ask cards), `input.rs` (the confirm chord, the buttons, and scrolling), `lifecycle.rs` (which ask shows, the 500 ms dwell, and what resets it), `authority.rs` (YOLO mode and a thread's root allowance, each through an ask of Fulcrum's own, and YOLO mode's record, its keeper on the ask socket, and its deadline), and `cosmic-text` shaping from root-owned system fonts |
@@ -1061,7 +1082,7 @@ alike.
 | `sys/` | `fulcrum-sys`: the only crate with `unsafe` code. Every binding to the kernel and to C goes here: `dl.rs` (libraries loaded at run time), `gles/` (EGL and GLES: the context, textures, targets, and draws), `gbm.rs`, `dmabuf.rs` (telling a dma-buf from other files, and reading one with the CPU), `syncobj.rs` (DRM timelines), `drm.rs` (mode setting, dumb buffers, and framebuffers, by ioctl), `libinput.rs`, `xkb.rs` (libxkbcommon), and `shm.rs` (copying client pixel rows) |
 | `src/log.rs` | One line per event to standard error, at the level `FULCRUM_LOG` sets |
 | `probe/` | `crowbar-probe`: test clients, and apps that copy, paste, drag, and drop (`probe/src/apps.rs`). Base builds it with Fulcrum, and installs it only in an image built with the lab account, for the lab's checks; a person's image has none |
-| `tests/` | Tests that run the compositor in-process against real client connections. The files in `suite/` are the modules of one test binary, `suite/main.rs`, and their tests run side by side in one process; a file directly in `tests/` is a binary of its own, for a test that needs the process to itself. `suite/table.rs`, `suite/connections.rs`, `suite/attacks.rs`, and `descriptors.rs` are ported from the baseline; `suite/protocol.rs` covers what the compositor refuses; `suite/surfaces.rs` checks pixels, held commits, and the shared-memory attacks; `exhaustion.rs` checks the limits on each client; `suite/redraw.rs` is the baseline's, ported; `suite/windows.rs` covers xdg-shell; `suite/layers.rs` covers layer shell; `suite/keyboard.rs` covers who gets the keys, and `suite/focus.rs` which new window takes them; `suite/seat.rs` covers the pointer and activation; `suite/cursor.rs` and `suite/cursor_shape.rs` cover the pointer's image; `suite/outputs.rs` covers outputs that change size; `suite/data_device.rs`, `suite/primary_selection.rs`, and `suite/viewporter.rs` cover those protocols; `suite/nested.rs` runs Fulcrum nested in Fulcrum; `suite/workspaces.rs` and `suite/control.rs` cover the workspaces and the shell's control channel, with its framing; `suite/summon.rs` covers the summon gesture and the Agent's surface; `suite/agent_socket.rs`, `suite/agent_input.rs`, and `suite/agent_ops.rs` cover `crowbar_agent_v1` desktop context, descriptor-streamed clipboard reads, and per-thread input ops (including non-Lever thread clients); `suite/window_actions.rs` covers `crowbar_windows_v1`: who is offered it, each action, the refusal while the person types, the shell's surfaces out of reach, a locked desktop, a window moved onto a used display, and a thread's process on the person's actions socket; `suite/agent_workspaces.rs` covers a thread's own windows: placed in its Agent's workspace without the person's keyboard, seen and used by that thread alone with no share, going on while locked, the person's visit and stepping in there, moving a window beside the person's and back, the workspace going with its last window, and no display at all; `suite/thread_capture.rs` covers per-thread Wayland sockets, `ext_foreign_toplevel_list_v1`, and `ext_image_copy_capture_v1`; `suite/modes.rs` covers maximized, fullscreen, and snapped windows and their frames; `suite/grabs.rs` covers moving and resizing; `suite/gles.rs` draws each scene with both renderers and compares them; `suite/scale.rs` covers outputs at other scales; `suite/layout.rs` covers the layout of displays and the scale a display starts at; `suite/dmabuf.rs` covers linux-dmabuf; `suite/idle_inhibit.rs` covers idle inhibit; `suite/xdg_foreign.rs` covers dialogs whose parent is another client's window; `suite/lock.rs` covers the locked session; `suite/ask.rs` covers self-rendered unthemed asks, root-helper peer checks, 500 ms dwell, a long act answered without scrolling, input-source rejection (through the Agent's own input ops too), lock/cover/output resets, held keys and buttons, the refusal with no trusted font, capture exclusion, and a thread's ask: placed over the Agent's surface alone, told to the shell for the mark, taking input only there, waiting behind the person's own ask and through the surface going and the root helper's side restarting, and refused by a Stop; `suite/gpu_import.rs` covers dma-bufs the GPU draws where they are; `suite/damage.rs` holds each frame drawn where it changed beside the frame drawn whole; `suite/probe_apps.rs` runs the probe's apps as the desktop check does; `shell_outputs.rs` runs the real shell while its only output goes away and comes back, when `CROWBAR_SHELL` names its binary; `suite/linked.rs` reads the built binary for what it links; `suite/dependencies.rs` fails if a crate [the plan](docs/PLAN.md) rules out enters `Cargo.lock`; `fixtures/` holds the written contract of each of Fulcrum's channels, which the tests at both ends of a channel read: [`settings-bridge/`](tests/fixtures/settings-bridge/README.md), [`shell-control/`](tests/fixtures/shell-control/README.md), [`root-helper-ask/`](tests/fixtures/root-helper-ask/README.md), [`unlock-authority/`](tests/fixtures/unlock-authority/README.md), [`frames/`](tests/fixtures/frames/README.md), and [`thread-cgroup/`](tests/fixtures/thread-cgroup/README.md); `suite/contract_shell.rs`, `suite/contract_ask.rs`, `suite/contract_unlock.rs`, and `suite/contract_cgroup.rs` hold Fulcrum to them, beside the tests in `src/control/requests.rs` and `src/frames.rs` |
+| `tests/` | Tests that run the compositor in-process against real client connections. The files in `suite/` are the modules of one test binary, `suite/main.rs`, and their tests run side by side in one process; a file directly in `tests/` is a binary of its own, for a test that needs the process to itself. `suite/table.rs`, `suite/connections.rs`, `suite/attacks.rs`, and `descriptors.rs` are ported from the baseline; `suite/protocol.rs` covers what the compositor refuses; `suite/surfaces.rs` checks pixels, held commits, and the shared-memory attacks; `exhaustion.rs` checks the limits on each client; `suite/redraw.rs` is the baseline's, ported; `suite/windows.rs` covers xdg-shell; `suite/layers.rs` covers layer shell; `suite/keyboard.rs` covers who gets the keys, and `suite/focus.rs` which new window takes them; `suite/seat.rs` covers the pointer and activation; `suite/cursor.rs` and `suite/cursor_shape.rs` cover the pointer's image; `suite/outputs.rs` covers outputs that change size; `suite/data_device.rs`, `suite/primary_selection.rs`, and `suite/viewporter.rs` cover those protocols; `suite/nested.rs` runs Fulcrum nested in Fulcrum; `suite/workspaces.rs` and `suite/control.rs` cover the workspaces and the shell's control channel, with its framing; `suite/summon.rs` covers the summon gesture and the Agent's surface; `suite/agent_socket.rs`, `suite/agent_input.rs`, and `suite/agent_ops.rs` cover `crowbar_agent_v1` desktop context, descriptor-streamed clipboard reads, and per-thread input ops (including non-Lever thread clients); `suite/window_actions.rs` covers `crowbar_windows_v1`: who is offered it, each action, the refusal while the person types, the shell's surfaces out of reach, a locked desktop, a window moved onto a used display, and a thread's process on the person's actions socket; `suite/agent_workspaces.rs` covers a thread's own windows: placed in its Agent's workspace without the person's keyboard, seen and used by that thread alone with no share, going on while locked, the person's visit and stepping in there, moving a window beside the person's and back, the workspace going with its last window, and no display at all; `suite/thread_capture.rs` covers per-thread Wayland sockets, `ext_foreign_toplevel_list_v1`, and `ext_image_copy_capture_v1`; `suite/modes.rs` covers maximized, fullscreen, and snapped windows and their frames; `suite/minimize.rs` covers minimizing and restoring windows, families, chords, Wayland states, hidden-prompt auto-restore, off-screen Agent continuity, `crowbar_windows_v1` v4, and `crowbar_agent_context_v1` v2; `suite/grabs.rs` covers moving and resizing; `suite/gles.rs` draws each scene with both renderers and compares them; `suite/scale.rs` covers outputs at other scales; `suite/layout.rs` covers the layout of displays and the scale a display starts at; `suite/dmabuf.rs` covers linux-dmabuf; `suite/idle_inhibit.rs` covers idle inhibit; `suite/xdg_foreign.rs` covers dialogs whose parent is another client's window; `suite/lock.rs` covers the locked session; `suite/ask.rs` covers self-rendered unthemed asks, root-helper peer checks, 500 ms dwell, a long act answered without scrolling, input-source rejection (through the Agent's own input ops too), lock/cover/output resets, held keys and buttons, the refusal with no trusted font, capture exclusion, and a thread's ask: placed over the Agent's surface alone, told to the shell for the mark, taking input only there, waiting behind the person's own ask and through the surface going and the root helper's side restarting, and refused by a Stop; `suite/gpu_import.rs` covers dma-bufs the GPU draws where they are; `suite/damage.rs` holds each frame drawn where it changed beside the frame drawn whole; `suite/probe_apps.rs` runs the probe's apps as the desktop check does; `shell_outputs.rs` runs the real shell while its only output goes away and comes back, when `CROWBAR_SHELL` names its binary; `suite/linked.rs` reads the built binary for what it links; `suite/dependencies.rs` fails if a crate [the plan](docs/PLAN.md) rules out enters `Cargo.lock`; `fixtures/` holds the written contract of each of Fulcrum's channels, which the tests at both ends of a channel read: [`settings-bridge/`](tests/fixtures/settings-bridge/README.md), [`shell-control/`](tests/fixtures/shell-control/README.md), [`root-helper-ask/`](tests/fixtures/root-helper-ask/README.md), [`unlock-authority/`](tests/fixtures/unlock-authority/README.md), [`frames/`](tests/fixtures/frames/README.md), and [`thread-cgroup/`](tests/fixtures/thread-cgroup/README.md); `suite/contract_shell.rs`, `suite/contract_ask.rs`, `suite/contract_unlock.rs`, and `suite/contract_cgroup.rs` hold Fulcrum to them, beside the tests in `src/control/requests.rs` and `src/frames.rs` |
 | `docs/` | [The plan](docs/PLAN.md), [picking up the work](docs/picking-up.md), [how to run Fulcrum on real hardware](docs/hardware-runs.md), and dated records of what was run |
 
 Only `sys/` may hold `unsafe` code. Every other crate forbids it.

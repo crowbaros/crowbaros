@@ -11,7 +11,9 @@ use crate::vendor_apps::{
     VendorAppDetails, VendorAppInstallResult, VendorAppList, VendorAppRemoveResult, VendorAppSaveResult,
     VendorAppUpdateResult,
 };
-use crate::windows::{WindowCloseAnswer, WindowFocused, WindowList, WindowMoved, WorkspaceShown};
+use crate::windows::{
+    WindowCloseAnswer, WindowFocused, WindowList, WindowMinimized, WindowMoved, WindowUnminimized, WorkspaceShown,
+};
 use serde_json::Value;
 
 /// Format an action's typed JSON output for a person at a terminal.
@@ -238,6 +240,14 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             Ok(answer) => format_close(&answer),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
+        ActionId::WindowsMinimize => match serde_json::from_value::<WindowMinimized>(output.clone()) {
+            Ok(minimized) => format!("{} minimized.", minimized.window),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::WindowsUnminimize => match serde_json::from_value::<WindowUnminimized>(output.clone()) {
+            Ok(unminimized) => format!("{} unminimized.", unminimized.window),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
         ActionId::VendorAppsList => match serde_json::from_value::<VendorAppList>(output.clone()) {
             Ok(list) => format_vendor_app_list(&list),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
@@ -439,8 +449,8 @@ pub(super) fn format_window_list(list: &WindowList) -> String {
         lines.push("No windows.".to_string());
         return lines.join("\n");
     }
-    let header = ["ID", "WORKSPACE", "DISPLAY", "APP", "TITLE"];
-    let rows: Vec<[String; 5]> = list
+    let header = ["ID", "WORKSPACE", "DISPLAY", "STATE", "APP", "TITLE"];
+    let rows: Vec<[String; 6]> = list
         .windows
         .iter()
         .map(|w| {
@@ -452,6 +462,11 @@ pub(super) fn format_window_list(list: &WindowList) -> String {
                     w.workspace.to_string()
                 },
                 w.display.as_deref().map_or_else(|| "-".to_string(), printable),
+                if w.minimized {
+                    "minimized".to_string()
+                } else {
+                    "-".to_string()
+                },
                 if w.app_id.is_empty() {
                     "-".to_string()
                 } else {
@@ -467,7 +482,7 @@ pub(super) fn format_window_list(list: &WindowList) -> String {
             *width = (*width).max(cell.chars().count());
         }
     }
-    let line = |mark: &str, cells: [&str; 5]| {
+    let line = |mark: &str, cells: [&str; 6]| {
         let mut out = String::from(mark);
         for (i, cell) in cells.iter().enumerate() {
             out.push_str(cell);
@@ -480,7 +495,7 @@ pub(super) fn format_window_list(list: &WindowList) -> String {
     lines.push(line("  ", header));
     for (window, row) in list.windows.iter().zip(&rows) {
         let mark = if window.focused { "* " } else { "  " };
-        lines.push(line(mark, [&row[0], &row[1], &row[2], &row[3], &row[4]]));
+        lines.push(line(mark, [&row[0], &row[1], &row[2], &row[3], &row[4], &row[5]]));
     }
     lines.join("\n")
 }

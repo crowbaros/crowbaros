@@ -29,6 +29,22 @@ impl State {
         self.seat.clear_buttons();
     }
 
+    pub(crate) fn end_pointer_focus_if_in(&mut self, surfaces: &[SurfaceId]) {
+        let focused = self
+            .seat
+            .pointer_focus()
+            .and_then(|(surface, _)| self.window_of_focus(surface));
+        if focused.is_some_and(|window| surfaces.contains(&window)) {
+            self.leave_pointer_focus();
+            self.seat.withhold_held_buttons();
+        }
+    }
+
+    pub(crate) fn withhold_button(&mut self, button: u32) {
+        self.seat.withhold_button(button);
+        self.seat.withhold_held_buttons();
+    }
+
     /// An ask took the desktop's input: a move, resize or drag in progress
     /// ends, as when the desktop locks, and no client keeps the keyboard or
     /// the pointer until the ask ends.

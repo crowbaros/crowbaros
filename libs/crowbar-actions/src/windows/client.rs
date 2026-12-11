@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,9 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(4);
 /// The version of `crowbar_windows_v1` from which a close says what became
 /// of the window.
 const CLOSE_ANSWER_VERSION: u32 = 3;
+/// The version of `crowbar_windows_v1` from which windows can be minimized,
+/// unminimized, and listed with their minimized state.
+const MINIMIZE_VERSION: u32 = 4;
 /// The most windows one list may hold.
 const MAX_LISTED_WINDOWS: usize = 4096;
 const WAIT_SLICE: Duration = Duration::from_millis(100);
@@ -66,6 +70,7 @@ impl WindowsPort for SocketWindows {
         let list_id = client.session.alloc_id();
         client.send(windows, crowbar_windows_v1::Request::List { id: NewId(list_id) })?;
         let mut out = Vec::new();
+        let mut minimized_by_id: HashMap<String, bool> = HashMap::new();
         let answer = loop {
             let msg = client.next_for(list_id)?;
             let mut reader = ArgReader::new(&msg.body, client.session.fds());
@@ -86,6 +91,7 @@ impl WindowsPort for SocketWindows {
                             "Fulcrum listed more than {MAX_LISTED_WINDOWS} windows."
                         )));
                     }
+                    let minimized = minimized_by_id.remove(&id).unwrap_or(false);
                     out.push(WindowInfo {
                         id,
                         app_id,
@@ -93,7 +99,16 @@ impl WindowsPort for SocketWindows {
                         workspace,
                         display,
                         focused: focused != 0,
+                        minimized,
                     });
+                }
+                crowbar_windows_list_v1::Event::WindowMinimized { id, minimized } => {
+                    let minimized = minimized != 0;
+                    if let Some(window) = out.iter_mut().find(|w| w.id == id) {
+                        window.minimized = minimized;
+                    } else if minimized_by_id.len() < MAX_LISTED_WINDOWS {
+                        minimized_by_id.insert(id, minimized);
+                    }
                 }
                 crowbar_windows_list_v1::Event::Done { workspace } => {
                     break Answer::Done(WindowList {
@@ -122,6 +137,18 @@ impl WindowsPort for SocketWindows {
                 crowbar_windows_v1::Request::MoveWindow { id, window, workspace }
             }
             WindowOp::FocusWindow { window } => crowbar_windows_v1::Request::FocusWindow { id, window },
+            WindowOp::MinimizeWindow { window } => {
+                if client.windows_version < MINIMIZE_VERSION {
+                    return Err(ActionError::unavailable("Fulcrum is too old to minimize windows."));
+                }
+                crowbar_windows_v1::Request::MinimizeWindow { id, window }
+            }
+            WindowOp::UnminimizeWindow { window } => {
+                if client.windows_version < MINIMIZE_VERSION {
+                    return Err(ActionError::unavailable("Fulcrum is too old to unminimize windows."));
+                }
+                crowbar_windows_v1::Request::UnminimizeWindow { id, window }
+            }
             WindowOp::StartingApp => {
                 if client.windows_version < 2 {
                     return Err(ActionError::unavailable(

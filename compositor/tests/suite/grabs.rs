@@ -203,10 +203,57 @@ fn moving_a_maximized_window_floats_it() {
 
     compositor.key(KEY_SUPER, true);
     button(&compositor, BTN_LEFT, true);
+    compositor.pointer(310, 310);
     let (width, height, states) = last_configure(&mut client, &window);
     button(&compositor, BTN_LEFT, false);
     compositor.key(KEY_SUPER, false);
 
     assert_eq!((width, height), (200, 100));
     assert!(!states.contains(&xdg_toplevel::state::MAXIMIZED));
+}
+
+#[test]
+fn stationary_move_click_keeps_maximized_window_maximized_until_dragged_past_threshold() {
+    let compositor = Compositor::start();
+    let (mut client, window) = window(&compositor);
+    let seat = client.bind(wl_seat::NAME, 7).unwrap();
+    client
+        .request(window.toplevel, xdg_toplevel::Request::SetMaximized)
+        .unwrap();
+    client.roundtrip().unwrap();
+    client.redraw(&window, (1, 1), COLOUR).unwrap();
+    compositor.pointer(300, 300);
+
+    button(&compositor, BTN_LEFT, true);
+    client
+        .request(
+            window.toplevel,
+            xdg_toplevel::Request::Move {
+                seat: ObjectId(seat),
+                serial: 0,
+            },
+        )
+        .unwrap();
+    client.roundtrip().unwrap();
+    compositor.pointer(302, 301);
+    button(&compositor, BTN_LEFT, false);
+    let (_, _, states) = last_configure(&mut client, &window);
+    assert!(states.contains(&xdg_toplevel::state::MAXIMIZED), "{states:?}");
+
+    button(&compositor, BTN_LEFT, true);
+    client
+        .request(
+            window.toplevel,
+            xdg_toplevel::Request::Move {
+                seat: ObjectId(seat),
+                serial: 0,
+            },
+        )
+        .unwrap();
+    client.roundtrip().unwrap();
+    compositor.pointer(312, 300);
+    let (width, height, states) = last_configure(&mut client, &window);
+    button(&compositor, BTN_LEFT, false);
+    assert_eq!((width, height), (200, 100));
+    assert!(!states.contains(&xdg_toplevel::state::MAXIMIZED), "{states:?}");
 }

@@ -106,6 +106,10 @@ impl State {
         self.captures.open_stream_targets(self.outputs())
     }
 
+    pub(crate) fn has_active_window_capture(&self, surface: SurfaceId) -> bool {
+        self.captures.has_active_window_session(surface)
+    }
+
     /// Where the person's pointer is on the desktop.
     pub(crate) fn pointer_at(&self) -> (f64, f64) {
         self.pointer
@@ -211,6 +215,26 @@ impl State {
     /// Whether `ancestor` is `surface` or one of its parents.
     pub(crate) fn is_ancestor_or_self(&self, ancestor: SurfaceId, surface: SurfaceId) -> bool {
         self.lineage(surface).any(|at| at == ancestor)
+    }
+
+    fn family_root(&self, surface: SurfaceId) -> SurfaceId {
+        self.lineage(surface).last().unwrap_or(surface)
+    }
+
+    pub(crate) fn window_family(&self, surface: SurfaceId) -> Vec<SurfaceId> {
+        let root = self.family_root(surface);
+        self.windows
+            .iter()
+            .map(|window| window.surface)
+            .filter(|candidate| self.family_root(*candidate) == root)
+            .collect()
+    }
+
+    pub(crate) fn is_minimized(&self, surface: SurfaceId) -> bool {
+        self.windows
+            .iter()
+            .find(|window| window.surface == surface)
+            .is_some_and(|window| window.minimized)
     }
 
     /// The workspace each window is on, as the shell is told it.

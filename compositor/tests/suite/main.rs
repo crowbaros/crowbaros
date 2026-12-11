@@ -45,6 +45,7 @@ mod layers;
 mod layout;
 mod linked;
 mod lock;
+mod minimize;
 mod modes;
 mod nested;
 mod outputs;

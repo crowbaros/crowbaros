@@ -46,6 +46,23 @@ pub(crate) struct ContextWindowSnapshot {
     pub(crate) height: i32,
     pub(crate) attention: bool,
     pub(crate) thread: Option<String>,
+    pub(crate) minimized: bool,
+}
+
+impl ContextWindowSnapshot {
+    pub(crate) fn same_v1(&self, other: &Self) -> bool {
+        self.app_id == other.app_id
+            && self.title == other.title
+            && self.workspace == other.workspace
+            && self.display == other.display
+            && self.mode == other.mode
+            && self.x == other.x
+            && self.y == other.y
+            && self.width == other.width
+            && self.height == other.height
+            && self.attention == other.attention
+            && self.thread == other.thread
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

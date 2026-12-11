@@ -180,6 +180,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", Close, Some("QuickSettings")),
         KeyBinding::new("escape", Close, Some("Calendar")),
         KeyBinding::new("escape", Close, Some("DockMenu")),
+        KeyBinding::new("escape", Close, Some("AgentWindowMenu")),
         KeyBinding::new("escape", Close, Some("Yolo")),
         KeyBinding::new("left", PrevMonth, Some("Calendar")),
         KeyBinding::new("right", NextMonth, Some("Calendar")),
@@ -207,6 +208,7 @@ mod key_tests {
             "QuickSettings",
             "Calendar",
             "DockMenu",
+            "AgentWindowMenu",
             "Yolo",
         ] {
             let contexts = [KeyContext::parse(context).unwrap()];

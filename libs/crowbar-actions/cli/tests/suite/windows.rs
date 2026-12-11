@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// One listed window: ID, app ID, title, workspace, display, and focus.
+/// One listed window: ID, app ID, title, workspace, display, focus, and minimized.
 type ScriptedWindow = (
     &'static str,
     &'static str,
@@ -27,14 +27,18 @@ type ScriptedWindow = (
     u32,
     Option<&'static str>,
     bool,
+    bool,
 );
 
 /// What the scripted Fulcrum answers.
 #[derive(Clone)]
 enum Script {
-    /// Offers the global and answers every request done, listing these
+    /// Offers the global at v4 and answers every request done, listing these
     /// windows on workspace 2.
     Done(Vec<ScriptedWindow>),
+    /// Offers the global at v3 (legacy, no `window_minimized` or minimize ops)
+    /// and answers list/close/etc. done.
+    DoneV3(Vec<ScriptedWindow>),
     /// Offers the global and refuses every request.
     Refuse(u32, &'static str),
     /// Offers no `crowbar_windows_v1`.
@@ -99,6 +103,10 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
     let mut seen = Vec::new();
     let mut registry = 0;
     let mut windows = 0;
+    let offered_version = match script {
+        Script::DoneV3(_) => 3,
+        _ => crowbar_windows_v1::VERSION,
+    };
     while Instant::now() < deadline {
         let Some(msg) = conn.next_message().unwrap() else {
             match conn.fill() {
@@ -132,7 +140,7 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                             wl_registry::Event::Global {
                                 name: GLOBAL_NAME,
                                 interface: crowbar_windows_v1::NAME.into(),
-                                version: crowbar_windows_v1::VERSION,
+                                version: offered_version,
                             },
                         );
                     }
@@ -146,7 +154,7 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                 wl_registry::Request::decode(msg.header.opcode, &mut reader).unwrap();
             assert_eq!(name, GLOBAL_NAME);
             assert_eq!(id.interface, crowbar_windows_v1::NAME);
-            assert_eq!(id.version, crowbar_windows_v1::VERSION);
+            assert_eq!(id.version, offered_version);
             windows = id.id;
         } else if msg.header.object == windows {
             let request = crowbar_windows_v1::Request::decode(msg.header.opcode, &mut reader).unwrap();
@@ -165,6 +173,12 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                 crowbar_windows_v1::Request::CloseWindow { id, window } => {
                     (format!("close_window {window}"), id.0, false)
                 }
+                crowbar_windows_v1::Request::MinimizeWindow { id, window } => {
+                    (format!("minimize_window {window}"), id.0, false)
+                }
+                crowbar_windows_v1::Request::UnminimizeWindow { id, window } => {
+                    (format!("unminimize_window {window}"), id.0, false)
+                }
                 crowbar_windows_v1::Request::StartingApp { id } => ("starting_app".to_string(), id.0, false),
                 crowbar_windows_v1::Request::Destroy => {
                     seen.push("destroy".to_string());
@@ -173,8 +187,8 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
             };
             seen.push(line);
             match (&script, is_list) {
-                (Script::Done(list), true) => {
-                    for (id, app_id, title, workspace, display, focused) in list {
+                (Script::Done(list) | Script::DoneV3(list), true) => {
+                    for (id, app_id, title, workspace, display, focused, minimized) in list {
                         send(
                             &mut conn,
                             answer_id,
@@ -187,6 +201,16 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                                 focused: u32::from(*focused),
                             },
                         );
+                        if offered_version >= 4 {
+                            send(
+                                &mut conn,
+                                answer_id,
+                                crowbar_windows_list_v1::Event::WindowMinimized {
+                                    id: id.to_string(),
+                                    minimized: u32::from(*minimized),
+                                },
+                            );
+                        }
                     }
                     send(
                         &mut conn,
@@ -194,10 +218,12 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                         crowbar_windows_list_v1::Event::Done { workspace: 2 },
                     );
                 }
-                (Script::Done(_), false) if is_close => {
+                (Script::Done(_) | Script::DoneV3(_), false) if is_close => {
                     send(&mut conn, answer_id, crowbar_windows_op_v1::Event::Closed);
                 }
-                (Script::Done(_), false) => send(&mut conn, answer_id, crowbar_windows_op_v1::Event::Done),
+                (Script::Done(_) | Script::DoneV3(_), false) => {
+                    send(&mut conn, answer_id, crowbar_windows_op_v1::Event::Done);
+                }
                 (Script::Refuse(reason, message), true) => send(
                     &mut conn,
                     answer_id,
@@ -276,8 +302,8 @@ fn the_person_lists_and_arranges_windows_through_the_actions_socket() {
     let peer = Peer::start(
         &sock,
         Script::Done(vec![
-            ("0x2", "foot", "~/src", 2, Some("HDMI-A-1"), true),
-            ("0x1f", "", "Notes", 4, None, false),
+            ("0x2", "foot", "~/src", 2, Some("HDMI-A-1"), true, false),
+            ("0x1f", "", "Notes", 4, None, false, true),
         ]),
     );
     let out = crowbar(&["windows", "list", "--json"], &env, None);
@@ -288,8 +314,8 @@ fn the_person_lists_and_arranges_windows_through_the_actions_socket() {
         json!({
             "workspace": 2,
             "windows": [
-                {"id": "0x2", "app_id": "foot", "title": "~/src", "workspace": 2, "display": "HDMI-A-1", "focused": true},
-                {"id": "0x1f", "app_id": "", "title": "Notes", "workspace": 4, "display": null, "focused": false}
+                {"id": "0x2", "app_id": "foot", "title": "~/src", "workspace": 2, "display": "HDMI-A-1", "focused": true, "minimized": false},
+                {"id": "0x1f", "app_id": "", "title": "Notes", "workspace": 4, "display": null, "focused": false, "minimized": true}
             ]
         })
     );
@@ -297,16 +323,20 @@ fn the_person_lists_and_arranges_windows_through_the_actions_socket() {
 
     let peer = Peer::start(
         &sock,
-        Script::Done(vec![("0x2", "foot", "~/src", 2, Some("HDMI-A-1"), true)]),
+        Script::Done(vec![
+            ("0x2", "foot", "~/src", 2, Some("HDMI-A-1"), true, false),
+            ("0x1f", "", "Notes", 4, None, false, true),
+        ]),
     );
     let out = crowbar(&["windows", "list"], &env, None);
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.starts_with("Workspace 2 shows.\n"), "{text}");
     assert!(text.contains("* 0x2"), "{text}");
+    assert!(text.contains("minimized"), "{text}");
     drop(peer);
 
-    let cases: [(&[&str], Option<&str>, &str, Value); 6] = [
+    let cases: [(&[&str], Option<&str>, &str, Value); 10] = [
         (
             &["workspaces", "show", "--workspace", "3", "--json"],
             None,
@@ -330,6 +360,30 @@ fn the_person_lists_and_arranges_windows_through_the_actions_socket() {
             None,
             "focus_window 0x1f",
             json!({"window": "0x1f", "focused": true}),
+        ),
+        (
+            &["windows", "minimize", "0x2", "--json"],
+            None,
+            "minimize_window 0x2",
+            json!({"window": "0x2", "minimized": true}),
+        ),
+        (
+            &["windows", "minimize", "--window", "0x1f", "--json"],
+            None,
+            "minimize_window 0x1f",
+            json!({"window": "0x1f", "minimized": true}),
+        ),
+        (
+            &["windows", "unminimize", "0x1f", "--json"],
+            None,
+            "unminimize_window 0x1f",
+            json!({"window": "0x1f", "unminimized": true}),
+        ),
+        (
+            &["windows", "unminimize", "--json", "--input", "-"],
+            Some(r#"{"window":"0x2"}"#),
+            "unminimize_window 0x2",
+            json!({"window": "0x2", "unminimized": true}),
         ),
         (
             &["windows", "close", "--json", "--input", "-"],
@@ -362,6 +416,51 @@ fn the_person_lists_and_arranges_windows_through_the_actions_socket() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "0x2 closed.");
     drop(peer);
+
+    let peer = Peer::start(&sock, Script::Done(Vec::new()));
+    let out = crowbar(&["windows", "minimize", "0x2"], &env, None);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "0x2 minimized.");
+    drop(peer);
+
+    let peer = Peer::start(&sock, Script::Done(Vec::new()));
+    let out = crowbar(&["windows", "unminimize", "0x2"], &env, None);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "0x2 unminimized.");
+    drop(peer);
+}
+
+#[test]
+fn windows_list_works_on_v3_fulcrum_while_minimize_and_unminimize_require_v4() {
+    let dir = TempDir::new("legacy-v3");
+    let sock = dir.0.join("actions");
+    let env = [("CROWBAR_ACTIONS_SOCKET", sock.as_path())];
+
+    let peer = Peer::start(
+        &sock,
+        Script::DoneV3(vec![("0x2", "foot", "~/src", 2, Some("HDMI-A-1"), true, true)]),
+    );
+    let out = crowbar(&["windows", "list", "--json"], &env, None);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let value: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        value,
+        json!({
+            "workspace": 2,
+            "windows": [
+                {"id": "0x2", "app_id": "foot", "title": "~/src", "workspace": 2, "display": "HDMI-A-1", "focused": true, "minimized": false}
+            ]
+        })
+    );
+    assert_eq!(peer.requests(), ["list", "destroy"]);
+
+    for act in ["minimize", "unminimize"] {
+        let peer = Peer::start(&sock, Script::DoneV3(Vec::new()));
+        let out = crowbar(&["windows", act, "0x2", "--json"], &env, None);
+        assert_eq!(out.status.code(), Some(4), "{act}");
+        assert_eq!(json_error(&out).0, "unavailable", "{act}");
+        assert!(peer.requests().is_empty(), "{act}");
+    }
 }
 
 #[test]
@@ -388,6 +487,15 @@ fn fulcrums_refusals_become_error_kinds_and_exit_codes() {
     assert_eq!(out.status.code(), Some(4));
     assert_eq!(json_error(&out).0, "unavailable");
     drop(peer);
+
+    let peer = Peer::start(&sock, Script::Refuse(1, "The person is typing."));
+    let out = crowbar(&["windows", "minimize", "0x2", "--json"], &env, None);
+    assert_eq!(out.status.code(), Some(3));
+    assert_eq!(
+        json_error(&out),
+        ("conflict".to_string(), "The person is typing.".to_string())
+    );
+    assert_eq!(peer.requests(), ["minimize_window 0x2", "destroy"]);
 
     let peer = Peer::start(&sock, Script::Refuse(1, "The person is typing."));
     let out = crowbar(&["workspaces", "show", "2"], &env, None);

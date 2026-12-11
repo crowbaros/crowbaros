@@ -24,7 +24,7 @@ impl Render for FilesApp {
         }
 
         self.root_element(p, cx)
-            .child(header::render_header(self, p, cx))
+            .child(header::render_header(self, window, p, cx))
             .child(
                 div()
                     .flex_1()

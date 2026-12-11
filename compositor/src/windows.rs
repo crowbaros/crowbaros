@@ -39,7 +39,9 @@ impl State {
             XdgRole::Toplevel { .. } => self
                 .windows
                 .iter()
-                .find(|window| window.surface == surface && self.workspace_is_showing(window.workspace))
+                .find(|window| {
+                    window.surface == surface && !window.minimized && self.workspace_is_showing(window.workspace)
+                })
                 .map(|window| window.location),
             XdgRole::Popup { parent, at, .. } => {
                 let parent = parent?;
@@ -225,7 +227,7 @@ impl State {
     pub fn window_rects(&self) -> Vec<Rect> {
         self.windows
             .iter()
-            .filter(|window| self.workspace_is_showing(window.workspace))
+            .filter(|window| !window.minimized && self.workspace_is_showing(window.workspace))
             .map(|window| self.window_rect(window))
             .collect()
     }
@@ -300,6 +302,7 @@ impl State {
         };
         let mode = self.mode_of(surface);
         let resizing = self.resizing(surface);
+        let suspended = self.is_minimized(surface) && !self.is_window_offscreen_active(surface);
         let pending_mode = {
             let requests = &self.xdg[&surface].toplevel;
             match mode {
@@ -359,6 +362,9 @@ impl State {
                 if resizing {
                     state(state::RESIZING);
                 }
+                if version >= 6 && suspended {
+                    state(state::SUSPENDED);
+                }
                 if version >= 4 {
                     client.send(
                         toplevel,
@@ -372,6 +378,7 @@ impl State {
                     let capabilities: Vec<u8> = [
                         xdg_toplevel::wm_capabilities::MAXIMIZE,
                         xdg_toplevel::wm_capabilities::FULLSCREEN,
+                        xdg_toplevel::wm_capabilities::MINIMIZE,
                     ]
                     .iter()
                     .flat_map(|capability| capability.to_ne_bytes())
@@ -420,8 +427,17 @@ impl State {
         if let Some(rect) = self.toplevel_mode_rect(surface, mode) {
             return (rect.width, rect.height);
         }
+        let minimized = self.is_minimized(surface);
         self.window_mut(surface)
-            .and_then(|window| window.requested.or_else(|| window.restore.take()))
+            .and_then(|window| {
+                window.requested.or_else(|| {
+                    if minimized {
+                        window.restore
+                    } else {
+                        window.restore.take()
+                    }
+                })
+            })
             .unwrap_or((0, 0))
     }
 
@@ -431,13 +447,16 @@ impl State {
     /// person's windows on it. With no display, a window on the workspace
     /// showing counts as shown, as it always has.
     pub(crate) fn window_is_shown(&self, surface: SurfaceId) -> bool {
-        let Some(workspace) = self.workspace_of(surface) else {
+        let Some(window) = self.windows.iter().find(|window| window.surface == surface) else {
             return false;
         };
-        if self.outputs().is_empty() {
-            return self.workspace_is_showing(workspace);
+        if window.minimized {
+            return false;
         }
-        self.workspace_is_showing(workspace) && !self.outputs_showing(surface).is_empty()
+        if self.outputs().is_empty() {
+            return self.workspace_is_showing(window.workspace);
+        }
+        self.workspace_is_showing(window.workspace) && !self.outputs_showing(surface).is_empty()
     }
 
     /// Where a mapped xdg surface draws its window geometry's corner in
@@ -476,7 +495,9 @@ impl State {
         if self.locked() || self.agent_input_stopped() || self.window_is_shown(surface) {
             return false;
         }
-        self.window_owner(surface).is_some() || self.agent_op_pending_on(surface)
+        self.window_owner(surface).is_some()
+            || self.agent_op_pending_on(surface)
+            || self.has_active_window_capture(surface)
     }
 
     /// The outputs a surface should consider itself entered on: the visible
@@ -585,6 +606,17 @@ impl State {
         }
         self.lift_children(surface);
     }
+}
+
+/// Shrinks `dim` to `limit` when it overflows, honouring the client's `min`
+/// and `max` hints and never growing a dimension that already fits or exceeds
+/// `dim`.
+pub(crate) fn fit_axis(dim: i32, limit: i32, min: i32, max: i32) -> i32 {
+    if dim <= limit {
+        return dim;
+    }
+    let fitted = if max > 0 { limit.min(max) } else { limit };
+    fitted.max(min).max(1).min(dim)
 }
 
 /// Keeps a window of `size` inside `bounds`. On an axis where the window is

@@ -11,11 +11,29 @@ use crate::{
     yolo,
 };
 
-pub(crate) fn occupied_workspaces(clients: &[compositor::Client]) -> Vec<i32> {
-    let mut ids: Vec<i32> = clients.iter().map(|c| c.workspace.id).filter(|id| *id > 0).collect();
-    ids.sort_unstable();
-    ids.dedup();
-    ids
+/// Whether a numbered workspace has visible windows, only minimized windows, or none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkspaceOccupancy {
+    Empty,
+    AllMinimized,
+    Visible,
+}
+
+pub(crate) fn workspace_occupancy(clients: &[compositor::Client], id: i32) -> WorkspaceOccupancy {
+    let mut has_any = false;
+    for client in clients {
+        if client.workspace.id == id {
+            if !client.minimized {
+                return WorkspaceOccupancy::Visible;
+            }
+            has_any = true;
+        }
+    }
+    if has_any {
+        WorkspaceOccupancy::AllMinimized
+    } else {
+        WorkspaceOccupancy::Empty
+    }
 }
 
 pub(crate) fn bar_workspaces(active: i32, clients: &[compositor::Client]) -> Vec<i32> {
@@ -51,7 +69,6 @@ impl Render for Bar {
             "Connecting to the compositor…".into()
         };
         let clock = m.clock.clone();
-        let occupied = occupied_workspaces(&m.snapshot.clients);
         let wanting: Vec<i32> = m
             .snapshot
             .clients
@@ -109,7 +126,7 @@ impl Render for Bar {
                             .items_center()
                             .gap(px(2.))
                             .children(workspaces.into_iter().map(|id| {
-                                let has_windows = occupied.contains(&id);
+                                let occupancy = workspace_occupancy(&m.snapshot.clients, id);
                                 let attention = wanting.contains(&id);
                                 let selected = agent_workspaces::numbered_chip_selected(&m.snapshot, id);
                                 let ws_compositor = compositor.clone();
@@ -134,25 +151,46 @@ impl Render for Bar {
                                     .bg(rgb(if selected { p.accent } else { p.canvas }))
                                     .text_color(rgb(if selected {
                                         p.on_accent
-                                    } else if has_windows {
+                                    } else if occupancy == WorkspaceOccupancy::Visible {
                                         p.text
                                     } else {
                                         p.muted
                                     }))
                                     .hover(move |s| s.bg(rgb(if selected { p.accent } else { p.surface })))
                                     .child(id.to_string())
-                                    .when(has_windows && !selected && !attention, |d| {
-                                        d.child(
-                                            div()
-                                                .absolute()
-                                                .left_0()
-                                                .right_0()
-                                                .bottom(px(0.))
-                                                .flex()
-                                                .justify_center()
-                                                .child(div().size(px(3.)).rounded_full().bg(rgb(p.muted))),
-                                        )
-                                    })
+                                    .when(
+                                        matches!(
+                                            (occupancy, selected, attention),
+                                            (
+                                                WorkspaceOccupancy::Visible | WorkspaceOccupancy::AllMinimized,
+                                                false,
+                                                false
+                                            ) | (WorkspaceOccupancy::AllMinimized, true, _)
+                                        ),
+                                        |d| {
+                                            let indicator = match occupancy {
+                                                WorkspaceOccupancy::Visible => {
+                                                    div().size(px(3.)).rounded_full().bg(rgb(p.muted))
+                                                }
+                                                WorkspaceOccupancy::AllMinimized => div()
+                                                    .size(px(3.))
+                                                    .rounded_full()
+                                                    .border_1()
+                                                    .border_color(rgb(if selected { p.on_accent } else { p.muted })),
+                                                WorkspaceOccupancy::Empty => div(),
+                                            };
+                                            d.child(
+                                                div()
+                                                    .absolute()
+                                                    .left_0()
+                                                    .right_0()
+                                                    .bottom(px(0.))
+                                                    .flex()
+                                                    .justify_center()
+                                                    .child(indicator),
+                                            )
+                                        },
+                                    )
                                     .on_click(move |_, _, _| ws_compositor.focus_workspace(id))
                             })),
                     )

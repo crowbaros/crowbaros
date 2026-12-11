@@ -212,7 +212,7 @@ mod tests {
                                     wl_registry::Event::Global {
                                         name: 2,
                                         interface: crowbar_agent_context_v1::NAME.into(),
-                                        version: 1,
+                                        version: crowbar_agent_context_v1::VERSION,
                                     },
                                 );
                             }

@@ -181,6 +181,8 @@ fn appearance_and_snapshots_metadata_flags_read_vs_write_and_root() {
         ActionId::WindowsMove,
         ActionId::WindowsFocus,
         ActionId::WindowsClose,
+        ActionId::WindowsMinimize,
+        ActionId::WindowsUnminimize,
     ] {
         let desc = descriptor_for(id);
         assert!(desc.mutates, "{id:?}");
@@ -197,6 +199,8 @@ fn the_actions_on_windows_have_their_names() {
         ActionId::WindowsMove,
         ActionId::WindowsFocus,
         ActionId::WindowsClose,
+        ActionId::WindowsMinimize,
+        ActionId::WindowsUnminimize,
     ]
     .iter()
     .map(|id| (id.thing(), id.act()))
@@ -209,6 +213,8 @@ fn the_actions_on_windows_have_their_names() {
             ("windows", "move"),
             ("windows", "focus"),
             ("windows", "close"),
+            ("windows", "minimize"),
+            ("windows", "unminimize"),
         ]
     );
     let list = descriptor_for(ActionId::WindowsList);
@@ -216,6 +222,6 @@ fn the_actions_on_windows_have_their_names() {
     let item = &list.output_schema["properties"]["windows"]["items"]["required"];
     assert_eq!(
         item,
-        &json!(["id", "app_id", "title", "workspace", "display", "focused"])
+        &json!(["id", "app_id", "title", "workspace", "display", "focused", "minimized"])
     );
 }

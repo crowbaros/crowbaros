@@ -59,11 +59,12 @@ use crate::{
 };
 
 /// The version of `crowbar_windows_v1` Fulcrum speaks.
-pub(crate) const WINDOWS_VERSION: u32 = 3;
+pub(crate) const WINDOWS_VERSION: u32 = 4;
 
 /// The version from which a close is answered with what became of the
 /// window.
 const CLOSE_ANSWER_VERSION: u32 = 3;
+const MINIMIZE_VERSION: u32 = 4;
 
 /// The most bytes of an app ID or a title a list gives.
 const MAX_LABEL_BYTES: usize = 512;
@@ -112,6 +113,8 @@ enum Action {
     Move(SurfaceId, u32),
     Focus(SurfaceId),
     Close(SurfaceId),
+    Minimize(SurfaceId),
+    Unminimize(SurfaceId),
 }
 
 fn cap(text: &str) -> String {
@@ -276,8 +279,12 @@ impl State {
                 keyboard.contains(&window) && self.workspace_of(window) != Some(workspace)
             }
             Action::Focus(window) => self.keyboard_focus_surface().map(|focus| self.root_of(focus)) != Some(window),
-            // Count Close as moving keyboard because apps may open a prompt (e.g. "Save changes?") that takes focus.
             Action::Close(_) => true,
+            Action::Minimize(window) => {
+                let family = self.window_family(window);
+                keyboard.iter().any(|held| family.contains(held))
+            }
+            Action::Unminimize(_) => false,
         }
     }
 
@@ -321,6 +328,14 @@ impl State {
                 log::info!("windows: {who} asks {} to close", window_id(window));
                 self.close_toplevel(window);
             }
+            Action::Minimize(window) => {
+                log::info!("windows: {who} minimizes {}", window_id(window));
+                self.minimize_window(window);
+            }
+            Action::Unminimize(window) => {
+                log::info!("windows: {who} unminimizes {}", window_id(window));
+                self.unminimize_window(window);
+            }
         }
         Ok(())
     }
@@ -353,34 +368,32 @@ impl State {
         }
     }
 
-    /// Holds a close's answer until its window goes, opens a dialog, or
-    /// has had its time.
-    fn wait_on_close(&mut self, client: ClientId, object: u32, window: SurfaceId) {
+    fn wait_on_close(&mut self, reply: Option<(ClientId, u32)>, window: SurfaceId) {
         let number = self.window_actions.next_close();
         let deadline = Instant::now() + self.window_actions.close_wait();
         let timer = self.set_timer(deadline, TimerKey::CloseWait(number));
-        self.window_actions.wait_on_close(
-            number,
-            PendingClose {
-                client,
-                object,
-                window,
-                timer,
-            },
-        );
+        self.window_actions
+            .wait_on_close(number, PendingClose { reply, window, timer });
+    }
+
+    pub(crate) fn watch_minimized_close(&mut self, window: SurfaceId) {
+        self.wait_on_close(None, window);
     }
 
     fn answer_close(&mut self, close: PendingClose, event: crowbar_windows_op_v1::Event) {
         self.cancel_timer(close.timer);
-        let Some(client) = self.client_mut(close.client) else {
+        let Some((client_id, object)) = close.reply else {
+            return;
+        };
+        let Some(client) = self.client_mut(client_id) else {
             return;
         };
         if client
             .objects
-            .get(&close.object)
+            .get(&object)
             .is_some_and(|object| matches!(object.kind, ObjectKind::WindowsOp))
         {
-            client.send(close.object, event);
+            client.send(object, event);
         }
     }
 
@@ -399,6 +412,7 @@ impl State {
             return;
         };
         log::info!("windows: {} is still open", window_id(close.window));
+        self.auto_restore_for_prompt(close.window);
         self.answer_close(close, crowbar_windows_op_v1::Event::StillOpen { dialog: None });
     }
 
@@ -447,13 +461,13 @@ impl State {
         }
     }
 
-    fn list_windows(&mut self, client_id: ClientId, id: NewId) -> Result<(), ProtocolError> {
+    fn list_windows(&mut self, client_id: ClientId, version: u32, id: NewId) -> Result<(), ProtocolError> {
         if let Some(client) = self.client_mut(client_id) {
             client.create(
                 id,
                 Cow::Borrowed(crowbar_windows_list_v1::NAME),
                 Some(&crowbar_windows_list_v1::INFO),
-                WINDOWS_VERSION,
+                version,
                 ObjectKind::WindowsList,
             )?;
         }
@@ -471,26 +485,33 @@ impl State {
             return Ok(());
         }
         let keyboard = self.keyboard_window();
-        let events: Vec<crowbar_windows_list_v1::Event> = self
+        let mut events = Vec::new();
+        for window in self
             .window_stack()
             .iter()
             .filter(|window| self.reachable_window(window.surface))
-            .map(|window| {
-                let requests = self.xdg_surface(window.surface).map(|xdg| &xdg.toplevel);
-                let display = self
-                    .display_of_window(window.surface)
-                    .and_then(|number| self.outputs().iter().find(|output| output.number == number))
-                    .map(|output| cap(&output.name));
-                crowbar_windows_list_v1::Event::Window {
-                    id: window_id(window.surface),
-                    app_id: cap(requests.map_or("", |requests| requests.app_id.as_str())),
-                    title: cap(requests.map_or("", |requests| requests.title.as_str())),
-                    workspace: crate::agent_workspaces::wire_workspace(window.workspace),
-                    display,
-                    focused: u32::from(keyboard == Some(window.surface)),
-                }
-            })
-            .collect();
+        {
+            let requests = self.xdg_surface(window.surface).map(|xdg| &xdg.toplevel);
+            let display = self
+                .display_of_window(window.surface)
+                .and_then(|number| self.outputs().iter().find(|output| output.number == number))
+                .map(|output| cap(&output.name));
+            let win_id = window_id(window.surface);
+            events.push(crowbar_windows_list_v1::Event::Window {
+                id: win_id.clone(),
+                app_id: cap(requests.map_or("", |requests| requests.app_id.as_str())),
+                title: cap(requests.map_or("", |requests| requests.title.as_str())),
+                workspace: crate::agent_workspaces::wire_workspace(window.workspace),
+                display,
+                focused: u32::from(keyboard == Some(window.surface)),
+            });
+            if version >= MINIMIZE_VERSION {
+                events.push(crowbar_windows_list_v1::Event::WindowMinimized {
+                    id: win_id,
+                    minimized: u32::from(window.minimized),
+                });
+            }
+        }
         let workspace = self.workspace();
         if let Some(client) = self.client_mut(client_id) {
             for event in events {
@@ -525,7 +546,7 @@ impl State {
         use crowbar_windows_v1::Request;
         let (id, action) = match request {
             Request::Destroy => return Ok(()),
-            Request::List { id } => return self.list_windows(client_id, id),
+            Request::List { id } => return self.list_windows(client_id, version, id),
             Request::StartingApp { id } => return self.starting_app(client_id, version, id),
             Request::ShowWorkspace { id, workspace } => (id, Self::workspace_argument(workspace).map(Action::Show)),
             Request::MoveWindow { id, window, workspace } => (
@@ -536,21 +557,27 @@ impl State {
             ),
             Request::FocusWindow { id, window } => (id, self.window_argument(&window).map(Action::Focus)),
             Request::CloseWindow { id, window } => (id, self.window_argument(&window).map(Action::Close)),
+            Request::MinimizeWindow { id, window } => (id, self.window_argument(&window).map(Action::Minimize)),
+            Request::UnminimizeWindow { id, window } => (id, self.window_argument(&window).map(Action::Unminimize)),
         };
         let object = self.make_windows_op(client_id, version, id)?;
         let closing = match action {
-            Ok(Action::Close(window)) if version >= CLOSE_ANSWER_VERSION => Some(window),
+            Ok(Action::Close(window)) => Some((window, version >= CLOSE_ANSWER_VERSION)),
             _ => None,
         };
-        // Locked comes first: a locked desktop says nothing of its windows.
         let result = if self.locked() {
             Err(LOCKED)
         } else {
             action.and_then(|action| self.carry_out(client_id, action))
         };
-        if let (Ok(()), Some(window)) = (result, closing) {
-            self.wait_on_close(client_id, object, window);
-            return Ok(());
+        if let (Ok(()), Some((window, wait_answer))) = (result, closing) {
+            if wait_answer {
+                self.wait_on_close(Some((client_id, object)), window);
+                return Ok(());
+            }
+            if self.is_minimized(window) {
+                self.wait_on_close(None, window);
+            }
         }
         self.answer_windows_op(client_id, object, result);
         Ok(())

@@ -10,17 +10,24 @@ pub(crate) use background::Background;
 pub(crate) use background::background_asset;
 pub(crate) use bar::Bar;
 #[cfg(test)]
-pub(crate) use bar::{bar_workspaces, occupied_workspaces};
+pub(crate) use bar::{WorkspaceOccupancy, bar_workspaces, workspace_occupancy};
 pub(crate) use dock::{Dock, dock_layer_width};
 #[cfg(test)]
 pub(crate) use dock::{
-    DockMenuItem, DockPinState, dock_fit, dock_pill_width, dock_pin_state, launch_pulse_opacity, pulse_redraw_in,
-    slot_offset,
+    DockMenuItem, DockMenuWindow, DockPinState, dock_fit, dock_menu_window_subtitle, dock_menu_windows,
+    dock_pill_width, dock_pill_width_with_shelf, dock_pin_state, launch_pulse_opacity, pulse_redraw_in, slot_offset,
 };
+#[cfg(any(test, feature = "gallery"))]
+pub(crate) use dock::{dock_fit_with_shelf, dock_layer_width_with_shelf, shelf_slot_offset, slot_offset_with_shelf};
+#[cfg(feature = "gallery")]
+pub(crate) use dock::{toggle_dock_menu, toggle_minimized_overflow};
 
 #[cfg(test)]
 mod tests {
-    use super::{DockPinState, background_asset, bar_workspaces, dock_pin_state, occupied_workspaces};
+    use super::{
+        DockMenuWindow, DockPinState, WorkspaceOccupancy, background_asset, bar_workspaces, dock_menu_window_subtitle,
+        dock_menu_windows, dock_pin_state, workspace_occupancy,
+    };
     use crate::catalog::AppEntry;
     use crate::compositor;
     use crate::theme::{Preferences, Wallpaper};
@@ -56,7 +63,7 @@ mod tests {
     }
 
     #[test]
-    fn occupied_workspaces_deduplicates_and_bar_includes_extra_workspaces() {
+    fn workspace_occupancy_and_bar_workspaces_handle_extra_and_minimized_workspaces() {
         let client = |addr: &str, ws: i32, attention: bool| compositor::Client {
             address: addr.into(),
             class: "foot".into(),
@@ -64,10 +71,10 @@ mod tests {
             workspace: compositor::Workspace { id: ws },
             attention,
             fullscreen: false,
+            minimized: false,
             output: String::new(),
             thread: None,
         };
-        assert!(occupied_workspaces(&[]).is_empty());
         assert_eq!(bar_workspaces(1, &[]), vec![1, 2, 3, 4]);
 
         let clients = vec![
@@ -77,9 +84,18 @@ mod tests {
             client("0x4", 6, false),
             client("0x5", 0, false),
         ];
-        assert_eq!(occupied_workspaces(&clients), vec![1, 3, 6]);
         assert_eq!(bar_workspaces(2, &clients), vec![1, 2, 3, 4, 6]);
         assert_eq!(bar_workspaces(5, &clients), vec![1, 2, 3, 4, 5, 6]);
+
+        let mut all_min = client("0x10", 2, false);
+        all_min.minimized = true;
+        let mut min_on_mixed = client("0x11", 3, false);
+        min_on_mixed.minimized = true;
+        let vis_on_mixed = client("0x12", 3, false);
+        let mixed = vec![all_min, min_on_mixed, vis_on_mixed];
+        assert_eq!(workspace_occupancy(&mixed, 1), WorkspaceOccupancy::Empty);
+        assert_eq!(workspace_occupancy(&mixed, 2), WorkspaceOccupancy::AllMinimized);
+        assert_eq!(workspace_occupancy(&mixed, 3), WorkspaceOccupancy::Visible);
     }
 
     #[test]
@@ -109,6 +125,7 @@ mod tests {
             workspace: compositor::Workspace { id: 1 },
             attention: false,
             fullscreen: false,
+            minimized: false,
             output: String::new(),
             thread: None,
         };
@@ -119,6 +136,7 @@ mod tests {
             workspace: compositor::Workspace { id: 1 },
             attention: false,
             fullscreen: false,
+            minimized: false,
             output: String::new(),
             thread: None,
         };
@@ -173,6 +191,171 @@ mod tests {
         };
         assert_eq!(state(&settings, &no_active), DockPinState::Running { attention: false });
         assert_eq!(state(&foot, &no_active), DockPinState::Idle);
+
+        let mut min_foot = compositor::Client {
+            address: "0x3".into(),
+            class: "foot".into(),
+            title: "Terminal".into(),
+            workspace: compositor::Workspace { id: 1 },
+            attention: false,
+            fullscreen: false,
+            minimized: true,
+            output: String::new(),
+            thread: None,
+        };
+        let all_minimized = compositor::Snapshot {
+            workspace: 1,
+            clients: vec![min_foot.clone()],
+            active: compositor::Client::default(),
+            connected: true,
+            locked: false,
+            visiting: None,
+        };
+        assert_eq!(
+            state(&foot, &all_minimized),
+            DockPinState::Minimized { attention: false }
+        );
+
+        min_foot.attention = true;
+        let urgent_minimized = compositor::Snapshot {
+            workspace: 1,
+            clients: vec![min_foot.clone()],
+            active: compositor::Client::default(),
+            connected: true,
+            locked: false,
+            visiting: None,
+        };
+        assert_eq!(
+            state(&foot, &urgent_minimized),
+            DockPinState::Minimized { attention: true }
+        );
+
+        let vis_foot = compositor::Client {
+            address: "0x4".into(),
+            minimized: false,
+            ..min_foot
+        };
+        let mixed = compositor::Snapshot {
+            workspace: 1,
+            clients: vec![
+                compositor::Client {
+                    address: "0x3".into(),
+                    class: "foot".into(),
+                    title: "Hidden".into(),
+                    workspace: compositor::Workspace { id: 1 },
+                    minimized: true,
+                    ..Default::default()
+                },
+                vis_foot,
+            ],
+            active: compositor::Client::default(),
+            connected: true,
+            locked: false,
+            visiting: None,
+        };
+        assert_eq!(state(&foot, &mixed), DockPinState::Running { attention: true });
+    }
+
+    #[test]
+    fn dock_menu_windows_lists_each_window_with_workspace_and_minimized_state() {
+        let active = compositor::Client {
+            address: "0x1".into(),
+            class: "foot".into(),
+            title: "~/Code".into(),
+            workspace: compositor::Workspace { id: 1 },
+            ..Default::default()
+        };
+        let other_ws = compositor::Client {
+            address: "0x2".into(),
+            class: "foot".into(),
+            title: "htop".into(),
+            workspace: compositor::Workspace { id: 2 },
+            ..Default::default()
+        };
+        let min_ws = compositor::Client {
+            address: "0x3".into(),
+            class: "foot".into(),
+            title: String::new(),
+            workspace: compositor::Workspace { id: 3 },
+            minimized: true,
+            ..Default::default()
+        };
+        let min_current = compositor::Client {
+            address: "0x4".into(),
+            class: "foot".into(),
+            title: "logs".into(),
+            workspace: compositor::Workspace { id: 1 },
+            minimized: true,
+            ..Default::default()
+        };
+        let snapshot = compositor::Snapshot {
+            workspace: 1,
+            clients: vec![active.clone(), other_ws, min_ws, min_current],
+            active,
+            connected: true,
+            locked: false,
+            visiting: None,
+        };
+        let refs: Vec<&compositor::Client> = snapshot.clients.iter().collect();
+        let rows = dock_menu_windows(&refs, &snapshot, "Terminal");
+        assert_eq!(
+            rows,
+            vec![
+                DockMenuWindow {
+                    address: "0x1".into(),
+                    title: "~/Code".into(),
+                    workspace: None,
+                    minimized: false,
+                    focused: true,
+                },
+                DockMenuWindow {
+                    address: "0x2".into(),
+                    title: "htop".into(),
+                    workspace: Some(2),
+                    minimized: false,
+                    focused: false,
+                },
+                DockMenuWindow {
+                    address: "0x3".into(),
+                    title: "Terminal".into(),
+                    workspace: Some(3),
+                    minimized: true,
+                    focused: false,
+                },
+                DockMenuWindow {
+                    address: "0x4".into(),
+                    title: "logs".into(),
+                    workspace: None,
+                    minimized: true,
+                    focused: false,
+                },
+            ]
+        );
+        assert_eq!(dock_menu_window_subtitle(&rows[0]), None);
+        assert_eq!(dock_menu_window_subtitle(&rows[1]).as_deref(), Some("Workspace 2"));
+        assert_eq!(
+            dock_menu_window_subtitle(&rows[2]).as_deref(),
+            Some("Workspace 3 · Minimized")
+        );
+        assert_eq!(dock_menu_window_subtitle(&rows[3]).as_deref(), Some("Minimized"));
+    }
+
+    #[test]
+    fn dock_shelf_sizing_accounts_for_divider_and_stays_within_display() {
+        use super::{
+            dock_fit, dock_fit_with_shelf, dock_layer_width_with_shelf, dock_pill_width, dock_pill_width_with_shelf,
+            shelf_slot_offset, slot_offset_with_shelf,
+        };
+        assert_eq!(dock_fit_with_shelf(4, 0, Some(1024.)), dock_fit(4, Some(1024.)));
+        assert_eq!(
+            dock_pill_width_with_shelf(4, 0, dock_fit(4, None)),
+            dock_pill_width(4, dock_fit(4, None))
+        );
+        let fit = dock_fit_with_shelf(0, 1, None);
+        assert_eq!(slot_offset_with_shelf(0, 1, 0, fit), -shelf_slot_offset(0, 1, 0, fit));
+        let narrow = dock_fit_with_shelf(crate::dock::MAX_PINS, 6, Some(1280.));
+        assert!(dock_pill_width_with_shelf(crate::dock::MAX_PINS, 6, narrow) <= 1280. - 16.);
+        assert!(dock_layer_width_with_shelf(crate::dock::MAX_PINS, 6, Some(1280.)) <= 1280.);
     }
 
     #[test]

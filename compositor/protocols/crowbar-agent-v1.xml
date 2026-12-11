@@ -117,7 +117,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_context_v1" version="1">
+  <interface name="crowbar_agent_context_v1" version="2">
     <description summary="desktop context snapshot and incremental changes">
       Offered on Lever's own Wayland connection and on each thread's Wayland
       socket; never offered to the shell or to the person's apps. Upon bind,
@@ -199,6 +199,16 @@
       <description summary="end of an atomic desktop context batch">
         Marks the end of the initial snapshot or an incremental change batch.
       </description>
+    </event>
+
+    <event name="window_minimized" since="2">
+      <description summary="whether a mapped non-Agent window is minimized">
+        Emitted before done on bind and whenever a window's minimized state
+        changes, when bound at version 2 or newer. minimized is 0 or 1 and is
+        independent of mode.
+      </description>
+      <arg name="id" type="string"/>
+      <arg name="minimized" type="uint"/>
     </event>
 
     <request name="refresh">

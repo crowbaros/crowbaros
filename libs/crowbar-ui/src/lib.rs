@@ -21,8 +21,9 @@ pub mod tree_check;
 #[cfg(feature = "gpui-component")]
 pub use component_input::component_input;
 pub use components::{
-    ButtonVariant, action_button, action_chip, badge, bind_activate, button, card, confirm_bar, divider,
-    is_activate_key, prompt_bar, section_header, sidebar, status_footer, titlebar, toggle_pill,
+    ButtonVariant, Titlebar, WindowControlFocus, WindowControls, action_button, action_chip, badge, bind_activate,
+    button, card, confirm_bar, divider, is_activate_key, prompt_bar, section_header, sidebar, status_footer, titlebar,
+    toggle_pill, window_controls,
 };
 pub use draft::DraftGuard;
 pub use focus::FocusPool;

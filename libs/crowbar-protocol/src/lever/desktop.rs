@@ -140,6 +140,8 @@ pub struct DesktopWindow {
     pub rect: Option<WindowRect>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub attention: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub minimized: bool,
     /// The thread that opened this window, if an Agent thread did (`"t-..."`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
@@ -156,8 +158,8 @@ impl DesktopWindow {
     }
 
     /// Returns the lean ambient view of this window (`id`, `app_id`, `title`,
-    /// `workspace`, and the thread that opened it), omitting display, layout
-    /// mode, geometry, and attention.
+    /// `workspace`, whether it is minimized, and the thread that opened it),
+    /// omitting display, layout mode, geometry, and attention.
     pub fn lean(&self) -> Self {
         Self {
             id: self.id.clone(),
@@ -168,6 +170,7 @@ impl DesktopWindow {
             mode: None,
             rect: None,
             attention: false,
+            minimized: self.minimized,
             thread: self.thread.clone(),
         }
     }
@@ -216,6 +219,10 @@ pub struct DesktopContextDelta {
     pub moved: Vec<MovedWindow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retitled: Vec<RetitledWindow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub minimized: Vec<DesktopWindow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unminimized: Vec<DesktopWindow>,
 }
 
 impl DesktopContextDelta {
@@ -226,6 +233,8 @@ impl DesktopContextDelta {
             && self.closed.is_empty()
             && self.moved.is_empty()
             && self.retitled.is_empty()
+            && self.minimized.is_empty()
+            && self.unminimized.is_empty()
     }
 
     pub fn change_count(&self) -> usize {
@@ -235,6 +244,8 @@ impl DesktopContextDelta {
             + self.closed.len()
             + self.moved.len()
             + self.retitled.len()
+            + self.minimized.len()
+            + self.unminimized.len()
     }
 }
 
