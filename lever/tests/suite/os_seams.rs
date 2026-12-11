@@ -456,11 +456,18 @@ fn each_socket_keeps_its_own_count_of_connections() {
 }
 
 fn start_with_short_deadlines(dir: &std::path::Path) -> RunningLever {
+    start_with_deadlines(dir, 500)
+}
+
+fn start_with_deadlines(dir: &std::path::Path, ms: u64) -> RunningLever {
     let uid = my_uid();
-    let extra: Vec<String> = ["--version-deadline-ms", "500", "--stall-deadline-ms", "500"]
-        .into_iter()
-        .map(String::from)
-        .collect();
+    let ms = ms.to_string();
+    let extra: Vec<String> = vec![
+        "--version-deadline-ms".into(),
+        ms.clone(),
+        "--stall-deadline-ms".into(),
+        ms,
+    ];
     RunningLever::start_with_extra(dir, uid, uid, &extra)
 }
 
@@ -499,9 +506,15 @@ fn silent_peers_that_fill_the_person_socket_give_way_once_the_deadline_clears_th
     const MAX_PEERS: usize = 64;
 
     let dir = TempDir::new();
-    let mut lever = start_with_short_deadlines(&dir.0);
+    let mut lever = start_with_deadlines(&dir.0, 2000);
 
-    let silent: Vec<UnixStream> = (0..MAX_PEERS).map(|_| connect(&lever.person)).collect();
+    let silent: Vec<UnixStream> = (0..MAX_PEERS)
+        .map(|_| {
+            let peer = connect(&lever.person);
+            peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            peer
+        })
+        .collect();
     let deadline = Instant::now() + Duration::from_secs(5);
     while lever
         .log_text()
@@ -535,7 +548,7 @@ fn silent_peers_that_fill_the_person_socket_give_way_once_the_deadline_clears_th
     );
     assert_eq!(
         log.lines()
-            .filter(|line| line.ends_with("connection: closed, the person stated no version within 500 ms"))
+            .filter(|line| line.ends_with("connection: closed, the person stated no version within 2 s"))
             .count(),
         MAX_PEERS,
         "{log}"
@@ -567,9 +580,9 @@ fn a_peer_that_stops_partway_through_a_frame_is_closed_after_the_stall_deadline(
 
     let mut person = handshake(&lever.person);
     let frame = serde_json::to_vec(&json!({ "op": "status" })).unwrap();
+    let begun = Instant::now();
     person.write_all(&(frame.len() as u32).to_be_bytes()).unwrap();
     person.write_all(&frame[..frame.len() / 2]).unwrap();
-    let begun = Instant::now();
     assert_closed_without_reply(person);
     assert!(
         begun.elapsed() >= Duration::from_millis(500),

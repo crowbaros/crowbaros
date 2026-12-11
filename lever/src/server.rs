@@ -264,8 +264,6 @@ fn closed_for_falling_behind(peer: &Peer) -> EventFrame {
     })
 }
 
-/// The sooner of `service_ms`, `poll(2)`'s timeout with `-1` for none, and
-/// `deadline`, rounded up to whole milliseconds.
 fn soonest_timeout_ms(service_ms: libc::c_int, deadline: Option<Instant>, now: Instant) -> libc::c_int {
     let Some(deadline) = deadline else {
         return service_ms;

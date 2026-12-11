@@ -205,10 +205,7 @@ pub struct Peer {
     closing: bool,
     closed_logged: bool,
     connected: Instant,
-    /// Since when the frame this peer is partway through has been begun.
     frame_since: Option<Instant>,
-    /// Since when this peer has taken nothing of what waits for it, while
-    /// that keeps Lever from reading it or from closing it.
     stalled_since: Option<Instant>,
 }
 
@@ -616,6 +613,10 @@ impl Peer {
         if self.lost || self.parting {
             return None;
         }
+        if self.stalled_since.is_some_and(|since| since + deadlines.stall <= now) && !self.on_writable() {
+            self.lost = true;
+            return None;
+        }
         let mid_frame = self.handshaked && self.wants_read() && !self.reader.is_empty();
         self.frame_since = mid_frame.then(|| self.frame_since.unwrap_or(now));
         let stalled = self.write_buf.len() >= WAITING_MARK || (self.closing && !self.write_buf.is_empty());
@@ -676,6 +677,7 @@ impl Peer {
         log: &mut Log,
         broadcasts: &mut Vec<D::Broadcast>,
     ) {
+        self.frame_since = None;
         if !self.handshaked {
             if !frames::states_version(frame, PROTOCOL_VERSION as u32) {
                 let peer = self.channel.peer;
@@ -1104,6 +1106,60 @@ mod tests {
             lines[0].ends_with("connection: closed, person took nothing of what waits for it for 30 s"),
             "{lines:?}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_peer_that_reads_without_the_socket_reporting_room_is_not_closed_for_a_stall() {
+        let (mut peer, mut client, _dispatcher) = versioned_peer(11);
+        let (mut log, dir) = test_log("reads-unseen");
+        let deadlines = Deadlines::DEFAULT;
+
+        let big = json!({ "reply": "ok", "pad": "x".repeat(WAITING_MARK) });
+        peer.queue(&big);
+        peer.queue(&big);
+        assert!(peer.on_writable());
+        let full = Instant::now();
+        assert!(peer.clock(full, deadlines, &mut log).is_some());
+
+        let mut taken = vec![0u8; 64 * 1024];
+        client.read_exact(&mut taken).unwrap();
+        let due = full + deadlines.stall;
+        assert_eq!(
+            peer.clock(due, deadlines, &mut log),
+            Some(due + deadlines.stall),
+            "Lever tries the peer once more before it gives up on it"
+        );
+        assert!(!peer.is_lost());
+        assert!(log_lines(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_frame_begun_in_the_read_that_finished_the_one_before_it_has_its_own_clock() {
+        let (mut peer, mut client, mut dispatcher) = versioned_peer(12);
+        let (mut log, dir) = test_log("next-frame");
+        let deadlines = Deadlines::DEFAULT;
+
+        let frame = frames::encode_frame(&json!({ "op": "status" }));
+        client.write_all(&frame[..2]).unwrap();
+        assert!(peer.on_readable(&mut dispatcher, &mut log).0);
+        let first = Instant::now();
+        assert_eq!(peer.clock(first, deadlines, &mut log), Some(first + deadlines.stall));
+
+        let mut rest = frame[2..].to_vec();
+        rest.extend_from_slice(&frame[..2]);
+        client.write_all(&rest).unwrap();
+        assert!(peer.on_readable(&mut dispatcher, &mut log).0);
+        assert_eq!(dispatcher.seen.len(), 1);
+
+        let second = first + Duration::from_secs(29);
+        assert_eq!(peer.clock(second, deadlines, &mut log), Some(second + deadlines.stall));
+        assert_eq!(
+            peer.clock(first + deadlines.stall, deadlines, &mut log),
+            Some(second + deadlines.stall)
+        );
+        assert!(!peer.is_lost());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
