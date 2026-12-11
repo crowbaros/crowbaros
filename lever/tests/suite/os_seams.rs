@@ -319,9 +319,10 @@ fn a_second_lever_on_the_same_state_exits_and_leaves_the_first_answering() {
     );
 
     let second_start = format!("start: process {},", second.id());
+    let log = first.log_text();
     assert!(
-        !first.log_text().contains(&second_start),
-        "second Lever must not write the first's log"
+        !log.contains(&second_start) && !log.contains("another Lever is running"),
+        "second Lever must not write the first's log: {log}"
     );
     assert_eq!(
         std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777,
