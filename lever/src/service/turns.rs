@@ -3,8 +3,8 @@
 use super::share_ledger::ShareLedger;
 use super::shares::{AttachedShareImage, WaitingShare};
 use super::wire::{
-    ACTIVITY, Broadcast, NOT_SENT_MESSAGE, PeerReply, TurnEnd, UNSAVED_MESSAGE, error_reply, refusal_about,
-    share_request_event, store_failed, subagent_event, thread_moved, to_wire, turn_ended, turn_failed,
+    ACTIVITY, Broadcast, HARNESS_EXITED_SOURCE, NOT_SENT_MESSAGE, PeerReply, TurnEnd, UNSAVED_MESSAGE, error_reply,
+    refusal_about, share_request_event, store_failed, subagent_event, thread_moved, to_wire, turn_ended, turn_failed,
     turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
@@ -1382,7 +1382,9 @@ impl Service {
                 .unwrap_or_else(|| crate::settings::OPENCODE_INSTANCE_ID.to_string());
             let effective_existing = match existing_session_id.as_deref() {
                 Some(sid)
-                    if !sid.is_empty() && self.session_owned_or_loading_elsewhere(&slot_instance, thread_id, sid) =>
+                    if !sid.is_empty()
+                        && (self.session_owned_or_loading_elsewhere(&slot_instance, thread_id, sid)
+                            || self.session_disputed(&slot_instance, sid)) =>
                 {
                     Some("")
                 }
@@ -1714,6 +1716,17 @@ impl Service {
             broadcasts.extend(self.continue_turn(&thread_id, log));
         }
         broadcasts
+    }
+
+    /// Shows in a thread what its harness wrote outside its protocol before
+    /// it exited.
+    pub(super) fn note_harness_exit(&mut self, thread_id: &str, tail: &str, log: &mut Log) -> Vec<Broadcast> {
+        if tail.is_empty() {
+            return Vec::new();
+        }
+        let after_turn = !self.turns.has_working_turn(thread_id);
+        let text = format!("The harness exited. The last it wrote:\n{tail}");
+        self.record_note(thread_id, HARNESS_EXITED_SOURCE, &text, after_turn, log)
     }
 
     /// Keeps a note on a thread's newest turn and tells who is watching.

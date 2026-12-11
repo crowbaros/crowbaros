@@ -2442,3 +2442,46 @@ fn list_threads_page_filters_archived_and_paginates() {
         vec!["t-4", "t-3", "t-2", "t-1"]
     );
 }
+
+#[test]
+fn a_database_from_a_newer_lever_is_not_opened_or_changed() {
+    let dir = std::env::temp_dir().join(format!(
+        "crowbar-lever-store-newer-{}-{}",
+        std::process::id(),
+        crate::sys::random_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("lever.db");
+    let newer = schema::SCHEMA_VERSION + 1;
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta (key, value) VALUES ('schema_version', '{newer}');
+             CREATE TABLE turns (id INTEGER PRIMARY KEY, state TEXT NOT NULL);
+             INSERT INTO turns (id, state) VALUES (1, 'working');"
+        ))
+        .unwrap();
+    }
+
+    let err = Store::open(&db, 200).err().expect("a newer database is refused");
+    assert!(err.contains(&format!("schema version {newer}")), "{err}");
+
+    let conn = Connection::open(&db).unwrap();
+    let version: String = conn
+        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, newer.to_string());
+    let state: String = conn
+        .query_row("SELECT state FROM turns WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(state, "working");
+    let tables: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(tables, 2);
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}

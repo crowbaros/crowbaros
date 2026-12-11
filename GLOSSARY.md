@@ -194,6 +194,10 @@ _Avoid_: Queued message
 An excerpt or image the person selected from a thread or any window (`Super+Q`) and staged in a thread's message box with an optional comment, so several excerpts can be reviewed and sent together.
 _Avoid_: Citation, snippet, add to chat
 
+**Note**:
+Something in a thread that is neither the Agent's words nor an act: an update from the harness Lever has no other way to show, or Lever's own word on the thread, as when its harness began a new session or exited.
+_Avoid_: Notice, message, event
+
 **Request**:
 A harness's own question to the person before an act, by the rules of the thread's mode. The person answers it in the Agent's surface.
 _Avoid_: Approval, permission prompt

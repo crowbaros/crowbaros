@@ -3,6 +3,10 @@
 use rusqlite::{Connection, params};
 use std::path::Path;
 
+/// The version of the schema this Lever writes. A database whose stored
+/// version is newer was written by a newer Lever and is not opened.
+pub(super) const SCHEMA_VERSION: u32 = 14;
+
 pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(), String> {
     let prev_schema_version: Option<u32> = conn
         .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -10,6 +14,12 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         })
         .ok()
         .and_then(|v| v.parse().ok());
+    if let Some(stored) = prev_schema_version.filter(|&v| v > SCHEMA_VERSION) {
+        return Err(format!(
+            "database {} has schema version {stored}, newer than this Lever's {SCHEMA_VERSION}; it was written by a newer Lever",
+            path.display()
+        ));
+    }
 
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;\n\
@@ -303,8 +313,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         .map_err(|e| format!("could not backfill subagent harness_instance: {e}"))?;
     }
     conn.execute(
-        "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '14')",
-        [],
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",
+        params![SCHEMA_VERSION.to_string()],
     )
     .map_err(|e| format!("could not record schema version: {e}"))?;
 

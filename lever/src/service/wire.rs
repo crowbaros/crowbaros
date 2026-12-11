@@ -53,6 +53,7 @@ pub(super) const NO_MODEL_MESSAGE: &str =
 /// again, and what Lever keeps as that note's source.
 pub(super) const NEW_SESSION_NOTE: &str = "The harness could not pick this thread's session up again. It began a new one, which has none of the turns before.";
 pub(super) const NEW_SESSION_SOURCE: &str = r#"{"lever":"new-session"}"#;
+pub(super) const HARNESS_EXITED_SOURCE: &str = r#"{"lever":"harness-exited"}"#;
 /// Why a message sent while a turn works is refused when it would change what
 /// the turn runs with.
 pub(super) const STEER_CHANGES_MESSAGE: &str = "A message sent while the thread works cannot change its mode, Model, or \

@@ -456,6 +456,13 @@ pub enum HarnessEvent {
     Exited,
 }
 
+/// What a harness process wrote outside its protocol: how many bytes in all,
+/// and the last of them.
+pub struct OffProtocol {
+    pub bytes: u64,
+    pub tail: String,
+}
+
 /// Narrow, protocol-agnostic port for a live harness connection driven by
 /// Lever's single-threaded `poll(2)` loop.
 pub trait Harness {
@@ -478,6 +485,11 @@ pub trait Harness {
     fn on_readable(&mut self) -> Vec<HarnessEvent>;
     /// Non-empty when Lever itself is ending this harness due to a protocol fault.
     fn fault(&self) -> Option<&'static str>;
+    /// What the harness process wrote outside its protocol, when it wrote
+    /// anything.
+    fn off_protocol(&self) -> Option<OffProtocol> {
+        None
+    }
     /// Non-blocking check for whether the underlying harness process itself has
     /// exited (even when a surviving descendant still holds its stdout pipe open).
     fn has_exited(&mut self) -> bool {

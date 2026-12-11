@@ -30,9 +30,18 @@ impl Service {
 
     /// A harness exited on its own: what is left under it ends, and so does
     /// what was under way with it.
+    /// What the harness wrote outside its protocol is shown in its thread,
+    /// and Lever's log has only how much.
     pub(super) fn on_harness_exited_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
-        let instance_id = self.reap_exited_slot(key, log);
-        self.after_harness_gone_for(key, instance_id.as_deref(), "The harness exited unexpectedly.", log)
+        let (instance_id, off_protocol) = self.reap_exited_slot(key, log);
+        let said = match (key.thread_id(), off_protocol) {
+            (Some(tid), Some(said)) => self.note_harness_exit(tid, &said.tail, log),
+            _ => Vec::new(),
+        };
+        let mut effects =
+            self.after_harness_gone_for(key, instance_id.as_deref(), "The harness exited unexpectedly.", log);
+        effects.broadcasts.splice(0..0, said);
+        effects
     }
 
     fn after_harness_gone_for(

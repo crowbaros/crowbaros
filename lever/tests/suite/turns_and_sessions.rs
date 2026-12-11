@@ -2096,7 +2096,11 @@ fn a_session_the_record_did_not_take_is_not_used() {
     let (_, turn) = send(&mut peer, Some(&a), "A two");
     let events = turn_events(&mut peer, &a, turn);
     assert_eq!(text_of(&events), "A2.", "{events:?}");
-    assert!(events.iter().all(|event| event["event"] != "note"), "{events:?}");
+    let note = events.iter().find(|event| event["event"] == "note").expect("a note");
+    assert!(
+        note["text"].as_str().unwrap().contains("began a new one"),
+        "the thread must not load a session the record did not settle: {note}"
+    );
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
@@ -2717,4 +2721,33 @@ fn a_record_longer_than_a_clients_largest_frame_is_read_whole_in_parts_newest_fi
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
+
+fn what_a_harness_wrote_before_it_exited_is_shown_in_its_thread_and_not_logged() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "turns": [
+                { "match": "fall over", "crash": true, "stderr": "Error: no provider is configured\n" }
+            ]
+        }),
+    );
+    let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "fall over");
+    let events = turn_events(&mut peer, &thread, turn);
+    assert_eq!(events.last().unwrap()["event"], "interrupted", "{events:?}");
+    let note = events.iter().find(|event| event["event"] == "note").expect("a note");
+    assert_eq!(
+        note["text"], "The harness exited. The last it wrote:\nError: no provider is configured",
+        "{note}"
+    );
+    let record = resume(&mut peer, &thread);
+    assert_eq!(record["turns"][0]["notes"][0]["text"], note["text"], "{record}");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    let logged = lever.log_text();
+    assert!(logged.contains("bytes outside its protocol"), "{logged}");
+    assert!(!logged.contains("no provider"), "{logged}");
 }
