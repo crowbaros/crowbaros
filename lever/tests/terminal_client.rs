@@ -1146,6 +1146,9 @@ fn a_message_after_the_thread_was_deleted_starts_a_new_thread() {
     keys.write_all(b"hello\n").unwrap();
     keys.flush().unwrap();
     running.wait_for_out("first reply");
+    wait_for("a second prompt on stderr", || {
+        running.err.lock().unwrap().matches("> ").count() >= 2
+    });
 
     let first = only_thread(&lab);
     let deleted = lab.run(&["--delete", &first], "");
