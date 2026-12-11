@@ -45,18 +45,19 @@ use crowbar_protocol::launcher::{
 use serde_json::Value;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use sys::Account;
 
 const SHELL: &str = "crowbar-shell";
 /// Where Base installs this program.
 const LAUNCHER: &str = "/usr/local/bin/crowbar-launcher";
+const MAX_IN_FLIGHT: usize = 16;
 
 /// How long the launcher waits for a bus to answer, how often it asks a
 /// running one whether it still does, and how long it pauses after one ends
@@ -115,11 +116,72 @@ impl CommandRunner for SystemRunner {
     }
 }
 
-struct PickerBusyGuard(Arc<AtomicBool>);
+struct PickerBusyGuard<'a>(&'a AtomicBool);
 
-impl Drop for PickerBusyGuard {
+impl Drop for PickerBusyGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
+    }
+}
+
+struct InFlight {
+    active: AtomicUsize,
+    limit: usize,
+}
+
+struct InFlightGuard {
+    tracker: Arc<InFlight>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.tracker.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl InFlight {
+    fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            active: AtomicUsize::new(0),
+            limit,
+        })
+    }
+
+    fn try_acquire(self: &Arc<Self>) -> Option<InFlightGuard> {
+        let mut current = self.active.load(Ordering::Acquire);
+        loop {
+            if current >= self.limit {
+                return None;
+            }
+            match self
+                .active
+                .compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => {
+                    return Some(InFlightGuard {
+                        tracker: Arc::clone(self),
+                    });
+                }
+                Err(actual) => current = actual,
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct WriteLocks {
+    theme: Mutex<()>,
+    dock_pins: Mutex<()>,
+    drawer_place: Mutex<()>,
+    audio: Mutex<()>,
+    brightness: Mutex<()>,
+    wifi: Mutex<()>,
+    bluetooth: Mutex<()>,
+}
+
+impl WriteLocks {
+    fn lock(mutex: &Mutex<()>) -> MutexGuard<'_, ()> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -153,12 +215,19 @@ fn dispatch(
     payload: &mut impl Read,
     person: &Account,
     backlight_root: &Path,
+    writes: &WriteLocks,
     runner: &mut dyn CommandRunner,
 ) -> Result<Value, String> {
     match request {
         Request::Themes {} => Ok(person_state::list_themes(person)),
-        Request::ApplyTheme { id, background } => person_state::apply_theme(person, &id, background.as_deref()),
-        Request::CycleBackground {} => person_state::cycle_background(person),
+        Request::ApplyTheme { id, background } => {
+            let _guard = WriteLocks::lock(&writes.theme);
+            person_state::apply_theme(person, &id, background.as_deref())
+        }
+        Request::CycleBackground {} => {
+            let _guard = WriteLocks::lock(&writes.theme);
+            person_state::cycle_background(person)
+        }
         Request::Appearance {} => Ok(saved_preferences(person_state::appearance(&person.dir, person.uid)?)),
         Request::WallpaperInfo {} => {
             let wallpaper = person_state::wallpaper_info(&person.dir, person.uid)?;
@@ -179,12 +248,18 @@ fn dispatch(
             let place = person_state::drawer_place(&person.dir, person.uid)?;
             Ok(Reply::Accepted(SavedDrawerPlace { place }).to_value())
         }
-        Request::SaveDrawerPlace { fraction, popped } => person_state::save_drawer_place(person, fraction, popped),
+        Request::SaveDrawerPlace { fraction, popped } => {
+            let _guard = WriteLocks::lock(&writes.drawer_place);
+            person_state::save_drawer_place(person, fraction, popped)
+        }
         Request::DockPins {} => {
             let pins = person_state::dock_pins(&person.dir, person.uid)?;
             Ok(Reply::Accepted(SavedDockPins { pins }).to_value())
         }
-        Request::SaveDockPins { pins } => person_state::save_dock_pins(person, &pins),
+        Request::SaveDockPins { pins } => {
+            let _guard = WriteLocks::lock(&writes.dock_pins);
+            person_state::save_dock_pins(person, &pins)
+        }
         Request::LauncherEntries {} => Ok(entries::reply(
             &entries::Places::for_person(person),
             &app::app_path(person),
@@ -227,20 +302,40 @@ fn dispatch(
             Ok(Reply::Accepted(inspected).to_value())
         }
         Request::QuickStatus {} => Ok(quick_controls::quick_status(person, backlight_root, runner)),
-        Request::SetVolume { percent } => quick_controls::set_volume(person, percent, runner),
-        Request::StepVolume { delta } => quick_controls::step_volume(person, delta, runner),
-        Request::ToggleMute {} => quick_controls::toggle_mute(person, runner),
-        Request::ToggleMicMute {} => quick_controls::toggle_mic_mute(person, runner),
+        Request::SetVolume { percent } => {
+            let _guard = WriteLocks::lock(&writes.audio);
+            quick_controls::set_volume(person, percent, runner)
+        }
+        Request::StepVolume { delta } => {
+            let _guard = WriteLocks::lock(&writes.audio);
+            quick_controls::step_volume(person, delta, runner)
+        }
+        Request::ToggleMute {} => {
+            let _guard = WriteLocks::lock(&writes.audio);
+            quick_controls::toggle_mute(person, runner)
+        }
+        Request::ToggleMicMute {} => {
+            let _guard = WriteLocks::lock(&writes.audio);
+            quick_controls::toggle_mic_mute(person, runner)
+        }
         Request::SetBrightness { percent } => {
+            let _guard = WriteLocks::lock(&writes.brightness);
             let brightness = quick_controls::set_brightness_in(backlight_root, percent.min(100) as u32)?;
             Ok(Reply::Accepted(BrightnessReply { brightness }).to_value())
         }
         Request::StepBrightness { delta } => {
+            let _guard = WriteLocks::lock(&writes.brightness);
             let brightness = quick_controls::step_brightness_in(backlight_root, delta)?;
             Ok(Reply::Accepted(BrightnessReply { brightness }).to_value())
         }
-        Request::SetWifiPower { powered } => quick_controls::set_wifi_power(person, powered, runner),
-        Request::SetBluetoothPower { powered } => quick_controls::set_bluetooth_power(person, powered, runner),
+        Request::SetWifiPower { powered } => {
+            let _guard = WriteLocks::lock(&writes.wifi);
+            quick_controls::set_wifi_power(person, powered, runner)
+        }
+        Request::SetBluetoothPower { powered } => {
+            let _guard = WriteLocks::lock(&writes.bluetooth);
+            quick_controls::set_bluetooth_power(person, powered, runner)
+        }
         Request::Power { action } => quick_controls::run_power(action, runner),
     }
 }
@@ -277,13 +372,14 @@ fn answer(
     backlight_root: &Path,
     runner: &mut dyn CommandRunner,
 ) -> Value {
+    let writes = WriteLocks::default();
     let reply = (|| {
         if peer != shell_uid {
             return Err("Only the shell may make a request".to_string());
         }
         let mut reader = std::io::BufReader::new(stream);
         let parsed = read_shell_request(&mut reader)?;
-        dispatch(parsed, &mut reader, person, backlight_root, runner)
+        dispatch(parsed, &mut reader, person, backlight_root, &writes, runner)
     })();
     reply.unwrap_or_else(refusal)
 }
@@ -297,10 +393,13 @@ fn read_shell_request(reader: &mut std::io::BufReader<&mut impl Read>) -> Result
     serde_json::from_value(raw).map_err(|e| e.to_string())
 }
 
-/// The reply to one connection on the person's socket. Only the person's
-/// account is served, and only a `launch` or a `save_drawer_place` request
-/// is accepted.
-fn answer_person(peer: u32, stream: &mut impl Read, person: &Account, runner: &mut dyn CommandRunner) -> Value {
+fn dispatch_person(
+    peer: u32,
+    stream: &mut impl Read,
+    person: &Account,
+    writes: &WriteLocks,
+    runner: &mut dyn CommandRunner,
+) -> Value {
     let reply = (|| {
         if peer != person.uid {
             return Err("Only the person's account may make a request".to_string());
@@ -314,6 +413,7 @@ fn answer_person(peer: u32, stream: &mut impl Read, person: &Account, runner: &m
         match parsed {
             PersonRequest::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
             PersonRequest::SaveDrawerPlace { fraction, popped } => {
+                let _guard = WriteLocks::lock(&writes.drawer_place);
                 person_state::save_drawer_place(person, fraction, popped)
             }
         }
@@ -321,84 +421,195 @@ fn answer_person(peer: u32, stream: &mut impl Read, person: &Account, runner: &m
     reply.unwrap_or_else(refusal)
 }
 
-/// Answers one connection on the launcher's shell socket. Interactive
-/// `pick_files` requests run on a detached thread so other shell requests
-/// never block behind an open file chooser dialog.
-fn serve_one(
-    listener: &UnixListener,
-    shell_uid: u32,
-    person: &Account,
-    backlight_root: &Path,
-    picker_busy: &Arc<AtomicBool>,
-    picker: &Path,
-    runner: &mut dyn CommandRunner,
-) {
-    let Ok((mut connection, _)) = listener.accept() else {
-        return;
-    };
-    let _ = connection.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = connection.set_write_timeout(Some(Duration::from_secs(2)));
-    let peer = match sys::peer_uid(&connection) {
-        Ok(peer) => peer,
-        Err(error) => {
-            let _ = connection.write_all(format!("{}\n", refusal(error)).as_bytes());
-            return;
+#[cfg(test)]
+fn answer_person(peer: u32, stream: &mut impl Read, person: &Account, runner: &mut dyn CommandRunner) -> Value {
+    dispatch_person(peer, stream, person, &WriteLocks::default(), runner)
+}
+
+fn refuse_busy(mut connection: UnixStream) {
+    let _ = connection.set_nonblocking(true);
+    let _ = connection.write_all(format!("{}\n", refusal("The launcher service is busy")).as_bytes());
+    let mut drain = [0u8; 4096];
+    for _ in 0..16 {
+        match connection.read(&mut drain) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
         }
-    };
-    if peer != shell_uid {
-        let _ = connection.write_all(format!("{}\n", refusal("Only the shell may make a request")).as_bytes());
-        return;
     }
-    let mut conn_ref = &mut connection;
-    let mut reader = std::io::BufReader::new(&mut conn_ref);
-    let parsed = match read_shell_request(&mut reader) {
-        Ok(req) => req,
-        Err(error) => {
+}
+
+struct ShellServer {
+    shell_uid: u32,
+    person: Account,
+    backlight_root: PathBuf,
+    picker_busy: AtomicBool,
+    writes: Arc<WriteLocks>,
+    in_flight: Arc<InFlight>,
+}
+
+impl ShellServer {
+    fn serve_shell_connection(&self, mut connection: UnixStream, picker: &Path, runner: &mut dyn CommandRunner) {
+        let _ = connection.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = connection.set_write_timeout(Some(Duration::from_secs(2)));
+        let peer = match sys::peer_uid(&connection) {
+            Ok(peer) => peer,
+            Err(error) => {
+                let _ = connection.write_all(format!("{}\n", refusal(error)).as_bytes());
+                return;
+            }
+        };
+        if peer != self.shell_uid {
+            let _ = connection.write_all(format!("{}\n", refusal("Only the shell may make a request")).as_bytes());
+            return;
+        }
+        let mut conn_ref = &mut connection;
+        let mut reader = std::io::BufReader::new(&mut conn_ref);
+        let parsed = match read_shell_request(&mut reader) {
+            Ok(req) => req,
+            Err(error) => {
+                drop(reader);
+                let _ = connection.write_all(format!("{}\n", refusal(error)).as_bytes());
+                return;
+            }
+        };
+        if let Request::PickFiles { multiple } = parsed {
             drop(reader);
-            let _ = connection.write_all(format!("{}\n", refusal(error)).as_bytes());
-            return;
-        }
-    };
-    if let Request::PickFiles { multiple } = parsed {
-        drop(reader);
-        if picker_busy
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            let _ = connection.write_all(format!("{}\n", refusal("A file picker is already open")).as_bytes());
-            return;
-        }
-        let busy = PickerBusyGuard(Arc::clone(picker_busy));
-        let bus_address = session_bus::address(person.uid);
-        let picker = picker.to_path_buf();
-        std::thread::spawn(move || {
-            let _guard = busy;
-            let picked = file_picker::pick_files_in_new_process(&picker, &bus_address, multiple);
+            if self
+                .picker_busy
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                let _ = connection.write_all(format!("{}\n", refusal("A file picker is already open")).as_bytes());
+                return;
+            }
+            let _busy = PickerBusyGuard(&self.picker_busy);
+            let bus_address = session_bus::address(self.person.uid);
+            let picked = file_picker::pick_files_in_new_process(picker, &bus_address, multiple);
             let reply = match picked {
                 Ok(paths) => Reply::Accepted(PickedFiles { paths }).to_value(),
                 Err(error) => refusal(error),
             };
             let _ = connection.write_all(format!("{reply}\n").as_bytes());
-        });
-        return;
+            return;
+        }
+        let reply = dispatch(
+            parsed,
+            &mut reader,
+            &self.person,
+            &self.backlight_root,
+            &self.writes,
+            runner,
+        )
+        .unwrap_or_else(refusal);
+        drop(reader);
+        let _ = connection.write_all(format!("{reply}\n").as_bytes());
     }
-    let reply = dispatch(parsed, &mut reader, person, backlight_root, runner).unwrap_or_else(refusal);
-    drop(reader);
-    let _ = connection.write_all(format!("{reply}\n").as_bytes());
+
+    fn spawn_shell_connection<R, F>(
+        self: &Arc<Self>,
+        connection: UnixStream,
+        picker: &Path,
+        make_runner: &Arc<F>,
+    ) -> Option<std::thread::JoinHandle<()>>
+    where
+        R: CommandRunner + 'static,
+        F: Fn() -> R + Send + Sync + 'static,
+    {
+        let Some(slot) = self.in_flight.try_acquire() else {
+            refuse_busy(connection);
+            return None;
+        };
+        let server = Arc::clone(self);
+        let picker = picker.to_path_buf();
+        let make_runner = Arc::clone(make_runner);
+        match std::thread::Builder::new().name("shell-request".into()).spawn(move || {
+            let _slot = slot;
+            let mut runner = make_runner();
+            server.serve_shell_connection(connection, &picker, &mut runner);
+        }) {
+            Ok(handle) => Some(handle),
+            Err(error) => {
+                eprintln!("crowbar-launcher: could not start shell request thread: {error}");
+                None
+            }
+        }
+    }
+
+    fn serve_shell_loop<R, F>(self: Arc<Self>, listener: &UnixListener, picker: &Path, make_runner: F) -> !
+    where
+        R: CommandRunner + 'static,
+        F: Fn() -> R + Send + Sync + 'static,
+    {
+        let make_runner = Arc::new(make_runner);
+        loop {
+            match listener.accept() {
+                Ok((connection, _)) => drop(self.spawn_shell_connection(connection, picker, &make_runner)),
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    }
 }
 
-/// Answers one connection on the launcher's person socket.
-fn serve_one_person(listener: &UnixListener, person: &Account, runner: &mut dyn CommandRunner) {
-    let Ok((mut connection, _)) = listener.accept() else {
-        return;
-    };
-    let _ = connection.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = connection.set_write_timeout(Some(Duration::from_secs(2)));
-    let reply = match sys::peer_uid(&connection) {
-        Ok(peer) => answer_person(peer, &mut connection, person, runner),
-        Err(error) => refusal(error),
-    };
-    let _ = connection.write_all(format!("{reply}\n").as_bytes());
+struct PersonServer {
+    person: Account,
+    writes: Arc<WriteLocks>,
+    in_flight: Arc<InFlight>,
+}
+
+impl PersonServer {
+    fn serve_person_connection(&self, mut connection: UnixStream, runner: &mut dyn CommandRunner) {
+        let _ = connection.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = connection.set_write_timeout(Some(Duration::from_secs(2)));
+        let reply = match sys::peer_uid(&connection) {
+            Ok(peer) => dispatch_person(peer, &mut connection, &self.person, &self.writes, runner),
+            Err(error) => refusal(error),
+        };
+        let _ = connection.write_all(format!("{reply}\n").as_bytes());
+    }
+
+    fn spawn_person_connection<R, F>(
+        self: &Arc<Self>,
+        connection: UnixStream,
+        make_runner: &Arc<F>,
+    ) -> Option<std::thread::JoinHandle<()>>
+    where
+        R: CommandRunner + 'static,
+        F: Fn() -> R + Send + Sync + 'static,
+    {
+        let Some(slot) = self.in_flight.try_acquire() else {
+            refuse_busy(connection);
+            return None;
+        };
+        let server = Arc::clone(self);
+        let make_runner = Arc::clone(make_runner);
+        match std::thread::Builder::new()
+            .name("person-request".into())
+            .spawn(move || {
+                let _slot = slot;
+                let mut runner = make_runner();
+                server.serve_person_connection(connection, &mut runner);
+            }) {
+            Ok(handle) => Some(handle),
+            Err(error) => {
+                eprintln!("crowbar-launcher: could not start person request thread: {error}");
+                None
+            }
+        }
+    }
+
+    fn serve_person_loop<R, F>(self: Arc<Self>, listener: &UnixListener, make_runner: F) -> !
+    where
+        R: CommandRunner + 'static,
+        F: Fn() -> R + Send + Sync + 'static,
+    {
+        let make_runner = Arc::new(make_runner);
+        loop {
+            match listener.accept() {
+                Ok((connection, _)) => drop(self.spawn_person_connection(connection, &make_runner)),
+                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            }
+        }
+    }
 }
 
 /// Binds the person's private launch socket (`0700` directory, `0600` socket).
@@ -452,27 +663,24 @@ fn run(args: &[String]) -> Result<(), String> {
     start_accessibility_bus(&person);
     let person_listener = listen_person(&person_socket(person.uid))
         .map_err(|e| format!("The launcher could not bind the person socket: {e}"))?;
-    let person_for_thread = person.clone();
-    std::thread::spawn(move || {
-        let mut runner = SystemRunner;
-        loop {
-            serve_one_person(&person_listener, &person_for_thread, &mut runner);
-        }
+    let writes = Arc::new(WriteLocks::default());
+    let person_server = Arc::new(PersonServer {
+        person: person.clone(),
+        writes: Arc::clone(&writes),
+        in_flight: InFlight::new(MAX_IN_FLIGHT),
     });
-    let mut runner = SystemRunner;
-    let backlight = Path::new(quick_controls::BACKLIGHT_ROOT);
-    let picker_busy = Arc::new(AtomicBool::new(false));
-    loop {
-        serve_one(
-            &listener,
-            shell.uid,
-            &person,
-            backlight,
-            &picker_busy,
-            Path::new(LAUNCHER),
-            &mut runner,
-        );
-    }
+    std::thread::spawn(move || {
+        person_server.serve_person_loop(&person_listener, || SystemRunner);
+    });
+    let shell_server = Arc::new(ShellServer {
+        shell_uid: shell.uid,
+        person,
+        backlight_root: PathBuf::from(quick_controls::BACKLIGHT_ROOT),
+        picker_busy: AtomicBool::new(false),
+        writes,
+        in_flight: InFlight::new(MAX_IN_FLIGHT),
+    });
+    shell_server.serve_shell_loop(&listener, Path::new(LAUNCHER), || SystemRunner)
 }
 
 /// Starts the person's session bus and waits until it answers, so the first
@@ -1142,16 +1350,16 @@ mod tests {
             stream.read_to_string(&mut reply).ok().map(|_| reply)
         });
         let mut runner = FakeRunner::new();
-        let picker_busy = Arc::new(AtomicBool::new(false));
-        serve_one(
-            &listener,
-            crate::sys::uid() + 1,
-            &person(home.path()),
-            backlight.path(),
-            &picker_busy,
-            Path::new("/nonexistent/crowbar-launcher"),
-            &mut runner,
-        );
+        let server = ShellServer {
+            shell_uid: crate::sys::uid() + 1,
+            person: person(home.path()),
+            backlight_root: backlight.path().to_path_buf(),
+            picker_busy: AtomicBool::new(false),
+            writes: Arc::new(WriteLocks::default()),
+            in_flight: InFlight::new(MAX_IN_FLIGHT),
+        };
+        let (connection, _) = listener.accept().unwrap();
+        server.serve_shell_connection(connection, Path::new("/nonexistent/crowbar-launcher"), &mut runner);
         if let Some(reply) = asker.join().unwrap() {
             assert_eq!(serde_json::from_str::<serde_json::Value>(&reply).unwrap()["ok"], false);
         }
@@ -1715,7 +1923,13 @@ mod tests {
             serde_json::from_str::<Value>(&out).unwrap()
         });
         let mut runner = FakeRunner::new();
-        serve_one_person(&listener, &alex, &mut runner);
+        let server = PersonServer {
+            person: alex.clone(),
+            writes: Arc::new(WriteLocks::default()),
+            in_flight: InFlight::new(MAX_IN_FLIGHT),
+        };
+        let (connection, _) = listener.accept().unwrap();
+        server.serve_person_connection(connection, &mut runner);
         assert_eq!(client.join().unwrap(), json!({"ok": true}));
         assert_eq!(runner.launched.len(), 1);
         let _ = std::fs::remove_dir_all(&sock_dir);
@@ -1846,7 +2060,13 @@ mod tests {
             out
         });
         let mut runner = FakeRunner::new();
-        serve_one_person(&listener, &alex, &mut runner);
+        let server = PersonServer {
+            person: alex.clone(),
+            writes: Arc::new(WriteLocks::default()),
+            in_flight: InFlight::new(MAX_IN_FLIGHT),
+        };
+        let (connection, _) = listener.accept().unwrap();
+        server.serve_person_connection(connection, &mut runner);
         assert_eq!(client.join().unwrap(), "{\"ok\":true}\n");
         assert!(runner.launched.is_empty());
         assert_eq!(
@@ -2249,7 +2469,14 @@ mod tests {
         let person = person(dir.path());
         let shell_uid = sys::uid();
         let mut runner = FakeRunner::new();
-        let busy = Arc::new(AtomicBool::new(true));
+        let server = ShellServer {
+            shell_uid,
+            person: person.clone(),
+            backlight_root: backlight.path().to_path_buf(),
+            picker_busy: AtomicBool::new(true),
+            writes: Arc::new(WriteLocks::default()),
+            in_flight: InFlight::new(MAX_IN_FLIGHT),
+        };
 
         let client_path = socket_path.clone();
         let client = std::thread::spawn(move || {
@@ -2261,21 +2488,14 @@ mod tests {
             stream.read_to_string(&mut out).unwrap();
             serde_json::from_str::<Value>(&out).unwrap()
         });
-        serve_one(
-            &listener,
-            shell_uid,
-            &person,
-            backlight.path(),
-            &busy,
-            Path::new("/nonexistent/crowbar-launcher"),
-            &mut runner,
-        );
+        let (connection, _) = listener.accept().unwrap();
+        server.serve_shell_connection(connection, Path::new("/nonexistent/crowbar-launcher"), &mut runner);
         let reply = client.join().unwrap();
         assert_eq!(reply, json!({"ok": false, "error": "A file picker is already open"}));
 
-        let guard = PickerBusyGuard(Arc::clone(&busy));
+        let guard = PickerBusyGuard(&server.picker_busy);
         drop(guard);
-        assert!(!busy.load(Ordering::Acquire));
+        assert!(!server.picker_busy.load(Ordering::Acquire));
 
         let doc = dir.path().join("notes.txt");
         std::fs::write(&doc, b"hello").unwrap();
@@ -2307,7 +2527,14 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&picker, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let busy = Arc::new(AtomicBool::new(false));
+        let server = ShellServer {
+            shell_uid: sys::uid(),
+            person: person.clone(),
+            backlight_root: backlight.path().to_path_buf(),
+            picker_busy: AtomicBool::new(false),
+            writes: Arc::new(WriteLocks::default()),
+            in_flight: InFlight::new(MAX_IN_FLIGHT),
+        };
 
         let client_path = socket_path.clone();
         let client = std::thread::spawn(move || {
@@ -2319,17 +2546,544 @@ mod tests {
             stream.read_to_string(&mut out).unwrap();
             serde_json::from_str::<Value>(&out).unwrap()
         });
-        serve_one(
-            &listener,
-            sys::uid(),
-            &person,
-            backlight.path(),
-            &busy,
-            &picker,
-            &mut FakeRunner::new(),
-        );
+        let (connection, _) = listener.accept().unwrap();
+        server.serve_shell_connection(connection, &picker, &mut FakeRunner::new());
         let reply = client.join().unwrap();
         assert_eq!(reply["ok"], true, "{reply}");
         assert_eq!(reply["paths"], json!(["/home/alex/a.png"]));
+    }
+
+    fn wait_until(mut ready: impl FnMut() -> bool, timeout: Duration) {
+        let deadline = std::time::Instant::now() + timeout;
+        while !ready() {
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for condition");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn exchange_json(socket: &Path, request: &Value) -> Value {
+        let mut stream = UnixStream::connect(socket).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+        let line = format!("{request}\n");
+        let _ = stream.write_all(line.as_bytes());
+        let out = line::read_bounded_line(&stream, crowbar_protocol::launcher::MAX_REPLY_BYTES).unwrap();
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("invalid reply {out:?}: {e}"))
+    }
+
+    fn accept_shell_connections<R, F>(
+        server: Arc<ShellServer>,
+        listener: UnixListener,
+        count: usize,
+        make_runner: F,
+    ) -> std::thread::JoinHandle<()>
+    where
+        R: CommandRunner + 'static,
+        F: Fn() -> R + Send + Sync + 'static,
+    {
+        let make_runner = Arc::new(make_runner);
+        std::thread::spawn(move || {
+            let mut workers = Vec::with_capacity(count);
+            for _ in 0..count {
+                let (connection, _) = listener.accept().unwrap();
+                if let Some(handle) =
+                    server.spawn_shell_connection(connection, Path::new("/nonexistent/crowbar-launcher"), &make_runner)
+                {
+                    workers.push(handle);
+                }
+            }
+            for worker in workers {
+                worker.join().unwrap();
+            }
+        })
+    }
+
+    fn accept_person_connections<R, F>(
+        server: Arc<PersonServer>,
+        listener: UnixListener,
+        count: usize,
+        make_runner: F,
+    ) -> std::thread::JoinHandle<()>
+    where
+        R: CommandRunner + 'static,
+        F: Fn() -> R + Send + Sync + 'static,
+    {
+        let make_runner = Arc::new(make_runner);
+        std::thread::spawn(move || {
+            let mut workers = Vec::with_capacity(count);
+            for _ in 0..count {
+                let (connection, _) = listener.accept().unwrap();
+                if let Some(handle) = server.spawn_person_connection(connection, &make_runner) {
+                    workers.push(handle);
+                }
+            }
+            for worker in workers {
+                worker.join().unwrap();
+            }
+        })
+    }
+
+    fn test_shell_server(home: &Home, backlight: &TempDir, limit: usize) -> Arc<ShellServer> {
+        Arc::new(ShellServer {
+            shell_uid: sys::uid(),
+            person: person(home.path()),
+            backlight_root: backlight.path().to_path_buf(),
+            picker_busy: AtomicBool::new(false),
+            writes: Arc::new(WriteLocks::default()),
+            in_flight: InFlight::new(limit),
+        })
+    }
+
+    #[test]
+    fn a_stalled_shell_connection_does_not_block_a_concurrent_request() {
+        let home = Home::new();
+        std::fs::write(home.folder().join("appearance.json"), r#"{"theme":"dark"}"#).unwrap();
+        let backlight = TempDir::new().unwrap();
+        let sock_dir = TempDir::new().unwrap();
+        let socket_path = sock_dir.path().join("shell.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let server = test_shell_server(&home, &backlight, MAX_IN_FLIGHT);
+        let accept = accept_shell_connections(Arc::clone(&server), listener, 2, FakeRunner::new);
+
+        let stalled = UnixStream::connect(&socket_path).unwrap();
+        wait_until(
+            || server.in_flight.active.load(Ordering::Acquire) == 1,
+            Duration::from_secs(2),
+        );
+
+        let started = std::time::Instant::now();
+        let reply = exchange_json(&socket_path, &json!({"op": "appearance"}));
+        assert_eq!(reply, json!({"ok": true, "preferences": {"theme": "dark"}}));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        wait_until(
+            || server.in_flight.active.load(Ordering::Acquire) == 1,
+            Duration::from_secs(2),
+        );
+
+        drop(stalled);
+        accept.join().unwrap();
+        assert_eq!(server.in_flight.active.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn appearance_is_answered_while_quick_status_is_running() {
+        use std::sync::mpsc;
+
+        struct BlockingStatusRunner {
+            entered: Arc<Mutex<Option<mpsc::Sender<()>>>>,
+            release: Arc<Mutex<Option<mpsc::Receiver<()>>>>,
+        }
+
+        impl CommandRunner for BlockingStatusRunner {
+            fn launch(&mut self, _command: &mut Command) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn output(&mut self, _command: &mut Command) -> Result<CommandOutput, String> {
+                if let Some(tx) = self.entered.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.release.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(Duration::from_secs(2));
+                }
+                Ok(CommandOutput {
+                    success: false,
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                })
+            }
+
+            fn power(&mut self, _act: PowerAct) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let home = Home::new();
+        std::fs::write(home.folder().join("appearance.json"), r#"{"theme":"light"}"#).unwrap();
+        let backlight = TempDir::new().unwrap();
+        let sock_dir = TempDir::new().unwrap();
+        let socket_path = sock_dir.path().join("shell.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let server = test_shell_server(&home, &backlight, MAX_IN_FLIGHT);
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let entered = Arc::new(Mutex::new(Some(entered_tx)));
+        let release = Arc::new(Mutex::new(Some(release_rx)));
+        let accept = accept_shell_connections(Arc::clone(&server), listener, 2, move || BlockingStatusRunner {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        });
+
+        let quick_sock = socket_path.clone();
+        let quick = std::thread::spawn(move || exchange_json(&quick_sock, &json!({"op": "quick_status"})));
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let appearance = exchange_json(&socket_path, &json!({"op": "appearance"}));
+        assert_eq!(appearance, json!({"ok": true, "preferences": {"theme": "light"}}));
+
+        release_tx.send(()).unwrap();
+        let quick_reply = quick.join().unwrap();
+        assert_eq!(quick_reply["ok"], true);
+        accept.join().unwrap();
+    }
+
+    #[test]
+    fn a_stalled_person_connection_does_not_block_a_concurrent_person_request() {
+        let home = Home::new();
+        let sock_dir = TempDir::new().unwrap();
+        let socket_path = sock_dir.path().join("person.sock");
+        let listener = listen_person(&socket_path).unwrap();
+        let server = Arc::new(PersonServer {
+            person: person(home.path()),
+            writes: Arc::new(WriteLocks::default()),
+            in_flight: InFlight::new(MAX_IN_FLIGHT),
+        });
+        let accept = accept_person_connections(Arc::clone(&server), listener, 2, FakeRunner::new);
+
+        let stalled = UnixStream::connect(&socket_path).unwrap();
+        wait_until(
+            || server.in_flight.active.load(Ordering::Acquire) == 1,
+            Duration::from_secs(2),
+        );
+
+        let started = std::time::Instant::now();
+        let reply = exchange_json(
+            &socket_path,
+            &json!({"op": "save_drawer_place", "fraction": 0.42, "popped": true}),
+        );
+        assert_eq!(reply, json!({"ok": true}));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(
+            std::fs::read_to_string(home.folder().join("drawer.json")).unwrap(),
+            r#"{"fraction":0.42,"popped":true}"#
+        );
+
+        drop(stalled);
+        accept.join().unwrap();
+        assert_eq!(server.in_flight.active.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn concurrent_save_dock_pins_leave_one_whole_file() {
+        let home = Home::new();
+        let backlight = TempDir::new().unwrap();
+        let sock_dir = TempDir::new().unwrap();
+        let socket_path = sock_dir.path().join("shell.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let server = test_shell_server(&home, &backlight, MAX_IN_FLIGHT);
+        let writers = 8;
+        let accept = accept_shell_connections(Arc::clone(&server), listener, writers, FakeRunner::new);
+
+        let expected: Vec<Vec<String>> = (0..writers)
+            .map(|i| vec![format!("first-{i}.desktop"), format!("second-{i}.desktop")])
+            .collect();
+        let barrier = Arc::new(std::sync::Barrier::new(writers));
+        let clients: Vec<_> = expected
+            .iter()
+            .cloned()
+            .map(|pins| {
+                let path = socket_path.clone();
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    exchange_json(&path, &json!({"op": "save_dock_pins", "pins": pins}))
+                })
+            })
+            .collect();
+        for client in clients {
+            assert_eq!(client.join().unwrap(), json!({"ok": true}));
+        }
+        accept.join().unwrap();
+
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(home.folder().join("dock.json")).unwrap()).unwrap();
+        let saved_pins: Vec<String> = saved["pins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_owned())
+            .collect();
+        assert!(expected.contains(&saved_pins), "unexpected pins: {saved_pins:?}");
+    }
+
+    #[test]
+    fn concurrent_save_drawer_place_across_both_sockets_leaves_one_whole_file() {
+        let home = Home::new();
+        let backlight = TempDir::new().unwrap();
+        let sock_dir = TempDir::new().unwrap();
+        let shell_path = sock_dir.path().join("shell.sock");
+        let person_path = sock_dir.path().join("person.sock");
+        let shell_listener = UnixListener::bind(&shell_path).unwrap();
+        let person_listener = listen_person(&person_path).unwrap();
+        let writes = Arc::new(WriteLocks::default());
+        let shell_server = Arc::new(ShellServer {
+            shell_uid: sys::uid(),
+            person: person(home.path()),
+            backlight_root: backlight.path().to_path_buf(),
+            picker_busy: AtomicBool::new(false),
+            writes: Arc::clone(&writes),
+            in_flight: InFlight::new(MAX_IN_FLIGHT),
+        });
+        let person_server = Arc::new(PersonServer {
+            person: person(home.path()),
+            writes,
+            in_flight: InFlight::new(MAX_IN_FLIGHT),
+        });
+        let per_socket = 4;
+        let accept_shell = accept_shell_connections(shell_server, shell_listener, per_socket, FakeRunner::new);
+        let accept_person = accept_person_connections(person_server, person_listener, per_socket, FakeRunner::new);
+
+        let expected: Vec<Value> = (0..(per_socket * 2))
+            .map(|i| json!({"fraction": (i as f64 + 1.0) / 10.0, "popped": i % 2 == 0}))
+            .collect();
+        let barrier = Arc::new(std::sync::Barrier::new(per_socket * 2));
+        let clients: Vec<_> = expected
+            .iter()
+            .enumerate()
+            .map(|(i, place)| {
+                let path = if i < per_socket {
+                    shell_path.clone()
+                } else {
+                    person_path.clone()
+                };
+                let barrier = Arc::clone(&barrier);
+                let request = json!({
+                    "op": "save_drawer_place",
+                    "fraction": place["fraction"],
+                    "popped": place["popped"],
+                });
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    exchange_json(&path, &request)
+                })
+            })
+            .collect();
+        for client in clients {
+            assert_eq!(client.join().unwrap(), json!({"ok": true}));
+        }
+        accept_shell.join().unwrap();
+        accept_person.join().unwrap();
+
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(home.folder().join("drawer.json")).unwrap()).unwrap();
+        assert!(expected.contains(&saved), "unexpected drawer place: {saved}");
+    }
+
+    #[test]
+    fn concurrent_audio_writers_serialize_while_reads_stay_lock_free() {
+        use std::sync::mpsc;
+
+        struct SerialCheckRunner {
+            active: Arc<AtomicUsize>,
+            peak: Arc<AtomicUsize>,
+            entered: Arc<Mutex<Option<mpsc::Sender<()>>>>,
+            release: Arc<Mutex<Option<mpsc::Receiver<()>>>>,
+        }
+
+        impl CommandRunner for SerialCheckRunner {
+            fn launch(&mut self, _command: &mut Command) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn output(&mut self, command: &mut Command) -> Result<CommandOutput, String> {
+                let args: Vec<String> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+                if args.first().map(String::as_str) == Some("set-volume") {
+                    let now = self.active.fetch_add(1, Ordering::AcqRel) + 1;
+                    self.peak.fetch_max(now, Ordering::AcqRel);
+                    if let Some(tx) = self.entered.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = self.release.lock().unwrap().take() {
+                        let _ = rx.recv_timeout(Duration::from_secs(2));
+                    }
+                    self.active.fetch_sub(1, Ordering::AcqRel);
+                    return Ok(ok_out(""));
+                }
+                Ok(ok_out("Volume: 0.50\n"))
+            }
+
+            fn power(&mut self, _act: PowerAct) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let home = Home::new();
+        std::fs::write(home.folder().join("appearance.json"), r#"{"theme":"nord"}"#).unwrap();
+        let backlight = TempDir::new().unwrap();
+        let sock_dir = TempDir::new().unwrap();
+        let socket_path = sock_dir.path().join("shell.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let server = test_shell_server(&home, &backlight, MAX_IN_FLIGHT);
+
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let entered = Arc::new(Mutex::new(Some(entered_tx)));
+        let release = Arc::new(Mutex::new(Some(release_rx)));
+        let active_runner = Arc::clone(&active);
+        let peak_runner = Arc::clone(&peak);
+        let accept = accept_shell_connections(Arc::clone(&server), listener, 3, move || SerialCheckRunner {
+            active: Arc::clone(&active_runner),
+            peak: Arc::clone(&peak_runner),
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        });
+
+        let sock1 = socket_path.clone();
+        let first = std::thread::spawn(move || exchange_json(&sock1, &json!({"op": "set_volume", "percent": 40})));
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let sock2 = socket_path.clone();
+        let second = std::thread::spawn(move || exchange_json(&sock2, &json!({"op": "set_volume", "percent": 80})));
+        wait_until(
+            || server.in_flight.active.load(Ordering::Acquire) == 2,
+            Duration::from_secs(2),
+        );
+
+        let read_reply = exchange_json(&socket_path, &json!({"op": "appearance"}));
+        assert_eq!(read_reply, json!({"ok": true, "preferences": {"theme": "nord"}}));
+        assert_eq!(active.load(Ordering::Acquire), 1);
+
+        release_tx.send(()).unwrap();
+        assert_eq!(first.join().unwrap()["ok"], true);
+        assert_eq!(second.join().unwrap()["ok"], true);
+        accept.join().unwrap();
+        assert_eq!(peak.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn concurrent_cycle_background_requests_do_not_lose_updates() {
+        let home = Home::new();
+        let images = TempDir::new().unwrap();
+        let store = crowbar_theme::ThemeStore::new(home.folder(), PathBuf::from("/usr/share/crowbaros/themes"));
+        let backgrounds: Vec<PathBuf> = ["one.png", "two.png", "three.png"]
+            .into_iter()
+            .map(|name| {
+                let path = images.path().join(name);
+                image::RgbaImage::from_pixel(2, 1, image::Rgba([20, 40, 60, 255]))
+                    .save(&path)
+                    .unwrap();
+                path
+            })
+            .collect();
+        store
+            .save_custom_theme(
+                "Cycle",
+                crowbar_theme::builtin::nord().colors,
+                crowbar_theme::Appearance::Dark,
+                &backgrounds,
+            )
+            .unwrap();
+
+        let backlight = TempDir::new().unwrap();
+        let sock_dir = TempDir::new().unwrap();
+        let socket_path = sock_dir.path().join("shell.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let server = test_shell_server(&home, &backlight, MAX_IN_FLIGHT);
+        let accept = accept_shell_connections(Arc::clone(&server), listener, 3, FakeRunner::new);
+
+        assert_eq!(
+            exchange_json(&socket_path, &json!({"op": "apply_theme", "id": "cycle"})),
+            json!({"ok": true})
+        );
+        let initial_gen = store.load_active().generation;
+
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let clients: Vec<_> = (0..2)
+            .map(|_| {
+                let path = socket_path.clone();
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    exchange_json(&path, &json!({"op": "cycle_background"}))
+                })
+            })
+            .collect();
+        for client in clients {
+            assert_eq!(client.join().unwrap(), json!({"ok": true}));
+        }
+        accept.join().unwrap();
+
+        let active = store.load_active();
+        assert_eq!(active.generation, initial_gen + 2);
+        assert_eq!(active.background.as_deref(), Some("three.png"));
+    }
+
+    #[test]
+    fn in_flight_limit_refuses_excess_shell_and_person_connections_and_recovers() {
+        assert_eq!(MAX_IN_FLIGHT, 16);
+
+        let home = Home::new();
+        std::fs::write(home.folder().join("appearance.json"), r#"{"theme":"dark"}"#).unwrap();
+        let backlight = TempDir::new().unwrap();
+        let sock_dir = TempDir::new().unwrap();
+
+        let shell_path = sock_dir.path().join("shell.sock");
+        let shell_listener = UnixListener::bind(&shell_path).unwrap();
+        let shell_server = test_shell_server(&home, &backlight, 2);
+        let shell_accept = accept_shell_connections(Arc::clone(&shell_server), shell_listener, 4, FakeRunner::new);
+
+        let stalled1 = UnixStream::connect(&shell_path).unwrap();
+        let stalled2 = UnixStream::connect(&shell_path).unwrap();
+        wait_until(
+            || shell_server.in_flight.active.load(Ordering::Acquire) == 2,
+            Duration::from_secs(2),
+        );
+
+        let refused = exchange_json(&shell_path, &json!({"op": "appearance"}));
+        assert_eq!(refused, json!({"ok": false, "error": "The launcher service is busy"}));
+
+        drop(stalled1);
+        wait_until(
+            || shell_server.in_flight.active.load(Ordering::Acquire) == 1,
+            Duration::from_secs(2),
+        );
+
+        let recovered = exchange_json(&shell_path, &json!({"op": "appearance"}));
+        assert_eq!(recovered, json!({"ok": true, "preferences": {"theme": "dark"}}));
+
+        drop(stalled2);
+        shell_accept.join().unwrap();
+        assert_eq!(shell_server.in_flight.active.load(Ordering::Acquire), 0);
+
+        let person_path = sock_dir.path().join("person.sock");
+        let person_listener = listen_person(&person_path).unwrap();
+        let person_server = Arc::new(PersonServer {
+            person: person(home.path()),
+            writes: Arc::new(WriteLocks::default()),
+            in_flight: InFlight::new(2),
+        });
+        let person_accept = accept_person_connections(Arc::clone(&person_server), person_listener, 4, FakeRunner::new);
+
+        let p_stalled1 = UnixStream::connect(&person_path).unwrap();
+        let p_stalled2 = UnixStream::connect(&person_path).unwrap();
+        wait_until(
+            || person_server.in_flight.active.load(Ordering::Acquire) == 2,
+            Duration::from_secs(2),
+        );
+
+        let p_refused = exchange_json(
+            &person_path,
+            &json!({"op": "save_drawer_place", "fraction": 0.5, "popped": false}),
+        );
+        assert_eq!(p_refused, json!({"ok": false, "error": "The launcher service is busy"}));
+
+        drop(p_stalled1);
+        wait_until(
+            || person_server.in_flight.active.load(Ordering::Acquire) == 1,
+            Duration::from_secs(2),
+        );
+
+        let p_recovered = exchange_json(
+            &person_path,
+            &json!({"op": "save_drawer_place", "fraction": 0.5, "popped": false}),
+        );
+        assert_eq!(p_recovered, json!({"ok": true}));
+
+        drop(p_stalled2);
+        person_accept.join().unwrap();
+        assert_eq!(person_server.in_flight.active.load(Ordering::Acquire), 0);
     }
 }

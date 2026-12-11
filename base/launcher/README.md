@@ -8,7 +8,11 @@ helpers are in [`../helpers/`](../helpers/README.md).
 It runs as root, then as the person. It binds the shell's launcher socket (`/run/crowbar-launch/socket`), becomes the person's account with its groups, starts the person's session bus at `/run/user/1003/bus` and starts it again whenever it exits or stops answering, keeps the person's accessibility bus running beside it (AT-SPI's `at-spi-bus-launcher --launch-immediately`, which runs a bus at `/run/user/1003/at-spi/bus`, started again whenever it ends, and left alone while one that D-Bus activation started answers, setting `org.a11y.Status.IsEnabled` to true on the session bus so AccessKit apps wake without setting `ScreenReaderEnabled`), binds the person's private launch socket at `/run/user/1003/crowbar-launcher/socket`, and starts desktop entries with `gio launch` (with optional file or link arguments). On the shell's socket, it takes requests from the shell's user ID alone: launching apps, reading the person's saved appearance, Input, and Power preferences from fixed filenames with bounded size and ownership checks, reading and saving where the person left the Agent's surface (`drawer.json`: the drawer's width as a part of its display's, and whether the surface is a window, the only two values a request may say; the launcher is the one writer of that file, always as `{"fraction":…,"popped":…}` with `"fraction":null` for the width the drawer starts with), quick controls (the power words `suspend`, `reboot`, and `poweroff` become `power sleep`, `power restart`, and `power off`, which it asks the root helper for as the person, on a thread of its own, so the shell stays off the root helper's socket), and the person's launcher entries with the icons launcher entries name, drawn into bounded pixels. On the person's socket (`0700` directory, `0600` socket), it takes two requests from the person's user ID alone and refuses every other: `launch`, so `crowbar apps start` starts an app as the person's app outside any Lever thread's control group (the person's own start, or a thread's with `for: "person"`; a thread's own app starts on its own socket instead), and `save_drawer_place`, the same request as the shell's with the same checks and the same writer, so Lever Settings saves where the Agent's surface shows without writing the file itself. That socket offers no read of the place. `crowbar-launcher as-app PROGRAM [ARGS]` runs a program as the launcher starts an app, with the same environment and in the person's home; it changes no account, and only the person's may run it. `crowbar-launcher pick-files BUS-ADDRESS single|multiple` asks the file chooser portal on that bus and prints the chosen paths as a JSON array. The launcher runs it for the shell's `pick_files`: the launcher dropped from root without starting a new program, so the kernel keeps its `/proc` entries root's, and the portal, which identifies a caller by them, refuses it. Every app, and the bus itself, gets the bus's address, and what tells Qt and Chromium to offer the tree of their controls (`QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, `ACCESSIBILITY_ENABLED=1`; GTK 4 needs nothing). On a machine with no NVIDIA display device, it also gets what keeps NVIDIA's Vulkan and EGL drivers out of it (`VK_LOADER_DRIVERS_DISABLE`, `__EGL_VENDOR_LIBRARY_FILENAMES`; [`../person/`](../person/README.md)), read again at each start.
 
 It checks its peers with `SO_PEERCRED`. On its sockets it takes one line of
-JSON and answers with one (`crowbar_ipc::line`). The environment it gives
+JSON and answers with one (`crowbar_ipc::line`). Each listener answers
+connections concurrently, each on a thread of its own, bounded to 16
+connections in flight per socket (refusing connections past that limit).
+Requests that write the person's state or controls serialize per resource while
+reads run lock-free. The environment it gives
 an app is `crowbar_person::app_environment`
 ([`../person/`](../person/README.md)), which the unlock helper gives the
 keyring's daemon too.
@@ -116,9 +120,9 @@ looked for the same way, once; a relative name is taken from the link's own
 folder, each `..` it starts with taking one part off that folder. A look that would leave those folders, by a
 path elsewhere, a `..`, or a link, is not made: a full path is then taken to
 be there, so its entry is listed, and a folder on the `PATH` is passed over. The
-person's entries and the icon folders are still read on the launcher
-service's own thread, so a home on a file system that stalls can still hold
-it. The whole reply is at most 4 MiB. What does not fit is left out, and
+person's entries and the icon folders are still read on the request's own
+thread, so a home on a file system that stalls can hold that request's slot.
+The whole reply is at most 4 MiB. What does not fit is left out, and
 `omitted` counts the entries left out for the reply's bounds.
 
 ## Build and test
