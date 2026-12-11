@@ -374,6 +374,26 @@ pub(super) fn ran_result(act: &ResolvedAct) -> Result<Value, (RootErrorCode, Str
     }
 }
 
+/// A software act's result once the boot menu is settled after it: the
+/// act's own error first, and a next boot that lacks something it needs
+/// fails an act that succeeded.
+pub(super) fn with_boot_check(
+    ran: Result<Value, (RootErrorCode, String)>,
+    boot: Result<(), String>,
+) -> Result<Value, (RootErrorCode, String)> {
+    match (ran, boot) {
+        (ran, Ok(())) => ran,
+        (Ok(_), Err(boot)) => Err((
+            RootErrorCode::CorruptState,
+            format!("The software act finished. {boot}"),
+        )),
+        (Err((code, message)), Err(boot)) => {
+            let stop = if message.ends_with('.') { "" } else { "." };
+            Err((code, format!("{message}{stop} {boot}")))
+        }
+    }
+}
+
 /// Copies a core from `cores` to the person: root reads it, never through a
 /// link, and the person's own account, as `as_person` has a command run,
 /// makes the folder (`install -d`), writes a new file beside the copy from

@@ -62,7 +62,8 @@ in `PROGRAMS`.
 | The service report | runit (`monitor-status-run`), which writes `sv status` to a file every five seconds | root |
 
 `crowbar-root-helper`, `crowbar-unlock`, `crowbar-ctrl-alt-del`,
-`crowbar-shell-connect`, and `crowbar-snapshots` are one binary,
+`crowbar-shell-connect`, `crowbar-snapshots`, and `crowbar-boot-kernel` are
+one binary,
 `crowbar-helpers`, which takes the helper from the name it runs by
 ([`base/helpers/`](../base/helpers/README.md)). The launcher service is a
 program of its own ([`base/launcher/`](../base/launcher/README.md)).
