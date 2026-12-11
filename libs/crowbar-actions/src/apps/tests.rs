@@ -561,6 +561,7 @@ fn a_threads_failed_launch_says_what_gio_said_in_the_apps_log() {
             launcher_socket: &tmp.path().join("no-launcher"),
             windows: &Answering,
             gio: &gio,
+            apps_output: &log,
             apps_log: &log,
         },
     )

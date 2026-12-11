@@ -110,6 +110,7 @@ SCRIPT_TEST_SOURCES = {
     b"compositor/src/ask/mod.rs",
     b"compositor/src/model/ask_act.rs",
     b"compositor/src/policy.rs",
+    b"libs/crowbar-actions/src/apps/output.rs",
     b"libs/crowbar-actions/src/windows/door.rs",
     b"libs/crowbar-ipc/src/root_helper.rs",
     b"libs/crowbar-ipc/src/settings_bridge.rs",

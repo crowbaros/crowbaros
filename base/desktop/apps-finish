@@ -1,0 +1,3 @@
+#!/bin/sh
+# Removes the link to the stopped service's output.
+rm -f /run/crowbar-apps-output

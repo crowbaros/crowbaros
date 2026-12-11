@@ -345,6 +345,56 @@ class LogMounts(unittest.TestCase):
                       '"$R/etc/runit/core-services/04-crowbar-store-logs.sh"', image_sh)
 
 
+class AppsRun(unittest.TestCase):
+    """The apps' service links the apps' output to its own, runsv's log pipe,
+    and stays running as the person; stopping it removes the link."""
+
+    def test_the_link_names_the_services_own_output_and_the_service_waits_as_the_person(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tools = root / 'bin'
+            tools.mkdir()
+            calls = root / 'calls'
+            tool(tools, 'getent', '[ "$1 $2" = "passwd 1003" ] && echo "jim:x:1003:1003::/home/jim:/bin/bash"\n')
+            tool(tools, 'chpst', f'printf "chpst %s\\n" "$*" >> {calls}\n')
+            tool(tools, 'id', 'case "$1 $2" in "-Gn jim") echo "jim wheel socklog" ;; "-gn jim") echo jim ;; esac\n')
+            for name in ('chgrp', 'chmod'):
+                tool(tools, name, f'printf "{name} %s\\n" "$*" >> {calls}\n')
+            run = (HERE / 'desktop/apps-run').read_text().replace('/run/', f'{root}/')
+            result = subprocess.run(['sh', '-c', run + '\n'], text=True, capture_output=True,
+                                    env=dict(os.environ, PATH=f'{tools}{os.pathsep}{os.environ["PATH"]}'))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            link = root / 'crowbar-apps-output'
+            output = os.readlink(link)
+            self.assertRegex(output, r'^/proc/\d+/fd/1$')
+            self.assertEqual(calls.read_text(), f'chgrp jim {output}\nchmod 0620 {output}\n'
+                                                'chpst -u jim:jim:wheel:socklog sleep infinity\n')
+
+            finish = (HERE / 'desktop/apps-finish').read_text().replace('/run/', f'{root}/')
+            subprocess.run(['sh', '-c', finish], check=True)
+            self.assertFalse(os.path.lexists(link))
+
+    def test_the_persons_group_may_write_to_the_pipe_and_no_one_else_may_read_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tools = root / 'bin'
+            tools.mkdir()
+            group = grp.getgrgid(os.getgid()).gr_name
+            tool(tools, 'getent', '[ "$1 $2" = "passwd 1003" ] && echo "jim:x:1003:1003::/home/jim:/bin/bash"\n')
+            tool(tools, 'id', f'case "$1" in -gn) echo {group} ;; -Gn) echo {group} ;; esac\n')
+            tool(tools, 'chpst', f'seen=$(stat -L -c "%a %g" {root}/crowbar-apps-output)\n'
+                                 f'echo "$seen" > {root}/seen\n')
+            run = (HERE / 'desktop/apps-run').read_text().replace('/run/', f'{root}/')
+            read, write = os.pipe()
+            try:
+                subprocess.run(['sh', '-c', run + '\n'], stdout=write, check=True,
+                               env=dict(os.environ, PATH=f'{tools}{os.pathsep}{os.environ["PATH"]}'))
+            finally:
+                os.close(write)
+                os.close(read)
+            self.assertEqual((root / 'seen').read_text().split(), ['620', str(os.getgid())])
+
+
 class LogRun(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -376,7 +426,7 @@ class LogRun(unittest.TestCase):
 
     def test_each_service_logs_to_a_directory_of_its_own_that_only_its_readers_read(self):
         for service, readers in (('crowbar-shell', 'socklog'), ('crowbar-compositor', 'socklog'),
-                                 ('crowbar-lever', 'jim'), ('crowbar-pipewire', 'jim'),
+                                 ('crowbar-lever', 'jim'), ('crowbar-pipewire', 'jim'), ('crowbar-apps', 'jim'),
                                  ('crowbar-root-helper', 'root')):
             directory = self.logs / service
             self.assertEqual(self.start(service), [
@@ -442,7 +492,7 @@ class Checks(unittest.TestCase):
     LOGS = (''.join(f'reads {s}\nsvlogd {s}\n' for s in boot_checks.LOGGED_SERVICES if s != 'root-helper')
             + 'denied root-helper\nsvlogd root-helper\nconfig s4194304 n10 N1\n'
             'first 2026-12-09_21:04:05.12345 INFO crowbar_compositor: session locked by=start\n'
-            'apps 0\ndmesg 0\nold \n')
+            'apps 1\ndmesg 0\nold \n')
 
     def test_logs(self):
         ok = self.checks["svlogd keeps the desktop's logs, and the person reads all but the root helper's"]
@@ -453,6 +503,8 @@ class Checks(unittest.TestCase):
         self.assertFalse(ok(self.LOGS.replace('first 2026-12-09_21:04:05.12345 ', 'first ')))
         self.assertFalse(ok(self.LOGS.replace('config s4194304 n10 N1', 'config s4194304 n10')))
         self.assertFalse(ok(self.LOGS.replace('dmesg 0', 'dmesg 1')))
+        self.assertFalse(ok(self.LOGS.replace('apps 1', 'apps 0')))
+        self.assertFalse(ok(self.LOGS.replace('reads apps\n', 'denied apps\n')))
         self.assertFalse(ok(self.LOGS.replace('old \n', 'old /var/log/crowbar-shell.log\n')))
 
     CORES = ('person-pid 812\nperson-core /var/log/crowbar-cores/core.sleep.812.1765300000\n'

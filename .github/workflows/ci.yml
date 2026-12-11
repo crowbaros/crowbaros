@@ -94,11 +94,13 @@ jobs:
           sh -n base/desktop/chromium-wrapper
           sh -n base/desktop/compositor-finish
           sh -n base/desktop/pipewire-finish
+          sh -n base/desktop/apps-finish
           sh -n base/desktop/compositor-run
           sh -n base/desktop/crowbar-foot-pipe
           sh -n base/desktop/crowbar-quote-native-host
           sh -n base/desktop/ctrl-alt-del-run
           sh -n base/desktop/launcher-run
+          sh -n base/desktop/apps-run
           sh -n base/desktop/log-run
           sh -n base/desktop/lever-run
           sh -n base/desktop/monitor-status-run

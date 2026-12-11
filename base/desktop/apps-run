@@ -1,0 +1,11 @@
+#!/bin/sh
+# Links /run/crowbar-apps-output to this service's output, the pipe runsv keeps for its svlogd, for the person's account to write the apps' output into.
+set -eu
+exec 2>&1
+PERSON_UID=1003
+PERSON=$(getent passwd "$PERSON_UID" | cut -d: -f1)
+test -n "$PERSON" || { echo "no account has user ID $PERSON_UID"; exit 1; }
+chgrp "$(id -gn "$PERSON")" "/proc/$$/fd/1"
+chmod 0620 "/proc/$$/fd/1"
+ln -sfn "/proc/$$/fd/1" /run/crowbar-apps-output
+exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':')" sleep infinity

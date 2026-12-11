@@ -60,6 +60,7 @@ in `PROGRAMS`.
 | `crowbar-ctrl-alt-del` | runit (`ctrl-alt-del-run`) | root |
 | PipeWire | runit (`pipewire-run`) | The person's account |
 | The service report | runit (`monitor-status-run`), which writes `sv status` to a file every five seconds | root |
+| The apps' output, `crowbar-apps` | runit (`apps-run`), which links `/run/crowbar-apps-output` to its own output, the pipe runsv keeps for its svlogd, and then waits | The person's account |
 
 `crowbar-root-helper`, `crowbar-unlock`, `crowbar-ctrl-alt-del`,
 `crowbar-shell-connect`, `crowbar-snapshots`, and `crowbar-boot-kernel` are

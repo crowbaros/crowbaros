@@ -2,7 +2,9 @@
 //! and process launching in a new session.
 
 use crate::sys::{self, Account};
-use crowbar_actions::apps::{LaunchEnd, read_launch_diagnostic, wait_for_launch};
+use crowbar_actions::apps::{
+    APPS_LOG, APPS_OUTPUT, DIAGNOSTIC_WAIT, LaunchEnd, LogMark, open_apps_output, wait_for_launch,
+};
 #[cfg(test)]
 pub(super) use crowbar_person::app_environment::app_environment;
 pub(super) use crowbar_person::app_environment::{LOCALE, app_command, app_path, system_locale};
@@ -85,25 +87,34 @@ pub(super) fn person_tool(program: &str, person: &Account) -> Command {
     command
 }
 
-/// Runs a launch in a session of its own, its output to the apps' log, and
-/// waits for it to finish, as `gio launch` does once the app has started.
+/// Runs a launch in a session of its own, its output to the apps' pipe, or
+/// nowhere where nothing reads it, and waits for it to finish, as
+/// `gio launch` does once the app has started.
 pub(super) fn run_launch(command: &mut Command) -> Result<(), String> {
-    run_launch_with_log(command, Path::new(crowbar_actions::apps::APPS_LOG))
+    run_launch_with_log(command, Path::new(APPS_OUTPUT), Path::new(APPS_LOG))
 }
 
-fn run_launch_with_log(command: &mut Command, log_path: &Path) -> Result<(), String> {
-    let log = std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(log_path)
-        .map_err(|e| e.to_string())?;
-    let start_offset = log.metadata().map_or(0, |m| m.len());
-    command.stdout(log.try_clone().map_err(|e| e.to_string())?).stderr(log);
+fn run_launch_with_log(command: &mut Command, output: &Path, log_path: &Path) -> Result<(), String> {
+    let mark = match open_apps_output(output) {
+        Ok(out) => {
+            let mark = LogMark::now(log_path);
+            command.stdout(out.try_clone().map_err(|e| e.to_string())?).stderr(out);
+            Some(mark)
+        }
+        Err(error) => {
+            eprintln!(
+                "crowbar-launcher: {} cannot be opened ({error}), so the app's output goes nowhere",
+                output.display()
+            );
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+            None
+        }
+    };
     sys::new_session(command);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     match wait_for_launch(&mut child, LAUNCH_TIMEOUT).map_err(|e| e.to_string())? {
         LaunchEnd::Exited(status) if status.success() => Ok(()),
-        LaunchEnd::Exited(_) => match read_launch_diagnostic(log_path, start_offset) {
+        LaunchEnd::Exited(_) => match mark.and_then(|mark| mark.launch_diagnostic(DIAGNOSTIC_WAIT)) {
             Some(detail) => Err(format!("The application failed to launch: {detail}")),
             None => Err("The application failed to launch".into()),
         },
@@ -214,7 +225,7 @@ mod tests {
             "-c",
             "echo 'noise line'; echo 'gio: Failed to execute child process (No such file or directory)' >&2; exit 1",
         ]);
-        let err = run_launch_with_log(&mut cmd, &log).unwrap_err();
+        let err = run_launch_with_log(&mut cmd, &log, &log).unwrap_err();
         assert_eq!(
             err,
             "The application failed to launch: gio: Failed to execute child process (No such file or directory)"
@@ -223,18 +234,29 @@ mod tests {
         let mut quiet_cmd = Command::new("/bin/sh");
         quiet_cmd.args(["-c", "echo 'an app said this' >&2; exit 1"]);
         assert_eq!(
-            run_launch_with_log(&mut quiet_cmd, &log).unwrap_err(),
+            run_launch_with_log(&mut quiet_cmd, &log, &log).unwrap_err(),
             "The application failed to launch"
         );
 
         let long_msg = format!("gio: {}", "x".repeat(600));
         let mut long_cmd = Command::new("/bin/sh");
         long_cmd.args(["-c", "printf '%s\\n' \"$1\" >&2; exit 1", "_", &long_msg]);
-        let bounded = run_launch_with_log(&mut long_cmd, &log).unwrap_err();
+        let bounded = run_launch_with_log(&mut long_cmd, &log, &log).unwrap_err();
         assert!(
             bounded.starts_with("The application failed to launch: gio: "),
             "{bounded}"
         );
         assert!(bounded.len() <= "The application failed to launch: ".len() + 256);
+    }
+
+    #[test]
+    fn an_app_starts_though_the_apps_output_is_not_there() {
+        let dir = TempDir::new().unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "echo 'an app writing'; exit 0"]);
+        assert_eq!(
+            run_launch_with_log(&mut cmd, &dir.path().join("output"), &dir.path().join("current")),
+            Ok(())
+        );
     }
 }

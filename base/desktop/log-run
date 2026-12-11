@@ -5,7 +5,7 @@ PERSON_UID=1003
 service=$(basename "$(dirname "$(pwd -P)")")
 case $service in
   crowbar-root-helper) readers=root ;;
-  crowbar-lever|crowbar-pipewire) readers=$(id -gn "$(getent passwd "$PERSON_UID" | cut -d: -f1)") ;;
+  crowbar-lever|crowbar-pipewire|crowbar-apps) readers=$(id -gn "$(getent passwd "$PERSON_UID" | cut -d: -f1)") ;;
   *) readers=socklog ;;
 esac
 dir=/var/log/$service

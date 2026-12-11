@@ -86,13 +86,14 @@ rm -f "$SV/agetty-tty2"
 chroot "$R" useradd -m -u 1000 -G _seatd crowbar-compositor
 chroot "$R" useradd -m -u 1001 crowbar-shell
 chroot "$R" useradd -m -u "$PERSON_UID" -G netdev,wheel,audio,bluetooth,socklog -s /bin/bash -c "$PERSON_FULL_NAME" "$PERSON"
-for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status; do
+for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps; do
   install -D -m 755 "$DESKTOP/$service-run" "$R/etc/sv/crowbar-$service/run"
   install -D -m 755 "$DESKTOP/log-run" "$R/etc/sv/crowbar-$service/log/run"
   ln -sfn "/etc/sv/crowbar-$service" "$SV/crowbar-$service"
 done
 install -m 755 "$DESKTOP/compositor-finish" "$R/etc/sv/crowbar-compositor/finish"
 install -m 755 "$DESKTOP/pipewire-finish" "$R/etc/sv/crowbar-pipewire/finish"
+install -m 755 "$DESKTOP/apps-finish" "$R/etc/sv/crowbar-apps/finish"
 for path in "$@"; do install -D -m 755 "$path" "$R/usr/local/bin/$(basename "$path")"; done
 install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"
 install -d "$R/usr/share/crowbaros/recipes"

@@ -1,6 +1,5 @@
 use std::env;
-use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -12,6 +11,7 @@ use serde_json::Value;
 
 use super::catalog::{current_locale, discover_personal_and_system, personal_application_dir, system_application_dirs};
 use super::desktop_entry::{is_executable, validate_args_for_desktop_file};
+use super::output::{APPS_LOG, APPS_OUTPUT, DIAGNOSTIC_WAIT, LogMark, open_apps_output};
 use super::types::{AppStartResult, AppsStartArgs, Caller, DesktopEntry, Launch, StartFor};
 use super::uri::is_valid_uri;
 use crate::error::ActionError;
@@ -31,16 +31,9 @@ pub const MAX_START_ARGS: usize = launcher::MAX_LAUNCH_ARGS;
 /// Maximum byte length of a single file path or link passed to `apps start`.
 pub const MAX_START_ARG_BYTES: usize = launcher::MAX_LAUNCH_ARG_BYTES;
 
-/// Where an app's output goes: Base's launcher service sends the person's
-/// apps' there, and `apps start` a thread's. The person owns it on Base.
-pub const APPS_LOG: &str = "/var/log/crowbar-apps.log";
 /// How long `gio launch` may take to start a thread's app, as Base's launcher
 /// service allows for the person's.
 const THREAD_LAUNCH_TIMEOUT: Duration = launcher::LAUNCH_TIMEOUT;
-/// Most bytes of the apps' log read back for `gio`'s reason a launch failed.
-const MAX_DIAGNOSTIC_SCAN_BYTES: u64 = 4096;
-/// Longest reason a failed launch reports.
-const MAX_DIAGNOSTIC_BYTES: usize = 256;
 /// Slightly below Lever's 10 s OS action timeout while above `crowbar-launcher`'s
 /// 8 s `gio launch` timeout so launcher timeouts return a structured refusal.
 const LAUNCH_READ_TIMEOUT: Duration = Duration::from_secs(9);
@@ -160,6 +153,7 @@ pub fn start(args: &AppsStartArgs) -> Result<AppStartResult, ActionError> {
             launcher_socket: &default_launcher_socket_path(),
             windows: &windows,
             gio: Path::new("gio"),
+            apps_output: Path::new(APPS_OUTPUT),
             apps_log: Path::new(APPS_LOG),
         },
     )
@@ -186,6 +180,7 @@ pub(crate) fn start_with(
             launcher_socket: socket,
             windows: &windows,
             gio: Path::new("gio"),
+            apps_output: Path::new(APPS_OUTPUT),
             apps_log: Path::new(APPS_LOG),
         },
     )
@@ -316,7 +311,7 @@ fn resolve_start(
 /// Starts a thread's app: `gio launch` for the entry, with the thread's ID and
 /// its own Wayland socket, in a process group of its own so it outlives this
 /// call, and in this process's control group, which is the thread's. Its
-/// output goes to the apps' log, or nowhere where that cannot be opened.
+/// output goes to the apps' pipe, or nowhere where nothing reads it.
 /// Waits for `gio` to finish, as it does once the app has started.
 fn launch_for_thread(
     launch: &Launch<'_>,
@@ -325,7 +320,12 @@ fn launch_for_thread(
     thread: &str,
     socket: &Path,
 ) -> Result<(), ActionError> {
-    let Launch { gio, apps_log, .. } = *launch;
+    let Launch {
+        gio,
+        apps_output,
+        apps_log,
+        ..
+    } = *launch;
     let mut command = Command::new(gio);
     command.arg("launch");
     if !args.is_empty() {
@@ -341,14 +341,11 @@ fn launch_for_thread(
     if let Some(home) = env::var_os("HOME").filter(|home| Path::new(home).is_absolute()) {
         command.current_dir(home);
     }
-    let log = fs::OpenOptions::new().append(true).open(apps_log).ok();
-    let start_offset = log
-        .as_ref()
-        .and_then(|log| log.metadata().ok())
-        .map_or(0, |meta| meta.len());
-    if let Some(err_file) = log
+    let mut mark = None;
+    if let Ok(err_file) = open_apps_output(apps_output)
         && let Ok(out) = err_file.try_clone()
     {
+        mark = Some(LogMark::now(apps_log));
         command.stdout(out).stderr(err_file);
     } else {
         command.stdout(Stdio::null()).stderr(Stdio::null());
@@ -360,10 +357,12 @@ fn launch_for_thread(
         .map_err(|e| ActionError::io(format!("Failed waiting for {}: {e}", gio.display())))?
     {
         LaunchEnd::Exited(status) if status.success() => Ok(()),
-        LaunchEnd::Exited(_) => Err(ActionError::io(match read_launch_diagnostic(apps_log, start_offset) {
-            Some(detail) => format!("The application failed to launch: {detail}"),
-            None => "The application failed to launch.".to_string(),
-        })),
+        LaunchEnd::Exited(_) => Err(ActionError::io(
+            match mark.and_then(|mark| mark.launch_diagnostic(DIAGNOSTIC_WAIT)) {
+                Some(detail) => format!("The application failed to launch: {detail}"),
+                None => "The application failed to launch.".to_string(),
+            },
+        )),
         LaunchEnd::TimedOut => Err(ActionError::unavailable(format!(
             "The launch took longer than {} seconds.",
             THREAD_LAUNCH_TIMEOUT.as_secs()
@@ -398,27 +397,4 @@ pub fn wait_for_launch(child: &mut Child, timeout: Duration) -> io::Result<Launc
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-}
-
-/// The bounded line `gio` itself wrote to the apps' log at or after
-/// `start_offset`. Running apps write to the same log, so no other line
-/// counts. Base's launcher service reads it the same way.
-pub fn read_launch_diagnostic(log_path: &Path, start_offset: u64) -> Option<String> {
-    use std::io::{Seek, SeekFrom};
-    let mut file = File::open(log_path).ok()?;
-    file.seek(SeekFrom::Start(start_offset)).ok()?;
-    let mut bytes = Vec::new();
-    file.take(MAX_DIAGNOSTIC_SCAN_BYTES).read_to_end(&mut bytes).ok()?;
-    let text = String::from_utf8_lossy(&bytes);
-    let chosen = text.lines().map(str::trim).find(|line| line.starts_with("gio:"))?;
-    let cleaned: String = chosen.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let trimmed = cleaned.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let mut end = trimmed.len().min(MAX_DIAGNOSTIC_BYTES);
-    while !trimmed.is_char_boundary(end) {
-        end -= 1;
-    }
-    Some(trimmed[..end].to_string())
 }
