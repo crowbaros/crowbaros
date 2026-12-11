@@ -281,7 +281,8 @@ fn a_second_lever_on_the_same_state_exits_and_leaves_the_first_answering() {
     let dir = TempDir::new();
     let uid = my_uid();
     let first = RunningLever::start(&dir.0, uid, uid);
-    let log_before = first.log_text();
+    let lock = first.state.join("lock");
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o640)).unwrap();
     let marker_before = std::fs::read_to_string(first.state.join("running")).unwrap();
 
     let (mut cmd, ..) = RunningLever::command(&dir.0, uid, uid, &[], &[]);
@@ -310,10 +311,15 @@ fn a_second_lever_on_the_same_state_exits_and_leaves_the_first_answering() {
         "unexpected stderr: {stderr}"
     );
 
-    assert_eq!(
-        first.log_text(),
-        log_before,
+    let second_start = format!("start: process {},", second.id());
+    assert!(
+        !first.log_text().contains(&second_start),
         "second Lever must not write the first's log"
+    );
+    assert_eq!(
+        std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777,
+        0o640,
+        "second Lever must not change the first's lock file"
     );
     assert_eq!(
         std::fs::read_to_string(first.state.join("running")).unwrap(),

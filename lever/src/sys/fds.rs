@@ -138,9 +138,9 @@ pub enum LockError {
     Io(io::Error),
 }
 
-/// Opens `path` (mode `0600`, created if missing) and takes an exclusive
-/// `flock(2)` on it without waiting. The kernel releases it when the returned
-/// file is closed or the process dies.
+/// Opens `path` (created if missing), takes an exclusive `flock(2)` on it
+/// without waiting, and sets its mode to `0600` once held. The kernel releases
+/// the lock when the returned file is closed or the process dies.
 pub fn lock_exclusive(path: &Path) -> Result<std::fs::File, LockError> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
@@ -152,10 +152,12 @@ pub fn lock_exclusive(path: &Path) -> Result<std::fs::File, LockError> {
         .open(path)
         .map_err(LockError::Io)?;
     match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Ok(file),
-        Err(rustix::io::Errno::WOULDBLOCK) => Err(LockError::Held),
-        Err(e) => Err(LockError::Io(e.into())),
+        Ok(()) => {}
+        Err(rustix::io::Errno::WOULDBLOCK) => return Err(LockError::Held),
+        Err(e) => return Err(LockError::Io(e.into())),
     }
+    fchmod(&file, 0o600).map_err(LockError::Io)?;
+    Ok(file)
 }
 
 /// Generates `bytes` of random data formatted as lowercase hex, for Lever's
