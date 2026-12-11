@@ -204,7 +204,7 @@ pub mod crowbar_windows_list_v1 {
     pub const NAME: &str = "crowbar_windows_list_v1";
     pub const VERSION: u32 = 4;
 
-    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "window", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "app_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "title", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "workspace", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "display", kind: ArgKind::String, nullable: true, interface: None }, ArgInfo { name: "focused", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "minimized", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "done", since: 1, destructor: false, args: &[ArgInfo { name: "workspace", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "refused", since: 1, destructor: false, args: &[ArgInfo { name: "reason", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "message", kind: ArgKind::String, nullable: false, interface: None }, ] }, ] };
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "window", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "app_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "title", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "workspace", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "display", kind: ArgKind::String, nullable: true, interface: None }, ArgInfo { name: "focused", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "done", since: 1, destructor: false, args: &[ArgInfo { name: "workspace", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "refused", since: 1, destructor: false, args: &[ArgInfo { name: "reason", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "message", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "window_minimized", since: 4, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "minimized", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, ] };
 
     /// Every request of this interface, by opcode.
     #[derive(Debug)]
@@ -255,7 +255,6 @@ pub mod crowbar_windows_list_v1 {
             workspace: u32,
             display: Option<String>,
             focused: u32,
-            minimized: u32,
         },
         /// the list is complete
         Done {
@@ -266,6 +265,11 @@ pub mod crowbar_windows_list_v1 {
             reason: u32,
             message: String,
         },
+        /// whether a listed window is minimized
+        WindowMinimized {
+            id: String,
+            minimized: u32,
+        },
     }
 
     impl Event {
@@ -274,6 +278,7 @@ pub mod crowbar_windows_list_v1 {
                 Self::Window { .. } => 0,
                 Self::Done { .. } => 1,
                 Self::Refused { .. } => 2,
+                Self::WindowMinimized { .. } => 3,
             }
         }
 
@@ -286,7 +291,6 @@ pub mod crowbar_windows_list_v1 {
                     workspace: args.uint()?,
                     display: args.string_opt()?,
                     focused: args.uint()?,
-                    minimized: args.uint()?,
                 },
                 1 => Self::Done {
                     workspace: args.uint()?,
@@ -294,6 +298,10 @@ pub mod crowbar_windows_list_v1 {
                 2 => Self::Refused {
                     reason: args.uint()?,
                     message: args.string()?,
+                },
+                3 => Self::WindowMinimized {
+                    id: args.string()?,
+                    minimized: args.uint()?,
                 },
                 _ => return Err(DecodeError::UnknownOpcode(opcode)),
             };
@@ -303,14 +311,13 @@ pub mod crowbar_windows_list_v1 {
 
         pub fn encode(self, out: &mut ArgWriter) {
             match self {
-                Self::Window { id, app_id, title, workspace, display, focused, minimized } => {
+                Self::Window { id, app_id, title, workspace, display, focused } => {
                     out.string(&id);
                     out.string(&app_id);
                     out.string(&title);
                     out.uint(workspace);
                     out.string_opt(display.as_deref());
                     out.uint(focused);
-                    out.uint(minimized);
                 }
                 Self::Done { workspace } => {
                     out.uint(workspace);
@@ -318,6 +325,10 @@ pub mod crowbar_windows_list_v1 {
                 Self::Refused { reason, message } => {
                     out.uint(reason);
                     out.string(&message);
+                }
+                Self::WindowMinimized { id, minimized } => {
+                    out.string(&id);
+                    out.uint(minimized);
                 }
             }
         }

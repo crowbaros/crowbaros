@@ -46,8 +46,9 @@
     Version 3 answers a close with what became of the window: closed, or
     still_open, with the dialog its app opened if it opened one.
 
-    Version 4 adds minimize_window and unminimize_window, and reports
-    minimized (0 or 1) on crowbar_windows_list_v1.window.
+    Version 4 adds minimize_window and unminimize_window, and adds the
+    crowbar_windows_list_v1.window_minimized event (0 or 1) for clients
+    bound at version 4 or newer.
   </description>
 
   <interface name="crowbar_windows_v1" version="4">
@@ -153,9 +154,9 @@
     <event name="window">
       <description summary="one window">
         Its ID, app ID, title, workspace, the display it is on (null when it
-        is on none), whether it has the person's keyboard (0 or 1), and
-        whether it is minimized (0 or 1). Never what the window holds.
-        workspace is 0 for a window in its thread's Agent's workspace.
+        is on none), and whether it has the person's keyboard (0 or 1). Never
+        what the window holds. workspace is 0 for a window in its thread's
+        Agent's workspace.
       </description>
       <arg name="id" type="string"/>
       <arg name="app_id" type="string"/>
@@ -163,7 +164,6 @@
       <arg name="workspace" type="uint"/>
       <arg name="display" type="string" allow-null="true"/>
       <arg name="focused" type="uint"/>
-      <arg name="minimized" type="uint"/>
     </event>
 
     <event name="done">
@@ -179,6 +179,15 @@
       </description>
       <arg name="reason" type="uint"/>
       <arg name="message" type="string"/>
+    </event>
+
+    <event name="window_minimized" since="4">
+      <description summary="whether a listed window is minimized">
+        Sent before done for each listed window when bound at version 4 or
+        newer. minimized is 0 or 1.
+      </description>
+      <arg name="id" type="string"/>
+      <arg name="minimized" type="uint"/>
     </event>
 
     <request name="destroy" type="destructor">
