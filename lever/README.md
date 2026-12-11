@@ -1985,8 +1985,9 @@ Each turn is as `resume` gives it. Errors: `no-thread`, `invalid-request`,
 
 #### `read-text`
 
-Reads up to 1 MiB of one text of a turn, whole as the record holds it, from
-`offset` bytes in, ending on a character's boundary. `text`, `act`,
+Reads a slice of one text of a turn, whole as the record holds it, from
+`offset` bytes in: as much as fits in 1 MiB of JSON string, escapes counted,
+ending on a character's boundary. `text`, `act`,
 `subagent`, and `index` name the text as a `cut` entry does. The reply
 carries the same, the `offset`, the `bytes` the text is whole, and the
 `slice`. A client reads on from `offset` plus the slice's length until it has

@@ -313,6 +313,12 @@ impl<'a> Recorded<'a> {
         self.store.thread_meta(thread_id)
     }
 
+    /// The number of a thread's newest turn before turn `before`, if it has
+    /// one.
+    pub(super) fn turn_before(&self, thread_id: &str, before: u64) -> Result<Option<u64>, String> {
+        self.store.turn_before(thread_id, before)
+    }
+
     /// Whether a thread is archived.
     pub(super) fn archived(&self, thread_id: &str) -> Result<bool, String> {
         self.store.is_thread_archived(thread_id)

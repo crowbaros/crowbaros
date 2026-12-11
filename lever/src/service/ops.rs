@@ -693,8 +693,13 @@ impl Service {
                         &record.mode,
                     ))
                 });
-                let keep_from = record.turns.iter().find(|turn| can_change(turn)).map(|turn| turn.turn);
-                let mut part = Part::new(PART_BYTES, keep_from);
+                let newest = record.turns.last().map(|turn| turn.turn);
+                let keep_from = record
+                    .turns
+                    .iter()
+                    .find(|turn| can_change(turn, Some(turn.turn) == newest))
+                    .map(|turn| turn.turn);
+                let mut part = Part::new(PART_BYTES, keep_from, newest);
                 let more = !record.turns.iter().rev().all(|turn| part.take(turn));
                 let part = RecordPart {
                     turns: part.into_turns(),
@@ -715,11 +720,23 @@ impl Service {
     /// The turns of a thread older than `before` that the next part of its
     /// record holds.
     pub(super) fn handle_read_turns(&self, thread_id: &str, before: u64) -> RequestOutcome {
+        if let Err(outcome) = self.thread_exists(thread_id) {
+            return outcome;
+        }
         let seq = self.event_seq();
-        let mut part = Part::new(PART_BYTES, None);
+        let newest = match self.recorded().turn_before(thread_id, u64::MAX) {
+            Ok(newest) => newest,
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+        };
+        let mut part = Part::new(PART_BYTES, None, newest);
         let mut more = false;
-        let mut last = before.saturating_sub(1);
-        while before > 0 && !more {
+        let mut below = before;
+        while !more {
+            let last = match self.recorded().turn_before(thread_id, below) {
+                Ok(Some(last)) => last,
+                Ok(None) => break,
+                Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+            };
             let first = last.saturating_sub(TURNS_READ_AT_ONCE - 1);
             let record = match self.thread_as_it_stands(thread_id, first, last) {
                 Ok(Some(record)) => record,
@@ -727,15 +744,7 @@ impl Service {
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             };
             more = !record.turns.iter().rev().all(|turn| part.take(turn));
-            if first == 0 || record.turns.is_empty() {
-                break;
-            }
-            last = first - 1;
-        }
-        if before == 0
-            && let Err(outcome) = self.thread_exists(thread_id)
-        {
-            return outcome;
+            below = first;
         }
         RequestOutcome {
             reply: Some(

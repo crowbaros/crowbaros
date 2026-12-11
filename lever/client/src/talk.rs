@@ -819,6 +819,12 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
                 "Lever did not send the thread's older turns",
             ));
         };
+        if part.turns.last().is_some_and(|turn| turn.turn >= before) {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "Lever sent turns that are not older",
+            ));
+        }
         more = part.more && !part.turns.is_empty();
         let mut turns = part.turns;
         turns.append(&mut resumed.turns);

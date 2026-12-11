@@ -20,16 +20,19 @@ pub(super) const TURNS_READ_AT_ONCE: u64 = 64;
 pub(super) const SLICE_BYTES: usize = 1024 * 1024;
 
 /// Whether anything of a turn can still change: it works, a subagent of it
-/// works, an act of it is still open, or it holds a request, a Share card,
-/// or a message that waits.
-pub(super) fn can_change(turn: &TurnRecord) -> bool {
+/// works, or it holds a request, a Share card, or a message that waits. The
+/// `newest` turn of a thread also can while an act of it is still open: the
+/// harness may finish the act after the turn ends.
+pub(super) fn can_change(turn: &TurnRecord, newest: bool) -> bool {
     let open = |state: &ActState| matches!(state, ActState::Pending | ActState::Working);
     turn.state == TurnState::Working
-        || turn.acts.iter().any(|act| open(&act.state))
-        || turn
-            .subagents
-            .iter()
-            .any(|sub| sub.state == SubagentState::Working || sub.acts.iter().any(|act| open(&act.state)))
+        || (newest
+            && (turn.acts.iter().any(|act| open(&act.state))
+                || turn
+                    .subagents
+                    .iter()
+                    .any(|sub| sub.acts.iter().any(|act| open(&act.state)))))
+        || turn.subagents.iter().any(|sub| sub.state == SubagentState::Working)
         || turn
             .requests
             .iter()
@@ -44,15 +47,19 @@ pub(super) fn can_change(turn: &TurnRecord) -> bool {
 pub(super) struct Part {
     budget: usize,
     keep_from: Option<u64>,
+    newest: Option<u64>,
     bytes: usize,
     newest_first: Vec<TurnWire>,
 }
 
 impl Part {
-    pub(super) fn new(budget: usize, keep_from: Option<u64>) -> Self {
+    /// A part within `budget` that keeps every turn from `keep_from` on, of
+    /// a thread whose newest turn is `newest`.
+    pub(super) fn new(budget: usize, keep_from: Option<u64>, newest: Option<u64>) -> Self {
         Self {
             budget,
             keep_from,
+            newest,
             bytes: 1,
             newest_first: Vec::new(),
         }
@@ -63,7 +70,7 @@ impl Part {
     pub(super) fn take(&mut self, turn: &TurnRecord) -> bool {
         let kept = self.newest_first.is_empty() || self.keep_from.is_some_and(|from| turn.turn >= from);
         let mut wire = turn_wire(turn);
-        if !can_change(turn) {
+        if !can_change(turn, self.newest == Some(turn.turn)) {
             cut_texts(&mut wire);
         }
         let len = serde_json::to_vec(&wire).map_or(0, |encoded| encoded.len()) + 1;
@@ -140,16 +147,33 @@ fn cut_text(text: &mut String) -> Option<usize> {
     Some(whole)
 }
 
-/// The slice of `text` from `offset`, at most [`SLICE_BYTES`] long and ending
-/// on a character's boundary, or `None` when `offset` is past its end or
-/// within a character.
+/// The slice of `text` from `offset` whose JSON string, escaped, is at most
+/// [`SLICE_BYTES`] long, ending on a character's boundary, or `None` when
+/// `offset` is past its end or within a character.
 pub(super) fn slice_from(text: &str, offset: u64) -> Option<&str> {
     let start = usize::try_from(offset).ok()?;
     if start > text.len() || !text.is_char_boundary(start) {
         return None;
     }
-    let end = text.floor_char_boundary(start.saturating_add(SLICE_BYTES).min(text.len()));
+    let mut escaped = 0usize;
+    let mut end = start;
+    for (at, c) in text[start..].char_indices() {
+        escaped += escaped_len(c);
+        if escaped > SLICE_BYTES {
+            break;
+        }
+        end = start + at + c.len_utf8();
+    }
     Some(&text[start..end])
+}
+
+/// How many bytes `c` takes in a JSON string.
+fn escaped_len(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if (c as u32) < 0x20 => 6,
+        c => c.len_utf8(),
+    }
 }
 
 #[cfg(test)]
@@ -214,7 +238,7 @@ mod tests {
     }
 
     fn taken(turns: &[TurnRecord], budget: usize, keep_from: Option<u64>) -> Vec<u64> {
-        let mut part = Part::new(budget, keep_from);
+        let mut part = Part::new(budget, keep_from, None);
         for turn in turns.iter().rev() {
             if !part.take(turn) {
                 break;
@@ -244,17 +268,21 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_with_a_working_subagent_or_an_open_act_can_change() {
+    fn a_turn_with_a_working_subagent_can_change_and_an_open_act_only_in_the_newest_turn() {
         let mut working_sub = turn(1, "done", TurnState::Done);
         working_sub.subagents.push(subagent(SubagentState::Working, "on it"));
-        let mut open_act = turn(2, "done", TurnState::Done);
+        let mut open_act = turn(2, "done", TurnState::Interrupted);
         open_act.acts.push(act("act-1", ActState::Working, "running"));
         let mut closed = turn(3, "done", TurnState::Done);
         closed.acts.push(act("act-2", ActState::Done, "ran"));
-        assert!(can_change(&working_sub));
-        assert!(can_change(&open_act));
-        assert!(!can_change(&closed));
-        assert!(can_change(&turn(4, "", TurnState::Working)));
+        assert!(can_change(&working_sub, false));
+        assert!(can_change(&open_act, true));
+        assert!(
+            !can_change(&open_act, false),
+            "an older turn's open act gets no more updates"
+        );
+        assert!(!can_change(&closed, true));
+        assert!(can_change(&turn(4, "", TurnState::Working), false));
     }
 
     #[test]
@@ -264,7 +292,7 @@ mod tests {
         ended.acts.push(act("act-1", ActState::Done, &long));
         ended.subagents.push(subagent(SubagentState::Done, &long));
         let working = turn(2, &long, TurnState::Working);
-        let mut part = Part::new(usize::MAX, None);
+        let mut part = Part::new(usize::MAX, None, Some(2));
         assert!(part.take(&working));
         assert!(part.take(&ended));
         let turns = part.into_turns();
@@ -293,5 +321,19 @@ mod tests {
         assert_eq!(slice_from(&text, text.len() as u64), Some(""));
         assert_eq!(slice_from(&text, 2), None, "within a character");
         assert_eq!(slice_from(&text, text.len() as u64 + 1), None);
+    }
+
+    #[test]
+    fn a_slice_of_text_json_must_escape_stays_within_its_bytes_as_sent() {
+        let text = "\u{0}\"".repeat(SLICE_BYTES);
+        let mut read = String::new();
+        while read.len() < text.len() {
+            let slice = slice_from(&text, read.len() as u64).unwrap();
+            assert!(!slice.is_empty());
+            let sent = serde_json::to_string(slice).unwrap().len() - 2;
+            assert!(sent <= SLICE_BYTES, "{sent} bytes");
+            read.push_str(slice);
+        }
+        assert_eq!(read, text);
     }
 }

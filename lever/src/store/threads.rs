@@ -1895,6 +1895,20 @@ impl Store {
         self.get_thread_turns(thread_id, 0, u64::MAX)
     }
 
+    /// The number of a thread's newest turn before turn `before`, if it has
+    /// one.
+    pub fn turn_before(&self, thread_id: &str, before: u64) -> Result<Option<u64>, String> {
+        let before = i64::try_from(before).unwrap_or(i64::MAX);
+        self.conn
+            .query_row(
+                "SELECT MAX(turn_number) FROM turns WHERE thread_id = ?1 AND turn_number < ?2",
+                params![thread_id, before],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .map(|turn| turn.and_then(|turn| u64::try_from(turn).ok()))
+            .map_err(|e| format!("could not query turns: {e}"))
+    }
+
     /// A thread's record with only its turns numbered `first` to `last`.
     pub fn get_thread_turns(&self, thread_id: &str, first: u64, last: u64) -> Result<Option<ThreadRecord>, String> {
         let first = i64::try_from(first).unwrap_or(i64::MAX);

@@ -2671,6 +2671,10 @@ fn a_record_longer_than_a_clients_largest_frame_is_read_whole_in_parts_newest_fi
             }
         }
     };
+    let past_the_end = ask(json!({ "op": "read-turns", "thread": thread, "before": TURNS + 1000 }));
+    assert_eq!(past_the_end["reply"], "turns", "{past_the_end}");
+    assert_eq!(past_the_end["turns"].as_array().unwrap().last().unwrap()["turn"], TURNS);
+    assert_eq!(past_the_end["more"], true);
     let none_older = ask(json!({ "op": "read-turns", "thread": thread, "before": 1 }));
     assert_eq!(none_older["turns"], json!([]), "{none_older}");
     assert_eq!(none_older.get("more"), None, "{none_older}");

@@ -516,7 +516,7 @@ pub(crate) fn read_sequenced_up_to(stream: &mut UnixStream, limit: usize) -> io:
         let start = body.len();
         body.resize(start + len, 0);
         stream.read_exact(&mut body[start..])?;
-        if body.get(start) != Some(&crowbar_ipc::frames::PART_MARK) {
+        if len < 2 || body.get(start) != Some(&crowbar_ipc::frames::PART_MARK) {
             break;
         }
         body.remove(start);

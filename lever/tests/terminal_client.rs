@@ -965,11 +965,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let resumed = lab.run(&["--resume", "t-01a2b3c4d5e6"], "");
     assert_eq!(resumed.status, 0, "{resumed:?}");
     assert!(resumed.out.contains("Here are the files."), "{resumed:?}");
+    assert!(resumed.out.contains("They pass."), "{resumed:?}");
     assert!(
         resumed.out.find("They pass.") < resumed.out.find("Here are the files."),
         "the older part, whole, comes first: {resumed:?}"
     );
-    assert!(resumed.out.contains("They pass."), "{resumed:?}");
     assert!(resumed.err.contains("[act] Run ls (done): Cargo.toml"), "{resumed:?}");
     assert!(resumed.err.contains("[request] answered: once"), "{resumed:?}");
     assert!(resumed.err.contains("[update] Cache warm"), "{resumed:?}");
