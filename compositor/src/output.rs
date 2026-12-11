@@ -203,16 +203,20 @@ impl State {
     }
 
     /// What the layout keeps a monitor by, on the connector `name`: its
-    /// identity, or, where another output already shows a monitor of that
-    /// identity, its identity and the connector's name, so that two
-    /// monitors reporting one identity keep two places. A monitor already
-    /// shown on `name` keeps the key it was given.
+    /// identity, or its identity and the connector's name where the layout
+    /// keeps a place under that or another output already shows a monitor
+    /// of that identity, so that monitors reporting one identity keep a
+    /// place each whichever connects first. A monitor already shown on
+    /// `name` keeps the key it was given.
     pub fn layout_key(&self, identity: &str, name: &str) -> String {
         let qualified = format!("{identity} {name}");
         if let Some(output) = self.outputs.iter().find(|output| output.name == name)
             && (output.identity == identity || output.identity == qualified)
         {
             return output.identity.clone();
+        }
+        if self.layout.get(&qualified).is_some() {
+            return qualified;
         }
         let shared = self
             .outputs

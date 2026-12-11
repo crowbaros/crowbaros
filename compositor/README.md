@@ -240,7 +240,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   and set only through the shell's control channel (`outputs` and
   `configure_output`). Of monitors connected at once that report one
   identity, the first keeps it and each further one is kept by the
-  identity and its connector's name, so each keeps a place of its own. A
+  identity and its connector's name, which it keeps on that connector
+  whichever connects first, so each keeps a place of its own. A
   monitor the layout does not name takes its preferred mode, the place to
   the right of the others, and a scale picked from its density: its pixels
   over the physical size its EDID reports. A

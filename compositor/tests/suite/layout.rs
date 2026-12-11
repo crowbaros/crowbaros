@@ -242,6 +242,11 @@ fn two_monitors_that_report_one_identity_keep_a_place_each() {
             "the second comes up to the right of the first, at a scale of its own"
         );
 
+        assert_eq!(
+            compositor.with(|state| state.saved_mode(&state.layout_key(DENSE, "DP-2"))),
+            None,
+            "the second is not lit in the mode kept for the first"
+        );
         let mut control = Control::connect(&compositor);
         assert_eq!(
             control.ask(r#"{"op":"configure_output","name":"DP-2","x":0,"y":2160,"scale":120}"#),
@@ -251,10 +256,23 @@ fn two_monitors_that_report_one_identity_keep_a_place_each() {
         assert!(kept.contains(first.trim()), "the first's place is as it was: {kept}");
     }
 
-    let compositor = twins(file);
+    let compositor = twins(file.clone());
     assert_eq!(
         rects(&compositor),
         [Rect::new(0, 0, 3840, 2160), Rect::new(0, 2160, 3840, 2160)]
+    );
+    drop(compositor);
+
+    let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
+        state.keep_layout_in(&file);
+        plug(state, "DP-2", DENSE, FOUR_K, DENSE_MM);
+        plug(state, "DP-1", DENSE, FOUR_K, DENSE_MM);
+        state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+    });
+    assert_eq!(
+        rects(&compositor),
+        [Rect::new(0, 2160, 3840, 2160), Rect::new(0, 0, 3840, 2160)],
+        "each keeps its place when the second connects first"
     );
 }
 
