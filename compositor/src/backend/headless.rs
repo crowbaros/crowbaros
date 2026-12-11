@@ -40,9 +40,14 @@ pub struct PlaneLog {
 
 type CursorShown = (Rc<CursorImage>, (i32, i32));
 
+struct ShownCursor {
+    ptr: usize,
+    cursor: PlaneCursor,
+}
+
 struct HeadlessCursorPlane {
     size: (u32, u32),
-    showing: HashMap<u64, Option<CursorShown>>,
+    showing: HashMap<u64, Option<ShownCursor>>,
     log: Arc<Mutex<PlaneLog>>,
 }
 
@@ -120,19 +125,21 @@ impl Backend for Headless {
         }
         let wanted = on_plane.flatten();
         let current = plane.showing.get(&output).and_then(Option::as_ref);
+        let same_image = match (current, wanted.as_ref()) {
+            (Some(c), Some((w, _))) => {
+                c.ptr == Rc::as_ptr(w) as usize && c.cursor.image == w.image && c.cursor.hotspot == w.hotspot
+            }
+            _ => false,
+        };
         let plane_same = match (current, wanted.as_ref()) {
             (None, None) => true,
-            (Some((c, c_at)), Some((w, w_at))) => Rc::ptr_eq(c, w) && c_at == w_at,
+            (Some(c), Some((_, w_at))) => same_image && c.cursor.at == *w_at,
             _ => false,
         };
         if !frame_changed && plane_same {
             return Drawn::Nothing;
         }
-        let uploaded = match (current, wanted.as_ref()) {
-            (Some((c, _)), Some((w, _))) => !Rc::ptr_eq(c, w),
-            (None, Some(_)) => true,
-            _ => false,
-        };
+        let uploaded = wanted.is_some() && !same_image;
         let mut log = plane.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if frame_changed {
             log.frames_drawn += 1;
@@ -142,19 +149,20 @@ impl Backend for Headless {
             if uploaded {
                 log.plane_uploads += 1;
             }
-            if let Some((c, at)) = wanted.as_ref() {
-                log.showing.insert(
-                    output,
-                    PlaneCursor {
-                        image: c.image.clone(),
-                        hotspot: c.hotspot,
-                        at: *at,
-                    },
-                );
+            let next = wanted.as_ref().map(|(c, at)| ShownCursor {
+                ptr: Rc::as_ptr(c) as usize,
+                cursor: PlaneCursor {
+                    image: c.image.clone(),
+                    hotspot: c.hotspot,
+                    at: *at,
+                },
+            });
+            if let Some(shown) = &next {
+                log.showing.insert(output, shown.cursor.clone());
             } else {
                 log.showing.remove(&output);
             }
-            plane.showing.insert(output, wanted);
+            plane.showing.insert(output, next);
         }
         Drawn::Sent
     }
