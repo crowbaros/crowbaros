@@ -24,9 +24,8 @@ pub(crate) enum PointerImage {
         cursor: std::rc::Rc<crate::xcursor::CursorImage>,
         at: (i32, i32),
     },
-    /// Drawn with the scene: a client's surface, so that it covers no
-    /// frame, or any image on an output at another scale than 1, which the
-    /// scene scales.
+    /// Drawn with the scene: a client's cursor surface or a drag icon, so
+    /// that it covers no frame.
     Composited,
 }
 
@@ -51,21 +50,24 @@ impl State {
             Some(Cursor::Hidden) => return PointerImage::None,
             Some(Cursor::Surface { .. }) => return PointerImage::Composited,
         };
-        if output.scale_120 != crate::model::output::SCALE_ONE {
-            return PointerImage::Composited;
-        }
-        let cursor = self.cursor_theme.image_or_square(shape);
+        let cursor = self.cursor_theme.image_or_square_at_scale(shape, output.scale_120);
         let (x, y) = self.pointer_at();
+        let px = |logical: i32| (i64::from(logical) * i64::from(output.scale_120) + 60).div_euclid(120) as i32;
         let at = (
-            x as i32 - output.position.0 - cursor.hotspot.0,
-            y as i32 - output.position.1 - cursor.hotspot.1,
+            px((x as i32).saturating_sub(output.position.0)).saturating_sub(cursor.hotspot.0),
+            px((y as i32).saturating_sub(output.position.1)).saturating_sub(cursor.hotspot.1),
         );
         let rect = Rect::new(at.0, at.1, cursor.image.width, cursor.image.height);
-        let (width, height) = output.logical_size();
+        let (width, height) = output.size;
         if !intersects(&rect, &Rect::new(0, 0, width, height)) {
             return PointerImage::None;
         }
         PointerImage::Own { cursor, at }
+    }
+
+    /// Loads cached cursor shapes and the fallback square for `scale_120`.
+    pub(crate) fn load_cursors_for_scale(&mut self, scale_120: u32) {
+        self.cursor_theme.load_scale(scale_120);
     }
 
     /// The client's cursor surface lost the pointer, or is gone: the

@@ -3,14 +3,28 @@
 
 use crate::common;
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use common::Compositor;
-use crowbar_compositor::{backend::POINTER_COLOUR, image::Image, xcursor_file_for_tests};
+use crowbar_compositor::{
+    backend::{
+        POINTER_COLOUR,
+        headless::{Headless, PlaneLog},
+    },
+    image::Image,
+    xcursor_file_for_tests,
+};
 use crowbar_probe::{Client, Toplevel};
 use fulcrum_wire::{
     ObjectId,
-    protocol::cursor_shape_v1::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1},
+    protocol::{
+        cursor_shape_v1::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1},
+        wayland::wl_pointer,
+        wlr_screencopy_unstable_v1::{zwlr_screencopy_frame_v1, zwlr_screencopy_manager_v1},
+    },
 };
 
 use wp_cursor_shape_device_v1::shape;
@@ -200,5 +214,225 @@ fn the_gpu_draws_a_shape_as_the_cpu_does() {
     assert_eq!(gpu.pixel(100, 100), Some(TEXT));
     assert_eq!(gpu.pixel(93, 93), cpu.pixel(93, 93));
     assert_eq!(gpu.pixel(109, 109), cpu.pixel(109, 109));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+const ARROW_24: u32 = 0xff70_8090;
+const RED: u32 = 0xffc0_2020;
+
+fn themed_with_plane(
+    images: &[(u32, u32)],
+    scale_120: u32,
+    plane_size: (u32, u32),
+) -> (Compositor, Arc<Mutex<PlaneLog>>, PathBuf) {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "fulcrum-cursor-plane-theme-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let cursors = dir.join("Test/cursors");
+    std::fs::create_dir_all(&cursors).unwrap();
+    std::fs::write(cursors.join("default"), xcursor_file_for_tests(images)).unwrap();
+    std::fs::write(cursors.join("xterm"), xcursor_file_for_tests(&[(16, TEXT)])).unwrap();
+    let log = Arc::new(Mutex::new(PlaneLog::default()));
+    let backend_log = Arc::clone(&log);
+    let path = dir.clone();
+    let compositor = Compositor::start_with(common::own_uid(), common::own_uid(), move |state| {
+        let output = state.add_output("TEST-1", (1200, 900), 60_000);
+        state.set_output_scale(output, scale_120).unwrap();
+        state.set_backend(Headless::with_cursor_plane(plane_size, backend_log));
+        state.use_cursor_theme(vec![path], "Test", 16);
+    });
+    (compositor, log, dir)
+}
+
+#[test]
+fn at_scale_one_and_a_half_pointer_motion_uses_the_cursor_plane_without_drawing_a_frame() {
+    let (compositor, log, dir) = themed_with_plane(&[(16, ARROW)], 180, (64, 64));
+    compositor.pointer(100, 100);
+    compositor.wait_until_still();
+
+    let before = log.lock().unwrap().clone();
+    assert!(before.frames_drawn >= 1);
+    let initial = before.showing.as_ref().expect("pointer should be on cursor plane");
+    assert_eq!((initial.image.width, initial.image.height), (24, 24));
+    assert_eq!(initial.image.pixels[0], ARROW);
+    assert_eq!(initial.hotspot, (12, 12));
+    assert_eq!(initial.at, (138, 138));
+
+    compositor.pointer(200, 150);
+    compositor.wait_until_still();
+    compositor.pointer(750, 550);
+    compositor.wait_until_still();
+
+    let after = log.lock().unwrap().clone();
+    assert_eq!(
+        after.frames_drawn, before.frames_drawn,
+        "pointer motion at scale 1.5 drew a frame instead of moving the cursor plane"
+    );
+    assert!(after.plane_commits >= before.plane_commits + 2);
+    assert_eq!(after.plane_uploads, before.plane_uploads);
+    let shown = after.showing.as_ref().expect("pointer should stay on cursor plane");
+    assert_eq!((shown.image.width, shown.image.height), (24, 24));
+    assert_eq!(shown.hotspot, (12, 12));
+    assert_eq!(shown.at, (1113, 813));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_scaled_cursor_plane_uses_matching_theme_size_and_updates_on_scale_and_shape_changes() {
+    let (compositor, log, dir) = themed_with_plane(&[(16, ARROW), (24, ARROW_24)], 120, (64, 64));
+    compositor.pointer(100, 100);
+    compositor.wait_until_still();
+
+    let at_one = log.lock().unwrap().showing.clone().unwrap();
+    assert_eq!((at_one.image.width, at_one.image.height), (16, 16));
+    assert_eq!(at_one.image.pixels[0], ARROW);
+    assert_eq!(at_one.hotspot, (8, 8));
+
+    compositor.with(|state| {
+        let output = state.outputs()[0].number;
+        state.set_output_scale(output, 180).unwrap();
+    });
+    compositor.wait_until_still();
+
+    let at_one_and_half = log.lock().unwrap().showing.clone().unwrap();
+    assert_eq!((at_one_and_half.image.width, at_one_and_half.image.height), (24, 24));
+    assert_eq!(at_one_and_half.image.pixels[0], ARROW_24);
+    assert_eq!(at_one_and_half.hotspot, (12, 12));
+    assert_eq!(at_one_and_half.at, (138, 138));
+
+    let (mut client, _window, device) = window(&compositor);
+    compositor.pointer(100, 100);
+    client.roundtrip().unwrap();
+    set_shape(&mut client, device, shape::TEXT);
+    client.roundtrip().unwrap();
+    compositor.wait_until_still();
+
+    let before = log.lock().unwrap().clone();
+    let text = before.showing.as_ref().expect("shape cursor should use plane");
+    assert_eq!((text.image.width, text.image.height), (24, 24));
+    assert_eq!(text.image.pixels[0], TEXT);
+    assert_eq!(text.hotspot, (12, 12));
+
+    compositor.pointer(140, 120);
+    compositor.wait_until_still();
+
+    let after = log.lock().unwrap().clone();
+    assert_eq!(after.frames_drawn, before.frames_drawn);
+    assert!(after.plane_commits > before.plane_commits);
+    assert_eq!(after.plane_uploads, before.plane_uploads);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_scaled_cursor_larger_than_the_plane_or_a_client_surface_still_composites() {
+    let (compositor, log, dir) = themed_with_plane(&[(16, ARROW)], 180, (20, 20));
+    compositor.pointer(100, 100);
+    compositor.wait_until_still();
+
+    let before = log.lock().unwrap().clone();
+    assert!(before.showing.is_none());
+
+    compositor.pointer(200, 200);
+    compositor.wait_until_still();
+    assert!(log.lock().unwrap().frames_drawn > before.frames_drawn);
+    drop(compositor);
+    let _ = std::fs::remove_dir_all(dir);
+
+    let (compositor, log, dir) = themed_with_plane(&[(16, ARROW)], 180, (64, 64));
+    let mut client = compositor.app();
+    let pointer = client.listen_to_pointer().unwrap();
+    let _window = client.open_toplevel("app", "test.app", (200, 100), GREEN).unwrap();
+    compositor.pointer(120, 90);
+    client.take_pointer_events().unwrap();
+    let surface = client.create_surface().unwrap();
+    let buffer = client.shm_buffer((16, 16), RED).unwrap();
+    client.show(surface, Some(&buffer)).unwrap();
+    client
+        .request(
+            pointer,
+            wl_pointer::Request::SetCursor {
+                serial: 0,
+                surface: Some(ObjectId(surface)),
+                hotspot_x: 2,
+                hotspot_y: 2,
+            },
+        )
+        .unwrap();
+    client.roundtrip().unwrap();
+    compositor.wait_until_still();
+
+    let before = log.lock().unwrap().clone();
+    assert!(before.showing.is_none());
+    compositor.pointer(150, 95);
+    compositor.wait_until_still();
+    assert!(log.lock().unwrap().frames_drawn > before.frames_drawn);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn screencopy_with_cursor_at_scale_one_and_a_half_matches_composited_and_plane_position() {
+    let (compositor, log, dir) = themed_with_plane(&[(16, ARROW)], 180, (64, 64));
+    compositor.pointer(100, 100);
+    compositor.wait_until_still();
+
+    let plane = log.lock().unwrap().showing.clone().expect("pointer on cursor plane");
+    assert_eq!((plane.image.width, plane.image.height), (24, 24));
+    assert_eq!(plane.hotspot, (12, 12));
+    assert_eq!(plane.at, (138, 138));
+
+    let mut client = compositor.app();
+    let manager = client.bind(zwlr_screencopy_manager_v1::NAME, 1).unwrap();
+    let output = client.bind("wl_output", 4).unwrap();
+    let frame = client.new_id(zwlr_screencopy_frame_v1::NAME);
+    client
+        .request(
+            manager,
+            zwlr_screencopy_manager_v1::Request::CaptureOutput {
+                frame,
+                overlay_cursor: 1,
+                output: ObjectId(output),
+            },
+        )
+        .unwrap();
+    client.roundtrip().unwrap();
+    assert!(client.take_event(frame.0, "buffer").is_some());
+
+    let buffer = client.shm_buffer((1200, 900), 0).unwrap();
+    client
+        .request(
+            frame.0,
+            zwlr_screencopy_frame_v1::Request::Copy {
+                buffer: ObjectId(buffer.buffer),
+            },
+        )
+        .unwrap();
+    client.roundtrip().unwrap();
+    assert!(client.take_event(frame.0, "ready").is_some());
+
+    let mut bytes = vec![0_u8; 1200 * 900 * 4];
+    assert_eq!(rustix::io::pread(&buffer.file, &mut bytes, 0).unwrap(), bytes.len());
+    let captured = Image::from_shm(
+        &bytes,
+        0,
+        1200,
+        900,
+        1200 * 4,
+        crowbar_compositor::image::format::ARGB8888,
+    );
+    let composited = compositor.with(|state| {
+        let number = state.outputs()[0].number;
+        state.render_output_with_cursor(number).unwrap()
+    });
+    assert_eq!(captured.pixels, composited.pixels);
+
+    let (x0, y0) = plane.at;
+    let (x1, y1) = (x0 + plane.image.width - 1, y0 + plane.image.height - 1);
+    assert_eq!(captured.pixel(x0, y0), Some(ARROW));
+    assert_eq!(captured.pixel(x1, y1), Some(ARROW));
+    assert_ne!(captured.pixel(x0 - 1, y0 - 1), Some(ARROW));
+    assert_ne!(captured.pixel(x1 + 1, y1 + 1), Some(ARROW));
     let _ = std::fs::remove_dir_all(dir);
 }
