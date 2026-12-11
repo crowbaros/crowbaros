@@ -35,7 +35,6 @@ pub(super) fn daemon_command(socket: &Path, person: &Account, locale: &str) -> C
     command
 }
 
-/// A connection to `socket`, given up on at `deadline`.
 fn connect_before(socket: &Path, deadline: Instant) -> Result<UnixStream, FrameError> {
     FramedStream::connect_before(socket, DEFAULT_MAX_FRAME, deadline).map(FramedStream::into_inner)
 }
@@ -50,8 +49,6 @@ fn answers(socket: &Path, pid: u32, deadline: Instant) -> bool {
         .is_some_and(|cred| cred.pid == pid)
 }
 
-/// How long one look at the socket lasts before the launcher looks again at
-/// whether the bus still runs.
 const PROBE: Duration = Duration::from_millis(100);
 
 /// Waits until `child` answers at `socket`, while it still runs.
@@ -81,7 +78,8 @@ fn wait_until_it_answers(child: &mut Child, socket: &Path, timeout: Duration) ->
 /// old bus shuts down, has gone and taken its socket with it. On its way out
 /// it deletes its socket, so a new bus that bound there first would lose its
 /// own. A socket nothing answers at is a gone bus's, and a new one replaces
-/// it at once.
+/// it at once, and one that takes no connection within `timeout` is replaced
+/// once that is up.
 fn wait_for_an_older_bus_to_go(socket: &Path, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     if connect_before(socket, deadline).is_err() {
@@ -424,8 +422,6 @@ mod tests {
         last.wait().unwrap();
     }
 
-    /// An older bus that stopped accepting connections and kept its socket:
-    /// a listener that accepts nothing, whose backlog is full.
     fn a_wedged_bus(path: &Path) -> (UnixListener, Vec<UnixStream>) {
         let listener = UnixListener::bind(path).unwrap();
         rustix::net::listen(&listener, 0).unwrap();
@@ -489,10 +485,11 @@ mod tests {
         let path = dir.path().join("bus");
         let _wedged = a_wedged_bus(&path);
         let mut child = Command::new("/bin/sleep").arg("0.3").spawn().unwrap();
-        let started = Instant::now();
-        let error = wait_until_it_answers(&mut child, &path, Duration::from_secs(5)).unwrap_err();
+        let error = within(Duration::from_secs(2), move || {
+            wait_until_it_answers(&mut child, &path, Duration::from_secs(5))
+        })
+        .unwrap_err();
         assert!(error.contains("exited before it answered"), "{error}");
-        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     }
 
     #[test]
