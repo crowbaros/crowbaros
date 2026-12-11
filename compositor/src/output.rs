@@ -74,6 +74,7 @@ impl State {
             return;
         };
         let output = self.outputs.remove(index);
+        self.clear_output_redraw(number);
         self.forget_output_first_draws(number);
         self.shares_display_removed(&output.name);
         self.agent_input_display_removed();
