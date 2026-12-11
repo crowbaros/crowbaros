@@ -140,6 +140,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     skills_dir: claude_skills_dir,
     continuation_key: claude_continuation_key,
     known_modes: &format::CLAUDE_MODES,
+    models_follow_cwd: false,
 };
 
 const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::ClaudeCode.has_small_title_model());
@@ -253,6 +254,8 @@ pub(crate) struct ClaudeHarness {
     model_efforts: HashMap<String, Vec<EffortOption>>,
     wanted_probe_models: bool,
     probing_models: bool,
+    /// The working directory the last probe for Models was asked for.
+    probe_cwd: String,
     probing_efforts: HashSet<String>,
 
     thread_to_session: HashMap<String, String>,
@@ -342,6 +345,7 @@ impl ClaudeHarness {
             model_efforts: HashMap::new(),
             wanted_probe_models: false,
             probing_models: false,
+            probe_cwd: String::new(),
             probing_efforts: HashSet::new(),
             thread_to_session: HashMap::new(),
             session_to_thread: HashMap::new(),
@@ -438,7 +442,7 @@ impl Harness for ClaudeHarness {
         if events.iter().any(|ev| {
             matches!(
                 ev,
-                HarnessEvent::ModelsProbed(_) | HarnessEvent::InitializeFailed { .. }
+                HarnessEvent::ModelsProbed { .. } | HarnessEvent::InitializeFailed { .. }
             )
         }) {
             self.probing_models = false;
@@ -931,11 +935,12 @@ impl Harness for ClaudeHarness {
         self.probing_models
     }
 
-    fn probe_models(&mut self, _cwd: &str) {
+    fn probe_models(&mut self, cwd: &str) {
         if self.probing_models {
             return;
         }
         self.probing_models = true;
+        cwd.clone_into(&mut self.probe_cwd);
         if self.cached_catalog.is_some() {
             self.enqueue_probe_models_result();
         } else {

@@ -181,7 +181,7 @@ impl Service {
         }
     }
 
-    fn delete_record(&mut self, thread: &str, warning: Option<&str>, log: &mut Log) -> RequestOutcome {
+    pub(super) fn delete_record(&mut self, thread: &str, warning: Option<&str>, log: &mut Log) -> RequestOutcome {
         let ended_waits = self.end_thread_waits(thread, log);
         if let Err(e) = self.record().thread_deleted(thread) {
             let mut outcome = error_outcome(ErrorCode::StorageError, &e);

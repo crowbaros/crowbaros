@@ -1304,7 +1304,9 @@ impl Service {
                     let instance_id = self
                         .slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
                         .unwrap_or_default();
-                    self.catalog.hold_for_set_model(instance_id, thread_id, desired_model);
+                    let revert_to = self.session_model(thread_id);
+                    self.catalog
+                        .hold_for_set_model(instance_id, thread_id, desired_model, revert_to);
                 }
                 let mut ended = self.end_turn(thread_id, turn, TurnState::Stopped, None, log);
                 self.refresh_idle_timers();
@@ -1317,6 +1319,13 @@ impl Service {
         };
         broadcasts.extend(ended);
         broadcasts
+    }
+
+    /// The Model a thread's session is on, as its harness last said.
+    fn session_model(&self, thread_id: &str) -> Option<String> {
+        let harness = self.thread_harness(thread_id)?;
+        let session_id = harness.session_for_thread(thread_id)?;
+        harness.session_current_model(session_id).map(str::to_string)
     }
 
     pub(super) fn dispatch_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
@@ -1780,10 +1789,12 @@ impl Service {
                     let instance_id = self
                         .slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
                         .unwrap_or_default();
+                    let revert_to = self.session_model(thread_id);
                     self.catalog.hold_for_set_model(
                         instance_id,
                         thread_id,
                         active.desired_model.clone().unwrap_or_default(),
+                        revert_to,
                     );
                 }
                 _ => {}

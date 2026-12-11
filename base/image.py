@@ -84,6 +84,12 @@ def opencode():
                          "opencode") / "opencode"
 
 
+def opencode_license():
+    """Where OpenCode's license at the pinned tag is kept. Its release archive
+    holds only the binary, so Base ships the license beside it."""
+    return rootfs.pinned_file(rootfs.CFG["opencode_license_url"], rootfs.CFG["opencode_license_sha256"])
+
+
 def appimage_runtime():
     """Where the pinned AppImage runtime is kept. Only the lab's image holds
     it: its boot check makes a small AppImage with it, to run as the person
@@ -277,6 +283,7 @@ def build(force=False, lab_account=False):
     runtime = str(appimage_runtime()) if lab_account else ""
     xbps = rootfs.fetch() if lab_packages else None
     opencode_bin = opencode()
+    opencode_notice = opencode_license()
     if not KEY.exists():
         rootfs.run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "crowbaros-base", "-f", KEY)
     # Stage disk image as .part and rename atomically so interrupted builds never leave a partial base.raw.
@@ -289,7 +296,7 @@ def build(force=False, lab_account=False):
                KVER=rootfs.image_kernel(rootfs.ROOTFS), KERNEL_ARGS=" ".join(rootfs.CFG["kernel_args"]),
                NVIDIA_OPTIONS=" ".join(rootfs.CFG["nvidia_options"]),
                DESKTOP=str(rootfs.HERE / "desktop"), REPO_ROOT=str(rootfs.ROOT),
-               OPENCODE=str(opencode_bin), STUB_MODEL=stub_model, APPIMAGE_RUNTIME=runtime,
+               OPENCODE=str(opencode_bin), OPENCODE_LICENSE=str(opencode_notice), STUB_MODEL=stub_model, APPIMAGE_RUNTIME=runtime,
                PERSON_UID=str(PERSON_UID),
                PERSON=account["name"], PERSON_FULL_NAME=account["full_name"],
                PERSON_PASSWORD_HASH=account["password_hash"], PERSON_PASSWORD=account["password"],

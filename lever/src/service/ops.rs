@@ -112,6 +112,13 @@ impl SendPlan {
         }
     }
 
+    fn cwd(&self) -> &str {
+        match self {
+            Self::New(target) => &target.cwd,
+            Self::Existing(plan) => &plan.meta.cwd,
+        }
+    }
+
     fn desired_model(&self) -> Option<&str> {
         match self {
             Self::New(target) => target.desired_model.as_deref(),
@@ -402,7 +409,8 @@ impl Service {
         if let Some(cat) = catalog
             && let Some(instance_id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
         {
-            self.apply_model_catalog(&instance_id, cat, false, log, &mut effects);
+            let dir = self.thread_models_dir(thread_id, &instance_id);
+            self.apply_model_catalog(&instance_id, &dir, cat, false, log, &mut effects);
         }
         let fallback_title = history
             .turns
@@ -1050,11 +1058,11 @@ impl Service {
                         "Lever is restarting the harness after its settings changed; try again when active turns finish.",
                     ));
                 }
-                if self.offers_no_model(&instance_id) {
+                if self.offers_no_model(&instance_id, &meta.cwd) {
                     return Err(error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE));
                 }
                 if let Some(model) = parsed.requested_model
-                    && let Err(outcome) = self.check_cached_model(&instance_id, model)
+                    && let Err(outcome) = self.check_cached_model(&instance_id, &meta.cwd, model)
                 {
                     return Err(outcome);
                 }
@@ -1064,9 +1072,9 @@ impl Service {
                             .requested_model
                             .map(str::to_string)
                             .or_else(|| meta.pending_move.as_ref().and_then(|p| p.model.clone()))
-                            .or_else(|| self.model_for_message(&instance_id, None, None))
+                            .or_else(|| self.model_for_message(&instance_id, &meta.cwd, None, None))
                     } else {
-                        self.model_for_message(&instance_id, parsed.requested_model, None)
+                        self.model_for_message(&instance_id, &meta.cwd, parsed.requested_model, None)
                     };
                 if let Some(effort) = parsed.requested_effort
                     && let Err(outcome) = self.check_effort(Some(&instance_id), desired_model.as_deref(), effort)
@@ -1258,12 +1266,12 @@ impl Service {
                     .requested_model
                     .map(str::to_string)
                     .or_else(|| meta.pending_move.as_ref().and_then(|p| p.model.clone()))
-                    .or_else(|| self.model_for_message(&instance_id, None, None))
+                    .or_else(|| self.model_for_message(&instance_id, &meta.cwd, None, None))
             } else {
-                self.model_for_message(&instance_id, parsed.requested_model, None)
+                self.model_for_message(&instance_id, &meta.cwd, parsed.requested_model, None)
             }
         } else {
-            self.model_for_message(&instance_id, parsed.requested_model, meta.model.clone())
+            self.model_for_message(&instance_id, &meta.cwd, parsed.requested_model, meta.model.clone())
         };
 
         Ok(SendPlan::Existing(Box::new(ExistingSendPlan {
@@ -1327,7 +1335,7 @@ impl Service {
         let effort_changed = parsed
             .requested_effort
             .is_some_and(|e| meta.effort.as_deref() != Some(e));
-        let model = self.model_for_message(&instance_id, parsed.requested_model, meta.model.clone());
+        let model = self.model_for_message(&instance_id, &meta.cwd, parsed.requested_model, meta.model.clone());
         let effort = parsed.requested_effort.map(str::to_string).or(meta.effort.clone());
         let mode = parsed.requested_mode.map(str::to_string).unwrap_or(meta.mode.clone());
 
@@ -1469,13 +1477,13 @@ impl Service {
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
-        if self.offers_no_model(plan.instance_id()) {
+        if self.offers_no_model(plan.instance_id(), plan.cwd()) {
             return error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE);
         }
         if !plan.new_thread()
             && parsed.requested_instance.is_some()
             && let Some(model) = parsed.requested_model
-            && let Err(outcome) = self.check_cached_model(plan.instance_id(), model)
+            && let Err(outcome) = self.check_cached_model(plan.instance_id(), plan.cwd(), model)
         {
             return outcome;
         }

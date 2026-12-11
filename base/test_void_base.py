@@ -514,6 +514,7 @@ class BuildFixture(unittest.TestCase):
             (image, [('TARGET', self.work / 'target'), ('BASE_DISK', self.work / 'base.raw'),
                      ('BUILD_ROOT', self.work / 'buildroot'), ('KEY', self.work / 'id_ed25519'),
                      ('preflight', lambda **kw: None), ('opencode', lambda: Path('/opencode')),
+                     ('opencode_license', lambda: Path('/opencode-license')),
                      ('rust_toolchain', lambda: Path('/rust')),
                      ('appimage_runtime', lambda: Path('/appimage-runtime')),
                      ('ACCOUNT_FILE', Path(temporary.name) / 'account.json')]),
@@ -800,6 +801,7 @@ class Desktop(BuildFixture):
         self.assertEqual(person['STUB_MODEL'], '')
         self.assertEqual(person['APPIMAGE_RUNTIME'], '')
         self.assertEqual(person['OPENCODE'], '/opencode')
+        self.assertEqual(person['OPENCODE_LICENSE'], '/opencode-license')
         self.commands.clear()
         self.envs.clear()
         image.build(lab_account=True)
@@ -822,6 +824,9 @@ class Desktop(BuildFixture):
         self.assertIn(f"v{rootfs.CFG['opencode_version']}", rootfs.CFG['opencode_url'])
         image_sh = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"', image_sh)
+        self.assertIn('install -D -m 644 "$OPENCODE_LICENSE" "$R/usr/share/licenses/opencode/LICENSE"', image_sh)
+        self.assertIn(f"/v{rootfs.CFG['opencode_version']}/LICENSE", rootfs.CFG['opencode_license_url'])
+        self.assertEqual(len(rootfs.CFG['opencode_license_sha256']), 64)
         self.assertIn('install -D -m 755 "$STUB_MODEL" "$R/usr/local/lib/crowbar-lab/stub-model.py"', image_sh)
 
     def test_base_ships_gitconfig_for_gh_and_crowbaros_skill(self):
@@ -1540,6 +1545,7 @@ class LeverChecks(unittest.TestCase):
     def test_opencode_and_stub_model_boot_check_parsers(self):
         tools_ok = (
             'opencode-path /usr/local/bin/opencode\n'
+            'opencode-license MIT License\n'
             f'opencode-version opencode v{rootfs.CFG["opencode_version"]}\n'
             'rg-path /usr/bin/rg\n'
             'git-path /usr/bin/git\n'
@@ -1547,6 +1553,7 @@ class LeverChecks(unittest.TestCase):
         self.assertTrue(boot_checks.opencode_and_tools_installed(tools_ok))
         self.assertFalse(boot_checks.opencode_and_tools_installed(tools_ok.replace(rootfs.CFG['opencode_version'], '0.0.0')))
         self.assertFalse(boot_checks.opencode_and_tools_installed(tools_ok.replace('/usr/bin/rg', '')))
+        self.assertFalse(boot_checks.opencode_and_tools_installed(tools_ok.replace('opencode-license MIT License\n', 'opencode-license \n')))
 
         cli_ok = '\n'.join(
             [f'found {tool}' for tool in boot_checks.AGENT_CLI_TOOLS]
@@ -1583,6 +1590,7 @@ class LeverChecks(unittest.TestCase):
             'idle-before none',
             'refused-rc 1',
             'refused-err crowbar-agent: The Agent gave no answer: No Model is available.',
+            'refused-threads 0',
             'models-rc 0',
             'models-out stub/stub-1  Stub One  (default)',
             'models-out stub/stub-2  Stub Two',
@@ -1590,10 +1598,10 @@ class LeverChecks(unittest.TestCase):
             'hello-out Hello from stub-1!',
             'set-model-rc 0',
             'request-asked [request] Run: id -un && id -u',
+            'opencode-working 2 450000',
             'answer-rc 0',
             'cmd-rc 0',
             f'cmd-out Command ran on stub-2 as: crowbar {image.PERSON_UID}',
-            'opencode-working 2 450000',
             'thread-cgroup yes',
             'config-unchanged yes',
             'idle-after none',
@@ -1602,10 +1610,21 @@ class LeverChecks(unittest.TestCase):
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('thread-cgroup yes', 'thread-cgroup no')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('idle-before none', 'idle-before running')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('refused-rc 1', 'refused-rc 0')))
+        self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('refused-threads 0', 'refused-threads 1')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('config-unchanged yes', 'config-unchanged no')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('idle-after none', 'idle-after running')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('request-asked [request] Run: id -un && id -u\n', '')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('answer-rc 0', 'answer-rc 1')))
+        self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('opencode-working 2 450000', 'opencode-working 0 0')))
+        self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('opencode-working 2 450000\n', '')))
+
+    def test_opencode_stub_check_samples_opencode_while_the_turn_waits(self):
+        script = boot_checks.OPENCODE_STUB_CHECK_PATH.read_text()
+        asked = script.index('echo "request-asked')
+        sampled = script.index('echo "opencode-working')
+        answered = script.index('--answer')
+        self.assertLess(asked, sampled)
+        self.assertLess(sampled, answered)
 
     def test_lever_answers_surface_socket_check(self):
         good = '\n'.join([

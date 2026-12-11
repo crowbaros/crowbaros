@@ -1637,8 +1637,19 @@ fn failed_delete_and_rejected_model_preserve_pending_session_reset() {
     let bad_model = read_until(&mut client, |f| f.get("reply").is_some());
     assert_eq!(bad_model["code"], "invalid-model", "{bad_model}");
     let rpc_after_bad = std::fs::read_to_string(&rpc_log_path).unwrap();
+    let rpcs: Vec<Value> = rpc_after_bad
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let thread_session = rpcs
+        .iter()
+        .find(|rpc| rpc["method"] == "session/prompt")
+        .map(|rpc| rpc["params"]["sessionId"].clone())
+        .unwrap();
     assert!(
-        !rpc_after_bad.contains("session/close"),
+        !rpcs
+            .iter()
+            .any(|rpc| rpc["method"] == "session/close" && rpc["params"]["sessionId"] == thread_session),
         "rejected set-model flushed pending reset early: {rpc_after_bad}"
     );
 

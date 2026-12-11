@@ -39,23 +39,30 @@ pub(super) struct PendingSetModel {
     pub(super) instance_id: String,
     pub(super) thread_id: String,
     pub(super) model: String,
+    /// The working directory whose Models the change waits for.
+    dir: String,
     /// True when `session/set_config_option` is already in flight on an active
     /// session; false when waiting on the harness's Model catalogue probe.
     in_flight_on_session: bool,
     /// True when the client explicitly passed `instance` in `SetModel`.
     pub(super) requested_instance: bool,
+    /// The Model the session goes back to if the change lands after the turn
+    /// that asked for it was stopped.
+    revert_to: Option<String>,
 }
 
 /// Cached catalog state for one harness instance.
 #[derive(Default)]
 struct InstanceCatalog {
-    model_catalog: Option<ModelCatalog>,
+    /// The Models offered in each working directory Lever has read them for.
+    model_catalogs: HashMap<String, ModelCatalog>,
     /// True when `models` with `refresh: true` arrived while this instance's
     /// probe harness was busy, so Lever restarts and re-probes Models as soon
     /// as active work finishes.
     models_refresh_pending: bool,
-    /// Peers waiting for a `models` reply on this instance: `(peer_id, include_hidden)`.
-    pending_models: Vec<(u64, bool)>,
+    /// Peers waiting for a `models` reply on this instance:
+    /// `(peer_id, include_hidden, dir)`.
+    pending_models: Vec<(u64, bool, String)>,
     /// The harness last started for this instance says it can take a message
     /// into a turn under way.
     steering: bool,
@@ -103,9 +110,13 @@ impl CatalogState {
         self.by_instance.entry(instance_id.to_string()).or_default()
     }
 
+    fn catalog(&self, instance_id: &str, dir: &str) -> Option<&ModelCatalog> {
+        self.instance(instance_id).and_then(|c| c.model_catalogs.get(dir))
+    }
+
     pub(super) fn clear_instance_catalog(&mut self, instance_id: &str) {
         if let Some(cat) = self.by_instance.get_mut(instance_id) {
-            cat.model_catalog = None;
+            cat.model_catalogs.clear();
             cat.efforts.clear();
             cat.background_effort_probes.clear();
             cat.commands = None;
@@ -146,7 +157,7 @@ impl CatalogState {
 
     pub(super) fn clear_on_all_harnesses_stopped_for(&mut self, instance_id: &str) {
         if let Some(cat) = self.by_instance.get_mut(instance_id) {
-            cat.model_catalog = None;
+            cat.model_catalogs.clear();
             cat.efforts.clear();
             cat.background_effort_probes.clear();
             cat.commands = None;
@@ -168,7 +179,7 @@ impl CatalogState {
             }
         }
         for cat in self.by_instance.values_mut() {
-            cat.pending_models.retain(|(id, _)| *id != peer_id);
+            cat.pending_models.retain(|(id, _, _)| *id != peer_id);
             cat.pending_efforts.retain(|(id, _)| *id != peer_id);
         }
         self.pending_set_models.retain_mut(|p| {
@@ -200,7 +211,7 @@ impl CatalogState {
         replies: &mut Vec<PeerReply>,
     ) {
         if let Some(cat) = self.by_instance.get_mut(instance_id) {
-            for (peer_id, _) in cat.pending_models.drain(..) {
+            for (peer_id, _, _) in cat.pending_models.drain(..) {
                 replies.push(PeerReply {
                     peer_id,
                     message: error_reply(code.clone(), message),
@@ -229,7 +240,7 @@ impl CatalogState {
         replies: &mut Vec<PeerReply>,
     ) {
         if let Some(cat) = self.by_instance.get_mut(instance_id) {
-            for (peer_id, _) in cat.pending_models.drain(..) {
+            for (peer_id, _, _) in cat.pending_models.drain(..) {
                 replies.push(PeerReply {
                     peer_id,
                     message: error_reply(code.clone(), message),
@@ -262,21 +273,31 @@ impl CatalogState {
         self.pending_set_models = remaining;
     }
 
-    /// Takes the peers that wait for an instance's Models, each with whether
-    /// it asked for the hidden ones too.
-    pub(super) fn take_models_waiters(&mut self, instance_id: &str) -> Vec<(u64, bool)> {
-        self.by_instance
-            .get_mut(instance_id)
-            .map_or_default(|c| std::mem::take(&mut c.pending_models))
+    /// Takes the peers that wait for an instance's Models in `dir`, each with
+    /// whether it asked for the hidden ones too.
+    pub(super) fn take_models_waiters(&mut self, instance_id: &str, dir: &str) -> Vec<(u64, bool)> {
+        let Some(cat) = self.by_instance.get_mut(instance_id) else {
+            return Vec::new();
+        };
+        let mut waiting = Vec::new();
+        cat.pending_models.retain(|(peer_id, include_hidden, wanted)| {
+            if wanted == dir {
+                waiting.push((*peer_id, *include_hidden));
+                false
+            } else {
+                true
+            }
+        });
+        waiting
     }
 
     /// Takes each change of a thread's Model that waited for an instance's
-    /// Models to be read, in the order they were asked.
-    pub(super) fn take_set_models_waiting_on_models(&mut self, instance_id: &str) -> Vec<PendingSetModel> {
+    /// Models in `dir` to be read, in the order they were asked.
+    pub(super) fn take_set_models_waiting_on_models(&mut self, instance_id: &str, dir: &str) -> Vec<PendingSetModel> {
         let mut waiting = Vec::new();
         let mut remaining = Vec::new();
         for item in std::mem::take(&mut self.pending_set_models) {
-            if item.in_flight_on_session || item.instance_id != instance_id {
+            if item.in_flight_on_session || item.instance_id != instance_id || item.dir != dir {
                 remaining.push(item);
             } else {
                 waiting.push(item);
@@ -296,47 +317,67 @@ impl CatalogState {
     }
 
     /// Lets go of a change of Model on its way to a thread's session that
-    /// no peer waits on.
-    pub(super) fn forget_unwatched_set_model(&mut self, thread_id: &str) {
-        if let Some(pos) = self
+    /// no peer waits on, and gives back the instance and the Model the
+    /// session is to go back to, if any.
+    pub(super) fn forget_unwatched_set_model(&mut self, thread_id: &str) -> Option<(String, Option<String>)> {
+        let pos = self
             .pending_set_models
             .iter()
-            .position(|p| p.in_flight_on_session && p.peer_id.is_none() && p.thread_id == thread_id)
-        {
-            self.pending_set_models.remove(pos);
-        }
+            .position(|p| p.in_flight_on_session && p.peer_id.is_none() && p.thread_id == thread_id)?;
+        let item = self.pending_set_models.remove(pos);
+        Some((item.instance_id, item.revert_to))
     }
 
     /// Keeps a thread held until its session answers a change of Model that
-    /// no peer waits on.
-    pub(super) fn hold_for_set_model(&mut self, instance_id: String, thread_id: &str, model: String) {
+    /// no peer waits on. `revert_to` is the Model the session goes back to
+    /// once it takes the change.
+    pub(super) fn hold_for_set_model(
+        &mut self,
+        instance_id: String,
+        thread_id: &str,
+        model: String,
+        revert_to: Option<String>,
+    ) {
         self.pending_set_models.push(PendingSetModel {
             peer_id: None,
             instance_id,
             thread_id: thread_id.to_string(),
             model,
+            dir: String::new(),
             in_flight_on_session: true,
             requested_instance: false,
+            revert_to,
         });
     }
 
-    /// What an instance's probe harness, now initialized, is to read:
-    /// whether its Models, and each Model whose effort levels a peer or
-    /// background reconciliation waits for.
-    pub(super) fn take_probe_wants(&mut self, instance_id: &str) -> (bool, Vec<String>) {
-        let pending_set_for_inst = self
+    /// What an instance's probe harness, now initialized, is to read: the
+    /// working directories whose Models are wanted, and each Model whose
+    /// effort levels a peer or background reconciliation waits for.
+    pub(super) fn take_probe_wants(&mut self, instance_id: &str, home: &str) -> (Vec<String>, Vec<String>) {
+        let mut dirs: Vec<String> = self
             .pending_set_models
             .iter()
-            .any(|p| !p.in_flight_on_session && p.instance_id == instance_id);
+            .filter(|p| !p.in_flight_on_session && p.instance_id == instance_id)
+            .map(|p| p.dir.clone())
+            .collect();
         let cat = self.instance_mut(instance_id);
-        let needs = std::mem::take(&mut cat.probe_wanted) || !cat.pending_models.is_empty() || pending_set_for_inst;
+        if std::mem::take(&mut cat.probe_wanted) {
+            dirs.push(home.to_string());
+        }
+        dirs.extend(cat.pending_models.iter().map(|(_, _, dir)| dir.clone()));
+        let mut unique = Vec::new();
+        for dir in dirs {
+            if !unique.contains(&dir) {
+                unique.push(dir);
+            }
+        }
         let mut models: Vec<String> = cat.pending_efforts.iter().map(|(_, m)| m.clone()).collect();
         for model in &cat.background_effort_probes {
             if !models.contains(model) {
                 models.push(model.clone());
             }
         }
-        (needs, models)
+        (unique, models)
     }
 
     /// Nothing waits to be read by an instance's probe harness, which is
@@ -533,6 +574,37 @@ impl CatalogState {
 }
 
 impl Service {
+    /// The working directory whose Models a thread in `cwd` on `instance_id`
+    /// is offered: `cwd` itself when the instance's harness reads its Models
+    /// per directory, and otherwise, or with none, the person's home.
+    pub(super) fn models_dir(&self, instance_id: &str, cwd: Option<&str>) -> String {
+        let follows = self
+            .instance_config(instance_id)
+            .is_some_and(|inst| factory::describe(inst.kind).models_follow_cwd);
+        match cwd.filter(|c| follows && !c.is_empty()) {
+            Some(cwd) => cwd.to_string(),
+            None => default_cwd(),
+        }
+    }
+
+    /// The working directory whose Models a thread is offered, on the
+    /// instance its harness runs.
+    pub(super) fn thread_models_dir(&self, thread_id: &str, instance_id: &str) -> String {
+        let cwd = self.recorded().meta(thread_id).ok().flatten().map(|meta| meta.cwd);
+        self.models_dir(instance_id, cwd.as_deref())
+    }
+
+    /// The Models an instance's harness offers in `dir`, when Lever has read
+    /// them.
+    pub(super) fn model_catalog(&self, instance_id: &str, dir: &str) -> Option<&ModelCatalog> {
+        self.catalog.catalog(instance_id, dir)
+    }
+
+    /// The Models an instance's harness offers in the person's home.
+    fn home_catalog(&self, instance_id: &str) -> Option<&ModelCatalog> {
+        self.model_catalog(instance_id, &default_cwd())
+    }
+
     pub(super) fn default_mode(&self) -> String {
         self.new_thread_start()
             .mode
@@ -554,7 +626,7 @@ impl Service {
     pub(super) fn models_chosen(&self) -> bool {
         let settings = self.instances.settings();
         for inst in settings.enabled_instances() {
-            if let Some(cat) = self.catalog.instance(&inst.id).and_then(|c| c.model_catalog.as_ref()) {
+            if let Some(cat) = self.home_catalog(&inst.id) {
                 if !cat.supported || !cat.models.is_empty() || !inst.models.added.is_empty() {
                     return true;
                 }
@@ -589,40 +661,53 @@ impl Service {
         self.note_provider_models_seen(instance_id, !catalog.models.is_empty(), log);
     }
 
-    fn update_model_catalog(&mut self, instance_id: &str, mut cat: ModelCatalog, update_default: bool) -> bool {
+    fn update_model_catalog(
+        &mut self,
+        instance_id: &str,
+        dir: &str,
+        mut cat: ModelCatalog,
+        update_default: bool,
+    ) -> bool {
         if self.any_free_models_stale_for(instance_id) {
             return false;
         }
         let supports_modes = self.any_harness_supports_modes_for(instance_id);
         let slot = self.catalog.instance_mut(instance_id);
+        let existing = slot.model_catalogs.get(dir);
         if !update_default
-            && let Some(existing) = &slot.model_catalog
+            && let Some(existing) = existing
             && existing.default_model.is_some()
         {
             cat.default_model.clone_from(&existing.default_model);
         }
         if cat.modes.is_empty()
             && supports_modes
-            && let Some(existing) = &slot.model_catalog
+            && let Some(existing) = existing
         {
             cat.modes.clone_from(&existing.modes);
         }
-        let changed = slot.model_catalog.as_ref() != Some(&cat);
-        slot.model_catalog = Some(cat);
+        let changed = existing != Some(&cat);
+        slot.model_catalogs.insert(dir.to_string(), cat);
         changed
     }
 
+    /// Keeps the Models an instance's harness offers in `dir`, and tells
+    /// every peer when those of the person's home change.
     pub(super) fn apply_model_catalog(
         &mut self,
         instance_id: &str,
+        dir: &str,
         cat: ModelCatalog,
         update_default: bool,
         log: &mut Log,
         effects: &mut Effects,
     ) {
-        self.record_catalog_choice(instance_id, &cat, log);
-        if self.update_model_catalog(instance_id, cat, update_default)
-            && let Some(current) = self.catalog.instance(instance_id).and_then(|c| c.model_catalog.clone())
+        if dir == default_cwd() {
+            self.record_catalog_choice(instance_id, &cat, log);
+        }
+        if self.update_model_catalog(instance_id, dir, cat, update_default)
+            && dir == default_cwd()
+            && let Some(current) = self.model_catalog(instance_id, dir).cloned()
         {
             let models = self.customized_models_for(instance_id, &current, false);
             let free = self.free_hosted_models_for(instance_id);
@@ -638,6 +723,7 @@ impl Service {
         &mut self,
         peer_id: u64,
         requested_instance: Option<&str>,
+        cwd: Option<&str>,
         refresh: bool,
         include_hidden: bool,
         log: &mut Log,
@@ -647,6 +733,7 @@ impl Service {
             Err(outcome) => return outcome,
         };
         let instance_id = inst.id.clone();
+        let dir = self.models_dir(&instance_id, cwd);
 
         if self.any_free_models_stale_for(&instance_id) {
             return error_outcome(
@@ -656,16 +743,14 @@ impl Service {
         }
         let probe_key = HarnessKey::Probe(instance_id.clone());
         let empty_cached = self
-            .catalog
-            .instance(&instance_id)
-            .and_then(|c| c.model_catalog.as_ref())
+            .model_catalog(&instance_id, &dir)
             .is_some_and(|c| c.supported && c.models.is_empty());
         if (refresh || empty_cached) && !self.slot_has_active_work(&probe_key) {
             if self.probe_harness(&instance_id).is_some() {
                 self.stop_harness_slot(&probe_key, "to refresh Models", log);
             }
             if let Some(cat) = self.catalog.by_instance.get_mut(&instance_id) {
-                cat.model_catalog = None;
+                cat.model_catalogs.clear();
                 cat.efforts.clear();
             }
         } else if refresh && self.probe_harness(&instance_id).is_some() {
@@ -673,10 +758,7 @@ impl Service {
         }
         if !refresh
             && !empty_cached
-            && let Some(catalog) = self
-                .catalog
-                .instance(&instance_id)
-                .and_then(|c| c.model_catalog.clone())
+            && let Some(catalog) = self.model_catalog(&instance_id, &dir).cloned()
         {
             let models = self.customized_models_for(&instance_id, &catalog, include_hidden);
             let free = self.free_hosted_models_for(&instance_id);
@@ -694,11 +776,11 @@ impl Service {
         self.catalog
             .instance_mut(&instance_id)
             .pending_models
-            .push((peer_id, include_hidden));
+            .push((peer_id, include_hidden, dir.clone()));
         if let Some(harness) = self.probe_harness_mut(&instance_id)
             && harness.is_initialized()
         {
-            harness.probe_models(&default_cwd());
+            harness.probe_models(&dir);
         }
         RequestOutcome {
             reply: None,
@@ -802,10 +884,7 @@ impl Service {
                 broadcasts: Vec::new(),
             };
         }
-        if let Some(catalog) = self
-            .catalog
-            .instance(&instance_id)
-            .and_then(|c| c.model_catalog.as_ref())
+        if let Some(catalog) = self.home_catalog(&instance_id)
             && catalog.supported
             && !catalog.models.is_empty()
             && !catalog.models.iter().any(|m| m.id == model)
@@ -847,7 +926,11 @@ impl Service {
         let Some(cat) = instance_id.and_then(|id| self.catalog.instance(id)) else {
             return Ok(());
         };
-        let model = model.or_else(|| cat.model_catalog.as_ref().and_then(|c| c.default_model.as_deref()));
+        let model = model.or_else(|| {
+            cat.model_catalogs
+                .get(&default_cwd())
+                .and_then(|c| c.default_model.as_deref())
+        });
         if let Some(levels) = model.and_then(|m| cat.efforts.get(m))
             && !levels.iter().any(|level| level.id == effort)
         {
@@ -965,27 +1048,25 @@ impl Service {
     }
 
     /// The Model a message goes to: the one it asks for, or its thread's,
-    /// or the default of the instance's catalogue.
+    /// or the default the instance's harness has in the thread's working
+    /// directory `cwd`.
     pub(super) fn model_for_message(
         &self,
         instance_id: &str,
+        cwd: &str,
         asked: Option<&str>,
         of_thread: Option<String>,
     ) -> Option<String> {
         asked.map(str::to_string).or(of_thread).or_else(|| {
-            self.catalog
-                .instance(instance_id)
-                .and_then(|c| c.model_catalog.as_ref())
+            self.model_catalog(instance_id, &self.models_dir(instance_id, Some(cwd)))
                 .and_then(|c| c.default_model.clone())
         })
     }
 
-    /// Whether an instance's harness offers a choice of Model and has none
-    /// to choose, the ones the person added counted.
-    pub(super) fn offers_no_model(&self, instance_id: &str) -> bool {
-        self.catalog
-            .instance(instance_id)
-            .and_then(|c| c.model_catalog.as_ref())
+    /// Whether an instance's harness, for a thread in `cwd`, offers a choice
+    /// of Model and has none to choose, the ones the person added counted.
+    pub(super) fn offers_no_model(&self, instance_id: &str, cwd: &str) -> bool {
+        self.model_catalog(instance_id, &self.models_dir(instance_id, Some(cwd)))
             .is_some_and(|c| {
                 c.supported
                     && c.models.is_empty()
@@ -1111,14 +1192,10 @@ impl Service {
         }
         let supported = match catalog_modes {
             Some(modes) => modes.iter().any(|m| m == base_mode),
-            None => self
-                .catalog
-                .instance(target_id)
-                .and_then(|c| c.model_catalog.as_ref())
-                .map_or_else(
-                    || self.instance_known_modes(target_id).contains(&base_mode),
-                    |c| c.modes.iter().any(|m| m == base_mode),
-                ),
+            None => self.home_catalog(target_id).map_or_else(
+                || self.instance_known_modes(target_id).contains(&base_mode),
+                |c| c.modes.iter().any(|m| m == base_mode),
+            ),
         };
         if supported {
             (base_mode.to_string(), false)
@@ -1142,12 +1219,9 @@ impl Service {
             self.catalog.clear_tentative_effort(thread_id);
             return None;
         };
-        let resolved_model = model.map(str::to_string).or_else(|| {
-            self.catalog
-                .instance(target_id)
-                .and_then(|c| c.model_catalog.as_ref())
-                .and_then(|c| c.default_model.clone())
-        });
+        let resolved_model = model
+            .map(str::to_string)
+            .or_else(|| self.home_catalog(target_id).and_then(|c| c.default_model.clone()));
         let Some(model_id) = resolved_model else {
             self.catalog.clear_tentative_effort(thread_id);
             return Some(effort.to_string());
@@ -1272,6 +1346,7 @@ impl Service {
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
+        let dir = self.models_dir(&target_id, Some(&meta.cwd));
 
         if !is_cross_instance
             && !self.recorded().holds_old_session(thread_id)
@@ -1287,7 +1362,7 @@ impl Service {
                 .and_then(|h| h.session_for_thread(thread_id))
                 .map(str::to_string)
         {
-            if let Some(catalog) = self.catalog.instance(&target_id).and_then(|c| c.model_catalog.as_ref()) {
+            if let Some(catalog) = self.model_catalog(&target_id, &dir) {
                 if !catalog.supported {
                     return error_outcome(ErrorCode::Unsupported, "This harness does not offer Model selection.");
                 }
@@ -1311,8 +1386,10 @@ impl Service {
                 instance_id: target_id,
                 thread_id: thread_id.to_string(),
                 model: model.to_string(),
+                dir,
                 in_flight_on_session: true,
                 requested_instance: requested_instance.is_some(),
+                revert_to: None,
             });
             return RequestOutcome {
                 reply: None,
@@ -1321,7 +1398,7 @@ impl Service {
             };
         }
 
-        if let Some(catalog) = self.catalog.instance(&target_id).and_then(|c| c.model_catalog.clone())
+        if let Some(catalog) = self.model_catalog(&target_id, &dir).cloned()
             && !(catalog.supported && catalog.models.is_empty() && inst.models.added.is_empty())
         {
             return self.finish_set_model_with_catalog(
@@ -1344,13 +1421,15 @@ impl Service {
             instance_id: target_id.clone(),
             thread_id: thread_id.to_string(),
             model: model.to_string(),
+            dir: dir.clone(),
             in_flight_on_session: false,
             requested_instance: requested_instance.is_some(),
+            revert_to: None,
         });
         if let Some(harness) = self.probe_harness_mut(&target_id)
             && harness.is_initialized()
         {
-            harness.probe_models(&default_cwd());
+            harness.probe_models(&dir);
         }
         RequestOutcome {
             reply: None,
@@ -1380,12 +1459,10 @@ pub(super) struct TargetTransitionOutcome {
 }
 
 impl Service {
-    pub(super) fn check_cached_model(&self, instance_id: &str, model: &str) -> Result<(), RequestOutcome> {
-        let Some(catalog) = self
-            .catalog
-            .instance(instance_id)
-            .and_then(|c| c.model_catalog.as_ref())
-        else {
+    /// Whether a thread in `cwd` on `instance_id` can take `model`, as far
+    /// as Lever has read the Models offered there.
+    pub(super) fn check_cached_model(&self, instance_id: &str, cwd: &str, model: &str) -> Result<(), RequestOutcome> {
+        let Some(catalog) = self.model_catalog(instance_id, &self.models_dir(instance_id, Some(cwd))) else {
             return Ok(());
         };
         if !catalog.supported {
@@ -1753,9 +1830,7 @@ impl Service {
                 &format!("There is no mode {mode}."),
             ));
         }
-        if let Some(catalog) = instance_id
-            .and_then(|id| self.catalog.instance(id))
-            .and_then(|c| c.model_catalog.as_ref())
+        if let Some(catalog) = instance_id.and_then(|id| self.home_catalog(id))
             && !catalog.modes.is_empty()
             && !catalog.modes.iter().any(|m| m == mode)
         {

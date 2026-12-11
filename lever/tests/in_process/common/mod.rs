@@ -12,6 +12,20 @@ mod temp_dir;
 
 pub(crate) use temp_dir::TempDir;
 
+/// The working directory Lever reads an instance's Models for when no
+/// thread names another: the person's home.
+pub(crate) fn home_dir() -> String {
+    std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.is_empty() && std::path::Path::new(h).is_absolute())
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .and_then(|p| p.to_str().map(str::to_string))
+        })
+        .unwrap_or_else(|| "/".to_string())
+}
+
 #[test]
 fn no_test_here_starts_a_process_of_its_own() {
     let starts_one = [

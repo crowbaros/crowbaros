@@ -288,9 +288,17 @@ impl Service {
             ClientRequest::StopAll => self.handle_stop_all(log),
             ClientRequest::Models {
                 instance,
+                cwd,
                 refresh,
                 include_hidden,
-            } => self.handle_models(peer_id, instance.as_deref(), refresh, include_hidden, log),
+            } => self.handle_models(
+                peer_id,
+                instance.as_deref(),
+                cwd.as_deref(),
+                refresh,
+                include_hidden,
+                log,
+            ),
             ClientRequest::SetFreeModels { instance, enabled } => {
                 self.handle_set_free_models(instance.as_deref(), enabled, log)
             }

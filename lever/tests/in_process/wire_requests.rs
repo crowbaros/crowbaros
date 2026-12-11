@@ -184,6 +184,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::Models {
             instance: None,
+            cwd: None,
             refresh: false,
             include_hidden: false,
         },

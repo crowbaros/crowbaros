@@ -23,7 +23,7 @@ impl Service {
             HarnessEvent::SteerAnswered { steer, taken } => self.steer_answered(steer, taken, log),
             HarnessEvent::Initialized => self.on_initialized(key, log),
             HarnessEvent::InitializeFailed { message } => self.on_initialize_failed(key, &message, log),
-            HarnessEvent::ModelsProbed(result) => self.on_models_probed(key, result, log),
+            HarnessEvent::ModelsProbed { cwd, result } => self.on_models_probed(key, &cwd, result, log),
             HarnessEvent::SessionReady {
                 thread_id,
                 session_id,
@@ -231,11 +231,11 @@ impl Service {
             }
             HarnessKey::Probe(inst_id) => {
                 let inst_id = inst_id.clone();
-                let (needs_probe, effort_models) = self.catalog.take_probe_wants(&inst_id);
-                if needs_probe && let Some(harness) = self.probe_harness_mut(&inst_id) {
-                    harness.probe_models(&default_cwd());
-                }
+                let (dirs, effort_models) = self.catalog.take_probe_wants(&inst_id, &default_cwd());
                 if let Some(harness) = self.probe_harness_mut(&inst_id) {
+                    for dir in dirs {
+                        harness.probe_models(&dir);
+                    }
                     for model in effort_models {
                         harness.probe_efforts(&default_cwd(), &model);
                     }
@@ -263,11 +263,18 @@ impl Service {
         effects
     }
 
-    fn on_models_probed(&mut self, key: &HarnessKey, result: Result<ModelCatalog, String>, log: &mut Log) -> Effects {
+    fn on_models_probed(
+        &mut self,
+        key: &HarnessKey,
+        dir: &str,
+        result: Result<ModelCatalog, String>,
+        log: &mut Log,
+    ) -> Effects {
         let mut effects = Effects::default();
         let Some(instance_id) = self.slot_instance_id(key) else {
             return effects;
         };
+        let home = dir == default_cwd();
         if self.harnesses.is_env_stale(key) || self.any_free_models_stale_for(&instance_id) {
             let msg = "Lever is restarting the harness after its settings changed; try again when active turns finish.";
             self.catalog
@@ -276,10 +283,12 @@ impl Service {
         }
         match result {
             Ok(catalog) => {
-                self.record_catalog_choice(&instance_id, &catalog, log);
+                if home {
+                    self.record_catalog_choice(&instance_id, &catalog, log);
+                }
                 let free = self.free_hosted_models_for(&instance_id);
                 let steering = self.catalog.steering(&instance_id);
-                let waiters = self.catalog.take_models_waiters(&instance_id);
+                let waiters = self.catalog.take_models_waiters(&instance_id, dir);
                 for (peer_id, include_hidden) in waiters {
                     let models = self.customized_models_for(&instance_id, &catalog, include_hidden);
                     effects.replies.push(PeerReply {
@@ -288,7 +297,7 @@ impl Service {
                         subscribe: None,
                     });
                 }
-                for item in self.catalog.take_set_models_waiting_on_models(&instance_id) {
+                for item in self.catalog.take_set_models_waiting_on_models(&instance_id, dir) {
                     let outcome = self.finish_set_model_with_catalog(
                         &instance_id,
                         &item.thread_id,
@@ -306,8 +315,10 @@ impl Service {
                         });
                     }
                 }
-                self.catalog.note_offer_read(&instance_id);
-                self.apply_model_catalog(&instance_id, catalog, true, log, &mut effects);
+                if home {
+                    self.catalog.note_offer_read(&instance_id);
+                }
+                self.apply_model_catalog(&instance_id, dir, catalog, true, log, &mut effects);
             }
             Err(msg) => {
                 self.catalog
@@ -346,7 +357,8 @@ impl Service {
             && !slot_stale
             && let Some(ref inst_id) = instance_id
         {
-            self.apply_model_catalog(inst_id, cat, false, log, &mut effects);
+            let dir = self.thread_models_dir(thread_id, inst_id);
+            self.apply_model_catalog(inst_id, &dir, cat, false, log, &mut effects);
         }
         let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
         if self.session_owned_or_loading_elsewhere(scope_instance, thread_id, session_id) {
@@ -664,16 +676,37 @@ impl Service {
                 modes: Vec::new(),
             };
             if let Some(inst_id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string())) {
-                self.apply_model_catalog(&inst_id, empty, true, log, &mut effects);
+                let dir = self.thread_models_dir(thread_id, &inst_id);
+                self.apply_model_catalog(&inst_id, &dir, empty, true, log, &mut effects);
             }
             NO_MODEL_MESSAGE.to_string()
         } else {
             message
         };
+        let never_began = no_models && self.thread_never_began(thread_id, turn);
         effects
             .broadcasts
             .extend(self.fail_turn(thread_id, turn, &display, log));
+        if never_began {
+            effects
+                .broadcasts
+                .extend(self.delete_record(thread_id, None, log).broadcasts);
+        }
         effects
+    }
+
+    /// Whether `turn` is the first of a thread that has no harness session
+    /// and nothing waiting behind it: a thread that never began, which a
+    /// turn that could not start leaves nothing of.
+    fn thread_never_began(&self, thread_id: &str, turn: u64) -> bool {
+        turn == 1
+            && !self.recorded().has_queued(thread_id)
+            && self
+                .recorded()
+                .meta(thread_id)
+                .ok()
+                .flatten()
+                .is_some_and(|meta| meta.harness_session_id.is_none() && meta.latest_turn.is_none_or(|t| t <= 1))
     }
 
     fn on_model_set(
@@ -689,7 +722,8 @@ impl Service {
         if let Some(cat) = catalog
             && let Some(ref inst_id) = instance_id
         {
-            self.apply_model_catalog(inst_id, cat, false, log, &mut effects);
+            let dir = self.thread_models_dir(thread_id, inst_id);
+            self.apply_model_catalog(inst_id, &dir, cat, false, log, &mut effects);
         }
         if let Some(t) = turn {
             let still_waiting = self
@@ -697,7 +731,7 @@ impl Service {
                 .working_turn(thread_id)
                 .is_some_and(|active| active.turn == t && matches!(active.dispatch, TurnDispatch::WaitingForModel));
             if !still_waiting {
-                self.catalog.forget_unwatched_set_model(thread_id);
+                self.revert_stopped_model_switch(thread_id, t, model);
                 return effects;
             }
         }
@@ -755,6 +789,36 @@ impl Service {
         effects
     }
 
+    /// Sends a thread's session back to the Model its stopped turn found it
+    /// on, when the turn's change of Model lands after the stop: the harness
+    /// keeps the Model with the session, and a session loaded again would
+    /// otherwise give the thread a Model the person never chose for it.
+    fn revert_stopped_model_switch(&mut self, thread_id: &str, turn: u64, model: &str) {
+        let Some((instance_id, revert_to)) = self.catalog.forget_unwatched_set_model(thread_id) else {
+            return;
+        };
+        let saved = self
+            .recorded()
+            .meta(thread_id)
+            .ok()
+            .flatten()
+            .and_then(|meta| meta.model);
+        let Some(back_to) = saved.or(revert_to).filter(|back_to| back_to != model) else {
+            return;
+        };
+        let Some(session_id) = self
+            .thread_harness(thread_id)
+            .and_then(|h| h.session_for_thread(thread_id))
+            .map(str::to_string)
+        else {
+            return;
+        };
+        if let Some(harness) = self.thread_harness_mut(thread_id) {
+            harness.set_session_model(thread_id, Some(turn), &session_id, &back_to);
+        }
+        self.catalog.hold_for_set_model(instance_id, thread_id, back_to, None);
+    }
+
     fn on_model_set_failed(&mut self, thread_id: &str, turn: Option<u64>, message: &str, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
         if let Some(t) = turn {
@@ -765,7 +829,7 @@ impl Service {
             {
                 effects.broadcasts.extend(self.fail_turn(thread_id, t, message, log));
             } else {
-                self.catalog.forget_unwatched_set_model(thread_id);
+                let _ = self.catalog.forget_unwatched_set_model(thread_id);
             }
         } else if let Some(item) = self.catalog.take_set_model_on_session(thread_id)
             && let Some(peer_id) = item.peer_id
@@ -807,7 +871,8 @@ impl Service {
             && let Some(catalog) = catalog
             && let Some(ref inst_id) = instance_id
         {
-            self.apply_model_catalog(inst_id, catalog, false, log, &mut effects);
+            let dir = self.thread_models_dir(thread_id, inst_id);
+            self.apply_model_catalog(inst_id, &dir, catalog, false, log, &mut effects);
         }
         if !slot_stale
             && let Some(ref inst_id) = instance_id

@@ -882,9 +882,11 @@ def mpv_defaults_ready(out):
 
 
 def opencode_and_tools_installed(out):
-    """Whether OpenCode (at the pinned version), ripgrep, and git are on PATH."""
+    """Whether OpenCode (at the pinned version), ripgrep, and git are on PATH,
+    and OpenCode's MIT license ships beside it."""
     lines = labelled(out)
     return (only(lines, "opencode-path") == "/usr/local/bin/opencode"
+            and only(lines, "opencode-license") == "MIT License"
             and rootfs.CFG["opencode_version"] in (only(lines, "opencode-version") or "")
             and bool(only(lines, "rg-path"))
             and bool(only(lines, "git-path")))
@@ -904,20 +906,24 @@ def foot_pipe_bindings_ready(out):
 def opencode_stub_turn_ok(out):
     """Whether the OpenCode + stub Model boot check saw:
     - no OpenCode running while Lever is idle before and after,
-    - a message refused before a Model is available,
+    - a message refused before a Model is available, leaving no thread,
     - `crowbar-agent models` listing both stub Models,
     - a message answered on the default stub Model,
     - switching the thread's Model, and the thread, in Ask first, asking
       before its shell command runs, with the exact command,
+    - OpenCode running while that turn waits on its request,
     - the request answered once from another `crowbar-agent`, and the command
       then run as the person,
     - the person's OpenCode config file untouched by Lever."""
     lines = labelled(out)
     person = only(lines, "person") or ""
+    working = (only(lines, "opencode-working") or "").split()
     return (bool(person)
+            and len(working) == 2 and working[0].isdigit() and int(working[0]) >= 1
             and only(lines, "idle-before") == "none"
             and only(lines, "refused-rc") == "1"
             and "No Model is available" in (only(lines, "refused-err") or "")
+            and only(lines, "refused-threads") == "0"
             and only(lines, "models-rc") == "0"
             and "stub/stub-1" in " ".join(lines.get("models-out", []))
             and "stub/stub-2" in " ".join(lines.get("models-out", []))
@@ -1807,8 +1813,9 @@ CHECKS = [
      "test -f /etc/mpv/mpv.conf && echo 'conf yes' || echo 'conf no'; "
      "ldd /usr/bin/mpv",
      lambda out: mpv_defaults_ready(out)),
-    ("OpenCode, ripgrep, and git are on PATH",
+    ("OpenCode, ripgrep, and git are on PATH, and OpenCode's license ships with it",
      "echo \"opencode-path $(command -v opencode)\"; "
+     "echo \"opencode-license $(head -n 1 /usr/share/licenses/opencode/LICENSE)\"; "
      "echo \"opencode-version $(opencode --version)\"; "
      "echo \"rg-path $(command -v rg)\"; "
      "echo \"git-path $(command -v git)\"",

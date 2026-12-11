@@ -459,6 +459,7 @@ impl LeverBackend for LiveLeverBackend {
     fn models(&self, instance: &str, refresh: bool, include_hidden: bool) -> Result<Offer, BackendError> {
         match self.request(&ClientRequest::Models {
             instance: Some(instance.to_string()),
+            cwd: None,
             refresh,
             include_hidden,
         })? {

@@ -39,7 +39,7 @@ impl AcpHarness {
                 });
             }
             PendingRpc::Initialize => self.on_initialize_result(result, events),
-            PendingRpc::ProbeModels => self.on_probe_models_result(result, events),
+            PendingRpc::ProbeModels { cwd } => self.on_probe_models_result(cwd, result, events),
             PendingRpc::CloseProbe => {}
             PendingRpc::NewSession {
                 thread_id,
@@ -103,18 +103,19 @@ impl AcpHarness {
             PendingRpc::Initialize => events.push(HarnessEvent::InitializeFailed {
                 message: self.redact_for_thread(None, &raw_msg),
             }),
-            PendingRpc::ProbeModels => {
-                self.probing_models = false;
-                if no_models {
-                    events.push(HarnessEvent::ModelsProbed(Ok(ModelCatalog {
+            PendingRpc::ProbeModels { cwd } => {
+                self.probing_models.remove(&cwd);
+                let result = if no_models {
+                    Ok(ModelCatalog {
                         supported: true,
                         models: Vec::new(),
                         default_model: None,
                         modes: Vec::new(),
-                    })));
+                    })
                 } else {
-                    events.push(HarnessEvent::ModelsProbed(Err(self.redact_for_thread(None, &raw_msg))));
-                }
+                    Err(self.redact_for_thread(None, &raw_msg))
+                };
+                events.push(HarnessEvent::ModelsProbed { cwd, result });
             }
             PendingRpc::CloseProbe => {}
             PendingRpc::NewSession {
@@ -249,8 +250,8 @@ impl AcpHarness {
         }
     }
 
-    fn on_probe_models_result(&mut self, result: Value, events: &mut Vec<HarnessEvent>) {
-        self.probing_models = false;
+    fn on_probe_models_result(&mut self, cwd: String, result: Value, events: &mut Vec<HarnessEvent>) {
+        self.probing_models.remove(&cwd);
         match serde_json::from_value::<NewSessionResponse>(result) {
             Ok(resp) => {
                 let extracted = resp
@@ -290,12 +291,16 @@ impl AcpHarness {
                         .map_or_default(|(selector, _)| selector.options)),
                 });
                 self.close_probe(resp.session_id);
-                events.push(HarnessEvent::ModelsProbed(Ok(catalog)));
+                events.push(HarnessEvent::ModelsProbed {
+                    cwd,
+                    result: Ok(catalog),
+                });
                 events.extend(efforts);
             }
-            Err(_) => events.push(HarnessEvent::ModelsProbed(Err(
-                "The harness returned an invalid session response.".to_string(),
-            ))),
+            Err(_) => events.push(HarnessEvent::ModelsProbed {
+                cwd,
+                result: Err("The harness returned an invalid session response.".to_string()),
+            }),
         }
     }
 

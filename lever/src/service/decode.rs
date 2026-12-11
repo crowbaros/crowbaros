@@ -215,6 +215,14 @@ fn optional_filled(value: &Value, field: &str, message: &str) -> Decoded<Option<
     }
 }
 
+fn optional_absolute(value: &Value, field: &str) -> Decoded<Option<String>> {
+    match value.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if Path::new(s).is_absolute() => Ok(Some(s.clone())),
+        _ => refused(&format!("Expected {field} to be an absolute path.")),
+    }
+}
+
 fn optional_bool(value: &Value, field: &str, message: &str) -> Decoded<bool> {
     match value.get(field) {
         None | Some(Value::Null) => Ok(false),
@@ -432,6 +440,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             let include_hidden = optional_bool(value, "include_hidden", "Expected include_hidden to be a boolean.")?;
             ClientRequest::Models {
                 instance: optional_filled(value, "instance", INSTANCE_OR_NULL)?,
+                cwd: optional_absolute(value, "cwd")?,
                 refresh,
                 include_hidden,
             }
@@ -708,11 +717,7 @@ fn send(value: &Value) -> Decoded<SendRequest> {
         Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
         _ => return refused("Expected thread to be a string or null."),
     };
-    let cwd = match value.get("cwd") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) if Path::new(s).is_absolute() => Some(s.clone()),
-        _ => return refused("Expected cwd to be an absolute path."),
-    };
+    let cwd = optional_absolute(value, "cwd")?;
     let instance = optional_filled(value, "instance", INSTANCE_OR_NULL)?;
     let model = optional_filled(value, "model", "Expected model to be a non-empty string or null.")?;
     let mode = match value.get("mode") {
@@ -1010,11 +1015,13 @@ mod tests {
             ClientRequest::ListDirs { path: None },
             ClientRequest::Models {
                 instance: some("opencode"),
+                cwd: some("/tmp/project"),
                 refresh: true,
                 include_hidden: true,
             },
             ClientRequest::Models {
                 instance: None,
+                cwd: None,
                 refresh: false,
                 include_hidden: false,
             },

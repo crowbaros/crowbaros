@@ -15,7 +15,7 @@ use crowbar_protocol::lever::{
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Error, ErrorKind, IsTerminal, Result, Write, stderr};
 
-fn current_cwd() -> Option<String> {
+pub(crate) fn current_cwd() -> Option<String> {
     std::env::current_dir()
         .ok()
         .filter(|p| p.is_absolute())

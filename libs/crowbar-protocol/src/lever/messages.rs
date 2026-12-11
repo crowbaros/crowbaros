@@ -144,6 +144,10 @@ pub enum ClientRequest {
     Models {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instance: Option<String>,
+        /// The working directory whose Models are wanted; the person's home
+        /// when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         refresh: bool,
         #[serde(default, skip_serializing_if = "is_false")]
