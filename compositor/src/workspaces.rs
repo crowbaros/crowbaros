@@ -58,16 +58,26 @@ impl State {
             return;
         }
         let mut moved = false;
-        for member in self.window_family(surface) {
-            let goes = member == surface
-                || (!self.is_shell_window(member) && (!agent || self.belongs_to_thread(member, thread.as_deref())));
-            if goes {
-                moved |= self.move_one_to_workspace(member, workspace, agent);
-            }
+        for member in self.moving_with(surface, workspace) {
+            moved |= self.move_one_to_workspace(member, workspace, agent);
         }
         if moved {
             self.workspace_changed();
         }
+    }
+
+    /// The windows that go with a window moved to a workspace: itself, and
+    /// those of its family that may go there.
+    pub(crate) fn moving_with(&self, surface: SurfaceId, workspace: u32) -> Vec<SurfaceId> {
+        let agent = crate::agent_workspaces::is_agent_workspace(workspace);
+        let thread = self.window_thread(surface);
+        self.window_family(surface)
+            .into_iter()
+            .filter(|member| {
+                *member == surface
+                    || (!self.is_shell_window(*member) && (!agent || self.belongs_to_thread(*member, thread)))
+            })
+            .collect()
     }
 
     fn is_shell_window(&self, surface: SurfaceId) -> bool {

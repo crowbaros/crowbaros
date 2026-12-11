@@ -276,7 +276,7 @@ impl State {
                         && keyboard.iter().any(|window| self.workspace_of(*window).is_some()))
             }
             Action::Move(window, workspace) => self
-                .window_family(window)
+                .moving_with(window, workspace)
                 .iter()
                 .any(|member| keyboard.contains(member) && self.workspace_of(*member) != Some(workspace)),
             Action::Focus(window) => self.keyboard_focus_surface().map(|focus| self.root_of(focus)) != Some(window),

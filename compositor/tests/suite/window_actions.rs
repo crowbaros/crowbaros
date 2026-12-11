@@ -800,3 +800,34 @@ fn a_thread_never_moves_the_dialog_of_the_window_the_person_types_in() {
     assert!(window(&mut person, "editor").focused, "the keyboard moved");
     compositor.key(KEY_A, false);
 }
+
+/// A window of the shell's stays where it is when an app's dialog over it
+/// moves, so the move takes no keys from the person typing there.
+#[test]
+fn a_thread_may_move_an_apps_dialog_off_the_shells_window_the_person_types_in() {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_typing_quiet(QUIET));
+    let mut shell = compositor.shell();
+    let panel = shell
+        .open_toplevel("panel", "test.panel", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = super::xdg_foreign::export(&mut shell, &panel);
+    let mut portal = compositor.app();
+    let imported = super::xdg_foreign::import(&mut portal, &handle);
+    super::xdg_foreign::open_dialog(&mut portal, imported, "picker", (200, 100));
+    let mut lever = compositor.lever_wayland();
+    let socket = lever.create_thread_socket("t-1").unwrap();
+    let mut thread = WindowsClient::connect(&socket.path).unwrap();
+    let mut person = person(&compositor);
+    let picker_id = id_of(&mut person, "picker");
+    let rects = compositor.with(|state| state.window_rects());
+    let panel_rect = rects[0];
+    compositor.click(panel_rect.x + 5, panel_rect.y + 5);
+
+    compositor.key(KEY_A, true);
+    assert!(compositor.with(|state| state.person_is_typing()));
+    assert_eq!(thread.move_window(&picker_id, 2).unwrap(), Answer::Done);
+    compositor.key(KEY_A, false);
+    assert_eq!(compositor.with(|state| state.window_rects()).len(), 1);
+    assert!(shell.roundtrip().is_ok());
+}
