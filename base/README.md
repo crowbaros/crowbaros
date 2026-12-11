@@ -584,9 +584,13 @@ asks.
   CrowbarOS sets. So settings come from ours alone.
 
 GTK 3 does not follow the portal's colour scheme, so the picker draws by GTK's
-own dark preference. Saving an appearance in Studio Settings writes it to the
-person's `gtk-3.0/settings.ini` and `gtk-4.0/settings.ini`: dark for Dark and
-Studio mode, light for Light and Warm Paper.
+own dark preference, `gtk-application-prefer-dark-theme`. Base's
+`/etc/gtk-3.0/settings.ini` sets it dark, as nothing saved is Nullkeel Dark.
+Each save of an appearance, from Studio Settings or the shell's theme switcher,
+writes it to the person's `gtk-3.0/settings.ini`: dark for Dark and Studio
+mode, light for Light and Warm Paper. A `settings.ini` that is a link, or not
+UTF-8, is the person's own and is left as it is. GTK reads the file when it
+starts, so a change reaches the picker when GTK's backend next starts.
 
 The picker is GTK's own window. To attach it to the window of the app that
 asked, GTK's backend uses `xdg-foreign`, which Fulcrum offers: a dialog with a

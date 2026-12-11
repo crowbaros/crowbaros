@@ -88,9 +88,8 @@ pub fn render_gtk_css(active: &ActiveTheme) -> String {
 const GTK_SETTINGS_GROUP: &str = "[Settings]";
 const GTK_PREFER_DARK_KEY: &str = "gtk-application-prefer-dark-theme";
 
-/// Render `<xdg_config>/gtk-3.0/settings.ini` and `<xdg_config>/gtk-4.0/settings.ini` from the
-/// person's `existing` file, setting GTK's dark preference to `prefer_dark` and keeping every
-/// other line as it was.
+/// Render `<xdg_config>/gtk-3.0/settings.ini` from the person's `existing` file, setting GTK's
+/// dark preference to `prefer_dark` and keeping every other line as it was.
 pub fn render_gtk_settings(existing: &str, prefer_dark: bool) -> String {
     let setting = format!("{GTK_PREFER_DARK_KEY}={prefer_dark}");
     let mut out: Vec<String> = Vec::new();

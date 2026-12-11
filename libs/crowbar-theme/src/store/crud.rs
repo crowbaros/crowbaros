@@ -10,6 +10,7 @@ use crate::{
 };
 use std::{
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -123,8 +124,8 @@ impl ThemeStore {
             if !config.exists() {
                 atomic_write(&config, b"@import url(\"colors.css\");\n")?;
             }
-            self.write_gtk_settings(version, active.studio || active.appearance.is_dark())?;
         }
+        self.write_gtk_settings(active.studio || active.appearance.is_dark())?;
         Ok(active)
     }
 
@@ -211,14 +212,24 @@ impl ThemeStore {
 }
 
 impl ThemeStore {
-    fn write_gtk_settings(&self, version: &str, prefer_dark: bool) -> Result<(), String> {
-        let path = self.xdg_config_dir.join(version).join("settings.ini");
-        let existing = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+    fn write_gtk_settings(&self, prefer_dark: bool) -> Result<(), String> {
+        let path = self.xdg_config_dir.join("gtk-3.0/settings.ini");
+        let existing = match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.file_type().is_file() => return Ok(()),
+            Ok(_) => match fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(e) if e.kind() == ErrorKind::InvalidData => return Ok(()),
+                Err(e) => return Err(format!("Failed to read '{}': {e}", path.display())),
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
             Err(e) => return Err(format!("Failed to read '{}': {e}", path.display())),
         };
-        atomic_write(&path, render_gtk_settings(&existing, prefer_dark).as_bytes())
+        crowbar_fs::write_atomic_preserving_mode(
+            &path,
+            render_gtk_settings(&existing, prefer_dark).as_bytes(),
+            crowbar_fs::WriteOptions::private().with_refuse_symlink_ancestors(true),
+        )
+        .map_err(|e| format!("Failed to write '{}': {e}", path.display()))
     }
 }
 

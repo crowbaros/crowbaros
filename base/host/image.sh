@@ -135,6 +135,7 @@ PERSON_HOME=$(chroot "$R" getent passwd "$PERSON" | cut -d: -f6)
 test -n "$PERSON_HOME"
 printf 'Match User %s\n    SetEnv XDG_RUNTIME_DIR=/run/user/%s DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus PATH=%s/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin\n' \
   "$PERSON" "$PERSON_UID" "$PERSON_UID" "$PERSON_HOME" > "$R/etc/ssh/sshd_config.d/20-crowbaros-person.conf"
+install -D -m 644 "$DESKTOP/gtk-3.0-settings.ini" "$R/etc/gtk-3.0/settings.ini"
 install -D -m 644 "$DESKTOP/crowbaros-portals.conf" "$R/usr/share/xdg-desktop-portal/crowbaros-portals.conf"
 install -D -m 644 "$DESKTOP/crowbar.portal" "$R/usr/share/xdg-desktop-portal/portals/crowbar.portal"
 install -D -m 644 "$DESKTOP/org.freedesktop.impl.portal.desktop.crowbar.service" \

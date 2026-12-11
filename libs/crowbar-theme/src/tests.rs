@@ -3,6 +3,7 @@
 use super::*;
 use std::{
     fs,
+    os::unix::fs::PermissionsExt,
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -569,8 +570,12 @@ fn every_saved_theme_choice_stands_for_the_built_in_theme_it_names() {
     );
 }
 
-fn gtk_settings(fx: &TestFixture, version: &str) -> String {
-    fs::read_to_string(fx.store.xdg_config_dir().join(version).join("settings.ini")).unwrap()
+fn gtk_settings_path(fx: &TestFixture) -> PathBuf {
+    fx.store.xdg_config_dir().join("gtk-3.0/settings.ini")
+}
+
+fn gtk_settings(fx: &TestFixture) -> String {
+    fs::read_to_string(gtk_settings_path(fx)).unwrap()
 }
 
 #[test]
@@ -578,34 +583,28 @@ fn apply_theme_sets_gtk_dark_preference_from_the_appearance() {
     let fx = TestFixture::new("gtk-prefer-dark");
 
     fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
-    for ver in ["gtk-3.0", "gtk-4.0"] {
-        assert_eq!(
-            gtk_settings(&fx, ver),
-            "[Settings]\ngtk-application-prefer-dark-theme=true\n"
-        );
-    }
+    assert_eq!(
+        gtk_settings(&fx),
+        "[Settings]\ngtk-application-prefer-dark-theme=true\n"
+    );
 
     fx.store.apply_theme("nullkeel-light", None, Some(false)).unwrap();
-    for ver in ["gtk-3.0", "gtk-4.0"] {
-        assert_eq!(
-            gtk_settings(&fx, ver),
-            "[Settings]\ngtk-application-prefer-dark-theme=false\n"
-        );
-    }
+    assert_eq!(
+        gtk_settings(&fx),
+        "[Settings]\ngtk-application-prefer-dark-theme=false\n"
+    );
 
     fx.store.apply_theme("nullkeel-light", None, Some(true)).unwrap();
-    for ver in ["gtk-3.0", "gtk-4.0"] {
-        assert_eq!(
-            gtk_settings(&fx, ver),
-            "[Settings]\ngtk-application-prefer-dark-theme=true\n"
-        );
-    }
+    assert_eq!(
+        gtk_settings(&fx),
+        "[Settings]\ngtk-application-prefer-dark-theme=true\n"
+    );
 }
 
 #[test]
 fn apply_theme_keeps_the_persons_other_gtk_settings() {
     let fx = TestFixture::new("gtk-settings-kept");
-    let path = fx.store.xdg_config_dir().join("gtk-3.0/settings.ini");
+    let path = gtk_settings_path(&fx);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(
         &path,
@@ -613,10 +612,14 @@ fn apply_theme_keeps_the_persons_other_gtk_settings() {
     )
     .unwrap();
 
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
     fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
 
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
+    assert!(!fx.store.xdg_config_dir().join("gtk-4.0/settings.ini").exists());
     assert_eq!(
-        gtk_settings(&fx, "gtk-3.0"),
+        gtk_settings(&fx),
         "# mine\n[Settings]\ngtk-font-name=Inter 11\ngtk-application-prefer-dark-theme=true\n\n[Other]\nkey=value\n"
     );
 }
@@ -642,4 +645,29 @@ fn render_gtk_settings_adds_the_preference_where_it_is_missing() {
         ),
         "[Settings]\ngtk-application-prefer-dark-theme=false\n"
     );
+}
+
+#[test]
+fn apply_theme_leaves_a_linked_or_unreadable_gtk_settings_file_alone() {
+    let fx = TestFixture::new("gtk-settings-linked");
+    let path = gtk_settings_path(&fx);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let target = fx.root.join("dotfiles-settings.ini");
+    fs::write(&target, "[Settings]\ngtk-font-name=Inter 11\n").unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+
+    fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
+
+    assert!(fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        "[Settings]\ngtk-font-name=Inter 11\n"
+    );
+
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, b"[Settings]\ngtk-font-name=Caf\xe9 11\n").unwrap();
+
+    fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
+
+    assert_eq!(fs::read(&path).unwrap(), b"[Settings]\ngtk-font-name=Caf\xe9 11\n");
 }
