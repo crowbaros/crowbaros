@@ -10,6 +10,7 @@ pub(crate) const HEIGHT: i32 = 30;
 const BUTTON: i32 = 20;
 const PADDING: i32 = 10;
 const GAP: i32 = 8;
+pub(crate) const MIN_TILE_WIDTH: i32 = 32 + 4 * BUTTON + 3 * GAP + PADDING;
 const GRAB: i32 = FRAME_WIDTH + 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

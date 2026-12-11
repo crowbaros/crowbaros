@@ -140,6 +140,10 @@ desktop without that protocol, GPUI draws the window controls. Shell
 layers and popups never negotiate a frame. They keep their requested
 decoration mode so a client shadow cannot shrink the panel or popup.
 
+When leaving maximized mode, the compositor supplies the window’s floating
+size. GPUI uses its saved size only if the compositor sends none. The saved
+size can describe a tile that the window occupied before maximization.
+
 ### a11y-tree: Wayland root window bounds, disabled state, and test tree capture
 
 Upstream GPUI leaves `a11y_update_window_bounds` as a no-op on Wayland

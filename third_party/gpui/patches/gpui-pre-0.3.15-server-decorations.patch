@@ -2,6 +2,15 @@ diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayla
 index 75c969a..ecf34a5 100644
 --- a/gpui_linux/src/linux/wayland/window.rs
 +++ b/gpui_linux/src/linux/wayland/window.rs
+@@ -1178,7 +1178,7 @@
+                             state.resize_throttle = true;
+                         }
+                         if !configure.fullscreen && !configure.maximized {
+-                            configure.size = if got_unmaximized {
++                            configure.size = if got_unmaximized && configure.size.is_none() {
+                                 Some(state.window_bounds.size)
+                             } else {
+                                 compute_outer_size(state.inset(), configure.size, state.tiling)
 @@ -2238,12 +2238,10 @@ impl PlatformWindow for WaylandWindow {
                  update_window(state);
              }

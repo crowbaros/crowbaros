@@ -195,6 +195,12 @@ fn wayland_axis_frames_do_not_require_an_axis_source() {
 }
 
 #[test]
+fn restore_uses_saved_bounds_only_when_the_compositor_supplies_no_size() {
+    let window = source("gpui_linux/src/linux/wayland/window.rs");
+    assert!(window.contains("if got_unmaximized && configure.size.is_none()"));
+}
+
+#[test]
 fn only_a_toplevel_draws_its_own_frame_without_a_decoration_protocol() {
     let window = source("gpui_linux/src/linux/wayland/window.rs");
     let request = between(

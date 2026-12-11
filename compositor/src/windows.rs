@@ -36,6 +36,28 @@ pub(crate) enum NewWindowFocus {
 }
 
 impl State {
+    pub(crate) fn tiled_peers(&self, surface: SurfaceId) -> impl Iterator<Item = &crate::model::windows::Window> {
+        let workspace = self.workspace_of(surface);
+        let output = self.output_for_toplevel(surface);
+        self.window_stack().iter().filter(move |w| {
+            Some(w.workspace) == workspace
+                && matches!(w.mode, Mode::Left | Mode::Right)
+                && self.output_of_window(w.surface) == output
+        })
+    }
+
+    pub(crate) fn join_tile_split(&mut self, surface: SurfaceId) {
+        let split = self
+            .tiled_peers(surface)
+            .find(|w| w.surface != surface)
+            .map(|w| w.split);
+        if let Some(split) = split
+            && let Some(window) = self.window_mut(surface)
+        {
+            window.split = split;
+        }
+    }
+
     /// Where the surface with the given xdg role draws its window geometry's
     /// corner on the desktop: a window's location, or a popup's place next
     /// to its parent.

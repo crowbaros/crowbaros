@@ -14,20 +14,6 @@ use crate::{
 };
 
 impl State {
-    fn tiled_peers(&self, surface: SurfaceId) -> Vec<SurfaceId> {
-        let workspace = self.workspace_of(surface);
-        let output = self.output_for_toplevel(surface);
-        self.window_stack()
-            .iter()
-            .filter(|w| {
-                Some(w.workspace) == workspace
-                    && matches!(w.mode, Mode::Left | Mode::Right)
-                    && self.output_of_window(w.surface) == output
-            })
-            .map(|w| w.surface)
-            .collect()
-    }
-
     pub(crate) fn resize_split(&mut self, surface: SurfaceId, rect: crate::geometry::Rect, dx: i32) {
         use crate::model::scene::FRAME_WIDTH;
         let Some((area, _)) = self.toplevel_area(surface) else {
@@ -38,10 +24,14 @@ impl State {
         } else {
             rect.x - FRAME_WIDTH
         };
-        let peers = self.tiled_peers(surface);
-        let mut low = 2 * FRAME_WIDTH + 1;
-        let mut high = area.width - low;
+        let peers: Vec<_> = self.tiled_peers(surface).map(|w| w.surface).collect();
+        let minimum = (crate::model::frame::MIN_TILE_WIDTH + 2 * FRAME_WIDTH).min(area.width / 2);
+        let mut low = minimum;
+        let mut high = area.width - minimum;
         for &id in &peers {
+            if self.is_minimized(id) {
+                continue;
+            }
             let Some(xdg) = self.xdg_surface(id) else { continue };
             let min = xdg.toplevel.min_size.0.max(1).saturating_add(2 * FRAME_WIDTH);
             let max = match xdg.toplevel.max_size.0 {
@@ -56,13 +46,16 @@ impl State {
                 high = high.min(area.width - min);
             }
         }
-        if high < low {
-            return;
+        if high <= low {
+            (low, high) = (minimum, area.width - minimum);
         }
         let split = (start - area.x + dx).clamp(low, high);
         for id in peers {
             let Some(w) = self.window_mut(id) else { continue };
             w.split = Some((split, area.width));
+            if w.minimized {
+                continue;
+            }
             let mode = w.mode;
             let Some(next) = self.toplevel_mode_rect(id, mode) else {
                 continue;
@@ -83,15 +76,7 @@ impl State {
             return;
         }
         if matches!(mode, Mode::Left | Mode::Right) {
-            let peers = self.tiled_peers(surface);
-            let split = self
-                .window_stack()
-                .iter()
-                .find(|w| peers.contains(&w.surface))
-                .and_then(|w| w.split);
-            if let Some(w) = self.window_mut(surface) {
-                w.split = split;
-            }
+            self.join_tile_split(surface);
         }
         let target = self.toplevel_mode_rect(surface, mode);
         let current = self

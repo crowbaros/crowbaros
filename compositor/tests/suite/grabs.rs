@@ -407,6 +407,95 @@ fn dragging_the_tile_seam_resizes_both_clients_and_keeps_them_tiled() {
 }
 
 #[test]
+fn restoring_after_tile_then_maximize_requests_the_original_floating_size() {
+    let compositor = Compositor::start();
+    let (mut client, win) = window(&compositor);
+    for (x, y, expected) in [(200, 33, (636, 766)), (562, 17, (1276, 766)), (1230, 17, (200, 100))] {
+        compositor.click(x, y);
+        let (width, height, _) = last_configure(&mut client, &win);
+        assert_eq!((width, height), expected);
+        client.redraw(&win, (1, 1), COLOUR).unwrap();
+    }
+    assert_eq!(rect(&compositor), Rect::new(48, 48, 200, 100));
+}
+
+fn drag_split(compositor: &Compositor, from: i32, to: i32) {
+    compositor.pointer(from, 200);
+    button(compositor, BTN_LEFT, true);
+    compositor.pointer(to, 200);
+    button(compositor, BTN_LEFT, false);
+}
+
+#[test]
+fn the_split_moves_when_native_minimums_conflict_and_ignores_minimized_constraints() {
+    let compositor = Compositor::start();
+    let (mut left, a) = window(&compositor);
+    compositor.click(200, 33);
+    left.request(
+        a.toplevel,
+        xdg_toplevel::Request::SetMinSize {
+            width: 800,
+            height: 640,
+        },
+    )
+    .unwrap();
+    assert_eq!(last_configure(&mut left, &a).0, 636);
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    let (mut right, b) = window(&compositor);
+    compositor.click(100, 100);
+    compositor.chord(&[KEY_SUPER, 106]);
+    right
+        .request(
+            b.toplevel,
+            xdg_toplevel::Request::SetMinSize {
+                width: 780,
+                height: 500,
+            },
+        )
+        .unwrap();
+    assert_eq!(last_configure(&mut right, &b).0, 636);
+    right.redraw(&b, (1, 1), COLOUR).unwrap();
+    drag_split(&compositor, 640, 720);
+    assert_eq!(last_configure(&mut left, &a).0, 716);
+    assert_eq!(last_configure(&mut right, &b).0, 556);
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    right.redraw(&b, (1, 1), COLOUR).unwrap();
+    right.request(b.toplevel, xdg_toplevel::Request::SetMinimized).unwrap();
+    right.roundtrip().unwrap();
+    drag_split(&compositor, 720, 750);
+    assert_eq!(last_configure(&mut left, &a).0, 800);
+}
+
+#[test]
+fn a_tile_moved_to_another_workspace_joins_its_existing_split() {
+    let compositor = Compositor::start();
+    let (mut right, b) = window(&compositor);
+    compositor.click(90, 80);
+    compositor.chord(&[KEY_SUPER, 106]);
+    assert_eq!(last_configure(&mut right, &b).0, 636);
+    right.redraw(&b, (1, 1), COLOUR).unwrap();
+    drag_split(&compositor, 640, 580);
+    assert_eq!(last_configure(&mut right, &b).0, 696);
+    right.redraw(&b, (1, 1), COLOUR).unwrap();
+    compositor.chord(&[KEY_SUPER, 3]);
+    let (mut left, a) = window(&compositor);
+    compositor.click(100, 100);
+    compositor.chord(&[KEY_SUPER, 105]);
+    assert_eq!(last_configure(&mut left, &a).0, 636);
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    drag_split(&compositor, 640, 730);
+    assert_eq!(last_configure(&mut left, &a).0, 726);
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    compositor.chord(&[KEY_SUPER, 42, 2]);
+    compositor.chord(&[KEY_SUPER, 2]);
+    assert_eq!(last_configure(&mut left, &a).0, 576);
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    let mut rects = compositor.with(|s| s.window_rects());
+    rects.sort_by_key(|r| r.x);
+    assert_eq!(rects, [Rect::new(2, 32, 576, 766), Rect::new(582, 32, 696, 766)]);
+}
+
+#[test]
 fn requesting_a_decoration_negotiates_one_server_frame_before_configure() {
     use fulcrum_wire::protocol::xdg_decoration_unstable_v1::{
         zxdg_decoration_manager_v1 as manager, zxdg_toplevel_decoration_v1 as decoration,
