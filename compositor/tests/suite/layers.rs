@@ -504,3 +504,45 @@ fn a_layer_that_maps_under_a_still_pointer_gets_the_pointer_and_its_click() {
         "the click missed the layer under the pointer"
     );
 }
+
+#[test]
+fn a_layer_that_unmaps_under_a_still_pointer_gives_the_pointer_to_what_is_below() {
+    use fulcrum_wire::{ObjectId, codec::Arg};
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    shell.listen_to_pointer().unwrap();
+    let wallpaper = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "test-wallpaper",
+                layer: BACKGROUND,
+                anchor: TOP | BOTTOM | LEFT | RIGHT,
+                size: (0, 0),
+                exclusive_zone: -1,
+                keyboard: 0,
+            },
+            0xff11_2233,
+        )
+        .unwrap();
+    let card = shell.open_layer(bar("test-card"), 0xff20_4060).unwrap();
+    compositor.pointer(600, 20);
+    let crossings = |client: &mut Client| -> Vec<(&'static str, u32)> {
+        client
+            .take_pointer_events()
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match (event.name, event.args.get(1)) {
+                ("enter" | "leave", Some(Arg::Object(Some(ObjectId(surface))))) => Some((event.name, *surface)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(crossings(&mut shell).last(), Some(&("enter", card.surface)));
+
+    shell.show(card.surface, None).unwrap();
+    assert_eq!(
+        crossings(&mut shell),
+        [("leave", card.surface), ("enter", wallpaper.surface)],
+        "the pointer stayed on a layer that unmapped"
+    );
+}

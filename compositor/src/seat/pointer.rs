@@ -110,13 +110,45 @@ impl State {
     /// Gives the pointer to what is under it when that changed with no
     /// motion: a surface mapped, unmapped, moved or was restacked there.
     pub(crate) fn pointer_follows_scene(&mut self) {
-        if self.ask_takes_pointer() || self.dragging() || self.grab.is_some() || self.seat.has_buttons_held() {
+        if self.ask_takes_pointer() {
+            if self.seat.pointer_focus().is_some() {
+                self.refresh_pointer_focus();
+            }
+            return;
+        }
+        if self.dragging() || self.grab.is_some() || self.seat.has_buttons_held() {
             return;
         }
         let (x, y) = self.pointer_at();
-        if self.surface_under(x, y) != self.seat.pointer_focus() {
-            self.refresh_pointer_focus();
+        let under = self.surface_under(x, y);
+        let old = self.seat.pointer_focus();
+        match (old, under) {
+            (Some((was, from)), Some((surface, origin))) if was == surface => {
+                if from != origin {
+                    self.pointer_surface_moved(surface, origin);
+                }
+            }
+            _ if old != under => self.refresh_pointer_focus(),
+            _ => {}
         }
+    }
+
+    fn pointer_surface_moved(&mut self, surface: SurfaceId, origin: (f64, f64)) {
+        self.seat.set_pointer_focus(Some((surface, origin)));
+        let Some(client_id) = self.surface(surface).map(|s| s.client) else {
+            return;
+        };
+        if !self.agent_input.client_has_human_pointer_focus(client_id, surface) {
+            return;
+        }
+        let (x, y) = self.pointer_at();
+        let time = self.start_time.elapsed().as_millis() as u32;
+        let (sx, sy) = (Fixed::from_f64(x - origin.0), Fixed::from_f64(y - origin.1));
+        self.send_pointer(surface, |_, _| wl_pointer::Event::Motion {
+            time,
+            surface_x: sx,
+            surface_y: sy,
+        });
     }
 
     /// Applies updated keyboard/pointer input settings live to all clients.

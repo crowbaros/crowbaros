@@ -34,6 +34,7 @@ impl State {
         if let Some(surface) = self.find_surface_mut(id) {
             surface.entered.clear();
         }
+        self.seat.clear_pointer_focus_if(id);
         self.forget_xdg(id);
         self.forget_layer(id);
         self.drop_focus_from(id);
