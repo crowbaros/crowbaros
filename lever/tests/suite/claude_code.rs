@@ -106,9 +106,13 @@ fn send_to(
 }
 
 fn read_log_entries(path: &Path) -> Vec<Value> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let complete = text.rfind('\n').map_or("", |end| &text[..end]);
-    complete
+    let bytes = std::fs::read(path).unwrap_or_default();
+    let complete = bytes
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(&[][..], |end| &bytes[..end]);
+    std::str::from_utf8(complete)
+        .unwrap()
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap())
@@ -119,7 +123,9 @@ fn read_log_entries(path: &Path) -> Vec<Value> {
 fn read_log_entries_leaves_out_a_last_line_still_being_written() {
     let dir = TempDir::new();
     let log_path = dir.0.join("stub.log");
-    std::fs::write(&log_path, "{\"event\":\"spawn\"}\n{\"event\":\"stdin\",\"ty").unwrap();
+    let mut torn = b"{\"event\":\"spawn\"}\n{\"event\":\"steer_queued\",\"text\":\"".to_vec();
+    torn.extend_from_slice(&"\u{e9}".as_bytes()[..1]);
+    std::fs::write(&log_path, torn).unwrap();
 
     let entries = read_log_entries(&log_path);
 
