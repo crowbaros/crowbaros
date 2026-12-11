@@ -128,9 +128,34 @@ impl State {
                     self.pointer_surface_moved(surface, origin);
                 }
             }
+            _ if old != under && self.agent_holds_pointer_of(under) => self.pointer_focus_moves_quietly(old, under),
             _ if old != under => self.refresh_pointer_focus(),
             _ => {}
         }
+    }
+
+    fn agent_holds_pointer_of(&self, under: Option<(SurfaceId, (f64, f64))>) -> bool {
+        under
+            .and_then(|(surface, _)| self.surface(surface))
+            .and_then(|surface| self.agent_input.pointer_focus(surface.client))
+            .is_some_and(|(_, holder)| matches!(holder, crate::model::agent_input::FocusHolder::Agent(_)))
+    }
+
+    /// The person's pointer is on another surface, whose client an Agent's
+    /// pointer holds: the person's next click enters it again.
+    fn pointer_focus_moves_quietly(
+        &mut self,
+        old: Option<(SurfaceId, (f64, f64))>,
+        under: Option<(SurfaceId, (f64, f64))>,
+    ) {
+        self.reset_cursor();
+        if let Some((old_surface, _)) = old
+            && let Some(client_id) = self.surface(old_surface).map(|s| s.client)
+            && self.agent_input.client_has_human_pointer_focus(client_id, old_surface)
+        {
+            self.leave_client_pointer(client_id);
+        }
+        self.seat.set_pointer_focus(under);
     }
 
     fn pointer_surface_moved(&mut self, surface: SurfaceId, origin: (f64, f64)) {
