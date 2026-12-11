@@ -484,8 +484,12 @@ impl Service {
                 }
             }
         }
+        let had_unlocked = !unlocked_ids.is_empty();
         for id in unlocked_ids {
             self.resume_deferred_discovery_for(&id);
+        }
+        if changed || had_unlocked {
+            self.rearm_threads_for_runnable_instances();
         }
         self.instances.completed_gen = self.instances.completed_gen.max(batch.generation);
         let mut replies = Vec::new();
@@ -651,6 +655,7 @@ impl Service {
         if self.instances.dynamic_discovery {
             self.reconcile_discovery();
         }
+        self.rearm_threads_for_runnable_instances();
         self.sync_system_skills_if_changed(prev, &next, log);
 
         Effects {

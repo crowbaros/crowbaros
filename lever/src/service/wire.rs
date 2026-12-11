@@ -5,13 +5,13 @@ pub(super) use crate::channel::{Broadcast, Effects, EventFrame, PeerReply, Reply
 use crate::harness::{self, EffortOption, HarnessCommand, ModelCatalog};
 use crate::log::{Event, Log};
 use crate::store::{
-    ActRecord, NoteRecord, QueuedRecord, RequestRecord, SteerRecord, SubagentRecord, ThreadRecord, ThreadSummary,
-    TurnRecord,
+    ActRecord, NoteRecord, QueuedRecord, RequestRecord, SteerRecord, SubagentRecord, ThreadMoveRecord, ThreadRecord,
+    ThreadSummary, TurnRecord,
 };
 use crowbar_protocol::lever::{
     self as wire, ActWire, CommandInfo, DesktopContext, EffortInfo, ErrorCode, ModeInfo, ModelInfo, NoteWire, Offer,
-    QueuedWire, RequestAnswer, RequestWire, ResumedWire, ShareAudit, ShareRequestWire, SteerWire, SubagentEventWire,
-    SubagentMessage, SubagentWire, TurnWire,
+    PendingMoveWire, QueuedWire, RequestAnswer, RequestWire, ResumedWire, ShareAudit, ShareRequestWire, SteerWire,
+    SubagentEventWire, SubagentMessage, SubagentWire, ThreadMoveWire, TurnWire,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -135,9 +135,12 @@ pub(super) struct ThreadChange {
     pub(super) title: Option<String>,
     pub(super) cwd: Option<String>,
     pub(super) instance: Option<String>,
+    pub(super) session_instance: Option<String>,
+    pub(super) harness_name: Option<String>,
     pub(super) mode: Option<String>,
     pub(super) model: Option<String>,
     pub(super) effort: Option<Option<String>>,
+    pub(super) pending_move: Option<Option<PendingMoveWire>>,
     pub(super) unread: Option<bool>,
     pub(super) titling: Option<bool>,
 }
@@ -151,14 +154,26 @@ pub(super) fn thread_updated(thread_id: &str, change: ThreadChange) -> Broadcast
             title: change.title,
             cwd: change.cwd,
             instance: change.instance,
-            session_instance: None,
-            harness_name: None,
+            session_instance: change.session_instance,
+            harness_name: change.harness_name,
             mode: change.mode,
             model: change.model,
             effort: change.effort,
-            pending_move: None,
+            pending_move: change.pending_move,
             unread: change.unread,
             titling: change.titling,
+        }
+        .into(),
+    }
+}
+
+/// A `thread-moved` event, to whoever watches the thread.
+pub(super) fn thread_moved(thread_id: &str, moved: ThreadMoveWire) -> Broadcast {
+    Broadcast {
+        thread_id: thread_id.to_string(),
+        message: wire::Event::ThreadMoved {
+            thread: thread_id.to_string(),
+            moved,
         }
         .into(),
     }
@@ -380,13 +395,17 @@ pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String
     }
 }
 
-pub(super) fn resumed_reply(r: &ThreadRecord, harness_name: Option<String>) -> ReplyFrame {
+pub(super) fn resumed_reply(
+    r: &ThreadRecord,
+    harness_name: Option<String>,
+    pending_move: Option<PendingMoveWire>,
+) -> ReplyFrame {
     wire::Reply::Resumed(ResumedWire {
         thread: r.id.clone(),
         title: r.title.clone(),
         cwd: r.cwd.clone(),
         instance: r.harness_instance.clone(),
-        session_instance: None,
+        session_instance: r.session_instance.clone(),
         harness_name: harness_name.or_else(|| r.harness_name.clone()),
         started: r.started,
         updated: r.updated,
@@ -394,8 +413,8 @@ pub(super) fn resumed_reply(r: &ThreadRecord, harness_name: Option<String>) -> R
         mode: Some(r.mode.clone()),
         model: r.model.clone(),
         effort: r.effort.clone(),
-        pending_move: None,
-        moves: Vec::new(),
+        pending_move,
+        moves: r.moves.iter().map(ThreadMoveRecord::to_wire).collect(),
         turns: r.turns.iter().map(turn_wire).collect(),
     })
     .into()

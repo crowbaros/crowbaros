@@ -39,7 +39,9 @@ use super::wire::{
 use crate::log::Log;
 use crate::store::WaitRecord;
 use crate::sys::{self, PidFd, ProcessExitStatus};
-use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply, TurnOrigin, WaitMessage, WaitWire};
+use crowbar_protocol::lever::{
+    ErrorCode, Event as WireEvent, Reply as WireReply, TurnOrigin, TurnState, WaitMessage, WaitWire,
+};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -88,6 +90,71 @@ impl Service {
         match self.store.waits_stopped_threads() {
             Ok(threads) => self.later.stopped.extend(threads),
             Err(err) => store_failed(log, &err),
+        }
+    }
+
+    /// Clears any start retry backoff for pending waits belonging to `thread_id`.
+    pub(super) fn rearm_later_waits_for_thread(&mut self, thread_id: &str) {
+        let live = &self.later.live;
+        self.later
+            .start_retry
+            .retain(|id, _| live.get(id).is_none_or(|l| l.thread_id != thread_id));
+    }
+
+    /// Clears any start retry backoff for pending waits whose thread's target
+    /// harness instance is now runnable.
+    pub(super) fn rearm_later_waits_for_runnable_instances(&mut self) {
+        let ready_ids: Vec<String> = self
+            .later
+            .start_retry
+            .keys()
+            .filter(|id| {
+                self.later
+                    .live
+                    .get(*id)
+                    .is_some_and(|l| self.is_thread_instance_runnable(&l.thread_id))
+            })
+            .cloned()
+            .collect();
+        for id in ready_ids {
+            self.later.start_retry.remove(&id);
+        }
+    }
+
+    fn queued_drainable(&self, thread_id: &str) -> bool {
+        !self.recorded().archived(thread_id).unwrap_or(false)
+            && self.recorded().has_queued(thread_id)
+            && self
+                .recorded()
+                .latest_turn(thread_id)
+                .ok()
+                .flatten()
+                .is_none_or(|(_, state, _)| matches!(state, TurnState::Done | TurnState::Failed))
+    }
+
+    /// Re-arms pending waits and queued messages for `thread_id` once its
+    /// target harness instance is runnable.
+    pub(super) fn rearm_thread_for_runnable_instance(&mut self, thread_id: &str) {
+        if !self.is_thread_instance_runnable(thread_id) {
+            return;
+        }
+        self.rearm_later_waits_for_thread(thread_id);
+        if self.queued_drainable(thread_id) {
+            self.rearm_queued_for_thread(thread_id);
+        }
+    }
+
+    /// Re-arms pending waits and queued messages for every non-archived thread
+    /// whose target harness instance is now runnable.
+    pub(super) fn rearm_threads_for_runnable_instances(&mut self) {
+        self.rearm_later_waits_for_runnable_instances();
+        let Ok(threads) = self.recorded().threads() else {
+            return;
+        };
+        for thread in threads {
+            if !thread.archived && self.is_thread_instance_runnable(&thread.id) && self.queued_drainable(&thread.id) {
+                self.rearm_queued_for_thread(&thread.id);
+            }
         }
     }
 
@@ -252,10 +319,15 @@ impl Service {
         if self.later.live.values().any(|live| live.unsaved.is_some()) {
             take(START_RETRY);
         }
-        // Only waits in start_retry need a timer; other pending waits wake when their thread frees.
         for id in &self.later.pending {
             if let Some(at) = self.later.start_retry.get(id) {
                 take(at.saturating_duration_since(Instant::now()));
+            } else if let Some(live) = self.later.live.get(id)
+                && !self.later.stopped.contains(&live.thread_id)
+                && self.thread_free_for_wait(&live.thread_id)
+                && self.is_thread_instance_runnable(&live.thread_id)
+            {
+                take(Duration::ZERO);
             }
         }
         earliest
@@ -523,8 +595,10 @@ impl Service {
                 return None;
             }
         }
-        // Serialize one wait turn per thread and drop timer retry since freeing the thread wakes Lever.
-        if started_threads.contains(&record.thread_id) || !self.thread_free_for_wait(&record.thread_id) {
+        if started_threads.contains(&record.thread_id)
+            || !self.thread_free_for_wait(&record.thread_id)
+            || !self.is_thread_instance_runnable(&record.thread_id)
+        {
             self.later.start_retry.remove(id);
             return None;
         }

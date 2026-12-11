@@ -4,15 +4,16 @@ use super::share_ledger::ShareLedger;
 use super::shares::{AttachedShareImage, WaitingShare};
 use super::wire::{
     ACTIVITY, Broadcast, NOT_SENT_MESSAGE, PeerReply, TurnEnd, UNSAVED_MESSAGE, error_reply, refusal_about,
-    share_request_event, store_failed, subagent_event, to_wire, turn_ended, turn_failed, turn_shares_event, unix_now,
+    share_request_event, store_failed, subagent_event, thread_moved, to_wire, turn_ended, turn_failed,
+    turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::fulcrum::{self, DesktopContext};
 use crate::log::Log;
-use crate::store::{QueuedRecord, RequestRecord, StreamingPngRedactor, SubagentRecord, ThreadMeta};
+use crate::store::{NewThreadMove, QueuedRecord, RequestRecord, StreamingPngRedactor, SubagentRecord, ThreadMeta};
 use crowbar_protocol::lever::{
-    ActState, ErrorCode, Event as WireEvent, RequestState, ShareAudit, ShareRequestState, SubagentState, TurnOrigin,
-    TurnState,
+    ActState, ErrorCode, Event as WireEvent, HarnessKind, RequestState, ShareAudit, ShareRequestState, SubagentState,
+    TurnOrigin, TurnState,
 };
 use std::collections::{HashMap, HashSet, VecDeque, hash_map, hash_set};
 use std::time::{Duration, Instant};
@@ -54,6 +55,29 @@ pub(super) enum TurnDispatch {
     },
 }
 
+/// Cross-harness move metadata carried by a working turn until its new session
+/// is established and committed atomically.
+#[derive(Debug, Clone)]
+pub(super) struct PendingMoveCommit {
+    pub(super) from_instance: String,
+    pub(super) from_harness_name: String,
+    pub(super) from_kind: Option<HarnessKind>,
+    pub(super) from_accent: Option<String>,
+    pub(super) from_model: Option<String>,
+    pub(super) to_instance: String,
+    pub(super) to_harness_name: String,
+    pub(super) to_kind: Option<HarnessKind>,
+    pub(super) to_accent: Option<String>,
+    pub(super) to_model: Option<String>,
+    pub(super) old_session_id: Option<String>,
+    pub(super) old_continuation_key: Option<String>,
+    pub(super) mode_changed_to: Option<String>,
+    pub(super) shared_resume: bool,
+    pub(super) retried_fresh: bool,
+    pub(super) committed: bool,
+    pub(super) had_needs_history: bool,
+}
+
 pub(super) struct WorkingTurn {
     pub(super) turn: u64,
     pub(super) message: String,
@@ -70,6 +94,8 @@ pub(super) struct WorkingTurn {
     /// the harness has not yet acknowledged; cleared in SQLite only once the
     /// harness answers or finishes the prompt so an early crash retries it.
     pub(super) handoff_pending: bool,
+    /// Cross-harness move being committed with this turn, if any.
+    pub(super) move_commit: Option<PendingMoveCommit>,
     /// Fenced explicit Share content fetched from Fulcrum once on send (held
     /// in memory only — never persisted to SQLite).
     pub(super) share_prompt: Option<String>,
@@ -184,6 +210,7 @@ impl Wanted<'_> {
 }
 
 pub(super) struct DeleteTarget {
+    pub(super) instance_id: String,
     pub(super) session_id: String,
     pub(super) retired: bool,
 }
@@ -475,10 +502,6 @@ impl TurnTracker {
 
     pub(super) fn pending_delete_at_mut(&mut self, at: usize) -> &mut PendingDelete {
         &mut self.pending_deletes[at]
-    }
-
-    pub(super) fn pending_delete_mut(&mut self, at: usize) -> Option<&mut PendingDelete> {
-        self.pending_deletes.get_mut(at)
     }
 
     pub(super) fn pending_deletes_mut(&mut self) -> std::slice::IterMut<'_, PendingDelete> {
@@ -1559,9 +1582,42 @@ impl Service {
             "The turn failed before the capture finished.",
             "The turn failed before the action finished.",
         );
-        self.turns.take_working_turn(thread_id);
+        let active = self.turns.take_working_turn(thread_id);
         self.turns.forget_desktop_context(thread_id);
         self.drop_thread_capture_sessions(thread_id);
+        if let Some(active) = active
+            && let Some(mc) = active.move_commit
+        {
+            if !mc.committed {
+                let failed_move = NewThreadMove {
+                    turn_number: turn,
+                    from_instance: &mc.from_instance,
+                    from_harness_name: &mc.from_harness_name,
+                    from_kind: mc.from_kind,
+                    from_accent: mc.from_accent.as_deref(),
+                    from_model: mc.from_model.as_deref(),
+                    to_instance: &mc.to_instance,
+                    to_harness_name: &mc.to_harness_name,
+                    to_kind: mc.to_kind,
+                    to_accent: mc.to_accent.as_deref(),
+                    to_model: mc.to_model.as_deref(),
+                    mode_changed_to: mc.mode_changed_to.as_deref(),
+                    continued_session: false,
+                    failed: true,
+                    error: Some(message),
+                };
+                match self.record().upsert_thread_move(thread_id, &failed_move) {
+                    Ok(rec) => broadcasts.push(thread_moved(thread_id, rec.to_wire())),
+                    Err(err) => store_failed(log, &err),
+                }
+            } else if active.handoff_pending {
+                match self.record().mark_thread_move_failed(thread_id, turn, message) {
+                    Ok(Some(rec)) => broadcasts.push(thread_moved(thread_id, rec.to_wire())),
+                    Ok(None) => {}
+                    Err(err) => store_failed(log, &err),
+                }
+            }
+        }
         broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(message), log));
         self.refresh_idle_timers();
         broadcasts.push(Broadcast {
@@ -1755,6 +1811,7 @@ impl Service {
                 from_surface: false,
                 handoff_prompt: None,
                 handoff_pending: false,
+                move_commit: None,
                 share_prompt: None,
                 share_images: Vec::new(),
                 share_audits: Vec::new(),
@@ -1912,6 +1969,11 @@ impl Service {
             prompt: Some(prompt),
             snapshot: Some((seq, snapshot)),
         }
+    }
+
+    pub(super) fn rearm_queued_for_thread(&mut self, thread_id: &str) {
+        self.turns.clear_drain_stuck(thread_id);
+        self.turns.want_drain(thread_id.to_string());
     }
 
     pub(super) fn turn_for_update(&self, thread_id: &str) -> Option<u64> {

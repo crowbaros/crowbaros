@@ -107,16 +107,14 @@ impl Service {
                 "Stop this thread and wait for it to finish before deleting it.",
             );
         }
-        // Queue retired sessions before the current session (skipping ones owned elsewhere); finish_delete checkpoints each.
-        let instance_id = self.resolve_thread_instance(&meta);
-        let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
         let mut sessions: VecDeque<DeleteTarget> = VecDeque::new();
         match self.recorded().retired_sessions(thread) {
             Ok(retired) => {
-                for sid in retired {
-                    let owned_by_other = self.session_owned_by_other(scope_instance, thread, &sid);
-                    if !owned_by_other && !sessions.iter().any(|t| t.session_id == sid) {
+                for (inst_id, sid) in retired {
+                    let owned_by_other = self.session_owned_by_other(&inst_id, thread, &sid);
+                    if !owned_by_other && !sessions.iter().any(|t| t.instance_id == inst_id && t.session_id == sid) {
                         sessions.push_back(DeleteTarget {
+                            instance_id: inst_id,
                             session_id: sid,
                             retired: true,
                         });
@@ -128,73 +126,56 @@ impl Service {
                 return error_outcome(ErrorCode::StorageError, &e);
             }
         }
-        if let Some(session) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty()) {
-            let owned_by_other = self.session_owned_by_other(scope_instance, thread, session);
-            if !owned_by_other && !sessions.iter().any(|t| t.session_id == session) {
+        if let Some(session) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
+            && let Some(session_inst) = self.resolve_session_instance(&meta)
+        {
+            let owned_by_other = self.session_owned_by_other(&session_inst, thread, session);
+            if !owned_by_other
+                && !sessions
+                    .iter()
+                    .any(|t| t.instance_id == session_inst && t.session_id == session)
+            {
                 sessions.push_back(DeleteTarget {
+                    instance_id: session_inst,
                     session_id: session.to_string(),
                     retired: false,
                 });
             }
         }
         let ended_titles = self.end_title_runs_for(thread, log);
-        let mut outcome =
-            self.delete_sessions_then_record(peer_id, thread, &meta, instance_id.as_deref(), sessions, log);
-        // Emit title-run-ended broadcasts before thread-deleted.
+        let mut outcome = self.delete_sessions_then_record(peer_id, thread, sessions, log);
         let said = std::mem::replace(&mut outcome.broadcasts, ended_titles);
         outcome.broadcasts.extend(said);
         outcome
     }
 
-    /// Asks the thread's harness to delete its sessions, where it can, and
-    /// then deletes the thread's record.
+    /// Asks each harness instance that holds a session of `thread` to delete
+    /// its sessions, where it can, and then deletes the thread's record.
     fn delete_sessions_then_record(
         &mut self,
         peer_id: u64,
         thread: &str,
-        meta: &crate::store::ThreadMeta,
-        instance_id: Option<&str>,
         sessions: VecDeque<DeleteTarget>,
         log: &mut Log,
     ) -> RequestOutcome {
-        if !sessions.is_empty() {
-            let runnable = instance_id.filter(|id| {
-                self.resolve_runnable_instance(id, true, meta.harness_name.as_deref())
-                    .is_ok()
-            });
-            if let Some(inst_id) = runnable {
-                let thread_key = HarnessKey::Thread(thread.to_string());
-                let harness_key = if self.harnesses.holds(&thread_key) {
-                    thread_key
-                } else {
-                    HarnessKey::Probe(inst_id.to_string())
-                };
-                if let Err(e) = self.ensure_harness(harness_key.clone(), inst_id, log) {
-                    return error_outcome(ErrorCode::HarnessError, &e);
-                }
-                self.turns.push_pending_delete(PendingDelete {
-                    peer_id,
-                    thread: thread.into(),
-                    harness_key: harness_key.clone(),
-                    remaining: sessions,
-                    in_flight: None,
-                    warning: None,
-                });
-                let effects = self.dispatch_deletes_for(&harness_key, log);
-                // An unsupported deletion finishes synchronously; otherwise the peer waits.
-                return RequestOutcome {
-                    reply: effects.replies.into_iter().next().map(|r| r.message),
-                    subscribe: None,
-                    broadcasts: effects.broadcasts,
-                };
-            }
-            return self.delete_record(
-                thread,
-                Some("This thread's harness is off or removed; its session copy may remain."),
-                log,
-            );
+        if sessions.is_empty() {
+            return self.delete_record(thread, None, log);
         }
-        self.delete_record(thread, None, log)
+        let initial_key = HarnessKey::Thread(thread.to_string());
+        self.turns.push_pending_delete(PendingDelete {
+            peer_id,
+            thread: thread.into(),
+            harness_key: initial_key,
+            remaining: sessions,
+            in_flight: None,
+            warning: None,
+        });
+        let effects = self.advance_pending_delete(thread, log);
+        RequestOutcome {
+            reply: effects.replies.into_iter().next().map(|r| r.message),
+            subscribe: None,
+            broadcasts: effects.broadcasts,
+        }
     }
 
     fn delete_record(&mut self, thread: &str, warning: Option<&str>, log: &mut Log) -> RequestOutcome {
@@ -322,27 +303,31 @@ impl Service {
         let Some(i) = self.turns.pending_delete_position(thread) else {
             return Effects::default();
         };
-        let harness_key = self.turns.pending_delete_at(i).harness_key.clone();
         if result.is_ok() && warning.is_none() {
-            if let Some(deleted) = self.turns.pending_delete_at_mut(i).in_flight.take()
-                && let Err(err) = self.record().session_deleted(thread, &deleted.session_id)
-            {
-                store_failed(log, &err);
-                let pending = self.turns.remove_pending_delete(i);
-                self.refresh_idle_timers();
-                return Effects {
-                    broadcasts: Vec::new(),
-                    replies: vec![PeerReply {
-                        peer_id: pending.peer_id,
-                        message: refusal_about(error_reply(ErrorCode::StorageError, &err), thread),
-                        subscribe: None,
-                    }],
-                };
+            if let Some(deleted) = self.turns.pending_delete_at_mut(i).in_flight.take() {
+                let ck = self.continuation_key_for_instance(&deleted.instance_id);
+                if let Err(err) = self.record().session_deleted_for_instance(
+                    thread,
+                    &deleted.instance_id,
+                    &deleted.session_id,
+                    ck.as_deref(),
+                ) {
+                    store_failed(log, &err);
+                    let pending = self.turns.remove_pending_delete(i);
+                    self.refresh_idle_timers();
+                    return Effects {
+                        broadcasts: Vec::new(),
+                        replies: vec![PeerReply {
+                            peer_id: pending.peer_id,
+                            message: refusal_about(error_reply(ErrorCode::StorageError, &err), thread),
+                            subscribe: None,
+                        }],
+                    };
+                }
             }
-            if !self.turns.pending_delete_at(i).remaining.is_empty() {
-                return self.dispatch_deletes_for(&harness_key, log);
-            }
-        } else if result.is_err()
+            return self.advance_pending_delete(thread, log);
+        }
+        if result.is_err()
             && self
                 .turns
                 .pending_delete_at(i)
@@ -350,29 +335,14 @@ impl Service {
                 .as_ref()
                 .is_some_and(|t| t.retired)
         {
-            // Warn on retired-session delete errors instead of blocking delete; keep its row until delete_record so retries preserve the warning.
             let _ = self.turns.pending_delete_at_mut(i).in_flight.take();
             let _ = log.write(Event::Error, "could not delete a retired harness session");
-            self.turns.pending_delete_at_mut(i).warning =
-                Some("Could not delete an earlier session on the harness; its copy may remain.".to_string());
-            if !self.turns.pending_delete_at(i).remaining.is_empty() {
-                return self.dispatch_deletes_for(&harness_key, log);
+            let pending = self.turns.pending_delete_at_mut(i);
+            if pending.warning.is_none() {
+                pending.warning =
+                    Some("Could not delete an earlier session on the harness; its copy may remain.".to_string());
             }
-            let pending = self.turns.remove_pending_delete(i);
-            let outcome = self.delete_record(thread, pending.warning.as_deref(), log);
-            self.refresh_idle_timers();
-            return Effects {
-                broadcasts: outcome.broadcasts,
-                replies: outcome
-                    .reply
-                    .map(|reply| PeerReply {
-                        peer_id: pending.peer_id,
-                        message: refusal_about(reply, thread),
-                        subscribe: None,
-                    })
-                    .into_iter()
-                    .collect(),
-            };
+            return self.advance_pending_delete(thread, log);
         }
         let pending = self.turns.remove_pending_delete(i);
         let combined_warning = warning.or(pending.warning.as_deref());
@@ -395,65 +365,120 @@ impl Service {
         }
     }
 
+    fn advance_pending_delete(&mut self, thread: &str, log: &mut Log) -> Effects {
+        loop {
+            let Some(i) = self.turns.pending_delete_position(thread) else {
+                return Effects::default();
+            };
+            if self.turns.pending_delete_at(i).in_flight.is_some() {
+                return Effects::default();
+            }
+            let Some(target) = self.turns.pending_delete_at_mut(i).remaining.pop_front() else {
+                let pending = self.turns.remove_pending_delete(i);
+                let outcome = self.delete_record(thread, pending.warning.as_deref(), log);
+                self.refresh_idle_timers();
+                return Effects {
+                    broadcasts: outcome.broadcasts,
+                    replies: outcome
+                        .reply
+                        .map(|reply| PeerReply {
+                            peer_id: pending.peer_id,
+                            message: refusal_about(reply, thread),
+                            subscribe: None,
+                        })
+                        .into_iter()
+                        .collect(),
+                };
+            };
+            if self.session_owned_by_other(&target.instance_id, thread, &target.session_id) {
+                continue;
+            }
+            if self.resolve_runnable_instance(&target.instance_id, true, None).is_err() {
+                let msg = if target.retired {
+                    "An earlier harness instance is off or removed; its session copy may remain."
+                } else {
+                    "This thread's harness is off or removed; its session copy may remain."
+                };
+                let pending = self.turns.pending_delete_at_mut(i);
+                if pending.warning.is_none() {
+                    pending.warning = Some(msg.to_string());
+                }
+                continue;
+            }
+            let thread_key = HarnessKey::Thread(thread.to_string());
+            let harness_key = if self.harnesses.instance_of(&thread_key) == Some(target.instance_id.as_str()) {
+                thread_key
+            } else {
+                HarnessKey::Probe(target.instance_id.clone())
+            };
+            if let Err(err) = self.ensure_harness(harness_key.clone(), &target.instance_id, log) {
+                if target.retired {
+                    let _ = log.write(Event::Error, "could not start harness to delete a retired session");
+                    let pending = self.turns.pending_delete_at_mut(i);
+                    if pending.warning.is_none() {
+                        pending.warning = Some(
+                            "Could not delete an earlier session on the harness; its copy may remain.".to_string(),
+                        );
+                    }
+                    continue;
+                }
+                let pending = self.turns.remove_pending_delete(i);
+                self.refresh_idle_timers();
+                return Effects {
+                    broadcasts: Vec::new(),
+                    replies: vec![PeerReply {
+                        peer_id: pending.peer_id,
+                        message: refusal_about(error_reply(ErrorCode::HarnessError, &err), thread),
+                        subscribe: None,
+                    }],
+                };
+            }
+            self.turns.pending_delete_at_mut(i).harness_key = harness_key.clone();
+            let ready = self
+                .harnesses
+                .harness(&harness_key)
+                .is_some_and(crate::harness::Harness::is_initialized);
+            if !ready {
+                self.turns.pending_delete_at_mut(i).remaining.push_front(target);
+                return Effects::default();
+            }
+            let sid = target.session_id.clone();
+            self.turns.pending_delete_at_mut(i).in_flight = Some(target);
+            let sent = self
+                .harnesses
+                .harness_mut(&harness_key)
+                .is_some_and(|h| h.delete_session(thread, &sid));
+            if sent {
+                return Effects::default();
+            }
+            if let Some(idx) = self.turns.pending_delete_position(thread) {
+                let pending = self.turns.pending_delete_at_mut(idx);
+                pending.in_flight = None;
+                if pending.warning.is_none() {
+                    pending.warning =
+                        Some("The harness does not support session deletion; its copy may remain.".to_string());
+                }
+            }
+        }
+    }
+
     pub(super) fn dispatch_deletes_for(&mut self, key: &HarnessKey, log: &mut Log) -> Effects {
-        let mut unsupported = Vec::new();
-        let mut finished = Vec::new();
         let ready = self
             .harnesses
             .harness(key)
             .is_some_and(crate::harness::Harness::is_initialized);
-        let slot_instance = self
-            .harnesses
-            .instance_of(key)
-            .map_or_else(|| crate::settings::OPENCODE_INSTANCE_ID.to_string(), str::to_string);
-        if ready {
-            let mut to_send: Vec<(usize, String, String)> = Vec::new();
-            for (idx, pending) in self.turns.pending_deletes_mut().enumerate() {
-                if pending.harness_key != *key || pending.in_flight.is_some() {
-                    continue;
-                }
-                let mut dispatched = false;
-                while let Some(target) = pending.remaining.pop_front() {
-                    if self
-                        .harnesses
-                        .session_owned_by_other(&slot_instance, &pending.thread, &target.session_id)
-                    {
-                        continue;
-                    }
-                    let sid = target.session_id.clone();
-                    pending.in_flight = Some(target);
-                    to_send.push((idx, pending.thread.clone(), sid));
-                    dispatched = true;
-                    break;
-                }
-                if !dispatched && pending.remaining.is_empty() {
-                    finished.push(pending.thread.clone());
-                }
-            }
-            for (idx, thread, sid) in to_send {
-                let sent = self
-                    .harnesses
-                    .harness_mut(key)
-                    .is_some_and(|h| h.delete_session(&thread, &sid));
-                if !sent {
-                    if let Some(pending) = self.turns.pending_delete_mut(idx) {
-                        pending.in_flight = None;
-                    }
-                    unsupported.push(thread);
-                }
-            }
+        if !ready {
+            return Effects::default();
         }
+        let threads: Vec<String> = self
+            .turns
+            .pending_deletes_mut()
+            .filter(|p| p.harness_key == *key && p.in_flight.is_none())
+            .map(|p| p.thread.clone())
+            .collect();
         let mut effects = Effects::default();
-        for thread in unsupported {
-            effects.extend(self.finish_delete(
-                &thread,
-                Ok(()),
-                Some("The harness does not support session deletion; its copy may remain."),
-                log,
-            ));
-        }
-        for thread in finished {
-            effects.extend(self.finish_delete(&thread, Ok(()), None, log));
+        for thread in threads {
+            effects.extend(self.advance_pending_delete(&thread, log));
         }
         effects
     }

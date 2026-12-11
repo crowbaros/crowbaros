@@ -2708,3 +2708,108 @@ fn onboarding_sign_in_runs_selected_opencode_instance_with_isolated_env() {
         "{logged}"
     );
 }
+
+#[test]
+fn resume_with_harness_and_model_moves_thread_and_shows_divider() {
+    let mut lab = Lab::empty();
+    let script_a = lab.directory.join("a.json");
+    let script_b = lab.directory.join("b.json");
+    fs::write(
+        &script_a,
+        serde_json::to_string(&json!({
+            "models": [{ "id": "a/m1", "name": "Alpha One" }],
+            "default_model": "a/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "alpha-reply" }] }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &script_b,
+        serde_json::to_string(&json!({
+            "models": [{ "id": "b/m1", "name": "Beta One" }],
+            "default_model": "b/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "beta-reply" }] }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let settings_path = lab.directory.join("lever.json");
+    let settings = json!({
+        "version": 1,
+        "instances": [
+            {
+                "id": "alpha",
+                "kind": "acp",
+                "name": "Alpha",
+                "accent": "#49D7E8",
+                "enabled": true,
+                "program": stub_harness(),
+                "args": ["--script", script_a.to_str().unwrap()]
+            },
+            {
+                "id": "beta",
+                "kind": "acp",
+                "name": "Beta",
+                "accent": "#D97757",
+                "enabled": true,
+                "program": stub_harness(),
+                "args": ["--script", script_b.to_str().unwrap()]
+            }
+        ]
+    });
+    fs::write(&settings_path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
+
+    let mut lever = Command::new(LEVER);
+    lever
+        .arg("--state")
+        .arg(lab.state())
+        .arg("--surface-socket")
+        .arg(lab.directory.join("surface"))
+        .args(["--shell-uid", &uid().to_string()])
+        .arg("--person-socket")
+        .arg(lab.directory.join("runtime/crowbar-lever/person"))
+        .args(["--person-uid", &uid().to_string()])
+        .arg("--settings")
+        .arg(&settings_path)
+        .env("XDG_RUNTIME_DIR", lab.directory.join("runtime"))
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    lab.children.push(lever.spawn().expect("start lever"));
+    wait_for("person socket", || {
+        lab.directory.join("runtime/crowbar-lever/person").exists()
+    });
+
+    let first = lab.run(&["--harness", "alpha", "hello alpha"], "");
+    assert_eq!(first.status, 0, "{}", first.err);
+    assert_eq!(first.out.trim(), "alpha-reply");
+
+    let list_out = lab.run(&["--list"], "");
+    assert_eq!(list_out.status, 0, "{}", list_out.err);
+    let tid = list_out
+        .out
+        .split_whitespace()
+        .find(|tok| tok.starts_with("t-"))
+        .expect("thread id in --list output")
+        .to_string();
+
+    let set_only = lab.run(&["--resume", &tid, "--harness", "beta", "--model", "b/m1"], "");
+    assert_eq!(set_only.status, 0, "{}", set_only.err);
+    assert!(
+        set_only.err.contains("Beta") || set_only.err.contains("b/m1") || set_only.out.contains("b/m1"),
+        "out={} err={}",
+        set_only.out,
+        set_only.err
+    );
+
+    let moved_turn = lab.run(&["--resume", &tid, "hello beta"], "");
+    assert_eq!(moved_turn.status, 0, "{}", moved_turn.err);
+    assert_eq!(moved_turn.out.trim(), "beta-reply");
+    assert!(
+        moved_turn.err.contains("[moved]") && moved_turn.err.contains("Alpha") && moved_turn.err.contains("Beta"),
+        "expected move divider on stderr: {}",
+        moved_turn.err
+    );
+}

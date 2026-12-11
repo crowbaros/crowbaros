@@ -107,10 +107,10 @@ impl HarnessSlots {
     }
 
     /// Whether `session_id` is currently owned or being loaded by any running
-    /// harness of the same instance for a thread other than `thread_id`.
-    fn session_owned_or_loading_elsewhere(&self, instance_id: &str, thread_id: &str, session_id: &str) -> bool {
+    /// harness in `peer_instances` for a thread other than `thread_id`.
+    fn session_owned_or_loading_elsewhere(&self, peer_instances: &[String], thread_id: &str, session_id: &str) -> bool {
         self.slots.iter().any(|(key, slot)| {
-            if slot.instance_id != instance_id || key.thread_id() == Some(thread_id) {
+            if !peer_instances.iter().any(|p| p == &slot.instance_id) || key.thread_id() == Some(thread_id) {
                 return false;
             }
             slot.harness
@@ -120,11 +120,11 @@ impl HarnessSlots {
         })
     }
 
-    /// Whether `session_id` is currently owned by any running harness of the
-    /// same instance for a thread other than `thread_id`.
-    pub(super) fn session_owned_by_other(&self, instance_id: &str, thread_id: &str, session_id: &str) -> bool {
+    /// Whether `session_id` is currently owned by any running harness in
+    /// `peer_instances` for a thread other than `thread_id`.
+    pub(super) fn session_owned_by_other(&self, peer_instances: &[String], thread_id: &str, session_id: &str) -> bool {
         self.slots.values().any(|slot| {
-            slot.instance_id == instance_id
+            peer_instances.iter().any(|p| p == &slot.instance_id)
                 && slot
                     .harness
                     .thread_for_session(session_id)
@@ -132,11 +132,14 @@ impl HarnessSlots {
         })
     }
 
-    /// The sessions the running harnesses of an instance have as their own.
-    pub(super) fn own_session_ids_of<'a>(&'a self, instance_id: &'a str) -> impl Iterator<Item = String> + 'a {
+    /// The sessions the running harnesses in `peer_instances` have as their own.
+    pub(super) fn own_session_ids_of_peers<'a>(
+        &'a self,
+        peer_instances: &'a [String],
+    ) -> impl Iterator<Item = String> + 'a {
         self.slots
             .values()
-            .filter(move |s| s.instance_id == instance_id)
+            .filter(move |s| peer_instances.iter().any(|p| p == &s.instance_id))
             .flat_map(|s| s.harness.own_session_ids())
     }
 
@@ -301,10 +304,13 @@ impl Service {
         !self.harnesses.slots.is_empty()
     }
 
-    /// Whether [`Self::ensure_harness`] would start a harness in the slot
-    /// `key`: it holds none, or one that is stale and that nothing needs.
-    pub(super) fn harness_would_start(&self, key: &HarnessKey) -> bool {
-        !self.harnesses.holds(key) || (self.harnesses.is_env_stale(key) && !self.slot_has_active_work(key))
+    /// Whether [`Self::ensure_harness`] would start a harness for `instance_id`
+    /// in the slot `key`: it holds none, holds a different instance, or holds
+    /// one that is stale and that nothing needs.
+    pub(super) fn harness_would_start(&self, key: &HarnessKey, instance_id: &str) -> bool {
+        !self.harnesses.holds(key)
+            || self.harnesses.instance_of(key) != Some(instance_id)
+            || (self.harnesses.is_env_stale(key) && !self.slot_has_active_work(key))
     }
 
     pub(super) fn any_free_models_stale_for(&self, instance_id: &str) -> bool {
@@ -317,26 +323,29 @@ impl Service {
     }
 
     /// Whether `session_id` is currently owned or being loaded by any running
-    /// harness of the same instance for a thread other than `thread_id`.
+    /// harness in `instance_id`'s continuation-key peer group for a thread
+    /// other than `thread_id`.
     pub(super) fn session_owned_or_loading_elsewhere(
         &self,
         instance_id: &str,
         thread_id: &str,
         session_id: &str,
     ) -> bool {
+        let (peers, _) = self.continuation_peers(instance_id);
         self.harnesses
-            .session_owned_or_loading_elsewhere(instance_id, thread_id, session_id)
+            .session_owned_or_loading_elsewhere(&peers, thread_id, session_id)
     }
 
-    /// Whether `session_id` is currently owned by any running harness of the
-    /// same instance for a thread other than `thread_id`.
+    /// Whether `session_id` is currently owned by any running harness in
+    /// `instance_id`'s continuation-key peer group for a thread other than
+    /// `thread_id`.
     pub(super) fn session_owned_by_other(&self, instance_id: &str, thread_id: &str, session_id: &str) -> bool {
-        self.harnesses
-            .session_owned_by_other(instance_id, thread_id, session_id)
+        let (peers, _) = self.continuation_peers(instance_id);
+        self.harnesses.session_owned_by_other(&peers, thread_id, session_id)
     }
 
-    /// Resolves the harness instance owning `thread_id` from its live slot,
-    /// falling back to the stored thread record.
+    /// Resolves the harness instance owning `thread_id`'s session from its live
+    /// slot, falling back to the stored `session_instance` (or target).
     pub(super) fn live_thread_instance(&self, thread_id: &str) -> Option<String> {
         if let Some(id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string())) {
             return Some(id);
@@ -345,31 +354,40 @@ impl Service {
             .meta(thread_id)
             .ok()
             .flatten()
-            .and_then(|meta| self.resolve_thread_instance(&meta))
+            .and_then(|meta| self.resolve_session_instance(&meta))
     }
 
-    /// All live child/subagent session IDs belonging to threads on `instance_id`.
+    /// All live child/subagent session IDs belonging to threads on `instance_id`
+    /// or any sibling instance sharing its continuation key.
     pub(super) fn harness_children_for_instance(&self, instance_id: &str) -> Vec<String> {
-        self.recorded()
-            .subagent_sessions_of(|tid| self.live_thread_instance(tid).as_deref() == Some(instance_id))
+        let (peers, _) = self.continuation_peers(instance_id);
+        self.recorded().subagent_sessions_of(|tid| {
+            self.live_thread_instance(tid)
+                .is_some_and(|inst| peers.iter().any(|p| p == &inst))
+        })
     }
 
-    /// Whether `child_sid` is a live child/subagent session on `instance_id`.
+    /// Whether `child_sid` is a live child/subagent session on `instance_id`
+    /// or any sibling instance sharing its continuation key.
     pub(super) fn instance_has_harness_child(&self, instance_id: &str, child_sid: &str) -> bool {
+        let (peers, _) = self.continuation_peers(instance_id);
         self.recorded().is_subagent_session_of(child_sid, |tid| {
-            self.live_thread_instance(tid).as_deref() == Some(instance_id)
+            self.live_thread_instance(tid)
+                .is_some_and(|inst| peers.iter().any(|p| p == &inst))
         })
     }
 
     /// Whether `child_sid` is currently owned by another thread on the same
-    /// harness instance as `thread_id`.
+    /// harness instance or continuation-key peer group as `thread_id`.
     pub(super) fn subagent_owned_by_other_in_instance(&self, thread_id: &str, child_sid: &str) -> bool {
         let Some(instance_id) = self.live_thread_instance(thread_id) else {
             return false;
         };
+        let (peers, _) = self.continuation_peers(&instance_id);
         self.recorded()
             .subagent_session_is_anothers(thread_id, child_sid, |tid| {
-                self.live_thread_instance(tid).as_deref() == Some(instance_id.as_str())
+                self.live_thread_instance(tid)
+                    .is_some_and(|inst| peers.iter().any(|p| p == &inst))
             })
     }
 
@@ -444,7 +462,12 @@ impl Service {
         log: &mut Log,
     ) -> Result<(), String> {
         if self.harnesses.holds(&key) {
-            if self.harnesses.is_env_stale(&key) && !self.slot_has_active_work(&key) {
+            if self.harnesses.instance_of(&key) != Some(instance_id) {
+                self.stop_harness_slot(&key, "to switch harness instance", log);
+                if let Some(tid) = key.thread_id() {
+                    self.catalog.forget_thread_commands(tid);
+                }
+            } else if self.harnesses.is_env_stale(&key) && !self.slot_has_active_work(&key) {
                 self.stop_harness_slot(&key, "after harness settings changed", log);
             } else {
                 return Ok(());
@@ -556,6 +579,21 @@ impl Service {
             self.cgroups
                 .record_fallback_process(tid, pid, slot.harness.start_time().unwrap_or(0));
         }
+    }
+
+    /// Stops any live slot for `thread_id` and invalidates all session-scoped
+    /// ephemeral state (desktop context, capture baselines, MCP tokens, thread
+    /// commands) before committing a cross-harness move.
+    pub(super) fn reset_thread_for_harness_move(&mut self, thread_id: &str, log: &mut Log) {
+        let key = HarnessKey::Thread(thread_id.to_string());
+        if self.harnesses.holds(&key) {
+            self.stop_harness_slot(&key, "to move thread to another harness", log);
+        } else {
+            self.record().harness_stopped(thread_id);
+            self.drop_thread_capture_sessions(thread_id);
+            self.mcp.forget_thread(thread_id);
+        }
+        self.catalog.forget_thread_commands(thread_id);
     }
 
     pub(super) fn stop_harness_slot(&mut self, key: &HarnessKey, reason: &str, log: &mut Log) {
