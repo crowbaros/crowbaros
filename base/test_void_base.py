@@ -2712,6 +2712,93 @@ class MachineIdAtBoot(unittest.TestCase):
         self.assertFalse(check(good.replace('0123456789abcdef', '0123456789ABCDEF')))
         self.assertFalse(check(''))
 
+
+class ZramSwap(unittest.TestCase):
+    """Every boot turns on one zram device as swap, the smaller of half of RAM
+    and 8 GiB, and a failure only warns."""
+    SCRIPT = rootfs.HERE / 'system/04-crowbar-zram.sh'
+    GIB_KIB = 1024 * 1024
+
+    def boot(self, memory_kib, algorithms='lzo lzo-rle [lz4] zstd', fail=None, container=False):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'proc').mkdir()
+        (root / 'proc/meminfo').write_text(f'MemTotal:       {memory_kib} kB\nMemFree: 1 kB\n')
+        zram = root / 'sys/block/zram0'
+        zram.mkdir(parents=True)
+        (zram / 'comp_algorithm').write_text(algorithms + '\n')
+        (zram / 'disksize').write_text('0\n')
+        bin_dir = root / 'bin'
+        bin_dir.mkdir()
+        calls = root / 'calls'
+        for name in ('modprobe', 'mkswap', 'swapon'):
+            stub = bin_dir / name
+            stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n'
+                            + ('exit 1\n' if name == fail else ''))
+            stub.chmod(0o755)
+        env = {**os.environ, 'CROWBAR_ZRAM_ROOT': str(root), 'PATH': f'{bin_dir}:{os.environ["PATH"]}',
+               'IS_CONTAINER': '1' if container else ''}
+        run = subprocess.run(['sh', '-c', 'msg() { printf "%s\\n" "$*"; }; '
+                              'msg_warn() { printf "warn %s\\n" "$*"; }; . "$1"; echo "ended $?"',
+                              'sh', str(self.SCRIPT)], env=env, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn('ended', run.stdout)
+        said = calls.read_text().splitlines() if calls.exists() else []
+        return ((zram / 'disksize').read_text().strip(), (zram / 'comp_algorithm').read_text().strip(),
+                said, run.stdout, root)
+
+    def test_half_of_ram_below_16_gib(self):
+        size, algorithm, said, out, root = self.boot(4 * self.GIB_KIB)
+        self.assertEqual(int(size), 2 * self.GIB_KIB * 1024)
+        self.assertEqual(algorithm, 'lzo-rle')
+        self.assertEqual(said, ['modprobe zram', f'mkswap {root}/dev/zram0',
+                                f'swapon -p 100 --discard=pages {root}/dev/zram0'])
+        self.assertNotIn('warn', out)
+
+    def test_8_gib_above_16_gib(self):
+        for memory in (16 * self.GIB_KIB, 64 * self.GIB_KIB):
+            with self.subTest(memory=memory):
+                self.assertEqual(int(self.boot(memory)[0]), 8 * self.GIB_KIB * 1024)
+
+    def test_a_kernel_without_lzo_rle_keeps_its_own(self):
+        size, algorithm, said, out, _ = self.boot(4 * self.GIB_KIB, algorithms='[lz4] zstd')
+        self.assertEqual(algorithm, '[lz4] zstd')
+        self.assertEqual(int(size), 2 * self.GIB_KIB * 1024)
+        self.assertNotIn('warn', out)
+
+    def test_a_failure_warns_and_the_boot_goes_on(self):
+        for step in ('modprobe', 'mkswap', 'swapon'):
+            with self.subTest(step=step):
+                said, out = self.boot(4 * self.GIB_KIB, fail=step)[2:4]
+                self.assertIn('warn Compressed swap in memory (zram) could not be set up', out)
+                self.assertTrue(said[-1].startswith(step))
+
+    def test_a_container_sets_up_nothing(self):
+        size, _, said, out, _ = self.boot(4 * self.GIB_KIB, container=True)
+        self.assertEqual((size, said), ('0', []))
+        self.assertNotIn('zram', out)
+
+    def test_the_image_installs_it_as_a_core_service(self):
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        installed = ('install -m 644 "$REPO_ROOT/base/system/04-crowbar-zram.sh" '
+                     '"$R/etc/runit/core-services/04-crowbar-zram.sh"')
+        self.assertIn(installed, image_sh)
+        self.assertNotIn('CROWBAR_ZRAM_ROOT=', image_sh)
+        self.assertEqual(subprocess.run(['sh', '-n', str(self.SCRIPT)]).returncode, 0)
+
+    def test_the_boot_check_takes_one_zram_swap_at_priority_100(self):
+        swaps = 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n'
+        memory = 'MemTotal:        4005904 kB\n'
+        good = swaps + '/dev/zram0  partition\t2002948\t0\t100\n' + memory
+        self.assertTrue(boot_checks.zram_swap_ready(good))
+        self.assertTrue(boot_checks.zram_swap_ready(
+            swaps + '/dev/zram0  partition\t8388604\t0\t100\nMemTotal: 65536000 kB\n'))
+        self.assertFalse(boot_checks.zram_swap_ready(good.replace('\t100\n', '\t-2\n')))
+        self.assertFalse(boot_checks.zram_swap_ready(good.replace('2002948', '1000000')))
+        self.assertFalse(boot_checks.zram_swap_ready(swaps + memory))
+        self.assertFalse(boot_checks.zram_swap_ready(
+            good.replace(memory, '/swapfile  file\t1000\t0\t-2\n' + memory)))
+
+
 class ImageScriptCheck(unittest.TestCase):
     def test_image_script_unsets_host_tmpdir_before_chroot_grub(self):
         script = (Path(__file__).resolve().parent / 'host/image.sh').read_text()

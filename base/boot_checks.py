@@ -27,6 +27,26 @@ def machine_has_its_own_id(out):
             and re.fullmatch(r"[0-9a-f]{32}", ids["etc"]) is not None)
 
 
+ZRAM_LIMIT_KIB = 8 * 1024 * 1024
+
+
+def zram_swap_ready(out):
+    """Whether the check's output (`/proc/swaps`, then `MemTotal` from
+    `/proc/meminfo`) shows one swap, the zram device, at priority 100 and
+    within a page of the smaller of half of RAM and 8 GiB."""
+    lines = out.splitlines()
+    memory = [line.split() for line in lines if line.startswith("MemTotal:")]
+    swaps = [line.split() for line in lines[1:] if line.startswith("/")]
+    if len(memory) != 1 or len(swaps) != 1 or len(swaps[0]) != 5:
+        return False
+    name, _, size, _, priority = swaps[0]
+    try:
+        wanted = min(int(memory[0][1]) // 2, ZRAM_LIMIT_KIB)
+        return name == "/dev/zram0" and priority == "100" and abs(int(size) - wanted) <= 4
+    except ValueError:
+        return False
+
+
 # Commands formerly covered by NOPASSWD rules; verified to require a password (#567).
 POWER_COMMANDS = ("/usr/bin/reboot", "/usr/bin/poweroff", "/usr/bin/zzz")
 
@@ -1592,6 +1612,8 @@ CHECKS = [
      "cat /sys/class/block/$d/size /sys/class/block/$p/start /sys/class/block/$p/size; "
      "btrfs filesystem show --raw / | awk '/devid/ {print $4}'",
      lambda out: root_fills_disk(out)),
+    ("swap is compressed memory", "cat /proc/swaps; grep '^MemTotal:' /proc/meminfo",
+     lambda out: zram_swap_ready(out)),
     ("the image loads both vendors' microcode early",
      "lsinitrd /boot/initramfs-$(uname -r).img 2>/dev/null | grep -o 'kernel/x86/microcode/[A-Za-z]*.bin' | sort -u",
      lambda out: set(rootfs.MICROCODE) <= set(out.split())),
