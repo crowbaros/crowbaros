@@ -1427,7 +1427,7 @@ fn emit_fake_context_snapshot(
     let active_window = snap["active"].as_str().map(str::to_string);
     let locked = u32::from(snap["locked"].as_bool().unwrap_or(false));
     let pointer_display = snap["pointer_display"].as_str().map(str::to_string);
-    fake_wl_send(
+    fake_wl_queue(
         conn,
         context_id,
         crowbar_agent_context_v1::Event::State {
@@ -1446,7 +1446,7 @@ fn emit_fake_context_snapshot(
                 continue;
             }
             next_displays.insert(name.clone());
-            fake_wl_send(
+            fake_wl_queue(
                 conn,
                 context_id,
                 crowbar_agent_context_v1::Event::Display {
@@ -1461,7 +1461,7 @@ fn emit_fake_context_snapshot(
         }
     }
     for gone in prev_displays.difference(&next_displays) {
-        fake_wl_send(
+        fake_wl_queue(
             conn,
             context_id,
             crowbar_agent_context_v1::Event::DisplayRemoved { name: gone.clone() },
@@ -1484,7 +1484,7 @@ fn emit_fake_context_snapshot(
                 _ => crowbar_agent_context_v1::window_mode::FLOATING,
             };
             let rect = w.get("rect");
-            fake_wl_send(
+            fake_wl_queue(
                 conn,
                 context_id,
                 crowbar_agent_context_v1::Event::Window {
@@ -1505,7 +1505,7 @@ fn emit_fake_context_snapshot(
         }
     }
     for gone in prev_windows.difference(&next_windows) {
-        fake_wl_send(
+        fake_wl_queue(
             conn,
             context_id,
             crowbar_agent_context_v1::Event::WindowClosed { id: gone.clone() },
@@ -1513,12 +1513,17 @@ fn emit_fake_context_snapshot(
     }
     *prev_windows = next_windows;
 
-    fake_wl_send(conn, context_id, crowbar_agent_context_v1::Event::Done);
+    fake_wl_queue(conn, context_id, crowbar_agent_context_v1::Event::Done);
+    fake_wl_flush(conn);
 }
 
 struct FakeFulcrum {
     sock: PathBuf,
     snapshot: std::sync::Arc<std::sync::Mutex<serde_json::Value>>,
+    version: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pushed: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    watched: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    after_sync: std::sync::Arc<std::sync::Mutex<Option<serde_json::Value>>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -1537,7 +1542,7 @@ impl FakeFulcrum {
         use std::os::unix::net::UnixListener;
         use std::sync::{
             Arc, Mutex,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicBool, AtomicU64, Ordering},
         };
 
         let _ = std::fs::remove_file(&sock);
@@ -1546,8 +1551,16 @@ impl FakeFulcrum {
         let threads_dir = sock.parent().unwrap().join("fake-threads");
         std::fs::create_dir_all(&threads_dir).expect("create fake threads dir");
         let snapshot = Arc::new(Mutex::new(initial));
+        let version = Arc::new(AtomicU64::new(0));
+        let pushed = Arc::new(AtomicU64::new(0));
+        let watched = Arc::new(AtomicBool::new(false));
+        let after_sync = Arc::new(Mutex::new(None::<serde_json::Value>));
         let stop = Arc::new(AtomicBool::new(false));
         let snap_ref = Arc::clone(&snapshot);
+        let version_ref = Arc::clone(&version);
+        let pushed_ref = Arc::clone(&pushed);
+        let watched_ref = Arc::clone(&watched);
+        let after_sync_ref = Arc::clone(&after_sync);
         let stop_ref = Arc::clone(&stop);
         let thread = std::thread::spawn(move || {
             let mut next_sock = 0u32;
@@ -1562,7 +1575,28 @@ impl FakeFulcrum {
                         let mut context_id = 0u32;
                         let mut prev_displays = std::collections::HashSet::new();
                         let mut prev_windows = std::collections::HashSet::new();
-                        while let Some(msg) = fake_wl_next(&mut conn, &stop_ref) {
+                        loop {
+                            let next = {
+                                let mut push_changes = |conn: &mut Connection| {
+                                    let wanted = version_ref.load(Ordering::SeqCst);
+                                    if context_id == 0 || pushed_ref.load(Ordering::SeqCst) == wanted {
+                                        return;
+                                    }
+                                    let snap = snap_ref.lock().unwrap().clone();
+                                    emit_fake_context_snapshot(
+                                        conn,
+                                        context_id,
+                                        &snap,
+                                        &mut prev_displays,
+                                        &mut prev_windows,
+                                    );
+                                    pushed_ref.store(wanted, Ordering::SeqCst);
+                                };
+                                fake_wl_next_idle(&mut conn, &stop_ref, &mut push_changes)
+                            };
+                            let Some(msg) = next else {
+                                break;
+                            };
                             let mut reader = ArgReader::new(&msg.body, conn.fds());
                             let obj = msg.header.object;
                             if obj == 1 {
@@ -1590,11 +1624,29 @@ impl FakeFulcrum {
                                             );
                                         }
                                         wl_display::Request::Sync { callback } => {
-                                            fake_wl_send(
-                                                &mut conn,
-                                                callback.0,
-                                                wl_callback::Event::Done { callback_data: 0 },
-                                            );
+                                            let follow = after_sync_ref.lock().unwrap().take();
+                                            match follow {
+                                                Some(next) if context_id != 0 => {
+                                                    next.clone_into(&mut snap_ref.lock().unwrap());
+                                                    fake_wl_queue(
+                                                        &mut conn,
+                                                        callback.0,
+                                                        wl_callback::Event::Done { callback_data: 0 },
+                                                    );
+                                                    emit_fake_context_snapshot(
+                                                        &mut conn,
+                                                        context_id,
+                                                        &next,
+                                                        &mut prev_displays,
+                                                        &mut prev_windows,
+                                                    );
+                                                }
+                                                _ => fake_wl_send(
+                                                    &mut conn,
+                                                    callback.0,
+                                                    wl_callback::Event::Done { callback_data: 0 },
+                                                ),
+                                            }
                                         }
                                     }
                                 }
@@ -1606,6 +1658,7 @@ impl FakeFulcrum {
                                         manager_id = id.id;
                                     } else if id.interface == crowbar_agent_context_v1::NAME {
                                         context_id = id.id;
+                                        let wanted = version_ref.load(Ordering::SeqCst);
                                         let snap = snap_ref.lock().unwrap().clone();
                                         emit_fake_context_snapshot(
                                             &mut conn,
@@ -1614,6 +1667,8 @@ impl FakeFulcrum {
                                             &mut prev_displays,
                                             &mut prev_windows,
                                         );
+                                        pushed_ref.store(wanted, Ordering::SeqCst);
+                                        watched_ref.store(true, Ordering::SeqCst);
                                     }
                                 }
                             } else if obj == manager_id {
@@ -1636,6 +1691,7 @@ impl FakeFulcrum {
                                 && let Ok(crowbar_agent_context_v1::Request::Refresh) =
                                     crowbar_agent_context_v1::Request::decode(msg.header.opcode, &mut reader)
                             {
+                                let wanted = version_ref.load(Ordering::SeqCst);
                                 let snap = snap_ref.lock().unwrap().clone();
                                 emit_fake_context_snapshot(
                                     &mut conn,
@@ -1644,8 +1700,10 @@ impl FakeFulcrum {
                                     &mut prev_displays,
                                     &mut prev_windows,
                                 );
+                                pushed_ref.store(wanted, Ordering::SeqCst);
                             }
                         }
+                        watched_ref.store(false, Ordering::SeqCst);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(2));
@@ -1657,13 +1715,38 @@ impl FakeFulcrum {
         Self {
             sock,
             snapshot,
+            version,
+            pushed,
+            watched,
+            after_sync,
             stop,
             thread: Some(thread),
         }
     }
 
-    fn set(&self, next: serde_json::Value) {
+    /// Changes the desktop to `next` in the same write as Fulcrum's answer to
+    /// Lever's next `wl_display.sync`, so Lever reads the change into its own
+    /// buffer while it reads the answer.
+    fn push_after_next_sync(&self, next: serde_json::Value) {
+        *self.after_sync.lock().unwrap() = Some(next);
+    }
+
+    /// Changes the desktop and, while Lever watches it, waits until the
+    /// change is pushed to Lever, as Fulcrum pushes each change it makes, and
+    /// lets `svc` read it as Lever's loop does.
+    fn set(&self, svc: &mut Service, next: serde_json::Value) {
+        use std::sync::atomic::Ordering;
         *self.snapshot.lock().unwrap() = next;
+        let wanted = self.version.fetch_add(1, Ordering::SeqCst) + 1;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while self.watched.load(Ordering::SeqCst) && self.pushed.load(Ordering::SeqCst) < wanted {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the fake Fulcrum never pushed the change"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let _ = svc.frames_on_fulcrum_wayland_readable();
     }
 }
 
@@ -1908,7 +1991,7 @@ fn desktop_context_baseline_unchanged_and_delta_across_turns_and_steers() {
     enriched_only["pointer_display"] = json!("HDMI-A-1");
     enriched_only["windows"][0]["mode"] = json!("maximized");
     enriched_only["windows"][0]["attention"] = json!(true);
-    fulcrum.set(enriched_only);
+    fulcrum.set(&mut svc, enriched_only);
 
     let out2 = svc.handle_request(
         1,
@@ -1940,20 +2023,23 @@ fn desktop_context_baseline_unchanged_and_delta_across_turns_and_steers() {
     assert!(rec.turns[0].context.is_some());
     assert!(rec.turns[1].context.is_none(), "turn 2 context in SQLite must be NULL");
 
-    fulcrum.set(json!({
-        "reply": "snapshot",
-        "workspace": 2,
-        "active": "0x3",
-        "locked": false,
-        "pointer_display": "DP-1",
-        "windows": [
-            { "id": "0x1", "app_id": "foot", "title": "vim", "workspace": 1 },
-            { "id": "0x3", "app_id": "com.crowbaros.Editor", "title": "main.rs", "workspace": 2 }
-        ],
-        "displays": [
-            { "name": "DP-1", "width": 1280, "height": 960, "x": 0, "y": 0, "scale": 120 }
-        ]
-    }));
+    fulcrum.set(
+        &mut svc,
+        json!({
+            "reply": "snapshot",
+            "workspace": 2,
+            "active": "0x3",
+            "locked": false,
+            "pointer_display": "DP-1",
+            "windows": [
+                { "id": "0x1", "app_id": "foot", "title": "vim", "workspace": 1 },
+                { "id": "0x3", "app_id": "com.crowbaros.Editor", "title": "main.rs", "workspace": 2 }
+            ],
+            "displays": [
+                { "name": "DP-1", "width": 1280, "height": 960, "x": 0, "y": 0, "scale": 120 }
+            ]
+        }),
+    );
     let out3 = svc.handle_request(
         1,
         false,
@@ -2014,18 +2100,21 @@ fn desktop_context_baseline_unchanged_and_delta_across_turns_and_steers() {
     });
     svc.on_harness_readable(&mut log);
 
-    fulcrum.set(json!({
-        "reply": "snapshot",
-        "workspace": 2,
-        "active": "0x3",
-        "locked": false,
-        "pointer_display": "DP-1",
-        "windows": [
-            { "id": "0x1", "app_id": "foot", "title": "vim", "workspace": 2 },
-            { "id": "0x3", "app_id": "com.crowbaros.Editor", "title": "main.rs", "workspace": 2 }
-        ],
-        "displays": []
-    }));
+    fulcrum.set(
+        &mut svc,
+        json!({
+            "reply": "snapshot",
+            "workspace": 2,
+            "active": "0x3",
+            "locked": false,
+            "pointer_display": "DP-1",
+            "windows": [
+                { "id": "0x1", "app_id": "foot", "title": "vim", "workspace": 2 },
+                { "id": "0x3", "app_id": "com.crowbaros.Editor", "title": "main.rs", "workspace": 2 }
+            ],
+            "displays": []
+        }),
+    );
     let _ = svc.handle_request(
         1,
         false,
@@ -2110,19 +2199,22 @@ fn queued_message_computes_ambient_delta_at_drain_time_and_terminal_stays_pull_o
     );
     assert_eq!(q_term.reply.unwrap()["reply"], "queued");
 
-    fulcrum.set(json!({
-        "reply": "snapshot",
-        "workspace": 1,
-        "active": "0x9",
-        "locked": false,
-        "pointer_display": "DP-1",
-        "windows": [
-            { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
-            { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
-            { "id": "0x9", "app_id": "com.crowbaros.Calc", "title": "Calculator", "workspace": 1 }
-        ],
-        "displays": []
-    }));
+    fulcrum.set(
+        &mut svc,
+        json!({
+            "reply": "snapshot",
+            "workspace": 1,
+            "active": "0x9",
+            "locked": false,
+            "pointer_display": "DP-1",
+            "windows": [
+                { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
+                { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
+                { "id": "0x9", "app_id": "com.crowbaros.Calc", "title": "Calculator", "workspace": 1 }
+            ],
+            "displays": []
+        }),
+    );
 
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
     let prompt2 = handle
@@ -2142,14 +2234,17 @@ fn queued_message_computes_ambient_delta_at_drain_time_and_terminal_stays_pull_o
         "{ctx2}"
     );
 
-    fulcrum.set(json!({
-        "reply": "snapshot",
-        "workspace": 3,
-        "active": null,
-        "locked": false,
-        "windows": [],
-        "displays": []
-    }));
+    fulcrum.set(
+        &mut svc,
+        json!({
+            "reply": "snapshot",
+            "workspace": 3,
+            "active": null,
+            "locked": false,
+            "windows": [],
+            "displays": []
+        }),
+    );
     finish_turn(&mut svc, &handle, &mut log, &tid, 2);
     let prompt3 = handle
         .take_calls()
@@ -2207,29 +2302,32 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
         .1
         .clone();
 
-    fulcrum.set(json!({
-        "reply": "snapshot",
-        "workspace": 2,
-        "active": "0x5",
-        "locked": false,
-        "pointer_display": "HDMI-A-1",
-        "windows": [
-            {
-                "id": "0x5",
-                "app_id": "com.crowbaros.Viewer",
-                "title": "photo.png",
-                "workspace": 2,
-                "display": "HDMI-A-1",
-                "mode": "fullscreen",
-                "rect": { "x": 1280, "y": 0, "width": 1920, "height": 1080 },
-                "attention": true
-            }
-        ],
-        "displays": [
-            { "name": "DP-1", "width": 1280, "height": 960, "x": 0, "y": 0, "scale": 120 },
-            { "name": "HDMI-A-1", "width": 1920, "height": 1080, "x": 1280, "y": 0, "scale": 180 }
-        ]
-    }));
+    fulcrum.set(
+        &mut svc,
+        json!({
+            "reply": "snapshot",
+            "workspace": 2,
+            "active": "0x5",
+            "locked": false,
+            "pointer_display": "HDMI-A-1",
+            "windows": [
+                {
+                    "id": "0x5",
+                    "app_id": "com.crowbaros.Viewer",
+                    "title": "photo.png",
+                    "workspace": 2,
+                    "display": "HDMI-A-1",
+                    "mode": "fullscreen",
+                    "rect": { "x": 1280, "y": 0, "width": 1920, "height": 1080 },
+                    "attention": true
+                }
+            ],
+            "displays": [
+                { "name": "DP-1", "width": 1280, "height": 960, "x": 0, "y": 0, "scale": 120 },
+                { "name": "HDMI-A-1", "width": 1920, "height": 1080, "x": 1280, "y": 0, "scale": 180 }
+            ]
+        }),
+    );
 
     let mcp_out = svc.handle_request(
         99,
@@ -2328,6 +2426,74 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
     let check_store = Store::open(&db_path, unix_now()).unwrap();
     let term_rec = check_store.get_thread(&term_tid).unwrap().unwrap();
     assert!(term_rec.turns[0].context.is_none());
+}
+
+#[test]
+fn a_change_read_with_fulcrums_answer_reaches_the_next_drawer_turn() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let (mut svc, handle, mut log, _db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let out1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "look" }), &mut log);
+    let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
+    handle.take_calls();
+    let servers = handle.mcp_servers_for(&tid);
+    let env = |key: &str| servers[0].env.iter().find(|(k, _)| k == key).unwrap().1.clone();
+    let (auth, session_tok) = (
+        env(crowbar_lever::mcp::ENV_MCP_AUTH),
+        env(crowbar_lever::mcp::ENV_MCP_SESSION),
+    );
+
+    let mut with_notes = enriched_snapshot_a();
+    with_notes["windows"].as_array_mut().unwrap().push(json!({
+        "id": "0x9",
+        "app_id": "org.gnome.TextEditor",
+        "title": "notes",
+        "workspace": 1,
+        "display": "DP-1",
+        "mode": "floating",
+        "rect": { "x": 0, "y": 0, "width": 640, "height": 480 },
+        "attention": false
+    }));
+    fulcrum.push_after_next_sync(with_notes);
+    let mcp_out = svc.handle_request(
+        99,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "desktop_context",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert_eq!(mcp_out.reply.unwrap()["ok"], true);
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+
+    let _ = svc.frames_on_wake(&mut log);
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "and now?" }),
+        &mut log,
+    );
+    let prompt2 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { context, .. } => Some(context),
+            _ => None,
+        })
+        .expect("turn 2 prompt");
+    assert!(
+        prompt2.as_deref().is_some_and(|ctx| ctx.contains("notes")),
+        "the window Fulcrum pushed with its answer must reach the next turn: {prompt2:?}"
+    );
 }
 
 #[test]
@@ -2475,7 +2641,7 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         ],
         "displays": []
     });
-    fulcrum.set(state_b.clone());
+    fulcrum.set(&mut svc, state_b.clone());
     let _ = svc.handle_request(
         1,
         false,
@@ -2507,7 +2673,7 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         ],
         "displays": []
     });
-    fulcrum.set(state_c.clone());
+    fulcrum.set(&mut svc, state_c.clone());
     let _ = svc.handle_request(
         1,
         false,
@@ -2570,7 +2736,7 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         .1
         .clone();
 
-    fulcrum.set(state_b);
+    fulcrum.set(&mut svc, state_b);
     let _ = svc.handle_request(
         1,
         false,
@@ -2587,7 +2753,7 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         })
         .expect("steer 3");
 
-    fulcrum.set(state_c);
+    fulcrum.set(&mut svc, state_c);
     let mcp_out = svc.handle_request(
         99,
         false,
@@ -2609,7 +2775,7 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
     });
     svc.on_harness_readable(&mut log);
 
-    fulcrum.set(enriched_snapshot_a());
+    fulcrum.set(&mut svc, enriched_snapshot_a());
     let _ = svc.handle_request(
         1,
         false,
@@ -2643,7 +2809,7 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         ],
         "displays": []
     });
-    fulcrum.set(state_d);
+    fulcrum.set(&mut svc, state_d);
     let _ = svc.handle_request(
         1,
         false,
@@ -2660,7 +2826,7 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         })
         .expect("steer 5");
 
-    fulcrum.set(enriched_snapshot_a());
+    fulcrum.set(&mut svc, enriched_snapshot_a());
     let mcp_overlap = svc.handle_request(
         99,
         false,
@@ -2704,7 +2870,7 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
     );
     assert!(prompt4.contains("Workspace: 1"), "{prompt4}");
 
-    fulcrum.set(enriched_snapshot_a());
+    fulcrum.set(&mut svc, enriched_snapshot_a());
     let _ = svc.handle_request(
         1,
         false,
@@ -2889,7 +3055,7 @@ fn desktop_context_mcp_subagent_isolation_and_error_paths() {
         ],
         "displays": []
     });
-    fulcrum.set(state_b);
+    fulcrum.set(&mut svc, state_b);
 
     let sub_call = svc.handle_request(
         99,
@@ -3026,7 +3192,7 @@ fn overlapping_accepted_steers_with_reverted_window_send_fresh_baseline() {
         ],
         "displays": []
     });
-    fulcrum.set(state_b.clone());
+    fulcrum.set(&mut svc, state_b.clone());
     let _ = svc.handle_request(
         1,
         false,
@@ -3058,7 +3224,7 @@ fn overlapping_accepted_steers_with_reverted_window_send_fresh_baseline() {
         ],
         "displays": []
     });
-    fulcrum.set(state_c);
+    fulcrum.set(&mut svc, state_c);
     let _ = svc.handle_request(
         1,
         false,
@@ -3089,7 +3255,7 @@ fn overlapping_accepted_steers_with_reverted_window_send_fresh_baseline() {
     });
     svc.on_harness_readable(&mut log);
 
-    fulcrum.set(state_b);
+    fulcrum.set(&mut svc, state_b);
     let _ = svc.handle_request(
         1,
         false,
@@ -3106,19 +3272,22 @@ fn overlapping_accepted_steers_with_reverted_window_send_fresh_baseline() {
         })
         .expect("steer 3");
 
-    fulcrum.set(json!({
-        "reply": "snapshot",
-        "workspace": 1,
-        "active": "0x4",
-        "locked": false,
-        "pointer_display": "DP-1",
-        "windows": [
-            { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
-            { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
-            { "id": "0x4", "app_id": "com.crowbaros.Calc", "title": "win-y", "workspace": 1 }
-        ],
-        "displays": []
-    }));
+    fulcrum.set(
+        &mut svc,
+        json!({
+            "reply": "snapshot",
+            "workspace": 1,
+            "active": "0x4",
+            "locked": false,
+            "pointer_display": "DP-1",
+            "windows": [
+                { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
+                { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
+                { "id": "0x4", "app_id": "com.crowbaros.Calc", "title": "win-y", "workspace": 1 }
+            ],
+            "displays": []
+        }),
+    );
     let _ = svc.handle_request(
         1,
         false,
@@ -3297,13 +3466,20 @@ struct FakeShareFulcrum {
 }
 
 fn fake_wl_send(conn: &mut fulcrum_wire::Connection, object: u32, msg: impl fulcrum_wire::Encode) {
+    if fake_wl_queue(conn, object, msg) {
+        fake_wl_flush(conn);
+    }
+}
+
+fn fake_wl_queue(conn: &mut fulcrum_wire::Connection, object: u32, msg: impl fulcrum_wire::Encode) -> bool {
     let mut writer = fulcrum_wire::ArgWriter::default();
     let opcode = msg.opcode();
     msg.encode(&mut writer);
     let (bytes, fds) = writer.finish(object, opcode).unwrap();
-    if conn.queue(bytes, fds).is_err() {
-        return;
-    }
+    conn.queue(bytes, fds).is_ok()
+}
+
+fn fake_wl_flush(conn: &mut fulcrum_wire::Connection) {
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while let Ok(false) = conn.flush() {
         if std::time::Instant::now() >= deadline {
@@ -3311,31 +3487,6 @@ fn fake_wl_send(conn: &mut fulcrum_wire::Connection, object: u32, msg: impl fulc
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-}
-
-fn fake_wl_next(
-    conn: &mut fulcrum_wire::Connection,
-    stop: &std::sync::atomic::AtomicBool,
-) -> Option<fulcrum_wire::Incoming> {
-    use std::os::fd::AsRawFd;
-    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-        if let Ok(Some(msg)) = conn.next_message() {
-            return Some(msg);
-        }
-        match conn.fill() {
-            Ok(0) => {
-                let mut pfd = [libc::pollfd {
-                    fd: conn.stream().as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                }];
-                let _ = crowbar_lever::sys::poll(&mut pfd, 5);
-            }
-            Ok(_) => {}
-            Err(_) => return None,
-        }
-    }
-    None
 }
 
 fn deterministic_bgra_pixels(w: u32, h: u32, seed: &str) -> Vec<u8> {
@@ -7975,11 +8126,15 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
     );
 
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
-    assert!(
-        fulcrum.ended_turns().contains(&tid),
-        "ending a turn must call Fulcrum end_turn for {tid}, got {:?}",
-        fulcrum.ended_turns()
-    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while !fulcrum.ended_turns().contains(&tid) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "ending a turn must call Fulcrum end_turn for {tid}, got {:?}",
+            fulcrum.ended_turns()
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
 
     let resumed = svc
         .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
