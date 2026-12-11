@@ -631,12 +631,16 @@ class Changes(unittest.TestCase):
             bin_dir.mkdir()
             (Path(temporary) / 'caches.json').write_text(json.dumps(caches))
             (Path(temporary) / 'deleted').write_text('')
+            (Path(temporary) / 'tip').write_text(env.pop('TIP', 'abc'))
             fake = bin_dir / 'gh'
             fake.write_text(
                 '#!/usr/bin/env python3\n'
                 'import json, subprocess, sys\n'
                 'here = sys.argv[0].rsplit("/bin/", 1)[0]\n'
                 'args = sys.argv[1:]\n'
+                'if args[:1] == ["api"]:\n'
+                '    print(open(here + "/tip").read())\n'
+                '    sys.exit(0)\n'
                 'if args[:2] == ["cache", "delete"]:\n'
                 '    open(here + "/deleted", "a").write(args[2] + "\\n")\n'
                 '    sys.exit(0)\n'
@@ -652,7 +656,7 @@ class Changes(unittest.TestCase):
             fake.chmod(0o755)
             ran = subprocess.run(['bash', '-eo', 'pipefail', '-c', step_script("Delete main's builds that newer ones replace")],
                                  capture_output=True, text=True,
-                                 env={'PATH': f'{bin_dir}:{os.environ["PATH"]}', **env})
+                                 env={'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'GITHUB_SHA': 'abc', **env})
             deleted = sorted(int(line) for line in (Path(temporary) / 'deleted').read_text().split())
         return ran, deleted
 
@@ -671,9 +675,18 @@ class Changes(unittest.TestCase):
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         self.assertEqual(deleted, [2, 3, 5, 6])
 
-        ran, deleted = self.run_prune(caches, {'ROOT_KEY': '', 'PACKAGES_KEY': ''})
-        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-        self.assertEqual(deleted, [])
+        for unusable in ({'ROOT_KEY': '', 'PACKAGES_KEY': ''},
+                         {'ROOT_KEY': 'base-root-', 'PACKAGES_KEY': 'base-root-ddd-2026-W50'},
+                         {'ROOT_KEY': 'base-root-fff-2026-W50', 'PACKAGES_KEY': 'base-packages-2026-W50-zzz'},
+                         {**keys, 'TIP': 'newer'}):
+            ran, deleted = self.run_prune(caches, dict(unusable))
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assertEqual(deleted, [], unusable)
+        text = WORKFLOW.read_text()
+        self.assertIn('      root-key: ${{ steps.root.outputs.cache-primary-key }}\n', text)
+        self.assertIn('      packages-key: ${{ steps.packages.outputs.cache-primary-key }}\n', text)
+        self.assertIn('          ROOT_KEY: ${{ needs.boot.outputs.root-key }}\n', text)
+        self.assertIn('          PACKAGES_KEY: ${{ needs.boot.outputs.packages-key }}\n', text)
 
         builds = [{'id': 10 + n, 'key': f'base-build-x-{n}', 'created_at': str(n)} for n in range(5)]
         ran, deleted = self.run_prune(caches[:2] + builds, keys)

@@ -589,6 +589,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write
+      contents: read
     steps:
       - name: Delete main's builds that newer ones replace
         env:
@@ -597,16 +598,21 @@ jobs:
           ROOT_KEY: ${{ needs.boot.outputs.root-key }}
           PACKAGES_KEY: ${{ needs.boot.outputs.packages-key }}
         run: |
-          for kept in "base-root- $ROOT_KEY" "base-packages- $PACKAGES_KEY"; do
-            kind=${kept%% *}
-            key=${kept#* }
-            case $key in "$kind"?*) ;; *) echo "No $kind key to keep, so none is deleted."; continue ;; esac
-            old=$(gh cache list --ref refs/heads/main --key "$kind" --limit 100 --json id,key \
-              --jq ".[] | select(.key != \"$key\") | .id")
-            for id in $old; do
-              gh cache delete "$id" || echo "$kind cache $id was not deleted."
+          tip=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          if [ "$tip" != "$GITHUB_SHA" ]; then
+            echo "main is at $tip now, so its own run prunes the Void root and packages."
+          else
+            for kept in "base-root- $ROOT_KEY" "base-packages- $PACKAGES_KEY"; do
+              kind=${kept%% *}
+              key=${kept#* }
+              case $key in "$kind"?*) ;; *) echo "No $kind key to keep, so none is deleted."; continue ;; esac
+              old=$(gh cache list --ref refs/heads/main --key "$kind" --limit 100 --json id,key \
+                --jq "if any(.[]; .key == \"$key\") then .[] | select(.key != \"$key\") | .id else empty end")
+              for id in $old; do
+                gh cache delete "$id" || echo "$kind cache $id was not deleted."
+              done
             done
-          done
+          fi
           old=$(gh cache list --ref refs/heads/main --key base-build- --sort created_at \
             --order desc --limit 100 --json id --jq '.[2:][].id')
           for id in $old; do

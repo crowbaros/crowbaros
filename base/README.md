@@ -53,7 +53,8 @@ running system stays until the next boot.
   checkouts with different pins share the cache. CI keeps the downloaded
   packages for a week (`base-packages-<ISO week>-<config.json digest>`), and
   the first boot job of a new week downloads them again, so the cache holds
-  only what Void's `current` offered that week.
+  only what Void's `current` offered that week. Main keeps only the packages
+  and the root its last passing boot used.
 - The root, the build root, the Cargo target, the disks, the SSH key, and boot
   logs: `.lab/base/`, outside git. The build root and the target are kept, so
   the next build starts from them.
