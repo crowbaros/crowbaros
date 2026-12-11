@@ -1656,7 +1656,7 @@ fn dmabuf_capture_session_offers_device_and_formats_and_draws_without_cpu_readba
         }
     });
     if compositor.with(|s| s.dmabuf_gpu().is_none()) {
-        eprintln!("no GPU/EGL dma-buf support: skipped");
+        fulcrum_sys::skip::skipped("no GPU/EGL dma-buf support");
         return;
     }
 

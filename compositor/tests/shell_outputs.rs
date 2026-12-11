@@ -86,7 +86,7 @@ fn stops_within(shell: &mut Child, timeout: Duration) -> Option<ExitStatus> {
 #[test]
 fn the_shell_waits_for_an_output_and_draws_again_on_it() {
     let Ok(binary) = std::env::var("CROWBAR_SHELL") else {
-        eprintln!("CROWBAR_SHELL does not name the shell's binary: skipped");
+        fulcrum_sys::skip::skipped("CROWBAR_SHELL does not name the shell's binary");
         return;
     };
     // 1.5x scale triggers GPUI's scale-drop resize path when the output is removed.

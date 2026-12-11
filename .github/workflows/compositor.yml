@@ -18,6 +18,8 @@ jobs:
     name: Compositor
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      FULCRUM_REQUIRE_EGL: "1"
     defaults:
       run:
         working-directory: compositor
@@ -94,12 +96,21 @@ jobs:
         run: cargo clippy --all-targets --features nested --locked -- -D warnings
 
       - name: Test
-        run: cargo test --locked
+        run: |
+          set -o pipefail
+          cargo test --locked 2>&1 | tee "$RUNNER_TEMP/test.log"
 
       # Run only nested:: under --features nested to avoid duplicating ~500 non-nested tests.
       - name: Test the nested build
         run: |
-          cargo test --locked --features nested --test suite nested::
+          set -o pipefail
+          cargo test --locked --features nested --test suite nested:: 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+
+      - name: Count the skipped tests
+        if: always()
+        run: |
+          echo "Skipped tests: $(grep -c 'skipped: ' "$RUNNER_TEMP/test.log" 2>/dev/null || true)"
+          grep -o 'skipped: .*' "$RUNNER_TEMP/test.log" 2>/dev/null | sort | uniq -c || true
 
       - name: Record cache revision
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'

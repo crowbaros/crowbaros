@@ -128,7 +128,7 @@ mod tests {
                 .filter_map(|entry| entry.ok().map(|entry| entry.path()))
                 .find(|path| path.to_string_lossy().contains("renderD"))
         }) else {
-            eprintln!("no render node: skipped");
+            crate::skip::skipped("no render node");
             return;
         };
         let Ok(device) = std::fs::OpenOptions::new()
@@ -138,7 +138,7 @@ mod tests {
             .map_err(drop)
             .and_then(|file| crate::gbm::Device::new(file.into()).map_err(drop))
         else {
-            eprintln!("no GBM on the render node: skipped");
+            crate::skip::skipped("no GBM on the render node");
             return;
         };
         let format = u32::from_le_bytes(*b"XR24");

@@ -162,7 +162,7 @@ fn the_gpu_draws_a_scaled_output_as_the_cpu_does() {
     client.roundtrip().unwrap();
 
     let both = compositor.with(|state| {
-        let gles = fulcrum_sys::gles::Gles::surfaceless().ok()?;
+        let gles = fulcrum_sys::skip::surfaceless_gles()?;
         let mut renderer = crowbar_compositor::render::Renderer::new(gles);
         let number = state.outputs()[0].number;
         let cpu = state.render_output(number)?;
@@ -170,7 +170,6 @@ fn the_gpu_draws_a_scaled_output_as_the_cpu_does() {
         Some((cpu, gpu))
     });
     let Some((cpu, gpu)) = both else {
-        eprintln!("no EGL: skipped");
         return;
     };
 

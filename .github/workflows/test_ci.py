@@ -613,6 +613,16 @@ class Changes(unittest.TestCase):
         self.assertIn('cargo test --locked --features nested --test suite nested::', text)
         self.assertIn("ci-compositor-${{ hashFiles('compositor/Cargo.lock') }}", text)
 
+    def test_compositor_tests_need_egl_and_the_log_counts_what_they_skip(self):
+        text = COMPOSITOR_WORKFLOW.read_text()
+        self.assertIn('    env:\n      FULCRUM_REQUIRE_EGL: "1"\n', text)
+        self.assertIn('cargo test --locked 2>&1 | tee "$RUNNER_TEMP/test.log"', text)
+        self.assertIn('nested:: 2>&1 | tee -a "$RUNNER_TEMP/test.log"', text)
+        self.assertEqual(text.count('set -o pipefail'), 2)
+        self.assertIn("grep -c 'skipped: ' \"$RUNNER_TEMP/test.log\"", text)
+        constant = (REPO_ROOT / 'compositor/sys/src/skip.rs').read_text()
+        self.assertIn('pub const REQUIRE_EGL: &str = "FULCRUM_REQUIRE_EGL";', constant)
+
     def test_ci_syntax_checks_every_base_shell_script(self):
         script = step_script('Lab scripts compile and pass their tests')
         tracked = subprocess.run(

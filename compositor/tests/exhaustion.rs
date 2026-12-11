@@ -1045,7 +1045,7 @@ fn a_timeline_takes_no_descriptor() {
             .find(|node| syncobj::supported(node.as_fd()))
     });
     let Some(node) = node else {
-        eprintln!("no render node with timeline syncobjs: skipped");
+        fulcrum_sys::skip::skipped("no render node with timeline syncobjs");
         return;
     };
     let offered = node.try_clone().unwrap();

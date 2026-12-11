@@ -267,7 +267,7 @@ mod tests {
             .filter(|_| available())
             .and_then(|fd| Device::new(fd).ok())
         else {
-            eprintln!("no render node, libgbm, or GPU driver: skipped");
+            crate::skip::skipped("no render node, libgbm, or GPU driver");
             return;
         };
         let format = u32::from_le_bytes(*b"XR24");

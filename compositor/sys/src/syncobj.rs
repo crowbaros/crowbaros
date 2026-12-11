@@ -270,7 +270,7 @@ mod tests {
     #[test]
     fn a_point_signalled_is_seen_and_wakes_its_eventfd() {
         let Some(device) = render_node().filter(|device| supported(device.as_fd())) else {
-            eprintln!("no render node with timeline syncobjs: skipped");
+            crate::skip::skipped("no render node with timeline syncobjs");
             return;
         };
         let exported = create_exported(device.as_fd()).unwrap();
@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn a_descriptor_that_is_not_a_syncobj_is_refused() {
         let Some(device) = render_node() else {
-            eprintln!("no render node: skipped");
+            crate::skip::skipped("no render node");
             return;
         };
         let memfd = rustix::fs::memfd_create("not-a-syncobj", rustix::fs::MemfdFlags::CLOEXEC).unwrap();

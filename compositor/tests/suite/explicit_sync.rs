@@ -51,7 +51,7 @@ fn render_node() -> Option<OwnedFd> {
 /// the test's own descriptor of the node.
 fn compositor() -> Option<(Compositor, Rc<OwnedFd>)> {
     let Some(node) = render_node() else {
-        eprintln!("no render node with timeline syncobjs: skipped");
+        fulcrum_sys::skip::skipped("no render node with timeline syncobjs");
         return None;
     };
     let offered = node.try_clone().unwrap();

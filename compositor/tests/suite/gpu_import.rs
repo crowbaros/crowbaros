@@ -54,10 +54,10 @@ fn compositor_with(gpu: fn() -> Option<Gles>, memfds: bool) -> Option<Compositor
         }
     });
     if compositor.with(|state| state.dmabuf_gpu().is_none()) {
-        eprintln!(
-            "no GPU that imports {}: skipped",
+        fulcrum_sys::skip::skipped(format_args!(
+            "no GPU that imports {}",
             if memfds { "memfds" } else { "dma-bufs" }
-        );
+        ));
         return None;
     }
     Some(compositor)
@@ -363,7 +363,7 @@ fn a_held_buffers_release_point_waits_for_its_replacement() {
     };
 
     let Some(node) = render_node_fd().filter(|node| syncobj::supported(node.as_fd())) else {
-        eprintln!("no render node with timeline syncobjs: skipped");
+        fulcrum_sys::skip::skipped("no render node with timeline syncobjs");
         return;
     };
     let offered = node.try_clone().unwrap();
@@ -378,7 +378,7 @@ fn a_held_buffers_release_point_waits_for_its_replacement() {
         }
     });
     if compositor.with(|state| state.dmabuf_gpu().is_none()) {
-        eprintln!("no GPU that imports memfds: skipped");
+        fulcrum_sys::skip::skipped("no GPU that imports memfds");
         return;
     }
     let (mut client, window) = window(&compositor);

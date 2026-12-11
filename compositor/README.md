@@ -1167,6 +1167,13 @@ directory, or a resource limit. To run one file's tests, name its module:
 cargo test --locked --test suite table::
 ```
 
+A test that needs what the machine lacks, such as a render node, a GPU, or
+EGL, passes and prints a line that starts `skipped: ` and says what was
+missing (`fulcrum_sys::skip`). The line passes libtest's capture, and CI's
+Compositor job ends by counting them. The GLES tests draw with Mesa's
+software renderer where there is no GPU, so where it is installed, as on CI,
+set `FULCRUM_REQUIRE_EGL=1` and a test that finds no EGL fails instead.
+
 After changing a file in `protocols/`, regenerate the protocol code. A test
 fails while the committed code differs from what the XML generates:
 

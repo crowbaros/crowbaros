@@ -1284,7 +1284,7 @@ fn drawn_agent_pointer_and_standing_use_outline_lifecycle() {
     );
 
     compositor.with(move |state| {
-        let Ok(gles) = fulcrum_sys::gles::Gles::surfaceless() else {
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
             return;
         };
         let mut renderer = crowbar_compositor::render::Renderer::new(gles);
