@@ -576,9 +576,6 @@ impl Service {
         pre_resolved: Option<HarnessConfig>,
         log: &mut Log,
     ) -> Result<(), String> {
-        if key.thread_id().is_some() {
-            self.finish_departures(Some(&key), log);
-        }
         if self.harnesses.holds(&key) {
             if self.harnesses.instance_of(&key) != Some(instance_id) {
                 self.stop_harness_slot(&key, "to switch harness instance", log);
@@ -590,9 +587,9 @@ impl Service {
             } else {
                 return Ok(());
             }
-            if key.thread_id().is_some() {
-                self.finish_departures(Some(&key), log);
-            }
+        }
+        if key.thread_id().is_some() {
+            self.finish_departures(Some(&key), log);
         }
         let cfg = match pre_resolved {
             Some(cfg) => cfg,
