@@ -429,7 +429,10 @@ impl Backend for Tty {
         {
             release(&self.device, buffers);
             self.device.destroy_blob(blob);
-            return Err(format!("{} cannot show {width}x{height}: {error}", monitor.name));
+            return Err(format!(
+                "{} cannot show {width}x{height} at {} mHz: {error}",
+                monitor.name, wanted.2
+            ));
         }
         let monitor = &mut self.monitors[index];
         let old = std::mem::replace(&mut monitor.buffers, buffers);

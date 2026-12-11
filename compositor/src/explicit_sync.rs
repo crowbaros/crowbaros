@@ -62,7 +62,8 @@ fn can_wait(device: &Rc<OwnedFd>) -> bool {
 
 impl State {
     /// Offers explicit sync on a DRM device, if the device has timeline
-    /// syncobjs. The table still decides who sees it.
+    /// syncobjs and the kernel can wake an eventfd at a point of one. The
+    /// table still decides who sees it.
     pub fn offer_explicit_sync(&mut self, device: OwnedFd) {
         if !syncobj::supported(device.as_fd()) {
             log::info!("no explicit sync: the DRM device has no timeline syncobjs");
