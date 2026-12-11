@@ -392,7 +392,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Remove an installed vendor app.".to_string(),
-            description: "Remove an installed vendor app's files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. If the app recorded root removal commands, they run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal.".to_string(),
+            description: "Remove an installed vendor app's files, ~/.local/bin links, vendor install-step paths, and launcher entries while keeping the app's own settings and sign-in data in home. If the app recorded root removal commands, they run through Base's root helper behind one Fulcrum ask first, and nothing is removed on a refusal. A recipe's remove.before step (such as stopping the app's own background server) then runs as the person. The result names the app's own processes still running (still_running) and what it keeps in home with sizes (kept); nothing stops or deletes those.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({

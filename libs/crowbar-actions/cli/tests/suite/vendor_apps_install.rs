@@ -668,6 +668,48 @@ fn codex_installed_before_its_recipe_named_a_removal_still_has_its_server_stoppe
 }
 
 #[test]
+fn a_server_is_found_through_a_home_reached_by_a_link_and_after_its_folder_is_deleted() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let daemon = Daemon::start(&person);
+    std::fs::remove_dir_all(person.home().join(".codex")).unwrap();
+    let linked_home = person.root.join("linked-home");
+    std::os::unix::fs::symlink(person.home(), &linked_home).unwrap();
+    let out = person.run_with(&["vendor-apps", "remove", "codex"], &[("HOME", &linked_home)]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains(&format!("To stop them: kill {}", daemon.pid)), "{said}");
+    assert!(said.contains("own settings and data in your home are kept"), "{said}");
+}
+
+#[test]
+fn a_record_whose_link_points_out_of_the_app_s_folder_runs_no_step_before_removal() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person
+        .stand_in
+        .publish_package("0.1.0", &codex_that_stops_its_daemon("0.1.0"), None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let record_path = person.app().join(".crowbar-install.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    record["links"]["codex"] = serde_json::json!("/bin/sh");
+    std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let daemon = Daemon::start(&person);
+    let out = person.ok(&["vendor-apps", "remove", "codex"]);
+    assert!(
+        out.contains("step before removal, codex app-server daemon stop, is not run: its link codex points at \"/bin/sh\", outside the app's folder"),
+        "{out}"
+    );
+    assert!(out.contains(&format!("To stop them: kill {}", daemon.pid)), "{out}");
+}
+
+#[test]
 fn a_server_codex_does_not_stop_is_named_with_how_to_stop_it_and_codex_is_removed_all_the_same() {
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());

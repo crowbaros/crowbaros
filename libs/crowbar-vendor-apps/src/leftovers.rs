@@ -39,7 +39,7 @@ fn running_from_in(proc: &Path, folders: &[PathBuf]) -> Vec<VendorAppProcess> {
                 .ok()
                 .map(|line| command_line(&line))
                 .filter(|line| !line.is_empty())
-                .unwrap_or_else(|| program.display().to_string());
+                .unwrap_or_else(|| printable(&program.display().to_string()));
             Some(VendorAppProcess { pid, command })
         })
         .collect();
@@ -56,14 +56,14 @@ fn program_of(exe: &Path) -> PathBuf {
 fn command_line(raw: &[u8]) -> String {
     raw.split(|byte| *byte == 0)
         .filter(|arg| !arg.is_empty())
-        .map(|arg| {
-            String::from_utf8_lossy(arg)
-                .chars()
-                .map(|c| if c.is_control() { '?' } else { c })
-                .collect::<String>()
-        })
+        .map(|arg| printable(&String::from_utf8_lossy(arg)))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Text as it may be shown at a terminal: each control character is `?`.
+pub(crate) fn printable(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
 }
 
 /// What the files under `path` hold, in bytes, no link followed. `None`

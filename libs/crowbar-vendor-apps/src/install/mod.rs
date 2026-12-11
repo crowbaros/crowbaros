@@ -122,6 +122,30 @@ fn installed_program(cx: &Context, name: &str, record: &Record, program: &str) -
     }
 }
 
+/// The program a record's step before removal names, where the installed
+/// app keeps it: a link's target only as a plain path inside the app's
+/// folder, and a program in `~/.local/bin` only where that folder is not a
+/// link to storage elsewhere.
+fn removal_program(cx: &Context, name: &str, record: &Record, program: &str) -> Result<PathBuf, String> {
+    let plain = |path: &Path| path.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    if let Some(target) = record.links.get(program)
+        && !plain(Path::new(target))
+    {
+        return Err(format!(
+            "its link {program} points at {target:?}, outside the app's folder"
+        ));
+    }
+    if !record.links.contains_key(program)
+        && std::fs::symlink_metadata(cx.home.bin()).is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err(format!(
+            "{} is a link to storage elsewhere",
+            cx.home.show(&cx.home.bin())
+        ));
+    }
+    installed_program(cx, name, record, program).ok_or_else(|| format!("{name} does not link {program}"))
+}
+
 /// How long the app's own step before removal may take.
 const BEFORE_REMOVAL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -132,27 +156,36 @@ pub(super) fn run_before_removal(cx: &Context, name: &str, record: &Record, out:
     let Some((program, args)) = record.removal.as_ref().and_then(|removal| removal.before.split_first()) else {
         return;
     };
-    let shown = record
-        .removal
-        .as_ref()
-        .map_or_default(|removal| removal.before.join(" "));
-    let Some(path) = installed_program(cx, name, record, program) else {
-        out.err_line(&format!(
-            "crowbar vendor-apps: {name}'s step before removal names {program}, which it does not link, so it is not run"
-        ));
-        return;
+    let shown = crate::leftovers::printable(
+        &record
+            .removal
+            .as_ref()
+            .map_or_default(|removal| removal.before.join(" ")),
+    );
+    let path = match removal_program(cx, name, record, program) {
+        Ok(path) => path,
+        Err(why) => {
+            out.err_line(&format!(
+                "crowbar vendor-apps: {name}'s step before removal, {shown}, is not run: {why}"
+            ));
+            return;
+        }
     };
     out.out_line(&format!("Running {name}'s own step before removal: {shown}"));
     let ran = crate::exec::output_within(Command::new(&path).args(args), BEFORE_REMOVAL_TIMEOUT);
     let failed = match ran {
         Ok(Some(output)) if output.status.success() => return,
         Ok(Some(output)) => {
-            let said = String::from_utf8_lossy(&output.stderr);
-            let said = said.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
-            if said.is_empty() {
-                format!("it failed ({})", output.status)
-            } else {
-                format!("it failed ({}): {said}", output.status)
+            let first = |bytes: &[u8]| {
+                String::from_utf8_lossy(bytes)
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .map(crate::leftovers::printable)
+            };
+            match first(&output.stderr).or_else(|| first(&output.stdout)) {
+                Some(said) => format!("it failed ({}): {said}", output.status),
+                None => format!("it failed ({})", output.status),
             }
         }
         Ok(None) => format!(

@@ -394,13 +394,18 @@ fn say_what_is_left(
 ) -> (Vec<VendorAppProcess>, Vec<VendorAppKept>) {
     let keeps: &[String] = record.removal.as_ref().map_or(&[], |removal| &removal.keeps);
     let mut kept = Vec::new();
+    let mut named: Vec<&String> = Vec::new();
     for path in keeps {
+        if named.contains(&path) {
+            continue;
+        }
         if let Err(e) = crowbar_actions::vendor_apps::recipe::check_keeps(path) {
             out.err_line(&format!(
                 "crowbar vendor-apps: {name}'s record is not followed here, and the path is left: {e}"
             ));
             continue;
         }
+        named.push(path);
         if let Some(bytes) = leftovers::size(&cx.home.root().join(path)) {
             kept.push(VendorAppKept {
                 path: path.clone(),
@@ -413,9 +418,9 @@ fn say_what_is_left(
     if let Ok(rest) = folder.strip_prefix(cx.home.root()) {
         folders.push(real_home.join(rest));
     }
-    for k in &kept {
-        let path = cx.home.root().join(&k.path);
-        folders.push(std::fs::canonicalize(&path).unwrap_or_else(|_| real_home.join(&k.path)));
+    for kept_path in named {
+        let path = cx.home.root().join(kept_path);
+        folders.push(std::fs::canonicalize(&path).unwrap_or_else(|_| real_home.join(kept_path)));
         folders.push(path);
     }
     let still_running = leftovers::running_from(&folders);
