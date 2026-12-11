@@ -546,6 +546,7 @@ class CheckForcesAPanic(unittest.TestCase):
                 patch.object(void_base, 'boot', lambda: 1.0), \
                 patch.object(void_base, 'sha256', lambda _p: 'f' * 64), \
                 patch.object(void_base, 'run_checks', fake_run), \
+                patch.object(void_base, 'installed_packages', lambda: ['xbps-0.60.4_1 XBPS']), \
                 patch.object(void_base, 'panic_and_come_back', lambda: came_back), \
                 patch.object(void_base, 'stop', lambda: None), \
                 patch.object(void_base, 'serial_text', lambda: ''), \
@@ -566,6 +567,59 @@ class CheckForcesAPanic(unittest.TestCase):
         self.assertIn('PASS: the guest comes back from a kernel panic, to a login prompt in 42.0s', log)
         total = len(boot_checks.CHECKS) + 1 + len(boot_checks.AFTER_A_PANIC)
         self.assertIn(f'{total} of {total} checks passed', log)
+
+    def test_the_log_ends_with_the_packages_the_guest_has(self):
+        _, _, log = self.run_check(42.0)
+        self.assertTrue(log.endswith('--- installed packages ---\nxbps-0.60.4_1 XBPS'), log[-200:])
+
+    def test_a_package_list_that_fails_says_why(self):
+        def failing(command, timeout=60):
+            self.assertEqual(command, 'xbps-query -l')
+            return subprocess.CompletedProcess([], 1, '', 'no pkgdb\n')
+
+        with patch.object(void_base, 'ssh', failing):
+            self.assertEqual(void_base.installed_packages(),
+                             ['(xbps-query -l failed with status 1: no pkgdb)'])
+        listed = subprocess.CompletedProcess([], 0, 'ii a-1_1 A\nii b-2_1 B\n', '')
+        with patch.object(void_base, 'ssh', lambda command, timeout=60: listed):
+            self.assertEqual(void_base.installed_packages(), ['ii a-1_1 A', 'ii b-2_1 B'])
+
+        def slow(command, timeout=60):
+            raise subprocess.TimeoutExpired(command, timeout)
+
+        with patch.object(void_base, 'ssh', slow):
+            self.assertEqual(void_base.installed_packages(), ['(xbps-query -l did not finish in 60s)'])
+
+        def garbled(command, timeout=60):
+            raise UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')
+
+        with patch.object(void_base, 'ssh', garbled):
+            self.assertTrue(void_base.installed_packages()[0].startswith('(xbps-query -l could not run: '))
+
+    def test_the_packages_are_listed_before_the_panic_even_when_the_guest_does_not_come_back(self):
+        for came_back in (42.0, None):
+            calls = []
+            with tempfile.TemporaryDirectory() as work, \
+                    patch.object(void_base, 'WORK', Path(work)), \
+                    patch.object(void_base.image, 'preflight', lambda **_kw: None), \
+                    patch.object(void_base.image, 'build', lambda **_kw: None), \
+                    patch.object(void_base, 'boot', lambda: 1.0), \
+                    patch.object(void_base, 'sha256', lambda _p: 'f' * 64), \
+                    patch.object(void_base, 'run_checks', lambda checks, lines: calls.append('checks') or 0), \
+                    patch.object(void_base, 'installed_packages', lambda: calls.append('packages') or ['p-1_1']), \
+                    patch.object(void_base, 'panic_and_come_back', lambda: calls.append('panic') or came_back), \
+                    patch.object(void_base, 'stop', lambda: None), \
+                    patch.object(void_base, 'serial_text', lambda: ''), \
+                    patch('builtins.print') as printed:
+                try:
+                    void_base.check()
+                except SystemExit:
+                    pass
+                log = next(Path(work).glob('boot-*.log')).read_text()
+            self.assertEqual(calls[:3], ['checks', 'packages', 'panic'])
+            self.assertTrue(log.endswith('--- installed packages ---\np-1_1'))
+            shown = ' '.join(str(call) for call in printed.call_args_list)
+            self.assertNotIn('installed packages', shown)
 
     def test_a_guest_that_does_not_come_back_fails_the_check(self):
         ran, error, log = self.run_check(None)

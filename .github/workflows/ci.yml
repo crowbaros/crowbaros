@@ -7,7 +7,7 @@ on:
   push:
     branches: [main]
   schedule:
-    # Runs Monday shortly after the Void root cache week key rolls (UTC).
+    # Runs Monday shortly after the week in the Void root and package cache keys rolls (UTC).
     - cron: "7 0 * * 1"
 
 permissions:
@@ -421,6 +421,9 @@ jobs:
     if: github.event_name != 'pull_request' && needs.changes.outputs.boot == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    outputs:
+      root-key: ${{ steps.root.outputs.cache-primary-key }}
+      packages-key: ${{ steps.packages.outputs.cache-primary-key }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -466,12 +469,14 @@ jobs:
           ln -s "$RUNNER_TEMP/lab" .lab/base
           df -h / .lab/base/
 
-      # Cache the Void root by rootfs inputs and week; void_base.py preserves userns owners/groups.
+      # Cache the Void root by rootfs inputs and week, and its packages by week; void_base.py preserves userns owners/groups.
       - name: Name the Void root
         id: name
         run: |
           digest=$(python3 base/void_base.py root key)
-          echo "root=$digest-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+          week=$(date -u +%G-W%V)
+          echo "root=$digest-$week" >> "$GITHUB_OUTPUT"
+          echo "week=$week" >> "$GITHUB_OUTPUT"
 
       - name: Restore the Void root
         id: root
@@ -489,8 +494,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/crowbaros/void
-          key: base-packages-${{ hashFiles('base/config.json') }}
-          restore-keys: base-packages-
+          key: base-packages-${{ steps.name.outputs.week }}-${{ hashFiles('base/config.json') }}
+          restore-keys: base-packages-${{ steps.name.outputs.week }}-
 
       - name: Restore the desktop's build
         id: build
@@ -575,7 +580,7 @@ jobs:
             .lab/base/target
           key: ${{ steps.build.outputs.cache-primary-key }}
 
-  # Prune main's build caches to newest 2-3 to stay under GitHub's 10 GB cap in a separate write-scoped job.
+  # Prune main's build caches to newest 2-3, and its Void roots and packages to the ones the boot just used, to stay under GitHub's 10 GB cap in a separate write-scoped job.
   prune:
     name: Old builds
     needs: boot
@@ -584,12 +589,31 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write
+      contents: read
     steps:
       - name: Delete main's builds that newer ones replace
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          ROOT_KEY: ${{ needs.boot.outputs.root-key }}
+          PACKAGES_KEY: ${{ needs.boot.outputs.packages-key }}
         run: |
+          old=
+          for kept in "base-root- $ROOT_KEY" "base-packages- $PACKAGES_KEY"; do
+            kind=${kept%% *}
+            key=${kept#* }
+            case $key in "$kind"?*) ;; *) echo "No $kind key to keep, so none is deleted."; continue ;; esac
+            old="$old $(gh cache list --ref refs/heads/main --key "$kind" --limit 100 --json id,key \
+              --jq "if any(.[]; .key == \"$key\") then .[] | select(.key != \"$key\") | .id else empty end")"
+          done
+          tip=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha) || tip=
+          if [ "$tip" != "$GITHUB_SHA" ]; then
+            echo "main is not at this run's commit, so a later boot of main, or the weekly run, prunes the Void root and packages."
+          else
+            for id in $old; do
+              gh cache delete "$id" || echo "Void cache $id was not deleted."
+            done
+          fi
           old=$(gh cache list --ref refs/heads/main --key base-build- --sort created_at \
             --order desc --limit 100 --json id --jq '.[2:][].id')
           for id in $old; do

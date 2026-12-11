@@ -217,6 +217,20 @@ def panic_and_come_back():
     return to_login
 
 
+def installed_packages():
+    """The packages installed in the guest, one `xbps-query -l` line each, or
+    a line that says why they could not be listed."""
+    try:
+        result = ssh("xbps-query -l", timeout=60)
+    except subprocess.TimeoutExpired:
+        return ["(xbps-query -l did not finish in 60s)"]
+    except (OSError, ValueError) as error:
+        return [f"(xbps-query -l could not run: {error})"]
+    if result.returncode != 0:
+        return [f"(xbps-query -l failed with status {result.returncode}: {result.stderr.strip()})"]
+    return result.stdout.splitlines()
+
+
 def check():
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True,
@@ -247,6 +261,7 @@ def check():
     checks = boot_checks()
     after_a_panic = boot_checks_mod.checks_after_a_panic()
     failed = run_checks(checks, lines)
+    packages = installed_packages()
     came_back = panic_and_come_back()
     lines.append(f"{'PASS' if came_back else 'FAIL'}: the guest comes back from a kernel panic"
                  + (f", to a login prompt in {came_back:.1f}s" if came_back else ""))
@@ -258,7 +273,8 @@ def check():
     except SystemExit as error:
         stop_error = error
     lines += ["", f"{total - failed} of {total} checks passed", "",
-              "--- serial console ---", serial_text()]
+              "--- serial console ---", serial_text(), "",
+              "--- installed packages ---", *packages]
     log = WORK / f"boot-{stamp}.log"
     log.write_text("\n".join(lines))
     print("\n".join(l for l in lines[:lines.index("--- serial console ---")]))

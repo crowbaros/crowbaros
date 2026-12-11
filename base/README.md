@@ -50,7 +50,12 @@ running system stays until the next boot.
 - Downloads: `~/.cache/crowbaros/void`. The static xbps is pinned by SHA-256
   and refused if it does not match. Each pin's archive and unpacked copy are
   kept under the pin's name, so a new pin is never served the last one's, and
-  checkouts with different pins share the cache.
+  checkouts with different pins share the cache. CI keeps the downloaded
+  packages for a week (`base-packages-<ISO week>-<config.json digest>`), and
+  the first boot job of a new week downloads them again, so the cache holds
+  only what Void's `current` offered that week. Each passing boot of main's
+  newest commit keeps only the packages and the root it used, and deletes
+  main's others.
 - The root, the build root, the Cargo target, the disks, the SSH key, and boot
   logs: `.lab/base/`, outside git. The build root and the target are kept, so
   the next build starts from them.
@@ -64,8 +69,10 @@ running system stays until the next boot.
   (`image.py`), boot checks (`boot_checks.py`, `checks/opencode_stub_check.sh`),
   shared VM helpers (`vm.py`), and the CLI (`void_base.py`) are separate
   modules, so changes to them leave the root cache key unchanged.
-- `check` writes `.lab/base/boot-<time>.log`, with every check, what it ran, and
-  the serial console from GRUB to power-off.
+- `check` writes `.lab/base/boot-<time>.log`, with every check, what it ran,
+  the serial console from GRUB to power-off, and the packages the guest has
+  (`xbps-query -l`), since Base installs what Void's `current` holds when the
+  root is built.
 
 ## NVIDIA's driver, and nonfree code
 
