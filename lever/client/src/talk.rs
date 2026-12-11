@@ -439,7 +439,9 @@ fn watch(
                     let asked_turn = taken.as_ref().filter(|_| was_asking).map(|(t, _)| *t);
                     let stopped = asked_turn.or(running);
                     if let Some(stopped) = stopped {
-                        lever.stop(thread, stopped)?;
+                        lever.stop(thread, stopped).inspect_err(|_| {
+                            let _ = answer.end();
+                        })?;
                     }
                     for (_, request) in queued.drain(..).filter(|(req_turn, _)| Some(*req_turn) != stopped) {
                         let sub_title = subagents.title_for_request(&request);
@@ -457,16 +459,19 @@ fn watch(
                 }
                 stopping = true;
                 // Target the active turn number so a late stop never hits the next turn; stop the thread if only subagents remain.
-                match turn.filter(|_| ended.is_none()) {
-                    Some(turn) => lever.stop(thread, turn)?,
+                let sent = match turn.filter(|_| ended.is_none()) {
+                    Some(turn) => lever.stop(thread, turn),
                     None => {
+                        thread_stopped = true;
                         lever.send(&ClientRequest::Stop {
                             thread: thread.to_string(),
                             turn: None,
-                        })?;
-                        thread_stopped = true;
+                        })
                     }
-                }
+                };
+                sent.inspect_err(|_| {
+                    let _ = answer.end();
+                })?;
                 continue;
             }
             Happening::EndOfInput => {

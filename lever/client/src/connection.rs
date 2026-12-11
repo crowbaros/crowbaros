@@ -190,14 +190,14 @@ impl Connection {
             return error;
         }
         loop {
-            match self.take_decoded() {
-                Err(why) => return why,
-                Ok(Some(_)) => {}
-                Ok(None) => {
-                    if self.receive().is_err() {
-                        return error;
+            match self.next_raw_frame() {
+                Ok(frame) => {
+                    if let Err(why) = decoded(&frame) {
+                        return why;
                     }
                 }
+                Err(interrupted) if interrupted.kind() == ErrorKind::Interrupted => return interrupted,
+                Err(_) => return error,
             }
         }
     }
