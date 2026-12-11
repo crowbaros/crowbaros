@@ -196,8 +196,7 @@ pub(crate) fn watch_specs_for(config: &HarnessConfig) -> Vec<Target> {
 }
 
 /// OpenCode's [`SessionDiscoverer`]: watches OpenCode's own database
-/// ([`database_path`] and its WAL/journal sidecars, and where it leads now
-/// when it is a link), lists sessions across all
+/// ([`database_path`] and its WAL/journal sidecars), lists sessions across all
 /// folders via short-lived ACP `session/list`, and classifies each brand-new
 /// unseen session with OpenCode's own `opencode session export` so subagents
 /// and empty sessions are never listed as threads. OpenCode is never kept
