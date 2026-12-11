@@ -185,6 +185,7 @@ disk, that restarting the compositor's
 service leaves one new compositor running, that `seatd`, the compositor, the
 shell, the launcher, the unlock helper, Lever, and PipeWire then stay up and the shell's
 service runs the shell, that PipeWire and WirePlumber answer `wpctl status` as the person,
+that PipeWire and `pipewire-pulse` each run a thread at realtime priority with no RTKit,
 that `org.bluez` answers on system D-Bus, that `mpv` links cleanly and handles default video and audio MIME types, that the compositor answers the unlock helper's
 `lock`, that Lever answers version 1 and `status` on its surface and person
 sockets for the shell and the person alone, runs as the person in the
