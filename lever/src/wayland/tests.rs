@@ -1614,6 +1614,10 @@ fn the_pushed_context_is_read_without_asking_fulcrum_and_a_turn_ends_without_its
 
     go.send(()).unwrap();
     server.join().unwrap();
+    assert!(
+        mgr.cached_snapshot().is_none(),
+        "a connection Fulcrum closed gives no context"
+    );
     mgr.shutdown();
 
     let mut away = FulcrumWaylandManager::new(dir.join("missing"));

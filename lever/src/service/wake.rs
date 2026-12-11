@@ -23,12 +23,20 @@ impl Service {
     /// Takes what Fulcrum sent on Lever's own connection, both from the socket
     /// and what a call that waited on Fulcrum read past its answer, which
     /// `poll(2)` cannot see, and says whether the desktop was unlocked. It
-    /// writes nothing to Fulcrum, so it never waits on it.
+    /// sends Fulcrum no tree output and waits on no answer from it.
     fn take_fulcrum_input(&mut self) -> bool {
         self.drain_fulcrum_events();
         self.forward_tree_events();
         let desktop_locked = self.desktop_locked();
         self.note_desktop_locked(desktop_locked)
+    }
+
+    /// Takes Fulcrum's input as `take_fulcrum_input` does, and probes the
+    /// keyrings when that input unlocked the desktop.
+    fn take_fulcrum_input_on_wake(&mut self) {
+        if self.take_fulcrum_input() && self.any_keyring_locked() {
+            self.request_keyring_probe();
+        }
     }
 
     /// Timeout in milliseconds for `poll(2)`, or `-1` when Lever waits for
@@ -65,7 +73,8 @@ impl Service {
 
     /// What Lever does each time it wakes: tears down any exited harness, sees
     /// a stopped harness on towards its end, reaps ended orphans, takes what
-    /// Fulcrum sent that Lever has read but not yet applied, saves the ends of
+    /// Fulcrum sent that Lever has read but not yet applied (again last, after
+    /// what may have read more of it, before Lever sleeps), saves the ends of
     /// turns the database did not take before, carries out a Stop a harness
     /// did not, stops harnesses whose environment changed once idle, and stops
     /// any harness that has been idle for its timeout.
@@ -74,15 +83,14 @@ impl Service {
             broadcasts: self.peers.take_broadcasts(),
             replies: self.drain_peer_replies(),
         };
+        self.take_fulcrum_input_on_wake();
         effects.extend(self.reap_harnesses(log));
         self.advance_departures(log);
         effects.extend(self.apply_pending_harness_events(log));
         effects.broadcasts.extend(self.process_titles(log));
         self.harvest_reaped_orphans();
         self.maybe_reconnect_fulcrum(false);
-        if self.take_fulcrum_input() && self.any_keyring_locked() {
-            self.request_keyring_probe();
-        }
+        self.take_fulcrum_input_on_wake();
         self.give_up_unanswered_live_list(log);
         self.trigger_due_discovery(log);
         self.record().save_endings();
@@ -123,6 +131,8 @@ impl Service {
         effects.broadcasts.extend(self.drain_queues(log));
         // Run later-waits after ended turns and drain_queues so queued user messages take precedence.
         effects.broadcasts.extend(self.run_later_waits(log));
+        self.take_fulcrum_input_on_wake();
+        effects.extend(self.process_waits());
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
         self.gather_departing();
