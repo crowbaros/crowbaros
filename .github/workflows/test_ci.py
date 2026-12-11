@@ -613,6 +613,38 @@ class Changes(unittest.TestCase):
         self.assertIn('cargo test --locked --features nested --test suite nested::', text)
         self.assertIn("ci-compositor-${{ hashFiles('compositor/Cargo.lock') }}", text)
 
+    def test_compositor_tests_need_egl_and_the_log_counts_what_they_skip(self):
+        text = COMPOSITOR_WORKFLOW.read_text()
+        self.assertIn('    env:\n      FULCRUM_REQUIRE_EGL: "1"\n', text)
+        self.assertIn('cargo test --locked 2>&1 | tee "$RUNNER_TEMP/test.log"', text)
+        self.assertIn('nested:: 2>&1 | tee -a "$RUNNER_TEMP/test.log"', text)
+        self.assertEqual(text.count('set -o pipefail'), 2)
+        count = step_script('Count the skipped tests', COMPOSITOR_WORKFLOW)
+        self.assertIn("count=$(grep -c 'skipped: ' \"$log\" || true)", count)
+        self.assertIn('        if: ${{ !cancelled() }}\n', text)
+        with tempfile.TemporaryDirectory() as temporary:
+            env = {'PATH': os.environ['PATH'], 'RUNNER_TEMP': temporary,
+                   'GITHUB_STEP_SUMMARY': str(Path(temporary) / 'summary')}
+            ran = subprocess.run(['bash', '-eo', 'pipefail', '-c', count], env=env, capture_output=True,
+                                 text=True, check=True)
+            self.assertEqual(ran.stdout, 'No tests ran, so none were skipped.\n')
+            (Path(temporary) / 'test.log').write_text('   Compiling fulcrum-sys\nerror: could not compile\n')
+            ran = subprocess.run(['bash', '-eo', 'pipefail', '-c', count], env=env, capture_output=True,
+                                 text=True, check=True)
+            self.assertEqual(ran.stdout, 'No tests ran, so none were skipped.\n')
+            (Path(temporary) / 'test.log').write_text(
+                'test a ... ok\nskipped: no EGL (x)\nskipped: no render node\nskipped: no EGL (x)\n'
+                'test result: ok. 1 passed\n')
+            ran = subprocess.run(['bash', '-eo', 'pipefail', '-c', count], env=env, capture_output=True,
+                                 text=True, check=True)
+            self.assertIn('Skipped tests: 3\n', ran.stdout)
+            self.assertIn('2 skipped: no EGL (x)', ran.stdout)
+            self.assertIn('Skipped tests: 3\n\n```\n', (Path(temporary) / 'summary').read_text())
+            (Path(temporary) / 'test.log').write_text('test a ... ok\ntest result: ok. 1 passed\n')
+            ran = subprocess.run(['bash', '-eo', 'pipefail', '-c', count], env=env, capture_output=True,
+                                 text=True, check=True)
+            self.assertIn('Skipped tests: 0\n', ran.stdout)
+
     def test_ci_syntax_checks_every_base_shell_script(self):
         script = step_script('Lab scripts compile and pass their tests')
         tracked = subprocess.run(

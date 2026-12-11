@@ -16,5 +16,7 @@ pub mod gbm;
 pub mod gles;
 pub mod libinput;
 pub mod shm;
+#[cfg(any(test, feature = "test-support"))]
+pub mod skip;
 pub mod syncobj;
 pub mod xkb;

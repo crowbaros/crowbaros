@@ -18,6 +18,8 @@ jobs:
     name: Compositor
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      FULCRUM_REQUIRE_EGL: "1"
     defaults:
       run:
         working-directory: compositor
@@ -94,12 +96,30 @@ jobs:
         run: cargo clippy --all-targets --features nested --locked -- -D warnings
 
       - name: Test
-        run: cargo test --locked
+        run: |
+          set -o pipefail
+          cargo test --locked 2>&1 | tee "$RUNNER_TEMP/test.log"
 
       # Run only nested:: under --features nested to avoid duplicating ~500 non-nested tests.
       - name: Test the nested build
         run: |
-          cargo test --locked --features nested --test suite nested::
+          set -o pipefail
+          cargo test --locked --features nested --test suite nested:: 2>&1 | tee -a "$RUNNER_TEMP/test.log"
+
+      - name: Count the skipped tests
+        if: ${{ !cancelled() }}
+        working-directory: .
+        run: |
+          log="$RUNNER_TEMP/test.log"
+          if ! grep -q '^test result: ' "$log" 2>/dev/null; then
+            echo "No tests ran, so none were skipped."
+            exit 0
+          fi
+          count=$(grep -c 'skipped: ' "$log" || true)
+          reasons=$(grep -o 'skipped: .*' "$log" | sort | uniq -c || true)
+          echo "Skipped tests: $count"
+          printf '%s\n' "$reasons"
+          printf 'Skipped tests: %s\n\n```\n%s\n```\n' "$count" "$reasons" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Record cache revision
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'

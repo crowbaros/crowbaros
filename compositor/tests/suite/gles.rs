@@ -3,30 +3,23 @@
 //! Each test draws an output both ways and compares them pixel by pixel, a
 //! step of rounding apart. The GPU here is Mesa's surfaceless platform: the
 //! machine's GPU where it has one, and Mesa's software renderer where it has
-//! none, as on CI. Where EGL cannot be loaded at all, a test says so and
-//! passes.
+//! none, as on CI. Where EGL cannot be loaded at all, a test is skipped,
+//! unless `FULCRUM_REQUIRE_EGL` says it must load.
 
 use crate::common;
 
 use common::Compositor;
 use crowbar_compositor::{image::Image, render::Renderer};
 use crowbar_probe::LayerRequest;
-use fulcrum_sys::gles::Gles;
 use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::anchor::{LEFT, RIGHT, TOP};
 
 /// Both renderers' frames of the first output: the CPU's, then the GPU's.
 fn both(compositor: &Compositor) -> Option<(Image, Image)> {
     compositor.with(|state| {
-        let gles = match Gles::surfaceless() {
-            Ok(gles) => gles,
-            Err(error) => {
-                eprintln!("no EGL: skipped ({error})");
-                return None;
-            }
-        };
+        let gles = fulcrum_sys::skip::surfaceless_gles()?;
         let mut renderer = Renderer::new(gles);
         let number = state.outputs()[0].number;
-        let cpu = state.render_output(number)?;
+        let cpu = state.render_output(number).unwrap();
         let gpu = crowbar_compositor::render::render_output_offscreen(state, number, &mut renderer).unwrap();
         Some((cpu, gpu))
     })
@@ -118,11 +111,11 @@ fn both_kept(compositor: &Compositor) -> Option<(Image, Image)> {
         KEPT.with(|kept| {
             let mut kept = kept.borrow_mut();
             if kept.is_none() {
-                *kept = Some(Renderer::new(Gles::surfaceless().ok()?));
+                *kept = Some(Renderer::new(fulcrum_sys::skip::surfaceless_gles()?));
             }
             let renderer = kept.as_mut()?;
             let number = state.outputs()[0].number;
-            let cpu = state.render_output(number)?;
+            let cpu = state.render_output(number).unwrap();
             let gpu = crowbar_compositor::render::render_output_offscreen(state, number, renderer).unwrap();
             Some((cpu, gpu))
         })
@@ -138,7 +131,6 @@ fn a_texture_is_uploaded_again_when_its_surface_changes() {
         .unwrap();
     client.roundtrip().unwrap();
     let Some((_, before)) = both_kept(&compositor) else {
-        eprintln!("no EGL: skipped");
         return;
     };
     assert_eq!(before.pixel(100, 100), Some(0xff80_0000));
@@ -160,7 +152,6 @@ fn only_what_a_client_damaged_is_uploaded_again() {
         .unwrap();
     client.roundtrip().unwrap();
     if both_kept(&compositor).is_none() {
-        eprintln!("no EGL: skipped");
         return;
     }
     let buffer = client.shm_buffer((120, 80), 0xff00_8000).unwrap();

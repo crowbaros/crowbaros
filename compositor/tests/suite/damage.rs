@@ -3,7 +3,8 @@
 //!
 //! Each test keeps one target from frame to frame, as a display's buffer
 //! does, and holds each frame beside the same scene drawn whole. Where EGL
-//! cannot be loaded at all, a test says so and passes.
+//! cannot be loaded at all, a test is skipped, unless `FULCRUM_REQUIRE_EGL`
+//! says it must load.
 
 use crate::common;
 
@@ -14,7 +15,6 @@ use crowbar_compositor::{
     image::Image,
     render::{OffscreenOutput, Renderer, render_output_offscreen},
 };
-use fulcrum_sys::gles::Gles;
 
 thread_local! {
     /// The renderer and the kept target, on the compositor's thread.
@@ -28,7 +28,10 @@ fn next_frame(compositor: &Compositor) -> Option<(Image, Vec<Rect>, Image)> {
         KEPT.with(|kept| {
             let mut kept = kept.borrow_mut();
             if kept.is_none() {
-                *kept = Some((Renderer::new(Gles::surfaceless().ok()?), OffscreenOutput::default()));
+                *kept = Some((
+                    Renderer::new(fulcrum_sys::skip::surfaceless_gles()?),
+                    OffscreenOutput::default(),
+                ));
             }
             let (renderer, output) = kept.as_mut()?;
             let number = state.outputs()[0].number;
@@ -53,7 +56,6 @@ fn a_commit_damages_its_window_alone_and_the_frame_is_whole() {
     let _second = client.open_toplevel("two", "test.two", (120, 80), 0xff00_0080).unwrap();
     client.roundtrip().unwrap();
     let Some((drawn, damage, whole)) = next_frame(&compositor) else {
-        eprintln!("no EGL: skipped");
         return;
     };
     assert_eq!(damage, [Rect::new(0, 0, 1280, 800)], "the first frame is drawn whole");
@@ -81,7 +83,6 @@ fn a_window_that_goes_damages_where_it_was() {
         .unwrap();
     client.roundtrip().unwrap();
     if next_frame(&compositor).is_none() {
-        eprintln!("no EGL: skipped");
         return;
     }
     let gone = compositor.with(|state| state.window_rects()[1]);
@@ -111,7 +112,6 @@ fn a_still_output_has_no_damage() {
         .unwrap();
     client.roundtrip().unwrap();
     if next_frame(&compositor).is_none() {
-        eprintln!("no EGL: skipped");
         return;
     }
 
@@ -133,7 +133,6 @@ fn a_focus_change_redraws_both_frames() {
         .unwrap();
     client.roundtrip().unwrap();
     if next_frame(&compositor).is_none() {
-        eprintln!("no EGL: skipped");
         return;
     }
     let first = compositor.with(|state| state.window_rects()[0]);
@@ -157,7 +156,6 @@ fn a_commit_that_damages_a_patch_redraws_that_patch_alone() {
         .unwrap();
     client.roundtrip().unwrap();
     if next_frame(&compositor).is_none() {
-        eprintln!("no EGL: skipped");
         return;
     }
     let patch = Rect::new(20, 10, 30, 20);

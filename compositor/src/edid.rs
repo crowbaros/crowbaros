@@ -93,7 +93,7 @@ mod tests {
             .filter(|bytes| !bytes.is_empty())
             .collect();
         if edids.is_empty() {
-            eprintln!("no monitor: skipped");
+            fulcrum_sys::skip::skipped("no monitor");
         }
         for bytes in edids {
             let found = identity(&bytes);

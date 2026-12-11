@@ -372,7 +372,7 @@ fn own_cgroup() -> Option<(String, String)> {
 #[test]
 fn a_threads_process_on_the_persons_actions_socket_is_held_to_that_threads_rules() {
     let Some((parent, last)) = own_cgroup() else {
-        eprintln!("skipped: this process sits at the top of its control group tree");
+        fulcrum_sys::skip::skipped("this process sits at the top of its control group tree");
         return;
     };
     assert_eq!(

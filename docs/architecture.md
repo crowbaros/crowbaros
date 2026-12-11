@@ -981,7 +981,8 @@ that way.
   `crowbar-lever` each turn it on for their own tests by taking themselves
   as a dev-dependency, and the layer rules let a crate depend on itself that
   way and no other. `crowbar-compositor`'s turns on `fulcrum-sys`'s, which
-  holds two test constructors. `crowbar-ipc` has it for one accessor on
+  holds two test constructors and `skip`, what a test says when the machine
+  cannot run it. `crowbar-ipc` has it for one accessor on
   `Secret` and `crowbar-protocol` for a table of lines its readers' tests
   share: `crowbar-actions` turns both on for its tests, and `crowbar-lever`
   the second. `crowbar-vendor-apps` has it for the points a test stops an

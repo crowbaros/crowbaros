@@ -1625,6 +1625,8 @@ fn dmabuf_capture_session_offers_device_and_formats_and_draws_without_cpu_readba
 
     // Prefer GBM/render-node; fall back to surfaceless Mesa on headless CI without /dev/dri/renderD*.
     let use_render_node = render_node_gpu().is_some();
+    let egl = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let loaded = std::sync::Arc::clone(&egl);
     let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
         state.add_output("TEST-1", OUTPUT_SIZE, 60_000);
         state.set_backend(crowbar_compositor::backend::headless::Headless::default());
@@ -1632,7 +1634,10 @@ fn dmabuf_capture_session_offers_device_and_formats_and_draws_without_cpu_readba
             if let Some((_dev, gles)) = render_node_gpu() {
                 state.offer_dmabuf_on_gpu(TEST_DEVICE, gles);
             }
-        } else if let Ok(gles) = Gles::surfaceless() {
+        } else if let Some(gles) = fulcrum_sys::skip::surfaceless_gles().or_else(|| {
+            loaded.store(false, std::sync::atomic::Ordering::SeqCst);
+            None
+        }) {
             let test_fd = memfd_create("probe-dmabuf", MemfdFlags::CLOEXEC).unwrap();
             let init = vec![0u8; 64 * 48 * 4];
             let _ = rustix::io::write(&test_fd, &init);
@@ -1656,7 +1661,9 @@ fn dmabuf_capture_session_offers_device_and_formats_and_draws_without_cpu_readba
         }
     });
     if compositor.with(|s| s.dmabuf_gpu().is_none()) {
-        eprintln!("no GPU/EGL dma-buf support: skipped");
+        if egl.load(std::sync::atomic::Ordering::SeqCst) {
+            fulcrum_sys::skip::skipped("no GPU/EGL dma-buf support");
+        }
         return;
     }
 

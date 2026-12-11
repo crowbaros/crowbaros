@@ -29,15 +29,9 @@ mod tests {
 
     /// Mesa's surfaceless platform draws with its software renderer where
     /// there is no GPU, so these run on CI. Where EGL cannot be loaded at
-    /// all, they say so and pass.
+    /// all, they are skipped, unless `FULCRUM_REQUIRE_EGL` says it must.
     fn gles() -> Option<Gles> {
-        match Gles::surfaceless() {
-            Ok(gles) => Some(gles),
-            Err(error) => {
-                eprintln!("no EGL: skipped ({error})");
-                None
-            }
-        }
+        crate::skip::surfaceless_gles()
     }
 
     #[test]
@@ -142,7 +136,7 @@ mod tests {
             .iter()
             .any(|format| format.format == XRGB8888 && format.modifier == 0);
         if !supported {
-            eprintln!("EGL imports no linear XR24 dma-bufs: skipped");
+            crate::skip::skipped("EGL imports no linear XR24 dma-bufs");
             return;
         }
         let fd = rustix::fs::memfd_create("dmabuf", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
@@ -164,7 +158,7 @@ mod tests {
         let texture = match gles.import(&dmabuf) {
             Ok(texture) => texture,
             Err(error) => {
-                eprintln!("EGL takes no memfd as a dma-buf: skipped ({error})");
+                crate::skip::skipped(format_args!("EGL takes no memfd as a dma-buf ({error})"));
                 return;
             }
         };
@@ -194,7 +188,7 @@ mod tests {
     #[test]
     fn a_buffer_in_the_gpus_own_layout_shows_what_was_drawn_into_it() {
         let Some((device, gles)) = gpu() else {
-            eprintln!("no GPU: skipped");
+            crate::skip::skipped("no GPU");
             return;
         };
         let modifiers: Vec<u64> = gles
@@ -236,7 +230,7 @@ mod tests {
     #[test]
     fn target_from_texture_draws_straight_into_imported_dmabuf() {
         let Some((device, gles)) = gpu() else {
-            eprintln!("no GPU: skipped");
+            crate::skip::skipped("no GPU");
             return;
         };
         let modifiers: Vec<u64> = gles

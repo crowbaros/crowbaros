@@ -6,11 +6,14 @@
 //! dma-bufs. A GPU's own driver takes no memfd, so on a machine with one,
 //! `LIBGL_ALWAYS_SOFTWARE=1` runs those tests. A machine with a render node
 //! also runs a buffer in its GPU's own layout. Where EGL imports nothing,
-//! each test says so and passes.
+//! each test is skipped. Where EGL cannot be loaded at all, a test is
+//! skipped too, unless `FULCRUM_REQUIRE_EGL` says it must load.
 
 use crate::common;
 
 use std::os::fd::{AsFd, OwnedFd};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::{Compositor, OUTPUT_SIZE, TEST_DEVICE, own_uid};
 use crowbar_compositor::{
@@ -40,13 +43,16 @@ const GREEN: u32 = 0xff20_c020;
 const INSIDE: (i32, i32) = (48 + 10, 48 + 10);
 
 /// A compositor whose GPU imports dma-bufs, made by `gpu` on its thread, or
-/// None where there is no such GPU.
+/// None where there is no such GPU. Where `gpu` finds none, it says why.
 fn compositor_with(gpu: fn() -> Option<Gles>, memfds: bool) -> Option<Compositor> {
+    let found = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&found);
     let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
         state.add_output("TEST-1", OUTPUT_SIZE, 60_000);
         state.set_backend(crowbar_compositor::backend::headless::Headless::default());
-        let gles = gpu().filter(|gles| !memfds || takes_memfds(gles));
-        if let Some(gles) = gles {
+        let gles = gpu();
+        seen.store(gles.is_some(), Ordering::SeqCst);
+        if let Some(gles) = gles.filter(|gles| !memfds || takes_memfds(gles)) {
             state.offer_dmabuf_on_gpu(TEST_DEVICE, gles);
             if memfds {
                 state.import_memfds_for_tests();
@@ -54,10 +60,12 @@ fn compositor_with(gpu: fn() -> Option<Gles>, memfds: bool) -> Option<Compositor
         }
     });
     if compositor.with(|state| state.dmabuf_gpu().is_none()) {
-        eprintln!(
-            "no GPU that imports {}: skipped",
-            if memfds { "memfds" } else { "dma-bufs" }
-        );
+        if found.load(Ordering::SeqCst) {
+            fulcrum_sys::skip::skipped(format_args!(
+                "no GPU that imports {}",
+                if memfds { "memfds" } else { "dma-bufs" }
+            ));
+        }
         return None;
     }
     Some(compositor)
@@ -81,7 +89,7 @@ fn takes_memfds(gles: &Gles) -> bool {
 }
 
 fn surfaceless() -> Option<Gles> {
-    Gles::surfaceless().ok()
+    fulcrum_sys::skip::surfaceless_gles()
 }
 
 /// What the GPU draws on the first output.
@@ -292,8 +300,11 @@ fn a_memfd_is_copied_and_never_reaches_the_gpu() {
 
 /// The machine's GPU, through GBM on its render node.
 fn render_node_gpu() -> Option<Gles> {
-    let device = render_node_gbm()?;
-    Gles::on_gbm(&device).ok()
+    let gles = render_node_gbm().and_then(|device| Gles::on_gbm(&device).ok());
+    if gles.is_none() {
+        fulcrum_sys::skip::skipped("no GPU on a render node");
+    }
+    gles
 }
 
 fn render_node_gbm() -> Option<gbm::Device> {
@@ -363,22 +374,28 @@ fn a_held_buffers_release_point_waits_for_its_replacement() {
     };
 
     let Some(node) = render_node_fd().filter(|node| syncobj::supported(node.as_fd())) else {
-        eprintln!("no render node with timeline syncobjs: skipped");
+        fulcrum_sys::skip::skipped("no render node with timeline syncobjs");
         return;
     };
     let offered = node.try_clone().unwrap();
     let node = std::rc::Rc::new(node);
+    let found = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&found);
     let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
         state.add_output("TEST-1", OUTPUT_SIZE, 60_000);
         state.set_backend(crowbar_compositor::backend::headless::Headless::default());
         state.offer_explicit_sync(offered);
-        if let Some(gles) = surfaceless().filter(takes_memfds) {
+        let gles = surfaceless();
+        seen.store(gles.is_some(), Ordering::SeqCst);
+        if let Some(gles) = gles.filter(takes_memfds) {
             state.offer_dmabuf_on_gpu(TEST_DEVICE, gles);
             state.import_memfds_for_tests();
         }
     });
     if compositor.with(|state| state.dmabuf_gpu().is_none()) {
-        eprintln!("no GPU that imports memfds: skipped");
+        if found.load(Ordering::SeqCst) {
+            fulcrum_sys::skip::skipped("no GPU that imports memfds");
+        }
         return;
     }
     let (mut client, window) = window(&compositor);
