@@ -84,7 +84,8 @@ crowbar-lever \
   [--settings <path>] \
   [--fulcrum-wayland-socket <path>] \
   [--cgroup-dir <path>] [--services-report <path>] [--thread-files <dir>] \
-  [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>]
+  [--idle-timeout-ms <ms>] [--stop-timeout-ms <ms>] [--wake-quiet-ms <ms>] [--discovery-debounce-ms <ms>] [--discovery-timeout-ms <ms>] \
+  [--version-deadline-ms <ms>] [--stall-deadline-ms <ms>]
 ```
 
 On Base:
@@ -1286,8 +1287,9 @@ Each socket keeps up to 64 connections open, counted apart, so the person's
 clients cannot use up the shell's. One more is closed at once without a reply.
 While 1 MiB of replies wait for a peer, Lever reads no more from it and
 answers no more of what it has read from it: a peer that reads slowly, or not
-at all, finds its own writes stall, and loses nothing it sent. Lever answers
-the rest as the peer takes its replies. A peer that closes its sending side
+at all, finds its own writes stall, and loses nothing it sent until the stall
+deadline below closes it. Lever answers the rest as the peer takes its
+replies. A peer that closes its sending side
 still gets the replies to what it sent before Lever closes the connection, and
 what a peer sent whole before it went away altogether is still carried out.
 
@@ -1303,6 +1305,18 @@ from it, sends it nothing else, and closes the connection once the peer has
 taken them. A peer that has not taken them when its socket is at its limit of
 connections is closed to make room for a new one. The record has what a
 closed peer missed: it connects again and reads it with `resume`.
+
+A connection is not kept for a peer that does nothing with it. A peer that
+has not stated its version 10 seconds after it connects
+(`--version-deadline-ms`, default `10000`) is closed. After that, a peer is
+closed when 30 seconds pass (`--stall-deadline-ms`, default `30000`) while it
+is partway through a frame it sent, or while it takes nothing of the replies
+and events Lever keeps for it at the mark, or of what is left to send a peer Lever is
+closing. Each close is one line in Lever's log that says why. A peer that has
+stated its version and owes Lever nothing has no deadline, however long it is
+quiet: the shell holds its connection that way on a still desktop. These
+clocks run only while a peer is waiting on one of them, so a Lever with
+nothing connected, or only quiet peers, is not woken by them.
 
 Every thread ID, turn number, act ID, and note ID on both sockets is Lever's
 own. Lever puts no harness session ID, tool call ID, or wire message type in

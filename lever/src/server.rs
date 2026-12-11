@@ -3,6 +3,7 @@
 //! harnesses, watchers, and signals over `poll(2)`.
 
 pub use crate::cgroup::DEFAULT_CGROUP_DIR;
+pub use crate::channel::Deadlines;
 pub use crate::service::{DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET};
 
 use crate::cgroup::CgroupManager;
@@ -50,6 +51,7 @@ pub struct Options {
     pub wake_quiet: Duration,
     pub discovery_debounce: Duration,
     pub discovery_timeout: Option<Duration>,
+    pub peer_deadlines: Deadlines,
 }
 
 fn ensure_private_dir(path: &Path) -> Result<(), String> {
@@ -260,6 +262,18 @@ fn closed_for_falling_behind(peer: &Peer) -> EventFrame {
         why: ClosedWhy::FellBehind,
         threads,
     })
+}
+
+fn soonest_timeout_ms(service_ms: libc::c_int, deadline: Option<Instant>, now: Instant) -> libc::c_int {
+    let Some(deadline) = deadline else {
+        return service_ms;
+    };
+    let wait = deadline
+        .saturating_duration_since(now)
+        .as_nanos()
+        .div_ceil(1_000_000)
+        .min(i32::MAX as u128) as libc::c_int;
+    if service_ms < 0 { wait } else { service_ms.min(wait) }
 }
 
 fn write_marker(marker: &Path, pid: u32) -> Result<(), String> {
@@ -587,6 +601,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         service.set_live_list_timeout(timeout);
     }
 
+    let peer_deadlines = options.peer_deadlines;
     let mut peers: Vec<Peer> = Vec::new();
     let mut next_peer_id: u64 = 1;
     let stop_sig = loop {
@@ -597,6 +612,12 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         let everyone = vec![true; peers.len()];
         deliver_replies(&woke.replies, &mut peers, &everyone, log);
         deliver_broadcasts(&woke.broadcasts, &mut peers, &everyone, log, &service);
+
+        let now = Instant::now();
+        let next_peer_deadline = peers
+            .iter_mut()
+            .filter_map(|peer| peer.clock(now, peer_deadlines, log))
+            .min();
 
         let harness_fds = service.harness_poll_fds();
         let watcher_fds = service.watcher_fds();
@@ -772,7 +793,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         let timeout_ms = if peers.iter().any(|peer| peer.is_held() || peer.is_lost()) {
             0
         } else {
-            service.poll_timeout_ms()
+            soonest_timeout_ms(service.poll_timeout_ms(), next_peer_deadline, now)
         };
         sys::poll(&mut pollfds, timeout_ms).map_err(|e| format!("poll failed: {e}"))?;
 

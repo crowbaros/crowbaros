@@ -455,6 +455,151 @@ fn each_socket_keeps_its_own_count_of_connections() {
     );
 }
 
+fn start_with_short_deadlines(dir: &std::path::Path) -> RunningLever {
+    start_with_deadlines(dir, 500)
+}
+
+fn start_with_deadlines(dir: &std::path::Path, ms: u64) -> RunningLever {
+    let uid = my_uid();
+    let ms = ms.to_string();
+    let extra: Vec<String> = vec![
+        "--version-deadline-ms".into(),
+        ms.clone(),
+        "--stall-deadline-ms".into(),
+        ms,
+    ];
+    RunningLever::start_with_extra(dir, uid, uid, &extra)
+}
+
+#[test]
+fn a_peer_that_sends_nothing_is_closed_after_the_version_deadline_with_one_line_saying_why() {
+    let dir = TempDir::new();
+    let mut lever = start_with_short_deadlines(&dir.0);
+
+    let connected = Instant::now();
+    let silent = connect(&lever.person);
+    assert_closed_without_reply(silent);
+    assert!(
+        connected.elapsed() >= Duration::from_millis(500),
+        "closed before the deadline"
+    );
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    let log = lever.log_text();
+    let about_it: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("connection: ") && !line.ends_with("connection: the person connected"))
+        .collect();
+    assert_eq!(
+        about_it,
+        log.lines()
+            .filter(|line| line.ends_with("connection: closed, the person stated no version within 500 ms"))
+            .collect::<Vec<_>>(),
+        "{log}"
+    );
+    assert_eq!(about_it.len(), 1, "{log}");
+}
+
+#[test]
+fn silent_peers_that_fill_the_person_socket_give_way_once_the_deadline_clears_them() {
+    const MAX_PEERS: usize = 64;
+
+    let dir = TempDir::new();
+    let mut lever = start_with_deadlines(&dir.0, 2000);
+
+    let silent: Vec<UnixStream> = (0..MAX_PEERS)
+        .map(|_| {
+            let peer = connect(&lever.person);
+            peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            peer
+        })
+        .collect();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while lever
+        .log_text()
+        .lines()
+        .filter(|line| line.ends_with("connection: the person connected"))
+        .count()
+        < MAX_PEERS
+    {
+        assert!(Instant::now() < deadline, "Lever did not take the silent peers");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut refused = connect(&lever.person);
+    let _ = write_frame(&mut refused, &json!({ "version": 1 }));
+    assert_closed_without_reply(refused);
+
+    for peer in silent {
+        assert_closed_without_reply(peer);
+    }
+    let mut taken = handshake(&lever.person);
+    write_frame(&mut taken, &json!({ "op": "status" })).unwrap();
+    assert_eq!(read_frame(&mut taken).unwrap()["reply"], "status");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    let log = lever.log_text();
+    assert!(
+        log.contains(&format!(
+            "refused the person, which already has {MAX_PEERS} connections open"
+        )),
+        "{log}"
+    );
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.ends_with("connection: closed, the person stated no version within 2 s"))
+            .count(),
+        MAX_PEERS,
+        "{log}"
+    );
+}
+
+#[test]
+fn a_peer_that_stated_its_version_and_sends_nothing_more_stays_connected_past_every_deadline() {
+    let dir = TempDir::new();
+    let mut lever = start_with_short_deadlines(&dir.0);
+
+    let mut person = handshake(&lever.person);
+    let mut shell = handshake(&lever.surface);
+    std::thread::sleep(Duration::from_millis(1500));
+    for peer in [&mut person, &mut shell] {
+        write_frame(peer, &json!({ "op": "status" })).unwrap();
+        assert_eq!(read_frame(peer).unwrap()["reply"], "status");
+    }
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    assert!(!lever.log_text().contains("connection: closed"), "{}", lever.log_text());
+}
+
+#[test]
+fn a_peer_that_stops_partway_through_a_frame_is_closed_after_the_stall_deadline() {
+    let dir = TempDir::new();
+    let mut lever = start_with_short_deadlines(&dir.0);
+
+    let mut person = handshake(&lever.person);
+    let frame = serde_json::to_vec(&json!({ "op": "status" })).unwrap();
+    let begun = Instant::now();
+    person.write_all(&(frame.len() as u32).to_be_bytes()).unwrap();
+    person.write_all(&frame[..frame.len() / 2]).unwrap();
+    assert_closed_without_reply(person);
+    assert!(
+        begun.elapsed() >= Duration::from_millis(500),
+        "closed before the deadline"
+    );
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    assert!(
+        lever
+            .log_text()
+            .contains("connection: closed, the person left a frame unfinished for 500 ms"),
+        "{}",
+        lever.log_text()
+    );
+}
+
 /// How many times Lever's log says one of the person's connections went.
 fn departures(lever: &RunningLever) -> usize {
     lever
