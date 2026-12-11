@@ -1433,6 +1433,9 @@ OPENCODE_STUB_CHECK = (
 
 DEBUGGING_TOOLS = ("strace", "gdb", "lsof", "lspci", "lsusb", "perf")
 AGENT_CLI_TOOLS = ("gh", "curl", "jq", "fd", "unzip", "zip", "zstd", "patch", "rsync", "tree", "python3")
+COMMON_COMMANDS = ("clear", "tput", "reset", "ping", "traceroute", "man", "file", "mkfs.ext4", "e2fsck",
+                   "iw", "ethtool", "xz", "unxz", "dig", "host", "nslookup", "wget", "killall", "pstree",
+                   "fuser", "nano", "wl-copy", "wl-paste", "htop", "nc", "whois", "time")
 GH_GIT_CREDENTIAL_HELPER = "!/usr/bin/gh auth git-credential"
 SYSTEM_SKILLS_DIR = "/usr/share/crowbaros/skills"
 
@@ -1441,6 +1444,14 @@ def debugging_tools_installed(out):
     """Whether the person finds every one of Base's debugging tools."""
     found = {line.split()[1] for line in out.splitlines() if line.startswith("found ")}
     return found == set(DEBUGGING_TOOLS)
+
+
+def common_commands_installed(out):
+    """Whether every command most people expect on Linux is a program on the
+    person's PATH, and not only a shell keyword such as bash's `time`."""
+    found = {line.split()[1] for line in out.splitlines()
+             if line.startswith("found ") and len(line.split()) == 3 and line.split()[2].startswith("/")}
+    return found == set(COMMON_COMMANDS)
 
 
 def agent_cli_tools_and_git_gh_ready(out):
@@ -2123,6 +2134,12 @@ CHECKS = [
     ("Base has its debugging tools",
      f"for c in {' '.join(DEBUGGING_TOOLS)}; do command -v \"$c\" >/dev/null && echo \"found $c\"; done; true",
      lambda out: debugging_tools_installed(out), "person"),
+    ("Base has the commands people expect on Linux",
+     f"for c in {' '.join(COMMON_COMMANDS)}; do p=$(type -P \"$c\") && [ -x \"$p\" ] && echo \"found $c $p\"; done; true",
+     lambda out: common_commands_installed(out), "person"),
+    ("the person pings without root",
+     "ping -c 1 -W 2 127.0.0.1 >/dev/null; echo \"ping-rc $?\"",
+     lambda out: only(labelled(out), "ping-rc") == "0", "person"),
     ("Base has its agent CLI tools and wires git to gh",
      f"for c in {' '.join(AGENT_CLI_TOOLS)}; do command -v \"$c\" >/dev/null && echo \"found $c\"; done; "
      "git config --system --get-all credential.https://github.com.helper 2>/dev/null | sed 's/^/github-helper /'; "

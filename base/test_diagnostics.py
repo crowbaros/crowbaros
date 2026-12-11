@@ -3,6 +3,7 @@ records of a panic, and the desktop services' logs."""
 import fcntl
 import grp
 import os
+import shutil
 from pathlib import Path
 import shlex
 import stat
@@ -146,6 +147,10 @@ class KeepCore(unittest.TestCase):
         self.assertEqual(settings['fs.suid_dumpable'], '2')
         self.assertEqual(settings['kernel.panic'], '10')
         self.assertNotIn('kernel.core_pipe_limit', settings)
+
+    def test_every_group_may_open_an_icmp_echo_socket(self):
+        settings = dict(line.split(' = ', 1) for line in (HERE / 'system/sysctl.conf').read_text().splitlines())
+        self.assertEqual(settings['net.ipv4.ping_group_range'], '0 2147483647')
 
 
 class KeepPanicRecords(unittest.TestCase):
@@ -488,6 +493,40 @@ class Checks(unittest.TestCase):
         every = ''.join(f'found {c}\n' for c in boot_checks.DEBUGGING_TOOLS)
         self.assertTrue(ok(every))
         self.assertFalse(ok(every.replace('found perf\n', '')))
+
+    def test_common_commands(self):
+        ok = self.checks['Base has the commands people expect on Linux']
+        every = ''.join(f'found {c} /usr/bin/{c}\n' for c in boot_checks.COMMON_COMMANDS)
+        self.assertTrue(ok(every))
+        self.assertFalse(ok(every.replace('found clear /usr/bin/clear\n', '')))
+        self.assertFalse(ok(every.replace('found time /usr/bin/time', 'found time time')))
+
+    def test_the_common_commands_check_finds_each_as_a_program_under_bash(self):
+        command = next(c[1] for c in boot_checks.CHECKS if c[0] == 'Base has the commands people expect on Linux')
+        ok = self.checks['Base has the commands people expect on Linux']
+        with tempfile.TemporaryDirectory() as bin_dir:
+            for name in boot_checks.COMMON_COMMANDS:
+                program = Path(bin_dir, name)
+                program.write_text('#!/bin/sh\n')
+                program.chmod(0o755)
+
+            def run():
+                return subprocess.run([shutil.which('bash'), '-c', command], env={'PATH': bin_dir},
+                                      capture_output=True, text=True, check=True).stdout
+
+            self.assertTrue(ok(run()))
+            Path(bin_dir, 'clear').chmod(0o644)
+            self.assertFalse(ok(run()))
+            Path(bin_dir, 'clear').chmod(0o755)
+            Path(bin_dir, 'time').unlink()
+            self.assertFalse(ok(run()))
+
+    def test_the_person_pings(self):
+        ok = self.checks['the person pings without root']
+        self.assertEqual(next(c[3] for c in boot_checks.CHECKS if c[0] == 'the person pings without root'), 'person')
+        self.assertTrue(ok('ping-rc 0\n'))
+        self.assertFalse(ok('ping-rc 2\n'))
+        self.assertFalse(ok(''))
 
     LOGS = (''.join(f'reads {s}\nsvlogd {s}\n' for s in boot_checks.LOGGED_SERVICES if s != 'root-helper')
             + 'denied root-helper\nsvlogd root-helper\nconfig s4194304 n10 N1\n'

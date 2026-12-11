@@ -164,7 +164,7 @@ captures, and exercises zoom, rotation, metadata, PDF page navigation, and searc
 Viewer checks also browse independently loaded thumbnails, copy image pixels
 and selected PDF text through the compositor, and set a custom wallpaper that
 survives a shell restart. Short panning recordings use `ffmpeg` on the host;
-the lab-only `wl-clipboard` package reads clipboard contents as another app.
+`wl-paste` reads clipboard contents as another app.
 It checks that a
 still desktop, locked at boot and unlocked with apps open, commits nothing and
 draws nothing once it settles, and that the bar draws a workspace that
