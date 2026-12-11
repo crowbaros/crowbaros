@@ -17,7 +17,7 @@ use crate::store::Store;
 use crate::sys::{self, SignalPipe};
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::Event as WireEvent;
-use crowbar_protocol::lever::SubagentState;
+use crowbar_protocol::lever::{ClosedWhy, SubagentState};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
 use std::os::fd::AsRawFd;
@@ -239,7 +239,7 @@ fn closed_for_falling_behind(peer: &Peer) -> EventFrame {
         .collect();
     threads.sort();
     EventFrame::from(WireEvent::Closed {
-        why: "fell-behind".to_string(),
+        why: ClosedWhy::FellBehind,
         threads,
     })
 }

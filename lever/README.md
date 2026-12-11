@@ -1281,8 +1281,8 @@ or not a peer that watches it reads. A peer that lets more than 4 MiB of
 events wait, over and above the longest one still waiting, is closed, and
 Lever's log says why. One event longer than that still reaches a peer that
 reads, and a peer that is still taking a long reply is given that much more
-room. Lever then drops what the peer has not begun to read, sends the rest of
-the frame it is partway through, and ends with a [`closed`](#events) event
+room. Lever then drops every frame it has not begun to send the peer, sends
+the rest of the frame it is partway through, and ends with a [`closed`](#events) event
 that says why. It reads nothing more from the peer and sends it nothing else,
 and closes the connection once the peer has taken them. The record has what a
 closed peer missed: it connects again and reads it with `resume`.
@@ -2336,7 +2336,8 @@ wrong:
   `threads` are the threads it watched, which go on working; `resume` reads
   what it missed. Lever closes the connection after it, and the peer reads
   nothing more. Other times Lever closes a connection send no `closed`: a peer
-  that broke the protocol is told nothing, and when Lever stops, every
+  that broke the protocol is told nothing, one past the limit of connections
+  is closed before it states a version, and when Lever stops, every
   connection ends.
 
   ```json

@@ -770,7 +770,7 @@ mod tests {
         );
 
         let closed = EventFrame::from(wire::Event::Closed {
-            why: "fell-behind".to_string(),
+            why: wire::ClosedWhy::FellBehind,
             threads: vec!["t-1".to_string()],
         });
         assert!(peer.part(&closed), "the peer has the closing frame still to take");

@@ -7,7 +7,7 @@
 use crate::sys;
 use crowbar_ipc::frames::{FrameDecoder, LARGE_MAX_FRAME, VERSION_1, encode_frame, states_version, version_frame};
 use crowbar_protocol::lever::{
-    ClientRequest, Event, Reply, RequestState, ServerMessage, default_person_socket_path, read_reply,
+    ClientRequest, ClosedWhy, Event, Reply, RequestState, ServerMessage, default_person_socket_path, read_reply,
 };
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -109,13 +109,13 @@ fn decoded(frame: &[u8]) -> Result<ServerMessage> {
     let message: ServerMessage =
         serde_json::from_slice(frame).map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
     match message {
-        ServerMessage::Event(Event::Closed { why, threads }) if why == "fell-behind" => {
-            Err(Error::new(ErrorKind::ConnectionAborted, FellBehind { threads }))
+        ServerMessage::Event(Event::Closed {
+            why: ClosedWhy::FellBehind,
+            threads,
+        }) => Err(Error::new(ErrorKind::ConnectionAborted, FellBehind { threads })),
+        ServerMessage::Event(Event::Closed { .. }) => {
+            Err(Error::new(ErrorKind::ConnectionAborted, "Lever closed the connection"))
         }
-        ServerMessage::Event(Event::Closed { why, .. }) => Err(Error::new(
-            ErrorKind::ConnectionAborted,
-            format!("Lever closed the connection ({})", plain(&why)),
-        )),
         message => Ok(message),
     }
 }

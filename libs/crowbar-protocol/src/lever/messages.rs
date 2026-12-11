@@ -456,6 +456,17 @@ pub struct WaitMessage {
     pub wait: String,
 }
 
+/// Why Lever closed a connection whose peer did nothing wrong.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClosedWhy {
+    /// The peer let more events wait than Lever keeps for it.
+    FellBehind,
+    /// A reason this client does not know.
+    #[serde(other)]
+    Unknown,
+}
+
 /// Every Lever-to-client broadcast event frame (`{"event": ...}`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
@@ -671,11 +682,10 @@ pub enum Event {
         why: Option<String>,
     },
     /// The last frame on a connection Lever closes though its peer did
-    /// nothing wrong. `why` is `fell-behind`: the peer let more events wait
-    /// than Lever keeps for it. `threads` are the threads it watched, which
-    /// go on working; `resume` reads what it missed.
+    /// nothing wrong. `threads` are the threads it watched, which go on
+    /// working; `resume` reads what it missed.
     Closed {
-        why: String,
+        why: ClosedWhy,
         #[serde(default)]
         threads: Vec<String>,
     },

@@ -1085,7 +1085,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     assert_eq!(behind.out, "Here are the files.\n", "{behind:?}");
     assert!(
         behind.err.contains(
-            "this terminal fell behind reading what the Agent sent, and Lever does not hold the Agent back for it. Thread t-01a2b3c4d5e6 goes on working, and its record keeps all of it: `crowbar-agent --resume t-01a2b3c4d5e6` picks it up."
+            "this client fell behind reading what the Agent sent, and Lever does not hold the Agent back for it. Thread t-01a2b3c4d5e6 goes on working, and its record keeps all of it: `crowbar-agent --resume t-01a2b3c4d5e6` picks it up."
         ),
         "{behind:?}"
     );

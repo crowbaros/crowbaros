@@ -142,7 +142,7 @@ pub fn run() -> ExitCode {
 /// client fell behind.
 fn fell_behind(behind: &FellBehind) -> String {
     let picked_up = match behind.threads.as_slice() {
-        [] => "Its record keeps all of it: `crowbar-agent --list` shows the threads.".to_string(),
+        [] => "Each thread's record keeps all of it: `crowbar-agent --list` shows them.".to_string(),
         [thread] => format!(
             "Thread {} goes on working, and its record keeps all of it: `crowbar-agent --resume {}` picks it up.",
             connection::plain(thread),
@@ -160,6 +160,6 @@ fn fell_behind(behind: &FellBehind) -> String {
         }
     };
     format!(
-        "Lever closed the connection: this terminal fell behind reading what the Agent sent, and Lever does not hold the Agent back for it. {picked_up}"
+        "Lever closed the connection: this client fell behind reading what the Agent sent, and Lever does not hold the Agent back for it. {picked_up}"
     )
 }
