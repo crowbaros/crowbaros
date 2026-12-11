@@ -296,29 +296,3 @@ fn a_monitor_already_shown_keeps_its_key_and_another_on_its_connector_does_not()
         "the second keeps its key once the first is gone, a different monitor on its connector has its own, and the first comes back to its own"
     );
 }
-
-#[test]
-fn a_twin_never_set_keeps_its_own_place_when_it_connects_first() {
-    let file = layout_file("twins-unset");
-    {
-        let compositor = dense(file.clone());
-        let mut control = Control::connect(&compositor);
-        assert_eq!(
-            control.ask(r#"{"op":"configure_output","name":"DP-1","scale":120}"#),
-            OK
-        );
-    }
-    drop(twins(file.clone()));
-
-    let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
-        state.keep_layout_in(&file);
-        plug(state, "DP-2", DENSE, FOUR_K, DENSE_MM);
-        plug(state, "DP-1", DENSE, FOUR_K, DENSE_MM);
-        state.set_backend(crowbar_compositor::backend::headless::Headless::default());
-    });
-    assert_eq!(
-        rects(&compositor),
-        [Rect::new(3840, 0, 2560, 1440), Rect::new(0, 0, 3840, 2160)]
-    );
-    assert_eq!(scales(&compositor), [180, 120]);
-}

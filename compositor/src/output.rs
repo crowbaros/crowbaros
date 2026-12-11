@@ -154,9 +154,7 @@ impl State {
     /// the output the scale and place the layout keeps for the monitor (see
     /// [`State::layout_key`]), and where the layout keeps no scale, one
     /// picked from its density (see `default_scale.rs`). That one is not
-    /// kept: only what the person sets is. A monitor kept by its identity
-    /// and connector that the layout does not name yet has its place kept,
-    /// so that it finds it again whichever twin connects first.
+    /// kept: only what the person sets is.
     pub fn identify_output(
         &mut self,
         number: u64,
@@ -201,17 +199,6 @@ impl State {
         }
         if let Some(position) = placement.position {
             self.set_output_position(number, position);
-        } else if key != identity
-            && let Some(output) = self.outputs.iter().find(|output| output.number == number)
-        {
-            let position = Some(output.position);
-            self.layout.set(
-                &key,
-                crate::layout::Placement {
-                    position,
-                    ..Default::default()
-                },
-            );
         }
     }
 
