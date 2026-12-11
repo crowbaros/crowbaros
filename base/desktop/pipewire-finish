@@ -1,0 +1,8 @@
+#!/bin/sh
+PERSON_UID=1003
+pkill -TERM -u "$PERSON_UID" -s 0 || exit 0
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  pgrep -u "$PERSON_UID" -s 0 >/dev/null || exit 0
+  sleep 0.5
+done
+pkill -KILL -u "$PERSON_UID" -s 0

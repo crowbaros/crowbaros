@@ -91,6 +91,7 @@ for service in compositor shell launcher unlock ctrl-alt-del root-helper lever p
   ln -sfn "/etc/sv/crowbar-$service" "$SV/crowbar-$service"
 done
 install -m 755 "$DESKTOP/compositor-finish" "$R/etc/sv/crowbar-compositor/finish"
+install -m 755 "$DESKTOP/pipewire-finish" "$R/etc/sv/crowbar-pipewire/finish"
 for path in "$@"; do install -D -m 755 "$path" "$R/usr/local/bin/$(basename "$path")"; done
 install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"
 install -d "$R/usr/share/crowbaros/recipes"

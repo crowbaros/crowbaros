@@ -850,6 +850,17 @@ def pipewire_runs_realtime(out):
     return len(processes) >= 2 and processes <= realtime and only(lines, "rtkit-errors") == "0"
 
 
+def pipewire_restart_leaves_one_of_each(out):
+    """Whether, after `sv restart crowbar-pipewire`, one pipewire-pulse runs,
+    not the one from before, under the raised realtime limit, beside one
+    WirePlumber."""
+    lines = labelled(out)
+    before = (only(lines, "before") or "").split()
+    pulses = [rest.split() for rest in lines.get("pulse", [])]
+    return (len(before) == 1 and len(pulses) == 1 and len(pulses[0]) == 2
+            and pulses[0][0] not in before and pulses[0][1] == "95"
+            and only(lines, "wireplumber") == "1")
+
 def bluetooth_reachable(out):
     """Whether `bluetoothd` is supervised by runit and answers `org.bluez`
     over the system D-Bus (even with no physical Bluetooth adapter)."""
@@ -1770,6 +1781,16 @@ CHECKS = [
      "since=$(date -u -d \"$(ps -o lstart= -p \"$p\")\" +%Y-%m-%d_%H:%M:%S); "
      "echo \"rtkit-errors $(awk -v s=\"$since\" '$1 >= s && /RTKit error/' /var/log/crowbar-pipewire/current | wc -l)\"",
      lambda out: pipewire_runs_realtime(out)),
+    ("restarting PipeWire leaves one pipewire-pulse and one WirePlumber, both new",
+     PERSON_IN_GUEST
+     + "pulses() { pgrep -u \"$u\" -f '^/usr/bin/pipewire -c pipewire-pulse.conf'; }; "
+     "old=$(pulses); echo \"before $old\"; sv restart crowbar-pipewire >/dev/null; "
+     + wait_in_guest("[ \"$(pulses | wc -l)\" = 1 ] && [ \"$(pulses)\" != \"$old\" ] "
+                     "&& [ \"$(pgrep -u \"$u\" -x wireplumber | wc -l)\" = 1 ] "
+                     f"&& [ -S /run/user/{image.PERSON_UID}/pulse/native ]")
+     + "for p in $(pulses); do echo \"pulse $p $(awk '/realtime priority/ {print $4}' /proc/$p/limits)\"; done; "
+     "echo \"wireplumber $(pgrep -u \"$u\" -x wireplumber | wc -l)\"",
+     lambda out: pipewire_restart_leaves_one_of_each(out)),
     ("bluetoothd is supervised and reachable over system D-Bus",
      wait_in_guest("dbus-send --system --print-reply --dest=org.bluez / "
                    "org.freedesktop.DBus.ObjectManager.GetManagedObjects >/dev/null 2>&1")

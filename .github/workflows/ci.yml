@@ -92,6 +92,7 @@ jobs:
           sh -n base/desktop/crowbar-session.sh
           sh -n base/desktop/chromium-wrapper
           sh -n base/desktop/compositor-finish
+          sh -n base/desktop/pipewire-finish
           sh -n base/desktop/compositor-run
           sh -n base/desktop/crowbar-foot-pipe
           sh -n base/desktop/crowbar-quote-native-host
