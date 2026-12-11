@@ -2290,6 +2290,7 @@ mod tests {
         assert_eq!(inspected["size"], 5);
         assert!(inspected.get("data_base64").is_none());
     }
+
     #[test]
     fn serve_one_asks_for_files_from_a_new_process_of_the_picker() {
         use std::os::unix::net::UnixStream;
