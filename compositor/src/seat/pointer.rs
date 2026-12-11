@@ -90,14 +90,16 @@ impl State {
         self.leave_client_pointer(client_id);
         let sx = Fixed::from_f64(local.0);
         let sy = Fixed::from_f64(local.1);
-        self.send_pointer(surface, |serial, surface| wl_pointer::Event::Enter {
+        let entered = self.send_pointer(surface, |serial, surface| wl_pointer::Event::Enter {
             serial,
             surface,
             surface_x: sx,
             surface_y: sy,
         });
-        self.agent_input
-            .set_pointer_focus(client_id, surface, crate::model::agent_input::FocusHolder::Human);
+        if entered.is_some() {
+            self.agent_input
+                .set_pointer_focus(client_id, surface, crate::model::agent_input::FocusHolder::Human);
+        }
     }
 
     /// Looks again at what is under the pointer, as after what is shown
@@ -306,14 +308,19 @@ impl State {
                 && !self.agent_input.client_has_human_pointer_focus(client_id, surface)
             {
                 self.leave_client_pointer(client_id);
-                self.agent_input
-                    .set_pointer_focus(client_id, surface, crate::model::agent_input::FocusHolder::Human);
-                self.send_pointer(surface, |serial, surface| wl_pointer::Event::Enter {
+                let entered = self.send_pointer(surface, |serial, surface| wl_pointer::Event::Enter {
                     serial,
                     surface,
                     surface_x: sx,
                     surface_y: sy,
                 });
+                if entered.is_some() {
+                    self.agent_input.set_pointer_focus(
+                        client_id,
+                        surface,
+                        crate::model::agent_input::FocusHolder::Human,
+                    );
+                }
             } else {
                 self.send_pointer(surface, |_, _| wl_pointer::Event::Motion {
                     time,

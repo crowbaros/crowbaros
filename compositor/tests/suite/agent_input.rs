@@ -4316,7 +4316,7 @@ fn a_surface_that_maps_under_the_persons_still_pointer_leaves_an_agents_pointer_
     assert!(click.contains(r#""reply":"input_done""#), "{click}");
     app.take_pointer_events().unwrap();
 
-    app.open_subsurface(&window, (100, 100), 0xff00_ff00).unwrap();
+    let subsurface = app.open_subsurface(&window, (100, 100), 0xff00_ff00).unwrap();
     let names = |app: &mut crowbar_probe::Client| -> Vec<&'static str> {
         app.take_pointer_events().unwrap().into_iter().map(|e| e.name).collect()
     };
@@ -4327,7 +4327,16 @@ fn a_surface_that_maps_under_the_persons_still_pointer_leaves_an_agents_pointer_
     );
 
     compositor.with(|state| state.pointer_button(0x110, true, 10));
-    let clicked = names(&mut app);
+    let clicked = app.take_pointer_events().unwrap();
+    let entered = clicked
+        .iter()
+        .find(|event| event.name == "enter")
+        .map(|event| &event.args[1]);
+    assert!(
+        matches!(entered, Some(fulcrum_wire::Arg::Object(Some(fulcrum_wire::ObjectId(id)))) if *id == subsurface),
+        "the person's click did not enter the new surface: {clicked:?}"
+    );
+    let clicked: Vec<&str> = clicked.iter().map(|event| event.name).collect();
     let enter = clicked.iter().position(|name| *name == "enter");
     let button = clicked.iter().position(|name| *name == "button");
     assert!(

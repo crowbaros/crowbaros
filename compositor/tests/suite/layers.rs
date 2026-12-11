@@ -555,9 +555,13 @@ fn a_client_that_asks_for_its_pointer_after_mapping_under_it_is_entered_before_i
     compositor.pointer(600, 20);
     shell.open_layer(bar("test-card"), 0xff20_4060).unwrap();
     compositor.wait_until_still();
+    compositor.with(|state| {
+        state.pointer_button(BTN_LEFT, true, 1);
+        state.pointer_button(BTN_LEFT, false, 2);
+    });
     shell.listen_to_pointer().unwrap();
 
-    compositor.with(|state| state.pointer_button(BTN_LEFT, true, 1));
+    compositor.with(|state| state.pointer_button(BTN_LEFT, true, 3));
     let names: Vec<_> = shell
         .take_pointer_events()
         .unwrap()

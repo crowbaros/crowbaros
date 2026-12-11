@@ -204,6 +204,7 @@ impl State {
             }
             return;
         }
+        self.pointer_follows_scene();
         let Some((surface, origin)) = self.seat.pointer_focus() else {
             return;
         };
