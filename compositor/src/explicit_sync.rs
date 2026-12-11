@@ -260,7 +260,8 @@ impl State {
     }
 
     /// Holds a commit whose acquire point is not signalled yet, or one that
-    /// must wait behind a held commit. `None` if it was held.
+    /// must wait behind a held commit. `None` if it was held, and the
+    /// client's `no_memory` error if its wait cannot be set up.
     pub(crate) fn hold_commit(&mut self, id: SurfaceId, state: Pending) -> Result<Option<Pending>, ProtocolError> {
         let held = self.explicit_sync.held.remove(&id);
         let replaces = held.is_some();

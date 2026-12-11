@@ -255,8 +255,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   scale, kept by its identity from its EDID in the file `--layout` names,
   and set only through the shell's control channel (`outputs` and
   `configure_output`). A mode the kernel refuses in a test commit is
-  an error, and the display keeps the mode it shows. Of monitors connected at once that report one
-  identity, the first keeps it and each further one is kept by the
+  an error, and the display keeps the mode it shows. Of monitors
+  connected at once that report one identity, the first keeps it and
+  each further one is kept by the
   identity and its connector's name, so each keeps a place of its own.
   Once the person has set the place of one kept by its connector, each
   keeps its place whichever connects first; until then, whichever connects
