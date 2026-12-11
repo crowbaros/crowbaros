@@ -129,6 +129,16 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20      crowbar windows close --window <0x...> [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::WindowsMinimize => format!(
+            "Usage: crowbar windows minimize <window> [--json]\n\
+             \x20      crowbar windows minimize --window <0x...> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WindowsUnminimize => format!(
+            "Usage: crowbar windows unminimize <window> [--json]\n\
+             \x20      crowbar windows unminimize --window <0x...> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
         ActionId::VendorAppsList => format!(
             "Usage: crowbar vendor-apps list [--json] [--input <json|->]\n\n{}\n",
             desc.description

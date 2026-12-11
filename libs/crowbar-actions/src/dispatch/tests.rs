@@ -79,6 +79,7 @@ fn a_window_list_for_a_person_never_writes_a_titles_control_characters() {
             workspace: 1,
             display: Some("DP-1".into()),
             focused: true,
+            minimized: false,
         }],
     };
     let out = super::format_window_list(&list);
@@ -97,6 +98,7 @@ fn a_window_in_an_agents_workspace_is_listed_as_the_agents() {
         workspace,
         display: None,
         focused: false,
+        minimized: false,
     };
     let list = crate::windows::WindowList {
         workspace: 1,
@@ -252,6 +254,7 @@ impl WindowsPort for FakeWindows {
                     workspace: 1,
                     display: Some("HDMI-A-1".into()),
                     focused: true,
+                    minimized: false,
                 },
                 windows::WindowInfo {
                     id: "0x1f".into(),
@@ -260,6 +263,7 @@ impl WindowsPort for FakeWindows {
                     workspace: 4,
                     display: None,
                     focused: false,
+                    minimized: true,
                 },
             ],
         }))
@@ -474,15 +478,15 @@ fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_send
         json!({
             "workspace": 1,
             "windows": [
-                {"id": "0x2", "app_id": "foot", "title": "~/src", "workspace": 1, "display": "HDMI-A-1", "focused": true},
-                {"id": "0x1f", "app_id": "", "title": "Notes", "workspace": 4, "display": null, "focused": false}
+                {"id": "0x2", "app_id": "foot", "title": "~/src", "workspace": 1, "display": "HDMI-A-1", "focused": true, "minimized": false},
+                {"id": "0x1f", "app_id": "", "title": "Notes", "workspace": 4, "display": null, "focused": false, "minimized": true}
             ]
         })
     );
     let human = format_human(id, &out);
     assert_eq!(
         human,
-        "Workspace 1 shows.\n  ID    WORKSPACE  DISPLAY   APP   TITLE\n* 0x2   1          HDMI-A-1  foot  ~/src\n  0x1f  4          -         -     Notes"
+        "Workspace 1 shows.\n  ID    WORKSPACE  DISPLAY   STATE      APP   TITLE\n* 0x2   1          HDMI-A-1  -          foot  ~/src\n  0x1f  4          -         minimized  -     Notes"
     );
 
     let (id, out) = run_json_in("workspaces", "show", json!({"workspace": 2}), &ctx).unwrap();
@@ -494,6 +498,12 @@ fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_send
     let (id, out) = run_json_in("windows", "focus", json!({"window": "0x2"}), &ctx).unwrap();
     assert_eq!(out, json!({"window": "0x2", "focused": true}));
     assert_eq!(format_human(id, &out), "0x2 has the keyboard.");
+    let (id, out) = run_json_in("windows", "minimize", json!({"window": "0x2"}), &ctx).unwrap();
+    assert_eq!(out, json!({"window": "0x2", "minimized": true}));
+    assert_eq!(format_human(id, &out), "0x2 minimized.");
+    let (id, out) = run_json_in("windows", "unminimize", json!({"window": "0x1f"}), &ctx).unwrap();
+    assert_eq!(out, json!({"window": "0x1f", "unminimized": true}));
+    assert_eq!(format_human(id, &out), "0x1f unminimized.");
     let (id, out) = run_json_in("windows", "close", json!({"window": "0x1f"}), &ctx).unwrap();
     assert_eq!(out, json!({"window": "0x1f", "closed": false, "dialog": "0x20"}));
     assert_eq!(
@@ -508,7 +518,7 @@ fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_send
         format_human(id, &json!({"window": "0x1f", "closed": true})),
         "0x1f closed."
     );
-    assert_eq!(port.sent.borrow().len(), 3);
+    assert_eq!(port.sent.borrow().len(), 5);
     assert_eq!(*port.closed.borrow(), vec!["0x1f".to_string()]);
 
     for (thing, act, args) in [
@@ -524,13 +534,19 @@ fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_send
         ("windows", "move", json!({"window": "2", "workspace": 2})),
         ("windows", "focus", json!({"window": "0xABC"})),
         ("windows", "focus", json!({"window": "0x2", "workspace": 1})),
+        ("windows", "minimize", json!({})),
+        ("windows", "minimize", json!({"window": "0xABC"})),
+        ("windows", "minimize", json!({"window": "0x2", "extra": true})),
+        ("windows", "unminimize", json!({})),
+        ("windows", "unminimize", json!({"window": "bad"})),
+        ("windows", "unminimize", json!({"window": "0x2", "focus": true})),
         ("windows", "close", json!({})),
         ("windows", "close", json!({"window": "0x123456789abcdef01"})),
     ] {
         let err = run_json_in(thing, act, args.clone(), &ctx).unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidInput, "{thing} {act} {args}");
     }
-    assert_eq!(port.sent.borrow().len(), 3, "bad input must send nothing");
+    assert_eq!(port.sent.borrow().len(), 5, "bad input must send nothing");
     assert_eq!(port.closed.borrow().len(), 1, "bad input must close nothing");
 }
 

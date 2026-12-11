@@ -49,14 +49,26 @@ impl WindowsPort for FakeWindows {
 fn sample_list() -> WindowList {
     WindowList {
         workspace: 2,
-        windows: vec![WindowInfo {
-            id: "0x2a".into(),
-            app_id: "foot".into(),
-            title: "~".into(),
-            workspace: 2,
-            display: Some("HDMI-A-1".into()),
-            focused: true,
-        }],
+        windows: vec![
+            WindowInfo {
+                id: "0x2a".into(),
+                app_id: "foot".into(),
+                title: "~".into(),
+                workspace: 2,
+                display: Some("HDMI-A-1".into()),
+                focused: true,
+                minimized: false,
+            },
+            WindowInfo {
+                id: "0x2b".into(),
+                app_id: "com.crowbaros.Editor".into(),
+                title: "notes.md".into(),
+                workspace: 2,
+                display: Some("HDMI-A-1".into()),
+                focused: false,
+                minimized: true,
+            },
+        ],
     }
 }
 
@@ -99,6 +111,20 @@ fn each_action_sends_one_request_and_echoes_what_it_did() {
             .focused
     );
     assert_eq!(
+        minimize_window(&port, &WindowsMinimizeArgs { window: "0x2a".into() }).unwrap(),
+        WindowMinimized {
+            window: "0x2a".into(),
+            minimized: true
+        }
+    );
+    assert_eq!(
+        unminimize_window(&port, &WindowsUnminimizeArgs { window: "0x2b".into() }).unwrap(),
+        WindowUnminimized {
+            window: "0x2b".into(),
+            unminimized: true
+        }
+    );
+    assert_eq!(
         close_window(
             &port,
             &WindowsCloseArgs {
@@ -121,6 +147,8 @@ fn each_action_sends_one_request_and_echoes_what_it_did() {
                 workspace: 9
             },
             WindowOp::FocusWindow { window: "0x1".into() },
+            WindowOp::MinimizeWindow { window: "0x2a".into() },
+            WindowOp::UnminimizeWindow { window: "0x2b".into() },
         ]
     );
     assert_eq!(*port.closed.borrow(), vec!["0xffffffffffffffff".to_string()]);
@@ -174,6 +202,10 @@ fn bad_workspaces_and_window_ids_are_refused_before_anything_is_sent() {
     ] {
         let err = focus_window(&port, &WindowsFocusArgs { window: window.into() }).unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidInput, "{window:?}");
+        let err = minimize_window(&port, &WindowsMinimizeArgs { window: window.into() }).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput, "{window:?}");
+        let err = unminimize_window(&port, &WindowsUnminimizeArgs { window: window.into() }).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput, "{window:?}");
         let err = close_window(&port, &WindowsCloseArgs { window: window.into() }).unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidInput, "{window:?}");
     }
@@ -207,6 +239,10 @@ fn fulcrums_refusals_map_to_error_kinds_and_keep_its_message() {
     }
     let port = FakeWindows::answering(refused(reason::TYPING, ""));
     let err = show_workspace(&port, &WorkspacesShowArgs { workspace: 1 }).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Conflict);
+    assert!(err.message.contains("typing"), "{}", err.message);
+
+    let err = minimize_window(&port, &WindowsMinimizeArgs { window: "0x2".into() }).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Conflict);
     assert!(err.message.contains("typing"), "{}", err.message);
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Actions on windows and workspaces: `windows list`,
-//! `workspaces show`, `windows move`, `windows focus`, and `windows close`.
+//! `workspaces show`, `windows move`, `windows focus`, `windows close`,
+//! `windows minimize`, and `windows unminimize`.
 //!
 //! Each action is one request on Fulcrum's `crowbar_windows_v1` Wayland
 //! protocol. The call goes through one of two doors:
@@ -71,6 +72,20 @@ pub struct WindowsCloseArgs {
     pub window: String,
 }
 
+/// Typed arguments for `windows minimize`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowsMinimizeArgs {
+    pub window: String,
+}
+
+/// Typed arguments for `windows unminimize`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowsUnminimizeArgs {
+    pub window: String,
+}
+
 /// The workspace Fulcrum gives a window in its thread's Agent's workspace,
 /// which is none of the person's nine: [`crowbar_protocol::lever::AGENT_WORKSPACE`],
 /// as the type [`WindowInfo`] gives a workspace in.
@@ -90,6 +105,7 @@ pub struct WindowInfo {
     pub workspace: u32,
     pub display: Option<String>,
     pub focused: bool,
+    pub minimized: bool,
 }
 
 /// Typed answer returned by `windows list`.
@@ -137,6 +153,22 @@ pub struct WindowCloseAnswer {
     pub dialog: Option<String>,
 }
 
+/// Typed answer returned by `windows minimize`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowMinimized {
+    pub window: String,
+    pub minimized: bool,
+}
+
+/// Typed answer returned by `windows unminimize`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowUnminimized {
+    pub window: String,
+    pub unminimized: bool,
+}
+
 /// What became of a window Fulcrum asked to close.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CloseOutcome {
@@ -182,6 +214,12 @@ pub enum WindowOp {
         workspace: u32,
     },
     FocusWindow {
+        window: String,
+    },
+    MinimizeWindow {
+        window: String,
+    },
+    UnminimizeWindow {
         window: String,
     },
     /// A thread is about to start an app: for a while, a window of the
@@ -245,8 +283,9 @@ fn settle<T>(answer: Answer<T>) -> Result<T, ActionError> {
     }
 }
 
-/// `windows list`: every window's ID, app, title, workspace, display, and
-/// whether it has the keyboard, and the workspace that shows.
+/// `windows list`: every window's ID, app, title, workspace, display, whether
+/// it has the keyboard, and whether it is minimized, and the workspace that
+/// shows.
 pub fn list(port: &dyn WindowsPort) -> Result<WindowList, ActionError> {
     settle(port.list()?)
 }
@@ -279,8 +318,8 @@ pub fn move_window(port: &dyn WindowsPort, args: &WindowsMoveArgs) -> Result<Win
     })
 }
 
-/// `windows focus`: shows a window's workspace, raises it, and gives it the
-/// keyboard.
+/// `windows focus`: shows a window's workspace, unminimizes it if minimized,
+/// raises it, and gives it the keyboard.
 pub fn focus_window(port: &dyn WindowsPort, args: &WindowsFocusArgs) -> Result<WindowFocused, ActionError> {
     validate_window_id(&args.window)?;
     settle(port.perform(&WindowOp::FocusWindow {
@@ -304,5 +343,33 @@ pub fn close_window(port: &dyn WindowsPort, args: &WindowsCloseArgs) -> Result<W
         window: args.window.clone(),
         closed,
         dialog,
+    })
+}
+
+/// `windows minimize`: hides a window in place on its workspace.
+pub fn minimize_window(port: &dyn WindowsPort, args: &WindowsMinimizeArgs) -> Result<WindowMinimized, ActionError> {
+    validate_window_id(&args.window)?;
+    settle(port.perform(&WindowOp::MinimizeWindow {
+        window: args.window.clone(),
+    })?)?;
+    Ok(WindowMinimized {
+        window: args.window.clone(),
+        minimized: true,
+    })
+}
+
+/// `windows unminimize`: restores a minimized window in place on its workspace
+/// without switching workspaces or moving the keyboard.
+pub fn unminimize_window(
+    port: &dyn WindowsPort,
+    args: &WindowsUnminimizeArgs,
+) -> Result<WindowUnminimized, ActionError> {
+    validate_window_id(&args.window)?;
+    settle(port.perform(&WindowOp::UnminimizeWindow {
+        window: args.window.clone(),
+    })?)?;
+    Ok(WindowUnminimized {
+        window: args.window.clone(),
+        unminimized: true,
     })
 }

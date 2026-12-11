@@ -139,11 +139,11 @@ conventions:
      each one request on Fulcrum's `crowbar_windows_v1` (see
      [Windows and workspaces](#windows-and-workspaces) below):
      - `windows list` (`mutates: false`, `needs_root: false`) — each window's
-       ID, app, title, workspace, and display, and whether it has the
-       keyboard, as the desktop context gives them, never what a window holds,
-       and the workspace that shows (`crowbar windows list`). A window in its
-       thread's Agent's workspace has workspace 0, which the table shows as
-       `agent`.
+       ID, app, title, workspace, and display, whether it has the keyboard, and
+       whether it is minimized, as the desktop context gives them, never what a
+       window holds, and the workspace that shows (`crowbar windows list`). A
+       window in its thread's Agent's workspace has workspace 0, which the table
+       shows as `agent`.
      - `workspaces show` (`mutates: true`, `needs_root: false`) — shows a
        workspace, 1 to 9 (`crowbar workspaces show <1..9>` or
        `--workspace <1..9>`).
@@ -152,12 +152,19 @@ conventions:
        (`crowbar windows move <window> <1..9>` or
        `--window <0x...> --workspace <1..9>`).
      - `windows focus` (`mutates: true`, `needs_root: false`) — shows the
-       window's workspace, raises it, and gives it the keyboard
-       (`crowbar windows focus <window>` or `--window <0x...>`).
+       window's workspace, unminimizes it if minimized, raises it, and gives it
+       the keyboard (`crowbar windows focus <window>` or `--window <0x...>`).
      - `windows close` (`mutates: true`, `needs_root: false`) — asks the
        window to close as its own close (Super+W) would; the app may ask the
        person first, or refuse (`crowbar windows close <window>` or
        `--window <0x...>`).
+     - `windows minimize` (`mutates: true`, `needs_root: false`) — hides the
+       window in place on its workspace, preserving its workspace and layout
+       mode (`crowbar windows minimize <window>` or `--window <0x...>`).
+     - `windows unminimize` (`mutates: true`, `needs_root: false`) — restores
+       a minimized window in place on its workspace without switching
+       workspaces or moving the person's keyboard
+       (`crowbar windows unminimize <window>` or `--window <0x...>`).
    - When Lever turns an action into an MCP tool on its `crowbar` tool server,
      the tool name is `<thing>_<act>` with hyphens normalized to underscores
      (for example `appearance_get`, `appearance_set`, `apps_list`, `apps_start`,
@@ -166,7 +173,8 @@ conventions:
      `snapshots_restore`, `software_search`, `software_show`,
      `software_install`, `software_remove`,
      `software_update`, `windows_list`, `workspaces_show`, `windows_move`,
-     `windows_focus`, `windows_close`, `services_list`, `services_show`,
+     `windows_focus`, `windows_close`, `windows_minimize`,
+     `windows_unminimize`, `services_list`, `services_show`,
      `services_start`, `services_stop`, `services_restart`, `vendor_apps_list`,
      `vendor_apps_show`, `vendor_apps_save`, `vendor_apps_install`,
      `vendor_apps_remove`, `vendor_apps_update`; OpenCode prefixes
@@ -441,15 +449,18 @@ own for this reason.
 
 ## Windows and workspaces
 
-`windows list`, `workspaces show`, `windows move`, `windows focus`, and
-`windows close` ([`src/windows/`](src/windows/mod.rs)) each make one request on
-Fulcrum's private Wayland protocol
+`windows list`, `workspaces show`, `windows move`, `windows focus`,
+`windows close`, `windows minimize`, and `windows unminimize`
+([`src/windows/`](src/windows/mod.rs)) each make one request on Fulcrum's
+private Wayland protocol
 [`crowbar_windows_v1`](../../compositor/protocols/crowbar-windows-v1.xml),
 with a small blocking client on `fulcrum-wire` that connects, reads the
-registry, binds `crowbar_windows_v1` at the highest version both speak (2
-today; `starting_app`, which [`apps start`](#apps) sends, needs 2), sends the
-request, and reads Fulcrum's answer, all within 4 seconds. A socket that does not offer the
-protocol is `unavailable`.
+registry, binds `crowbar_windows_v1` at the highest version both speak (4
+today; `starting_app`, which [`apps start`](#apps) sends, needs 2;
+`windows close` answers need 3; `windows minimize`, `windows unminimize`, and
+`minimized` on `windows list` need 4), sends the request, and reads Fulcrum's
+answer, all within 4 seconds. A socket that does not offer the protocol is
+`unavailable`.
 
 **The door.** Who calls decides which socket the call goes to:
 
@@ -483,19 +494,25 @@ person's keys go while the person is typing is refused `typing`. What counts
 as typing is defined in [Fulcrum's README](../../compositor/README.md): a key
 of the person's own is down, or went down or came up less than five seconds
 ago. A thread's `windows close` is refused then too, since the app may answer
-with a window of its own that takes the keyboard. An action that leaves the
-keyboard where it is goes ahead, and the
+with a window of its own that takes the keyboard. A thread's `windows minimize`
+is refused `typing` when the target window holds the person's keyboard or is
+the focus-return target behind the Agent's surface, launcher, or an ask.
+`windows unminimize` restores a window in place on its workspace without
+switching workspaces or moving the keyboard, so it is never refused for typing.
+An action that leaves the keyboard where it is goes ahead, and the
 person's own call, on the person's actions socket, is never refused for
 typing. No action reaches the bar, the Agent's
 surface, an ask, or the lock screen: they are never listed, and an action that
 names one is refused `not_found`.
 
 **Answers.** `windows list` gives
-`{"workspace": n, "windows": [{"id", "app_id", "title", "workspace", "display" (string or null), "focused"}]}`.
+`{"workspace": n, "windows": [{"id", "app_id", "title", "workspace", "display" (string or null), "focused", "minimized"}]}`.
 The changes echo what they did, as `apps start` does:
 `{"workspace": n, "shown": true}`,
 `{"window": "0x...", "workspace": n, "moved": true}`,
-and `{"window": "0x...", "focused": true}`. `windows close` says what
+`{"window": "0x...", "focused": true}`,
+`{"window": "0x...", "minimized": true}`,
+and `{"window": "0x...", "unminimized": true}`. `windows close` says what
 became of the window: `{"window": "0x...", "closed": true}` when it went, or
 `{"window": "0x...", "closed": false}` when it is still open after Fulcrum
 watched it for up to one and a half seconds, with `"dialog": "0x..."` when its

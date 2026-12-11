@@ -44,6 +44,8 @@ pub enum ActionId {
     WindowsMove,
     WindowsFocus,
     WindowsClose,
+    WindowsMinimize,
+    WindowsUnminimize,
     ServicesList,
     ServicesShow,
     ServicesStart,
@@ -60,7 +62,7 @@ pub enum ActionId {
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 36;
+    pub const COUNT: usize = 38;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -88,6 +90,8 @@ impl ActionId {
         Self::WindowsMove,
         Self::WindowsFocus,
         Self::WindowsClose,
+        Self::WindowsMinimize,
+        Self::WindowsUnminimize,
         Self::ServicesList,
         Self::ServicesShow,
         Self::ServicesStart,
@@ -129,18 +133,20 @@ impl ActionId {
             Self::WindowsMove => 21,
             Self::WindowsFocus => 22,
             Self::WindowsClose => 23,
-            Self::ServicesList => 24,
-            Self::ServicesShow => 25,
-            Self::ServicesStart => 26,
-            Self::ServicesStop => 27,
-            Self::ServicesRestart => 28,
-            Self::VendorAppsList => 29,
-            Self::VendorAppsShow => 30,
-            Self::VendorAppsSave => 31,
-            Self::VendorAppsInstall => 32,
-            Self::VendorAppsRemove => 33,
-            Self::VendorAppsUpdate => 34,
-            Self::DiagnosticsCore => 35,
+            Self::WindowsMinimize => 24,
+            Self::WindowsUnminimize => 25,
+            Self::ServicesList => 26,
+            Self::ServicesShow => 27,
+            Self::ServicesStart => 28,
+            Self::ServicesStop => 29,
+            Self::ServicesRestart => 30,
+            Self::VendorAppsList => 31,
+            Self::VendorAppsShow => 32,
+            Self::VendorAppsSave => 33,
+            Self::VendorAppsInstall => 34,
+            Self::VendorAppsRemove => 35,
+            Self::VendorAppsUpdate => 36,
+            Self::DiagnosticsCore => 37,
         }
     }
 
@@ -156,7 +162,12 @@ impl ActionId {
             | Self::SoftwareInstall
             | Self::SoftwareRemove
             | Self::SoftwareUpdate => "software",
-            Self::WindowsList | Self::WindowsMove | Self::WindowsFocus | Self::WindowsClose => "windows",
+            Self::WindowsList
+            | Self::WindowsMove
+            | Self::WindowsFocus
+            | Self::WindowsClose
+            | Self::WindowsMinimize
+            | Self::WindowsUnminimize => "windows",
             Self::WorkspacesShow => "workspaces",
             Self::ServicesList
             | Self::ServicesShow
@@ -196,6 +207,8 @@ impl ActionId {
             Self::WindowsMove => "move",
             Self::WindowsFocus => "focus",
             Self::WindowsClose => "close",
+            Self::WindowsMinimize => "minimize",
+            Self::WindowsUnminimize => "unminimize",
             Self::DiagnosticsCore => "core",
         }
     }
@@ -241,6 +254,8 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::WindowsMove => apps_windows::describe(id, apps_windows::Action::WindowsMove),
         ActionId::WindowsFocus => apps_windows::describe(id, apps_windows::Action::WindowsFocus),
         ActionId::WindowsClose => apps_windows::describe(id, apps_windows::Action::WindowsClose),
+        ActionId::WindowsMinimize => apps_windows::describe(id, apps_windows::Action::WindowsMinimize),
+        ActionId::WindowsUnminimize => apps_windows::describe(id, apps_windows::Action::WindowsUnminimize),
         ActionId::PowerRestart => system::describe(id, system::Action::PowerRestart),
         ActionId::PowerOff => system::describe(id, system::Action::PowerOff),
         ActionId::PowerSleep => system::describe(id, system::Action::PowerSleep),

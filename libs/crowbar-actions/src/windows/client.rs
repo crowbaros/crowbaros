@@ -16,6 +16,9 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(4);
 /// The version of `crowbar_windows_v1` from which a close says what became
 /// of the window.
 const CLOSE_ANSWER_VERSION: u32 = 3;
+/// The version of `crowbar_windows_v1` from which windows can be minimized,
+/// unminimized, and listed with their minimized state.
+const MINIMIZE_VERSION: u32 = 4;
 /// The most windows one list may hold.
 const MAX_LISTED_WINDOWS: usize = 4096;
 const WAIT_SLICE: Duration = Duration::from_millis(100);
@@ -63,6 +66,11 @@ impl WindowsPort for SocketWindows {
         let door = self.door()?;
         let mut client = Client::connect(door.path(), Instant::now() + CALL_TIMEOUT)?;
         let windows = client.bind_windows()?;
+        if client.windows_version < MINIMIZE_VERSION {
+            return Err(ActionError::unavailable(
+                "Fulcrum is too old to report whether windows are minimized.",
+            ));
+        }
         let list_id = client.session.alloc_id();
         client.send(windows, crowbar_windows_v1::Request::List { id: NewId(list_id) })?;
         let mut out = Vec::new();
@@ -80,6 +88,7 @@ impl WindowsPort for SocketWindows {
                     workspace,
                     display,
                     focused,
+                    minimized,
                 } => {
                     if out.len() >= MAX_LISTED_WINDOWS {
                         return Err(ActionError::unavailable(format!(
@@ -93,6 +102,7 @@ impl WindowsPort for SocketWindows {
                         workspace,
                         display,
                         focused: focused != 0,
+                        minimized: minimized != 0,
                     });
                 }
                 crowbar_windows_list_v1::Event::Done { workspace } => {
@@ -122,6 +132,18 @@ impl WindowsPort for SocketWindows {
                 crowbar_windows_v1::Request::MoveWindow { id, window, workspace }
             }
             WindowOp::FocusWindow { window } => crowbar_windows_v1::Request::FocusWindow { id, window },
+            WindowOp::MinimizeWindow { window } => {
+                if client.windows_version < MINIMIZE_VERSION {
+                    return Err(ActionError::unavailable("Fulcrum is too old to minimize windows."));
+                }
+                crowbar_windows_v1::Request::MinimizeWindow { id, window }
+            }
+            WindowOp::UnminimizeWindow { window } => {
+                if client.windows_version < MINIMIZE_VERSION {
+                    return Err(ActionError::unavailable("Fulcrum is too old to unminimize windows."));
+                }
+                crowbar_windows_v1::Request::UnminimizeWindow { id, window }
+            }
             WindowOp::StartingApp => {
                 if client.windows_version < 2 {
                     return Err(ActionError::unavailable(

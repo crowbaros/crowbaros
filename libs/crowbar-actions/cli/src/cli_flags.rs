@@ -64,7 +64,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         }
         ActionId::WorkspacesShow => parse_window_flags(id, flags, false, true),
         ActionId::WindowsMove => parse_window_flags(id, flags, true, true),
-        ActionId::WindowsFocus | ActionId::WindowsClose => parse_window_flags(id, flags, true, false),
+        ActionId::WindowsFocus | ActionId::WindowsClose | ActionId::WindowsMinimize | ActionId::WindowsUnminimize => {
+            parse_window_flags(id, flags, true, false)
+        }
         ActionId::SoftwareSearch => parse_software_search_flags(flags),
         ActionId::SoftwareShow => match flags {
             [package] if !package.starts_with('-') => Ok(json!({ "package": package })),
