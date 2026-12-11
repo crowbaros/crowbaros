@@ -596,9 +596,35 @@ impl State {
     /// dialog brings the windows it belongs to up beneath it, so no other
     /// window sits between them.
     pub(crate) fn raise(&mut self, surface: SurfaceId) {
-        let lineage: Vec<SurfaceId> = self.lineage(surface).collect();
-        for at in lineage.into_iter().rev() {
-            self.raise_one(at);
+        let lineage: Vec<SurfaceId> = self
+            .lineage(surface)
+            .filter(|at| self.windows.iter().any(|window| window.surface == *at))
+            .collect();
+        let Some(&root) = lineage.last() else {
+            return;
+        };
+        self.raise_one(root);
+        if lineage.len() < 2 {
+            return;
+        }
+        let Some(at) = self.windows.iter().position(|window| window.surface == root) else {
+            return;
+        };
+        let depth = |state: &Self, window: SurfaceId| {
+            state
+                .lineage(window)
+                .find_map(|ancestor| lineage.iter().position(|member| *member == ancestor))
+                .map_or(0, |from_surface| lineage.len() - from_surface)
+        };
+        let before: Vec<SurfaceId> = self.windows[at..].iter().map(|window| window.surface).collect();
+        let keys: Vec<usize> = before.iter().map(|window| depth(self, *window)).collect();
+        let mut keyed: Vec<_> = keys.into_iter().zip(self.windows.drain(at..)).collect();
+        keyed.sort_by_key(|(key, _)| *key);
+        self.windows.extend(keyed.into_iter().map(|(_, window)| window));
+        if self.windows[at..].iter().map(|window| window.surface).ne(before) {
+            for output in self.outputs_showing(surface) {
+                self.queue_redraw(output);
+            }
         }
     }
 
