@@ -178,6 +178,8 @@ pub(crate) struct QuoteSelection {
     pub(crate) tray_unfolded: bool,
     pub(crate) tray_scroll: ScrollHandle,
     pub(crate) comment_blur: Option<Subscription>,
+    /// The sent quotes whose places the person opened to read in full.
+    pub(crate) details_shown: std::collections::HashSet<String>,
     /// Ends the offer to put removed quotes back.
     pub(crate) undo_lapse: Option<Task<()>>,
     /// Counts removals, so each one's offer runs its own time.
@@ -210,6 +212,7 @@ impl QuoteSelection {
             tray_unfolded: false,
             tray_scroll: ScrollHandle::new(),
             comment_blur: None,
+            details_shown: std::collections::HashSet::new(),
             undo_lapse: None,
             removals: 0,
             thumb_cache: RefCell::new(HashMap::new()),
@@ -227,6 +230,7 @@ impl QuoteSelection {
         self.copied = false;
         self.popover = None;
         self.tray_unfolded = false;
+        self.details_shown.clear();
         self.lightbox = None;
     }
 }

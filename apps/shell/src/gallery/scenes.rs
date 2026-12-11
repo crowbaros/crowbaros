@@ -46,6 +46,27 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(request_act_thread()),
             then: Vec::new(),
         },
+        "quotes-sent" | "quotes-sent-details" => {
+            let mut thread = settled();
+            let from = "From Chromium \u{2014} images - Google Search (window id: 0xc66, app_id: chromium, workspace: 1, url: https://www.google.com/search?q=images&oq=images&sourceid=chrome&ie=UTF-8):";
+            thread.turns.push(turn(
+                2,
+                &format!(
+                    "{from}\n\nUse this one for the header\n\n{from}\n\nWhat is this?\n\nFrom Terminal \u{2014} ~/Code/site (window id: 0x2a, app_id: foot, workspace: 1):\n> error[E0382]: borrow of moved value: `pages`\n\nWhy does this fail?\n\nAnd tidy the page while you are there."
+                ),
+                "The first picture suits the header: it is wide enough to crop.",
+                TurnState::Done,
+                (60, 41),
+            ));
+            Scene {
+                events: with(thread),
+                then: if name == "quotes-sent-details" {
+                    vec![Then::ShowQuoteDetails("turn-user-2-source-0")]
+                } else {
+                    Vec::new()
+                },
+            }
+        }
         "quotes-one"
         | "quotes-mixed"
         | "quotes-many"

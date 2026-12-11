@@ -1217,6 +1217,20 @@ impl AgentSurface {
         }
     }
 
+    /// The sent quotes whose places the person opened to read in full.
+    pub(crate) fn quote_details_shown(&self) -> &std::collections::HashSet<String> {
+        &self.quotes.details_shown
+    }
+
+    /// Shows, or folds away again, all the Agent was told of where a sent
+    /// quote came from.
+    pub(crate) fn toggle_quote_details(&mut self, source: String, cx: &mut Context<Self>) {
+        if !self.quotes.details_shown.remove(&source) {
+            self.quotes.details_shown.insert(source);
+        }
+        cx.notify();
+    }
+
     /// Whether the person asked to see every staged quote.
     pub(crate) fn quote_tray_unfolded(&self) -> bool {
         self.quotes.tray_unfolded

@@ -1466,3 +1466,66 @@ fn a_picture_shown_full_size_takes_the_keys_from_the_quote_being_written() {
     assert!(!quote_writing_takes_keys(false, false));
     assert!(!quote_writing_takes_keys(false, true));
 }
+
+#[test]
+fn a_sent_quotes_first_line_reads_as_where_it_came_from_with_the_rest_set_aside() {
+    use super::{BubbleBlock, parse_bubble_blocks, quote_source_line};
+
+    let chromium = "From Chromium — images - Google Search (window id: 0xc66, app_id: chromium, workspace: 1, url: https://www.google.com/search?q=a(b), c&file: x):";
+    assert_eq!(
+        quote_source_line(chromium),
+        Some((
+            "Chromium · images - Google Search".into(),
+            vec![
+                ("window id".into(), "0xc66".into()),
+                ("app_id".into(), "chromium".into()),
+                ("workspace".into(), "1".into()),
+                ("url".into(), "https://www.google.com/search?q=a(b), c&file: x".into()),
+            ]
+        ))
+    );
+    assert_eq!(
+        quote_source_line("From (app_id: foot, file: notes.md:3-9, page: 2):"),
+        Some((
+            "foot".into(),
+            vec![
+                ("app_id".into(), "foot".into()),
+                ("file".into(), "notes.md:3-9".into()),
+                ("page".into(), "2".into()),
+            ]
+        ))
+    );
+    assert_eq!(
+        quote_source_line("From clipboard:"),
+        Some(("Clipboard".into(), Vec::new()))
+    );
+    for typed in [
+        "From Ana (see below):",
+        "From the docs:",
+        "From Chromium (colour: red, window id: 0x1):",
+        "From Chromium (url: https://example.org)",
+        "from Chromium (url: https://example.org):",
+    ] {
+        assert_eq!(quote_source_line(typed), None, "{typed}");
+    }
+
+    let sent = format!("{chromium}\n\ntest\n\nFrom Terminal (app_id: foot):\n> cargo test\n\nwhy does this fail");
+    assert_eq!(
+        parse_bubble_blocks(&sent)
+            .into_iter()
+            .map(|block| match block {
+                BubbleBlock::Source { label, details } => format!("source {label} +{}", details.len()),
+                BubbleBlock::Text(text) => format!("text {text}"),
+                BubbleBlock::Quote(text) => format!("quote {text}"),
+                BubbleBlock::Code { text, .. } => format!("code {text}"),
+            })
+            .collect::<Vec<_>>(),
+        [
+            "source Chromium · images - Google Search +4",
+            "text test",
+            "source Terminal +1",
+            "quote cargo test",
+            "text why does this fail",
+        ]
+    );
+}

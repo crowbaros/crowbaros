@@ -17,7 +17,65 @@ fn bubble_fill(p: Palette) -> u32 {
 pub(crate) enum BubbleBlock {
     Text(String),
     Quote(String),
-    Code { language: Option<String>, text: String },
+    Code {
+        language: Option<String>,
+        text: String,
+    },
+    /// Where a quote came from, and the rest of what the Agent was told of
+    /// that place.
+    Source {
+        label: String,
+        details: Vec<(String, String)>,
+    },
+}
+
+/// The names Lever's message gives the parts of a quote's place, in the
+/// order it writes them.
+const SOURCE_DETAILS: [&str; 6] = ["window id", "app_id", "workspace", "url", "file", "page"];
+
+/// Reads the line a quote from outside the thread begins with, such as
+/// `From Chromium — Rust docs (window id: 0x1f, app_id: chromium):`, as the
+/// name of where it came from and each further part of that place. A line
+/// that only looks like one is left as the person typed it.
+pub(crate) fn quote_source_line(line: &str) -> Option<(String, Vec<(String, String)>)> {
+    if line == "From clipboard:" {
+        return Some(("Clipboard".to_string(), Vec::new()));
+    }
+    let said = line.strip_prefix("From ")?.strip_suffix("):")?;
+    let begins = |text: &str| SOURCE_DETAILS.iter().any(|name| text.starts_with(&format!("{name}: ")));
+    let (subject, mut rest) = if let Some(rest) = said.strip_prefix('(').filter(|rest| begins(rest)) {
+        ("", rest)
+    } else {
+        let at = said
+            .match_indices(" (")
+            .map(|(at, _)| at)
+            .find(|at| begins(&said[at + 2..]))?;
+        (&said[..at], &said[at + 2..])
+    };
+    let mut details = Vec::new();
+    for (place, name) in SOURCE_DETAILS.iter().enumerate() {
+        let Some(value) = rest.strip_prefix(&format!("{name}: ")) else {
+            continue;
+        };
+        let end = SOURCE_DETAILS[place + 1..]
+            .iter()
+            .filter_map(|later| value.find(&format!(", {later}: ")))
+            .min();
+        details.push(((*name).to_string(), value[..end.unwrap_or(value.len())].to_string()));
+        rest = end.map_or("", |end| &value[end + 2..]);
+    }
+    if !rest.is_empty() || details.is_empty() {
+        return None;
+    }
+    let label = if subject.is_empty() {
+        details
+            .iter()
+            .find(|(name, _)| name == "app_id")
+            .map_or_else(|| "Another window".to_string(), |(_, app)| app.clone())
+    } else {
+        subject.replacen(" — ", " · ", 1)
+    };
+    Some((label, details))
 }
 
 /// Splits a person's message into plain text, `>` blockquotes, and fenced code
@@ -50,7 +108,7 @@ pub(crate) fn parse_bubble_blocks(text: &str) -> Vec<BubbleBlock> {
 
     let has_structured = lines
         .iter()
-        .any(|l| l.starts_with("```") || *l == ">" || l.starts_with("> "));
+        .any(|l| l.starts_with("```") || *l == ">" || l.starts_with("> ") || quote_source_line(l).is_some());
 
     while i < lines.len() {
         let line = lines[i];
@@ -93,6 +151,12 @@ pub(crate) fn parse_bubble_blocks(text: &str) -> Vec<BubbleBlock> {
                 }
             }
             blocks.push(BubbleBlock::Quote(quote_lines.join("\n")));
+            continue;
+        }
+        if let Some((label, details)) = quote_source_line(line) {
+            flush_text(&mut text_buf, &mut blocks, has_structured);
+            blocks.push(BubbleBlock::Source { label, details });
+            i += 1;
             continue;
         }
         text_buf.push(line);
@@ -309,7 +373,110 @@ fn colored_code_styled_text(language: Option<&str>, text: &str, p: Palette) -> (
     (StyledText::new(full.clone()).with_runs(runs), full)
 }
 
-pub(super) fn message_bubble(scope: &str, text: String, p: Palette, sel: &SelectionRenderCtx<'_>) -> Div {
+/// What a sent quote's source line needs of the drawer: who to tell of a
+/// click, and which lines the person has opened.
+pub(crate) struct QuoteSources<'a> {
+    view: WeakEntity<AgentSurface>,
+    shown: &'a std::collections::HashSet<String>,
+}
+
+/// Where a sent quote came from: its name on one quiet line, and the rest of
+/// what the Agent was told of that place behind a control.
+fn quote_source(
+    id: String,
+    label: String,
+    details: Vec<(String, String)>,
+    first: bool,
+    p: Palette,
+    sources: &QuoteSources<'_>,
+) -> Div {
+    let shown = sources.shown.contains(&id);
+    let ground = style::mix(bubble_fill(p), p.canvas, 0.38);
+    let toggle = (!details.is_empty()).then(|| {
+        let (surface, block) = (sources.view.clone(), id.clone());
+        div()
+            .id(SharedString::from(format!("quote-source-{id}")))
+            .flex_none()
+            .h(px(18.))
+            .px(px(5.))
+            .rounded(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .cursor_pointer()
+            .text_size(px(style::META))
+            .text_color(rgb(p.muted))
+            .when(shown, |b| b.bg(rgb(ground)))
+            .hover(move |s| s.bg(rgb(ground)).text_color(rgb(p.text)))
+            .tooltip(move |_, cx| {
+                cx.new(|_| style::Tip::new("What the Agent was told about where this came from", p))
+                    .into()
+            })
+            .child("Details")
+            .child(icon(if shown { "chevron-down" } else { "chevron-right" }, p.muted, 11.))
+            .on_click(move |_, _, cx| {
+                let _ = surface.update(cx, |this, cx| this.toggle_quote_details(block.clone(), cx));
+            })
+    });
+    div()
+        .w_full()
+        .when(!first, |d| d.mt(px(6.)))
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(div().flex_none().child(icon("quote", p.muted, 13.)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .text_size(px(style::SMALL))
+                        .line_height(px(18.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.muted))
+                        .child(label),
+                )
+                .children(toggle),
+        )
+        .when(shown, |d| {
+            d.child(
+                div()
+                    .w_full()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(style::RADIUS_S))
+                    .bg(rgb(ground))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .font_family("IBM Plex Mono")
+                    .text_size(px(style::META))
+                    .line_height(px(16.))
+                    .children(details.into_iter().map(|(name, value)| {
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_start()
+                            .gap(px(8.))
+                            .child(div().flex_none().w(px(68.)).text_color(rgb(p.muted)).child(name))
+                            .child(div().flex_1().min_w_0().text_color(rgb(p.text)).child(value))
+                    })),
+            )
+        })
+}
+
+pub(super) fn message_bubble(
+    scope: &str,
+    text: String,
+    p: Palette,
+    sources: &QuoteSources<'_>,
+    sel: &SelectionRenderCtx<'_>,
+) -> Div {
     let mut said = div()
         .max_w(relative(0.86))
         .px(px(14.))
@@ -327,9 +494,21 @@ pub(super) fn message_bubble(scope: &str, text: String, p: Palette, sel: &Select
     within.surface = style::mix(bubble_fill(p), p.text, 0.22);
 
     let blocks = parse_bubble_blocks(&text);
+    let mut said_words = false;
     for (block_ix, block) in blocks.into_iter().enumerate() {
-        let block_join = if block_ix == 0 { "" } else { "\n\n" };
+        let block_join = if said_words { "\n\n" } else { "" };
+        said_words |= !matches!(block, BubbleBlock::Source { .. });
         match block {
+            BubbleBlock::Source { label, details } => {
+                said = said.child(quote_source(
+                    format!("{scope}-source-{block_ix}"),
+                    label,
+                    details,
+                    block_ix == 0,
+                    p,
+                    sources,
+                ));
+            }
             BubbleBlock::Text(chunk) => {
                 let mut col = div().w_full().flex().flex_col();
                 let mut had_segment = false;
@@ -865,6 +1044,13 @@ pub(super) fn answer_blocks_at(
 }
 
 impl AgentSurface {
+    pub(super) fn quote_sources(&self, cx: &Context<Self>) -> QuoteSources<'_> {
+        QuoteSources {
+            view: cx.entity().downgrade(),
+            shown: self.quote_details_shown(),
+        }
+    }
+
     pub(super) fn code_view(&self, cx: &Context<Self>) -> CodeView<'_> {
         CodeView {
             view: cx.entity().downgrade(),

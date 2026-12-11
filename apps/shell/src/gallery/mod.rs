@@ -58,7 +58,7 @@ pub(crate) use bar::run_bar;
 #[cfg(test)]
 use bar::{BAR_SCENES, bar_options, bar_snapshot, bar_theme_catalog};
 
-pub(crate) const SCENES: [&str; 51] = [
+pub(crate) const SCENES: [&str; 53] = [
     "thread",
     "quotes-one",
     "quotes-mixed",
@@ -69,6 +69,8 @@ pub(crate) const SCENES: [&str; 51] = [
     "quote-edit",
     "quote-edit-words",
     "quote-edit-pictures",
+    "quotes-sent",
+    "quotes-sent-details",
     "request",
     "request-act",
     "request-question",
@@ -139,6 +141,8 @@ pub(super) enum Then {
     UnfoldQuotes,
     /// Remove one of the staged quotes, by its place in the tray.
     RemoveQuoteAt(usize),
+    /// Open all the Agent was told of where a sent quote came from.
+    ShowQuoteDetails(&'static str),
 }
 
 pub(super) struct Scene {
@@ -404,6 +408,9 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                 Then::UnfoldQuotes => {
                     let _ = window.update(cx, |view, _, cx| view.toggle_quote_tray(cx));
                 }
+                Then::ShowQuoteDetails(source) => {
+                    let _ = window.update(cx, |view, _, cx| view.toggle_quote_details(source.into(), cx));
+                }
                 Then::RemoveQuoteAt(place) => {
                     let staged = model.read(cx).agent.render_snapshot().staged_quotes;
                     if let Some(quote) = staged.get(place) {
@@ -483,6 +490,13 @@ mod tests {
                         assert!(
                             controller.render_snapshot().staged_quotes.len() > crate::drawer::TRAY_ROWS,
                             "{name}: more quotes are staged than the tray shows"
+                        );
+                        continue;
+                    }
+                    Then::ShowQuoteDetails(source) => {
+                        assert!(
+                            source.starts_with(&format!("turn-user-{}-source-", controller.state().turns().len())),
+                            "{name}: {source} is of the newest turn"
                         );
                         continue;
                     }

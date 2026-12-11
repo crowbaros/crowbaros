@@ -577,9 +577,13 @@ impl AgentSurface {
                             sel,
                         ),
                         agent::WorkPart::Act(act) => self.act_row(controller, &sub_turn_state, act, p, sel, cx),
-                        agent::WorkPart::Steered(steer) => {
-                            message_bubble(&format!("sub-steer-{}-{part_ix}", sub.id), steer.text.clone(), p, sel)
-                        }
+                        agent::WorkPart::Steered(steer) => message_bubble(
+                            &format!("sub-steer-{}-{part_ix}", sub.id),
+                            steer.text.clone(),
+                            p,
+                            &self.quote_sources(cx),
+                            sel,
+                        ),
                     });
                 }
                 inner = inner.child(acts_col);
@@ -670,6 +674,7 @@ impl AgentSurface {
                     &format!("turn-user-{}", turn.turn),
                     turn.message.clone(),
                     p,
+                    &self.quote_sources(cx),
                     sel,
                 ));
             }
@@ -1078,6 +1083,7 @@ impl AgentSurface {
                                 &format!("turn-queued-{}", queued.id),
                                 queued.text.clone(),
                                 p,
+                                &self.quote_sources(cx),
                                 sel,
                             )))
                         },
@@ -1105,7 +1111,13 @@ impl AgentSurface {
             col = col.child(docs);
         }
         if !steer.text.trim().is_empty() || (steer.images.is_empty() && steer.documents.is_empty()) {
-            col = col.child(message_bubble(scope, steer.text.clone(), p, sel));
+            col = col.child(message_bubble(
+                scope,
+                steer.text.clone(),
+                p,
+                &self.quote_sources(cx),
+                sel,
+            ));
         }
         col
     }
