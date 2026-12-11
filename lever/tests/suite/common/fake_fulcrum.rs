@@ -347,6 +347,13 @@ pub(crate) fn emit_context_batch(
                     height: 600,
                     attention: 0,
                     thread: None,
+                },
+            );
+            wl_send(
+                conn,
+                ctx_id,
+                crowbar_agent_context_v1::Event::WindowMinimized {
+                    id: w.id.clone(),
                     minimized: 0,
                 },
             );

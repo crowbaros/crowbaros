@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -66,14 +67,10 @@ impl WindowsPort for SocketWindows {
         let door = self.door()?;
         let mut client = Client::connect(door.path(), Instant::now() + CALL_TIMEOUT)?;
         let windows = client.bind_windows()?;
-        if client.windows_version < MINIMIZE_VERSION {
-            return Err(ActionError::unavailable(
-                "Fulcrum is too old to report whether windows are minimized.",
-            ));
-        }
         let list_id = client.session.alloc_id();
         client.send(windows, crowbar_windows_v1::Request::List { id: NewId(list_id) })?;
         let mut out = Vec::new();
+        let mut minimized_by_id: HashMap<String, bool> = HashMap::new();
         let answer = loop {
             let msg = client.next_for(list_id)?;
             let mut reader = ArgReader::new(&msg.body, client.session.fds());
@@ -88,13 +85,13 @@ impl WindowsPort for SocketWindows {
                     workspace,
                     display,
                     focused,
-                    minimized,
                 } => {
                     if out.len() >= MAX_LISTED_WINDOWS {
                         return Err(ActionError::unavailable(format!(
                             "Fulcrum listed more than {MAX_LISTED_WINDOWS} windows."
                         )));
                     }
+                    let minimized = minimized_by_id.remove(&id).unwrap_or(false);
                     out.push(WindowInfo {
                         id,
                         app_id,
@@ -102,8 +99,16 @@ impl WindowsPort for SocketWindows {
                         workspace,
                         display,
                         focused: focused != 0,
-                        minimized: minimized != 0,
+                        minimized,
                     });
+                }
+                crowbar_windows_list_v1::Event::WindowMinimized { id, minimized } => {
+                    let minimized = minimized != 0;
+                    if let Some(window) = out.iter_mut().find(|w| w.id == id) {
+                        window.minimized = minimized;
+                    } else if minimized_by_id.len() < MAX_LISTED_WINDOWS {
+                        minimized_by_id.insert(id, minimized);
+                    }
                 }
                 crowbar_windows_list_v1::Event::Done { workspace } => {
                     break Answer::Done(WindowList {

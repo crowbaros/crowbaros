@@ -457,8 +457,9 @@ private Wayland protocol
 with a small blocking client on `fulcrum-wire` that connects, reads the
 registry, binds `crowbar_windows_v1` at the highest version both speak (4
 today; `starting_app`, which [`apps start`](#apps) sends, needs 2;
-`windows close` answers need 3; `windows minimize`, `windows unminimize`, and
-`minimized` on `windows list` need 4), sends the request, and reads Fulcrum's
+`windows close` answers need 3; `windows minimize` and `windows unminimize`
+need 4, while `windows list` also works on versions 1 to 3 and reads
+`window_minimized` from version 4), sends the request, and reads Fulcrum's
 answer, all within 4 seconds. A socket that does not offer the protocol is
 `unavailable`.
 

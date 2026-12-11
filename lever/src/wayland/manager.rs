@@ -39,6 +39,7 @@ pub(super) struct ContextCache {
     pointer_display: Option<String>,
     displays: BTreeMap<String, DesktopDisplay>,
     windows: BTreeMap<String, DesktopWindow>,
+    pending_minimized: HashMap<String, bool>,
     received_done: bool,
     batch_opened: Vec<String>,
     batch_closed: Vec<DesktopWindow>,
@@ -109,7 +110,6 @@ impl ContextCache {
                 height,
                 attention,
                 thread,
-                minimized,
             } => {
                 let mode_str = match mode {
                     crowbar_agent_context_v1::window_mode::FLOATING => "floating",
@@ -120,6 +120,10 @@ impl ContextCache {
                 };
                 let clean_id = sanitize_label(&id);
                 let existed = self.windows.contains_key(&id);
+                let minimized = self
+                    .pending_minimized
+                    .remove(&id)
+                    .unwrap_or_else(|| self.windows.get(&id).is_some_and(|w| w.minimized));
                 self.windows.insert(
                     id.clone(),
                     DesktopWindow {
@@ -131,7 +135,7 @@ impl ContextCache {
                         mode: Some(mode_str.to_string()),
                         rect: Some(WindowRect { x, y, width, height }),
                         attention: attention != 0,
-                        minimized: minimized != 0,
+                        minimized,
                         thread: thread.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty()),
                     },
                 );
@@ -139,7 +143,16 @@ impl ContextCache {
                     self.batch_opened.push(id);
                 }
             }
+            crowbar_agent_context_v1::Event::WindowMinimized { id, minimized } => {
+                let minimized = minimized != 0;
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.minimized = minimized;
+                } else {
+                    self.pending_minimized.insert(id, minimized);
+                }
+            }
             crowbar_agent_context_v1::Event::WindowClosed { id } => {
+                self.pending_minimized.remove(&id);
                 if let Some(removed) = self.windows.remove(&id)
                     && self.received_done
                 {
@@ -150,6 +163,7 @@ impl ContextCache {
                 }
             }
             crowbar_agent_context_v1::Event::Done => {
+                self.pending_minimized.clear();
                 if !self.received_done {
                     self.received_done = true;
                     self.batch_opened.clear();

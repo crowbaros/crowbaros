@@ -1488,7 +1488,7 @@ fn emit_fake_context_snapshot(
                 conn,
                 context_id,
                 crowbar_agent_context_v1::Event::Window {
-                    id,
+                    id: id.clone(),
                     app_id: w["app_id"].as_str().unwrap_or("").to_string(),
                     title: w["title"].as_str().unwrap_or("").to_string(),
                     workspace: w["workspace"].as_u64().unwrap_or(1) as u32,
@@ -1500,6 +1500,13 @@ fn emit_fake_context_snapshot(
                     height: rect.and_then(|r| r["height"].as_i64()).unwrap_or(600) as i32,
                     attention: u32::from(w["attention"].as_bool().unwrap_or(false)),
                     thread: w["thread"].as_str().map(str::to_string),
+                },
+            );
+            fake_wl_send(
+                conn,
+                context_id,
+                crowbar_agent_context_v1::Event::WindowMinimized {
+                    id,
                     minimized: u32::from(w["minimized"].as_bool().unwrap_or(false)),
                 },
             );
