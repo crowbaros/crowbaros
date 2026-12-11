@@ -600,6 +600,50 @@ fn harness_crash_and_lever_kill_record_interrupted_turns() {
     assert_eq!(restarted.wait().code(), Some(0));
 }
 
+#[test]
+fn a_peer_that_stops_reading_is_told_why_lever_closed_it_and_the_turn_goes_on() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({ "turns": [
+            { "match": "Begin", "steps": [{ "kind": "text", "text": "Begun." }] },
+            long_answer_turn("Write a lot")
+        ] }),
+    );
+    let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "Begin");
+    turn_events(&mut peer, &thread, turn);
+
+    let frames = watch_without_reading(&lever.person, &mut peer, &thread, "Write a lot");
+
+    assert_eq!(
+        frames.last().unwrap(),
+        &json!({ "event": "closed", "why": "fell-behind", "threads": [thread] })
+    );
+    let text_read: usize = frames
+        .iter()
+        .filter(|frame| frame["event"] == "text")
+        .filter_map(|frame| frame["text"].as_str())
+        .map(str::len)
+        .sum();
+    assert!(
+        text_read < 8 * 1024 * 1024,
+        "the watcher was closed before the answer's end"
+    );
+    let log = lever.log_text();
+    assert!(log.contains("left more than 4 MiB of events unread"), "{log}");
+
+    let record = resume(&mut peer, &thread);
+    assert_eq!(
+        record["turns"][1]["answer"].as_str().map(str::len),
+        Some(8 * 1024 * 1024)
+    );
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
 /// Extracts every fenced ```json block from `lever/README.md`.
 fn readme_json_blocks() -> Vec<Value> {
     let readme =
@@ -712,6 +756,7 @@ fn lever_speaks_every_message_documented_in_readme() {
         BTreeSet::from(
             [
                 "archived",
+                "closed",
                 "deleted",
                 "threads",
                 "act",
@@ -757,6 +802,7 @@ fn lever_speaks_every_message_documented_in_readme() {
             "steer_refused_for": "Then run the tests",
             "commands": [{ "name": "review", "description": "review changes", "hint": "commit, branch, or pr" }],
             "turns": [
+                long_answer_turn("Write a lot"),
                 {
                     "match": "Wait later",
                     "steps": [
@@ -1134,6 +1180,10 @@ fn lever_speaks_every_message_documented_in_readme() {
     record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     while !seen_events.contains_key("interrupted") {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
+    }
+
+    for frame in watch_without_reading(&lever.surface, &mut peer, &thread_id, "Write a lot") {
+        record(frame, &mut seen_replies, &mut seen_events);
     }
 
     write_frame(&mut peer, &json!({"op":"list","watch":true})).unwrap();

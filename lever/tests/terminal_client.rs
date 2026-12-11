@@ -824,10 +824,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let reply_queued = find_reply("queued");
     let reply_waits = find_reply("waits");
     let ev_queued = find_event("queued");
+    let ev_closed = find_event("closed");
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..27 {
+        for turn_case in 0..28 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -915,6 +916,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (26, "end-wait") => {
                     assert_eq!(req["wait"], "w-01a2b3c4d5e6");
                     write_framed(&mut stream, &reply_ok);
+                }
+                (27, "send") => {
+                    write_framed(&mut stream, &reply_sent);
+                    write_framed(&mut stream, &ev_text);
+                    write_framed(&mut stream, &ev_closed);
                 }
                 other => panic!("unexpected connection {other:?}"),
             }
@@ -1073,6 +1079,17 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     );
     let ended = lab.run(&["end-wait", "w-01a2b3c4d5e6"], "");
     assert_eq!((ended.status, ended.err.as_str()), (0, "Ended.\n"), "{ended:?}");
+
+    let behind = lab.run(&["--resume", "t-01a2b3c4d5e6", "Write a lot"], "");
+    assert_eq!(behind.status, 75, "{behind:?}");
+    assert_eq!(behind.out, "Here are the files.\n", "{behind:?}");
+    assert!(
+        behind.err.contains(
+            "this client fell behind reading what the Agent sent, and Lever does not hold the Agent back for it. Thread t-01a2b3c4d5e6 goes on working, and its record keeps all of it: `crowbar-agent --resume t-01a2b3c4d5e6` picks it up."
+        ),
+        "{behind:?}"
+    );
+    assert!(!behind.err.contains("went away"), "{behind:?}");
 
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);

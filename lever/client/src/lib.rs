@@ -18,7 +18,7 @@ mod sys;
 mod talk;
 
 use cli::{Command, USAGE, command};
-use connection::{Connection, Unconnected};
+use connection::{Connection, FellBehind, Unconnected};
 use ended::Ended;
 use std::process::ExitCode;
 
@@ -125,9 +125,41 @@ pub fn run() -> ExitCode {
         // 128 + SIGINT: conventional exit status for Ctrl-C interruption.
         Ok(Ended::Stopped) => ExitCode::from(130),
         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => ExitCode::from(130),
-        Err(error) => {
-            eprintln!("crowbar-agent: Lever went away: {error}.");
-            ExitCode::FAILURE
-        }
+        Err(error) => match error.get_ref().and_then(|why| why.downcast_ref::<FellBehind>()) {
+            Some(behind) => {
+                eprintln!("crowbar-agent: {}", fell_behind(behind));
+                ExitCode::from(75)
+            }
+            None => {
+                eprintln!("crowbar-agent: Lever went away: {error}.");
+                ExitCode::FAILURE
+            }
+        },
     }
+}
+
+/// What the person is told when Lever closed the connection because this
+/// client fell behind.
+fn fell_behind(behind: &FellBehind) -> String {
+    let picked_up = match behind.threads.as_slice() {
+        [] => "Each thread's record keeps all of it: `crowbar-agent --list` shows them.".to_string(),
+        [thread] => format!(
+            "Thread {} goes on working, and its record keeps all of it: `crowbar-agent --resume {}` picks it up.",
+            connection::plain(thread),
+            connection::plain(thread)
+        ),
+        threads => {
+            let ids: Vec<String> = threads
+                .iter()
+                .map(|thread| connection::plain(thread).into_owned())
+                .collect();
+            format!(
+                "Threads {} go on working, and their records keep all of it: `crowbar-agent --resume ID` picks one up.",
+                ids.join(", ")
+            )
+        }
+    };
+    format!(
+        "Lever closed the connection: this client fell behind reading what the Agent sent, and Lever does not hold the Agent back for it. {picked_up}"
+    )
 }

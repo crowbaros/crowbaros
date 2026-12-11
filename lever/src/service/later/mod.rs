@@ -26,15 +26,16 @@ mod schedule;
 pub(super) use schedule::LaterWaits;
 use schedule::{
     CLOCK_LOOK, FILES_RETRY, HELD_FOR_TOO_OFTEN, HELD_PASSED, Live, MAX_WAITS, MAX_WAITS_PER_THREAD, On, START_RETRY,
-    WAITS_SUBSCRIPTION, WATCHER_RETRY, comes_too_often, file_what, format_utc, next_after, parse_on, parse_set_wait,
-    state_of, wait_event, wait_wire,
+    WATCHER_RETRY, comes_too_often, file_what, format_utc, next_after, parse_on, parse_set_wait, state_of, wait_event,
+    wait_wire,
 };
 
 use super::Service;
 use super::machine_events::{format_machine_event_json, project_path};
 use super::waits::{EventMatcher, format_process_event_json, format_window_event_json};
 use super::wire::{
-    Broadcast, EventFrame, ReplyFrame, RequestOutcome, error_outcome, mcp_result, ok_reply, store_failed, unix_now,
+    Broadcast, EventFrame, ReplyFrame, RequestOutcome, WAITS_SUBSCRIPTION, error_outcome, mcp_result, ok_reply,
+    store_failed, unix_now,
 };
 use crate::log::Log;
 use crate::store::WaitRecord;
