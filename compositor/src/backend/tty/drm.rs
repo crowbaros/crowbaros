@@ -152,6 +152,37 @@ pub(super) enum Buffers {
     Gpu([GpuBuffer; 2]),
 }
 
+impl Buffers {
+    /// The framebuffer of one of the two.
+    pub(super) fn framebuffer(&self, index: usize) -> u32 {
+        match self {
+            Buffers::Dumb(buffers) => buffers[index].framebuffer,
+            Buffers::Gpu(buffers) => buffers[index].framebuffer,
+        }
+    }
+}
+
+/// What a commit sets to show a monitor's primary plane on its CRTC, in a
+/// mode of `size` held by the blob `mode_blob`.
+pub(super) fn modeset(monitor: &Monitor, size: (u32, u32), mode_blob: u32) -> [Change; 12] {
+    let props = monitor.props;
+    let (width, height) = (u64::from(size.0), u64::from(size.1));
+    [
+        (monitor.crtc, props.crtc_mode, u64::from(mode_blob)),
+        (monitor.crtc, props.crtc_active, 1),
+        (monitor.connector, props.connector_crtc, u64::from(monitor.crtc)),
+        (monitor.plane, props.plane_crtc, u64::from(monitor.crtc)),
+        (monitor.plane, props.src_x, 0),
+        (monitor.plane, props.src_y, 0),
+        (monitor.plane, props.src_w, width << 16),
+        (monitor.plane, props.src_h, height << 16),
+        (monitor.plane, props.crtc_x, 0),
+        (monitor.plane, props.crtc_y, 0),
+        (monitor.plane, props.crtc_w, width),
+        (monitor.plane, props.crtc_h, height),
+    ]
+}
+
 pub(super) fn release(device: &Device, buffers: Buffers) {
     match buffers {
         Buffers::Dumb([first, second]) => {

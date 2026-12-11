@@ -200,8 +200,7 @@ impl Drop for Timeline {
     }
 }
 
-/// Makes a timeline syncobj and exports it, as a client does, for tests.
-#[cfg(any(test, feature = "test-support"))]
+/// Makes a timeline syncobj and exports it, as a client does.
 pub fn create_exported(device: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     #[repr(C)]
     #[derive(Default)]
@@ -223,17 +222,17 @@ pub fn create_exported(device: BorrowedFd<'_>) -> io::Result<OwnedFd> {
         ..Default::default()
     };
     // SAFETY: the opcode matches the struct, which the kernel fills.
-    unsafe {
+    let exported = unsafe {
         ioctl(
             device,
             Updater::<{ opcode::read_write::<Handle>(DRM, 0xc1) }, _>::new(&mut handle),
-        )?;
-    }
+        )
+    };
     let mut destroy = Destroy {
         handle: create.handle,
         pad: 0,
     };
-    // SAFETY: the handle was made above; the exported descriptor keeps the
+    // SAFETY: the handle was made above; an exported descriptor keeps the
     // syncobj alive.
     let _ = unsafe {
         ioctl(
@@ -241,6 +240,7 @@ pub fn create_exported(device: BorrowedFd<'_>) -> io::Result<OwnedFd> {
             Updater::<{ opcode::read_write::<Destroy>(DRM, 0xc0) }, _>::new(&mut destroy),
         )
     };
+    exported?;
     // SAFETY: the kernel made a new descriptor, which is ours to close.
     Ok(unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(handle.fd) })
 }

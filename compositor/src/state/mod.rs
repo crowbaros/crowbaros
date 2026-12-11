@@ -444,4 +444,23 @@ mod tests {
         assert_eq!(Rc::strong_count(&point), 1, "a point already set lost its timeline");
         assert!(!state.clients[&1].objects.contains_key(&2));
     }
+
+    #[test]
+    fn a_commit_whose_acquire_point_cannot_be_waited_for_is_refused_not_applied() {
+        let mut state = State::new().unwrap();
+        let device = std::fs::File::open("/dev/null").unwrap();
+        let timeline = Rc::new(Timeline::unbacked(Rc::new(device.into())));
+        let pending = crate::model::surface::Pending {
+            acquire: Some(crate::model::timeline::Point { timeline, point: 1 }),
+            ..Default::default()
+        };
+
+        let held = state.hold_commit(1, pending);
+
+        let error = held.expect_err("a commit was let through before its acquire point");
+        assert_eq!(
+            error.code,
+            fulcrum_wire::protocol::wayland::wl_display::error::NO_MEMORY
+        );
+    }
 }
