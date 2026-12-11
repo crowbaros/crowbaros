@@ -421,6 +421,9 @@ jobs:
     if: github.event_name != 'pull_request' && needs.changes.outputs.boot == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    outputs:
+      root-key: ${{ steps.root.outputs.cache-primary-key }}
+      packages-key: ${{ steps.packages.outputs.cache-primary-key }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -577,7 +580,7 @@ jobs:
             .lab/base/target
           key: ${{ steps.build.outputs.cache-primary-key }}
 
-  # Prune main's build caches to newest 2-3, and its Void roots and packages to this week's, to stay under GitHub's 10 GB cap in a separate write-scoped job.
+  # Prune main's build caches to newest 2-3, and its Void roots and packages to the ones the boot just used, to stay under GitHub's 10 GB cap in a separate write-scoped job.
   prune:
     name: Old builds
     needs: boot
@@ -591,11 +594,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          ROOT_KEY: ${{ needs.boot.outputs.root-key }}
+          PACKAGES_KEY: ${{ needs.boot.outputs.packages-key }}
         run: |
-          week=$(date -u +%G-W%V)
-          for kind in base-packages- base-root-; do
+          for kept in "base-root- $ROOT_KEY" "base-packages- $PACKAGES_KEY"; do
+            kind=${kept%% *}
+            key=${kept#* }
+            case $key in "$kind"?*) ;; *) echo "No $kind key to keep, so none is deleted."; continue ;; esac
             old=$(gh cache list --ref refs/heads/main --key "$kind" --limit 100 --json id,key \
-              --jq ".[] | select(.key | contains(\"-$week\") | not) | .id")
+              --jq ".[] | select(.key != \"$key\") | .id")
             for id in $old; do
               gh cache delete "$id" || echo "$kind cache $id was not deleted."
             done

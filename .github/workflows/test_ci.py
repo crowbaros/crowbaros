@@ -625,21 +625,12 @@ class Changes(unittest.TestCase):
         self.assertIn('restore-keys: base-packages-${{ steps.name.outputs.week }}-\n', text)
         self.assertEqual(text.count('base-packages-'), 3)
 
-    def test_the_prune_keeps_only_this_weeks_void_roots_and_packages(self):
-        week = time.strftime('%G-W%V', time.gmtime())
-        caches = [
-            {'id': 1, 'key': f'base-packages-{week}-aaa', 'created_at': '2'},
-            {'id': 2, 'key': 'base-packages-2020-W01-aaa', 'created_at': '3'},
-            {'id': 3, 'key': 'base-packages-bbb', 'created_at': '1'},
-            {'id': 4, 'key': f'base-root-ccc-{week}', 'created_at': '1'},
-            {'id': 5, 'key': f'base-root-ddd-{week}', 'created_at': '5'},
-            {'id': 6, 'key': 'base-root-ccc-2020-W01', 'created_at': '9'},
-            {'id': 7, 'key': 'base-build-x-1', 'created_at': '1'},
-        ]
+    def run_prune(self, caches, env):
         with tempfile.TemporaryDirectory() as temporary:
             bin_dir = Path(temporary) / 'bin'
             bin_dir.mkdir()
             (Path(temporary) / 'caches.json').write_text(json.dumps(caches))
+            (Path(temporary) / 'deleted').write_text('')
             fake = bin_dir / 'gh'
             fake.write_text(
                 '#!/usr/bin/env python3\n'
@@ -650,18 +641,44 @@ class Changes(unittest.TestCase):
                 '    open(here + "/deleted", "a").write(args[2] + "\\n")\n'
                 '    sys.exit(0)\n'
                 'key = args[args.index("--key") + 1]\n'
+                'fields = args[args.index("--json") + 1].split(",")\n'
                 'rows = [c for c in json.load(open(here + "/caches.json")) if c["key"].startswith(key)]\n'
                 'if "--sort" in args:\n'
                 '    rows.sort(key=lambda c: c["created_at"], reverse=True)\n'
+                'rows = [{f: c[f] for f in fields} for c in rows]\n'
                 'out = subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], input=json.dumps(rows),\n'
                 '                     capture_output=True, text=True, check=True).stdout\n'
                 'sys.stdout.write(out)\n')
             fake.chmod(0o755)
-            subprocess.run(['bash', '-eo', 'pipefail', '-c', step_script("Delete main's builds that newer ones replace")],
-                           check=True, capture_output=True, text=True,
-                           env={'PATH': f'{bin_dir}:{os.environ["PATH"]}'})
+            ran = subprocess.run(['bash', '-eo', 'pipefail', '-c', step_script("Delete main's builds that newer ones replace")],
+                                 capture_output=True, text=True,
+                                 env={'PATH': f'{bin_dir}:{os.environ["PATH"]}', **env})
             deleted = sorted(int(line) for line in (Path(temporary) / 'deleted').read_text().split())
-        self.assertEqual(deleted, [2, 3, 6])
+        return ran, deleted
+
+    def test_the_prune_keeps_only_the_void_root_and_packages_the_boot_used(self):
+        caches = [
+            {'id': 1, 'key': 'base-packages-2026-W50-aaa', 'created_at': '2'},
+            {'id': 2, 'key': 'base-packages-2026-W50-bbb', 'created_at': '3'},
+            {'id': 3, 'key': 'base-packages-ccc', 'created_at': '1'},
+            {'id': 4, 'key': 'base-root-ddd-2026-W50', 'created_at': '1'},
+            {'id': 5, 'key': 'base-root-eee-2026-W50', 'created_at': '5'},
+            {'id': 6, 'key': 'base-root-ddd-2026-W49', 'created_at': '9'},
+            {'id': 7, 'key': 'base-build-x-1', 'created_at': '1'},
+        ]
+        keys = {'ROOT_KEY': 'base-root-ddd-2026-W50', 'PACKAGES_KEY': 'base-packages-2026-W50-aaa'}
+        ran, deleted = self.run_prune(caches, keys)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(deleted, [2, 3, 5, 6])
+
+        ran, deleted = self.run_prune(caches, {'ROOT_KEY': '', 'PACKAGES_KEY': ''})
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(deleted, [])
+
+        builds = [{'id': 10 + n, 'key': f'base-build-x-{n}', 'created_at': str(n)} for n in range(5)]
+        ran, deleted = self.run_prune(caches[:2] + builds, keys)
+        self.assertNotEqual(ran.returncode, 0, 'more than three builds left fails the step')
+        self.assertIn(2, deleted, 'the Void caches are pruned before the build count fails the step')
 
     def test_compositor_nested_test_runs_nested_module_only_and_caches(self):
         text = COMPOSITOR_WORKFLOW.read_text()
