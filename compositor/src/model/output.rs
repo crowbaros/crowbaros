@@ -5,8 +5,8 @@ pub struct Output {
     pub number: u64,
     pub name: String,
     /// What the layout is kept by: the monitor's identity, or its name
-    /// where the backend knows no other, with the name added where another
-    /// output already shows that identity (see `State::layout_key`).
+    /// where the backend knows no other, with the name added for a twin of
+    /// a monitor of the same identity (see `State::layout_key`).
     pub identity: String,
     /// The modes it can show: width, height, and refresh in millihertz.
     pub modes: Vec<(i32, i32, i32)>,
