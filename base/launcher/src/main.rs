@@ -55,6 +55,8 @@ use std::time::Duration;
 use sys::Account;
 
 const SHELL: &str = "crowbar-shell";
+/// Where Base installs this program.
+const LAUNCHER: &str = "/usr/local/bin/crowbar-launcher";
 
 /// How long the launcher waits for a bus to answer, how often it asks a
 /// running one whether it still does, and how long it pauses after one ends
@@ -369,7 +371,8 @@ fn serve_one(
         let bus_address = session_bus::address(person.uid);
         std::thread::spawn(move || {
             let _guard = busy;
-            let reply = match file_picker::pick_files_on_bus(&bus_address, multiple) {
+            let picked = file_picker::pick_files_in_new_process(Path::new(LAUNCHER), &bus_address, multiple);
+            let reply = match picked {
                 Ok(paths) => Reply::Accepted(PickedFiles { paths }).to_value(),
                 Err(error) => refusal(error),
             };
@@ -411,8 +414,9 @@ fn listen_person(path: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-/// `crowbar-launcher`, as runit starts it, or `crowbar-launcher as-app`, as
-/// the Harness's service does.
+/// `crowbar-launcher`, as runit starts it, `crowbar-launcher as-app`, as
+/// the Harness's service does, or `crowbar-launcher pick-files`, as the
+/// launcher itself does to open the file chooser.
 fn run(args: &[String]) -> Result<(), String> {
     let uid = PERSON_UID;
     if let Some(("as-app", command)) = args.split_first().map(|(first, rest)| (first.as_str(), rest)) {
@@ -426,8 +430,16 @@ fn run(args: &[String]) -> Result<(), String> {
         let error = command.exec();
         return Err(format!("{:?}: {error}", command.get_program()));
     }
+    if let Some((first, rest)) = args.split_first()
+        && first == file_picker::PICK_FILES
+    {
+        return file_picker::run_pick_files(rest);
+    }
     if !args.is_empty() {
-        return Err("usage: crowbar-launcher [as-app PROGRAM [ARGS]]".into());
+        return Err(format!(
+            "usage: crowbar-launcher [as-app PROGRAM [ARGS] | {} BUS-ADDRESS single|multiple]",
+            file_picker::PICK_FILES
+        ));
     }
     let shell = sys::require(sys::account_by_name(SHELL), SHELL)?;
     let person = sys::require(sys::account_by_uid(uid), &format!("with user ID {uid}"))?;

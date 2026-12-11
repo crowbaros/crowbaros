@@ -344,7 +344,8 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   account with its groups. It starts a desktop entry (with optional file or
   link arguments), starts the person's default terminal (`open_terminal`),
   opens local files in the person's default app (`open_file`),
-  runs the desktop file chooser portal (`pick_files`) on a detached thread, and
+  asks the desktop file chooser portal (`pick_files`) from a new process of
+  its own, which the portal can identify, on a detached thread, and
   inspects private attachment paths (`inspect_attachment`, returning metadata
   only for documents and magic-verified image bytes for real image files) when
   the shell asks on `/run/crowbar-launch/socket`, which
