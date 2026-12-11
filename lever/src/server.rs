@@ -64,6 +64,17 @@ fn ensure_private_dir(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn lock_state(state: &Path) -> Result<std::fs::File, String> {
+    let path = state.join("lock");
+    sys::lock_exclusive(&path).map_err(|err| match err {
+        sys::LockError::Held => format!(
+            "another Lever is running on {}, so this one leaves its sockets and state alone",
+            state.display()
+        ),
+        sys::LockError::Io(e) => format!("could not lock {}: {e}", path.display()),
+    })
+}
+
 fn bind_socket(path: &Path, mode: u32) -> Result<UnixListener, String> {
     sys::remove_stale_socket(path).map_err(|e| format!("could not clear stale socket {}: {e}", path.display()))?;
     let listener = UnixListener::bind(path).map_err(|e| format!("could not bind socket {}: {e}", path.display()))?;
@@ -293,6 +304,7 @@ fn write_marker(marker: &Path, pid: u32) -> Result<(), String> {
 pub fn run(options: Options) -> Result<(), String> {
     let started = Instant::now();
     ensure_private_dir(&options.state)?;
+    let _lock = lock_state(&options.state)?;
     let mut log = Log::open(options.state.join("lever.log")).map_err(|e| format!("could not open log: {e}"))?;
 
     let result = run_service(options, started, &mut log);

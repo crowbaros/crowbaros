@@ -16,8 +16,11 @@ mod spawn;
 #[cfg(test)]
 mod tests;
 
+pub use fds::{
+    LockError, chmod, current_uid, fchmod, lock_exclusive, peer_uid, poll, random_hex, remove_stale_socket,
+    set_nonblocking,
+};
 pub(crate) use fds::{WakePipe, WakeSender, civil_from_days, days_from_civil, normalize_lexical};
-pub use fds::{chmod, current_uid, fchmod, peer_uid, poll, random_hex, remove_stale_socket, set_nonblocking};
 pub(crate) use process::pid_is_dead;
 #[cfg(test)]
 use process::{

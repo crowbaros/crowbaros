@@ -245,6 +245,32 @@ impl RunningLever {
         extra: &[String],
         env: &[(&str, &str)],
     ) -> Self {
+        let (mut cmd, state, surface, person) = Self::command(dir, shell_uid, person_uid, extra, env);
+        let child = cmd
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn crowbar-lever");
+
+        let mut running = Self {
+            child: Some(child),
+            state,
+            surface,
+            person,
+        };
+        running.wait_for_sockets();
+        running
+    }
+
+    /// The command [`Self::start_raw`] runs, with the state directory and the
+    /// surface and person socket paths it passes.
+    pub(crate) fn command(
+        dir: &Path,
+        shell_uid: u32,
+        person_uid: u32,
+        extra: &[String],
+        env: &[(&str, &str)],
+    ) -> (Command, PathBuf, PathBuf, PathBuf) {
         let state = dir.join("state");
         let surface_dir = dir.join("surface-dir");
         let person_dir = dir.join("person-dir");
@@ -284,20 +310,7 @@ impl RunningLever {
             cmd.env_remove(key);
         }
         cmd.envs(env.iter().copied());
-        let child = cmd
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn crowbar-lever");
-
-        let mut running = Self {
-            child: Some(child),
-            state,
-            surface,
-            person,
-        };
-        running.wait_for_sockets();
-        running
+        (cmd, state, surface, person)
     }
 
     pub(crate) fn wait_for_sockets(&mut self) {

@@ -4,7 +4,7 @@ use crate::common;
 
 use common::*;
 use serde_json::json;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -257,8 +257,15 @@ fn restart_after_kill_replaces_stale_sockets_and_logs_restart_and_sigint_stops_c
     let old_pid = first.pid();
     first.kill_and_wait();
     assert!(first.surface.exists(), "SIGKILL leaves stale socket behind");
+    let lock = first.state.join("lock");
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o640)).unwrap();
 
     let mut second = RunningLever::start(&dir.0, uid, uid);
+    assert_eq!(
+        std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777,
+        0o600,
+        "the Lever that takes the lock makes its file private"
+    );
     let mut peer = handshake(&second.surface);
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut peer).unwrap()["reply"], "status");
@@ -274,6 +281,64 @@ fn restart_after_kill_replaces_stale_sockets_and_logs_restart_and_sigint_stops_c
         "expected restart entry for {old_pid}: {log}"
     );
     assert!(log.contains("stop: SIGINT"), "expected SIGINT stop entry: {log}");
+}
+
+#[test]
+fn a_second_lever_on_the_same_state_exits_and_leaves_the_first_answering() {
+    let dir = TempDir::new();
+    let uid = my_uid();
+    let first = RunningLever::start(&dir.0, uid, uid);
+    let lock = first.state.join("lock");
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let marker_before = std::fs::read_to_string(first.state.join("running")).unwrap();
+
+    let (mut cmd, ..) = RunningLever::command(&dir.0, uid, uid, &[], &[]);
+    let mut second = cmd
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn a second crowbar-lever");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = second.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = second.kill();
+            let _ = second.wait();
+            panic!("a second Lever on the same state directory kept running");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(status.code(), Some(1), "second Lever must fail: {status:?}");
+    let mut stderr = String::new();
+    second.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    assert!(
+        stderr.contains("another Lever is running"),
+        "unexpected stderr: {stderr}"
+    );
+
+    let second_start = format!("start: process {},", second.id());
+    let log = first.log_text();
+    assert!(
+        !log.contains(&second_start) && !log.contains("another Lever is running"),
+        "second Lever must not write the first's log: {log}"
+    );
+    assert_eq!(
+        std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777,
+        0o640,
+        "second Lever must not change the first's lock file"
+    );
+    assert_eq!(
+        std::fs::read_to_string(first.state.join("running")).unwrap(),
+        marker_before,
+        "second Lever must not rewrite the running marker"
+    );
+    for path in [&first.surface, &first.person] {
+        let mut peer = handshake(path);
+        write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
+        assert_eq!(read_frame(&mut peer).unwrap()["reply"], "status");
+    }
 }
 
 #[test]
