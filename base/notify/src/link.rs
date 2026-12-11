@@ -81,11 +81,10 @@ impl Open {
         true
     }
 
-    /// Whether a close for a card not known to be open may go now. When it
-    /// may, it is counted.
-    fn allow_stray(&mut self, now: Instant) -> bool {
+    /// Whether a close for a card not known to be open may go now.
+    fn stray_ready(&mut self, now: Instant) -> bool {
         self.strays.fill(STRAY_BURST, STRAY_PER_SECOND, now);
-        self.strays.take()
+        self.strays.ready()
     }
 }
 
@@ -158,12 +157,16 @@ impl Link {
         let show = matches!(message, ToShell::Show { .. });
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let was_open = open.contains(id);
-        if !show && !was_open && !open.allow_stray(now) {
+        let stray = !show && !was_open;
+        if stray && !open.stray_ready(now) {
             return;
         }
         let sent = self.connected.load(Ordering::Acquire) && self.queue.try_send(message).is_ok();
         match (show, sent) {
             (true, true) => open.shown(id),
+            (false, true) if stray => {
+                open.strays.take();
+            }
             (false, true) => {
                 open.take(id);
             }
@@ -482,6 +485,22 @@ mod tests {
     }
 
     #[test]
+    fn a_stray_close_that_cannot_go_spends_no_token() {
+        let (queue, waiting) = sync_channel(QUEUE);
+        let (on_closed, _) = recorder();
+        let link = Link::new(queue, on_closed);
+        let now = Instant::now();
+        for _ in 0..10 {
+            link.send_at(ToShell::Close { id: 7 }, now);
+        }
+        link.connected.store(true, Ordering::Release);
+        for _ in 0..10 {
+            link.send_at(ToShell::Close { id: 7 }, now);
+        }
+        assert_eq!(waiting.try_iter().count(), STRAY_BURST as usize);
+    }
+
+    #[test]
     fn a_card_never_sent_is_not_kept_as_open() {
         let (on_closed, _) = recorder();
         let link = Link::start(temp_sock("unsent"), on_closed).unwrap();
@@ -532,6 +551,7 @@ mod tests {
     fn an_update_that_cannot_go_leaves_its_card_open_and_closable() {
         let (link, waiting, seen) = full_link();
         link.send(show(1));
+        assert!(link.open.lock().unwrap().contains(1));
         assert_eq!(*seen.lock().unwrap(), [(2, CloseReason::Undefined)]);
         assert_eq!(waiting.try_recv().unwrap(), show(1));
         link.send(ToShell::Close { id: 1 });

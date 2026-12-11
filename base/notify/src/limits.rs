@@ -47,6 +47,10 @@ impl Bucket {
         self.at += Duration::from_millis(ms);
     }
 
+    pub(crate) fn ready(&self) -> bool {
+        self.held >= TOKEN
+    }
+
     pub(crate) fn take(&mut self) -> bool {
         if self.held < TOKEN {
             return false;
