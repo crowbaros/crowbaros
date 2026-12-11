@@ -13,7 +13,7 @@ use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -49,6 +49,14 @@ impl Open {
         self.0.push_back(id);
     }
 
+    fn contains(&self, id: u32) -> bool {
+        self.0.contains(&id)
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
     /// Whether `id` was open. It is not any more.
     fn take(&mut self, id: u32) -> bool {
         let Some(at) = self.0.iter().position(|open| *open == id) else {
@@ -65,6 +73,9 @@ pub(crate) struct Link {
     queue: SyncSender<ToShell>,
     connected: Arc<AtomicBool>,
     open: Arc<Mutex<Open>>,
+    /// Tells the app.
+    notify: OnClosed,
+    /// Tells the app, and forgets the card.
     on_closed: OnClosed,
 }
 
@@ -74,10 +85,11 @@ impl Link {
         let (queue, waiting) = sync_channel(QUEUE);
         let link = Self::new(queue, on_closed);
         let connected = link.connected.clone();
+        let open = link.open.clone();
         let on_closed = link.on_closed.clone();
         std::thread::Builder::new()
             .name("shell-link".into())
-            .spawn(move || run(&path, &waiting, &connected, &on_closed))?;
+            .spawn(move || run(&path, &waiting, &connected, &open, &on_closed))?;
         Ok(link)
     }
 
@@ -88,6 +100,7 @@ impl Link {
             queue,
             connected: Arc::new(AtomicBool::new(false)),
             open,
+            notify: on_closed.clone(),
             on_closed: Arc::new(move |id, reason| {
                 gone.lock().unwrap_or_else(PoisonError::into_inner).take(id);
                 on_closed(id, reason);
@@ -110,30 +123,29 @@ impl Link {
         true
     }
 
-    /// Passes a message to the shell. A notification that cannot go, as the
-    /// shell is not connected or too many wait, is closed at once. A close
-    /// for a card that is not open goes nowhere.
+    /// Passes a message to the shell. A new notification that cannot go, as
+    /// the shell is not connected or too many wait, is closed at once; an
+    /// update that cannot go leaves its card as it was. A close for a card
+    /// that is not open goes nowhere.
     pub(crate) fn send(&self, message: ToShell) {
-        {
-            let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
-            match message {
-                ToShell::Show { id, .. } => open.shown(id),
-                ToShell::Close { id } => {
-                    if !open.take(id) {
-                        return;
-                    }
-                }
-            }
-        }
-        if !self.connected.load(Ordering::Acquire) {
-            closed_unsent(&message, &self.on_closed);
+        let (ToShell::Show { id, .. } | ToShell::Close { id }) = message;
+        let show = matches!(message, ToShell::Show { .. });
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let was_open = open.contains(id);
+        if !show && !was_open {
             return;
         }
-        match self.queue.try_send(message) {
-            Ok(()) => {}
-            Err(TrySendError::Full(message) | TrySendError::Disconnected(message)) => {
-                closed_unsent(&message, &self.on_closed);
+        let sent = self.connected.load(Ordering::Acquire) && self.queue.try_send(message).is_ok();
+        match (show, sent) {
+            (true, true) => open.shown(id),
+            (false, true) => {
+                open.take(id);
             }
+            (true, false) if !was_open => {
+                drop(open);
+                (self.notify)(id, CloseReason::Undefined);
+            }
+            _ => {}
         }
     }
 }
@@ -156,7 +168,7 @@ fn next_retry(last: Duration) -> Duration {
     (last * 2).clamp(FIRST_RETRY, LAST_RETRY)
 }
 
-fn run(path: &Path, waiting: &Receiver<ToShell>, connected: &AtomicBool, on_closed: &OnClosed) {
+fn run(path: &Path, waiting: &Receiver<ToShell>, connected: &AtomicBool, open: &Mutex<Open>, on_closed: &OnClosed) {
     let mut retry = FIRST_RETRY;
     let mut said_waiting = false;
     loop {
@@ -171,6 +183,7 @@ fn run(path: &Path, waiting: &Receiver<ToShell>, connected: &AtomicBool, on_clos
                 serve(stream, waiting, on_closed);
                 connected.store(false, Ordering::Release);
                 drop_waiting(waiting, on_closed);
+                open.lock().unwrap_or_else(PoisonError::into_inner).clear();
                 log::info!("NOTIFY shell connected=false");
             }
             Err(error) => {
@@ -454,5 +467,55 @@ mod tests {
         assert!(!open.take(9));
         assert!(open.take(10));
         assert!(open.take(MAX_OPEN as u32 + 9));
+    }
+
+    fn full_link() -> (Link, Receiver<ToShell>, Seen) {
+        let (queue, waiting) = sync_channel(1);
+        let (on_closed, seen) = recorder();
+        let link = Link::new(queue, on_closed);
+        link.connected.store(true, Ordering::Release);
+        link.send(show(1));
+        link.send(show(2));
+        (link, waiting, seen)
+    }
+
+    #[test]
+    fn an_update_that_cannot_go_leaves_its_card_open_and_closable() {
+        let (link, waiting, seen) = full_link();
+        link.send(show(1));
+        assert_eq!(*seen.lock().unwrap(), [(2, CloseReason::Undefined)]);
+        assert_eq!(waiting.try_recv().unwrap(), show(1));
+        link.send(ToShell::Close { id: 1 });
+        assert_eq!(waiting.try_recv().unwrap(), ToShell::Close { id: 1 });
+    }
+
+    #[test]
+    fn a_close_that_cannot_go_may_be_asked_again() {
+        let (link, waiting, _) = full_link();
+        link.send(ToShell::Close { id: 1 });
+        assert_eq!(waiting.try_recv().unwrap(), show(1));
+        link.send(ToShell::Close { id: 1 });
+        assert_eq!(waiting.try_recv().unwrap(), ToShell::Close { id: 1 });
+    }
+
+    #[test]
+    fn the_cards_a_shell_went_away_with_are_not_open() {
+        let path = temp_sock("gone");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let (on_closed, _) = recorder();
+        let link = Link::start(path.clone(), on_closed).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let _ = read_frame_bytes(&mut peer, 64).unwrap();
+        write_frame(&mut peer, &json!({ "version": VERSION_1 })).unwrap();
+        wait_for(|| link.connected.load(Ordering::Acquire));
+        link.send(show(1));
+        assert_eq!(read_frame::<ToShell>(&mut peer, MAX_FRAME).unwrap(), show(1));
+        assert!(link.open.lock().unwrap().contains(1));
+        drop(peer);
+        drop(listener);
+        wait_for(|| !link.connected.load(Ordering::Acquire));
+        wait_for(|| !link.open.lock().unwrap().contains(1));
+        let _ = std::fs::remove_file(&path);
     }
 }
