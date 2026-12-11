@@ -3645,3 +3645,89 @@ fn queued_rescue_rejects_once_use_share_atomically_and_cancel_honors_explicit_mo
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }
+
+#[test]
+fn commands_during_pending_move_return_target_instance_commands_and_cancel_restores_source() {
+    let dir = TempDir::new();
+    let script_a = write_named_script(
+        &dir.0,
+        "a.json",
+        &json!({
+            "models": [{ "id": "a/m1", "name": "A 1" }],
+            "default_model": "a/m1",
+            "commands": [{ "name": "compact", "description": "Compact on A" }],
+            "turns": [{ "steps": [{ "kind": "text", "text": "A1" }] }]
+        }),
+    );
+    let script_b = write_named_script(
+        &dir.0,
+        "b.json",
+        &json!({
+            "models": [{ "id": "b/m1", "name": "B 1" }],
+            "default_model": "b/m1",
+            "commands": [{ "name": "review", "description": "Review on B" }],
+            "turns": [{ "steps": [{ "kind": "text", "text": "B1" }] }]
+        }),
+    );
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
+            acp_instance("acp-b", "ACP B", &script_b, None)
+        ]
+    });
+    let (_, mut lever) = start_with_settings(&dir.0, &cfg, &[]);
+    let mut peer = handshake(&lever.person);
+    wait_for_instances(&mut peer, |r| {
+        r["instances"].as_array().is_some_and(|arr| {
+            arr.iter().any(|i| i["id"] == "oc-a" && i["state"] == "signed-in")
+                && arr.iter().any(|i| i["id"] == "acp-b" && i["state"] == "ready")
+        })
+    });
+
+    let (tid, _) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": null, "instance": "oc-a", "text": "Hello on A" }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, 1)), "A1");
+
+    write_frame(&mut peer, &json!({ "op": "commands", "thread": tid })).unwrap();
+    let cmds_a = read_reply(&mut peer);
+    assert_eq!(cmds_a["instance"], "oc-a", "{cmds_a}");
+    assert_eq!(cmds_a["commands"][0]["name"], "compact", "{cmds_a}");
+
+    assert_eq!(
+        set_model_req(&mut peer, &tid, Some("acp-b"), "b/m1")["reply"],
+        "model-set"
+    );
+
+    write_frame(&mut peer, &json!({ "op": "commands", "thread": tid })).unwrap();
+    let cmds_b = read_reply(&mut peer);
+    assert_eq!(cmds_b["instance"], "acp-b", "{cmds_b}");
+    let names_b: Vec<&str> = cmds_b["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert!(
+        !names_b.contains(&"compact"),
+        "pending move to B must not return A's thread commands under B: {cmds_b}"
+    );
+    assert!(
+        names_b.contains(&"review"),
+        "pending move to B should return B's instance commands: {cmds_b}"
+    );
+
+    assert_eq!(
+        set_model_req(&mut peer, &tid, Some("oc-a"), "a/m1")["reply"],
+        "model-set"
+    );
+    write_frame(&mut peer, &json!({ "op": "commands", "thread": tid })).unwrap();
+    let cmds_back = read_reply(&mut peer);
+    assert_eq!(cmds_back["instance"], "oc-a", "{cmds_back}");
+    assert_eq!(cmds_back["commands"][0]["name"], "compact", "{cmds_back}");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}

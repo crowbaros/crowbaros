@@ -77,8 +77,11 @@ impl AgentState {
                     if selected.model.is_some() {
                         self.model = selected.model.clone();
                     }
-                    if selected.instance.is_some() {
+                    if selected.instance.is_some() && self.thread_instance.as_deref() != selected.instance.as_deref() {
+                        let prev_active = self.active_instance().map(str::to_string);
                         self.thread_instance.set_target(selected.instance.clone());
+                        self.thread_commands = None;
+                        self.reset_catalog_for_instance_switch(prev_active);
                     }
                     if selected.harness_name.is_some() {
                         self.thread_harness_name = selected.harness_name.clone();
@@ -807,6 +810,12 @@ impl AgentState {
                 }
                 match thread {
                     Some(thread) if self.thread.as_deref() == Some(thread.as_str()) => {
+                        if let Some(ref cmd_inst) = instance
+                            && let Some(active) = self.active_instance()
+                            && cmd_inst != active
+                        {
+                            return false;
+                        }
                         let changed = self.thread_commands.as_ref() != Some(&commands);
                         self.thread_commands = Some(commands);
                         changed
@@ -866,6 +875,7 @@ impl AgentState {
                     && self.thread_instance.as_deref() != Some(inst.as_str())
                 {
                     self.thread_instance.set_target(Some(inst));
+                    self.thread_commands = None;
                     instance_changed = true;
                     changed = true;
                 }

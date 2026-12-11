@@ -284,10 +284,10 @@ impl AgentController {
         if let Some(menu) = self.menu()
             && !menu.items.is_empty()
         {
-            let refuse_ambiguous_model = menu.kind == slash::MenuKind::Models
+            let resolve_exact_model = menu.kind == slash::MenuKind::Models
                 && !self.slash_menu.navigated
-                && slash::is_ambiguous_exact_model(self.composer.current_draft.trim_end(), &self.state);
-            if !refuse_ambiguous_model {
+                && slash::has_exact_model_match(self.composer.current_draft.trim_end(), &self.state);
+            if !resolve_exact_model {
                 return self.take(&menu, effects);
             }
         }

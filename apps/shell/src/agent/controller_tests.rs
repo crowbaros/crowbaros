@@ -7487,11 +7487,27 @@ fn ambiguous_slash_model_refuses_on_enter_until_user_navigates_menu() {
         starred: false,
         added: false,
     };
+    let gemini_pro = ModelInfo {
+        id: "gemini-pro".into(),
+        name: "Gemini Pro".into(),
+        provider: Some("acme".into()),
+        provider_name: Some("Acme".into()),
+        starred: false,
+        added: false,
+    };
+    let gemini_exact = ModelInfo {
+        id: "gemini".into(),
+        name: "Gemini".into(),
+        provider: Some("acme".into()),
+        provider_name: Some("Acme".into()),
+        starred: false,
+        added: false,
+    };
     let _ = ctrl.handle_event(AgentEvent::Offer(Offer {
         instance: Some("opencode".into()),
         supported: true,
-        models: vec![shared_model.clone()],
-        default_model: Some("shared/opus".into()),
+        models: vec![shared_model.clone(), gemini_pro],
+        default_model: Some("gemini-pro".into()),
         free_hosted_models: false,
         modes: Vec::new(),
         steering: true,
@@ -7499,12 +7515,33 @@ fn ambiguous_slash_model_refuses_on_enter_until_user_navigates_menu() {
     let _ = ctrl.handle_event(AgentEvent::Offer(Offer {
         instance: Some("claude-code".into()),
         supported: true,
-        models: vec![shared_model],
+        models: vec![shared_model, gemini_exact],
         default_model: Some("shared/opus".into()),
         free_hosted_models: false,
         modes: Vec::new(),
         steering: true,
     }));
+    let _ = ctrl.handle_event(AgentEvent::ModelSet {
+        thread: "t-ambig".into(),
+        model: "gemini-pro".into(),
+        instance: Some("opencode".into()),
+        harness_name: Some("OpenCode".into()),
+        mode: None,
+    });
+
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/model gemini".into()));
+    let exact_effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        has_command(&exact_effects, |cmd| matches!(
+            cmd,
+            AgentCommand::SetModel {
+                thread,
+                instance: Some(inst),
+                model,
+            } if thread == "t-ambig" && inst == "claude-code" && model == "gemini"
+        )),
+        "a unique exact model match must win on Enter over a highlighted current prefix match: {exact_effects:?}"
+    );
 
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/model sha".into()));
     let prefix_effects = ctrl.handle_intent(AgentIntent::Enter);
@@ -7546,9 +7583,50 @@ fn ambiguous_slash_model_refuses_on_enter_until_user_navigates_menu() {
 #[test]
 fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_session() {
     use super::types::{CommandInfo, ResumedThread};
-    use crowbar_protocol::lever::{HarnessKind, PendingMoveWire, ThreadMoveWire};
+    use crowbar_protocol::lever::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+        InstancesSnapshot, PendingMoveWire, ThreadMoveWire,
+    };
+
+    let make_inst = |id: &str, kind: HarnessKind, name: &str| HarnessInstanceStatus {
+        config: HarnessInstanceConfig {
+            id: id.into(),
+            kind,
+            name: name.into(),
+            accent: "#49D7E8".into(),
+            enabled: true,
+            program: id.into(),
+            config_dir: None,
+            args: Vec::new(),
+            env: Default::default(),
+            sensitive_env: Vec::new(),
+            free_hosted_models: id == "opencode",
+            models: InstanceModelsConfig::default(),
+            watch_paths: Vec::new(),
+        },
+        builtin: true,
+        installed: true,
+        state: InstanceState::SignedIn,
+        version: None,
+        signed_in_as: Some("person@example.org".into()),
+        state_detail: None,
+        sensitive_env_set: Vec::new(),
+        keyring_locked: false,
+    };
 
     let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![
+            make_inst("opencode", HarnessKind::OpenCode, "OpenCode"),
+            make_inst("claude-code", HarnessKind::ClaudeCode, "Claude Code"),
+        ],
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        titles: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }));
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-cmd".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         thread: "t-cmd".into(),
@@ -7565,6 +7643,7 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
         working: false,
         turns: Vec::new(),
     }));
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/".into()));
     let _ = ctrl.handle_event(AgentEvent::Commands {
         thread: Some("t-cmd".into()),
         instance: Some("opencode".into()),
@@ -7576,6 +7655,19 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
         known: true,
     });
     assert_eq!(ctrl.state().harness_commands().len(), 1);
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged(String::new()));
+
+    let _ = ctrl.handle_event(AgentEvent::ModelSet {
+        thread: "t-cmd".into(),
+        model: "claude-sonnet-4-6".into(),
+        instance: Some("claude-code".into()),
+        harness_name: Some("Claude Code".into()),
+        mode: Some("ask-first".into()),
+    });
+    assert!(
+        ctrl.state().harness_commands().is_empty(),
+        "ModelSet changing target instance must clear thread_commands immediately before ThreadUpdated arrives"
+    );
 
     let _ = ctrl.handle_event(AgentEvent::ThreadUpdated {
         thread: "t-cmd".into(),
@@ -7602,9 +7694,57 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
             pre_pending_mode: Some("ask-first".into()),
         })),
     });
+    let _ = ctrl.handle_event(AgentEvent::Commands {
+        thread: Some("t-cmd".into()),
+        instance: Some("opencode".into()),
+        commands: vec![CommandInfo {
+            name: "stale".into(),
+            description: "Stale from opencode".into(),
+            hint: None,
+        }],
+        known: true,
+    });
     assert!(
         ctrl.state().harness_commands().is_empty(),
-        "changing target instance must clear thread_commands from the previous harness"
+        "late per-thread Commands event from previous instance must be ignored"
+    );
+
+    let fetch_b = ctrl.handle_intent(AgentIntent::DraftChanged("/".into()));
+    assert!(
+        has_command(&fetch_b, |cmd| matches!(
+            cmd,
+            AgentCommand::FetchCommands { thread: Some(t), .. } if t == "t-cmd"
+        )),
+        "opening slash menu after target switch must re-fetch commands for the new target: {fetch_b:?}"
+    );
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged(String::new()));
+
+    let _ = ctrl.handle_event(AgentEvent::ModelSet {
+        thread: "t-cmd".into(),
+        model: "a/m1".into(),
+        instance: Some("opencode".into()),
+        harness_name: Some("OpenCode".into()),
+        mode: Some("ask-first".into()),
+    });
+    let _ = ctrl.handle_event(AgentEvent::ThreadUpdated {
+        thread: "t-cmd".into(),
+        title: None,
+        cwd: None,
+        instance: Some("opencode".into()),
+        session_instance: Some("opencode".into()),
+        harness_name: Some("OpenCode".into()),
+        mode: Some("ask-first".into()),
+        model: Some("a/m1".into()),
+        effort: None,
+        pending_move: Some(None),
+    });
+    let fetch_back = ctrl.handle_intent(AgentIntent::DraftChanged("/".into()));
+    assert!(
+        has_command(&fetch_back, |cmd| matches!(
+            cmd,
+            AgentCommand::FetchCommands { thread: Some(t), .. } if t == "t-cmd"
+        )),
+        "cancelling a pending move back to the original instance must re-fetch commands: {fetch_back:?}"
     );
 
     let _ = ctrl.handle_event(AgentEvent::ThreadMoved {

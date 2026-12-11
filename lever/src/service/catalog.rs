@@ -728,7 +728,7 @@ impl Service {
         requested_instance: Option<&str>,
         log: &mut Log,
     ) -> RequestOutcome {
-        let instance_id = if let Some(tid) = thread_id {
+        let (instance_id, use_thread_commands) = if let Some(tid) = thread_id {
             match self.recorded().meta(tid) {
                 Ok(Some(meta)) => {
                     let Some(id) = self.resolve_thread_instance(&meta) else {
@@ -737,19 +737,21 @@ impl Service {
                     if let Err(outcome) = self.resolve_runnable_instance(&id, true, meta.harness_name.as_deref()) {
                         return outcome;
                     }
-                    id
+                    let same_session = meta.session_instance.as_deref().is_none_or(|s| s == id);
+                    (id, same_session)
                 }
                 Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {tid}.")),
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             }
         } else {
             match self.resolve_query_instance(requested_instance) {
-                Ok(inst) => inst.id,
+                Ok(inst) => (inst.id, false),
                 Err(outcome) => return outcome,
             }
         };
 
         let known = thread_id
+            .filter(|_| use_thread_commands)
             .and_then(|tid| self.catalog.thread_commands.get(tid))
             .or_else(|| self.catalog.instance(&instance_id).and_then(|c| c.commands.as_ref()));
         let reply = WireReply::Commands {

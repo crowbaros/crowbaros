@@ -16,7 +16,7 @@ pub(super) struct CatalogFetches {
     /// The picker of Model, effort, and mode is up.
     picker_open: bool,
     asked_efforts: HashSet<(Option<String>, String)>,
-    asked_commands: Option<Option<String>>,
+    asked_commands: Option<(Option<String>, Option<String>)>,
     /// Lever was asked where the person's home is, on this connection.
     asked_home: bool,
 }
@@ -236,13 +236,17 @@ impl CatalogFetches {
                     .flatten();
                 self.ask_extra_instance_offers(state, active.as_deref(), effects);
             }
+            let commands_key = (
+                state.thread().map(str::to_string),
+                state.active_instance().map(str::to_string),
+            );
             if menu.kind == MenuKind::Commands
                 && state.connected()
                 && !state.no_harness()
                 && state.active_instance_enabled()
-                && self.asked_commands.as_ref().map(Option::as_deref) != Some(state.thread())
+                && self.asked_commands.as_ref() != Some(&commands_key)
             {
-                self.asked_commands = Some(state.thread().map(str::to_string));
+                self.asked_commands = Some(commands_key);
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchCommands {
                     thread: state.thread().map(str::to_string),
                     instance: state

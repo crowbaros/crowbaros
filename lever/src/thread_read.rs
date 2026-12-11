@@ -891,11 +891,11 @@ fn build_turn_view(
         let requests: Vec<RequestView> = req_slice
             .iter()
             .map(|r| {
-                let detail = r.detail.as_deref().map(|d| {
+                let detail = r.detail.as_deref().and_then(|d| {
                     let clean = crate::fulcrum::strip_share_fences(d);
                     let (sliced, t) = slice_chars(&clean, text_offset, max_chars);
                     truncated |= t;
-                    sliced
+                    (!sliced.is_empty()).then_some(sliced)
                 });
                 RequestView {
                     id: r.id.clone(),
@@ -1018,11 +1018,11 @@ fn build_act_view(act: &ActRecord, text_offset: usize, max_chars: usize) -> (Act
     let detail = if crate::fulcrum::share_tool_kind(&act.title).is_some() {
         None
     } else {
-        act.detail.as_deref().map(|d| {
+        act.detail.as_deref().and_then(|d| {
             let clean = crate::fulcrum::strip_share_fences(d);
             let (sliced, t) = slice_chars(&clean, text_offset, max_chars);
             truncated |= t;
-            sliced
+            (!sliced.is_empty()).then_some(sliced)
         })
     };
     (

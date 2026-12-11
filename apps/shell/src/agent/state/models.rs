@@ -446,6 +446,7 @@ impl AgentState {
             return;
         }
         self.commands.clear();
+        self.thread_commands = None;
         self.modes_loading = false;
         self.modes_error = None;
         if let Some(ref next_id) = next_active
