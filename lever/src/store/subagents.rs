@@ -177,24 +177,26 @@ impl Store {
             let state = patch.state.clone().unwrap_or(SubagentState::Working);
             let error = patch.error.map(|e| super::strip_base64_png_payloads(e).into_owned());
             let ended = (state != SubagentState::Working).then_some(now);
+            let harness_instance = self.thread_instance_scope(patch.thread_id)?;
             self.conn
-                    .execute(
-                        "INSERT INTO subagents (id, thread_id, turn_number, harness_session_id, title, state, error, created_at, ended_at, seq) \
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                        params![
-                            id,
-                            patch.thread_id,
-                            patch.turn_number as i64,
-                            patch.harness_session_id,
-                            title,
-                            state.as_str(),
-                            error,
-                            now,
-                            ended,
-                            seq
-                        ],
-                    )
-                    .map_err(|e| format!("could not insert subagent: {e}"))?;
+                .execute(
+                    "INSERT INTO subagents (id, thread_id, turn_number, harness_instance, harness_session_id, title, state, error, created_at, ended_at, seq) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        id,
+                        patch.thread_id,
+                        patch.turn_number as i64,
+                        harness_instance,
+                        patch.harness_session_id,
+                        title,
+                        state.as_str(),
+                        error,
+                        now,
+                        ended,
+                        seq
+                    ],
+                )
+                .map_err(|e| format!("could not insert subagent: {e}"))?;
             (
                 patch.turn_number,
                 SubagentRecord {

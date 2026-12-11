@@ -501,6 +501,7 @@ mod tests {
             title: "Test".to_string(),
             cwd: "/home/person/Projects/demo".to_string(),
             harness_instance: None,
+            session_instance: None,
             harness_name: None,
             model: None,
             effort: None,
@@ -508,6 +509,8 @@ mod tests {
             started: 1000,
             updated: 1010,
             working: false,
+            pending_move: None,
+            moves: Vec::new(),
             turns,
         }
     }

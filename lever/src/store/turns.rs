@@ -208,6 +208,13 @@ impl Store {
                 params![thread_id, next, message, context, now],
             )
             .map_err(|e| format!("could not insert turn: {e}"))?;
+        self.conn
+            .execute(
+                "UPDATE threads SET session_instance = harness_instance \
+                 WHERE id = ?1 AND session_instance IS NULL AND harness_instance IS NOT NULL",
+                params![thread_id],
+            )
+            .map_err(|e| format!("could not initialize thread session instance: {e}"))?;
         self.touch_thread(thread_id, now)?;
         Ok(next as u64)
     }

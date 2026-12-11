@@ -1028,6 +1028,7 @@ mod tests {
             title: title.into(),
             cwd: "/home/crowbar".into(),
             harness_instance: Some("claude-code".into()),
+            session_instance: Some("claude-code".into()),
             harness_name: Some("Claude Code".into()),
             model: None,
             effort: None,
@@ -1035,6 +1036,8 @@ mod tests {
             started: 1,
             updated: 2,
             working: false,
+            pending_move: None,
+            moves: Vec::new(),
             turns,
         }
     }

@@ -336,7 +336,9 @@ impl<'a> Recorded<'a> {
 
     /// The harness sessions a thread had before the one it has now.
     pub(super) fn retired_sessions(&self, thread_id: &str) -> Result<Vec<String>, String> {
-        self.store.retired_sessions_for_thread(thread_id)
+        self.store
+            .retired_sessions_for_thread(thread_id)
+            .map(|rows| rows.into_iter().map(|(_, sid)| sid).collect())
     }
 
     /// The IDs a harness gave a thread's acts, and those it gave the
