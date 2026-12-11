@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! `crowbar-launcher pick-files` against a stand-in for the desktop portal
-//! that, like xdg-desktop-portal, refuses a caller whose `/proc` entries the
-//! kernel gives to root, as it does for a process that dropped from root
-//! without starting a new program.
+//! `crowbar-launcher pick-files`, started from a process whose `/proc`
+//! entries the kernel gives to root, against a stand-in for the desktop
+//! portal that refuses such a caller, as xdg-desktop-portal does when it
+//! cannot open the caller's `/proc/<pid>/root`.
 
 use std::collections::HashMap;
 use std::io;
