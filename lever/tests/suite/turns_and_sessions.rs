@@ -3,6 +3,7 @@
 use crate::common;
 
 use common::*;
+use crowbar_ipc::frames::DEFAULT_MAX_FRAME;
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -635,10 +636,13 @@ fn a_peer_that_stops_reading_is_told_why_lever_closed_it_and_the_turn_goes_on() 
     assert!(log.contains("left more than 4 MiB of events unread"), "{log}");
 
     let record = resume(&mut peer, &thread);
+    assert_eq!(record["turns"][1]["answer"].as_str().map(str::len), Some(64 * 1024));
     assert_eq!(
-        record["turns"][1]["answer"].as_str().map(str::len),
-        Some(8 * 1024 * 1024)
+        record["turns"][1]["cut"],
+        json!([{ "text": "answer", "bytes": 8 * 1024 * 1024 }])
     );
+    let answer = read_whole_text(&mut peer, &thread, 2, &json!({ "text": "answer" }));
+    assert_eq!(answer.len(), 8 * 1024 * 1024);
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
@@ -704,6 +708,8 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "list",
                 "make-project",
                 "models",
+                "read-text",
+                "read-turns",
                 "resume",
                 "send",
                 "set-default-mode",
@@ -746,6 +752,8 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "sent",
                 "status",
                 "steered",
+                "text",
+                "turns",
                 "waits",
             ]
             .map(str::to_string)
@@ -1092,6 +1100,22 @@ fn lever_speaks_every_message_documented_in_readme() {
     }
     write_frame(&mut peer, &json!({ "op": "resume", "thread": thread_id })).unwrap();
     while !seen_replies.contains_key("resumed") {
+        record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
+    }
+    write_frame(
+        &mut peer,
+        &json!({ "op": "read-turns", "thread": thread_id, "before": 2 }),
+    )
+    .unwrap();
+    while !seen_replies.contains_key("turns") {
+        record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
+    }
+    write_frame(
+        &mut peer,
+        &json!({ "op": "read-text", "thread": thread_id, "turn": 1, "text": "answer", "offset": 0 }),
+    )
+    .unwrap();
+    while !seen_replies.contains_key("text") {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     }
 
@@ -1931,7 +1955,7 @@ fn many_requests_for_a_long_record_from_a_peer_that_reads_nothing_are_answered_a
     for n in 0..REQUESTS {
         let reply = read_frame(&mut peer).unwrap_or_else(|err| panic!("reply {n} was lost: {err}"));
         assert_eq!(reply["reply"], "resumed", "reply {n}");
-        assert_eq!(reply["turns"][0]["answer"].as_str().unwrap().len(), PIECE * PIECES);
+        assert_eq!(reply["turns"][0]["cut"][0]["bytes"], PIECE * PIECES, "reply {n}");
     }
     assert_closed_without_reply(peer);
 
@@ -2539,6 +2563,109 @@ fn idle_lever_main_poll_loop_wakes_and_reconnects_after_fulcrum_restart() {
 
     let conn2 = accept_and_handshake(&listener2, "idle reconnect after Fulcrum restart");
     drop(conn2);
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn a_record_longer_than_a_clients_largest_frame_is_read_whole_in_parts_newest_first() {
+    const SHORT: usize = 60 * 1024;
+    const TURNS: u64 = 72;
+    const LONG_TURN: u64 = 30;
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({ "turns": [
+            { "match": "Short", "steps": [{ "kind": "text", "text": "s".repeat(SHORT) }] },
+            long_answer_turn("Long")
+        ] }),
+    );
+    let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+    let mut peer = handshake(&lever.person);
+    let long_message = format!("Short {}", "m".repeat(100 * 1024));
+    let mut thread: Option<String> = None;
+    for n in 1..=TURNS {
+        let text = match n {
+            LONG_TURN => "Long".to_string(),
+            2 => long_message.clone(),
+            _ => format!("Short {n}"),
+        };
+        let (id, turn) = send(&mut peer, thread.as_deref(), &text);
+        assert_eq!(turn, n);
+        assert_eq!(turn_events(&mut peer, &id, turn).last().unwrap()["event"], "done");
+        thread = Some(id);
+    }
+    let thread = thread.unwrap();
+    drop(peer);
+
+    let mut reader = handshake(&lever.surface);
+    write_frame(&mut reader, &json!({ "op": "resume", "thread": thread })).unwrap();
+    let resumed = read_sequenced_up_to(&mut reader, DEFAULT_MAX_FRAME).unwrap();
+    assert_eq!(resumed["reply"], "resumed", "{resumed}");
+    assert_eq!(resumed["more"], true);
+    let mut turns: Vec<Value> = resumed["turns"].as_array().unwrap().clone();
+    assert_eq!(turns.last().unwrap()["turn"], TURNS, "the newest turns come first");
+    let mut parts = 1;
+    let mut more = true;
+    while more {
+        let before = turns[0]["turn"].as_u64().unwrap();
+        write_frame(
+            &mut reader,
+            &json!({ "op": "read-turns", "thread": thread, "before": before }),
+        )
+        .unwrap();
+        let part = read_sequenced_up_to(&mut reader, DEFAULT_MAX_FRAME).unwrap();
+        assert_eq!(part["reply"], "turns", "{part}");
+        assert!(part["seq"].as_u64().unwrap() >= resumed["seq"].as_u64().unwrap());
+        let mut older = part["turns"].as_array().unwrap().clone();
+        assert!(!older.is_empty());
+        assert_eq!(older.last().unwrap()["turn"], before - 1);
+        older.append(&mut turns);
+        turns = older;
+        more = part["more"] == true;
+        parts += 1;
+    }
+    assert!(parts > 4, "read in {parts} parts");
+    assert_eq!(
+        turns.iter().map(|t| t["turn"].as_u64().unwrap()).collect::<Vec<_>>(),
+        (1..=TURNS).collect::<Vec<_>>()
+    );
+
+    let mut whole_bytes = 0;
+    for turn in &turns {
+        let number = turn["turn"].as_u64().unwrap();
+        let mut message = turn["message"].as_str().unwrap().to_string();
+        let mut answer = turn["answer"].as_str().unwrap().to_string();
+        for cut in turn["cut"].as_array().into_iter().flatten() {
+            let whole = read_whole_text(&mut reader, &thread, number, cut);
+            assert_eq!(whole.len() as u64, cut["bytes"].as_u64().unwrap());
+            match cut["text"].as_str() {
+                Some("message") => message = whole,
+                Some("answer") => answer = whole,
+                other => panic!("an unexpected cut: {other:?}"),
+            }
+        }
+        match number {
+            LONG_TURN => assert_eq!(answer, "x".repeat(8 * 1024 * 1024)),
+            _ => assert_eq!(answer, "s".repeat(SHORT)),
+        }
+        if number == 2 {
+            assert_eq!(message, long_message);
+        }
+        whole_bytes += message.len() + answer.len();
+    }
+    assert!(whole_bytes > 3 * DEFAULT_MAX_FRAME, "the record is {whole_bytes} bytes");
+
+    let resumed_seq = resumed["seq"].as_u64().unwrap();
+    let (_, turn) = send(&mut handshake(&lever.person), Some(&thread), "Short again");
+    let event = loop {
+        let frame = read_sequenced_up_to(&mut reader, DEFAULT_MAX_FRAME).unwrap();
+        if frame["event"] == "message" && frame["turn"] == turn {
+            break frame;
+        }
+    };
+    assert!(event["seq"].as_u64().unwrap() > resumed_seq, "{event}");
+
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }

@@ -13,7 +13,7 @@ use crowbar_protocol::lever::{
     ServerMessage, SubagentState, ThreadMoveWire, TurnOrigin, TurnState, TurnWire,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::{ErrorKind, IsTerminal, Result, Write, stderr};
+use std::io::{Error, ErrorKind, IsTerminal, Result, Write, stderr};
 
 fn current_cwd() -> Option<String> {
     std::env::current_dir()
@@ -747,6 +747,48 @@ fn resumed_timeline<'a>(
     items
 }
 
+/// Reads whole each text of `turn` that Lever sent cut short. `false` when
+/// Lever refused, and said why.
+fn read_cut_texts(lever: &mut Connection, thread: &str, turn: &mut TurnWire) -> Result<bool> {
+    for cut in std::mem::take(&mut turn.cut) {
+        let Some(text) = turn.text_mut(cut.name()) else {
+            continue;
+        };
+        let mut whole = std::mem::take(text);
+        while (whole.len() as u64) < cut.bytes {
+            let reply = lever.request(&ClientRequest::ReadText {
+                thread: thread.to_string(),
+                turn: turn.turn,
+                text: cut.text,
+                act: cut.act.clone(),
+                subagent: cut.subagent.clone(),
+                index: cut.index,
+                offset: whole.len() as u64,
+            })?;
+            if refused(&reply).is_some() {
+                return Ok(false);
+            }
+            let Reply::Text(slice) = reply else {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "Lever did not send the text asked for",
+                ));
+            };
+            if slice.offset != whole.len() as u64 || slice.slice.is_empty() {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "Lever sent a text that does not follow on",
+                ));
+            }
+            whole.push_str(&slice.slice);
+        }
+        if let Some(text) = turn.text_mut(cut.name()) {
+            *text = whole;
+        }
+    }
+    Ok(true)
+}
+
 /// Follows a thread that is already there, and shows it as it stands.
 /// Nothing when there is no such thread.
 fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
@@ -756,9 +798,37 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
     if refused(&reply).is_some() {
         return Ok(None);
     }
-    let Reply::Resumed(resumed) = reply else {
+    let Reply::Resumed(mut resumed) = reply else {
         return Ok(None);
     };
+    let mut more = resumed.more;
+    while more {
+        let Some(before) = resumed.turns.first().map(|turn| turn.turn) else {
+            break;
+        };
+        let reply = lever.request(&ClientRequest::ReadTurns {
+            thread: thread.to_string(),
+            before,
+        })?;
+        if refused(&reply).is_some() {
+            return Ok(None);
+        }
+        let Reply::Turns(part) = reply else {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "Lever did not send the thread's older turns",
+            ));
+        };
+        more = part.more && !part.turns.is_empty();
+        let mut turns = part.turns;
+        turns.append(&mut resumed.turns);
+        resumed.turns = turns;
+    }
+    for turn in &mut resumed.turns {
+        if !read_cut_texts(lever, thread, turn)? {
+            return Ok(None);
+        }
+    }
     let mut answer = Answer::new();
     let mut working_subagents = HashSet::new();
     let mut subagent_titles = HashMap::new();
@@ -1158,6 +1228,7 @@ mod tests {
             subagents: Vec::new(),
             steered: Vec::new(),
             queued: Vec::new(),
+            cut: Vec::new(),
         }
     }
 

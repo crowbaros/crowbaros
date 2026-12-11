@@ -24,6 +24,7 @@ mod ops;
 mod own_act;
 mod queue;
 mod record;
+mod record_parts;
 mod requests;
 mod root_asks;
 mod share_audit_state;
@@ -275,6 +276,17 @@ impl Service {
             trees: trees::TreeBridgeState::default(),
             titles: titles::TitleCoordinator::default(),
         }
+    }
+
+    /// The `seq` of the last event Lever sent, which a part of a thread's
+    /// record read now reflects.
+    pub fn event_seq(&self) -> u64 {
+        self.peers.event_seq()
+    }
+
+    /// The `seq` the next event Lever sends carries.
+    pub fn next_event_seq(&self) -> u64 {
+        self.peers.next_event_seq()
     }
 
     /// The tool servers Lever hands a thread's harness.

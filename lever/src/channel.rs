@@ -19,6 +19,18 @@ use std::time::{Duration, Instant};
 /// `MAX_SEND_IMAGES` base64-encoded PNG attachments alongside message text.
 pub const SURFACE_MAX_FRAME: usize = 24 * 1024 * 1024;
 
+/// No frame Lever sends is longer than this (4 MiB). A message that is goes
+/// in parts, each a frame no longer, which the peer joins.
+pub const SENT_MAX_FRAME: usize = frames::DEFAULT_MAX_FRAME;
+
+/// An event with the `seq` Lever gave it.
+#[derive(Serialize)]
+pub struct Sequenced<'a, T: Serialize> {
+    #[serde(flatten)]
+    pub event: &'a T,
+    pub seq: u64,
+}
+
 /// A reply as Lever sends it: one the contract's [`wire::Reply`] names, or
 /// one of the replies that say more or less than it can.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -306,7 +318,10 @@ impl Peer {
         if self.closing {
             return None;
         }
-        self.queue_frame(&frames::encode_frame(msg))
+        match frames::try_encode_frame_parts(msg, SENT_MAX_FRAME) {
+            Ok(frame) => self.queue_frame(&frame),
+            Err(_) => None,
+        }
     }
 
     fn queue_frame(&mut self, frame: &[u8]) -> Option<usize> {
@@ -318,9 +333,10 @@ impl Peer {
         Some(frame.len())
     }
 
-    /// Queues an event of a thread this peer watches.
-    pub fn queue_event(&mut self, msg: &EventFrame) {
-        if let Some(length) = self.queue(msg) {
+    /// Queues an event of a thread this peer watches, with the `seq` Lever
+    /// gave it.
+    pub fn queue_event<T: Serialize>(&mut self, event: &T, seq: u64) {
+        if let Some(length) = self.queue(&Sequenced { event, seq }) {
             while self
                 .longest_events
                 .back()
@@ -382,7 +398,7 @@ impl Peer {
     /// sends it no more events, and closes it once it has taken them.
     /// Returns whether the peer is still to take them; `false` for a peer
     /// that did not fall behind.
-    pub fn part(&mut self, last: &EventFrame) -> bool {
+    pub fn part(&mut self, last: &EventFrame, seq: u64) -> bool {
         if !self.fell_behind || self.parting || self.broke_protocol {
             return false;
         }
@@ -396,7 +412,7 @@ impl Peer {
         self.events_waiting = 0;
         self.longest_events.clear();
         self.closing = false;
-        self.queue(last);
+        self.queue(&Sequenced { event: last, seq });
         self.closing = true;
         self.write_buf.shrink_to_fit();
         self.reader = FrameDecoder::new(SURFACE_MAX_FRAME);
@@ -588,20 +604,23 @@ impl Peer {
         !self.is_done()
     }
 
-    /// Moves `frame_end` past the frames the next `taken` bytes reach, read
-    /// from their length headers.
+    /// Moves `frame_end` past the messages the next `taken` bytes reach,
+    /// read from their frames' length headers: past the last part of a
+    /// message that goes in parts.
     fn pass_frames(&mut self, taken: usize) {
         let mut next = usize::try_from(self.frame_end.saturating_sub(self.taken)).unwrap_or(usize::MAX);
-        while next < taken {
+        let mut in_parts = false;
+        while next < taken || in_parts {
             let Some(header) = self
                 .write_buf
                 .get(next..next + 4)
                 .and_then(|header| <[u8; 4]>::try_from(header).ok())
             else {
-                next = taken;
+                next = next.max(taken);
                 break;
             };
             let length = u32::from_be_bytes(header);
+            in_parts = length > 0 && self.write_buf.get(next + 4) == Some(&frames::PART_MARK);
             next += 4 + length as usize;
         }
         self.frame_end = self.taken + next as u64;
@@ -847,7 +866,7 @@ mod tests {
             text: "y".repeat(WAITING_MARK),
         });
         for _ in 0..6 {
-            peer.queue_event(&event);
+            peer.queue_event(&event, 1);
         }
         assert!(!peer.keeps_up(&mut log), "peer past EVENT_BACKLOG should be dropped");
         let _ = std::fs::remove_dir_all(&dir);
@@ -865,7 +884,7 @@ mod tests {
             text: "y".repeat(WAITING_MARK),
         });
         while peer.keeps_up(&mut log) {
-            peer.queue_event(&event);
+            peer.queue_event(&event, 1);
         }
         client
             .write_all(&frames::encode_frame(&json!({ "op": "status" })))
@@ -879,7 +898,7 @@ mod tests {
             why: wire::ClosedWhy::FellBehind,
             threads: Vec::new(),
         });
-        assert!(!peer.part(&closed));
+        assert!(!peer.part(&closed, 2));
         assert!(!peer.is_parting());
         drop(peer);
         assert!(
@@ -905,7 +924,7 @@ mod tests {
         let mut sent = 0;
         while peer.keeps_up(&mut log) {
             assert!(sent < 64, "the peer never fell behind");
-            peer.queue_event(&event);
+            peer.queue_event(&event, 1);
             sent += 1;
             assert!(peer.on_writable());
         }
@@ -917,7 +936,7 @@ mod tests {
         let (keeping_up, _keeping_up_client) = UnixStream::pair().unwrap();
         let mut keeping_up = Peer::new(4, keeping_up, test_channel());
         assert!(
-            !keeping_up.part(&event),
+            !keeping_up.part(&event, 2),
             "a peer that did not fall behind is not parted"
         );
 
@@ -925,7 +944,7 @@ mod tests {
             why: wire::ClosedWhy::FellBehind,
             threads: vec!["t-1".to_string()],
         });
-        assert!(peer.part(&closed), "the peer has the closing frame still to take");
+        assert!(peer.part(&closed, 2), "the peer has the closing frame still to take");
         assert_eq!(
             client.write(b"more").map_err(|error| error.kind()).err(),
             Some(io::ErrorKind::BrokenPipe),
@@ -933,7 +952,7 @@ mod tests {
         );
         assert!(!peer.wants_read());
         assert!(!peer.is_subscribed("t-1"));
-        assert!(!peer.part(&closed), "a peer is parted once");
+        assert!(!peer.part(&closed, 2), "a peer is parted once");
 
         let reader = std::thread::spawn(move || {
             let mut frames = Vec::new();
@@ -951,7 +970,7 @@ mod tests {
         let (last, before) = frames.split_last().unwrap();
         assert_eq!(
             last,
-            &json!({ "event": "closed", "why": "fell-behind", "threads": ["t-1"] })
+            &json!({ "event": "closed", "why": "fell-behind", "threads": ["t-1"], "seq": 2 })
         );
         assert!(before.len() < sent, "frames the peer had not begun were dropped");
         assert!(before.iter().all(|frame| frame["event"] == "text"));
@@ -1184,7 +1203,7 @@ mod tests {
             text: "y".repeat(WAITING_MARK),
         });
         while peer.keeps_up(&mut log) {
-            peer.queue_event(&event);
+            peer.queue_event(&event, 1);
             assert!(peer.on_writable());
         }
         let behind = Instant::now();
@@ -1193,7 +1212,7 @@ mod tests {
             why: wire::ClosedWhy::FellBehind,
             threads: Vec::new(),
         });
-        assert!(peer.part(&closed));
+        assert!(peer.part(&closed, 2));
 
         let parted = behind + Duration::from_secs(29);
         assert_eq!(peer.clock(parted, deadlines, &mut log), Some(parted + deadlines.stall));
@@ -1239,5 +1258,73 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         drop(client);
+    }
+
+    #[test]
+    fn an_event_longer_than_a_frame_goes_in_parts_and_a_peer_parted_partway_through_it_reads_it_whole() {
+        let (server, mut client) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        let mut peer = Peer::new(3, server, test_channel());
+        peer.subscriptions.insert("t-1".to_string());
+        let (mut log, dir) = test_log("parting-in-parts");
+
+        let text = "y".repeat(SENT_MAX_FRAME + SENT_MAX_FRAME / 2);
+        let event = EventFrame::from(wire::Event::Text {
+            thread: "t-1".to_string(),
+            turn: 1,
+            text: text.clone(),
+        });
+        let mut sent = 0;
+        while peer.keeps_up(&mut log) {
+            assert!(sent < 64, "the peer never fell behind");
+            sent += 1;
+            peer.queue_event(&event, sent);
+            assert!(peer.on_writable());
+        }
+        let closed = EventFrame::from(wire::Event::Closed {
+            why: wire::ClosedWhy::FellBehind,
+            threads: vec!["t-1".to_string()],
+        });
+        assert!(peer.part(&closed, sent + 1));
+
+        let reader = std::thread::spawn(move || {
+            let mut frames = Vec::new();
+            loop {
+                let mut header = [0u8; 4];
+                if client.read_exact(&mut header).is_err() {
+                    break;
+                }
+                let mut body = vec![0u8; u32::from_be_bytes(header) as usize];
+                client.read_exact(&mut body).unwrap();
+                frames.push(body);
+            }
+            frames
+        });
+        while peer.on_writable() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        drop(peer);
+        let frames = reader.join().unwrap();
+
+        assert!(frames.iter().all(|frame| frame.len() <= SENT_MAX_FRAME));
+        let mut decoder = FrameDecoder::new(usize::MAX);
+        for frame in &frames {
+            decoder.push(&(frame.len() as u32).to_be_bytes());
+            decoder.push(frame);
+        }
+        let mut messages = Vec::new();
+        while let Some(message) = decoder.next_frame().unwrap() {
+            messages.push(serde_json::from_slice::<Value>(&message).unwrap());
+        }
+        assert!(frames.len() > messages.len(), "the events went in parts");
+        let (last, before) = messages.split_last().unwrap();
+        assert_eq!(last["event"], "closed");
+        assert_eq!(last["seq"], sent + 1);
+        assert!(!before.is_empty() && (before.len() as u64) < sent);
+        for (number, message) in before.iter().enumerate() {
+            assert_eq!(message["text"].as_str(), Some(text.as_str()));
+            assert_eq!(message["seq"], number as u64 + 1);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

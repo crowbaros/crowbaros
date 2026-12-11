@@ -389,3 +389,49 @@ fn fulcrums_contract_holds_the_frames_the_tests_read_and_no_other() {
     held.sort();
     assert_eq!(held, ["README.md", "message.hex", "version.hex"]);
 }
+
+#[test]
+fn a_message_longer_than_a_frame_goes_in_parts_each_within_the_limit_and_is_read_whole() {
+    let message = json!({"reply": "text", "text": "é".repeat(100)});
+    let whole = serde_json::to_vec(&message).unwrap();
+    let encoded = try_encode_frame_parts(&message, 16).unwrap();
+
+    let mut frames = Vec::new();
+    let mut rest = encoded.as_slice();
+    while !rest.is_empty() {
+        let len = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+        frames.push(rest[4..4 + len].to_vec());
+        rest = &rest[4 + len..];
+    }
+    assert!(frames.len() > 1);
+    assert!(frames.iter().all(|frame| frame.len() <= 16));
+    let (last, parts) = frames.split_last().unwrap();
+    assert!(parts.iter().all(|frame| frame[0] == PART_MARK));
+    assert_ne!(last.first(), Some(&PART_MARK));
+
+    let mut decoder = FrameDecoder::new(whole.len());
+    for byte in &encoded {
+        assert!(decoder.next_frame().unwrap().is_none());
+        decoder.push(&[*byte]);
+    }
+    assert_eq!(decoder.next_frame().unwrap(), Some(whole.clone()));
+    assert!(decoder.is_empty());
+
+    assert_eq!(read_frame_bytes(&mut encoded.as_slice(), whole.len()).unwrap(), whole);
+}
+
+#[test]
+fn a_message_that_fits_is_one_frame_and_parts_past_the_limit_are_refused() {
+    let message = json!({"a": 1});
+    assert_eq!(try_encode_frame_parts(&message, 64).unwrap(), encode_frame(&message));
+
+    let long = json!({"text": "x".repeat(200)});
+    let encoded = try_encode_frame_parts(&long, 32).unwrap();
+    let mut decoder = FrameDecoder::new(100);
+    decoder.push(&encoded);
+    assert!(decoder.next_frame().is_err());
+    assert!(matches!(
+        read_frame_bytes(&mut encoded.as_slice(), 100),
+        Err(FrameError::TooLong { limit: 100, .. })
+    ));
+}

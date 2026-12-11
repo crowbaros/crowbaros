@@ -9,22 +9,35 @@ use super::titles::refused_for_thread;
 use super::wire::{self, error_outcome, refusal_about};
 use crate::channel::PeerProcess;
 use crate::log::Log;
-use crowbar_protocol::lever::{ClientRequest, ErrorCode};
+use crowbar_protocol::lever::{ClientRequest, ErrorCode, TextName};
 use serde_json::Value;
 use std::collections::HashSet;
 
 /// Owns the service's peer bookkeeping: connected surface peers, deferred
-/// replies and broadcasts waiting to leave for other peers, and the process
-/// that sent the request currently in hand.
+/// replies and broadcasts waiting to leave for other peers, the process
+/// that sent the request currently in hand, and the `seq` of the last event
+/// sent.
 #[derive(Default)]
 pub(super) struct PeerState {
     surface_peers: HashSet<u64>,
     pending_replies: Vec<wire::PeerReply>,
     pending_broadcasts: Vec<wire::Broadcast>,
     request_peer: Option<PeerProcess>,
+    /// The `seq` of the last event Lever sent.
+    event_seq: std::cell::Cell<u64>,
 }
 
 impl PeerState {
+    pub(super) fn event_seq(&self) -> u64 {
+        self.event_seq.get()
+    }
+
+    pub(super) fn next_event_seq(&self) -> u64 {
+        let seq = self.event_seq.get() + 1;
+        self.event_seq.set(seq);
+        seq
+    }
+
     pub(super) fn has_surface(&self) -> bool {
         !self.surface_peers.is_empty()
     }
@@ -251,6 +264,26 @@ impl Service {
             ClientRequest::EndWait { wait } => self.handle_end_wait(&wait, log),
             ClientRequest::Unqueue { thread, queued } => self.handle_unqueue(&thread, &queued, log),
             ClientRequest::Resume { thread } => self.handle_resume(peer_id, &thread, log),
+            ClientRequest::ReadTurns { thread, before } => self.handle_read_turns(&thread, before),
+            ClientRequest::ReadText {
+                thread,
+                turn,
+                text,
+                act,
+                subagent,
+                index,
+                offset,
+            } => self.handle_read_text(
+                &thread,
+                turn,
+                TextName {
+                    text,
+                    act: act.as_deref(),
+                    subagent: subagent.as_deref(),
+                    index,
+                },
+                offset,
+            ),
             ClientRequest::Stop { thread, turn } => self.handle_stop(&thread, turn, log),
             ClientRequest::StopAll => self.handle_stop_all(log),
             ClientRequest::Models {

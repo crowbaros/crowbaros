@@ -11,8 +11,8 @@ use super::serde_helpers::{
 };
 use super::thread::{
     ActWire, DirListing, DocumentAttachmentWire, ImageAttachmentWire, NoteWire, PendingMoveWire, QueuedWire,
-    RequestWire, ResumedWire, SendDocument, SendImage, SteerWire, SubagentEventWire, ThreadMoveWire, ThreadSummary,
-    WaitWire,
+    RequestWire, ResumedWire, SendDocument, SendImage, SteerWire, SubagentEventWire, TextSliceWire, ThreadMoveWire,
+    ThreadSummary, TurnText, TurnsWire, WaitWire,
 };
 use super::words::{ClosedWhy, ErrorCode, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -33,6 +33,23 @@ pub enum ClientRequest {
     },
     Resume {
         thread: String,
+    },
+    ReadTurns {
+        thread: String,
+        before: u64,
+    },
+    ReadText {
+        thread: String,
+        turn: u64,
+        text: TurnText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        act: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u64>,
+        #[serde(default)]
+        offset: u64,
     },
     Send {
         thread: Option<String>,
@@ -274,6 +291,8 @@ pub enum Reply {
         threads: Vec<ThreadSummary>,
     },
     Resumed(ResumedWire),
+    Turns(TurnsWire),
+    Text(TextSliceWire),
     Sent {
         thread: String,
         turn: u64,

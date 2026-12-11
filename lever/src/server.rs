@@ -219,18 +219,24 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
     } else {
         None
     };
+    let seqs: Vec<u64> = broadcasts.iter().map(|_| service.next_event_seq()).collect();
+    let snapshot_seq = if snapshot.is_some() {
+        service.next_event_seq()
+    } else {
+        0
+    };
     for (idx, peer) in peers.iter_mut().enumerate() {
         if !keep[idx] {
             continue;
         }
         let mut queued = false;
-        for b in broadcasts {
+        for (b, &seq) in broadcasts.iter().zip(&seqs) {
             if peer.is_subscribed(&b.thread_id) {
                 match &b.message {
                     EventFrame::Event(WireEvent::Instances(instances)) if !peer.is_person() => {
-                        peer.queue_event(&Service::instances_event_for_surface(instances));
+                        peer.queue_event(&Service::instances_event_for_surface(instances), seq);
                     }
-                    message => peer.queue_event(message),
+                    message => peer.queue_event(message, seq),
                 }
                 queued = true;
             }
@@ -238,7 +244,7 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
         if peer.is_subscribed(service::THREAD_LIST_SUBSCRIPTION)
             && let Some(snapshot) = &snapshot
         {
-            peer.queue_event(snapshot);
+            peer.queue_event(snapshot, snapshot_seq);
             queued = true;
         }
         // Defer dropping unwriteable peers to the next loop turn so queued incoming requests run first.
@@ -941,7 +947,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
                 broadcasts.extend(peer.finish_requests(&mut service, log));
                 service.on_peer_gone(peer.id());
                 peer.on_gone(log);
-                alive = peer.part(&closed_for_falling_behind(peer));
+                alive = peer.part(&closed_for_falling_behind(peer), service.next_event_seq());
             }
             keep[idx] = alive;
             let extra_replies = service.take_reply_frames();
@@ -1012,10 +1018,10 @@ mod tests {
         });
         let parting = &mut peers[0];
         while parting.keeps_up(&mut log) {
-            parting.queue_event(&event);
+            parting.queue_event(&event, 1);
             assert!(parting.on_writable());
         }
-        assert!(parting.part(&closed_for_falling_behind(parting)));
+        assert!(parting.part(&closed_for_falling_behind(parting), 2));
 
         clients.push(UnixStream::connect(base.join("person")).unwrap());
         accept_pending(&listener, channel, &mut peers, &mut next_peer_id, &mut log);

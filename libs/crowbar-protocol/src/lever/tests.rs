@@ -1748,6 +1748,8 @@ fn thread_moved_event_and_resumed_moves_roundtrip_and_keep_old_json_compatible()
         }),
         moves: vec![first_move],
         turns: Vec::new(),
+        seq: 0,
+        more: false,
     };
     let resumed_json = serde_json::to_value(&resumed_with_moves).unwrap();
     assert_eq!(resumed_json["session_instance"], "opencode");
@@ -1770,4 +1772,47 @@ fn thread_moved_event_and_resumed_moves_roundtrip_and_keep_old_json_compatible()
     assert_eq!(tolerant.moves[0].turn, 2);
     assert_eq!(tolerant.moves[0].from_harness_name, "");
     assert!(!tolerant.moves[0].failed);
+}
+
+#[test]
+fn each_text_a_cut_names_is_found_and_none_it_does_not() {
+    let mut turn: TurnWire = serde_json::from_value(json!({
+        "turn": 1,
+        "message": "m",
+        "answer": "a",
+        "acts": [{ "act": "act-1", "detail": "act detail" }],
+        "subagents": [{
+            "subagent": "sub-1",
+            "messages": [{ "role": "prompt", "text": "p" }, { "role": "answer", "text": "s" }],
+            "acts": [{ "act": "act-2", "detail": "sub detail" }]
+        }]
+    }))
+    .unwrap();
+    let name = |text, act, subagent, index| TextName {
+        text,
+        act,
+        subagent,
+        index,
+    };
+    for (named, expected) in [
+        (name(TurnText::Message, None, None, None), Some("m")),
+        (name(TurnText::Answer, None, None, None), Some("a")),
+        (name(TurnText::Act, Some("act-1"), None, None), Some("act detail")),
+        (name(TurnText::SubagentMessage, None, Some("sub-1"), Some(1)), Some("s")),
+        (
+            name(TurnText::SubagentAct, Some("act-2"), Some("sub-1"), None),
+            Some("sub detail"),
+        ),
+        (name(TurnText::Act, Some("act-9"), None, None), None),
+        (name(TurnText::SubagentMessage, None, Some("sub-1"), Some(5)), None),
+        (name(TurnText::SubagentAct, Some("act-1"), Some("sub-1"), None), None),
+        (name(TurnText::Other, None, None, None), None),
+    ] {
+        assert_eq!(turn.text(named), expected, "{named:?}");
+        assert_eq!(turn.text_mut(named).map(|text| text.as_str()), expected, "{named:?}");
+    }
+    turn.text_mut(name(TurnText::SubagentMessage, None, Some("sub-1"), Some(1)))
+        .unwrap()
+        .push_str(" more");
+    assert_eq!(turn.subagents[0].messages[1].text, "s more");
 }

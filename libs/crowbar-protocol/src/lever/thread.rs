@@ -335,7 +335,41 @@ pub struct SteerWire {
 /// turn's answer: the break of a paragraph.
 pub const ANSWER_BREAK: &str = "\n\n";
 
-/// One turn on the wire (inside a `resumed` reply).
+/// A text of a turn that a part of its record can carry cut short, and that
+/// `read-text` reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TurnText {
+    /// The person's message.
+    Message,
+    /// The turn's answer.
+    Answer,
+    /// The detail of one of the turn's acts, named by `act`.
+    Act,
+    /// One of a subagent's messages, named by `subagent` and its `index`.
+    SubagentMessage,
+    /// The detail of one of a subagent's acts, named by `subagent` and `act`.
+    SubagentAct,
+    /// A text a later Lever names.
+    #[serde(other)]
+    Other,
+}
+
+/// A text a part of a turn's record carries cut short: which it is, and how
+/// many bytes long it is whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CutText {
+    pub text: TurnText,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u64>,
+    pub bytes: u64,
+}
+
+/// One turn on the wire (inside a `resumed` or `turns` reply).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnWire {
     pub turn: u64,
@@ -404,6 +438,90 @@ pub struct TurnWire {
         deserialize_with = "deserialize_lenient_vec"
     )]
     pub queued: Vec<QueuedWire>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub cut: Vec<CutText>,
+}
+
+/// Which text of a turn: as a [`CutText`] or a `read-text` request names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextName<'a> {
+    pub text: TurnText,
+    pub act: Option<&'a str>,
+    pub subagent: Option<&'a str>,
+    pub index: Option<u64>,
+}
+
+impl CutText {
+    /// The text this names.
+    pub fn name(&self) -> TextName<'_> {
+        TextName {
+            text: self.text,
+            act: self.act.as_deref(),
+            subagent: self.subagent.as_deref(),
+            index: self.index,
+        }
+    }
+}
+
+impl TurnWire {
+    /// The text of this turn that `name` names.
+    pub fn text(&self, name: TextName<'_>) -> Option<&str> {
+        let subagent = || self.subagents.iter().find(|sub| Some(sub.id.as_str()) == name.subagent);
+        match name.text {
+            TurnText::Message => Some(&self.message),
+            TurnText::Answer => Some(&self.answer),
+            TurnText::Act => self
+                .acts
+                .iter()
+                .find(|act| Some(act.id.as_str()) == name.act)?
+                .detail
+                .as_deref(),
+            TurnText::SubagentMessage => subagent()?
+                .messages
+                .get(usize::try_from(name.index?).ok()?)
+                .map(|message| message.text.as_str()),
+            TurnText::SubagentAct => subagent()?
+                .acts
+                .iter()
+                .find(|act| Some(act.id.as_str()) == name.act)?
+                .detail
+                .as_deref(),
+            TurnText::Other => None,
+        }
+    }
+
+    /// The text of this turn that `name` names, to change.
+    pub fn text_mut(&mut self, name: TextName<'_>) -> Option<&mut String> {
+        let subagent = self
+            .subagents
+            .iter_mut()
+            .find(|sub| Some(sub.id.as_str()) == name.subagent);
+        match name.text {
+            TurnText::Message => Some(&mut self.message),
+            TurnText::Answer => Some(&mut self.answer),
+            TurnText::Act => self
+                .acts
+                .iter_mut()
+                .find(|act| Some(act.id.as_str()) == name.act)?
+                .detail
+                .as_mut(),
+            TurnText::SubagentMessage => subagent?
+                .messages
+                .get_mut(usize::try_from(name.index?).ok()?)
+                .map(|message| &mut message.text),
+            TurnText::SubagentAct => subagent?
+                .acts
+                .iter_mut()
+                .find(|act| Some(act.id.as_str()) == name.act)?
+                .detail
+                .as_mut(),
+            TurnText::Other => None,
+        }
+    }
 }
 
 /// One subdirectory entry returned by `list-dirs`.
@@ -551,4 +669,42 @@ pub struct ResumedWire {
     pub moves: Vec<ThreadMoveWire>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub turns: Vec<TurnWire>,
+    /// The `seq` of the last event Lever sent of any thread before this
+    /// reply.
+    #[serde(default)]
+    pub seq: u64,
+    /// Turns older than the first of `turns` are left for `read-turns`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub more: bool,
+}
+
+/// Full payload of a `turns` reply: a part of a thread's record older than
+/// the turns its client holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnsWire {
+    pub thread: String,
+    #[serde(default, deserialize_with = "deserialize_lenient_vec")]
+    pub turns: Vec<TurnWire>,
+    #[serde(default)]
+    pub seq: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub more: bool,
+}
+
+/// Full payload of a `text` reply: a slice of one of a turn's texts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextSliceWire {
+    pub thread: String,
+    pub turn: u64,
+    pub text: TurnText,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u64>,
+    /// Where the slice begins, in bytes, and how long the text is whole.
+    pub offset: u64,
+    pub bytes: u64,
+    pub slice: String,
 }

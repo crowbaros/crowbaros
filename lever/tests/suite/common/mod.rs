@@ -75,6 +75,8 @@ fn newest_change(source: &Path) -> Option<SystemTime> {
 }
 
 pub(crate) const MAX_FRAME: usize = 24 * 1024 * 1024;
+/// The longest frame Lever sends.
+pub(crate) const SENT_MAX_FRAME: usize = 4 * 1024 * 1024;
 
 pub(crate) struct RunningLever {
     pub child: Option<Child>,
@@ -480,13 +482,41 @@ fn assert_lenient_lists_preserved(raw: &Value, parsed: &crowbar_protocol::lever:
     }
 }
 
+/// Reads one message from Lever, with an event's `seq` taken out, so a
+/// test compares what the event says.
 pub(crate) fn read_frame_up_to(stream: &mut UnixStream, limit: usize) -> io::Result<Value> {
-    let mut header = [0u8; 4];
-    stream.read_exact(&mut header)?;
-    let len = u32::from_be_bytes(header) as usize;
-    assert!(len <= limit, "unexpectedly large frame: {len}");
-    let mut body = vec![0u8; len];
-    stream.read_exact(&mut body)?;
+    let mut value = read_sequenced_up_to(stream, limit)?;
+    if let Some(map) = value.as_object_mut()
+        && map.contains_key("event")
+    {
+        let seq = map.remove("seq");
+        assert!(
+            seq.as_ref().and_then(Value::as_u64).is_some_and(|seq| seq > 0),
+            "an event without its seq: {value}"
+        );
+    }
+    Ok(value)
+}
+
+/// Reads one message from Lever as it sent it, with the frames of a message
+/// sent in parts joined. No frame is longer than `limit`, nor than the 4 MiB
+/// Lever sends at most.
+pub(crate) fn read_sequenced_up_to(stream: &mut UnixStream, limit: usize) -> io::Result<Value> {
+    let mut body = Vec::new();
+    loop {
+        let mut header = [0u8; 4];
+        stream.read_exact(&mut header)?;
+        let len = u32::from_be_bytes(header) as usize;
+        assert!(len <= limit, "unexpectedly large frame: {len}");
+        assert!(len <= SENT_MAX_FRAME, "a frame longer than Lever sends: {len}");
+        let start = body.len();
+        body.resize(start + len, 0);
+        stream.read_exact(&mut body[start..])?;
+        if body.get(start) != Some(&crowbar_ipc::frames::PART_MARK) {
+            break;
+        }
+        body.remove(start);
+    }
     let value: Value = serde_json::from_slice(&body).unwrap();
     if !crowbar_ipc::frames::states_version(&body, crowbar_ipc::frames::VERSION_1) {
         let parsed = crowbar_protocol::lever::ServerMessage::try_from_value(&value)
@@ -631,6 +661,29 @@ pub(crate) fn watch_without_reading(socket: &Path, peer: &mut UnixStream, thread
 pub(crate) fn resume(peer: &mut UnixStream, thread: &str) -> Value {
     write_frame(peer, &json!({ "op": "resume", "thread": thread })).unwrap();
     read_until(peer, |frame| frame.get("reply").is_some())
+}
+
+/// The whole of one text of a turn, read with `read-text` a slice at a time.
+/// `name` names the text as a `cut` entry does.
+pub(crate) fn read_whole_text(peer: &mut UnixStream, thread: &str, turn: u64, name: &Value) -> String {
+    let mut text = String::new();
+    loop {
+        let mut request = name.clone();
+        request["op"] = json!("read-text");
+        request["thread"] = json!(thread);
+        request["turn"] = json!(turn);
+        request["offset"] = json!(text.len());
+        write_frame(peer, &request).unwrap();
+        let reply = read_until(peer, |frame| frame.get("reply").is_some());
+        assert_eq!(reply["reply"], "text", "{reply}");
+        assert_eq!(reply["offset"], text.len(), "{reply}");
+        let slice = reply["slice"].as_str().unwrap();
+        assert!(!slice.is_empty() || text.len() as u64 == reply["bytes"].as_u64().unwrap());
+        text.push_str(slice);
+        if text.len() as u64 == reply["bytes"].as_u64().unwrap() {
+            return text;
+        }
+    }
 }
 
 pub(crate) fn wait_until(what: &str, mut met: impl FnMut() -> bool) {

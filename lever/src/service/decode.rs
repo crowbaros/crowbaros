@@ -10,7 +10,7 @@ use crowbar_protocol::lever::{
     ClientRequest, DocumentAttachmentWire, ErrorCode, HarnessInstanceConfig, ImageAttachmentWire, LastPick,
     MAX_SEND_DOCUMENTS, MAX_SEND_IMAGES, NewThreadStart, SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY,
     SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, SecretValue, SendDocument, SendImage, SendShare,
-    TitleModel,
+    TitleModel, TurnText,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -141,6 +141,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Watch
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
+        | ClientRequest::ReadTurns { .. }
+        | ClientRequest::ReadText { .. }
         | ClientRequest::Send { .. }
         | ClientRequest::ReadAttachment { .. }
         | ClientRequest::Stop { .. }
@@ -221,6 +223,48 @@ fn optional_bool(value: &Value, field: &str, message: &str) -> Decoded<bool> {
     }
 }
 
+fn read_text(value: &Value) -> Decoded<ClientRequest> {
+    let thread = thread(value)?;
+    let Some(turn) = value.get("turn").and_then(Value::as_u64) else {
+        return refused("Expected turn to be a number.");
+    };
+    let text = match value
+        .get("text")
+        .map(|text| serde_json::from_value::<TurnText>(text.clone()))
+    {
+        Some(Ok(text)) if text != TurnText::Other => text,
+        _ => return refused("Expected text to be message, answer, act, subagent-message, or subagent-act."),
+    };
+    let offset = match value.get("offset") {
+        None => 0,
+        Some(offset) => match offset.as_u64() {
+            Some(offset) => offset,
+            None => return refused("Expected offset to be a number of bytes."),
+        },
+    };
+    let name = |field: &str| non_empty(value, field).map(str::to_string);
+    let index = value.get("index").and_then(Value::as_u64);
+    let named = match text {
+        TurnText::Message | TurnText::Answer => true,
+        TurnText::Act => name("act").is_some(),
+        TurnText::SubagentMessage => name("subagent").is_some() && index.is_some(),
+        TurnText::SubagentAct => name("subagent").is_some() && name("act").is_some(),
+        TurnText::Other => false,
+    };
+    if !named {
+        return refused("Expected the act, subagent, or index that names the text.");
+    }
+    Ok(ClientRequest::ReadText {
+        thread,
+        turn,
+        text,
+        act: name("act"),
+        subagent: name("subagent"),
+        index,
+        offset,
+    })
+}
+
 fn thread(value: &Value) -> Decoded<String> {
     match non_empty(value, "thread") {
         Some(thread) => Ok(thread.to_string()),
@@ -261,6 +305,14 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
         }
         "resume" => ClientRequest::Resume { thread: thread(value)? },
+        "read-turns" => {
+            let thread = thread(value)?;
+            let Some(before) = value.get("before").and_then(Value::as_u64) else {
+                return refused("Expected before to be a turn number.");
+            };
+            ClientRequest::ReadTurns { thread, before }
+        }
+        "read-text" => read_text(value)?,
         "send" => send(value)?.into(),
         "stop" => ClientRequest::Stop {
             thread: thread(value)?,
@@ -764,7 +816,7 @@ mod tests {
     use super::{request, unread_frame_writes_settings, writes_settings};
     use crowbar_protocol::lever::{
         AddedModel, ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, LastPick,
-        NewThreadStart, SecretValue, SendDocument, SendImage, SendShare, TitleModel,
+        NewThreadStart, SecretValue, SendDocument, SendImage, SendShare, TitleModel, TurnText,
     };
     use serde_json::json;
     use std::collections::{BTreeMap, BTreeSet};
@@ -812,6 +864,37 @@ mod tests {
                 archived: false,
             },
             ClientRequest::Resume { thread: thread() },
+            ClientRequest::ReadTurns {
+                thread: thread(),
+                before: 7,
+            },
+            ClientRequest::ReadText {
+                thread: thread(),
+                turn: 3,
+                text: TurnText::SubagentMessage,
+                act: None,
+                subagent: some("sub-1"),
+                index: Some(2),
+                offset: 65536,
+            },
+            ClientRequest::ReadText {
+                thread: thread(),
+                turn: 3,
+                text: TurnText::SubagentAct,
+                act: some("act-1"),
+                subagent: some("sub-1"),
+                index: None,
+                offset: 0,
+            },
+            ClientRequest::ReadText {
+                thread: thread(),
+                turn: 3,
+                text: TurnText::Answer,
+                act: None,
+                subagent: None,
+                index: None,
+                offset: 0,
+            },
             ClientRequest::Send {
                 thread: some("t-1"),
                 text: "hello".into(),
@@ -1101,6 +1184,21 @@ mod tests {
             ops_the_wire_defines(),
             "this test writes a request of every kind the wire defines"
         );
+    }
+
+    #[test]
+    fn a_read_text_that_does_not_name_its_text_whole_is_refused() {
+        for frame in [
+            json!({"op":"read-text","thread":"t-1","turn":1,"text":"act"}),
+            json!({"op":"read-text","thread":"t-1","turn":1,"text":"subagent-message","subagent":"sub-1"}),
+            json!({"op":"read-text","thread":"t-1","turn":1,"text":"subagent-act","act":"act-1"}),
+            json!({"op":"read-text","thread":"t-1","turn":1,"text":"later-text"}),
+            json!({"op":"read-text","thread":"t-1","text":"answer"}),
+            json!({"op":"read-text","thread":"t-1","turn":1,"text":"answer","offset":-1}),
+            json!({"op":"read-turns","thread":"t-1"}),
+        ] {
+            assert!(request(frame["op"].as_str().unwrap(), &frame).is_err(), "{frame}");
+        }
     }
 
     #[test]
