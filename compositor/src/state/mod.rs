@@ -150,11 +150,8 @@ pub struct State {
     pub(crate) cursor_theme: crate::xcursor::CursorTheme,
     /// What the pointer is doing to a window, if anything.
     pub(crate) grab: Option<crate::model::grabs::Grab>,
-    /// Commits by window and layer, and when they were last reported.
-    pub(crate) commit_counts: std::collections::BTreeMap<String, u64>,
-    pub(crate) last_report: Option<std::time::Instant>,
-    /// When the workspaces last changed, and the layers that drew since.
-    pub(crate) workspaces_changed: Option<crate::model::evidence::WorkspacesChanged>,
+    /// Commit counts, workspace-change redraw timings, and first-frame logs.
+    pub(crate) evidence: crate::model::evidence::Evidence,
     pub(crate) clipboard: crate::model::clipboard::Clipboard,
     pub(crate) shares: crate::model::shares::Shares,
     pub(crate) agent_input: crate::model::agent_input::AgentInput,
@@ -237,9 +234,7 @@ impl State {
             foreign: crate::model::xdg_foreign::Foreign::default(),
             cursor_theme: crate::xcursor::CursorTheme::none(),
             grab: None,
-            commit_counts: std::collections::BTreeMap::new(),
-            last_report: None,
-            workspaces_changed: None,
+            evidence: crate::model::evidence::Evidence::default(),
             clipboard: Default::default(),
             shares: Default::default(),
             agent_input: Default::default(),

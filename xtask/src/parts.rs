@@ -84,6 +84,11 @@ const PART_STATE: &[(&str, &str, &str)] = &[
     ),
     (
         "compositor/src/model",
+        "Evidence",
+        "commit counts, workspace-change redraw timings, the shell's launching mark, and queued first-frame surfaces stay together so each window or layer logs once when shown",
+    ),
+    (
+        "compositor/src/model",
         "HumanHolds",
         "which app processes have active human presses and quiet deadlines decide when Agent input is held; only the person's own presses and releases may change them",
     ),

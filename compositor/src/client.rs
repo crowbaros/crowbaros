@@ -8,7 +8,7 @@
 //! A client that breaks the protocol is sent `wl_display.error` and is then
 //! disconnected, as libwayland does. Every other client goes on being served.
 
-use std::{borrow::Cow, collections::HashMap, os::unix::net::UnixStream};
+use std::{borrow::Cow, collections::HashMap, os::unix::net::UnixStream, time::Instant};
 
 use fulcrum_wire::{
     Connection, ConnectionError, Encode, InterfaceInfo, NewId,
@@ -165,6 +165,8 @@ pub(crate) struct Client {
     pub identity: Identity,
     /// Peer process ID reported by `SO_PEERCRED` on connect, when known.
     pub pid: Option<u32>,
+    /// When the client connected.
+    pub connected_at: Instant,
     /// On the person's actions socket, the thread whose control group the
     /// peer is in, if any.
     pub acting_thread: Option<String>,
@@ -205,6 +207,7 @@ impl Client {
             conn: Connection::new(stream)?,
             identity,
             pid: None,
+            connected_at: Instant::now(),
             acting_thread: None,
             objects,
             doomed: false,

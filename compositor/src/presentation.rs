@@ -129,6 +129,7 @@ impl State {
         let presenting = std::mem::take(&mut output.presenting);
         // The time between frames, in nanoseconds.
         let refresh = u32::try_from(1_000_000_000_000u64 / u64::from(output.refresh.max(1) as u32)).unwrap_or(0);
+        self.log_first_frames(number);
         for (client_id, feedback) in presenting {
             let Some(client) = self.client_mut(client_id) else {
                 continue;

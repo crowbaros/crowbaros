@@ -1,6 +1,6 @@
 #[cfg(any(test, feature = "test-support"))]
 use std::borrow::Cow;
-use std::{collections::VecDeque, rc::Rc};
+use std::{collections::VecDeque, rc::Rc, time::Instant};
 
 use fulcrum_sys::gles::Texture;
 
@@ -261,6 +261,10 @@ pub(crate) struct Surface {
     pub fractional_sent: u32,
     /// Its `wp_linux_drm_syncobj_surface_v1`, if it has one.
     pub syncobj: Option<u32>,
+    /// Whether a frame holding this surface has reached a display.
+    pub first_frame_shown: bool,
+    /// When this surface's first counted commit was applied.
+    pub first_counted_commit: Option<Instant>,
 }
 
 impl Surface {

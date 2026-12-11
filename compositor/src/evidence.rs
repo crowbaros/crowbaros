@@ -1,7 +1,8 @@
 //! What the compositor shows it did, for the checks that run it: how many
-//! commits each window and layer has made, and how many frames it drew.
+//! commits each window and layer has made, how many frames it drew, and when
+//! each window's or layer's first frame reached a display.
 //!
-//! The line is written after a commit or a frame, and at most every
+//! The commit report is written after a commit or a frame, and at most every
 //! [`EVERY`], so a still desktop, which commits nothing and draws nothing,
 //! writes nothing, and no timer wakes the compositor for it. CrowbarOS's
 //! desktop check reads it, as it read the spike's:
@@ -17,15 +18,24 @@
 //! ```text
 //! layer crowbaros-bar drew 9.6 ms after the workspaces changed
 //! ```
+//!
+//! Once per window or layer surface, when the first frame holding it reaches
+//! a display, Fulcrum logs the time since its client connected, since its
+//! first counted commit, and (for the first window shown after the shell's
+//! `launching` request, within 60 s) since that request:
+//!
+//! ```text
+//! first frame shown: window 0x95 chromium pid=29627 415.7 ms after its client connected, 45.7 ms after its first commit, 591.3 ms after the shell said it is launching
+//! ```
 
-use std::time::{Duration, Instant};
+use std::{
+    fmt::Write as _,
+    time::{Duration, Instant},
+};
 
 use crate::{
     State, log,
-    model::{
-        evidence::WorkspacesChanged,
-        ids::{SurfaceId, window_id},
-    },
+    model::ids::{SurfaceId, window_id},
 };
 
 /// The least time between two reports.
@@ -43,13 +53,19 @@ impl State {
         } else {
             return;
         };
+        let damaged = self
+            .surfaces
+            .get(&root)
+            .is_some_and(crate::model::surface::Surface::damaged_by_last_commit);
+        if let Some(root_surface) = self.surfaces.get_mut(&root)
+            && root_surface.first_counted_commit.is_none()
+        {
+            root_surface.first_counted_commit = Some(Instant::now());
+        }
         if label.starts_with("layer ")
-            && let Some(changed) = &mut self.workspaces_changed
+            && damaged
+            && let Some(changed) = self.evidence.workspaces_changed_mut()
             && !changed.drawn.iter().any(|(drawn, _)| *drawn == label)
-            && self
-                .surfaces
-                .get(&root)
-                .is_some_and(crate::model::surface::Surface::damaged_by_last_commit)
         {
             let after = changed.at.elapsed();
             log::info!(
@@ -58,16 +74,114 @@ impl State {
             );
             changed.drawn.push((label.clone(), after));
         }
-        *self.commit_counts.entry(label).or_insert(0) += 1;
+        self.evidence.record_commit(label);
         self.report();
     }
 
     /// The workspace showing changed, or a window moved to another.
     pub(crate) fn note_workspaces_changed(&mut self) {
-        self.workspaces_changed = Some(WorkspacesChanged {
-            at: Instant::now(),
-            drawn: Vec::new(),
-        });
+        self.evidence.note_workspaces_changed(Instant::now());
+    }
+
+    /// The shell said it is about to start an app.
+    pub(crate) fn note_launching(&mut self) {
+        self.evidence.note_launching(Instant::now());
+    }
+
+    /// Queues each unshown window or layer root drawn in this pass on `output`
+    /// so [`State::log_first_frames`] logs it once the display shows the frame.
+    pub(crate) fn note_first_draws(&mut self, output: u64, surfaces: &[SurfaceId]) {
+        let locked = self.locked();
+        for &surface in surfaces {
+            if locked && !self.is_lock_screen(surface) {
+                continue;
+            }
+            let is_window = self.window_stack().iter().any(|window| window.surface == surface);
+            let is_layer = self.layer_of(surface).is_some_and(|layer| layer.mapped);
+            if !is_window && !is_layer {
+                continue;
+            }
+            if self
+                .surfaces
+                .get(&surface)
+                .is_some_and(|state| !state.first_frame_shown)
+            {
+                self.evidence.queue_first_draw(output, surface);
+            }
+        }
+    }
+
+    /// Logs each queued window or layer surface on `output` once, as its first
+    /// frame reaches the screen.
+    pub(crate) fn log_first_frames(&mut self, output: u64) {
+        let queued = self.evidence.take_first_draws(output);
+        if queued.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        for surface in queued {
+            let Some(state) = self.surfaces.get(&surface) else {
+                continue;
+            };
+            if state.first_frame_shown {
+                continue;
+            }
+            let client_id = state.client;
+            let first_commit = state.first_counted_commit;
+            let (label, is_window) = if let Some(layer) = self.layer_of(surface) {
+                (format!("layer {}", layer.namespace), false)
+            } else if self.window_stack().iter().any(|window| window.surface == surface) {
+                let app_id = self.xdg_surface(surface).map_or("", |xdg| xdg.toplevel.app_id.as_str());
+                let label = if app_id.is_empty() {
+                    format!("window {}", window_id(surface))
+                } else {
+                    format!("window {} {app_id}", window_id(surface))
+                };
+                (label, true)
+            } else {
+                continue;
+            };
+            let Some(client) = self.client(client_id) else {
+                continue;
+            };
+            let pid = client.pid.unwrap_or(0);
+            let after_connect = now.saturating_duration_since(client.connected_at);
+            let after_commit = first_commit.map(|at| now.saturating_duration_since(at));
+            let after_launching = if is_window {
+                self.evidence.take_launching(now)
+            } else {
+                None
+            };
+            if let Some(state) = self.surfaces.get_mut(&surface) {
+                state.first_frame_shown = true;
+            }
+            let mut line = format!(
+                "first frame shown: {label} pid={pid} {:.1} ms after its client connected",
+                after_connect.as_secs_f64() * 1000.0
+            );
+            if let Some(after_commit) = after_commit {
+                let _ = write!(
+                    line,
+                    ", {:.1} ms after its first commit",
+                    after_commit.as_secs_f64() * 1000.0
+                );
+            }
+            if let Some(after_launching) = after_launching {
+                let _ = write!(
+                    line,
+                    ", {:.1} ms after the shell said it is launching",
+                    after_launching.as_secs_f64() * 1000.0
+                );
+            }
+            log::info!("{line}");
+            #[cfg(any(test, feature = "test-support"))]
+            self.evidence.record_first_frame_shown(line);
+        }
+    }
+
+    /// Drops any pending first-frame entries queued on a removed output.
+    pub(crate) fn forget_output_first_draws(&mut self, output: u64) {
+        self.evidence.forget_output(output);
     }
 
     /// The layers that drew since the workspaces last changed, and how long
@@ -75,18 +189,21 @@ impl State {
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn drawn_since_workspaces_changed(&self) -> Vec<(String, Duration)> {
-        self.workspaces_changed
-            .as_ref()
-            .map_or_else(Vec::new, |changed| changed.drawn.clone())
+        self.evidence.drawn_since_workspaces_changed()
+    }
+
+    /// Every `first frame shown:` line logged since the compositor started.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn first_frames_shown(&self) -> Vec<String> {
+        self.evidence.first_frames_shown()
     }
 
     /// After a commit or a frame: reports, if the last report is old enough.
     pub(crate) fn report(&mut self) {
-        let now = Instant::now();
-        if self.last_report.is_some_and(|last| now.duration_since(last) < EVERY) {
+        if !self.evidence.report_due(Instant::now(), EVERY) {
             return;
         }
-        self.last_report = Some(now);
         log::info!("{}", self.commit_report());
     }
 
@@ -94,7 +211,8 @@ impl State {
     #[doc(hidden)]
     pub fn commit_report(&self) -> String {
         let counts: Vec<String> = self
-            .commit_counts
+            .evidence
+            .commit_counts()
             .iter()
             .map(|(label, count)| format!("{label}: {count}"))
             .collect();

@@ -75,6 +75,9 @@ impl State {
         }
         let shown = self.send_frames(number);
         self.wait_for_presentation(number, &shown);
+        if drawn != Drawn::Nothing {
+            self.note_first_draws(number, &shown);
+        }
         if drawn != Drawn::Flip {
             // No display will say when the frame was shown, either.
             self.present(number, crate::presentation::Shown::now());
