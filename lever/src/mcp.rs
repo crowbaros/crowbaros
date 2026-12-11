@@ -1118,7 +1118,7 @@ fn call_lever_tool_inner(
     };
     frames::write_frame(&mut stream, &req).map_err(|e| format!("Failed to send tool call to Lever: {e}"))?;
 
-    // Raise read timeout above Lever's cap for share-gated, wait, root, and dynamic OS action calls (ADR 0044, ADR 0052, #566).
+    // Raise read timeout above Lever's cap for share-gated, wait, root, and dynamic OS action calls (#566).
     if matches!(
         tool,
         TOOL_READ_CLIPBOARD

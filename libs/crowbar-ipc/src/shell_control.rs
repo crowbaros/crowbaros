@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! How the shell is handed its control channel to Fulcrum (ADR 0032).
+//! How the shell is handed its control channel to Fulcrum.
 //!
 //! Base's `crowbar-shell-connect` connects to the compositor's control
 //! socket as the shell's account and then becomes the shell, which inherits

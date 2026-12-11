@@ -1,5 +1,5 @@
 # Claude Code, Anthropic's coding agent for the terminal. CrowbarOS never
-# bundles it: its licence does not let an OS pass it on (ADR 0036). This
+# bundles it: its licence does not let an OS pass it on. This
 # recipe downloads it from Anthropic's own site when the person asks.
 #
 # Each release is one program, compressed with zstd, with its SHA-256 in a

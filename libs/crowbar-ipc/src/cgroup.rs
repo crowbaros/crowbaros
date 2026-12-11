@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Lever's per-thread Linux control group (cgroup v2) path contract (ADR 0050, ADR 0054).
+//! Lever's per-thread Linux control group (cgroup v2) path contract.
 //!
 //! On Base, Lever's runit service (`base/desktop/lever-run`) delegates
 //! `/sys/fs/cgroup/crowbar-lever` to the person's account, places Lever itself
@@ -284,7 +284,7 @@ pub fn thread_id_from_cgroup_path(cgroup_path: &str, lever_subtree: &str) -> Opt
 ///
 /// Note on PID lifetimes: looking up `/proc/<pid>/cgroup` from a `SO_PEERCRED`
 /// PID has an inherent exit/PID-reuse window between `connect(2)` and reading
-/// `/proc`. Per ADR 0054, thread attribution is for routing and display rather
+/// `/proc`. Thread attribution is for routing and display rather
 /// than a privilege wall; callers that want tighter lifetime binding can pair
 /// `SO_PEERPIDFD` or inspect an opened `/proc/<pid>` handle directly.
 ///

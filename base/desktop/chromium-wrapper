@@ -1,5 +1,5 @@
 #!/bin/sh
-# Per-thread profile avoids single-instance handoff and limits slow a11y flags to threads; before "$@" (ADR 0047, ADR 0061).
+# Per-thread profile avoids single-instance handoff and limits slow a11y flags to threads; before "$@".
 export GOOGLE_API_KEY="no"
 export GOOGLE_DEFAULT_CLIENT_ID="no"
 export GOOGLE_DEFAULT_CLIENT_SECRET="no"

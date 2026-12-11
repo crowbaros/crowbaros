@@ -1,4 +1,4 @@
-//! `crowbar-notify`: the person's notification service (ADR 0041).
+//! `crowbar-notify`: the person's notification service.
 //!
 //! The person's session bus starts it the first time an app asks for
 //! `org.freedesktop.Notifications`, as the person, in the apps' environment.

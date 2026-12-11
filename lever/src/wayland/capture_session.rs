@@ -36,7 +36,7 @@ pub(crate) enum CaptureTarget {
 }
 
 /// Metadata returned when Fulcrum's damage says a target has not changed since
-/// this thread's last capture of it (ADR 0047, #538).
+/// this thread's last capture of it (#538).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UnchangedCapture {
     pub kind: String,

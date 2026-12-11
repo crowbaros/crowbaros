@@ -1,5 +1,5 @@
 //! A monitor's identity, from its EDID: what the layout of displays is kept
-//! by (ADR 0020), so that a monitor plugged into another port keeps its
+//! by, so that a monitor plugged into another port keeps its
 //! mode, place, and scale.
 //!
 //! The identity is the maker's three letters, the model's name or product

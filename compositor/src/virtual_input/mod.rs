@@ -1,5 +1,5 @@
 //! The standard virtual keyboard and virtual pointer on a thread's Wayland
-//! socket (#541, ADR 0046, ADR 0047, ADR 0059).
+//! socket (#541).
 //!
 //! `zwp_virtual_keyboard_manager_v1` and `zwlr_virtual_pointer_manager_v1`
 //! are offered on a thread's socket alone (`policy.rs`). Their events drive

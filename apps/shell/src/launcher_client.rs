@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Typed client for Base's launcher service (`CROWBAR_LAUNCH_SOCKET`), which
-//! runs as the person's account and takes requests from the shell's UID alone
-//! (ADR 0032, ADR 0038). It writes the requests `crowbar_protocol::launcher`
+//! runs as the person's account and takes requests from the shell's UID alone. It writes the
+//! requests `crowbar_protocol::launcher`
 //! defines, which the launcher service reads, and reads the replies that
 //! module defines, which the launcher service writes.
 
@@ -267,7 +267,7 @@ impl LauncherClient {
     }
 
     /// Launches a `.desktop` entry synchronously through Base's launcher
-    /// service via `crowbar-actions` (ADR 0049).
+    /// service via `crowbar-actions`.
     pub(crate) fn launch_desktop_sync(&self, desktop: &str) -> Result<()> {
         let socket = self.socket.as_deref().context("No launcher service")?;
         crowbar_actions::apps::launch_desktop_at(socket, Path::new(desktop), &[])

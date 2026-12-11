@@ -29,7 +29,7 @@ name = "crowbar-compositor"
 path = "src/main.rs"
 
 [features]
-# Development-only nested Wayland backend (ADR 0016).
+# Development-only nested Wayland backend.
 nested = []
 test-support = ["fulcrum-sys/test-support"]
 

@@ -6,8 +6,7 @@ use super::super::types::{Mark, RequestView, RootSign, request_view, share_reque
 use super::AgentState;
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, ShareKind};
 
-/// Whether YOLO mode is on, and for how long, as Fulcrum holds it
-/// (ADR 0073).
+/// Whether YOLO mode is on, and for how long, as Fulcrum holds it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum YoloMode {

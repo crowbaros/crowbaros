@@ -1,5 +1,5 @@
-//! Events from Base and from a thread's project, for the waits (ADR 0052,
-//! #591): a service starts or fails, a notification comes, and a file in the
+//! Events from Base and from a thread's project, for the waits (#591): a service starts or fails, a
+//! notification comes, and a file in the
 //! thread's project folder changes.
 //!
 //! - **Services.** Lever reads Base's service report

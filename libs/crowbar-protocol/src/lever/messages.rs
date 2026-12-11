@@ -211,8 +211,8 @@ pub enum ClientRequest {
     EndWait {
         wait: String,
     },
-    /// The shell was given a notification by `app`, for the waits on one
-    /// (ADR 0052). Never its text. Lever takes it on the surface socket alone.
+    /// The shell was given a notification by `app`, for the waits on one. Never its text. Lever
+    /// takes it on the surface socket alone.
     Notified {
         app: String,
     },
@@ -437,7 +437,7 @@ pub struct UnnamedThreadRefused {
     pub message: String,
 }
 
-/// The `message` event of a turn that a wait started (ADR 0052): its
+/// The `message` event of a turn that a wait started: its
 /// `origin` is `wait`, and `wait` names the wait. Read as an [`Event`], it is
 /// [`Event::Message`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

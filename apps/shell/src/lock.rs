@@ -122,7 +122,7 @@ pub(crate) fn person_label() -> String {
 }
 
 /// The lock screen: shown while the compositor has the session locked, and
-/// all it shows (ADR 0032).
+/// all it shows.
 pub(crate) struct LockScreen {
     model: Entity<Model>,
     focus: FocusHandle,

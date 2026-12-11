@@ -1,6 +1,6 @@
 //! The probe's apps, which the desktop check drives in Base: copy in one app
 //! and paste in another, the primary selection with it, and drag from one
-//! app and drop on another, as the person would (ADR 0032).
+//! app and drop on another, as the person would.
 
 use crate::common;
 

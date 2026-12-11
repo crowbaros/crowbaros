@@ -1,5 +1,5 @@
 //! Where an installed app lives in the person's home, and the record the
-//! command keeps of it. Every path comes from HOME alone (ADR 0040), never
+//! command keeps of it. Every path comes from HOME alone, never
 //! from the XDG variables, so it is the same for every login.
 
 use std::collections::BTreeMap;
@@ -371,7 +371,7 @@ impl Drop for Staging {
 
 /// What the command keeps of an install: enough to list, update, and remove
 /// the app with no recipe at hand. No version: an app that updates itself
-/// would make it wrong (ADR 0040).
+/// would make it wrong.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Record {
     pub(crate) recipe: PathBuf,

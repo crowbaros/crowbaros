@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Freedesktop Secret Service D-Bus names shared by Base's unlock helper and
-//! Lever (ADR 0041).
+//! Lever.
 
 /// Bus name of the Freedesktop Secret Service.
 pub const BUS_NAME: &str = "org.freedesktop.secrets";

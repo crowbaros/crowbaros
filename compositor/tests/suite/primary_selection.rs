@@ -1,4 +1,4 @@
-//! The primary selection, under the clipboard's rules (ADR 0032): it moves
+//! The primary selection, under the clipboard's rules: it moves
 //! between the shell and every app.
 
 use crate::common;

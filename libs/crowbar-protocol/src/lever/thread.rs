@@ -424,7 +424,7 @@ pub struct DirListing {
     pub entries: Vec<DirEntry>,
 }
 
-/// One wait that outlasts its turn (ADR 0052, ADR 0058), in a `waits` reply
+/// One wait that outlasts its turn, in a `waits` reply
 /// or a `wait` event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitWire {

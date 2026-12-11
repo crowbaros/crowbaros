@@ -15,8 +15,7 @@ contract is `crowbar_ipc::root_helper`, so the process that acts as root
 links none of what is here (`xtask` checks it,
 [the layers](../../docs/architecture.md)). This crate has no `unsafe` code.
 
-- **`describe`**: The action catalog `crowbar describe` prints
-  ([ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)):
+- **`describe`**: The action catalog `crowbar describe` prints:
   `CatalogDescription`, `ActionDescriptor`, and `DESCRIPTION_SCHEMA_VERSION`.
   `crowbar-actions` builds and prints these types and Lever reads the same
   ones back, so a field has one definition. A reader takes an action that

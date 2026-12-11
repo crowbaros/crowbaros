@@ -1,5 +1,4 @@
-//! `zwlr_foreign_toplevel_manager_v1` on a thread's Wayland socket (#541,
-//! ADR 0059).
+//! `zwlr_foreign_toplevel_manager_v1` on a thread's Wayland socket (#541).
 //!
 //! A second list of the windows a thread may see, beside
 //! `ext_foreign_toplevel_list_v1`, for the tools written for it. It lists the
@@ -9,7 +8,7 @@
 //! person's. A handle shows `activated` while its window has the thread's
 //! Agent's keyboard. Every other request (maximize, minimize, fullscreen,
 //! close, and the rectangle) is dropped: arranging is the `crowbar`
-//! command's (ADR 0057). No request can be refused aloud, so a refused
+//! command's. No request can be refused aloud, so a refused
 //! `activate` is dropped too.
 
 use std::{borrow::Cow, collections::HashMap};

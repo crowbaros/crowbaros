@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The parity rules (Milestone 4 spec #548, Testing Decision 3; ADR 0049),
+//! The parity rules (Milestone 4 spec #548, Testing Decision 3),
 //! read from the sources of every app and of Base's launcher.
 //!
 //! They fail when an app, the shell, or Base's launcher writes a setting or
@@ -552,7 +552,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "WindowsFocus",
             "WindowsClose",
         ],
-        // ADR 0057 keeps the shell on its own control channel (`required_calls: &[]`), only banning direct protocol clients.
+        // The shell keeps its own control channel (`required_calls: &[]`), only banning direct protocol clients.
         required_calls: &[],
         forbidden_writes: &[(Scan::EveryDesktopSurface, WINDOWS_PROTOCOL_TOKENS)],
         forbidden_files: &[],
@@ -1069,7 +1069,7 @@ pub(crate) fn check_parity(repo_root: &Path, errors: &mut Vec<String>) {
         Ok(ids) => found.extend(action_errors(COVERED_SURFACES, &ids)),
         Err(err) => found.push(err),
     }
-    errors.extend(found.into_iter().map(|error| format!("parity (ADR 0049): {error}")));
+    errors.extend(found.into_iter().map(|error| format!("parity: {error}")));
 }
 
 #[cfg(test)]

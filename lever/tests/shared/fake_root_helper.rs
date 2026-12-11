@@ -1,4 +1,4 @@
-//! A stand-in for Base's root helper (ADR 0054): it takes Lever's requests
+//! A stand-in for Base's root helper: it takes Lever's requests
 //! on a socket of the test's, records each, and answers as the test says,
 //! as the real one does once Fulcrum has the person's answer.
 

@@ -1,4 +1,4 @@
-//! The bridge from the accessibility bus to Fulcrum's trees (ADR 0047, #530).
+//! The bridge from the accessibility bus to Fulcrum's trees (#530).
 //!
 //! Fulcrum says which windows it wants a tree for, with the process that owns
 //! each, its title, and its geometry ([`Watch`]). The bridge finds the

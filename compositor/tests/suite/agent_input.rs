@@ -1,5 +1,5 @@
 //! Fulcrum tests for the Agent's pointer, keyboard, clipboard isolation, and
-//! use shares (#526, ADR 0046).
+//! use shares (#526).
 
 use std::time::{Duration, Instant};
 

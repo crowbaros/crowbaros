@@ -1,5 +1,5 @@
 //! How a window fills its output: floating, maximized, fullscreen, or
-//! snapped to a half (ADR 0020).
+//! snapped to a half.
 //!
 //! A window leaves floating at the client's request or by one of the
 //! compositor's keys, and the compositor tells it the size its mode gives it

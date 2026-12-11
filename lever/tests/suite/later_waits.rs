@@ -1,5 +1,5 @@
 //! Waits that outlast their turn, schedules, and a Stop that holds every
-//! wait, against `crowbar-stub-harness` (ADR 0052, ADR 0058, #592).
+//! wait, against `crowbar-stub-harness` (#592).
 
 use crate::common;
 

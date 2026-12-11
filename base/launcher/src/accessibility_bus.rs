@@ -1,4 +1,4 @@
-//! The person's accessibility bus (ADR 0046, ADR 0047). The launcher starts
+//! The person's accessibility bus. The launcher starts
 //! it beside the session bus, as the person, and starts it again whenever it
 //! ends, so an app finds it, and so Lever's bridge can read the tree of a
 //! window a share lets a thread see.

@@ -1,4 +1,4 @@
-//! The Agent's workspaces (CrowbarOS #533, ADR 0046, ADR 0053): a window a
+//! The Agent's workspaces (CrowbarOS #533): a window a
 //! client of a thread's Wayland socket opens is that thread's, opens in its
 //! Agent's workspace without the person's keyboard, and is seen and used by
 //! that thread alone with no share, locked or not. The person goes there,

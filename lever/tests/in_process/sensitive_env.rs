@@ -1,5 +1,5 @@
 //! Bus-free integration tests for sensitive harness environment variables
-//! kept in the keyring (Issue #631, ADR 0062).
+//! kept in the keyring (Issue #631).
 //!
 //! Exercises Lever's `Service` directly against `MemoryKeyring`, a file-backed
 //! `SettingsManager`, a real SQLite `Store`, a real `Log`, and a fake

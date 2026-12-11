@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The Agent's surface (ADR 0035): GPUI drawer view driven by
+//! The Agent's surface: GPUI drawer view driven by
 //! `agent::AgentController` (with zero Lever IPC or `Model`/entity mutations
 //! during `Render::render`), plus the shell-side effect executor, summon
 //! gesture handler, and control-socket bounds tracker.
@@ -41,7 +41,7 @@ pub(crate) const AGENT_HEADER_HEIGHT: f32 = 52.;
 /// state, the mark, and its Stop.
 pub(super) const MARK_OVERLAY_WIDTH: f32 = 248.;
 
-/// What the summon gesture, Super+Space, does (ADR 0035).
+/// What the summon gesture, Super+Space, does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Gesture {
     /// Bring the surface up, with the keyboard.

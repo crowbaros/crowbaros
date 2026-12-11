@@ -1,5 +1,4 @@
-//! Trusted text shaping and rasterization for Fulcrum's self-rendered asks
-//! (ADR 0054, ADR 0055).
+//! Trusted text shaping and rasterization for Fulcrum's self-rendered asks.
 //!
 //! Uses `cosmic-text` without `fontconfig` (pure Rust: `rustybuzz` + `swash` +
 //! `unicode-bidi` + `unicode-linebreak`) and loads fonts strictly from fixed,
@@ -24,7 +23,7 @@ use crate::{geometry::Rect, image::Image, log};
 pub(crate) const MAX_FONT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Base's CrowbarOS UI and technical fonts, installed `0644 root:root` by
-/// `base/host/image.sh` (ADR 0055).
+/// `base/host/image.sh`.
 const CROWBAROS_FONTS: &[&str] = &[
     "/usr/share/fonts/crowbaros/Manrope-Regular.ttf",
     "/usr/share/fonts/crowbaros/Manrope-SemiBold.ttf",
@@ -304,7 +303,7 @@ pub(crate) fn sanitize_for_ask(raw: &str) -> String {
 }
 
 impl TrustedFonts {
-    /// Loads the system-owned font set (ADR 0055).
+    /// Loads the system-owned font set.
     pub(crate) fn load_system() -> Self {
         let mut db = fontdb::Database::new();
         let mut loaded_paths = Vec::new();

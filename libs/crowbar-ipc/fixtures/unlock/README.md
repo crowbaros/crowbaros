@@ -1,8 +1,7 @@
 # The unlock helper's socket's contract
 
 The shell's lock screen sends the password the person typed to Base's unlock
-helper, `crowbar-unlock`, which checks it and tells the compositor to unlock
-([ADR 0032](../../../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)).
+helper, `crowbar-unlock`, which checks it and tells the compositor to unlock.
 The shell connects, writes one line of JSON, and reads one line back. These
 files are every message of that socket, written once. The types are in
 [`src/unlock.rs`](../../src/unlock.rs).

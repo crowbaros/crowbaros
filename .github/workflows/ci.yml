@@ -1,6 +1,6 @@
 name: CI
 
-# Path filtering runs in `changes` rather than workflow path filters so "CI passed" gate always reports (ADR 0033, ADR 0056).
+# Path filtering runs in `changes` rather than workflow path filters so "CI passed" gate always reports.
 
 on:
   pull_request:
@@ -410,7 +410,7 @@ jobs:
     if: needs.changes.outputs.compositor == 'true'
     uses: ./.github/workflows/compositor.yml
 
-  # Boot checks run only on main/weekly schedules because GitHub runners disallow nested VMs on PRs (ADR 0033, ADR 0056).
+  # Boot checks run only on main/weekly schedules because GitHub runners disallow nested VMs on PRs.
   boot:
     name: Base boots
     needs: changes

@@ -1,6 +1,5 @@
 """Base's Chromium wrapper gives a thread's Chromium a profile of its own and
-the flag that puts a page in its tree, and the person's own neither
-(ADR 0047, ADR 0061)."""
+the flag that puts a page in its tree, and the person's own neither."""
 import os
 from pathlib import Path
 import stat

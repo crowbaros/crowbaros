@@ -1,4 +1,4 @@
-//! Bounded, volatile history for the shell alone (ADR 0039), plus global
+//! Bounded, volatile history for the shell alone, plus global
 //! `Super+Q` primary-selection / clipboard capture for quoting into the Agent.
 
 use crate::{

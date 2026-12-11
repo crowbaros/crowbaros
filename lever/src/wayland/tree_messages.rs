@@ -1,5 +1,5 @@
 //! What Fulcrum and Lever's tree bridge say to each other over
-//! `crowbar_agent_tree_bridge_v1` (ADR 0047, #530).
+//! `crowbar_agent_tree_bridge_v1` (#530).
 
 /// What Fulcrum says of a window it wants a tree for.
 #[derive(Clone, Debug, PartialEq, Eq)]

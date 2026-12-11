@@ -69,7 +69,6 @@ lab/void/compositor_check.py
 
 `compositor_check.py` builds Base's image with `base/void_base.py build
 --lab-account` (which builds Fulcrum from `compositor/`,
-[ADR 0031](../../docs/adr/0031-the-compositor-is-built-in-this-repository-again.md),
 in Base's Void build root), boots a copy under UEFI, stops Base's boot-time
 desktop services, and starts Fulcrum directly on virtual terminal 2 with
 seatd, debug logging, and no systemd. The evidence log names the commit, and
@@ -84,7 +83,7 @@ locks Fulcrum and checks that both requests fail without returning any pixels.
 The run directory holds `grim-output.png` and `grim-region.png`.
 
 The compositor has two kinds of client, and the check connects each the way
-it allows ([ADR 0032](../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)):
+it allows:
 
 - The compositor runs as `crowbar-compositor`, the only member of `_seatd`.
 - `crowbar-shell` connects to the shell's socket and its control channel.
@@ -120,7 +119,7 @@ the person's Chromium gives its window and no controls; that the probe's
 window is refused as having no tree, with the reason; that a click through
 QEMU at the place a tree gives presses the control; that the bridge gives the
 change it makes; and that a read is refused once its share ends and while the
-desktop is locked. Then a thread's Chromium (#545, ADR 0061): that a start
+desktop is locked. Then a thread's Chromium (#545): that a start
 with the person's profile, on a thread's socket, is handed to the person's
 running Chromium and loses the flag; that Base's wrapper, given the thread's
 ID as Lever sets it, starts Chromium as a process of its own with the
@@ -238,8 +237,7 @@ filename and advancing playback position over its IPC socket. The host needs
 `ffmpeg` to generate the media. Both scenarios also run in the full suite.
 
 `desktop_check.py --only portal` boots the same image, unlocks, and runs the
-portal's scenario alone, in place of Base's boot checks and the rest
-([ADR 0041](../../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)).
+portal's scenario alone, in place of Base's boot checks and the rest.
 libadwaita's demo, from the lab-only `libadwaita-demo` package, draws light
 with the portal shut off, then dark through the portal on a dark desktop, and
 turns light and dark again, with no restart, as Light and then Dark are saved
@@ -249,8 +247,7 @@ opens, and returns the file typed into it. Captures of each are in the run's
 directory, as `portal-*.png`.
 
 `desktop_check.py --only launcher` unlocks the same way and runs the
-person's own launcher entry alone
-([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md)).
+person's own launcher entry alone.
 It writes an entry and its SVG icon in the person's home, with the shell
 running, then in Dark and in Light opens the launcher, sees the shell read the
 person's entry, finds the entry's own icon on the first result, and starts it

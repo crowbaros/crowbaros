@@ -1206,7 +1206,7 @@ impl Service {
         ));
         self.captures
             .cancel_for_stop(thread_id, requested_turn, "This turn was stopped.");
-        // Withdraw all pending root asks for the thread across turns on Stop (ADR 0054).
+        // Withdraw all pending root asks for the thread across turns on Stop.
         self.withdraw_root_asks(thread_id, "The person stopped the thread.", log);
         let cancelled_actions =
             self.pending_actions

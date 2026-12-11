@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! The notification link between the person's notification service
-//! (`base/notify`) and the shell (ADR 0041).
+//! (`base/notify`) and the shell.
 //!
 //! The service runs as the person and connects to a socket the shell listens
 //! on. Each end first states version 1 in a frame of its own

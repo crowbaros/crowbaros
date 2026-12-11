@@ -25,7 +25,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Attributes a request to a Lever thread or the person's own program per
-/// ADR 0050, ADR 0054, and `libs/crowbar-actions/README.md` §4:
+/// `libs/crowbar-actions/README.md` §4:
 ///
 /// 1. **Control group first:** a peer in `<cgroup-dir>/threads/<thread_id>` is
 ///    always attributed to that `<thread_id>`, even if `tagged_thread_id` is
@@ -223,9 +223,8 @@ fn take_password_word(act: &AskAct, backend: &dyn Backend, link: &mut CallerLink
 /// through its restart, and never from a password. The person's comes from
 /// their password when they act from a login, a text console or SSH, and
 /// from Fulcrum's ask on the desktop, or from their password when Fulcrum is
-/// not there to ask (ADR 0054). Where it would come from their password,
-/// it comes from YOLO mode instead while its record says it is on
-/// (ADR 0073).
+/// not there to ask. Where it would come from their password,
+/// it comes from YOLO mode instead while its record says it is on.
 fn word_for(
     act: &AskAct,
     op: &str,

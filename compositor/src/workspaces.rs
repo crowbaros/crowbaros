@@ -1,11 +1,11 @@
 //! Workspaces: nine of them, each spanning every output, one showing at a
-//! time (ADR 0020).
+//! time.
 //!
 //! A window belongs to one workspace. A window on a workspace that is not
 //! showing stays quiet while idle: it is not drawn on any display, takes no
 //! input from the person, and its client is told it left every output so it
 //! gets no frame callbacks and stops drawing. When the Agent captures or uses
-//! a shared window on a hidden workspace (ADR 0046), Fulcrum progresses that
+//! a shared window on a hidden workspace, Fulcrum progresses that
 //! workspace off screen, keeping output membership while actively driven and
 //! answering frame callbacks without touching physical displays, while leaving
 //! idle hidden workspaces quiet. A window that held the person's keyboard lets

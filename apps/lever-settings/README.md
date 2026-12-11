@@ -2,7 +2,7 @@
 
 Lever Settings (`crowbaros-lever-settings`, `app_id = "com.crowbaros.LeverSettings"`)
 is the Rust/GPUI window where the person sets up Lever's harness instances, new
-threads, and the Agent's surface ([ADR 0062](../../docs/adr/0062-the-person-sets-up-their-harnesses-in-lever-settings-and-may-have-several-of-one.md)).
+threads, and the Agent's surface.
 
 ## Build and run on Void
 
@@ -60,7 +60,7 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   `~/.local/bin/claude` the `claude-code` recipe puts it, has **Install** in
   place of Sign in. It asks the `vendor-apps show` action where the recipe
   downloads from and names that in a confirm. Once confirmed, it calls the
-  `vendor-apps install` action ([ADR 0065](../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md))
+  `vendor-apps install` action
   on a thread of its own, as the person, with no ask, and shows its latest
   line of output. A failure says what went wrong and switches nothing on.
   A finished install switches the instance on and asks Lever to look at it

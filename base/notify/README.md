@@ -1,8 +1,7 @@
 # The person's notification service
 
 `crowbar-notify` owns `org.freedesktop.Notifications` on the person's session
-bus and passes each notification to the shell, which draws it
-([ADR 0041](../../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)).
+bus and passes each notification to the shell, which draws it.
 It is part of Base.
 
 The bus starts it, as the person and in the apps' environment, the first

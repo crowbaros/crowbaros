@@ -1,4 +1,4 @@
-//! Moving and resizing a window with the pointer (ADR 0020).
+//! Moving and resizing a window with the pointer.
 //!
 //! A grab starts when a client asks, by `xdg_toplevel.move` or `resize`
 //! while a button is held on its window, or when the person holds Super and

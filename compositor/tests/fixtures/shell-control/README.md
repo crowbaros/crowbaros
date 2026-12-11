@@ -1,8 +1,7 @@
 # The shell's control channel's contract
 
 The shell learns of the desktop, and asks Fulcrum to change it, over its
-control channel
-([ADR 0032](../../../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)).
+control channel.
 The shell holds a connection to the socket `--shell-control-socket` names,
 both ends state the version ([`frames/`](../frames/README.md)), and then each
 message is one frame: a request from the shell, which gets one reply, or an

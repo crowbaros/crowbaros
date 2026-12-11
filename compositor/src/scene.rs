@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// The width of the brief accent outline drawn around a captured window or
-/// display on every take (ADR 0044), in logical pixels.
+/// display on every take, in logical pixels.
 pub(crate) const CAPTURE_OUTLINE_WIDTH: i32 = 4;
 /// Inner highlight width drawn inside [`CAPTURE_OUTLINE_WIDTH`] so a capture
 /// outline is unmistakable even on a window that already holds focus.
@@ -34,7 +34,7 @@ pub(crate) const CAPTURE_OUTLINE_INNER_WIDTH: i32 = 2;
 /// High-contrast inner highlight colour for the capture outline ring.
 pub const CAPTURE_OUTLINE_INNER: u32 = 0xfff5_fafc;
 /// Outer accent width of the standing outline drawn inside a window while the
-/// Agent's pointer is at work in it (ADR 0046), in logical pixels.
+/// Agent's pointer is at work in it, in logical pixels.
 pub(crate) const USE_OUTLINE_OUTER_WIDTH: i32 = 2;
 /// Contrast seam width between the outer and inner rings of the standing use
 /// outline, in logical pixels.
@@ -198,7 +198,7 @@ impl State {
                 );
             }
         }
-        // Draw capture outlines above OVERLAY layers and popups so drawers cannot hide active takes (ADR 0047).
+        // Draw capture outlines above OVERLAY layers and popups so drawers cannot hide active takes.
         let mut outline_targets: Vec<crate::model::shares::CaptureOutlineTarget> = self.capture_outline_targets();
         for target in self.open_capture_stream_targets() {
             if !outline_targets.contains(&target) {
@@ -234,7 +234,7 @@ impl State {
                 crate::model::shares::CaptureOutlineTarget::Display(_) => {}
             }
         }
-        // Draw trusted asks last above everything except the human cursor, and exclude them from captures (ADR 0054).
+        // Draw trusted asks last above everything except the human cursor, and exclude them from captures.
         if let Some((scrim_rect, card)) = self.ask_scene_elements(number) {
             elements.push(Element::Scrim {
                 rect: scrim_rect,
@@ -256,7 +256,7 @@ impl State {
 
     /// Whether a layer surface must be omitted from visual captures: the
     /// wallpaper (`BACKGROUND` layer, replaced by the theme's flat canvas
-    /// colour per ADR 0047), the Agent's surface, floating mark overlay, lock
+    /// colour), the Agent's surface, floating mark overlay, lock
     /// screen, global Quote overlays, and any ask cards.
     fn is_capture_excluded_layer(&self, layer: &crate::model::layer::LayerSurface) -> bool {
         layer.layer() == zwlr_layer_shell_v1::layer::BACKGROUND
@@ -308,7 +308,7 @@ impl State {
     /// replacing the wallpaper (`BACKGROUND` layer) with the theme's flat
     /// canvas colour and excluding the Agent's surface (drawer or popped-out
     /// window), the floating mark overlay, any ask cards, active capture
-    /// outlines, and the Agent's pointer (ADR 0047).
+    /// outlines, and the Agent's pointer.
     pub(crate) fn display_capture_scene_native(&self, number: u64, paint_cursors: bool) -> Option<Scene> {
         if self.locked() {
             return None;
@@ -413,7 +413,7 @@ impl State {
     }
 
     /// Offscreen scene for capturing a single non-Agent window (its surface
-    /// tree and mapped popups) at its native pixel resolution (ADR 0047).
+    /// tree and mapped popups) at its native pixel resolution.
     /// Returns the pixel scene and its `scale_120`.
     pub(crate) fn window_capture_scene_native(&self, surface: SurfaceId, paint_cursors: bool) -> Option<(Scene, u32)> {
         if self.capture_held_by_lock(surface) || self.is_agent_window(surface) {

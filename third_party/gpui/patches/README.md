@@ -6,8 +6,7 @@ Every GPUI app of ours and the shell build on one copy of GPUI, made in
 `third_party/gpui/gpui-source` by `packaging/prepare-gpui.py`. It is `gpui-pre`
 0.3.15 from crates.io, the snapshot of Zed's GPUI at zed@a36d485 (November 29,
 2026) that the component library our apps use, `gpui-component` 0.12.0, is
-built on. It has AccessKit, so GPUI can give a window's tree
-([ADR 0047](../../../docs/adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)).
+built on. It has AccessKit, so GPUI can give a window's tree.
 It needs Rust 1.100, which is why Base builds the desktop with a pinned Rust
 ([Base's README](../../../base/README.md)).
 

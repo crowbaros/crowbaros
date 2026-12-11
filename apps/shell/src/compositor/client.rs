@@ -194,7 +194,7 @@ impl CompositorClient {
     }
 
     /// Asks the compositor to give the Agent's surface the keyboard or return
-    /// it to the window that had it (ADR 0035), strictly in call order.
+    /// it to the window that had it, strictly in call order.
     pub(crate) fn agent_keyboard(&self, to_surface: bool) {
         if let Some(tx) = &self.keyboard_tx {
             let _ = tx.send(to_surface);

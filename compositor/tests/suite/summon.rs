@@ -1,5 +1,5 @@
-//! The summon gesture, Super+Space, and the Agent's surface it brings up
-//! (ADR 0035): the shell's drawer, which the shell shows, puts away, and
+//! The summon gesture, Super+Space, and the Agent's surface it brings up: the shell's drawer, which
+//! the shell shows, puts away, and
 //! moves the keyboard to by asking.
 
 use crate::common;

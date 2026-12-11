@@ -1,4 +1,4 @@
-//! YOLO mode's record (ADR 0073): the root helper keeps it and tells
+//! YOLO mode's record: the root helper keeps it and tells
 //! Fulcrum what it says, Fulcrum tells the root helper the person's on and
 //! off, and a timed YOLO mode ends at its deadline.
 

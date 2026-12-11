@@ -1,5 +1,5 @@
 //! A thread's acts as root, behind an ask over the Agent's surface
-//! (ADR 0054, #566).
+//! (#566).
 //!
 //! A thread's tool for an action that needs root, an explicit root command
 //! (`argv` and a working directory, never a shell string), or an ordered
@@ -305,7 +305,7 @@ fn run_root_request(stream: UnixStream, request: &RootRequest, on_running: &mut 
                     output: String::new(),
                 };
             }
-            // Thread root acts never take a password (ADR 0054); return Failed and drop the connection.
+            // Thread root acts never take a password; return Failed and drop the connection.
             Ok(RootReply::Password { .. }) => {
                 return RootOutcome::Failed {
                     message: "The root helper asked for the person's password, which a thread's act never gives. Nothing ran.".into(),

@@ -297,15 +297,14 @@ pub(crate) struct AgentState {
     working_threads: Vec<String>,
     waiting_threads: Vec<String>,
     /// Every wait that outlasts its turn, on every thread, in the order they
-    /// were set (ADR 0052, ADR 0058).
+    /// were set.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     waits: Vec<WaitWire>,
     /// The threads whose asks to act as root wait over the Agent's surface,
     /// from Fulcrum's `asks` event. Fulcrum draws each; the mark shows them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ask_threads: Vec<String>,
-    /// Whether YOLO mode is on, and until when, from Fulcrum's `root` event
-    /// (ADR 0054, ADR 0073).
+    /// Whether YOLO mode is on, and until when, from Fulcrum's `root` event.
     #[serde(default, skip_serializing_if = "YoloMode::is_off")]
     yolo_mode: YoloMode,
     /// The threads that hold a root allowance, from Fulcrum's `root` event.
@@ -712,7 +711,7 @@ impl AgentState {
     /// waits for the person, `Working` while any thread works, and otherwise
     /// the mark of the drawer's own thread.
     fn base_mark(&self) -> Mark {
-        // Fulcrum-held asks wait on the user regardless of Lever state (ADR 0054).
+        // Fulcrum-held asks wait on the user regardless of Lever state.
         if !self.ask_threads.is_empty() {
             return Mark::Waiting;
         }

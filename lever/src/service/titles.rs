@@ -1,7 +1,7 @@
 //! A thread's title and whether the person has looked at the thread.
 //!
 //! The person names a thread, or a Model writes its title in a run of
-//! Lever's own on a harness the person has (ADR 0065): a harness process and
+//! Lever's own on a harness the person has: a harness process and
 //! a session that are no thread's, given one prompt and no tools, and ended
 //! when the answer is in. What that run says never reaches a thread's record.
 

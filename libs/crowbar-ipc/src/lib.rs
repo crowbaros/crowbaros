@@ -2,7 +2,7 @@
 //! Shared local IPC primitives for CrowbarOS:
 //!
 //! - [`cgroup`]: Lever's per-thread control group path contract and
-//!   `/proc/<pid>/cgroup` parser (ADR 0050, ADR 0054).
+//!   `/proc/<pid>/cgroup` parser.
 //! - [`frames`]: 4-byte big-endian length-prefixed JSON framing, incremental
 //!   decoding, version-1 handshakes, and monotonic deadline I/O.
 //! - [`line`]: bounded newline-delimited JSON RPC over Unix stream sockets,
@@ -12,7 +12,7 @@
 //! - [`peer`]: safe `SO_PEERCRED` and `SO_PEERPIDFD` peer lookups.
 //! - [`process`]: when a process started, from `/proc/<pid>/stat`, to tell it
 //!   from a later one with the same ID.
-//! - [`root_helper`]: typed framed wire protocol for Base's root helper (ADR 0054).
+//! - [`root_helper`]: typed framed wire protocol for Base's root helper.
 //! - [`secret`]: a buffer for the person's password that never moves and is
 //!   zeroed when dropped.
 //! - [`secret_service`]: Freedesktop Secret Service D-Bus names shared by

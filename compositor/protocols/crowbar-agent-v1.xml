@@ -24,7 +24,7 @@
   </copyright>
 
   <description summary="CrowbarOS Agent thread sockets, desktop context, and ops">
-    Fulcrum's private Wayland protocol for Lever and Agent threads (ADR 0047).
+    Fulcrum's private Wayland protocol for Lever and Agent threads.
     Lever binds crowbar_agent_manager_v1 on its own Wayland connection to create
     and end a dedicated Wayland socket for each thread and to end turns or
     revoke a thread's shares. Both Lever's connection and a thread's socket are
@@ -58,7 +58,7 @@
     <request name="end_turn">
       <description summary="end a thread's turn">
         Clears turn-scoped (once) use shares and releases active Agent window
-        ownership for thread_id immediately (ADR 0046).
+        ownership for thread_id immediately.
       </description>
       <arg name="thread_id" type="string"/>
     </request>

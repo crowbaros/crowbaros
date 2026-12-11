@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Base's runit services as OS actions (`services list`, `services show`,
-//! `services start`, `services stop`, `services restart`; ADR 0049, ADR 0054).
+//! `services start`, `services stop`, `services restart`).
 //!
 //! `list` and `show` read what Base publishes for Monitor: root's
 //! `crowbar-monitor-status` service writes `sv status` of every enabled

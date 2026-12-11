@@ -253,7 +253,7 @@ impl State {
                 self.raise(surface);
                 false
             }
-            // Protect ongoing typing after `starting_app` by leaving newly mapped windows beneath the active window (ADR 0057).
+            // Protect ongoing typing after `starting_app` by leaving newly mapped windows beneath the active window.
             None if self.holds_keyboard_for_a_starting_app() => {
                 if let Some(typed_in) = self
                     .desktop_keyboard_focus()

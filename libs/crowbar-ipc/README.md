@@ -15,8 +15,7 @@ contracts is not compiled into the process that acts as root (`xtask` checks
 both, [the layers](../../docs/architecture.md)).
 
 - **`cgroup`**: Lever's per-thread Linux control group (cgroup v2) path
-  contract and `/proc/<pid>/cgroup` parser ([ADR 0050](../../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md),
-  [ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)).
+  contract and `/proc/<pid>/cgroup` parser.
   Pins Base's delegated subtree (`/sys/fs/cgroup/crowbar-lever`, hierarchy path
   `/crowbar-lever`), Lever's own leaf (`/crowbar-lever/lever`), and each
   thread's directory (`/crowbar-lever/threads/<thread_id>`). Thread directory
@@ -55,8 +54,7 @@ both, [the layers](../../docs/architecture.md)).
   and the `refusal` reply.
 - **`login`**: Whether a peer came from a login, a text console or SSH, by
   the kernel's login user ID (`peer_login_uid`, `login_uid_from`,
-  `NO_LOGIN_UID`), which the root helper reads to tell an act off the desktop
-  (ADR 0054).
+  `NO_LOGIN_UID`), which the root helper reads to tell an act off the desktop.
 - **`peer`**: Safe `SO_PEERCRED` (`peer_cred`, `peer_uid`), `SO_PEERPIDFD`
   (`peer_pidfd`), and `current_euid` identity lookups.
 - **`process`**: When a process started, in clock ticks since boot, read
@@ -65,7 +63,7 @@ both, [the layers](../../docs/architecture.md)).
   for a later process with the same ID. Lever and the vendor-app installer
   read it here.
 - **`root_helper`**: Strongly typed version-1 framed wire contract for Base's
-  root helper (`/run/crowbar-root-helper/socket`, ADR 0054): `RootRequest`
+  root helper (`/run/crowbar-root-helper/socket`): `RootRequest`
   (`status`, `act`, `batch`), `RootAct` (`action`, `command`), `CallerIdentity`,
   `RootErrorCode`, and `RootReply` (`status`, `running`, `output`, `ok`, `error`); and
   the root helper's frames to Fulcrum, `FulcrumAskRequest` (`ask`, marked
@@ -108,7 +106,7 @@ both, [the layers](../../docs/architecture.md)).
   close-on-exec. It is here, and not in `crowbar-protocol`, because
   `crowbar-helpers` sets the variable.
 - **`unlock`**: The one line of JSON the shell's lock screen writes on the
-  unlock helper's socket and the one line the helper answers (ADR 0032):
+  unlock helper's socket and the one line the helper answers:
   `UnlockRequest`, which the shell writes, `PASSWORD_FIELD`, by which the
   helper lifts the password out of a line it wipes, and `UnlockReply`, which
   the helper writes and the shell reads. Every message is written out once

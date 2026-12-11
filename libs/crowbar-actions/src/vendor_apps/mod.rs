@@ -2,8 +2,7 @@
 //! Vendor app OS actions (`vendor-apps list`, `vendor-apps show`,
 //! `vendor-apps save`, `vendor-apps install`, `vendor-apps remove`,
 //! `vendor-apps update`): their arguments and answers, the recipe a person
-//! or the Agent saves, and the port the actions are carried out through
-//! (ADR 0040, ADR 0042, ADR 0049, ADR 0054).
+//! or the Agent saves, and the port the actions are carried out through.
 //!
 //! Nothing here downloads, checks, or unpacks. The engine that does is the
 //! `crowbar-vendor-apps` crate, which implements [`VendorAppsPort`].

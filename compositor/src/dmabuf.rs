@@ -13,7 +13,7 @@
 //! copies their pixels at each commit. It maps genuine dma-bufs and uses
 //! positioned reads for regular files.
 //!
-//! The table offers it to the shell and to every app (ADR 0032).
+//! The table offers it to the shell and to every app.
 
 use std::{
     borrow::Cow,

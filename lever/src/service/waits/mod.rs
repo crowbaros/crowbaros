@@ -1,4 +1,4 @@
-//! In-turn event gathering and waiting for Lever (ADR 0052, #590).
+//! In-turn event gathering and waiting for Lever (#590).
 //!
 //! Lever's unified `wait` MCP tool lets a thread wait within its turn for:
 //! - `window_opened`: a window visible in the thread's desktop context opens;
@@ -6,7 +6,7 @@
 //! - `window_drawn`: a shared window commits a visual change (also invoked by
 //!   the backwards-compatible shorthand `wait(id, wait_ms?, capture?)`);
 //! - `process_exited`: a non-harness process in the thread's own control group
-//!   (ADR 0050; falling back to its POSIX process group when cgroups are
+//!   (falling back to its POSIX process group when cgroups are
 //!   unavailable) ends, returning its exit code or terminating signal.
 //!
 //! - `service_started` / `service_failed`: a service of Base starts or fails;

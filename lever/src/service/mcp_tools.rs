@@ -657,7 +657,7 @@ impl Service {
                 {
                     return mcp_error(&msg);
                 }
-                // Root-mutating actions gate on an interactive root ask over the Agent's surface (ADR 0054, #566).
+                // Root-mutating actions gate on an interactive root ask over the Agent's surface (#566).
                 if action.needs_root && action.mutates {
                     let args = match arguments {
                         Value::Null => json!({}),

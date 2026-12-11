@@ -1,5 +1,5 @@
 #!/bin/sh
-# Root prepares /run dirs (2750 setgid so surface socket gets crowbar-shell group) before chpst drops to person (ADR 0036).
+# Root prepares /run dirs (2750 setgid so surface socket gets crowbar-shell group) before chpst drops to person.
 set -eu
 exec 2>&1
 PERSON_UID=1003
@@ -9,7 +9,7 @@ PERSON_HOME=$(getent passwd "$PERSON_UID" | cut -d: -f6)
 SHELL_UID=$(id -u crowbar-shell)
 install -d -o "$PERSON" -g "$PERSON" -m 0700 "/run/user/$PERSON_UID"
 install -d -o "$PERSON" -g crowbar-shell -m 2750 /run/crowbar-lever
-# Delegate cgroup subtree and move Lever into a leaf so cgroup v2 lets Lever manage thread cgroups unprivileged (ADR 0050).
+# Delegate cgroup subtree and move Lever into a leaf so cgroup v2 lets Lever manage thread cgroups unprivileged.
 CGROUP_ROOT=/sys/fs/cgroup/crowbar-lever
 if [ -r /sys/fs/cgroup/cgroup.controllers ]; then
   if (

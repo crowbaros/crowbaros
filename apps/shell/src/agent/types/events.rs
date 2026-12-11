@@ -238,7 +238,7 @@ pub(crate) enum AgentEvent {
         working: Vec<String>,
         waiting: Vec<String>,
     },
-    /// Every wait that outlasts its turn (ADR 0052, ADR 0058).
+    /// Every wait that outlasts its turn.
     Waits(Vec<WaitWire>),
     /// One wait changed, or ended.
     WaitChanged {

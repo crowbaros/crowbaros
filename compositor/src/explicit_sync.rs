@@ -14,7 +14,7 @@
 //! release point is signalled at once; one the GPU shows uncopied, when other
 //! content replaces it (see `dmabuf.rs`).
 //!
-//! The table offers it to the shell and to every app (ADR 0032).
+//! The table offers it to the shell and to every app.
 
 use std::{
     borrow::Cow,

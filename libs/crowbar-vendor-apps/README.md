@@ -1,11 +1,6 @@
 # crowbar-vendor-apps
 
-The vendor-app installer engine
-([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md),
-[ADR 0042](../../docs/adr/0042-crowbar-install-takes-a-deb-from-its-vendors-apt-repository.md),
-[ADR 0065](../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md),
-[ADR 0068](../../docs/adr/0068-a-recipe-may-take-a-release-from-its-vendors-release-manifests-checked-by-their-sha-512.md),
-[ADR 0070](../../docs/adr/0070-the-crowbar-command-is-the-one-way-to-install-a-vendor-app-from-a-terminal.md)).
+The vendor-app installer engine.
 It installs a vendor app, one that Void's repositories do not carry, from its
 vendor's own release, as the person and never as root.
 

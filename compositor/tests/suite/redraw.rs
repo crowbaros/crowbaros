@@ -1,5 +1,5 @@
 //! The compositor draws only when something changed. A still desktop draws no
-//! frames and wakes on no timer (ADR 0020). The spike redrew on a timer.
+//! frames and wakes on no timer. The spike redrew on a timer.
 
 use crate::common;
 

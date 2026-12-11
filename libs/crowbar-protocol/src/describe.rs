@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The action catalog `crowbar describe` prints (ADR 0049).
+//! The action catalog `crowbar describe` prints.
 //!
 //! `crowbar-actions` builds a [`CatalogDescription`] and the `crowbar` command
 //! prints it as JSON. Lever runs `crowbar describe` and reads the same types

@@ -1,4 +1,4 @@
-//! Per-thread Linux control group (cgroup v2) lifecycle (ADR 0050).
+//! Per-thread Linux control group (cgroup v2) lifecycle.
 //!
 //! On Base, Lever's runit service prepares `/sys/fs/cgroup/crowbar-lever`
 //! while still root, hands it and its `lever/` leaf to the person's account,

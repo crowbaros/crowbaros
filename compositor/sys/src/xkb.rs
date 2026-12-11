@@ -2,8 +2,8 @@
 //!
 //! The compositor compiles one keymap, shares its text with every client
 //! through a sealed memfd, and keeps the state of the keys and modifiers
-//! itself. ADR 0028 allows this library; Fulcrum binds the few functions it
-//! uses here, and nothing else.
+//! itself. The guard on what Fulcrum links allows this library; Fulcrum binds the
+//! few functions it uses here, and nothing else.
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},

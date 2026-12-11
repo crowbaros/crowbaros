@@ -91,8 +91,7 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   each with its ID, its thread, what it waits on, and how it stands: held,
   came, when a schedule next comes, or once. `crowbar-agent end-wait W` ends
   one. A message sent from a terminal lifts the hold a Stop put on its
-  thread's waits, as one sent from the Agent's surface does
-  ([ADR 0058](../../docs/adr/0058-a-stop-holds-every-wait-until-the-persons-next-message-and-the-waits-are-kept.md)).
+  thread's waits, as one sent from the Agent's surface does.
 
 - **A request waits for the person.** In Ask first, a thread asks before it
   runs a command or edits a file. The request goes to standard error with the

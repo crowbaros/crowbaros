@@ -1,5 +1,5 @@
 //! A thread's title and whether it is unread, through Lever's requests and
-//! events, against `FakeHarness` and real SQLite (ADR 0065).
+//! events, against `FakeHarness` and real SQLite.
 
 use crate::common;
 

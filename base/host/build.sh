@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build Fulcrum and workspace binaries offline in the Void chroot (ADR 0056; tests run in CI).
+# Build Fulcrum and workspace binaries offline in the Void chroot (tests run in CI).
 set -eu
 mount --make-rslave /
 mkdir -p "$B/src" "$B/target" "$B/cargo/registry" "$B/cargo/git" "$B/opt/rust"

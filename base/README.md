@@ -38,8 +38,11 @@ there the GPU has one.
 
 Studio Settings can snapshot the system and stage a writable copy for the
 next boot. Base mounts the same home subvolume before starting services on
-every boot. The private snapshot store and GRUB selection are described in
-[ADR 0045](../docs/adr/0045-base-keeps-home-outside-system-snapshots.md).
+every boot. Home is a permanent subvolume of Base's private store,
+`/.crowbar-store/home`, so a system snapshot holds an empty `/home` and
+excludes the store. A restore makes a writable clone in the store and
+publishes its path in the GRUB selector, `.crowbar-store/selected.cfg`; the
+running system stays until the next boot.
 
 ## Where things go
 
@@ -266,8 +269,7 @@ See the [lab's README](../lab/void/README.md#the-desktop-check).
 
 Base keeps what an agent, running as the person, needs to see what went
 wrong, down to a kernel panic. All of it is in `/var/log`, which is a
-subvolume of Base's private store, `.crowbar-store/log`, as home is
-([ADR 0045](../docs/adr/0045-base-keeps-home-outside-system-snapshots.md)):
+subvolume of Base's private store, `.crowbar-store/log`, as home is:
 system snapshots leave it out, so restoring one after a failure keeps the
 record of the failure, and no snapshot holds on to old logs and cores. On the
 first boot, `crowbar-log-mounts` ([`system/log-mounts`](system/log-mounts))
@@ -322,9 +324,7 @@ it is. Both wait for the person's yes.
 
 ## The desktop's accounts
 
-Three accounts run the desktop, as
-[ADR 0032](../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)
-says. Nothing in the desktop runs as root to start an app.
+Three accounts run the desktop. Nothing in the desktop runs as root to start an app.
 
 - `crowbar-compositor` (UID 1000) owns the seat and is the only `_seatd` member.
   Its service runs the compositor on virtual terminal 2 through `openvt`,
@@ -358,8 +358,7 @@ says. Nothing in the desktop runs as root to start an app.
   `/etc/profile.d/crowbar-session.sh`, and a command over SSH from sshd, so
   such a command is found the same way everywhere. Apps
   may gain privileges, so `sudo` and `su` work from the terminal.
-- Before it serves, the launcher starts the person's session bus
-  ([ADR 0041](../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)),
+- Before it serves, the launcher starts the person's session bus,
   `dbus-daemon --session`, as the person, at `/run/user/1003/bus`, and starts
   it again whenever it exits or stops answering there. Every app it starts, and Lever, gets
   `DBUS_SESSION_BUS_ADDRESS` for it. The bus runs in the apps' environment, so
@@ -369,8 +368,7 @@ says. Nothing in the desktop runs as root to start an app.
   and a command over SSH as the person from sshd, so a console and SSH reach the
   same bus. PipeWire waits briefly for the bus and gets its address too.
 - Beside the session bus, the launcher keeps the person's accessibility bus
-  running ([ADR 0046](../docs/adr/0046-the-agent-uses-a-shared-window-with-a-pointer-of-its-own.md),
-  [ADR 0047](../docs/adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)):
+  running:
   AT-SPI's `at-spi-bus-launcher`, from `at-spi2-core`, which takes
   `org.a11y.Bus` on the session bus and runs a bus at
   `/run/user/1003/at-spi/bus`. It starts it again whenever it ends, as it does
@@ -393,10 +391,9 @@ says. Nothing in the desktop runs as root to start an app.
   launcher entry for Chromium runs: native on Wayland, with no first-run
   page and no prompt to be the default browser. It tells a Chromium a thread
   starts from the person's by `CROWBAR_THREAD_ID`, which Lever sets on each
-  thread's harness and on everything it starts
-  ([ADR 0061](../docs/adr/0061-a-threads-chromium-has-a-profile-of-its-own-kept-until-the-thread-is-deleted.md)).
+  thread's harness and on everything it starts.
   A thread's Chromium gets `--force-renderer-accessibility`, so each page's
-  content is in its tree ([ADR 0047](../docs/adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)),
+  content is in its tree,
   and a profile of the thread's own at
   `~/.local/state/crowbaros/threads/<thread>/chromium`, `0700` and empty of the
   person's sign-ins. Without it, Chromium hands a start to the process already
@@ -444,7 +441,7 @@ says. Nothing in the desktop runs as root to start an app.
   the same `crowbar` commands take the person's password. There, `reboot`
   and `poweroff` in `/usr/local/bin` run Void's own through `sudo`, which
   takes it too.
-- YOLO mode is the one exception ([ADR 0073](../docs/adr/0073-yolo-mode-grants-passwordless-sudo-for-a-time-or-until-turned-off.md)).
+- YOLO mode is the one exception.
   While the person has it on, the root helper keeps
   `/etc/sudoers.d/90-crowbaros-yolo`, root's and `0440`, which gives them
   `sudo` with no password, until the deadline they picked (sudo's own
@@ -462,7 +459,7 @@ says. Nothing in the desktop runs as root to start an app.
   screen takes the person's password at once and sends it to the helper,
   which checks it against the account with UID 1003 in `/etc/shadow` and only
   then tells the compositor to unlock. zzz's suspend hook locks the desktop through the same helper.
-- `crowbar-root-helper` is a root service ([ADR 0054](../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)).
+- `crowbar-root-helper` is a root service.
   It listens on `/run/crowbar-root-helper/socket` in a `0750`
   `root:<person_group>` directory, accepts only the person's UID (`1003`) via
   `SO_PEERCRED` (refusing `crowbar-shell`, root, and every other account),
@@ -484,8 +481,7 @@ says. Nothing in the desktop runs as root to start an app.
   helper writes and removes the rule, and holds a connection open to
   Fulcrum's ask socket so the two agree on YOLO mode.
 - The person's secret store is `gnome-keyring`, with `libsecret` and its
-  `secret-tool`
-  ([ADR 0041](../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)),
+  `secret-tool`,
   so an app keeps a sign-in without writing it in plain text. Its login
   keyring takes the person's password, so they meet no second prompt. Once
   the unlock helper has answered the lock screen, it gives the password that
@@ -511,7 +507,7 @@ gets, so any Wayland app from Void runs as it is. Base's `/etc/xdg/foot/foot.ini
 binds `Control+Print` to `pipe-visible` and `Control+Shift+Print` to
 `pipe-scrollback`, each invoking `/usr/local/bin/crowbar-foot-pipe` (`crowbar-lever foot-pipe`)
 so the Agent can read a shared `foot` window's visible screen or scrollback as
-plain text ([ADR 0046](../docs/adr/0046-the-agent-uses-a-shared-window-with-a-pointer-of-its-own.md)). Apps and the shell share one
+plain text. Apps and the shell share one
 clipboard, and a new window takes the keyboard, as on any desktop. The shell reads saved appearance
 through a read-only request to the launcher, and Studio Settings keeps its
 preferences in the person's home. The compositor has no animations, so Studio
@@ -520,8 +516,7 @@ Settings saves the motion preference and says it has no effect here.
 ## The portal
 
 Apps written for a Linux desktop ask `xdg-desktop-portal` how the desktop
-looks, and ask it for a file picker
-([ADR 0041](../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)).
+looks, and ask it for a file picker.
 Base carries the portal and two backends for it. The person's session bus
 starts each, as the person and in the apps' environment, when an app first
 asks.

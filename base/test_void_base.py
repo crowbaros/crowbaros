@@ -962,7 +962,7 @@ class EveryProgramCargoBuilds(unittest.TestCase):
 
 class NoHarnessOrNode(BuildFixture):
     """Base carries no Pi Durable Harness, no Node.js, and no `crowbar-agent`
-    runit service (ADR 0036). `crowbar-agent` itself is Lever's Rust client."""
+    runit service. `crowbar-agent` itself is Lever's Rust client."""
 
     def test_config_has_no_node_pin_and_no_nodejs_package(self):
         cfg = json.loads((rootfs.HERE / 'config.json').read_text())
@@ -1762,7 +1762,7 @@ class PersonPathChecks(unittest.TestCase):
 
 
 class SessionBusChecks(unittest.TestCase):
-    """The person's session bus, which the launcher starts (ADR 0041)."""
+    """The person's session bus, which the launcher starts."""
 
     UID = image.PERSON_UID
     ADDRESS = f'unix:path=/run/user/{image.PERSON_UID}/bus'
@@ -1958,7 +1958,7 @@ class SessionBusChecks(unittest.TestCase):
 
 class PersonEntriesCheck(unittest.TestCase):
     """The launcher gives the shell the person's own launcher entries and
-    their icons (ADR 0040)."""
+    their icons."""
 
     NAME = "the launcher service gives the shell an entry in the person's home, with its icon, and no one else"
     GOOD = ("shell-entry 1 /home/crowbar/.local/share/applications/crowbar-check.desktop\n"
@@ -2042,7 +2042,7 @@ class PersonEntriesCheck(unittest.TestCase):
 
 
 class PortalChecks(unittest.TestCase):
-    """The portal, its GTK backend, and ours (ADR 0041)."""
+    """The portal, its GTK backend, and ours."""
 
     UID = image.PERSON_UID
     FILE_CHOOSER = "the portal offers apps a file picker from GTK's backend, as the person, and only the portals Base serves"
@@ -2188,7 +2188,7 @@ class PortalChecks(unittest.TestCase):
         self.assertIn('XDG_CURRENT_DESKTOP", "CrowbarOS"',
                       (rootfs.ROOT / 'base/person/src/app_environment.rs').read_text())
 class KeyringChecks(unittest.TestCase):
-    """The person's keyring, which the unlock helper unlocks (ADR 0041)."""
+    """The person's keyring, which the unlock helper unlocks."""
 
     NAMES = [
         'before any unlock, the person has no keyring and an app reads no secret',
@@ -2298,7 +2298,7 @@ class KeyringChecks(unittest.TestCase):
 
 
 class LeverSensitiveEnvBootCheck(unittest.TestCase):
-    """Lever's sensitive environment variables in the person's keyring (ADR 0062, #631)."""
+    """Lever's sensitive environment variables in the person's keyring (#631)."""
 
     NAME = 'Lever keeps sensitive harness env values in the keyring across restart and recovers at unlock'
 
@@ -2359,7 +2359,7 @@ class LeverSensitiveEnvBootCheck(unittest.TestCase):
         self.assertIn('remove-instance', script)
         self.assertNotIn('$(cat "$tmp/secret")', script)
 class NotificationChecks(unittest.TestCase):
-    """The person's notification service and the shell (ADR 0041)."""
+    """The person's notification service and the shell."""
 
     NAME = "an app's notification reaches the shell through the person's notification service"
     UID = image.PERSON_UID
@@ -2468,7 +2468,7 @@ class NotificationChecks(unittest.TestCase):
 
 
 class SudoChecks(unittest.TestCase):
-    """No sudo rule takes no password (ADR 0054, #567): power goes through the
+    """No sudo rule takes no password (#567): power goes through the
     root helper and Fulcrum's ask, and the person's sudo takes their password."""
 
     GOOD_PERSON = (
@@ -2526,7 +2526,7 @@ class SudoChecks(unittest.TestCase):
 
 class YoloBootCleanup(unittest.TestCase):
     """A boot removes a timed YOLO mode's rule before any service starts, and
-    keeps a rule until turned off (ADR 0073)."""
+    keeps a rule until turned off."""
     SCRIPT = rootfs.HERE / 'system/05-crowbar-yolo.sh'
     TIMED = 'crowbar ALL=(ALL:ALL) NOTAFTER=20261209200000Z NOPASSWD: ALL\n'
     UNTIL_OFF = 'crowbar ALL=(ALL:ALL) NOPASSWD: ALL\n'
@@ -2946,7 +2946,7 @@ class SharedVmHelpers(unittest.TestCase):
 
 
 class VendorAppsChecks(unittest.TestCase):
-    """Vendor apps in Base (ADR 0040, ADR 0070): the image ships the `crowbar`
+    """Vendor apps in Base: the image ships the `crowbar`
     command and the recipes, and the boot checks run `crowbar vendor-apps` as
     the person and as root."""
     NAME = 'crowbar vendor-apps installs, lists, and removes a tool as the person, from a stand-in release'
@@ -3082,7 +3082,7 @@ class VendorAppsChecks(unittest.TestCase):
 
 class RootHelperPasswordChecks(unittest.TestCase):
     """Over SSH the person's own act as root takes their password at the
-    terminal (ADR 0054): the boot check drives `crowbar` as the person over
+    terminal: the boot check drives `crowbar` as the person over
     SSH, and reads the root helper's log as root."""
     SSH = "over SSH, the person's act as root takes their password at the terminal, and no ask"
     LOG = "the root helper logs which word let the person's act run, and no password"
@@ -3149,7 +3149,7 @@ class RootHelperPasswordChecks(unittest.TestCase):
 
 
 class AppImageChecks(unittest.TestCase):
-    """An AppImage in Base (ADR 0040): Base names `fuse`, the lab's image
+    """An AppImage in Base: Base names `fuse`, the lab's image
     holds a pinned AppImage runtime, and the boot check runs a small AppImage
     made with it as the person, through FUSE."""
     NAME = 'the person runs an AppImage, its squashfs mounted through FUSE'
@@ -3270,7 +3270,7 @@ class Launch(unittest.TestCase):
 
 
 class CrowbarActionsChecks(unittest.TestCase):
-    """The `crowbar` command in Base (ADR 0049): built from libs/crowbar-actions/cli,
+    """The `crowbar` command in Base: built from libs/crowbar-actions/cli,
     installed at /usr/local/bin/crowbar, and checked by `crowbar describe`."""
 
     NAME = 'crowbar is on PATH and describes its actions'

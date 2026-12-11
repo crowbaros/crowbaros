@@ -25,9 +25,9 @@ pub const LOCALE: &str = "/etc/locale.conf";
 /// - Chromium joins the bus with `ACCESSIBILITY_ENABLED`, and gives its
 ///   window's frame and nothing inside it. It gives its controls and its
 ///   pages only with `--force-renderer-accessibility`, which slows every
-///   page, and which the person's own Chromium is not given (ADR 0047).
+///   page, and which the person's own Chromium is not given.
 ///   Base's Chromium wrapper gives it to a Chromium a thread starts, with a
-///   profile of the thread's own (ADR 0061).
+///   profile of the thread's own.
 /// - AccessKit on Linux (`accesskit_unix`, which GPUI uses) wakes only while
 ///   `org.a11y.Status.IsEnabled` on the session bus is true. Setting
 ///   `IsEnabled` alone leaves `ScreenReaderEnabled` false.

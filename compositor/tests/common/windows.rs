@@ -1,4 +1,4 @@
-//! A real client of `crowbar_windows_v1` (ADR 0057), on the person's actions
+//! A real client of `crowbar_windows_v1`, on the person's actions
 //! socket or on a thread's socket, as the `crowbar` command is.
 #![allow(dead_code, reason = "not all integration binaries use every helper")]
 

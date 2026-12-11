@@ -1,4 +1,4 @@
-//! Active-turn steering and queued-message drain (ADR 0037).
+//! Active-turn steering and queued-message drain.
 
 use super::Service;
 use super::ops::PendingTurnInput;
@@ -53,7 +53,7 @@ impl Service {
         input: PendingTurnInput<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
-        // Queue if the harness cannot steer or a subagent request is waiting (all harnesses, ADR 0037).
+        // Queue if the harness cannot steer or a subagent request is waiting (all harnesses).
         if !self
             .thread_harness(input.thread_id)
             .is_some_and(|h| h.can_steer(session_id))
@@ -311,7 +311,7 @@ impl Service {
     /// `queued`. It goes as its own turn once the turns before it end. Explicit
     /// shares are captured at send time and held in memory (never SQLite) under
     /// the queued item's ID so one-shot grants are consumed immediately and
-    /// remain bound to what the person attached on send (ADR 0044).
+    /// remain bound to what the person attached on send.
     pub(super) fn queue_message(
         &mut self,
         peer_id: u64,

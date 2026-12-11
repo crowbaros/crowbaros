@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! A no at Fulcrum's ask, as the root helper writes it and a caller reads it
-//! back (ADR 0054).
+//! back.
 //!
 //! The root helper answers a no with [`AskRefusal::CODE`] and
 //! [`AskRefusal::message`], and a caller tells it from every other error

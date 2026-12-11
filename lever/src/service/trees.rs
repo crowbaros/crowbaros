@@ -1,4 +1,4 @@
-//! The tree of a window's controls in Lever's service (ADR 0047, #530): the
+//! The tree of a window's controls in Lever's service (#530): the
 //! bridge's traffic with Fulcrum on Lever's own connection, and the tree
 //! tool's read on a thread's socket.
 

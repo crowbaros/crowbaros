@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Checks the CrowbarOS compositor on a TTY in a copy of Base's image.
 
-The compositor, Fulcrum, is built from compositor/ (ADR 0031) by Base's build
+The compositor, Fulcrum, is built from compositor/ by Base's build
 (`base/void_base.py build --lab-account`). The log names the commit, and says
 when the build had changes that were not committed.
 
 Run: lab/void/compositor_check.py
 It builds Base's image, boots an isolated copy under UEFI, stops Base's
 boot-time desktop services, and starts the compositor on virtual terminal 2
-as its own user with debug logging. Clients reach it the two ways it allows
-(ADR 0032): the shell's user connects to the shell's socket and its control
+as its own user with debug logging. Clients reach it the two ways it allows:
+the shell's user connects to the shell's socket and its control
 channel, and every app connects to the apps' socket as the person's account
 (the lab account `crowbar`, UID 1003). The check drives the guest from
 outside: keys and the pointer through QEMU, a second monitor plugged in
@@ -37,12 +37,12 @@ DESKTOP_SERVICES = (
     "crowbar-shell", "crowbar-compositor", "crowbar-launcher",
     "crowbar-unlock", "crowbar-ctrl-alt-del",
 )
-# Per-socket directories restrict traversal to the compositor and that socket's account (ADR 0032).
+# Per-socket directories restrict traversal to the compositor and that socket's account.
 SHELL_SOCKET = "/run/crowbar/compositor-shell/wayland"
 CONTROL_SOCKET = "/run/crowbar/compositor-shell/control"
 APPS_SOCKET = "/run/crowbar-apps/wayland-0"
 AGENT_WAYLAND_SOCKET = "/run/crowbar/compositor-agent/wayland"
-# Placed beside APPS_SOCKET so the person's account can reach it as on Base (ADR 0057).
+# Placed beside APPS_SOCKET so the person's account can reach it as on Base.
 PERSON_ACTIONS_SOCKET = "/run/crowbar-apps/actions"
 ROOT_HELPER_SOCKET = "/run/crowbar/compositor-root-helper/compositor"
 SHELL_DIR, APPS_DIR, AGENT_DIR, ROOT_HELPER_DIR = (
@@ -79,7 +79,7 @@ CAPTURE_AND_AGENT = {
     "crowbar_agent_ops_v1",
     "crowbar_agent_tree_bridge_v1",
     "crowbar_windows_v1",
-    # Thread-only virtual input and wlr window list (ADR 0059); refused to apps and shell.
+    # Thread-only virtual input and wlr window list; refused to apps and shell.
     "zwp_virtual_keyboard_manager_v1",
     "zwlr_virtual_pointer_manager_v1",
     "zwlr_foreign_toplevel_manager_v1",
@@ -375,8 +375,8 @@ def run_checks(ev, built):
                  "; ".join(kept))
 
         ev.log()
-        ev.log("== routes around the compositor that ADR 0014 names: input devices and tracing")
-        # libinput takes any new uinput device, so an account that can open /dev/uinput could type as the person (ADR 0014).
+        ev.log("== routes around the compositor: input devices and tracing")
+        # libinput takes any new uinput device, so an account that can open /dev/uinput could type as the person.
         ev.run("modprobe uinput 2>&1; ls -l /dev/uinput /dev/input/ 2>&1", check=False)
         who = ev.run(f"id {PERSON}", check=False)
         ev.check("the person's account is in neither _seatd nor input",
@@ -679,7 +679,7 @@ def run_checks(ev, built):
                  "key 46 pressed" in keylog and "key 46 released" in keylog)
 
         ev.log()
-        ev.log("== a still desktop draws no frames (ADR 0020)")
+        ev.log("== a still desktop draws no frames")
 
         def drawing():
             text = vm.ssh(f"grep -c 'frame drawn' /tmp/compositor.log; grep ctxt_switches /proc/{pid}/status",
@@ -751,7 +751,7 @@ def run_checks(ev, built):
 
 
 def check_lever_settings_centred(ev, qmp):
-    """Lever Settings opens centred on the display the pointer is on (ADR 0062)."""
+    """Lever Settings opens centred on the display the pointer is on."""
     ev.log()
     ev.log("== Lever Settings opens centred on the display the pointer is on")
     app_id = "com.crowbaros.LeverSettings"
@@ -815,7 +815,7 @@ def run_tree_checks(ev, qmp):
     Lever's bridge from the accessibility bus Base starts, on a thread's
     socket: under a share and not without one, matched to the right window
     of a process with several, with places a click lands at, each change
-    after one, and never while the desktop is locked (ADR 0047, #530)."""
+    after one, and never while the desktop is locked (#530)."""
     vm = ev.vm
 
     def ask_shell_control(payload):
@@ -859,7 +859,7 @@ def run_tree_checks(ev, qmp):
         return None
 
     ev.log()
-    ev.log("== the tree of a shared window's controls, read from the accessibility bus (ADR 0047, #530)")
+    ev.log("== the tree of a shared window's controls, read from the accessibility bus (#530)")
     try:
         ev.run("sv up crowbar-launcher")
         bus_up = wait_for(ev, "the accessibility bus", lambda: vm.ssh(
@@ -1026,7 +1026,7 @@ def run_thread_chromium_checks(ev, tree, ask_shell_control, nodes_of, find, brie
     its window is the thread's, in its Agent's workspace, and the thread
     reads the page in its tree with no share. The person's own Chromium runs
     without the flag before and after, and a start of theirs is never handed
-    to the thread's (ADR 0047, ADR 0061, #545)."""
+    to the thread's (#545)."""
     vm = ev.vm
     ev.log()
     ev.log("== a Chromium a thread starts has its pages in its tree, and the person's has no flag (#545)")
@@ -1124,7 +1124,7 @@ def check_apps_start(ev):
     (`run_thread_apps_start_checks`)."""
     vm = ev.vm
     ev.log()
-    ev.log("== starting the person's app through Base's launcher with crowbar apps start (ADR 0049, #612)")
+    ev.log("== starting the person's app through Base's launcher with crowbar apps start (#612)")
     person_sock = f"/run/user/{PERSON_UID}/crowbar-launcher/socket"
     try:
         ev.run("sv up crowbar-launcher")
@@ -1238,10 +1238,10 @@ def check_window_actions(ev, qmp):
     """Drive the actions on windows and workspaces with the real `crowbar`
     command, as the person and as a thread's process on the person's actions
     socket, and hold a key down on the guest's keyboard to show a thread is
-    refused while the person types (ADR 0057)."""
+    refused while the person types."""
     vm = ev.vm
     ev.log()
-    ev.log("== the actions on windows and workspaces with crowbar windows and workspaces (ADR 0057)")
+    ev.log("== the actions on windows and workspaces with crowbar windows and workspaces")
     as_person = (f"chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON} XDG_RUNTIME_DIR=/run/user/{PERSON_UID} "
                  f"CROWBAR_ACTIONS_SOCKET={PERSON_ACTIONS_SOCKET} /usr/local/bin/crowbar")
     thread_cg = "/sys/fs/cgroup/crowbar-lever/threads/t-windows001"
@@ -1356,7 +1356,7 @@ def format_driver_cmd(payload):
 def run_agent_input_checks(ev, qmp):
     """Drive the person's input through QEMU while Agent ops drive a shared
     window, checking isolation, focus-without-hold, human step-in hold, and
-    Super+Escape global stop with preserved shares (ADR 0046)."""
+    Super+Escape global stop with preserved shares."""
     vm = ev.vm
 
     def ask_shell_control(payload):
@@ -1395,7 +1395,7 @@ def run_agent_input_checks(ev, qmp):
         return json.loads(line)
 
     ev.log()
-    ev.log("== Agent input, human step-in hold, and Super+Escape global stop (ADR 0046)")
+    ev.log("== Agent input, human step-in hold, and Super+Escape global stop")
     ev.run("pkill -f '[c]rowbar-probe' || true; rm -f /tmp/agent-shared.out /tmp/agent-person.out "
            "/tmp/agent-surface.out /tmp/agent-driver.out /tmp/agent-driver.sock")
     try:
@@ -1627,10 +1627,10 @@ def run_agent_input_checks(ev, qmp):
 def run_stream_watch_checks(ev, qmp, ask_shell_control, ask_agent_driver, shared_addr, person_addr):
     """Exercise ext-image-copy-capture-v1 streaming on a thread's socket:
     standing outline and active_streams in Dark and Light, zero frames on a
-    quiet source, and sustained dmabuf/SHM display stream rate (ADR 0047)."""
+    quiet source, and sustained dmabuf/SHM display stream rate."""
     vm = ev.vm
     ev.log()
-    ev.log("== capture streams on a thread socket, standing outline, and stream rate (ADR 0047)")
+    ev.log("== capture streams on a thread socket, standing outline, and stream rate")
 
     # Revoke use_window so the window's baseline capture has no standing use outline.
     ask_shell_control({
@@ -1819,13 +1819,12 @@ def run_agent_workspace_checks(ev, qmp, ask_shell_control, ask_agent_driver, per
     """A window a thread's program opens lives in that thread's Agent's
     workspace: it takes no keyboard of the person's, the thread uses it with
     no share and goes on while the desktop is locked, and the person goes
-    there, and brings it beside their own window and sends it back
-    (ADR 0046, ADR 0053)."""
+    there, and brings it beside their own window and sends it back."""
     from desktop_session import encode_recording
 
     vm = ev.vm
     ev.log()
-    ev.log("== the Agent's workspace: a thread's own windows (ADR 0046, ADR 0053)")
+    ev.log("== the Agent's workspace: a thread's own windows")
     sock_reply = ask_agent_driver({"op": "thread_socket", "thread": "t-work"})
     thread_sock = sock_reply.get("path", "")
     if not thread_sock:
@@ -2018,7 +2017,7 @@ def run_thread_apps_start_checks(ev, qmp, ask_shell_control, ask_agent_driver, p
     Agent's workspace and the person keeps the keyboard. With `for: person` it
     starts the person's app through Base's launcher, on the person's
     workspace, and a window that maps while the person types leaves their
-    keyboard where it is (#612, ADR 0053, ADR 0057)."""
+    keyboard where it is (#612)."""
     vm = ev.vm
     ev.log()
     ev.log("== a thread's crowbar apps start: its Agent's workspace, or the person's with for: person (#612)")

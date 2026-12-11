@@ -1,8 +1,7 @@
 # The limits on the text of a node in a window's tree
 
 Fulcrum holds each window's accessibility tree, and Lever's bridge sends it
-the nodes
-([ADR 0047](../../../../docs/adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md)).
+the nodes.
 Fulcrum takes no node whose name or value is longer than its limit, so Lever
 cuts each to the same limit before it sends.
 

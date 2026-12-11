@@ -1,5 +1,5 @@
 //! Maximized, fullscreen, and snapped windows, and the frame around every
-//! window (ADR 0020).
+//! window.
 
 use crate::common;
 

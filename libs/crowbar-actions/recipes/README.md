@@ -1,10 +1,7 @@
 # Vendor apps and recipes (`crowbar vendor-apps`)
 
 `crowbar vendor-apps` installs a vendor app, one that Void's repositories do
-not carry, from its vendor's own release
-([ADR 0040](../../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md),
-[ADR 0065](../../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md),
-[ADR 0070](../../../docs/adr/0070-the-crowbar-command-is-the-one-way-to-install-a-vendor-app-from-a-terminal.md)).
+not carry, from its vendor's own release.
 The engine lives in [`libs/crowbar-vendor-apps`](../../crowbar-vendor-apps/README.md),
 and the actions' arguments, answers, and recipe model in
 [`libs/crowbar-actions`](../README.md). They are exposed as OS
@@ -170,7 +167,7 @@ pgp = "{version}/manifest.zst.json.sig"
 ```
 
 **Base never bundles Claude Code.** Its licence does not let an OS pass it
-on ([ADR 0036](../../../docs/adr/0036-lever-drives-the-harnesses-a-person-has-and-crowbaros-builds-none.md)).
+on.
 CrowbarOS ships only this recipe, and the recipe downloads Claude Code from
 Anthropic, on the person's machine, when the person runs
 `crowbar vendor-apps install claude-code`.

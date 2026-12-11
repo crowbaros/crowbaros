@@ -25,7 +25,7 @@
 
   <description summary="CrowbarOS actions on windows and workspaces">
     Fulcrum's private Wayland protocol for the actions on windows and
-    workspaces (ADR 0049, ADR 0057). The `crowbar` command speaks it for
+    workspaces. The `crowbar` command speaks it for
     `windows list`, `workspaces show`, `windows move`, `windows focus`, and
     `windows close`. It is offered on each thread's Wayland socket, where a
     call is that thread's, and on the person's actions socket, where a call is

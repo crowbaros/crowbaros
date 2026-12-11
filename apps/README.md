@@ -27,8 +27,7 @@ use the component library, `gpui-component` 0.12, draw its text fields with
 [workflow archive](../docs/archive/fedora-workflow/README.md).
 Portable desktop entries and icons remain beside the source.
 The shell launches desktop entries, and the launcher service starts each as
-the person's account, as on any desktop
-([ADR 0032](../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)).
+the person's account, as on any desktop.
 
 The [Void desktop smoke command](../lab/void/README.md#the-desktop-check)
 builds Base's image with the compositor, shell, Files, Editor, Viewer, and Studio Settings, and

@@ -12,7 +12,7 @@ impl State {
     /// Records the person pressing a key or pointer button in an app window:
     /// stops any in-flight Agent paced input or wait on that app process
     /// immediately, releases Agent ownership there while keeping shares intact,
-    /// and holds further Agent input until the quiet period elapses (ADR 0046).
+    /// and holds further Agent input until the quiet period elapses.
     /// `input` is `None` for a drop at the end of the person's drag, which
     /// holds as a press does.
     pub(crate) fn note_human_window_press(&mut self, surface: SurfaceId, input: Option<HumanInput>) {
@@ -52,7 +52,7 @@ impl State {
     }
 
     /// Holds all Agent input across every thread and window immediately while
-    /// preserving active shares and allowances (ADR 0046).
+    /// preserving active shares and allowances.
     pub(crate) fn stop_all_agent_input(&mut self) {
         let was_stopped = self.agent_input.set_stopped(true);
         self.refuse_thread_asks("stopped");
@@ -324,7 +324,7 @@ impl State {
             .collect();
         affected_hidden.sort_unstable();
         affected_hidden.dedup();
-        // Threads keep working in their own windows while locked (ADR 0046); all other windows are held.
+        // Threads keep working in their own windows while locked; all other windows are held.
         let owned: std::collections::HashSet<(String, SurfaceId)> = self
             .windows
             .iter()

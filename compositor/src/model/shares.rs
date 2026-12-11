@@ -83,7 +83,7 @@ pub(crate) enum ShareScope {
     Allowance,
 }
 
-/// What a transient capture outline highlights on screen (ADR 0044).
+/// What a transient capture outline highlights on screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CaptureOutlineTarget {
     Window(SurfaceId),
@@ -271,7 +271,7 @@ impl Shares {
     }
 
     /// Checks whether `thread` may capture `target` (window or display) on a
-    /// thread's Wayland socket (ADR 0047). Accepts YOLO mode, a live capture
+    /// thread's Wayland socket. Accepts YOLO mode, a live capture
     /// Allowance or any matching one-shot capture Share, or a live use Share
     /// for the same window or its display (on the workspace where `use_display`
     /// was granted).

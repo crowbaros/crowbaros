@@ -108,8 +108,7 @@ impl LaterWaits {
             .collect()
     }
 
-    /// A Stop holds the waits of the thread it stops, or of every thread
-    /// (ADR 0058).
+    /// A Stop holds the waits of the thread it stops, or of every thread.
     pub(in super::super) fn hold_for_stop(
         &mut self,
         store: &Store,

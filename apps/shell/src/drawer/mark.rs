@@ -130,7 +130,7 @@ pub(crate) fn render_mark_pill(mark: agent::Mark, highlight: bool, p: theme::Pal
     }
 }
 
-/// What the mark shows of root beside its state (ADR 0054). YOLO mode is a
+/// What the mark shows of root beside its state. YOLO mode is a
 /// filled amber `YOLO ✕` that turns it off in one click; a thread's root
 /// allowance is a quiet amber-ringed `Root`, turned off in its thread.
 pub(crate) fn render_root_sign(

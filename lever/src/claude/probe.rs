@@ -1,5 +1,5 @@
 //! Short-lived Claude Code `initialize` probe for sign-in identity and
-//! version verification (ADR 0064).
+//! version verification.
 
 use super::format::{parse_account_auth, sanitize_account_label};
 use super::protocol::initialize_request;

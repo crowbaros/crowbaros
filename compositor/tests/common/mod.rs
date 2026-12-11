@@ -1,7 +1,7 @@
 //! Runs the compositor inside the test process, on a thread of its own, and
 //! hands out real client connections to it.
 //!
-//! Clients connect the two ways the compositor allows (ADR 0032): to the
+//! Clients connect the two ways the compositor allows: to the
 //! shell's socket, or to the apps' socket. There is no other way in to give
 //! a test.
 #![allow(dead_code, reason = "not all integration binaries use every helper")]
@@ -185,7 +185,7 @@ impl Compositor {
         self.dir.join("agent-wl")
     }
 
-    /// Path of the person's actions socket (ADR 0057).
+    /// Path of the person's actions socket.
     pub(crate) fn person_actions_socket(&self) -> PathBuf {
         self.dir.join("actions")
     }

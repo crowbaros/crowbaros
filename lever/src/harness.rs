@@ -1,4 +1,4 @@
-//! Protocol-agnostic Harness port and domain types (ADR 0036).
+//! Protocol-agnostic Harness port and domain types.
 //!
 //! Every harness adapter (ACP in `acp/`, Claude Code in `claude/`, and the
 //! tests' in-memory fakes) implements [`Harness`] behind this contract, and is
@@ -99,7 +99,7 @@ impl std::fmt::Display for HarnessSpawnError {
 /// Structured declaration of what a running harness adapter supports.
 ///
 /// Adapters declare these honestly after initialization so Lever offers the
-/// person what the harness can do and no more (ADR 0036).
+/// person what the harness can do and no more.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HarnessCapabilities {
     /// Whether the harness offers mode switching.
@@ -494,7 +494,7 @@ pub trait Harness {
     fn has_pending_events(&self) -> bool {
         false
     }
-    /// Who is signed in on this harness session, if the harness reports it (ADR 0064).
+    /// Who is signed in on this harness session, if the harness reports it.
     fn signed_in_as(&self) -> Option<&str> {
         None
     }
@@ -620,7 +620,7 @@ pub trait Harness {
     fn remember_subagent_ids(&mut self, thread_id: &str, ids: Vec<String>);
 }
 
-/// When Lever asks a Model to write a new thread's first title (ADR 0065).
+/// When Lever asks a Model to write a new thread's first title.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FirstTitleTiming {
     /// The harness writes its own session titles; Lever does not ask.

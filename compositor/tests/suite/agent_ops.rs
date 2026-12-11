@@ -1,5 +1,5 @@
 //! Native Wayland protocol tests for `crowbar_agent_context_v1` and
-//! `crowbar_agent_ops_v1` (ADR 0047, #540):
+//! `crowbar_agent_ops_v1` (#540):
 //!
 //! - desktop context snapshot + incremental change batches on Lever's socket
 //!   and on a thread's socket (excluding the Agent's surface);

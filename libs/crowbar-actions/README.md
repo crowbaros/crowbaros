@@ -1,8 +1,7 @@
 # `crowbar-actions` and the `crowbar` command
 
 The library of CrowbarOS OS actions and the `crowbar` command that exposes them
-at a terminal, at a console, over SSH, and to Lever's tool server
-([ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)).
+at a terminal, at a console, over SSH, and to Lever's tool server.
 
 ## Decisions settled by the first slice (#552)
 
@@ -136,7 +135,7 @@ conventions:
      alone, to `~/.cache/crowbaros/cores/<name>`, through Base's root helper
      behind Fulcrum's ask (`crowbar diagnostics core <name>`; see
      [Diagnostics](#diagnostics) below).
-   - Window and workspace actions ([ADR 0057](../../docs/adr/0057-arranging-the-persons-windows-needs-no-share-and-never-moves-the-keyboard-while-they-type.md)),
+   - Window and workspace actions,
      each one request on Fulcrum's `crowbar_windows_v1` (see
      [Windows and workspaces](#windows-and-workspaces) below):
      - `windows list` (`mutates: false`, `needs_root: false`) — each window's
@@ -221,7 +220,7 @@ conventions:
      - `5`: `permission-denied`
      - `6`: `corrupt-state`
      - `1`: `io-error` / `internal`
-4. **Thread identity contract for Lever and the root helper ([ADR 0050](../../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md), [ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)).**
+4. **Thread identity contract for Lever and the root helper.**
    Whenever Lever runs `crowbar <thing> <act> --json --input -` for a thread's
    (or subagent's) MCP tool call, and whenever Lever spawns a thread's harness
    process:
@@ -260,8 +259,7 @@ conventions:
 
 An act as root raises Fulcrum's ask on the desktop. At a text console or
 over SSH, or with Fulcrum away, Base's root helper takes the person's password
-instead, as `sudo` does ([ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md),
-[the root helper's README](../../base/helpers/README.md#the-root-helper-crowbar-root-helper)).
+instead, as `sudo` does ([the root helper's README](../../base/helpers/README.md#the-root-helper-crowbar-root-helper)).
 It sends a `password` reply with the exact act, and the caller answers with one
 password frame.
 
@@ -408,10 +406,9 @@ whoever calls it, and its `for` input says whose app it is:
   of its own so the app outlives the call, and in the thread's control group,
   where Lever ran `crowbar`. The app's windows open in the thread's Agent's
   workspace, where the thread uses them with no share, and never take the
-  person's keyboard ([ADR 0053](../../docs/adr/0053-an-agents-workspace-needs-no-display.md)).
+  person's keyboard.
   The app outlives the thread's harness going idle. Deleting the thread, or a
-  stop Lever has to force, ends it, as it ends anything else the thread runs
-  ([ADR 0050](../../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md)). Its output goes to `/var/log/crowbar-apps.log`,
+  stop Lever has to force, ends it, as it ends anything else the thread runs. Its output goes to `/var/log/crowbar-apps.log`,
   as the person's apps' does, and `gio`'s own line there is the error's message
   when the launch fails. A thread with no socket of its own starts nothing
   (`unavailable`). The answer has `"for": "agent"`.
@@ -431,8 +428,7 @@ whoever calls it, and its `for` input says whose app it is:
 own socket, and starts nothing if Fulcrum does not answer (`unavailable`).
 For a while after, a window of the person's apps that opens while the person
 types does not take their keyboard: it opens beneath the window their keys
-go to and wants attention ([ADR 0057](../../docs/adr/0057-arranging-the-persons-windows-needs-no-share-and-never-moves-the-keyboard-while-they-type.md);
-[Fulcrum's README](../../compositor/README.md) says for how long). Once the
+go to and wants attention ([Fulcrum's README](../../compositor/README.md) says for how long). Once the
 person has stopped typing, it takes the keyboard as any new window does. This
 covers the person's app a thread starts for them, and a thread's start that an
 app hands to a copy of itself the person already runs.
@@ -441,7 +437,7 @@ app hands to a copy of itself the person already runs.
 (`DBusActivatable=true`), or that passes a second start to a copy already
 running, opens its window where that copy runs, whatever socket the thread's
 `gio` had. Base's own apps do neither. A thread's Chromium has a profile of its
-own for this reason ([ADR 0061](../../docs/adr/0061-a-threads-chromium-has-a-profile-of-its-own-kept-until-the-thread-is-deleted.md)).
+own for this reason.
 
 ## Windows and workspaces
 
@@ -505,18 +501,13 @@ became of the window: `{"window": "0x...", "closed": true}` when it went, or
 watched it for up to one and a half seconds, with `"dialog": "0x..."` when its
 app opened a dialog for it.
 
-The shell keeps its control channel for its bar and the person's keys
-(ADR 0057), so no surface moves onto these actions. The parity rule for them
+The shell keeps its control channel for its bar and the person's keys, so no surface moves onto these actions. The parity rule for them
 holds that no desktop surface speaks `crowbar_windows_v1` or the person's
 actions socket with code of its own.
 
 ## Vendor apps
 
-Vendor app recipes ([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md),
-[ADR 0042](../../docs/adr/0042-crowbar-install-takes-a-deb-from-its-vendors-apt-repository.md),
-[ADR 0065](../../docs/adr/0065-vendor-app-recipes-become-actions-and-may-declare-root-acts-behind-the-ask.md),
-[ADR 0068](../../docs/adr/0068-a-recipe-may-take-a-release-from-its-vendors-release-manifests-checked-by-their-sha-512.md),
-[ADR 0070](../../docs/adr/0070-the-crowbar-command-is-the-one-way-to-install-a-vendor-app-from-a-terminal.md))
+Vendor app recipes
 are in two crates. This one holds what makes a vendor app an action, in
 `src/vendor_apps/`: the six actions' arguments and answers, the recipe model
 and its checks (`recipe/`), and `VendorAppsPort`, the port the actions are
@@ -567,7 +558,7 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 ## Parity rules (extending for new pages and apps)
 
 The parity rules in [`xtask/src/parity.rs`](../../xtask/src/parity.rs)
-enforce [ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)
+hold every act to one name, which the person and the Agent both call,
 across every app and Base's launcher: the `src` directory of each `apps/*`
 member of the root workspace, read from the root `Cargo.toml`, and
 `base/launcher/src`. A new app is scanned from the day it joins the

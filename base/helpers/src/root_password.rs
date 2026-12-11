@@ -1,5 +1,5 @@
 //! The person's password, for their own act as root off the desktop
-//! (ADR 0054, README "Off the desktop").
+//! (README "Off the desktop").
 //!
 //! When the person's own act comes from a login, a text console or SSH, or
 //! when Fulcrum is not there to ask, the root helper takes the person's

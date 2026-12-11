@@ -228,7 +228,7 @@ impl State {
             return;
         }
 
-        // Pace frames after the first until the source changes and one output refresh elapses (ADR 0047).
+        // Pace frames after the first until the source changes and one output refresh elapses.
         if has_captured_first {
             let changed = self
                 .captures

@@ -170,7 +170,7 @@ pub(super) fn matches_wildcard(input: &str, pattern: &str) -> bool {
 /// non-root mutating Lever MCP tools (`crowbar_*`, `crowbar_make_project`, and
 /// generated OS actions with `mutates && !needs_root`), and allows read-only
 /// tools, Fulcrum-guarded share/input tools, and `needs_root` OS actions
-/// (which Fulcrum guards via the root helper per ADR 0054) by default, except
+/// (which Fulcrum guards via the root helper) by default, except
 /// where the person's own rules say otherwise. Concrete tool keys are emitted
 /// after `crowbar_*` so explicit rules and per-tool defaults take precedence
 /// over `crowbar_*`.
@@ -191,7 +191,7 @@ fn ask_first_permission_for_with_actions(
     permission.insert(every_tool.clone(), rules_for(documents, agent_name, &every_tool));
     let make_project = prefixed_tool_name(crate::mcp::TOOL_MAKE_PROJECT);
     permission.insert(make_project.clone(), rules_for(documents, agent_name, &make_project));
-    // Durable waits let the Agent schedule future work, so the thread mode gates them (ADR 0052).
+    // Durable waits let the Agent schedule future work, so the thread mode gates them.
     let set_wait = prefixed_tool_name(crate::mcp::TOOL_SET_WAIT);
     permission.insert(set_wait.clone(), rules_for(documents, agent_name, &set_wait));
     for &tool in crate::mcp::AUTO_ALLOWED_BUILTIN_TOOLS {
@@ -200,7 +200,7 @@ fn ask_first_permission_for_with_actions(
     }
     for action in actions {
         let key = prefixed_tool_name(&action.tool_name);
-        // Root actions auto-allow (Fulcrum asks per ADR 0049/0054); non-root mutating actions follow thread mode.
+        // Root actions auto-allow (Fulcrum asks); non-root mutating actions follow thread mode.
         let rules = if action.mutates && !action.needs_root {
             rules_for(documents, agent_name, &key)
         } else {

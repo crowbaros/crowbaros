@@ -2,7 +2,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::event_loop::TimerId;
 
-/// How long the person turns YOLO mode on for (ADR 0073).
+/// How long the person turns YOLO mode on for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum YoloDuration {
     FifteenMinutes,
@@ -104,8 +104,7 @@ pub(crate) enum Recorded {
 }
 
 /// YOLO mode, the root helper's connection that keeps its record, and the
-/// words of the person's, or of its deadline, the keeper has yet to answer
-/// (ADR 0073).
+/// words of the person's, or of its deadline, the keeper has yet to answer.
 #[derive(Default)]
 pub(crate) struct YoloMode {
     state: Yolo,

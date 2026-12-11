@@ -1,4 +1,4 @@
-"""The portal (ADR 0041): an app that asks it draws as the desktop looks, and
+"""The portal: an app that asks it draws as the desktop looks, and
 follows a change made in Studio Settings with no restart, and a file picker
 asked for through it opens and returns the chosen file.
 

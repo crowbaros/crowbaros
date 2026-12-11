@@ -1,4 +1,4 @@
-//! The compositor opens every descriptor close-on-exec (ADR 0016), so that
+//! The compositor opens every descriptor close-on-exec, so that
 //! nothing a process starts could inherit a connection, a listener, or the
 //! seat. The compositor itself starts no process at all.
 //!

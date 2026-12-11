@@ -1,4 +1,4 @@
-"""The person's own launcher entry (ADR 0040): written in their home, it is in
+"""The person's own launcher entry: written in their home, it is in
 the launcher with its own icon, in Dark and in Light, with no restart of the
 shell, and it starts from there.
 

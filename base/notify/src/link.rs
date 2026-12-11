@@ -1,4 +1,4 @@
-//! The service's link to the shell (ADR 0041). The shell listens on a socket
+//! The service's link to the shell. The shell listens on a socket
 //! that only the person's account and the shell's own may reach; the service connects, states
 //! version 1, and sends each notification as a frame. The shell answers when
 //! a card goes away. When the shell is not there, the service tries again,

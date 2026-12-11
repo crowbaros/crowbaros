@@ -1,5 +1,5 @@
 //! Copy and paste and drag and drop work between the shell and every app,
-//! as on any desktop (ADR 0032).
+//! as on any desktop.
 
 use crate::common;
 

@@ -8,7 +8,7 @@
 //! `CAP_AUDIT_CONTROL` changes it once set. Base's desktop never logs in: its
 //! services start from runit, and apps from the launcher, so a process on the
 //! desktop has none. The root helper takes a person's act from a caller with
-//! one as an act off the desktop (ADR 0054).
+//! one as an act off the desktop.
 //!
 //! A process with none may set its own, which only marks it as off the
 //! desktop: that costs it the person's password, and gains it nothing.

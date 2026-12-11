@@ -50,7 +50,7 @@ These hold for every change ([the plan](docs/PLAN.md)):
 | --- | --- |
 | The commands under the README's [Build and test](README.md#build-and-test) | Every change to code. CI runs them too |
 | `cargo run -p fulcrum-codegen` | A change to `protocols/`. Commit what it writes |
-| `lab/void/compositor_check.py`, from the repository's root | When the person you work for asks; no pull request waits on it ([ADR 0067](../docs/adr/0067-the-lab-checks-run-when-the-person-asks-and-gate-no-pull-request.md)). Attach the evidence log it writes |
+| `lab/void/compositor_check.py`, from the repository's root | When the person you work for asks; no pull request waits on it. Attach the evidence log it writes |
 
 A bug fix comes with a test that fails without the fix. Every client is
 offered a new protocol global unless `src/policy.rs` refuses it. Refusing one
@@ -59,9 +59,8 @@ refused it, and the matching list in `lab/void/compositor_check.py`.
 
 ## Reaching Base
 
-A compositor change reaches Base when its pull request merges
-([ADR 0031](../docs/adr/0031-the-compositor-is-built-in-this-repository-again.md)).
+A compositor change reaches Base when its pull request merges.
 Until November 18, 2026, Fulcrum was its own repository and Base built a pinned
-commit ([ADR 0027](../docs/adr/0027-the-compositor-is-built-in-its-own-repository.md)).
+commit.
 That repository, `crowbaros/fulcrum`, is archived; its pull requests stay
 readable there.

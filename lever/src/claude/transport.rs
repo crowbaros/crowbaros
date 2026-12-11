@@ -1,5 +1,5 @@
 //! Non-blocking stdio NDJSON transport, env hygiene, and private `0600` MCP
-//! config management for Claude Code (ADR 0064).
+//! config management for Claude Code.
 
 use crate::cgroup;
 use crate::harness::HarnessSpawnError;

@@ -1,7 +1,7 @@
 //! Globals and the registry.
 //!
 //! A global is advertised to a client, and can be bound by it, only if the
-//! policy table offers its interface to that client's identity (ADR 0020).
+//! policy table offers its interface to that client's identity.
 //! A client that binds a global it was not offered, by guessing its number,
 //! gets the same protocol error as for a number that was never used: it
 //! learns nothing about what exists. Global numbers are never reused.
@@ -41,7 +41,7 @@ use crate::{
 };
 
 impl State {
-    /// The globals of ADR 0020's table that every compositor has. Each is
+    /// The globals that every compositor has. Each is
     /// advertised now so that what a client is offered can be checked. Their
     /// requests are carried out as Milestones 1 and 2 build them; until then
     /// a request on one is a protocol error.

@@ -3168,7 +3168,7 @@ struct ShareFulcrumState {
     /// Map of (thread_id, window_id) -> ("once" | "allowance") for window use access.
     use_grants: std::collections::HashMap<(String, String), String>,
     /// Map of window_id -> thread_id for windows a thread's program opened, which
-    /// that thread sees and uses with no share, locked or not (ADR 0046, #533).
+    /// that thread sees and uses with no share, locked or not (#533).
     owned: std::collections::HashMap<String, String>,
     /// Optional forced error `(code, message)` returned on the next `input_*` op.
     forced_input_error: Option<(String, String)>,

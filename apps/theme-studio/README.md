@@ -29,8 +29,7 @@ custom configurations can include `foot/theme.ini` or import `colors.css`.
 
 The window and the headless commands apply a theme and cycle its background
 through `crowbar_actions::appearance::apply_theme` and `cycle_background`,
-the functions Base's launcher calls for the shell's theme switcher
-([ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)).
+the functions Base's launcher calls for the shell's theme switcher.
 Theme Studio hands them the directories of its own theme store, so they write
 where it lists and saves.
 
@@ -64,4 +63,4 @@ crowbaros-theme-studio --apply-theme ocean
 A build with `--no-default-features` supports the same commands without GPUI.
 Image decoding and persistence run as the person. The shell receives bounded
 pixels and palette metadata through Base's launcher service and never opens
-a personal background path ([ADR 0038](../../docs/adr/0038-the-shell-applies-the-desktops-theme.md)).
+a personal background path.

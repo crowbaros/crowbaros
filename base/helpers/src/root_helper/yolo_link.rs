@@ -1,4 +1,4 @@
-//! The root helper's link to Fulcrum for YOLO mode (ADR 0073).
+//! The root helper's link to Fulcrum for YOLO mode.
 //!
 //! The root helper holds one connection open to Fulcrum's ask socket. It
 //! sends the record as a `yolo` request when it connects, and once in answer

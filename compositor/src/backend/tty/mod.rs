@@ -22,7 +22,7 @@
 //! Where the display has a cursor plane, the compositor's own pointer image
 //! goes on it, above the frame, so that moving the pointer only moves the
 //! plane and redraws no frame. A client's cursor surface is still drawn with
-//! the frame, so that it covers no frame (ADR 0020), as is an image larger
+//! the frame, so that it covers no frame, as is an image larger
 //! than the plane takes. A display that refuses the plane has the pointer
 //! drawn with the frame from then on.
 //!

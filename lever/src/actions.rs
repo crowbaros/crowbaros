@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Dynamic OS action tool discovery and invocation from `crowbar describe` (ADR 0049).
+//! Dynamic OS action tool discovery and invocation from `crowbar describe`.
 //!
 //! Lever writes no OS action tools by hand. At startup, and whenever the
 //! `crowbar` binary changes on disk, [`ActionCatalog`] runs `crowbar describe`,
@@ -484,7 +484,7 @@ impl ActionCatalog {
 
     /// Invokes one discovered OS action via `crowbar <thing> <act> --json --input -`
     /// on behalf of `thread_id`, setting [`ENV_THREAD_ID`] and placing the child
-    /// into `cgroup_dir` when available so the root helper (ADR 0054) attributes
+    /// into `cgroup_dir` when available so the root helper attributes
     /// the act to that thread, and setting [`ENV_WAYLAND_DISPLAY`] to the
     /// thread's own Fulcrum socket when there is one, so an action that reaches
     /// Fulcrum does so as that thread. With no socket, the child has no

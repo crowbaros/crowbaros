@@ -1,5 +1,5 @@
 //! The standard virtual keyboard and virtual pointer, and the wlr list of
-//! windows, on a thread's Wayland socket (#541, ADR 0059): who is offered
+//! windows, on a thread's Wayland socket (#541): who is offered
 //! them, how their events drive the thread's Agent's pointer, and each rule
 //! that drops an event.
 

@@ -2,7 +2,7 @@
 //! Bluetooth (`bluez`), display backlight (`/sys/class/backlight`), and the
 //! machine's power acts (`power restart`, `power off`, `power sleep`), which
 //! go to Base's root helper as the person and wait for the person's yes at
-//! Fulcrum's ask (ADR 0054). Every subprocess call and power act goes through
+//! Fulcrum's ask. Every subprocess call and power act goes through
 //! `CommandRunner` and every backlight read/write goes through
 //! `backlight_root`.
 

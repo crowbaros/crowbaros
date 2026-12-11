@@ -683,7 +683,7 @@ impl Service {
             !self
                 .instance_config(instance_id)
                 .is_some_and(|inst| !inst.sensitive_env.is_empty() && self.instance_status(inst).keyring_locked),
-            "must never start discovery for a keyring-locked instance (ADR 0062)"
+            "must never start discovery for a keyring-locked instance"
         );
         if let Some(runner) = self
             .discovery

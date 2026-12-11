@@ -1,5 +1,5 @@
 //! Lever's core service controller: owns the SQLite thread store, per-thread
-//! harness processes and control groups (ADR 0050), active turns across
+//! harness processes and control groups, active turns across
 //! concurrent threads, discovery, catalog caching, and Lever's wire messages.
 
 mod action_worker;
@@ -101,8 +101,7 @@ pub enum HarnessKey {
     /// `efforts`, `commands`) and deleting sessions of idle threads, scoped
     /// to one harness instance ID.
     Probe(String),
-    /// A process that writes one thread's title and is no thread's
-    /// (ADR 0065). It is never among the service's harness slots.
+    /// A process that writes one thread's title and is no thread's. It is never among the service's harness slots.
     Title(u64),
 }
 
@@ -140,7 +139,7 @@ pub struct Service {
     next_harness_gen: u64,
     cgroups: CgroupManager,
     /// Where a thread's own files are kept, one directory a thread, such as
-    /// the profile of a Chromium it starts (ADR 0061). Lever removes a
+    /// the profile of a Chromium it starts. Lever removes a
     /// thread's directory when the thread is deleted.
     thread_files: Option<PathBuf>,
     idle_timeout: Duration,
@@ -159,11 +158,11 @@ pub struct Service {
     share_request_timeout: Duration,
     /// Serialized in-flight `foot` terminal read and bounded wait queue (#529).
     terminal_reads: terminal::TerminalReadTracker,
-    /// In-turn event gathering and active `wait` tool calls (ADR 0052, #590).
+    /// In-turn event gathering and active `wait` tool calls (#590).
     waits: waits::WaitCoordinator,
-    /// Waits that outlast their turn, and schedules (ADR 0052, ADR 0058, #592).
+    /// Waits that outlast their turn, and schedules (#592).
     later: later::LaterWaits,
-    /// A thread's acts as root waiting on the person's ask (ADR 0054, #566).
+    /// A thread's acts as root waiting on the person's ask (#566).
     root_asks: root_asks::RootAskCoordinator,
     /// Non-blocking worker invocations for non-root OS actions (`crowbar`), so
     /// long-running actions (downloads or recipes waiting on a Fulcrum ask)
@@ -171,7 +170,7 @@ pub struct Service {
     pending_actions: PendingActions,
     /// Lever's bridge from the accessibility bus to Fulcrum's trees (#530).
     trees: trees::TreeBridgeState,
-    /// The runs that write threads' titles (ADR 0065).
+    /// The runs that write threads' titles.
     titles: titles::TitleCoordinator,
 }
 
@@ -890,7 +889,7 @@ impl Service {
 /// Whether a message's sender counts as a thread's, not the person's: it is
 /// in a thread's control group, or it is not the process that connected any
 /// more (it is gone, or its ID is another's now), and so cannot be told from
-/// a thread's. Such a sender lifts no hold (ADR 0058).
+/// a thread's. Such a sender lifts no hold.
 fn sender_is_a_thread(
     started_at_connect: Option<u64>,
     started_now: Option<u64>,

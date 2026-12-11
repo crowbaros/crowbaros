@@ -8,7 +8,7 @@ use fulcrum_wire::protocol::wayland::wl_shm;
 pub(crate) const MAX_CAPTURE_EDGE: u32 = 1920;
 /// Lossless PNG byte budget (512 KiB). Captures at or below this size are
 /// always sent as lossless PNG; captures still over this budget after balanced
-/// PNG compression are sent as lossy JPEG (ADR 0047, #538).
+/// PNG compression are sent as lossy JPEG (#538).
 pub(crate) const CAPTURE_LOSSLESS_BUDGET_BYTES: usize = 512 * 1024;
 /// Lossy JPEG quality (0-100) used when a capture exceeds [`CAPTURE_LOSSLESS_BUDGET_BYTES`].
 pub(crate) const CAPTURE_JPEG_QUALITY: u8 = 80;

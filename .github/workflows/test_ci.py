@@ -590,7 +590,7 @@ class Changes(unittest.TestCase):
         self.assertIn("hashFiles('base/config.json', 'Cargo.lock', 'compositor/Cargo.lock')", text)
 
     def test_a_pull_request_never_boots(self):
-        # Base boots only on main and weekly schedules (ADR 0056).
+        # Base boots only on main and weekly schedules.
         self.assertIn("    name: Base boots\n    needs: changes\n"
                       "    if: github.event_name != 'pull_request' && needs.changes.outputs.boot == 'true'\n",
                       WORKFLOW.read_text())

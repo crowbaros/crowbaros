@@ -1,5 +1,5 @@
 //! Wire protocol constructors and parsers for Claude Code's bidirectional
-//! `stream-json` NDJSON stdio protocol (ADR 0064).
+//! `stream-json` NDJSON stdio protocol.
 
 use crate::harness::{PromptDocument, PromptImage};
 use serde_json::{Map, Value, json};

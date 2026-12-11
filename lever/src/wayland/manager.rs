@@ -168,7 +168,7 @@ impl ContextCache {
         }
     }
 
-    /// Mirrors Fulcrum's `preferred_scale` / `outputs_for_surface` rules in 120ths (including ADR 0046).
+    /// Mirrors Fulcrum's `preferred_scale` / `outputs_for_surface` rules in 120ths.
     pub(super) fn window_scale_120(&self, window_id: &str) -> u32 {
         let Some(window) = self.windows.get(window_id) else {
             return SCALE_ONE;

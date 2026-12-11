@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! An app's notifications, drawn by the shell (ADR 0041).
+//! An app's notifications, drawn by the shell.
 //!
 //! The person's notification service (`base/notify`) owns the notification
 //! name on their session bus and connects to a socket here that only the

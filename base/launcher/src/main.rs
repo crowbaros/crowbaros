@@ -4,23 +4,23 @@
 //! runit starts it as root. It binds the shell's socket in a directory root
 //! owns, so no app can take the socket's place, and then becomes the person's
 //! account, with its groups, before it reads a request. Every app it starts
-//! runs as the person, with their home, at the compositor's socket for apps
-//! (ADR 0032), outside any Lever thread's control group (ADR 0050), as an app
+//! runs as the person, with their home, at the compositor's socket for apps, outside any Lever
+//! thread's control group, as an app
 //! would on any desktop. On the shell's socket it takes requests only from the
 //! shell's user ID: launching apps, read-only preferences and bounded
 //! wallpaper pixels from fixed filenames, the person's launcher entries with
-//! drawn icons (ADR 0040), and quick controls (audio, Wi-Fi, Bluetooth,
+//! drawn icons, and quick controls (audio, Wi-Fi, Bluetooth,
 //! backlight, themes, power). On a second socket inside the person's private
 //! runtime directory (`/run/user/<uid>/crowbar-launcher/socket`), it takes
 //! two requests from the person's user ID alone: `launch` (with optional file
-//! or link arguments), so `crowbar apps start` (ADR 0049) starts apps as the
+//! or link arguments), so `crowbar apps start` starts apps as the
 //! person's apps from a terminal, console, SSH, or Lever thread tool call,
 //! and `save_drawer_place`, so Lever Settings saves where the Agent's surface
 //! shows through the launcher, which alone writes that file.
 //!
-//! Before it serves, it starts the person's session bus (ADR 0041), and it
+//! Before it serves, it starts the person's session bus, and it
 //! keeps it running. Beside it, it keeps the person's accessibility bus
-//! running (ADR 0046, ADR 0047).
+//! running.
 
 mod accessibility_bus;
 mod app;

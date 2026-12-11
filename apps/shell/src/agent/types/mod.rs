@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Domain types, wire message representations, and pure formatting helpers
-//! for Lever's surface socket (ADR 0036).
+//! for Lever's surface socket.
 
 #[cfg(test)]
 pub(crate) use crowbar_protocol::lever::DesktopDisplay;

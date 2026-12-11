@@ -16,7 +16,7 @@ pub(crate) struct Window {
     /// The size a resize asks of it.
     pub requested: Option<(i32, i32)>,
     /// It opened without the keyboard, and has not had it since: the bar
-    /// shows that it wants attention (ADR 0020).
+    /// shows that it wants attention.
     pub attention: bool,
     /// The thread whose program opened it on that thread's Wayland socket,
     /// or none for the person's window (`agent_workspaces.rs`).

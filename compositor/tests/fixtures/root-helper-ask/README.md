@@ -1,8 +1,7 @@
 # The root helper's ask channel's contract
 
 Before the root helper acts as root, it asks Fulcrum, and Fulcrum draws the
-ask and sends back the person's answer
-([ADR 0054](../../../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)).
+ask and sends back the person's answer.
 The root helper connects to the socket `--root-helper-socket` names, both ends
 state version 2 ([`frames/`](../frames/README.md)), and then each message is
 one frame. These files are every message of that channel, written once.
@@ -19,13 +18,13 @@ between the two where an op has more than one.
 | `ask`, a batch | [`ask.batch.request.json`](ask.batch.request.json) | The ask for an ordered list of acts the person's own program asked for, behind one yes |
 | `update` | [`update.request.json`](update.request.json), [`update.reply.json`](update.reply.json) | Changes the act of the person's ask above while it is open. The root helper does not send it yet |
 | `cancel` | [`cancel.request.json`](cancel.request.json), [`cancel.reply.json`](cancel.reply.json) | Ends the person's ask above while it is open |
-| `yolo`, timed | [`yolo.timed.request.json`](yolo.timed.request.json), [`yolo.reply.json`](yolo.reply.json) | YOLO mode's record says it is on until `until`, a Unix time in whole seconds ([ADR 0073](../../../../docs/adr/0073-yolo-mode-grants-passwordless-sudo-for-a-time-or-until-turned-off.md)) |
+| `yolo`, timed | [`yolo.timed.request.json`](yolo.timed.request.json), [`yolo.reply.json`](yolo.reply.json) | YOLO mode's record says it is on until `until`, a Unix time in whole seconds |
 | `yolo`, until off | [`yolo.until-off.request.json`](yolo.until-off.request.json), [`yolo.reply.json`](yolo.reply.json) | YOLO mode's record says it is on until it is turned off |
 | `yolo`, off | [`yolo.off.request.json`](yolo.off.request.json), [`yolo.reply.json`](yolo.reply.json) | YOLO mode's record says it is off |
 | A refusal | [`error.reply.json`](error.reply.json) | What Fulcrum answers to a request it cannot carry out: here, a `cancel` for an ask that is not open. A peer reads `reply` and that `message` is text. The text is Fulcrum's to word |
 
 An ask's `act` is the words the card shows, which the root helper writes and
-Fulcrum draws in fixed slots ([ADR 0074](../../../../docs/adr/0074-the-root-helper-sends-an-act-in-its-own-words-and-every-ask-says-what-it-is.md)).
+Fulcrum draws in fixed slots.
 One act is an object with a `title`, a `sentence` when it has one, and its
 `rows`. A row is a `label`, its `value`, and `machine`, which says whether
 the value is machine text, set in monospace, or words. A batch is an object

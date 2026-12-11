@@ -1,4 +1,4 @@
-//! The person's holds on the Agent's hands (ADR 0046): the app processes
+//! The person's holds on the Agent's hands: the app processes
 //! the person has stepped in to with a key or a button, the quiet period
 //! that follows their last one there, and the `hold` events that tell each
 //! thread's socket of it.

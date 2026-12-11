@@ -1,4 +1,4 @@
-//! The tree of a window's controls (ADR 0047, #530).
+//! The tree of a window's controls (#530).
 //!
 //! Fulcrum keeps a tree for each window the Agent may see and some thread
 //! has asked to read, tied to the window's surface and bounded in size: each

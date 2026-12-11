@@ -1,10 +1,9 @@
-//! Fulcrum's self-rendered, unthemed asks and the root helper's socket
-//! (ADR 0054, ADR 0055).
+//! Fulcrum's self-rendered, unthemed asks and the root helper's socket.
 //!
 //! The root helper connects to `--root-helper-socket`, checked with
 //! `SO_PEERCRED` against `--root-helper-uid` (0 in Base). It sends the exact
 //! act it will run in its own words: a title, a sentence, and rows of label
-//! and value (ADR 0074). Fulcrum draws each in a fixed slot itself, above
+//! and value. Fulcrum draws each in a fixed slot itself, above
 //! every surface on the active display, using root-owned system fonts
 //! (`text.rs`), never trusting any client buffer or user font, and echoes
 //! the act with its answer.
@@ -48,9 +47,9 @@ mod render;
 mod socket;
 
 /// Protocol version spoken on the root helper's ask socket: version 2
-/// carries each act in its words (ADR 0074).
+/// carries each act in its words.
 pub const VERSION: u32 = 2;
-/// Minimum unchanged, uncovered display time before a real yes counts (ADR 0054).
+/// Minimum unchanged, uncovered display time before a real yes counts.
 pub const ASK_DWELL: Duration = Duration::from_millis(500);
 /// Visual progress repaint interval while the half-second wait is running.
 const ASK_PROGRESS_TICK: Duration = Duration::from_millis(50);

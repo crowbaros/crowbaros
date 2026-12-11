@@ -1,6 +1,6 @@
 //! The unlock helper, `crowbar-unlock`.
 //!
-//! It is the compositor's unlock authority (ADR 0032): the compositor listens
+//! It is the compositor's unlock authority: the compositor listens
 //! for it at a socket of its own, checked against root's user ID, and once it
 //! does, the shell's word no longer unlocks.
 //!
@@ -11,7 +11,7 @@
 //! one is heard, one at a time.
 //!
 //! Once it has answered the shell, the password that matched unlocks the
-//! person's keyring, their secret store (ADR 0041), and is cleared. That runs
+//! person's keyring, their secret store, and is cleared. That runs
 //! on a thread of its own, one at a time, so a slow keyring never keeps the
 //! helper from answering the next unlock. A keyring that stays locked is
 //! logged, and leaves the desktop unlocked. Locking the desktop leaves the

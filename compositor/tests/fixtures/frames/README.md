@@ -1,7 +1,6 @@
 # The framing's contract
 
-Every channel of Fulcrum's own carries its messages in frames
-([ADR 0035](../../../../docs/adr/0035-fulcrum-draws-every-ask-and-holds-what-the-agent-may-take.md)):
+Every channel of Fulcrum's own carries its messages in frames:
 the shell's control channel, the unlock authority's, and the root helper's
 ask channel. A frame is its message's length in bytes, as four bytes with the
 most significant first, and then the message, which is JSON in UTF-8. Nothing

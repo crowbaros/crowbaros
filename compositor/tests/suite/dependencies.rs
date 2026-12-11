@@ -1,4 +1,4 @@
-//! The guard on what Fulcrum is built from (ADR 0028 in CrowbarOS).
+//! The guard on what Fulcrum is built from.
 //!
 //! Fulcrum depends on no crate from the Smithay organization. This reads
 //! `Cargo.lock`, which names every crate the build can use, and fails on any
@@ -66,7 +66,7 @@ fn no_crate_from_the_smithay_organization_is_used() {
 
 /// Fulcrum passes raw clipboard bytes to Lever over pipe descriptors and
 /// captures into client-provided SHM buffers, so it must never link a PNG
-/// decoder or encoder (ADR 0047, #540).
+/// decoder or encoder (#540).
 const BANNED_IMAGE_CRATES: &[&str] = &["png", "fdeflate", "flate2", "image"];
 
 #[test]

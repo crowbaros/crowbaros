@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! YOLO mode's switch in the bar, and the popover of how long to turn it on
-//! for (ADR 0054, ADR 0073).
+//! for.
 
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 

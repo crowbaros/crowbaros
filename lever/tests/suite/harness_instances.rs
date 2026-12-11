@@ -1,6 +1,6 @@
 //! End-to-end subprocess tests for Lever's harness instances settings file,
 //! live watching, probing, multi-instance concurrency, refusals, and restart
-//! persistence (ADR 0062 / issue #628).
+//! persistence (issue #628).
 
 use crate::common;
 

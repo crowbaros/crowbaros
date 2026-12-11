@@ -175,7 +175,7 @@ pub fn contains_base64_png_payload(text: &str) -> bool {
 }
 
 /// Redacts an act detail at the SQLite persistence boundary if it contains a
-/// raw base64 PNG or JPEG image payload (ADR 0044: SQLite never stores image payloads).
+/// raw base64 PNG or JPEG image payload (SQLite never stores image payloads).
 pub(super) fn sanitize_act_detail_for_storage(detail: Option<&str>) -> Option<String> {
     detail.filter(|d| !contains_base64_png_payload(d)).map(str::to_string)
 }
@@ -605,7 +605,7 @@ impl Store {
     }
 
     /// Reads the last harness instance, Model, and effort picked by the person
-    /// (persisted across Lever restarts, ADR 0062).
+    /// (persisted across Lever restarts).
     pub fn last_pick(&self) -> Result<LastPick, String> {
         let value: Option<String> = self
             .conn

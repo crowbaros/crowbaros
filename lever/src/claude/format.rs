@@ -1,5 +1,5 @@
 //! Normalization and formatting between Claude Code `stream-json` frames
-//! and Lever's harness-agnostic domain model (ADR 0064).
+//! and Lever's harness-agnostic domain model.
 
 use crate::actions::ActionPermission;
 use crate::harness::{EffortOption, HarnessCommand, ModelCatalog, ModelOption};
