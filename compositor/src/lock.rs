@@ -90,10 +90,10 @@ impl State {
         self.queue_redraw_all();
     }
 
-    /// A layer surface was shown. While the session is locked, the lock
-    /// screen has the keyboard once it is shown, and the log says so.
+    /// A layer surface was shown. A lock screen shown while the session is
+    /// locked, and given the keyboard, says so in the log.
     pub(crate) fn lock_layer_shown(&self, surface: SurfaceId) {
-        if self.locked() && self.is_lock_screen(surface) {
+        if self.locked() && self.is_lock_screen(surface) && self.seat.keyboard_focus() == Some(surface) {
             log::info!("lock screen shown");
         }
     }
