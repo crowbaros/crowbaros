@@ -470,6 +470,7 @@ class Checks(unittest.TestCase):
 
     def test_the_person_pings(self):
         ok = self.checks['the person pings without root']
+        self.assertEqual(next(c[3] for c in boot_checks.CHECKS if c[0] == 'the person pings without root'), 'person')
         self.assertTrue(ok('ping-rc 0\n'))
         self.assertFalse(ok('ping-rc 2\n'))
         self.assertFalse(ok(''))

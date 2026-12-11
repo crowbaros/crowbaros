@@ -1447,7 +1447,7 @@ def debugging_tools_installed(out):
 
 
 def common_commands_installed(out):
-    """Whether every command most Linux users expect is a program on the
+    """Whether every command most people expect on Linux is a program on the
     person's PATH, and not only a shell keyword such as bash's `time`."""
     found = {line.split()[1] for line in out.splitlines()
              if line.startswith("found ") and len(line.split()) == 3 and line.split()[2].startswith("/")}
@@ -2137,7 +2137,7 @@ CHECKS = [
      f"for c in {' '.join(COMMON_COMMANDS)}; do p=$(type -P \"$c\") && echo \"found $c $p\"; done; true",
      lambda out: common_commands_installed(out), "person"),
     ("the person pings without root",
-     "ping -c 1 -W 2 127.0.0.1 >/dev/null 2>&1; echo \"ping-rc $?\"",
+     "ping -c 1 -W 2 127.0.0.1 >/dev/null; echo \"ping-rc $?\"",
      lambda out: only(labelled(out), "ping-rc") == "0", "person"),
     ("Base has its agent CLI tools and wires git to gh",
      f"for c in {' '.join(AGENT_CLI_TOOLS)}; do command -v \"$c\" >/dev/null && echo \"found $c\"; done; "
