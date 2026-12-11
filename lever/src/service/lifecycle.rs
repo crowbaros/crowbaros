@@ -405,6 +405,7 @@ impl Service {
                 continue;
             }
             let thread_key = HarnessKey::Thread(thread.to_string());
+            self.kill_departures_of(&thread_key, log);
             let harness_key = if self.harnesses.instance_of(&thread_key) == Some(dispatch_instance.as_str()) {
                 thread_key
             } else {

@@ -192,6 +192,7 @@ mod tests {
         assert!(departing.deadline() > now);
         let (ending, took) = run_out(departing);
         assert_eq!(ending, Ending::Killed);
+        assert!(took >= CLOSE_PATIENCE + TERM_PATIENCE, "took {took:?}");
         assert!(took < Duration::from_secs(2), "took {took:?}");
     }
 

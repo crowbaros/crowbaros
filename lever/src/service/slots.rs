@@ -567,6 +567,9 @@ impl Service {
         pre_resolved: Option<HarnessConfig>,
         log: &mut Log,
     ) -> Result<(), String> {
+        if key.thread_id().is_some() {
+            self.finish_departures(Some(&key), log);
+        }
         if self.harnesses.holds(&key) {
             if self.harnesses.instance_of(&key) != Some(instance_id) {
                 self.stop_harness_slot(&key, "to switch harness instance", log);
@@ -578,9 +581,9 @@ impl Service {
             } else {
                 return Ok(());
             }
-        }
-        if key.thread_id().is_some() {
-            self.finish_departures(Some(&key), log);
+            if key.thread_id().is_some() {
+                self.finish_departures(Some(&key), log);
+            }
         }
         let cfg = match pre_resolved {
             Some(cfg) => cfg,
@@ -770,7 +773,7 @@ impl Service {
 
     /// Kills the stopped harnesses of `key` that have yet to end, as their
     /// slot is ended with every process under it.
-    fn kill_departures_of(&mut self, key: &HarnessKey, log: &mut Log) {
+    pub(super) fn kill_departures_of(&mut self, key: &HarnessKey, log: &mut Log) {
         self.harnesses.gather_departing();
         for d in self.harnesses.take_departures_of(key) {
             let who = self.harness_label(key, Some(&d.instance_id), Some(d.process.pid()));
