@@ -10,6 +10,7 @@ const MISS_STEP_NS: u64 = 1_000_000;
 const DECAY_STEP_NS: u64 = 250_000;
 const DECAY_EVERY_GOOD_FLIPS: u32 = 30;
 const MAX_PHASE_AGE_NS: u64 = 2_000_000_000;
+const ZERO_SEQ_CONFIRM_FLIPS: u32 = 3;
 
 /// Where an output is in drawing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,6 +35,12 @@ pub(crate) struct ScheduledDraw {
     margin_ns: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FlipPacingOutcome {
+    Kept,
+    Disarmed(Option<TimerId>),
+}
+
 #[derive(Clone, Copy, Debug)]
 struct InFlightFlip {
     target_blank_ns: u64,
@@ -45,6 +52,10 @@ struct InFlightFlip {
 #[derive(Default)]
 struct OutputPacing {
     last_flip_ns: Option<u64>,
+    prev_flip_ns: Option<u64>,
+    pacing_confirmed: bool,
+    zero_seq_paced_flips: u32,
+    pending_flip_submitted_ns: Option<u64>,
     draw_samples: VecDeque<u64>,
     margin_floor_ns: u64,
     good_flips: u32,
@@ -80,6 +91,9 @@ impl OutputPacing {
     }
 
     fn plan_deadline(&mut self, period_ns: u64, now_ns: u64) -> Option<(u64, ScheduledDraw)> {
+        if !self.pacing_confirmed {
+            return None;
+        }
         let last_flip_ns = self.last_flip_ns?;
         if self.immediate_next {
             self.immediate_next = false;
@@ -102,13 +116,20 @@ impl OutputPacing {
         ))
     }
 
-    fn record_flip_submitted(&mut self, draw_ns: u64, deferred: Option<ScheduledDraw>, rendered_frame: bool) {
+    fn record_flip_submitted(
+        &mut self,
+        draw_ns: u64,
+        submitted_ns: u64,
+        deferred: Option<ScheduledDraw>,
+        rendered_frame: bool,
+    ) {
         if rendered_frame {
             if self.draw_samples.len() >= DRAW_SAMPLE_WINDOW {
                 self.draw_samples.pop_front();
             }
             self.draw_samples.push_back(draw_ns);
         }
+        self.pending_flip_submitted_ns = Some(submitted_ns);
         self.in_flight = deferred.map(|scheduled| InFlightFlip {
             target_blank_ns: scheduled.target_blank_ns,
             margin_ns: scheduled.margin_ns,
@@ -117,7 +138,49 @@ impl OutputPacing {
         });
     }
 
-    fn record_flip_completed(&mut self, flip_ns: u64, period_ns: u64) {
+    fn record_flip_completed(&mut self, flip_ns: u64, period_ns: u64, has_sequence: bool) -> FlipPacingOutcome {
+        let submitted_ns = self.pending_flip_submitted_ns.take();
+        let prev_flip_ns = self.prev_flip_ns.replace(flip_ns);
+        if has_sequence {
+            self.pacing_confirmed = true;
+            self.zero_seq_paced_flips = 0;
+            self.apply_confirmed_flip(flip_ns, period_ns);
+            return FlipPacingOutcome::Kept;
+        }
+        let half_period = period_ns / 2;
+        let Some(prev) = prev_flip_ns else {
+            if self.pacing_confirmed {
+                self.apply_confirmed_flip(flip_ns, period_ns);
+            } else {
+                self.zero_seq_paced_flips = 0;
+            }
+            return FlipPacingOutcome::Kept;
+        };
+        if flip_ns <= prev || flip_ns - prev < half_period {
+            return self.disarm_pacing();
+        }
+        let dt = flip_ns - prev;
+        if self.pacing_confirmed {
+            self.apply_confirmed_flip(flip_ns, period_ns);
+            return FlipPacingOutcome::Kept;
+        }
+        let min_paced_dt = period_ns.saturating_sub(period_ns / 4);
+        let max_paced_dt = period_ns.saturating_add(period_ns / 4);
+        let waited_for_blank =
+            submitted_ns.is_some_and(|submitted| flip_ns > submitted && flip_ns - submitted >= half_period);
+        if (min_paced_dt..=max_paced_dt).contains(&dt) && waited_for_blank {
+            self.zero_seq_paced_flips = self.zero_seq_paced_flips.saturating_add(1);
+            if self.zero_seq_paced_flips >= ZERO_SEQ_CONFIRM_FLIPS {
+                self.pacing_confirmed = true;
+                self.apply_confirmed_flip(flip_ns, period_ns);
+            }
+        } else {
+            self.zero_seq_paced_flips = 0;
+        }
+        FlipPacingOutcome::Kept
+    }
+
+    fn apply_confirmed_flip(&mut self, flip_ns: u64, period_ns: u64) {
         self.last_flip_ns = Some(flip_ns);
         let Some(in_flight) = self.in_flight.take() else {
             return;
@@ -140,6 +203,17 @@ impl OutputPacing {
                 self.margin_floor_ns = self.margin_floor_ns.saturating_sub(DECAY_STEP_NS);
             }
         }
+    }
+
+    fn disarm_pacing(&mut self) -> FlipPacingOutcome {
+        self.pacing_confirmed = false;
+        self.zero_seq_paced_flips = 0;
+        self.last_flip_ns = None;
+        self.in_flight = None;
+        self.scheduled = None;
+        self.queued = None;
+        self.immediate_next = false;
+        FlipPacingOutcome::Disarmed(self.deadline_timer.take().map(|(_, id)| id))
     }
 }
 
@@ -316,20 +390,32 @@ impl Redraws {
         &mut self,
         output: u64,
         draw_ns: u64,
+        submitted_ns: u64,
         deferred: Option<ScheduledDraw>,
         rendered_frame: bool,
     ) {
         self.pacing
             .entry(output)
             .or_default()
-            .record_flip_submitted(draw_ns, deferred, rendered_frame);
+            .record_flip_submitted(draw_ns, submitted_ns, deferred, rendered_frame);
     }
 
-    pub(crate) fn record_flip_completed(&mut self, output: u64, flip_ns: u64, period_ns: u64) {
+    #[cfg(test)]
+    pub(crate) fn set_pending_flip_submitted_for_test(&mut self, output: u64, submitted_ns: u64) {
+        self.pacing.entry(output).or_default().pending_flip_submitted_ns = Some(submitted_ns);
+    }
+
+    pub(crate) fn record_flip_completed(
+        &mut self,
+        output: u64,
+        flip_ns: u64,
+        period_ns: u64,
+        has_sequence: bool,
+    ) -> FlipPacingOutcome {
         self.pacing
             .entry(output)
             .or_default()
-            .record_flip_completed(flip_ns, period_ns);
+            .record_flip_completed(flip_ns, period_ns, has_sequence)
     }
 
     pub(crate) fn clear_pacing(&mut self, output: u64, suppress_in_flight_draw: Option<u64>) -> Option<TimerId> {
@@ -361,6 +447,9 @@ impl Redraws {
     pub(crate) fn clear_pacing_phase(&mut self, output: u64) -> Option<TimerId> {
         let entry = self.pacing.get_mut(&output)?;
         entry.last_flip_ns = None;
+        entry.prev_flip_ns = None;
+        entry.zero_seq_paced_flips = 0;
+        entry.pending_flip_submitted_ns = None;
         entry.in_flight = None;
         entry.scheduled = None;
         entry.queued = None;
@@ -533,21 +622,21 @@ mod tests {
         assert_eq!(pacing.margin_ns(PERIOD_60HZ_NS), Some(INITIAL_MARGIN_NS));
 
         for _ in 0..19 {
-            pacing.record_flip_submitted(1_200_000, None, true);
+            pacing.record_flip_submitted(1_200_000, 0, None, true);
         }
-        pacing.record_flip_submitted(4_000_000, None, true);
+        pacing.record_flip_submitted(4_000_000, 0, None, true);
         assert_eq!(pacing.margin_ns(PERIOD_60HZ_NS), Some(1_200_000 + SAFETY_ALLOWANCE_NS));
 
         let mut mixed = OutputPacing::default();
         for _ in 0..18 {
-            mixed.record_flip_submitted(1_200_000, None, true);
+            mixed.record_flip_submitted(1_200_000, 0, None, true);
         }
-        mixed.record_flip_submitted(4_000_000, None, true);
-        mixed.record_flip_submitted(4_000_000, None, true);
+        mixed.record_flip_submitted(4_000_000, 0, None, true);
+        mixed.record_flip_submitted(4_000_000, 0, None, true);
         assert_eq!(mixed.margin_ns(PERIOD_60HZ_NS), Some(4_000_000 + SAFETY_ALLOWANCE_NS));
 
         let mut fast = OutputPacing::default();
-        fast.record_flip_submitted(50_000, None, true);
+        fast.record_flip_submitted(50_000, 0, None, true);
         assert_eq!(fast.margin_ns(PERIOD_60HZ_NS), Some(50_000 + SAFETY_ALLOWANCE_NS));
     }
 
@@ -555,15 +644,15 @@ mod tests {
     fn sustained_draw_cost_above_half_period_draws_immediately() {
         let mut pacing = OutputPacing::default();
         let t0 = 1_000_000_000u64;
-        pacing.record_flip_completed(t0, PERIOD_240HZ_NS);
+        pacing.record_flip_completed(t0, PERIOD_240HZ_NS, true);
         for _ in 0..10 {
-            pacing.record_flip_submitted(2_500_000, None, true);
+            pacing.record_flip_submitted(2_500_000, t0, None, true);
         }
         assert_eq!(pacing.margin_ns(PERIOD_240HZ_NS), None);
         assert!(pacing.plan_deadline(PERIOD_240HZ_NS, t0 + 100_000).is_none());
 
         for _ in 0..DRAW_SAMPLE_WINDOW {
-            pacing.record_flip_submitted(500_000, None, true);
+            pacing.record_flip_submitted(500_000, t0, None, true);
         }
         assert_eq!(pacing.margin_ns(PERIOD_240HZ_NS), Some(1_500_000));
         assert!(pacing.plan_deadline(PERIOD_240HZ_NS, t0 + 100_000).is_some());
@@ -573,19 +662,20 @@ mod tests {
     fn cursor_only_flips_do_not_shrink_margin_or_decay_floor() {
         let mut pacing = OutputPacing::default();
         let mut t = 1_000_000_000u64;
-        pacing.record_flip_completed(t, PERIOD_60HZ_NS);
+        pacing.record_flip_completed(t, PERIOD_60HZ_NS, true);
         for _ in 0..10 {
             let margin_ns = pacing.margin_ns(PERIOD_60HZ_NS).unwrap();
             t += PERIOD_60HZ_NS;
             pacing.record_flip_submitted(
                 3_000_000,
+                t - margin_ns,
                 Some(ScheduledDraw {
                     target_blank_ns: t,
                     margin_ns,
                 }),
                 true,
             );
-            pacing.record_flip_completed(t, PERIOD_60HZ_NS);
+            pacing.record_flip_completed(t, PERIOD_60HZ_NS, true);
         }
         assert_eq!(pacing.margin_ns(PERIOD_60HZ_NS), Some(4_000_000));
 
@@ -593,6 +683,7 @@ mod tests {
         t += PERIOD_60HZ_NS;
         pacing.record_flip_submitted(
             5_000_000,
+            t - margin_ns,
             Some(ScheduledDraw {
                 target_blank_ns: t,
                 margin_ns,
@@ -600,7 +691,7 @@ mod tests {
             true,
         );
         t += PERIOD_60HZ_NS;
-        pacing.record_flip_completed(t, PERIOD_60HZ_NS);
+        pacing.record_flip_completed(t, PERIOD_60HZ_NS, true);
         let floor_after_miss = pacing.margin_floor_ns;
         assert_eq!(pacing.margin_ns(PERIOD_60HZ_NS), Some(6_000_000));
 
@@ -609,13 +700,14 @@ mod tests {
             t += PERIOD_60HZ_NS;
             pacing.record_flip_submitted(
                 50_000,
+                t - margin_ns,
                 Some(ScheduledDraw {
                     target_blank_ns: t,
                     margin_ns,
                 }),
                 false,
             );
-            pacing.record_flip_completed(t, PERIOD_60HZ_NS);
+            pacing.record_flip_completed(t, PERIOD_60HZ_NS, true);
         }
         assert_eq!(pacing.margin_floor_ns, floor_after_miss);
         assert_eq!(pacing.margin_ns(PERIOD_60HZ_NS), Some(6_000_000));
@@ -626,18 +718,19 @@ mod tests {
     fn missed_deferred_blank_widens_margin_sets_immediate_next_and_decays_slowly() {
         let mut pacing = OutputPacing::default();
         let t0 = 1_000_000_000u64;
-        pacing.record_flip_completed(t0, PERIOD_60HZ_NS);
+        pacing.record_flip_completed(t0, PERIOD_60HZ_NS, true);
         for _ in 0..10 {
             let margin_ns = pacing.margin_ns(PERIOD_60HZ_NS).unwrap();
             pacing.record_flip_submitted(
                 1_000_000,
+                t0 + PERIOD_60HZ_NS - margin_ns,
                 Some(ScheduledDraw {
                     target_blank_ns: t0 + PERIOD_60HZ_NS,
                     margin_ns,
                 }),
                 true,
             );
-            pacing.record_flip_completed(t0 + PERIOD_60HZ_NS, PERIOD_60HZ_NS);
+            pacing.record_flip_completed(t0 + PERIOD_60HZ_NS, PERIOD_60HZ_NS, true);
         }
         assert_eq!(pacing.margin_ns(PERIOD_60HZ_NS), Some(2_000_000));
 
@@ -645,13 +738,14 @@ mod tests {
         let margin_ns = pacing.margin_ns(PERIOD_60HZ_NS).unwrap();
         pacing.record_flip_submitted(
             5_000_000,
+            t1 + PERIOD_60HZ_NS - margin_ns,
             Some(ScheduledDraw {
                 target_blank_ns: t1 + PERIOD_60HZ_NS,
                 margin_ns,
             }),
             true,
         );
-        pacing.record_flip_completed(t1 + 2 * PERIOD_60HZ_NS, PERIOD_60HZ_NS);
+        pacing.record_flip_completed(t1 + 2 * PERIOD_60HZ_NS, PERIOD_60HZ_NS, true);
         assert_eq!(pacing.margin_ns(PERIOD_60HZ_NS), Some(6_000_000));
         assert!(
             pacing
@@ -665,8 +759,8 @@ mod tests {
         );
 
         let floor_after_miss = pacing.margin_floor_ns;
-        pacing.record_flip_submitted(1_000_000, None, true);
-        pacing.record_flip_completed(t1 + 4 * PERIOD_60HZ_NS, PERIOD_60HZ_NS);
+        pacing.record_flip_submitted(1_000_000, t1 + 3 * PERIOD_60HZ_NS, None, true);
+        pacing.record_flip_completed(t1 + 4 * PERIOD_60HZ_NS, PERIOD_60HZ_NS, true);
         assert_eq!(pacing.margin_floor_ns, floor_after_miss);
 
         let mut t = t1 + 4 * PERIOD_60HZ_NS;
@@ -675,13 +769,14 @@ mod tests {
             t += PERIOD_60HZ_NS;
             pacing.record_flip_submitted(
                 1_000_000,
+                t - margin_ns,
                 Some(ScheduledDraw {
                     target_blank_ns: t,
                     margin_ns,
                 }),
                 true,
             );
-            pacing.record_flip_completed(t, PERIOD_60HZ_NS);
+            pacing.record_flip_completed(t, PERIOD_60HZ_NS, true);
         }
         assert_eq!(pacing.margin_floor_ns, floor_after_miss - DECAY_STEP_NS);
     }
@@ -690,7 +785,7 @@ mod tests {
     fn stale_or_future_phase_draws_immediately_instead_of_deferring() {
         let mut pacing = OutputPacing::default();
         let t0 = 10_000_000_000u64;
-        pacing.record_flip_completed(t0, PERIOD_60HZ_NS);
+        pacing.record_flip_completed(t0, PERIOD_60HZ_NS, true);
 
         assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t0 + 1_000_000).is_some());
         assert!(
@@ -699,5 +794,207 @@ mod tests {
                 .is_none()
         );
         assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t0 - 2 * PERIOD_60HZ_NS).is_none());
+    }
+
+    #[test]
+    fn zero_sequence_confirms_pacing_after_consecutive_vblank_intervals() {
+        let mut pacing = OutputPacing::default();
+        let mut t = 1_000_000_000u64;
+
+        pacing.record_flip_submitted(1_000_000, t - 15_000_000, None, true);
+        assert_eq!(
+            pacing.record_flip_completed(t, PERIOD_60HZ_NS, false),
+            FlipPacingOutcome::Kept
+        );
+        assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_none());
+
+        for step in 1..ZERO_SEQ_CONFIRM_FLIPS {
+            let prev = t;
+            t += PERIOD_60HZ_NS;
+            pacing.record_flip_submitted(1_000_000, prev + 1_000_000, None, true);
+            assert_eq!(
+                pacing.record_flip_completed(t, PERIOD_60HZ_NS, false),
+                FlipPacingOutcome::Kept
+            );
+            assert!(
+                pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_none(),
+                "must not confirm on interval {step}"
+            );
+        }
+
+        let prev = t;
+        t += PERIOD_60HZ_NS;
+        pacing.record_flip_submitted(1_000_000, prev + 1_000_000, None, true);
+        assert_eq!(
+            pacing.record_flip_completed(t, PERIOD_60HZ_NS, false),
+            FlipPacingOutcome::Kept
+        );
+        assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_some());
+
+        let scheduled = pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).unwrap().1;
+        t += PERIOD_60HZ_NS;
+        pacing.record_flip_submitted(1_000_000, t - scheduled.margin_ns, Some(scheduled), true);
+        assert_eq!(
+            pacing.record_flip_completed(t, PERIOD_60HZ_NS, false),
+            FlipPacingOutcome::Kept
+        );
+        assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_some());
+
+        t += 500_000_000;
+        pacing.record_flip_submitted(1_000_000, t - 3_000_000, None, true);
+        assert_eq!(
+            pacing.record_flip_completed(t, PERIOD_60HZ_NS, false),
+            FlipPacingOutcome::Kept
+        );
+        assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_some());
+    }
+
+    #[test]
+    fn zero_sequence_unpaced_flips_and_idle_gaps_never_confirm_pacing() {
+        let mut pacing = OutputPacing::default();
+        let mut t = 1_000_000_000u64;
+
+        pacing.record_flip_submitted(500_000, t - 2_400_000, None, true);
+        pacing.record_flip_completed(t, PERIOD_60HZ_NS, false);
+
+        for _ in 0..10 {
+            let prev = t;
+            t += 2_400_000;
+            pacing.record_flip_submitted(500_000, prev + 200_000, None, true);
+            assert_eq!(
+                pacing.record_flip_completed(t, PERIOD_60HZ_NS, false),
+                FlipPacingOutcome::Disarmed(None)
+            );
+            assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_none());
+        }
+
+        for _ in 0..5 {
+            t += 500_000_000;
+            pacing.record_flip_submitted(500_000, t - 2_400_000, None, true);
+            assert_eq!(
+                pacing.record_flip_completed(t, PERIOD_60HZ_NS, false),
+                FlipPacingOutcome::Kept
+            );
+            assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_none());
+        }
+
+        for _ in 0..5 {
+            t += PERIOD_60HZ_NS;
+            pacing.record_flip_submitted(500_000, t - 2_400_000, None, true);
+            assert_eq!(
+                pacing.record_flip_completed(t, PERIOD_60HZ_NS, false),
+                FlipPacingOutcome::Kept
+            );
+            assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_none());
+        }
+
+        for _ in 0..(ZERO_SEQ_CONFIRM_FLIPS - 1) {
+            let prev = t;
+            t += PERIOD_60HZ_NS;
+            pacing.record_flip_submitted(1_000_000, prev + 1_000_000, None, true);
+            pacing.record_flip_completed(t, PERIOD_60HZ_NS, false);
+        }
+        t += 500_000_000;
+        pacing.record_flip_submitted(1_000_000, t - 15_000_000, None, true);
+        pacing.record_flip_completed(t, PERIOD_60HZ_NS, false);
+        for _ in 0..(ZERO_SEQ_CONFIRM_FLIPS - 1) {
+            let prev = t;
+            t += PERIOD_60HZ_NS;
+            pacing.record_flip_submitted(1_000_000, prev + 1_000_000, None, true);
+            pacing.record_flip_completed(t, PERIOD_60HZ_NS, false);
+        }
+        assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_none());
+    }
+
+    #[test]
+    fn zero_sequence_fast_or_non_monotonic_flip_disarms_confirmed_pacing() {
+        let mut pacing = OutputPacing::default();
+        let mut t = 1_000_000_000u64;
+
+        pacing.record_flip_submitted(1_000_000, t - 15_000_000, None, true);
+        pacing.record_flip_completed(t, PERIOD_60HZ_NS, false);
+        for _ in 0..ZERO_SEQ_CONFIRM_FLIPS {
+            let prev = t;
+            t += PERIOD_60HZ_NS;
+            pacing.record_flip_submitted(1_000_000, prev + 1_000_000, None, true);
+            pacing.record_flip_completed(t, PERIOD_60HZ_NS, false);
+        }
+        assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_some());
+
+        let prev = t;
+        t += 2_400_000;
+        pacing.record_flip_submitted(500_000, prev + 100_000, None, true);
+        assert_eq!(
+            pacing.record_flip_completed(t, PERIOD_60HZ_NS, false),
+            FlipPacingOutcome::Disarmed(None)
+        );
+        assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_none());
+
+        for _ in 0..ZERO_SEQ_CONFIRM_FLIPS {
+            let prev = t;
+            t += PERIOD_60HZ_NS;
+            pacing.record_flip_submitted(1_000_000, prev + 1_000_000, None, true);
+            pacing.record_flip_completed(t, PERIOD_60HZ_NS, false);
+        }
+        assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_some());
+
+        pacing.record_flip_submitted(500_000, t - 1_000_000, None, true);
+        assert_eq!(
+            pacing.record_flip_completed(t, PERIOD_60HZ_NS, false),
+            FlipPacingOutcome::Disarmed(None)
+        );
+        assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_none());
+    }
+
+    #[test]
+    fn clear_pacing_phase_resets_unconfirmed_streak_and_relocks_confirmed_output() {
+        let mut redraws = Redraws::default();
+        let output = 1u64;
+        let mut t = 1_000_000_000u64;
+
+        redraws.record_flip_submitted(output, 1_000_000, t - 15_000_000, None, true);
+        redraws.record_flip_completed(output, t, PERIOD_60HZ_NS, false);
+        for _ in 0..(ZERO_SEQ_CONFIRM_FLIPS - 1) {
+            let prev = t;
+            t += PERIOD_60HZ_NS;
+            redraws.record_flip_submitted(output, 1_000_000, prev + 1_000_000, None, true);
+            redraws.record_flip_completed(output, t, PERIOD_60HZ_NS, false);
+        }
+        redraws.clear_pacing_phase(output);
+        let prev = t;
+        t += PERIOD_60HZ_NS;
+        redraws.record_flip_submitted(output, 1_000_000, prev + 1_000_000, None, true);
+        redraws.record_flip_completed(output, t, PERIOD_60HZ_NS, false);
+        assert!(redraws.plan_deadline(output, PERIOD_60HZ_NS, t + 500_000).is_none());
+
+        for _ in 0..ZERO_SEQ_CONFIRM_FLIPS {
+            let prev = t;
+            t += PERIOD_60HZ_NS;
+            redraws.record_flip_submitted(output, 1_000_000, prev + 1_000_000, None, true);
+            redraws.record_flip_completed(output, t, PERIOD_60HZ_NS, false);
+        }
+        assert!(redraws.plan_deadline(output, PERIOD_60HZ_NS, t + 500_000).is_some());
+
+        redraws.clear_pacing_phase(output);
+        assert!(redraws.plan_deadline(output, PERIOD_60HZ_NS, t + 500_000).is_none());
+        t += 1_000_000;
+        redraws.record_flip_submitted(output, 1_000_000, t - 500_000, None, true);
+        assert_eq!(
+            redraws.record_flip_completed(output, t, PERIOD_60HZ_NS, false),
+            FlipPacingOutcome::Kept
+        );
+        assert!(redraws.plan_deadline(output, PERIOD_60HZ_NS, t + 500_000).is_some());
+    }
+
+    #[test]
+    fn nonzero_sequence_paces_on_first_flip() {
+        let mut pacing = OutputPacing::default();
+        let t0 = 1_000_000_000u64;
+        assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t0).is_none());
+        assert_eq!(
+            pacing.record_flip_completed(t0, PERIOD_60HZ_NS, true),
+            FlipPacingOutcome::Kept
+        );
+        assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t0 + 500_000).is_some());
     }
 }

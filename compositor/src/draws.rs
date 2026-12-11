@@ -18,10 +18,10 @@ use fulcrum_wire::protocol::wayland::wl_callback;
 
 use crate::{
     State,
-    event_loop::TimerKey,
+    event_loop::{TimerId, TimerKey},
     model::{
         ids::SurfaceId,
-        redraw::{Redraw, output_period_ns},
+        redraw::{FlipPacingOutcome, Redraw, monotonic_ns, output_period_ns},
     },
     redraw::OFFSCREEN_REFRESH_MHZ,
     state::Drawn,
@@ -78,6 +78,7 @@ impl State {
             None => Drawn::Nothing,
         };
         let draw_elapsed_ns = u64::try_from(draw_started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let submitted_ns = monotonic_ns();
         if drawn != Drawn::Nothing {
             crate::timing::record_draw(draw_start);
         }
@@ -123,8 +124,13 @@ impl State {
         match drawn {
             Drawn::Flip | Drawn::CursorFlip => {
                 output.flipping = Some(draw);
-                self.redraws
-                    .record_flip_submitted(number, draw_elapsed_ns, deferred_target, drawn == Drawn::Flip);
+                self.redraws.record_flip_submitted(
+                    number,
+                    draw_elapsed_ns,
+                    submitted_ns,
+                    deferred_target,
+                    drawn == Drawn::Flip,
+                );
             }
             Drawn::Sent => {
                 output.flipping = None;
@@ -155,8 +161,8 @@ impl State {
         }
     }
 
-    pub(crate) fn clear_output_pacing_phase(&mut self, number: u64) {
-        if let Some(timer) = self.redraws.clear_pacing_phase(number) {
+    fn cancel_pacing_timer_and_promote_scheduled(&mut self, number: u64, timer: Option<TimerId>) {
+        if let Some(timer) = timer {
             self.cancel_timer(timer);
         }
         if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
@@ -167,21 +173,19 @@ impl State {
         }
     }
 
+    pub(crate) fn clear_output_pacing_phase(&mut self, number: u64) {
+        let timer = self.redraws.clear_pacing_phase(number);
+        self.cancel_pacing_timer_and_promote_scheduled(number, timer);
+    }
+
     pub(crate) fn reset_output_pacing(&mut self, number: u64) {
         let flipping = self
             .outputs
             .iter()
             .find(|output| output.number == number)
             .and_then(|output| output.flipping);
-        if let Some(timer) = self.redraws.clear_pacing(number, flipping) {
-            self.cancel_timer(timer);
-        }
-        if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
-            && output.redraw == Redraw::Scheduled
-        {
-            output.redraw = Redraw::Queued;
-            self.redraws.queue(number);
-        }
+        let timer = self.redraws.clear_pacing(number, flipping);
+        self.cancel_pacing_timer_and_promote_scheduled(number, timer);
     }
 
     /// A backend says the display showed the frame it was sent.
@@ -220,19 +224,16 @@ impl State {
                 .seconds
                 .saturating_mul(1_000_000_000)
                 .saturating_add(u64::from(shown.nanoseconds));
-            if !suppressed && pace && shown.flags != 0 && shown.sequence != 0 && flip_ns > 0 {
-                self.redraws
-                    .record_flip_completed(number, flip_ns, output_period_ns(refresh));
-            } else if !suppressed {
-                if let Some(timer) = self.redraws.clear_pacing(number, None) {
-                    self.cancel_timer(timer);
-                }
-                if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
-                    && output.redraw == Redraw::Scheduled
+            if !suppressed && pace && shown.flags != 0 && flip_ns > 0 {
+                if let FlipPacingOutcome::Disarmed(timer) =
+                    self.redraws
+                        .record_flip_completed(number, flip_ns, output_period_ns(refresh), shown.sequence != 0)
                 {
-                    output.redraw = Redraw::Queued;
-                    self.redraws.queue(number);
+                    self.cancel_pacing_timer_and_promote_scheduled(number, timer);
                 }
+            } else if !suppressed {
+                let timer = self.redraws.clear_pacing(number, None);
+                self.cancel_pacing_timer_and_promote_scheduled(number, timer);
             }
         }
         if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
@@ -441,11 +442,20 @@ mod tests {
         }
     }
 
-    fn shown_now_flip(sequence: u32) -> Shown {
-        let now_ns = monotonic_ns();
-        let seconds = u32::try_from(now_ns / 1_000_000_000).unwrap_or(u32::MAX);
-        let microseconds = ((now_ns % 1_000_000_000) / 1_000) as u32;
+    fn shown_flip_at(ns: u64, sequence: u32) -> Shown {
+        let seconds = u32::try_from(ns / 1_000_000_000).unwrap_or(u32::MAX);
+        let microseconds = ((ns % 1_000_000_000) / 1_000) as u32;
         Shown::flip(seconds, microseconds, sequence)
+    }
+
+    fn shown_now_flip(sequence: u32) -> Shown {
+        shown_flip_at(monotonic_ns(), sequence)
+    }
+
+    fn complete_flip(state: &mut State, output: u64, submitted_ns: u64, flip_ns: u64, sequence: u32) {
+        state.run_due_draws();
+        state.redraws.set_pending_flip_submitted_for_test(output, submitted_ns);
+        state.frame_shown_at(output, shown_flip_at(flip_ns, sequence), true);
     }
 
     #[test]
@@ -564,5 +574,98 @@ mod tests {
         assert_eq!(state.outputs()[0].redraw, Redraw::Idle);
         assert!(state.redraws.nothing_timer(output).is_none());
         assert!(!state.redraws.take_nothing_due(output));
+    }
+
+    #[test]
+    fn zero_sequence_at_60hz_engages_render_late_after_confirmation() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (800, 600), 60_000);
+        state.set_backend(FixedBackend(Drawn::Flip));
+        let period = output_period_ns(60_000);
+        let mut t = monotonic_ns().saturating_sub(3 * period);
+
+        complete_flip(&mut state, output, t - 15_000_000, t, 0);
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+
+        for _ in 0..2 {
+            t += period;
+            complete_flip(&mut state, output, t - 15_000_000, t, 0);
+            state.queue_redraw(output);
+            assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+        }
+
+        t += period;
+        complete_flip(&mut state, output, t - 15_000_000, t, 0);
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Scheduled);
+    }
+
+    #[test]
+    fn zero_sequence_unpaced_virtio_intervals_stay_immediate_even_after_idle_gaps() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (800, 600), 60_000);
+        state.set_backend(FixedBackend(Drawn::Flip));
+        let period = output_period_ns(60_000);
+        let mut t = monotonic_ns().saturating_sub(1_200_000_000);
+
+        complete_flip(&mut state, output, t - 2_400_000, t, 0);
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+
+        t += 500_000_000;
+        complete_flip(&mut state, output, t - 2_400_000, t, 0);
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+
+        for _ in 0..5 {
+            t += 2_400_000;
+            complete_flip(&mut state, output, t - 2_400_000, t, 0);
+            state.queue_redraw(output);
+            assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+        }
+
+        t += 500_000_000;
+        complete_flip(&mut state, output, t - 2_400_000, t, 0);
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+
+        for _ in 0..5 {
+            t += period;
+            complete_flip(&mut state, output, t - 2_400_000, t, 0);
+            state.queue_redraw(output);
+            assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+        }
+    }
+
+    #[test]
+    fn zero_sequence_fast_unpaced_flip_disarms_pacing_and_promotes_scheduled() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (800, 600), 60_000);
+        state.set_backend(FixedBackend(Drawn::Flip));
+        let period = output_period_ns(60_000);
+        let mut t = monotonic_ns().saturating_sub(3 * period);
+
+        complete_flip(&mut state, output, t - 15_000_000, t, 0);
+        for _ in 0..3 {
+            state.queue_redraw(output);
+            t += period;
+            complete_flip(&mut state, output, t - 15_000_000, t, 0);
+        }
+
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Scheduled);
+        let timer = state.redraws.deadline_timer(output, 1).expect("deadline timer");
+        assert!(state.timer_is_set(timer));
+
+        t += 2_400_000;
+        state.frame_shown_at(output, shown_flip_at(t, 0), true);
+        assert!(!state.timer_is_set(timer));
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+
+        t += period;
+        complete_flip(&mut state, output, t - 15_000_000, t, 0);
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
     }
 }

@@ -205,10 +205,12 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
 - **Redraw on change**: an output is drawn only when something it shows
   changed, then waits for the display, so a still desktop draws nothing and a
   busy client is held to the display's rate. On a display that reports paced
-  vertical blanks, Fulcrum holds a draw until an adaptive margin before the
-  next blank (widened on a missed blank, clamped between 1 ms and half a
-  refresh), drawing immediately when the deadline has passed or when no paced
-  blank is reported. Frame callbacks are answered after each draw, or one
+  vertical blanks (either with a non-zero vertical blank sequence or once
+  consecutive zero-sequence flips confirm hardware refresh pacing), Fulcrum
+  holds a draw until an adaptive margin before the next blank (at least 1 ms,
+  widened on a missed blank), drawing immediately when the needed margin
+  exceeds half a refresh, when the deadline has passed, or when no paced blank
+  is reported. Frame callbacks are answered after each draw, or one
   frame later when a draw changes nothing.
 - **Layer shell** for the shell's bar, dock, launcher, and wallpaper: layers
   placed by anchors and margins, exclusive zones that make the usable area
