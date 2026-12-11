@@ -1215,9 +1215,6 @@ impl AgentSurface {
         if staged.len() <= render::TRAY_ROWS {
             self.quotes.tray_unfolded = false;
         }
-        if staged.len() < 2 {
-            self.quotes.clear_armed = false;
-        }
     }
 
     pub(crate) fn toggle_quote_tray(&mut self, cx: &mut Context<Self>) {
@@ -1225,28 +1222,18 @@ impl AgentSurface {
         cx.notify();
     }
 
-    /// Clears every staged quote on the second press of Clear all: the first
-    /// asks, and the question lapses after a few seconds.
-    pub(crate) fn press_clear_quotes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.quotes.clear_armed {
-            self.quotes.clear_armed = false;
-            self.quotes.clear_disarm = None;
-            self.dispatch_intent(AgentIntent::ClearQuotes, window, cx);
-        } else {
-            self.arm_clear_quotes(cx);
-        }
-    }
-
-    pub(crate) fn arm_clear_quotes(&mut self, cx: &mut Context<Self>) {
-        self.quotes.clear_armed = true;
-        self.quotes.clear_disarm = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(4)).await;
+    /// Removes staged quotes, and offers for a few seconds to put them back.
+    pub(crate) fn remove_staged_quotes(&mut self, removal: AgentIntent, window: &mut Window, cx: &mut Context<Self>) {
+        self.dispatch_intent(removal, window, cx);
+        self.quotes.undo_lapse = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(6)).await;
             let _ = this.update(cx, |this, cx| {
-                this.quotes.clear_armed = false;
-                cx.notify();
+                let effects = this
+                    .model
+                    .update(cx, |m, _| m.agent.handle_intent(AgentIntent::ForgetRemovedQuotes));
+                this.apply_effects(effects, None, cx);
             });
         }));
-        cx.notify();
     }
 
     /// Confirms the Quote popover, staging or updating the quote card and returning focus.

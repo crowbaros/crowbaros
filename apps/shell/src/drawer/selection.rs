@@ -178,9 +178,8 @@ pub(crate) struct QuoteSelection {
     pub(crate) tray_unfolded: bool,
     pub(crate) tray_scroll: ScrollHandle,
     pub(crate) comment_blur: Option<Subscription>,
-    /// The person pressed Clear all once; a second press clears.
-    pub(crate) clear_armed: bool,
-    pub(crate) clear_disarm: Option<Task<()>>,
+    /// Ends the offer to put removed quotes back.
+    pub(crate) undo_lapse: Option<Task<()>>,
     pub(crate) thumb_cache: RefCell<HashMap<String, Arc<RenderImage>>>,
     pub(crate) lightbox: Option<LightboxState>,
     pub(crate) file_picker_open: bool,
@@ -209,8 +208,7 @@ impl QuoteSelection {
             tray_unfolded: false,
             tray_scroll: ScrollHandle::new(),
             comment_blur: None,
-            clear_armed: false,
-            clear_disarm: None,
+            undo_lapse: None,
             thumb_cache: RefCell::new(HashMap::new()),
             lightbox: None,
             file_picker_open: false,
@@ -226,8 +224,7 @@ impl QuoteSelection {
         self.copied = false;
         self.popover = None;
         self.tray_unfolded = false;
-        self.clear_armed = false;
-        self.clear_disarm = None;
+        self.undo_lapse = None;
         self.lightbox = None;
     }
 }

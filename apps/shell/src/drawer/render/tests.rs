@@ -1398,8 +1398,8 @@ fn a_staged_quotes_row_says_what_it_quotes_then_the_comment_and_names_a_picture_
 }
 
 #[test]
-fn an_open_quotes_picture_keeps_its_shape_and_the_tray_stops_growing_under_a_third_of_the_surface() {
-    use super::{picture_column, picture_size, tray_height};
+fn an_open_quotes_picture_keeps_its_shape_and_the_tray_stops_growing_under_half_of_the_surface() {
+    use super::{picture_column, picture_size, scroll_thumb, tray_height};
     use crate::drawer::selection::crop_to_shape;
 
     assert_eq!(picture_column(339., 3), 109.);
@@ -1415,7 +1415,12 @@ fn an_open_quotes_picture_keeps_its_shape_and_the_tray_stops_growing_under_a_thi
     assert_eq!(picture_size(100, 4000, 120.), (72., 120.));
     assert_eq!(picture_size(100, 0, 120.), (120., 120.));
 
-    assert_eq!(tray_height(1000., false), 300.);
-    assert_eq!(tray_height(1000., true), 500.);
+    assert_eq!(tray_height(1000., false), 450.);
+    assert_eq!(tray_height(1000., true), 550.);
     assert_eq!(tray_height(400., false), 200.);
+
+    assert_eq!(scroll_thumb(300., 0., 0.), None);
+    assert_eq!(scroll_thumb(300., 300., 0.), Some((0., 150.)));
+    assert_eq!(scroll_thumb(300., 300., -300.), Some((150., 150.)));
+    assert_eq!(scroll_thumb(300., 9000., -4500.), Some((142., 16.)));
 }

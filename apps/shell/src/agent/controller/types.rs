@@ -714,6 +714,10 @@ pub(crate) enum AgentIntent {
     RemoveQuote(u64),
     /// Remove all staged quote cards from the current thread.
     ClearQuotes,
+    /// Put back the staged quotes removed last, each where it was.
+    RestoreQuotes,
+    /// Stop offering to put the removed quotes back.
+    ForgetRemovedQuotes,
     /// Stage pasted or picked images and documents into `target_key` (or current draft).
     StageAttachments {
         target_key: String,

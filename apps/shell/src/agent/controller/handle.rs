@@ -672,6 +672,20 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
+            AgentIntent::RestoreQuotes => {
+                if self.composer.restore_removed_quotes(&self.state) {
+                    self.state.clear_error();
+                    self.asks.sync_composer_placeholder(&self.state, true, &mut effects);
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::RefreshWindows);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
+            AgentIntent::ForgetRemovedQuotes => {
+                if self.composer.forget_removed_quotes() {
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
             AgentIntent::StageAttachments {
                 target_key,
                 images,

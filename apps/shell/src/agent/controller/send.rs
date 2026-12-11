@@ -415,6 +415,7 @@ impl AgentController {
         let document_ids: Vec<u64> = staged_documents.iter().map(|doc| doc.id).collect();
         self.composer.submitted = Some((key.clone(), query));
         self.composer.submitted_quotes = (!quote_ids.is_empty()).then_some((key.clone(), quote_ids));
+        self.composer.forget_removed_quotes();
         self.composer.submitted_images = (!image_ids.is_empty()).then_some((key.clone(), image_ids));
         self.composer.submitted_documents = (!document_ids.is_empty()).then_some((key, document_ids));
         self.composer.attachment_notice = None;

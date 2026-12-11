@@ -58,13 +58,14 @@ pub(crate) use bar::run_bar;
 #[cfg(test)]
 use bar::{BAR_SCENES, bar_options, bar_snapshot, bar_theme_catalog};
 
-pub(crate) const SCENES: [&str; 50] = [
+pub(crate) const SCENES: [&str; 51] = [
     "thread",
     "quotes-one",
     "quotes-mixed",
     "quotes-many",
     "quotes-all",
     "quotes-clear",
+    "quotes-undo",
     "quote-edit",
     "quote-edit-words",
     "quote-edit-pictures",
@@ -136,8 +137,8 @@ pub(super) enum Then {
     EditQuote(usize),
     /// Show every staged quote, not the newest few.
     UnfoldQuotes,
-    /// Press Clear all once, so it asks.
-    AskClearQuotes,
+    /// Remove one of the staged quotes, by its place in the tray.
+    RemoveQuoteAt(usize),
 }
 
 pub(super) struct Scene {
@@ -403,8 +404,13 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                 Then::UnfoldQuotes => {
                     let _ = window.update(cx, |view, _, cx| view.toggle_quote_tray(cx));
                 }
-                Then::AskClearQuotes => {
-                    let _ = window.update(cx, |view, _, cx| view.arm_clear_quotes(cx));
+                Then::RemoveQuoteAt(place) => {
+                    let staged = model.read(cx).agent.render_snapshot().staged_quotes;
+                    if let Some(quote) = staged.get(place) {
+                        let removal = AgentIntent::RemoveQuote(quote.id);
+                        let effects = model.update(cx, |m, _| m.agent.handle_intent(removal));
+                        apply_effects_from_app(&model, effects, cx);
+                    }
                 }
             }
         }
@@ -480,12 +486,10 @@ mod tests {
                         );
                         continue;
                     }
-                    Then::AskClearQuotes => {
-                        assert!(
-                            controller.render_snapshot().staged_quotes.len() > 1,
-                            "{name}: several quotes are staged"
-                        );
-                        continue;
+                    Then::RemoveQuoteAt(place) => {
+                        let staged = controller.render_snapshot().staged_quotes;
+                        assert!(staged.len() > place, "{name}: quote {place} is staged");
+                        AgentIntent::RemoveQuote(staged[place].id)
                     }
                     Then::EditQuote(place) => {
                         assert!(
@@ -605,8 +609,14 @@ mod tests {
                 }
                 "delete" => assert!(controller.confirm_delete(), "{name}"),
                 "quotes-one" => assert_eq!(controller.render_snapshot().staged_quotes.len(), 1, "{name}"),
-                "quotes-mixed" | "quotes-clear" | "quote-edit" | "quote-edit-words" => {
+                "quotes-mixed" | "quote-edit" | "quote-edit-words" => {
                     assert_eq!(controller.render_snapshot().staged_quotes.len(), 3, "{name}");
+                }
+                "quotes-clear" | "quotes-undo" => {
+                    let snapshot = controller.render_snapshot();
+                    let removed = if name == "quotes-clear" { 3 } else { 1 };
+                    assert_eq!(snapshot.removed_quotes, removed, "{name}");
+                    assert_eq!(snapshot.staged_quotes.len(), 3 - removed, "{name}");
                 }
                 "quotes-many" | "quotes-all" | "quote-edit-pictures" => {
                     assert_eq!(controller.render_snapshot().staged_quotes.len(), 6, "{name}");
