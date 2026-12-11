@@ -1777,3 +1777,106 @@ fn claude_signed_in_by_a_token_in_the_keyring_is_reported_signed_in() {
         assert_eq!(full.sensitive_env_set, vec![var.to_string()]);
     }
 }
+
+fn stub_claude_children(lever_pid: u32) -> Vec<u32> {
+    std::fs::read_to_string(format!("/proc/{lever_pid}/task/{lever_pid}/children"))
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|p| p.parse().ok())
+        .filter(|pid: &u32| {
+            matches!(
+                std::fs::read(format!("/proc/{pid}/cmdline")),
+                Ok(raw) if String::from_utf8_lossy(&raw).contains("crowbar-stub-claude")
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_claude_turn_after_a_project_move_waits_for_the_lingering_process_and_holds_back_no_peer() {
+    let dir = TempDir::new();
+    let workdir = dir.0.join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let cfg_dir = dir.0.join("claude-cfg");
+    write_stub_account(&cfg_dir, "person@example.org");
+    let fulcrum = FakeFulcrum::start(&dir.0, Vec::new());
+    let script_path = common::write_script(
+        &dir.0,
+        &json!({
+            "linger_after_close": true,
+            "rules": [
+                { "contains": "again", "steps": [{ "step": "text", "text": "Again" }] },
+                {
+                    "contains": "make_it",
+                    "steps": [
+                        {
+                            "step": "call_mcp",
+                            "id": "tu_mcp_proj",
+                            "server": "crowbar",
+                            "tool": "make_project",
+                            "arguments": { "name": "demo", "place": workdir },
+                            "ask": true
+                        },
+                        { "step": "text", "text": "Made" }
+                    ]
+                }
+            ]
+        }),
+    );
+    let settings = write_claude_settings(
+        &dir.0,
+        json!([claude_instance_json(
+            "claude-code",
+            "Claude Code",
+            &script_path,
+            None,
+            Some(&cfg_dir)
+        )]),
+    );
+    let lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &[
+            "--settings".into(),
+            settings.to_str().unwrap().into(),
+            "--fulcrum-wayland-socket".into(),
+            fulcrum.socket.to_str().unwrap().into(),
+        ],
+        &[],
+    );
+    let mut person = handshake(&lever.person);
+    wait_for_instance_state(&mut person, "claude-code", "signed-in");
+
+    let (thread, turn) = send_to(&mut person, None, Some("claude-code"), "make_it", &workdir);
+    let req = read_until(&mut person, |f| f["event"] == "request" && f["state"] == "waiting");
+    write_frame(
+        &mut person,
+        &json!({ "op": "answer", "thread": thread, "request": req["request"], "answer": "once" }),
+    )
+    .unwrap();
+    let ev = turn_events(&mut person, &thread, turn);
+    assert_eq!(ev.last().unwrap()["event"], "done", "{ev:?}");
+    let old = stub_claude_children(lever.pid());
+    assert_eq!(old.len(), 1, "{old:?}");
+    let old = old[0];
+
+    let (_, turn) = send_to(&mut person, Some(&thread), None, "again", &workdir);
+    let mut other = handshake(&lever.person);
+    write_frame(&mut other, &json!({ "op": "status" })).unwrap();
+    read_until(&mut other, |f| f.get("reply").is_some());
+    assert!(common::alive(old), "the status came after the old process had gone");
+
+    common::wait_until("the thread's next process starts", || {
+        let processes = stub_claude_children(lever.pid());
+        assert!(
+            processes.len() <= 1,
+            "two processes of one thread ran at once: {processes:?}"
+        );
+        processes.iter().any(|&pid| pid != old)
+    });
+    assert!(!common::alive(old));
+    let ev = turn_events(&mut person, &thread, turn);
+    assert_eq!(ev.last().unwrap()["event"], "done", "{ev:?}");
+    assert_eq!(text_of(&ev), "Again");
+}

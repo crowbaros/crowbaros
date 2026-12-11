@@ -54,6 +54,17 @@ struct Departure {
     process: Departing,
 }
 
+/// What a thread waits to do with a new harness until its last one has ended.
+pub(super) enum Held {
+    /// Start a harness of the instance in the thread's slot.
+    Start {
+        instance_id: String,
+        config: Option<HarnessConfig>,
+    },
+    /// Open the thread's session for its turn, on the harness in its slot.
+    Session,
+}
+
 /// A stopped harness that has ended, and how.
 pub(super) struct Departed {
     pub(super) key: HarnessKey,
@@ -83,11 +94,13 @@ fn advance(departures: &mut Vec<Departure>, now: Instant) -> Vec<Departed> {
 
 /// The harness processes Lever has running, each in the slot of the thread
 /// or the instance's probe it serves, those it stopped that have yet to end,
-/// and the sessions no harness may load for now.
+/// what threads hold until their stopped harness has ended, and the sessions
+/// no harness may load for now.
 #[derive(Default)]
 pub(super) struct HarnessSlots {
     slots: BTreeMap<HarnessKey, ManagedHarness>,
     departures: Vec<Departure>,
+    held: BTreeMap<String, Held>,
     disputed_sessions: HashSet<(String, String)>,
 }
 
@@ -310,13 +323,27 @@ impl HarnessSlots {
         advance(&mut self.departures, now)
     }
 
-    /// Waits for the stopped harnesses of `key`, or of every slot, to end,
-    /// each on its own deadlines.
-    pub(super) fn finish_departures(&mut self, key: Option<&HarnessKey>) -> Vec<Departed> {
-        let mut waiting = match key {
-            Some(key) => self.take_departures_of(key),
-            None => std::mem::take(&mut self.departures),
-        };
+    /// Takes on the processes the running harnesses stopped on their own, and
+    /// says whether a stopped harness of `key` has yet to end.
+    fn gather_departing_of(&mut self, key: &HarnessKey) -> bool {
+        self.gather_departing();
+        self.departures.iter().any(|d| d.key == *key)
+    }
+
+    /// Takes out what threads held for a new harness whose stopped
+    /// harnesses have all ended.
+    fn take_released(&mut self) -> Vec<(String, Held)> {
+        let (released, still): (BTreeMap<_, _>, _) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|(tid, _)| !self.departures.iter().any(|d| d.key.thread_id() == Some(tid.as_str())));
+        self.held = still;
+        released.into_iter().collect()
+    }
+
+    /// Waits for the stopped harness of every slot to end, each on its own
+    /// deadlines.
+    pub(super) fn finish_departures(&mut self) -> Vec<Departed> {
+        let mut waiting = std::mem::take(&mut self.departures);
         let mut departed = Vec::new();
         loop {
             let now = Instant::now();
@@ -384,6 +411,22 @@ impl HarnessSlots {
         for slot in self.slots.values_mut() {
             slot.env_stale = true;
         }
+        self.forget_held_configs(None);
+    }
+
+    /// Has each held start of `instance_id`, or of every instance, read its
+    /// settings again when it starts.
+    fn forget_held_configs(&mut self, instance_id: Option<&str>) {
+        for held in self.held.values_mut() {
+            if let Held::Start {
+                instance_id: id,
+                config,
+            } = held
+                && instance_id.is_none_or(|wanted| wanted == id)
+            {
+                *config = None;
+            }
+        }
     }
 
     /// Marks every thread's running harness to be stopped once idle.
@@ -393,6 +436,7 @@ impl HarnessSlots {
                 slot.env_stale = true;
             }
         }
+        self.forget_held_configs(None);
     }
 }
 
@@ -628,8 +672,20 @@ impl Service {
                 return Ok(());
             }
         }
-        if key.thread_id().is_some() {
-            self.finish_departures(Some(&key), log);
+        if let Some(tid) = key.thread_id()
+            && self.harnesses.gather_departing_of(&key)
+        {
+            self.harnesses.held.insert(
+                tid.to_string(),
+                Held::Start {
+                    instance_id: instance_id.to_string(),
+                    config: pre_resolved,
+                },
+            );
+            return Ok(());
+        }
+        if let Some(tid) = key.thread_id() {
+            self.harnesses.held.remove(tid);
         }
         let cfg = match pre_resolved {
             Some(cfg) => cfg,
@@ -755,6 +811,7 @@ impl Service {
     }
 
     pub(super) fn stop_harness_slot(&mut self, key: &HarnessKey, reason: &str, log: &mut Log) {
+        self.forget_hold(key);
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
         if let Some(slot) = self.harnesses.slots.remove(key) {
@@ -804,11 +861,35 @@ impl Service {
         self.note_departed(departed, log);
     }
 
-    /// Waits for the stopped harnesses of `key`, or of every slot, to end.
-    pub(super) fn finish_departures(&mut self, key: Option<&HarnessKey>, log: &mut Log) {
+    /// Waits for the stopped harness of every slot to end.
+    pub(super) fn finish_departures(&mut self, log: &mut Log) {
         self.harnesses.gather_departing();
-        let departed = self.harnesses.finish_departures(key);
+        let departed = self.harnesses.finish_departures();
         self.note_departed(departed, log);
+    }
+
+    /// Holds a thread's turn from opening its session while a stopped
+    /// harness of the thread has yet to end, and says whether it did.
+    pub(super) fn hold_session_while_departing(&mut self, thread_id: &str) -> bool {
+        let key = HarnessKey::Thread(thread_id.to_string());
+        if !self.harnesses.gather_departing_of(&key) {
+            return false;
+        }
+        self.harnesses.held.insert(thread_id.to_string(), Held::Session);
+        true
+    }
+
+    /// Forgets what a thread held for a new harness, as its slot ends.
+    fn forget_hold(&mut self, key: &HarnessKey) {
+        if let Some(tid) = key.thread_id() {
+            self.harnesses.held.remove(tid);
+        }
+    }
+
+    /// Takes out what threads held for a new harness whose stopped
+    /// harnesses have all ended.
+    pub(super) fn take_released_holds(&mut self) -> Vec<(String, Held)> {
+        self.harnesses.take_released()
     }
 
     fn note_departed(&mut self, departed: Vec<Departed>, log: &mut Log) {
@@ -844,6 +925,7 @@ impl Service {
     /// `env_stale` so the next harness process reads updated settings/secrets
     /// without interrupting an active turn.
     pub(super) fn mark_instance_slots_stale(&mut self, instance_id: &str, log: &mut Log) {
+        self.harnesses.forget_held_configs(Some(instance_id));
         for key in self.harnesses.keys() {
             let affects = self.harnesses.instance_of(&key) == Some(instance_id);
             if !affects {
@@ -861,6 +943,7 @@ impl Service {
     /// stale, and their free hosted Models with them, after that setting
     /// changed.
     pub(super) fn mark_instance_slots_free_models_stale(&mut self, instance_id: &str, log: &mut Log) {
+        self.harnesses.forget_held_configs(Some(instance_id));
         for key in self.harnesses.keys() {
             let matches_inst = self.harnesses.instance_of(&key) == Some(instance_id);
             if !matches_inst {
@@ -878,6 +961,7 @@ impl Service {
     /// Takes a harness out of its slot and ends every process under it. The
     /// harness instance it ran is returned, when the slot held one.
     pub(super) fn kill_slot(&mut self, key: &HarnessKey, why: &str, log: &mut Log) -> Option<String> {
+        self.forget_hold(key);
         self.kill_departures_of(key, log);
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
@@ -900,9 +984,9 @@ impl Service {
         stopped_instance
     }
 
-    /// Ends a thread's harness, when it has one, and every process in the
-    /// thread's group. The harness instance it ran is returned, when it had
-    /// one.
+    /// Ends a thread's harness, when it has one or holds one to start, and
+    /// every process in the thread's group. The harness instance it ran or
+    /// was to run is returned, when there was one.
     pub(super) fn end_thread_slot(&mut self, thread_id: &str, reason: &str, log: &mut Log) -> Option<String> {
         let key = HarnessKey::Thread(thread_id.to_string());
         self.kill_departures_of(&key, log);
@@ -915,6 +999,9 @@ impl Service {
             let who = self.harness_label(&key, Some(&inst_id), pid);
             let _ = log.write(Event::Harness, &format!("stopped {who} {reason}"));
             stopped_instance = Some(inst_id);
+        }
+        if let Some(Held::Start { instance_id, .. }) = self.harnesses.held.remove(thread_id) {
+            stopped_instance.get_or_insert(instance_id);
         }
         self.cgroups.kill_thread_group(thread_id, &keep);
         if stopped_instance.is_none() {
@@ -931,6 +1018,7 @@ impl Service {
         key: &HarnessKey,
         log: &mut Log,
     ) -> (Option<String>, Option<OffProtocol>) {
+        self.forget_hold(key);
         self.kill_departures_of(key, log);
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;

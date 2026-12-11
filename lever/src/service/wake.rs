@@ -72,7 +72,8 @@ impl Service {
     }
 
     /// What Lever does each time it wakes: tears down any exited harness, sees
-    /// a stopped harness on towards its end, reaps ended orphans, takes what
+    /// a stopped harness on towards its end and starts what its thread held
+    /// for the next one once it has, reaps ended orphans, takes what
     /// Fulcrum sent that Lever has read but not yet applied (again last, after
     /// what may have read more of it, before Lever sleeps), saves the ends of
     /// turns the database did not take before, carries out a Stop a harness
@@ -86,6 +87,7 @@ impl Service {
         self.take_fulcrum_input_on_wake();
         effects.extend(self.reap_harnesses(log));
         self.advance_departures(log);
+        effects.extend(self.release_held(log));
         effects.extend(self.apply_pending_harness_events(log));
         effects.broadcasts.extend(self.process_titles(log));
         self.harvest_reaped_orphans();
@@ -143,7 +145,7 @@ impl Service {
         self.stop_capture_worker();
         self.close_fulcrum();
         self.stop_harness_slots("on Lever stop", log);
-        self.finish_departures(None, log);
+        self.finish_departures(log);
         self.stop_title_runs();
         self.close_record(log)
     }

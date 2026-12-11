@@ -1,6 +1,8 @@
 //! Harness event dispatch: maps each normalized [`HarnessEvent`] into state
-//! updates, SQLite writes, and outbound [`Effects`].
+//! updates, SQLite writes, and outbound [`Effects`], and sends a thread's
+//! harness what waited for it to start or for the one before it to end.
 
+use super::slots::Held;
 use super::turns::TurnDispatch;
 use super::wire::{
     ACTIVITY, Broadcast, Effects, NEW_SESSION_NOTE, NEW_SESSION_SOURCE, NO_MODEL_MESSAGE, PeerReply, ThreadChange,
@@ -219,14 +221,7 @@ impl Service {
         }
         match key {
             HarnessKey::Thread(tid) => {
-                let waiting = self
-                    .turns
-                    .working_turn(tid)
-                    .is_some_and(|t| matches!(t.dispatch, TurnDispatch::WaitingForInit));
-                if waiting {
-                    effects.broadcasts.extend(self.dispatch_turn(tid, log));
-                }
-                effects.extend(self.dispatch_history_load_for(tid));
+                effects.extend(self.dispatch_held_for_harness(tid, log));
                 effects.extend(self.dispatch_deletes_for(key, log));
             }
             HarnessKey::Probe(inst_id) => {
@@ -243,6 +238,50 @@ impl Service {
                 effects.extend(self.dispatch_deletes_for(key, log));
             }
             HarnessKey::Title(_) => {}
+        }
+        effects
+    }
+
+    /// Sends a thread's ready harness the turn and the history load that
+    /// waited for it.
+    fn dispatch_held_for_harness(&mut self, thread_id: &str, log: &mut Log) -> Effects {
+        let mut effects = Effects::default();
+        let waiting = self
+            .turns
+            .working_turn(thread_id)
+            .is_some_and(|t| matches!(t.dispatch, TurnDispatch::WaitingForInit));
+        if waiting {
+            effects.broadcasts.extend(self.dispatch_turn(thread_id, log));
+        }
+        effects.extend(self.dispatch_history_load_for(thread_id));
+        effects
+    }
+
+    /// Starts the harness, or opens the session, that each thread held
+    /// until its stopped harness had ended, where the thread still needs it.
+    pub(super) fn release_held(&mut self, log: &mut Log) -> Effects {
+        let mut effects = Effects::default();
+        for (tid, held) in self.take_released_holds() {
+            let key = HarnessKey::Thread(tid.clone());
+            if let Held::Start { instance_id, config } = held {
+                if !self.slot_has_active_work(&key) {
+                    continue;
+                }
+                if let Err(err) = self.ensure_harness_with_config(key.clone(), &instance_id, config, log) {
+                    if let Some(turn) = self.turns.working_turn_number(&tid) {
+                        effects.broadcasts.extend(self.fail_turn(&tid, turn, &err, log));
+                    }
+                    effects.replies.extend(self.fail_pending_peer_requests_for(&key, &err));
+                    continue;
+                }
+            }
+            if self
+                .thread_harness(&tid)
+                .is_some_and(crate::harness::Harness::is_initialized)
+            {
+                effects.extend(self.dispatch_held_for_harness(&tid, log));
+                effects.extend(self.dispatch_deletes_for(&key, log));
+            }
         }
         effects
     }
