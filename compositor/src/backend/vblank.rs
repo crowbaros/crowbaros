@@ -161,7 +161,7 @@ impl Backend for Vblank {
         let microseconds = ((blank_ns % 1_000_000_000) / 1_000) as u32;
         let shown = Shown::flip(seconds, microseconds, self.sequence);
         for output in completed {
-            state.frame_shown_at(output, shown);
+            state.frame_shown_at(output, shown, true);
         }
     }
 }

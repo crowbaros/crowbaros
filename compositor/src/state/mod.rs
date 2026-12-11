@@ -13,7 +13,7 @@ use crate::{
         ids::{BufferId, ClientId, PoolId, PositionerId, RegionId, SurfaceId},
         layer::LayerSurface,
         output::Output,
-        redraw::{Redraw, Redraws},
+        redraw::{Redraw, Redraws, monotonic_ns, output_period_ns},
         scene::Scene,
         shm::{Buffer, Pool},
         surface::Surface,
@@ -369,18 +369,48 @@ impl State {
         self.serial_counter
     }
 
-    /// Something that this output shows has changed.
+    /// Something that this output shows has changed: schedules a render-late
+    /// draw before the next vertical blank on a paced output, or queues it for
+    /// the end of this turn when the deadline has passed or no paced blank is
+    /// known.
     pub(crate) fn queue_redraw(&mut self, number: u64) {
-        let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
+        let Some((redraw, refresh)) = self
+            .outputs
+            .iter()
+            .find(|output| output.number == number)
+            .map(|output| (output.redraw, output.refresh))
+        else {
             return;
         };
-        match output.redraw {
+        match redraw {
             Redraw::Idle => {
-                output.redraw = Redraw::Queued;
-                self.redraws.queue(number);
+                let period_ns = output_period_ns(refresh);
+                let now_instant = std::time::Instant::now();
+                let now_ns = monotonic_ns();
+                if let Some((deadline_ns, target_blank_ns)) = self.redraws.plan_deadline(number, period_ns, now_ns) {
+                    let generation = self.redraws.next_deadline_generation(number);
+                    let delay = std::time::Duration::from_nanos(deadline_ns.saturating_sub(now_ns));
+                    let timer = self.set_timer(now_instant + delay, TimerKey::DrawDeadline(number, generation));
+                    if let Some(old) = self
+                        .redraws
+                        .set_deadline_timer(number, generation, timer, target_blank_ns)
+                    {
+                        self.cancel_timer(old);
+                    }
+                    if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) {
+                        output.redraw = Redraw::Scheduled;
+                    }
+                } else if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) {
+                    output.redraw = Redraw::Queued;
+                    self.redraws.queue(number);
+                }
             }
-            Redraw::Queued => {}
-            Redraw::Waiting { .. } => output.redraw = Redraw::Waiting { again: true },
+            Redraw::Scheduled | Redraw::Queued => {}
+            Redraw::Waiting { .. } => {
+                if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) {
+                    output.redraw = Redraw::Waiting { again: true };
+                }
+            }
         }
     }
 

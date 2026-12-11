@@ -485,7 +485,8 @@ impl Backend for Tty {
                     if let Some(monitor) = self.monitors.iter_mut().find(|monitor| monitor.crtc == flip.crtc) {
                         monitor.flip_pending = false;
                         let shown = crate::presentation::Shown::flip(flip.seconds, flip.microseconds, flip.sequence);
-                        state.frame_shown_at(monitor.output, shown);
+                        let pace = matches!(monitor.buffers, Buffers::Gpu(_));
+                        state.frame_shown_at(monitor.output, shown, pace);
                     }
                 }
             }
