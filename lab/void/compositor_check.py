@@ -35,7 +35,7 @@ SHELL_UID, PERSON_UID = 1001, void_base.PERSON_UID
 COMPOSITOR_BINARIES = ("crowbar-compositor", "crowbar-probe")
 DESKTOP_SERVICES = (
     "crowbar-shell", "crowbar-compositor", "crowbar-launcher",
-    "crowbar-unlock", "crowbar-ctrl-alt-del",
+    "crowbar-unlock", "crowbar-ctrl-alt-del", "crowbar-lever",
 )
 # Per-socket directories restrict traversal to the compositor and that socket's account.
 SHELL_SOCKET = "/run/crowbar/compositor-shell/wayland"
