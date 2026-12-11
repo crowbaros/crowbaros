@@ -7,6 +7,14 @@ import image
 import rootfs
 
 
+def boot_menu_stays_hidden(out):
+    """Whether `/boot/grub/crowbar-system.cfg` hides the boot menu and keeps a
+    one-second timeout so Esc or F4 can still open GRUB's editor."""
+    lines = [line.strip() for line in out.splitlines() if line.strip()]
+    return (len(lines) == 2
+            and set(lines) == {"set timeout_style=hidden", "set timeout=1"})
+
+
 def root_fills_disk(out):
     """Whether the check's output shows the root partition reaching its
     disk's end, past the image's size, and its Btrfs filling the partition, to
@@ -1676,6 +1684,9 @@ CHECKS = [
      lambda out: 'ID="void"' in out or "ID=void" in out),
     ("kernel matches the boot menu", "uname -r; grep -o 'kernel [^)]*' /boot/grub/crowbar-system.cfg",
      lambda out: out.split()[0] in out.split("kernel", 1)[1]),
+    ("the boot menu stays hidden unless asked for",
+     "grep -E '^set timeout(_style)?=' /boot/grub/crowbar-system.cfg",
+     boot_menu_stays_hidden),
     ("root is the labelled Btrfs", "findmnt -no SOURCE,FSTYPE,OPTIONS /",
      lambda out: "btrfs" in out and "rw" in out),
     ("Base's Btrfs mounts do not record access times",

@@ -200,7 +200,8 @@ fi
 mkdir -p "$R/boot/grub"
 install -m 644 "$REPO_ROOT/base/system/snapshot-grub.cfg" "$R/boot/grub/grub.cfg"
 cat > "$R/boot/grub/crowbar-system.cfg" <<GRUB
-set timeout=2
+set timeout_style=hidden
+set timeout=1
 serial --unit=0 --speed=115200
 terminal_input console serial
 terminal_output console serial
