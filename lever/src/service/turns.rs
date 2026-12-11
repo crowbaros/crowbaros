@@ -1422,7 +1422,7 @@ impl Service {
                 }
                 other => other,
             };
-            if self.hold_session_while_departing(thread_id) {
+            if self.thread_harness(thread_id).is_some() && self.hold_session_while_departing(thread_id) {
                 return Vec::new();
             }
             let (tool_ids, sub_ids) = self.recorded().harness_ids(thread_id);
