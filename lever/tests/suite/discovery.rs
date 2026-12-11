@@ -1644,11 +1644,22 @@ fn an_opencode_database_link_pointed_elsewhere_is_watched_where_it_leads_now() {
         std::fs::create_dir_all(folder).unwrap();
     }
     write_sessions_file(&first.join("real.db"), &json!([]));
-    write_sessions_file(&second.join("real.db"), &json!([]));
+    let already_there = json!({
+        "session_id": "ses_there",
+        "cwd": "/tmp",
+        "title": "Already at the new target",
+        "updated_at": "2026-04-10T11:00:00Z"
+    });
+    write_sessions_file(&second.join("real.db"), &json!([already_there]));
     let link = store_dir.join("opencode.db");
     std::os::unix::fs::symlink(first.join("real.db"), &link).unwrap();
     let exports = dir.0.join("exports");
     std::fs::create_dir_all(&exports).unwrap();
+    std::fs::write(
+        exports.join("export-ses_there.json"),
+        r#"{"info":{"id":"ses_there","title":"Already at the new target"},"messages":[{}]}"#,
+    )
+    .unwrap();
     std::fs::write(
         exports.join("export-ses_moved.json"),
         r#"{"info":{"id":"ses_moved","title":"Through the new target"},"messages":[{}]}"#,
@@ -1689,15 +1700,23 @@ fn an_opencode_database_link_pointed_elsewhere_is_watched_where_it_leads_now() {
     let relinked = store_dir.join("opencode.db.new");
     std::os::unix::fs::symlink(second.join("real.db"), &relinked).unwrap();
     std::fs::rename(&relinked, &link).unwrap();
-    std::thread::sleep(Duration::from_millis(1500));
+    read_until(&mut watcher, |f| {
+        f["event"] == "threads"
+            && f["threads"]
+                .as_array()
+                .is_some_and(|ts| ts.iter().any(|t| t["title"] == "Already at the new target"))
+    });
     write_sessions_file(
         &second.join("real.db"),
-        &json!([{
-            "session_id": "ses_moved",
-            "cwd": "/tmp",
-            "title": "Through the new target",
-            "updated_at": "2026-04-10T12:00:00Z"
-        }]),
+        &json!([
+            already_there,
+            {
+                "session_id": "ses_moved",
+                "cwd": "/tmp",
+                "title": "Through the new target",
+                "updated_at": "2026-04-10T12:00:00Z"
+            }
+        ]),
     );
 
     read_until(&mut watcher, |f| {
