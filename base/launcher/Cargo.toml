@@ -26,6 +26,7 @@ zbus = { workspace = true, features = ["async-io"] }
 zvariant = { workspace = true }
 
 [dev-dependencies]
+rustix = { workspace = true, features = ["process"] }
 tempfile = { workspace = true }
 
 [lints]

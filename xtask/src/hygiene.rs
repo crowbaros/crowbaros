@@ -255,6 +255,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["lever/client"],
     },
     OutsideInterface {
+        name: "crowbar-launcher",
+        spelled_by: &[],
+        started_by: &["base/launcher"],
+    },
+    OutsideInterface {
         name: "crowbaros-shell",
         spelled_by: &[],
         started_by: &["base/helpers"],

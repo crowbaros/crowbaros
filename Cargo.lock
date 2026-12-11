@@ -1521,6 +1521,7 @@ dependencies = [
  "image",
  "libc",
  "resvg",
+ "rustix",
  "serde_json",
  "tempfile",
  "zbus 5.19.0",

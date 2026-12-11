@@ -19,6 +19,34 @@ def root_fills_disk(out):
     return disk > image_sectors and disk - start - size <= 4096 and 0 <= size * 512 - filesystem < 4096
 
 
+def machine_has_its_own_id(out):
+    """Whether `/etc/machine-id` holds one ID of 32 lowercase hex digits and
+    D-Bus's machine ID file reads the same."""
+    ids = dict(line.split(" ", 1) for line in out.splitlines() if " " in line)
+    return (set(ids) == {"etc", "dbus"} and ids["etc"] == ids["dbus"]
+            and re.fullmatch(r"[0-9a-f]{32}", ids["etc"]) is not None)
+
+
+ZRAM_LIMIT_KIB = 8 * 1024 * 1024
+
+
+def zram_swap_ready(out):
+    """Whether the check's output (`/proc/swaps`, then `MemTotal` from
+    `/proc/meminfo`) shows one swap, the zram device, at priority 100 and
+    within a page of the smaller of half of RAM and 8 GiB."""
+    lines = out.splitlines()
+    memory = [line.split() for line in lines if line.startswith("MemTotal:")]
+    swaps = [line.split() for line in lines[1:] if line.startswith("/")]
+    if len(memory) != 1 or len(swaps) != 1 or len(swaps[0]) != 5:
+        return False
+    name, _, size, _, priority = swaps[0]
+    try:
+        wanted = min(int(memory[0][1]) // 2, ZRAM_LIMIT_KIB)
+        return name == "/dev/zram0" and priority == "100" and abs(int(size) - wanted) <= 4
+    except ValueError:
+        return False
+
+
 # Commands formerly covered by NOPASSWD rules; verified to require a password (#567).
 POWER_COMMANDS = ("/usr/bin/reboot", "/usr/bin/poweroff", "/usr/bin/zzz")
 
@@ -808,6 +836,31 @@ def pipewire_audio_ready(out):
             and "WirePlumber" in out)
 
 
+def pipewire_runs_realtime(out):
+    """Whether PipeWire and pipewire-pulse, as the person, each run a thread
+    under a realtime scheduling policy, and PipeWire has logged no RTKit
+    error since it started."""
+    lines = labelled(out)
+    processes = {rest.split()[0] for rest in lines.get("process", [])}
+    realtime = set()
+    for rest in lines.get("thread", []):
+        pid, policy, priority, *_ = rest.split() + ["", "", ""]
+        if policy in ("FF", "RR") and priority.isdigit() and int(priority) > 0:
+            realtime.add(pid)
+    return len(processes) >= 2 and processes <= realtime and only(lines, "rtkit-errors") == "0"
+
+
+def pipewire_restart_leaves_one_of_each(out):
+    """Whether, after `sv restart crowbar-pipewire`, one pipewire-pulse runs,
+    not the one from before, under the raised realtime limit, beside one
+    WirePlumber."""
+    lines = labelled(out)
+    before = (only(lines, "before") or "").split()
+    pulses = [rest.split() for rest in lines.get("pulse", [])]
+    return (len(before) == 1 and len(pulses) == 1 and len(pulses[0]) == 2
+            and pulses[0][0] not in before and pulses[0][1] == "95"
+            and only(lines, "wireplumber") == "1")
+
 def bluetooth_reachable(out):
     """Whether `bluetoothd` is supervised by runit and answers `org.bluez`
     over the system D-Bus (even with no physical Bluetooth adapter)."""
@@ -1556,6 +1609,9 @@ CHECKS = [
      lambda out: "btrfs" in out and "rw" in out),
     ("booted with UEFI", "test -d /sys/firmware/efi && echo efi", lambda out: "efi" in out),
     ("hostname", "hostname", lambda out: out.strip() == rootfs.CFG["hostname"]),
+    ("the machine has an ID of its own, and D-Bus reads it",
+     "echo \"etc $(cat /etc/machine-id)\"; echo \"dbus $(cat /var/lib/dbus/machine-id)\"",
+     machine_has_its_own_id),
     ("runit is PID 1", "cat /proc/1/comm", lambda out: out.strip() == "runit"),
     ("services are up", "sv status /var/service/*",
      lambda out: all(f"run: /var/service/{s}:" in out
@@ -1567,6 +1623,8 @@ CHECKS = [
      "cat /sys/class/block/$d/size /sys/class/block/$p/start /sys/class/block/$p/size; "
      "btrfs filesystem show --raw / | awk '/devid/ {print $4}'",
      lambda out: root_fills_disk(out)),
+    ("swap is compressed memory", "cat /proc/swaps; grep '^MemTotal:' /proc/meminfo",
+     lambda out: zram_swap_ready(out)),
     ("the image loads both vendors' microcode early",
      "lsinitrd /boot/initramfs-$(uname -r).img 2>/dev/null | grep -o 'kernel/x86/microcode/[A-Za-z]*.bin' | sort -u",
      lambda out: set(rootfs.MICROCODE) <= set(out.split())),
@@ -1715,6 +1773,24 @@ CHECKS = [
      + f"[ -S /run/user/{image.PERSON_UID}/pulse/native ] && echo 'pulse-socket yes' || echo 'pulse-socket no'; "
      f"su -s /bin/sh \"$u\" -c 'XDG_RUNTIME_DIR=/run/user/{image.PERSON_UID} wpctl status'",
      lambda out: pipewire_audio_ready(out)),
+    ("PipeWire takes realtime priority without RTKit",
+     PERSON_IN_GUEST
+     + "for p in $(pgrep -u \"$u\" -f '^/usr/bin/pipewire( |$)'); do "
+     "echo \"process $p\"; ps -L -o cls=,rtprio=,comm= -p \"$p\" | sed \"s/^/thread $p /\"; done; "
+     "p=$(sv status /var/service/crowbar-pipewire | sed -n 's|^run: [^ ]* (pid \\([0-9]*\\)).*|\\1|p'); "
+     "since=$(date -u -d \"$(ps -o lstart= -p \"$p\")\" +%Y-%m-%d_%H:%M:%S); "
+     "echo \"rtkit-errors $(awk -v s=\"$since\" '$1 >= s && /RTKit error/' /var/log/crowbar-pipewire/current | wc -l)\"",
+     lambda out: pipewire_runs_realtime(out)),
+    ("restarting PipeWire leaves one pipewire-pulse and one WirePlumber, both new",
+     PERSON_IN_GUEST
+     + "pulses() { pgrep -u \"$u\" -f '^/usr/bin/pipewire -c pipewire-pulse.conf'; }; "
+     "old=$(pulses); echo \"before $old\"; sv restart crowbar-pipewire >/dev/null; "
+     + wait_in_guest("[ \"$(pulses | wc -l)\" = 1 ] && [ \"$(pulses)\" != \"$old\" ] "
+                     "&& [ \"$(pgrep -u \"$u\" -x wireplumber | wc -l)\" = 1 ] "
+                     f"&& [ -S /run/user/{image.PERSON_UID}/pulse/native ]")
+     + "for p in $(pulses); do echo \"pulse $p $(awk '/realtime priority/ {print $4}' /proc/$p/limits)\"; done; "
+     "echo \"wireplumber $(pgrep -u \"$u\" -x wireplumber | wc -l)\"",
+     lambda out: pipewire_restart_leaves_one_of_each(out)),
     ("bluetoothd is supervised and reachable over system D-Bus",
      wait_in_guest("dbus-send --system --print-reply --dest=org.bluez / "
                    "org.freedesktop.DBus.ObjectManager.GetManagedObjects >/dev/null 2>&1")

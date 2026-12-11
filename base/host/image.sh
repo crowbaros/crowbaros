@@ -70,7 +70,9 @@ install -D -m 755 "$REPO_ROOT/base/system/snapshot-mounts" "$R/usr/local/sbin/cr
 install -D -m 755 "$REPO_ROOT/base/system/log-mounts" "$R/usr/local/sbin/crowbar-log-mounts"
 install -m 644 "$REPO_ROOT/base/system/04-crowbar-store-logs.sh" "$R/etc/runit/core-services/04-crowbar-store-logs.sh"
 install -m 644 "$REPO_ROOT/base/system/04-crowbar-snapshots.sh" "$R/etc/runit/core-services/04-crowbar-snapshots.sh"
+install -m 644 "$REPO_ROOT/base/system/04-crowbar-zram.sh" "$R/etc/runit/core-services/04-crowbar-zram.sh"
 install -m 644 "$REPO_ROOT/base/system/05-crowbar-yolo.sh" "$R/etc/runit/core-services/05-crowbar-yolo.sh"
+install -m 644 "$REPO_ROOT/base/system/05-crowbar-machine-id.sh" "$R/etc/runit/core-services/05-crowbar-machine-id.sh"
 install -D -m 755 "$REPO_ROOT/base/system/keep-panic-records" "$R/usr/local/sbin/crowbar-keep-panic-records"
 install -m 644 "$REPO_ROOT/base/system/98-crowbar-diagnostics.sh" "$R/etc/runit/core-services/98-crowbar-diagnostics.sh"
 install -D -m 755 "$REPO_ROOT/base/system/keep-core" "$R/usr/local/sbin/crowbar-keep-core"
@@ -89,6 +91,7 @@ for service in compositor shell launcher unlock ctrl-alt-del root-helper lever p
   ln -sfn "/etc/sv/crowbar-$service" "$SV/crowbar-$service"
 done
 install -m 755 "$DESKTOP/compositor-finish" "$R/etc/sv/crowbar-compositor/finish"
+install -m 755 "$DESKTOP/pipewire-finish" "$R/etc/sv/crowbar-pipewire/finish"
 for path in "$@"; do install -D -m 755 "$path" "$R/usr/local/bin/$(basename "$path")"; done
 install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"
 install -d "$R/usr/share/crowbaros/recipes"
@@ -217,6 +220,8 @@ chroot "$R" mmd -i /tmp/esp.img ::/EFI ::/EFI/BOOT
 chroot "$R" mcopy -i /tmp/esp.img /tmp/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
 mv "$R/tmp/esp.img" "$WORK/esp.img"
 rm -f "$R/tmp/early.cfg" "$R/tmp/BOOTX64.EFI"
+
+rm -f "$R/etc/machine-id" "$R/var/lib/dbus/machine-id"
 
 # Keep system roots free of live /home; stage 1 extracts this seed into .crowbar-store before logins.
 tar --numeric-owner --acls --xattrs -cpf "$R/.crowbar-factory-home.tar" -C "$R/home" .

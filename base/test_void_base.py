@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import struct
 from pathlib import Path
 import subprocess
@@ -1956,6 +1957,70 @@ class SessionBusChecks(unittest.TestCase):
                          [f'/run/user/{me}', 'unix:path=/tmp/mine'])
 
 
+class PipeWireRealtime(unittest.TestCase):
+    """PipeWire starts with limits that let it take realtime priority
+    itself, with no RTKit, and the boot checks see it do so."""
+    NAME = 'PipeWire takes realtime priority without RTKit'
+
+    def started(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bin_dir = tmp / 'bin'
+        bin_dir.mkdir()
+        record = tmp / 'argv'
+        stubs = {
+            'getent': 'echo "alex:x:1003:1003::/home/alex:/bin/bash"',
+            'id': 'echo "alex audio"',
+            'install': 'true',
+            'sleep': 'true',
+            'prlimit': f'printf "%s\\n" prlimit "$@" > {shlex.quote(str(record))}',
+            'chpst': f'printf "%s\\n" chpst "$@" > {shlex.quote(str(record))}',
+        }
+        for name, body in stubs.items():
+            stub = bin_dir / name
+            stub.write_text(f'#!/bin/sh\n{body}\n')
+            stub.chmod(0o755)
+        run = subprocess.run(['/bin/sh', str(rootfs.HERE / 'desktop/pipewire-run')],
+                             env={'PATH': f'{bin_dir}:/usr/bin:/bin'}, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        return record.read_text().splitlines()
+
+    def test_pipewire_starts_under_raised_realtime_and_nice_limits(self):
+        argv = self.started()
+        self.assertEqual(argv[:4], ['prlimit', '--rtprio=95', '--nice=39', '--'])
+        self.assertEqual(argv[4:7], ['chpst', '-u', 'alex:alex:audio'])
+        self.assertEqual(argv[-1], '/usr/bin/pipewire')
+
+    def test_prlimit_takes_the_options_the_run_script_gives_it(self):
+        if not shutil.which('prlimit'):
+            self.skipTest('prlimit is not installed')
+        run = subprocess.run(['prlimit', '--rtprio=0', '--nice=0', '--', 'sh', '-c', 'echo "$@"', 'sh',
+                              '-u', 'alex'], text=True, capture_output=True)
+        self.assertEqual((run.returncode, run.stdout), (0, '-u alex\n'), run.stderr)
+
+    GOOD = ('process 700\nthread 700  TS      - pipewire\nthread 700  FF     88 data-loop.0\n'
+            'process 760\nthread 760  TS      - pipewire\nthread 760  FF     88 data-loop.0\n'
+            'rtkit-errors 0\n')
+
+    def test_the_check_passes_when_both_processes_run_a_realtime_thread_and_rtkit_is_quiet(self):
+        self.assertTrue(boot_checks.pipewire_runs_realtime(self.GOOD))
+
+    def test_the_check_fails_otherwise(self):
+        for out in (self.GOOD.replace('thread 760  FF     88', 'thread 760  TS      -'),
+                    self.GOOD.replace('rtkit-errors 0', 'rtkit-errors 3'),
+                    self.GOOD.replace('rtkit-errors 0\n', ''),
+                    self.GOOD.split('process 760')[0] + 'rtkit-errors 0\n',
+                    ''):
+            with self.subTest(out=out):
+                self.assertFalse(boot_checks.pipewire_runs_realtime(out))
+
+    def test_the_check_runs_after_the_audio_graph_is_up_and_its_shell_parses(self):
+        names = [name for name, *_ in boot_checks.CHECKS]
+        audio = names.index('PipeWire and WirePlumber serve a working audio graph for the person')
+        self.assertEqual(names.index(self.NAME), audio + 1)
+        command = dict((name, command) for name, command, *_ in boot_checks.CHECKS)[self.NAME]
+        self.assertEqual(subprocess.run(['sh', '-n', '-c', command]).returncode, 0)
+
+
 class PersonEntriesCheck(unittest.TestCase):
     """The launcher gives the shell the person's own launcher entries and
     their icons."""
@@ -2575,6 +2640,236 @@ class YoloBootCleanup(unittest.TestCase):
         self.assertNotIn('CROWBAR_YOLO_ROOT=', image_sh)
         self.assertEqual(subprocess.run(['sh', '-n', str(self.SCRIPT)]).returncode, 0)
 
+
+
+class MachineIdAtBoot(unittest.TestCase):
+    """A boot gives a machine with no ID a random one of its own, keeps an ID
+    once written, and points D-Bus at it."""
+    SCRIPT = rootfs.HERE / 'system/05-crowbar-machine-id.sh'
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.root / 'etc').mkdir()
+
+    def boot(self):
+        run = subprocess.run(['sh', '-c', 'msg() { printf "%s\\n" "$*"; }; '
+                              'msg_warn() { printf "warn %s\\n" "$*"; }; . "$1"', 'sh', str(self.SCRIPT)],
+                             env={**os.environ, 'CROWBAR_MACHINE_ID_ROOT': str(self.root)},
+                             text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn('warn', run.stdout)
+        machine_id = (self.root / 'etc/machine-id').read_text()
+        self.assertRegex(machine_id, r'\A[0-9a-f]{32}\n\Z')
+        self.assertEqual(os.readlink(self.root / 'var/lib/dbus/machine-id'), '/etc/machine-id')
+        return machine_id, run.stdout
+
+    def test_a_first_boot_writes_an_id_and_links_dbus_to_it(self):
+        _, said = self.boot()
+        self.assertIn("this machine's ID", said)
+
+    def test_a_later_boot_keeps_the_id(self):
+        first, _ = self.boot()
+        self.assertEqual(self.boot(), (first, ''))
+
+    def test_two_machines_get_different_ids(self):
+        first, _ = self.boot()
+        (self.root / 'etc/machine-id').unlink()
+        self.assertNotEqual(self.boot()[0], first)
+
+    def test_an_empty_or_damaged_id_is_replaced(self):
+        for written in ('', '\n', 'not-an-id\n', 'A' * 32 + '\n', '0' * 31 + '\n', ('0' * 32 + '\n') * 2):
+            with self.subTest(written=written):
+                (self.root / 'etc/machine-id').unlink(missing_ok=True)
+                (self.root / 'etc/machine-id').write_text(written)
+                machine_id, said = self.boot()
+                self.assertNotEqual(machine_id, written)
+                self.assertIn("this machine's ID", said)
+
+    def test_an_id_dbus_wrote_in_its_own_place_gives_way_to_a_link(self):
+        dbus = self.root / 'var/lib/dbus'
+        dbus.mkdir(parents=True)
+        (dbus / 'machine-id').write_text('0' * 32 + '\n')
+        self.boot()
+
+    def test_the_image_installs_it_as_a_core_service_and_ships_no_id(self):
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('install -m 644 "$REPO_ROOT/base/system/05-crowbar-machine-id.sh" '
+                      '"$R/etc/runit/core-services/05-crowbar-machine-id.sh"', image_sh)
+        self.assertNotIn('CROWBAR_MACHINE_ID_ROOT=', image_sh)
+        removed = '\nrm -f "$R/etc/machine-id" "$R/var/lib/dbus/machine-id"\n'
+        self.assertIn(removed, image_sh)
+        at = image_sh.index(removed)
+        self.assertGreater(at, image_sh.rindex('chroot "$R"'))
+        self.assertLess(at, image_sh.index('mkfs.btrfs'))
+        self.assertEqual(subprocess.run(['sh', '-n', str(self.SCRIPT)]).returncode, 0)
+
+    def test_the_boot_check_wants_one_id_in_both_places(self):
+        check = boot_checks.machine_has_its_own_id
+        good = 'etc 0123456789abcdef0123456789abcdef\ndbus 0123456789abcdef0123456789abcdef\n'
+        self.assertTrue(check(good))
+        self.assertFalse(check(good.replace('dbus 0123', 'dbus 9123')))
+        self.assertFalse(check('etc \ndbus \n'))
+        self.assertFalse(check(good.replace('0123456789abcdef', '0123456789ABCDEF')))
+        self.assertFalse(check(''))
+
+
+class ZramSwap(unittest.TestCase):
+    """Every boot turns on one zram device as swap, the smaller of half of RAM
+    and 8 GiB, and a failure only warns."""
+    SCRIPT = rootfs.HERE / 'system/04-crowbar-zram.sh'
+    GIB_KIB = 1024 * 1024
+
+    def boot(self, memory_kib, algorithms='lzo lzo-rle [lz4] zstd', fail=None, container=False):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'proc').mkdir()
+        (root / 'proc/meminfo').write_text(f'MemTotal:       {memory_kib} kB\nMemFree: 1 kB\n')
+        zram = root / 'sys/block/zram0'
+        zram.mkdir(parents=True)
+        (zram / 'comp_algorithm').write_text(algorithms + '\n')
+        (zram / 'disksize').write_text('0\n')
+        bin_dir = root / 'bin'
+        bin_dir.mkdir()
+        calls = root / 'calls'
+        for name in ('modprobe', 'mkswap', 'swapon'):
+            stub = bin_dir / name
+            stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "{calls}"\n'
+                            + ('exit 1\n' if name == fail else ''))
+            stub.chmod(0o755)
+        env = {**os.environ, 'CROWBAR_ZRAM_ROOT': str(root), 'PATH': f'{bin_dir}:{os.environ["PATH"]}',
+               'IS_CONTAINER': '1' if container else ''}
+        run = subprocess.run(['sh', '-c', 'msg() { printf "%s\\n" "$*"; }; '
+                              'msg_warn() { printf "warn %s\\n" "$*"; }; . "$1"; echo "ended $?"',
+                              'sh', str(self.SCRIPT)], env=env, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn('ended', run.stdout)
+        said = calls.read_text().splitlines() if calls.exists() else []
+        return ((zram / 'disksize').read_text().strip(), (zram / 'comp_algorithm').read_text().strip(),
+                said, run.stdout, root)
+
+    def test_half_of_ram_below_16_gib(self):
+        size, algorithm, said, out, root = self.boot(4 * self.GIB_KIB)
+        self.assertEqual(int(size), 2 * self.GIB_KIB * 1024)
+        self.assertEqual(algorithm, 'lzo-rle')
+        self.assertEqual(said, ['modprobe zram', f'mkswap {root}/dev/zram0',
+                                f'swapon -p 100 --discard=pages {root}/dev/zram0'])
+        self.assertNotIn('warn', out)
+
+    def test_8_gib_above_16_gib(self):
+        for memory in (16 * self.GIB_KIB, 64 * self.GIB_KIB):
+            with self.subTest(memory=memory):
+                self.assertEqual(int(self.boot(memory)[0]), 8 * self.GIB_KIB * 1024)
+
+    def test_a_kernel_without_lzo_rle_keeps_its_own(self):
+        size, algorithm, said, out, _ = self.boot(4 * self.GIB_KIB, algorithms='[lz4] zstd')
+        self.assertEqual(algorithm, '[lz4] zstd')
+        self.assertEqual(int(size), 2 * self.GIB_KIB * 1024)
+        self.assertNotIn('warn', out)
+
+    def test_a_failure_warns_and_the_boot_goes_on(self):
+        for step in ('modprobe', 'mkswap', 'swapon'):
+            with self.subTest(step=step):
+                said, out = self.boot(4 * self.GIB_KIB, fail=step)[2:4]
+                self.assertIn('warn Compressed swap in memory (zram) could not be set up', out)
+                self.assertTrue(said[-1].startswith(step))
+
+    def test_a_container_sets_up_nothing(self):
+        size, _, said, out, _ = self.boot(4 * self.GIB_KIB, container=True)
+        self.assertEqual((size, said), ('0', []))
+        self.assertNotIn('zram', out)
+
+    def test_the_image_installs_it_as_a_core_service(self):
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        installed = ('install -m 644 "$REPO_ROOT/base/system/04-crowbar-zram.sh" '
+                     '"$R/etc/runit/core-services/04-crowbar-zram.sh"')
+        self.assertIn(installed, image_sh)
+        self.assertNotIn('CROWBAR_ZRAM_ROOT=', image_sh)
+        self.assertEqual(subprocess.run(['sh', '-n', str(self.SCRIPT)]).returncode, 0)
+
+    def test_the_boot_check_takes_one_zram_swap_at_priority_100(self):
+        swaps = 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n'
+        memory = 'MemTotal:        4005904 kB\n'
+        good = swaps + '/dev/zram0  partition\t2002948\t0\t100\n' + memory
+        self.assertTrue(boot_checks.zram_swap_ready(good))
+        self.assertTrue(boot_checks.zram_swap_ready(
+            swaps + '/dev/zram0  partition\t8388604\t0\t100\nMemTotal: 65536000 kB\n'))
+        self.assertFalse(boot_checks.zram_swap_ready(good.replace('\t100\n', '\t-2\n')))
+        self.assertFalse(boot_checks.zram_swap_ready(good.replace('2002948', '1000000')))
+        self.assertFalse(boot_checks.zram_swap_ready(swaps + memory))
+        self.assertFalse(boot_checks.zram_swap_ready(
+            good.replace(memory, '/swapfile  file\t1000\t0\t-2\n' + memory)))
+
+
+class PipeWireStopsWhatItStarted(unittest.TestCase):
+    """When PipeWire stops, its service's finish script stops what PipeWire
+    left in the service's runit session, the person's pipewire-pulse and
+    WirePlumber, and waits for them before the service starts again."""
+    FINISH = rootfs.HERE / 'desktop/pipewire-finish'
+    NAME = 'restarting PipeWire leaves one pipewire-pulse and one WirePlumber, both new'
+
+    def finish(self, lingering):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bin_dir = tmp / 'bin'
+        bin_dir.mkdir()
+        record = tmp / 'calls'
+        count = tmp / 'count'
+        count.write_text('0\n')
+        log = f'printf "%s\\n" "$(basename "$0") $*" >> {shlex.quote(str(record))}'
+        stubs = {
+            'pkill': f'{log}\n[ {lingering} -gt 0 ]',
+            'pgrep': (f'{log}\nn=$(($(cat {shlex.quote(str(count))}) + 1)); '
+                      f'echo "$n" > {shlex.quote(str(count))}; [ "$n" -lt {lingering} ]'),
+            'sleep': 'true',
+        }
+        for name, body in stubs.items():
+            stub = bin_dir / name
+            stub.write_text(f'#!/bin/sh\n{body}\n')
+            stub.chmod(0o755)
+        run = subprocess.run(['/bin/sh', str(self.FINISH)], env={'PATH': f'{bin_dir}:/usr/bin:/bin'},
+                             text=True, capture_output=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        return record.read_text().splitlines() if record.exists() else []
+
+    def test_nothing_left_means_nothing_to_wait_for(self):
+        self.assertEqual(self.finish(0), ['pkill -TERM -u 1003 -s 0'])
+
+    def test_it_stops_the_persons_processes_in_its_session_and_waits_for_them(self):
+        calls = self.finish(3)
+        self.assertEqual(calls[0], 'pkill -TERM -u 1003 -s 0')
+        self.assertEqual(calls[1:], ['pgrep -u 1003 -s 0'] * 3)
+
+    def test_what_outlasts_the_wait_is_killed(self):
+        calls = self.finish(99)
+        self.assertEqual(calls[0], 'pkill -TERM -u 1003 -s 0')
+        self.assertEqual(calls[1:-1], ['pgrep -u 1003 -s 0'] * 10)
+        self.assertEqual(calls[-1], 'pkill -KILL -u 1003 -s 0')
+
+    def test_the_image_installs_it_as_the_services_finish(self):
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('install -m 755 "$DESKTOP/pipewire-finish" "$R/etc/sv/crowbar-pipewire/finish"',
+                      image_sh)
+        self.assertIn(f'PERSON_UID={image.PERSON_UID}\n', self.FINISH.read_text())
+        self.assertEqual(subprocess.run(['sh', '-n', str(self.FINISH)]).returncode, 0)
+
+    GOOD = 'before 760\npulse 801 95\nwireplumber 1\n'
+
+    def test_the_check_wants_one_new_pulse_under_the_raised_limit_and_one_wireplumber(self):
+        check = boot_checks.pipewire_restart_leaves_one_of_each
+        self.assertTrue(check(self.GOOD))
+        for out in (self.GOOD.replace('pulse 801', 'pulse 760'),
+                    self.GOOD + 'pulse 760 0\n',
+                    self.GOOD.replace('801 95', '801 0'),
+                    self.GOOD.replace('wireplumber 1', 'wireplumber 2'),
+                    self.GOOD.replace('before 760', 'before '),
+                    ''):
+            with self.subTest(out=out):
+                self.assertFalse(check(out))
+
+    def test_the_check_runs_after_the_realtime_check_and_its_shell_parses(self):
+        names = [name for name, *_ in boot_checks.CHECKS]
+        self.assertEqual(names.index(self.NAME),
+                         names.index('PipeWire takes realtime priority without RTKit') + 1)
+        command = dict((name, command) for name, command, *_ in boot_checks.CHECKS)[self.NAME]
+        self.assertEqual(subprocess.run(['sh', '-n', '-c', command]).returncode, 0)
 
 class ImageScriptCheck(unittest.TestCase):
     def test_image_script_unsets_host_tmpdir_before_chroot_grub(self):
