@@ -56,7 +56,8 @@ The image is 8.1 GiB, most of it empty.
 3. Pick the disk's UEFI entry. The image boots from the path every UEFI
    firmware knows, `\EFI\BOOT\BOOTX64.EFI`, so it needs no boot entry of its
    own.
-4. GRUB shows the CrowbarOS menu for two seconds and boots.
+4. GRUB keeps the boot menu hidden and boots after one second. Press Esc or F4
+   during that second to reveal the menu.
 
 On the first boot, the root grows to fill the disk; the console says by how
 much. Every boot checks again and finds nothing to do.

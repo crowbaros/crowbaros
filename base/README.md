@@ -205,9 +205,10 @@ whole, so a build that stops leaves the last whole image there, or none.
 
 `check` (which CI runs) boots a fresh copy of the disk, waits for the login prompt on the
 serial console and for SSH, and then checks in the guest: that it is Void, that
-the running kernel is the one in the boot menu, that the boot menu stays hidden unless asked for, that the root is the Btrfs
-volume and writable, that it booted under UEFI, the hostname, that runit is
-PID 1, that `sshd`, `dhcpcd`, and the serial getty run, that SSH takes keys and
+the running kernel is the one in the boot menu, that the boot menu stays hidden
+unless asked for, that the root is the Btrfs volume and writable, that it booted
+under UEFI, the hostname, that runit is PID 1, that `sshd`, `dhcpcd`, and the
+serial getty run, that SSH takes keys and
 no passwords, that `dbus`, `iwd`, and `bluetoothd` run, that a service's message and a
 kernel message both reach the system's log, that the root has grown to fill a
 disk larger than the image, that swap is one zram device of the smaller of

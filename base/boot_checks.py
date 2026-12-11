@@ -8,8 +8,8 @@ import rootfs
 
 
 def boot_menu_stays_hidden(out):
-    """Whether `/boot/grub/crowbar-system.cfg` hides the boot menu and keeps a
-    one-second timeout so Esc or F4 can still open GRUB's editor."""
+    """Whether `/boot/grub/crowbar-system.cfg` hides the boot menu with a
+    one-second timeout."""
     lines = [line.strip() for line in out.splitlines() if line.strip()]
     return (len(lines) == 2
             and set(lines) == {"set timeout_style=hidden", "set timeout=1"})
