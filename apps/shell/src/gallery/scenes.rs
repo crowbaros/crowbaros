@@ -1255,7 +1255,7 @@ pub(super) fn scene(name: &str) -> Scene {
         "thread-instance-off" => Scene {
             events: {
                 let mut thread = settled();
-                thread.thread = "t-long".into();
+                thread.thread = "t-off".into();
                 thread.title = "Audit the nested compositor build".into();
                 thread.instance = Some("claude-work".into());
                 thread.session_instance = Some("claude-work".into());

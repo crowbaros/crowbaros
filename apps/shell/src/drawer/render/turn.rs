@@ -1449,7 +1449,7 @@ fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
                 div()
                     .flex_none()
                     .text_color(rgb(muted_color))
-                    .child(format!("·  Mode: {mode}")),
+                    .child(format!("· Mode: {mode}")),
             )
         });
     div()
