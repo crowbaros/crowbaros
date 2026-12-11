@@ -1558,8 +1558,18 @@ fn a_session_that_could_not_be_written_waits_through_a_failed_listing() {
     assert_eq!(lever.wait().code(), Some(0));
 }
 
-fn errors_logged(lever: &RunningLever) -> usize {
-    lever.log_text().matches(" error: storage: ").count()
+fn storage_errors_at(lever: &RunningLever) -> Vec<u64> {
+    lever
+        .log_text()
+        .lines()
+        .filter(|l| l.contains(" error: storage: "))
+        .map(|l| {
+            let clock = &l[11..23];
+            let [h, m, s] = [&clock[0..2], &clock[3..5], &clock[6..12]];
+            let secs: f64 = s.parse().unwrap();
+            (h.parse::<u64>().unwrap() * 3600 + m.parse::<u64>().unwrap() * 60) * 1000 + (secs * 1000.0).round() as u64
+        })
+        .collect()
 }
 
 #[test]
@@ -1634,7 +1644,7 @@ fn discovery_that_cannot_read_levers_database_tries_again_later_each_time() {
         .unwrap()
         .execute_batch("ALTER TABLE quiet_sessions RENAME TO quiet_sessions_away")
         .unwrap();
-    let before = errors_logged(&lever);
+    let before = storage_errors_at(&lever).len();
     write_sessions_file(
         &sessions_file,
         &json!([{
@@ -1645,11 +1655,18 @@ fn discovery_that_cannot_read_levers_database_tries_again_later_each_time() {
         }]),
     );
     std::thread::sleep(Duration::from_millis(6500));
-    let tried = errors_logged(&lever) - before;
+    let failed_at = storage_errors_at(&lever);
+    let failed_at = &failed_at[before..];
     assert!(
-        (2..=4).contains(&tried),
-        "read {tried} times in 6.5 s: {}",
+        (2..=4).contains(&failed_at.len()),
+        "read {} times in 6.5 s: {}",
+        failed_at.len(),
         lever.log_text()
+    );
+    let waits: Vec<u64> = failed_at.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(
+        waits.windows(2).all(|w| w[1] * 2 >= w[0] * 3),
+        "waits between reads did not grow: {waits:?}"
     );
 
     rusqlite::Connection::open(&db_path)
@@ -1689,7 +1706,7 @@ fn a_running_harness_whose_listing_cannot_be_read_against_levers_database_lists_
     let (thread, turn) = send(&mut peer, None, "hello");
     assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "done");
     let mut watcher = handshake(&lever.surface);
-    watcher.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    watcher.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
     assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
     let db_path = lever.state.join("lever.sqlite");
@@ -1699,6 +1716,7 @@ fn a_running_harness_whose_listing_cannot_be_read_against_levers_database_lists_
         .unwrap();
     std::thread::sleep(Duration::from_millis(500));
     let before = count_lines(&listings);
+    let errors_before = storage_errors_at(&lever).len();
     write_sessions_file(
         &sessions_file,
         &json!([{
@@ -1711,6 +1729,12 @@ fn a_running_harness_whose_listing_cannot_be_read_against_levers_database_lists_
     std::thread::sleep(Duration::from_millis(6500));
     let tried = count_lines(&listings) - before;
     assert!((2..=4).contains(&tried), "listed {tried} times in 6.5 s");
+    let failed_at = storage_errors_at(&lever);
+    let waits: Vec<u64> = failed_at[errors_before..].windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(
+        waits.windows(2).all(|w| w[1] * 2 >= w[0] * 3),
+        "waits between listings did not grow: {waits:?}"
+    );
 
     rusqlite::Connection::open(&db_path)
         .unwrap()
@@ -1722,6 +1746,67 @@ fn a_running_harness_whose_listing_cannot_be_read_against_levers_database_lists_
                 .as_array()
                 .is_some_and(|ts| ts.iter().any(|t| t["title"] == "By hand"))
     });
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn discovery_that_could_not_read_levers_database_waits_through_a_failed_listing() {
+    let dir = TempDir::new();
+    let store_dir = dir.0.join("harness-store");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    let sessions_file = store_dir.join("sessions.json");
+    let starts = dir.0.join("starts.log");
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "list_sessions": true,
+            "sessions_file": sessions_file.to_str().unwrap(),
+            "touch_on_start": starts.to_str().unwrap(),
+            "fail_list_on_start": 1,
+        }),
+    );
+    let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
+    let mut watcher = handshake(&lever.surface);
+    watcher.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
+    assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
+    let db_path = lever.state.join("lever.sqlite");
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute_batch("ALTER TABLE quiet_sessions RENAME TO quiet_sessions_away")
+        .unwrap();
+    let before = storage_errors_at(&lever).len();
+    write_sessions_file(
+        &sessions_file,
+        &json!([{
+            "session_id": "ses_hand",
+            "cwd": "/tmp",
+            "title": "By hand",
+            "history": [{ "kind": "user_text", "text": "hi" }, { "kind": "text", "text": "hello" }]
+        }]),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while storage_errors_at(&lever).len() < before + 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        count_lines(&starts),
+        0,
+        "it listed while Lever could not read its database"
+    );
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute_batch("ALTER TABLE quiet_sessions_away RENAME TO quiet_sessions")
+        .unwrap();
+    read_until(&mut watcher, |f| {
+        f["event"] == "threads"
+            && f["threads"]
+                .as_array()
+                .is_some_and(|ts| ts.iter().any(|t| t["title"] == "By hand"))
+    });
+    assert_eq!(count_lines(&starts), 2, "it listed again after the listing failed");
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
