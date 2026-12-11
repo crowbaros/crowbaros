@@ -1281,9 +1281,11 @@ or not a peer that watches it reads. A peer that lets more than 4 MiB of
 events wait, over and above the longest one still waiting, is closed, and
 Lever's log says why. One event longer than that still reaches a peer that
 reads, and a peer that is still taking a long reply is given that much more
-room. The
-record has what a closed peer missed: it connects again and reads it with
-`resume`.
+room. Lever then drops what the peer has not begun to read, sends the rest of
+the frame it is partway through, and ends with a [`closed`](#events) event
+that says why. It reads nothing more from the peer and sends it nothing else,
+and closes the connection once the peer has taken them. The record has what a
+closed peer missed: it connects again and reads it with `resume`.
 
 Every thread ID, turn number, act ID, and note ID on both sockets is Lever's
 own. Lever puts no harness session ID, tool call ID, or wire message type in
@@ -2324,6 +2326,21 @@ Pushed to every connection subscribed to `thread`:
 
   ```json
   {"event":"interrupted","thread":"t-01a2b3c4d5e6","turn":1}
+  ```
+
+The last frame on a connection Lever closes though its peer did nothing
+wrong:
+
+- **`closed`** — `why` is `fell-behind`: the peer let more events wait than
+  Lever keeps for it, as [Channels and framing](#channels-and-framing) says.
+  `threads` are the threads it watched, which go on working; `resume` reads
+  what it missed. Lever closes the connection after it, and the peer reads
+  nothing more. Other times Lever closes a connection send no `closed`: a peer
+  that broke the protocol is told nothing, and when Lever stops, every
+  connection ends.
+
+  ```json
+  {"event":"closed","why":"fell-behind","threads":["t-01a2b3c4d5e6"]}
   ```
 
 Pushed to every connection that sent `waits` with `watch`:

@@ -88,6 +88,38 @@ pub(crate) struct Connection {
     set_aside: Vec<String>,
 }
 
+/// Lever closed the connection, and its last frame said why: the client
+/// fell behind reading what the Agent sent. The threads it watched go on.
+#[derive(Debug)]
+pub(crate) struct FellBehind {
+    pub(crate) threads: Vec<String>,
+}
+
+impl std::fmt::Display for FellBehind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Lever closed the connection: this client fell behind reading what the Agent sent")
+    }
+}
+
+impl std::error::Error for FellBehind {}
+
+/// A message from Lever, unless it is the last frame of a connection Lever
+/// closes, which is given as the error it is.
+fn decoded(frame: &[u8]) -> Result<ServerMessage> {
+    let message: ServerMessage =
+        serde_json::from_slice(frame).map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
+    match message {
+        ServerMessage::Event(Event::Closed { why, threads }) if why == "fell-behind" => {
+            Err(Error::new(ErrorKind::ConnectionAborted, FellBehind { threads }))
+        }
+        ServerMessage::Event(Event::Closed { why, .. }) => Err(Error::new(
+            ErrorKind::ConnectionAborted,
+            format!("Lever closed the connection ({})", plain(&why)),
+        )),
+        message => Ok(message),
+    }
+}
+
 /// Why there is no connection to Lever.
 pub(crate) enum Unconnected {
     /// In words for the person.
@@ -183,9 +215,7 @@ impl Connection {
         else {
             return Ok(None);
         };
-        serde_json::from_slice(&frame)
-            .map(Some)
-            .map_err(|err| Error::new(ErrorKind::InvalidData, err))
+        decoded(&frame).map(Some)
     }
 
     /// The next message from Lever, waited for. Ctrl-C ends the wait, with an
@@ -193,7 +223,7 @@ impl Connection {
     /// does not, is still one the person can leave.
     fn message(&mut self) -> Result<ServerMessage> {
         let frame = self.next_raw_frame()?;
-        serde_json::from_slice(&frame).map_err(|err| Error::new(ErrorKind::InvalidData, err))
+        decoded(&frame)
     }
 
     /// Sends a request, and gives its reply. Events that come first are kept

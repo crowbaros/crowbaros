@@ -670,6 +670,15 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
     },
+    /// The last frame on a connection Lever closes though its peer did
+    /// nothing wrong. `why` is `fell-behind`: the peer let more events wait
+    /// than Lever keeps for it. `threads` are the threads it watched, which
+    /// go on working; `resume` reads what it missed.
+    Closed {
+        why: String,
+        #[serde(default)]
+        threads: Vec<String>,
+    },
     /// Any unrecognized future broadcast event tag, skipped cleanly by clients.
     #[serde(other)]
     Unknown,

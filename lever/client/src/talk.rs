@@ -324,6 +324,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::Models(_)
         | Event::FreeModels { .. }
         | Event::Instances(_)
+        | Event::Closed { .. }
         | Event::Unknown => None,
     }
 }
@@ -419,7 +420,7 @@ fn watch(
         } else {
             typing
         };
-        let msg = match lever.next(now)? {
+        let msg = match lever.next(now).or_else(|error| answer.end().and(Err(error)))? {
             Happening::Server(msg) => *msg,
             Happening::Interrupt if stopping => return Ok(Some(Ended::Stopped)),
             Happening::Interrupt => {

@@ -229,6 +229,21 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
     }
 }
 
+/// The last frame to a peer Lever closes for falling behind: it names the
+/// threads the peer watched, which go on working.
+fn closed_for_falling_behind(peer: &Peer) -> EventFrame {
+    let mut threads: Vec<String> = peer
+        .subscriptions()
+        .filter(|subscription| *subscription != service::THREAD_LIST_SUBSCRIPTION)
+        .map(str::to_string)
+        .collect();
+    threads.sort();
+    EventFrame::from(WireEvent::Closed {
+        why: "fell-behind".to_string(),
+        threads,
+    })
+}
+
 fn write_marker(marker: &Path, pid: u32) -> Result<(), String> {
     let mut file = OpenOptions::new()
         .create(true)
@@ -883,10 +898,11 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             if revents & libc::POLLHUP != 0 && !peer.wants_read() {
                 alive = false;
             }
-            if !alive {
+            if !alive && !peer.is_parting() {
                 broadcasts.extend(peer.finish_requests(&mut service, log));
                 service.on_peer_gone(peer.id());
                 peer.on_gone(log);
+                alive = peer.part(&closed_for_falling_behind(peer));
             }
             keep[idx] = alive;
             let extra_replies = service.take_reply_frames();
