@@ -319,7 +319,7 @@ pub(crate) fn remove_app(
 
     let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     journal::refuse_while_kept(&cx.home, name, "removed").map_err(ActionError::conflict)?;
-    let record = cx
+    let mut record = cx
         .home
         .record(name)
         .map_err(ActionError::io)?
@@ -328,6 +328,14 @@ pub(crate) fn remove_app(
         return Err(ActionError::conflict(format!(
             "{name} was reinstalled while waiting to remove it, so the newer install is left in place"
         )));
+    }
+    if record.removal.is_none() {
+        record.removal = cx
+            .places
+            .find(name)
+            .ok()
+            .flatten()
+            .and_then(|found| found.recipe.remove);
     }
     run_before_removal(cx, name, &record, out);
     let mut removed_links = Vec::new();
@@ -400,8 +408,16 @@ fn say_what_is_left(
             });
         }
     }
+    let real_home = std::fs::canonicalize(cx.home.root()).unwrap_or_else(|_| cx.home.root().to_path_buf());
     let mut folders = vec![folder.to_path_buf()];
-    folders.extend(kept.iter().map(|k| cx.home.root().join(&k.path)));
+    if let Ok(rest) = folder.strip_prefix(cx.home.root()) {
+        folders.push(real_home.join(rest));
+    }
+    for k in &kept {
+        let path = cx.home.root().join(&k.path);
+        folders.push(std::fs::canonicalize(&path).unwrap_or_else(|_| real_home.join(&k.path)));
+        folders.push(path);
+    }
     let still_running = leftovers::running_from(&folders);
     if !still_running.is_empty() {
         out.out_line(&format!("{name}'s own processes still run:"));

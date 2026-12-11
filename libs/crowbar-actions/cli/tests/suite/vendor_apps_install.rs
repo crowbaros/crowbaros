@@ -639,6 +639,24 @@ fn removing_codex_stops_its_own_server_first_and_says_what_it_keeps_and_how_to_d
 }
 
 #[test]
+fn codex_installed_before_its_recipe_named_a_removal_still_has_its_server_stopped_and_its_data_named() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person
+        .stand_in
+        .publish_package("0.1.0", &codex_that_stops_its_daemon("0.1.0"), None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let record_path = person.app().join(".crowbar-install.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    assert!(record.as_object_mut().unwrap().remove("removal").is_some());
+    std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let daemon = Daemon::start(&person);
+    let out = person.ok(&["vendor-apps", "remove", "codex"]);
+    assert!(daemon.has_ended(), "{out}");
+    assert!(out.contains("To delete them: rm -r ~/.codex"), "{out}");
+}
+
+#[test]
 fn a_server_codex_does_not_stop_is_named_with_how_to_stop_it_and_codex_is_removed_all_the_same() {
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());

@@ -56,7 +56,12 @@ fn program_of(exe: &Path) -> PathBuf {
 fn command_line(raw: &[u8]) -> String {
     raw.split(|byte| *byte == 0)
         .filter(|arg| !arg.is_empty())
-        .map(String::from_utf8_lossy)
+        .map(|arg| {
+            String::from_utf8_lossy(arg)
+                .chars()
+                .map(|c| if c.is_control() { '?' } else { c })
+                .collect::<String>()
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -147,6 +152,7 @@ mod tests {
             b"codex\0",
         );
         process(p, 9, "/usr/bin/bash", b"bash\0");
+        process(p, 8, "/home/alex/.codex/bin/codex", b"codex\0\x1b[2Jhidden\0");
         process(p, 11, "/home/alex/.codexes/bin/other", b"other\0");
         process(p, 12, "/home/alex/.codex/bin/codex", b"");
         std::fs::create_dir_all(p.join("self")).unwrap();
@@ -160,6 +166,10 @@ mod tests {
                 VendorAppProcess {
                     pid: 7,
                     command: "codex".into()
+                },
+                VendorAppProcess {
+                    pid: 8,
+                    command: "codex ?[2Jhidden".into()
                 },
                 VendorAppProcess {
                     pid: 12,
