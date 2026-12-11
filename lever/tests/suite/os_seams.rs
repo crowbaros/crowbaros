@@ -257,8 +257,15 @@ fn restart_after_kill_replaces_stale_sockets_and_logs_restart_and_sigint_stops_c
     let old_pid = first.pid();
     first.kill_and_wait();
     assert!(first.surface.exists(), "SIGKILL leaves stale socket behind");
+    let lock = first.state.join("lock");
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o640)).unwrap();
 
     let mut second = RunningLever::start(&dir.0, uid, uid);
+    assert_eq!(
+        std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777,
+        0o600,
+        "the Lever that takes the lock makes its file private"
+    );
     let mut peer = handshake(&second.surface);
     write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
     assert_eq!(read_frame(&mut peer).unwrap()["reply"], "status");
