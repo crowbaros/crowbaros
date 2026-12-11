@@ -137,6 +137,7 @@ impl State {
     /// An output now shows another mode: width, height, and refresh in
     /// millihertz.
     pub(crate) fn set_output_mode(&mut self, number: u64, mode: (i32, i32, i32)) {
+        self.reset_output_pacing(number);
         self.reshape_output(number, |output| {
             output.size = (mode.0, mode.1);
             output.refresh = mode.2;

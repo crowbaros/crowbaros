@@ -68,6 +68,7 @@ impl State {
                 TimerKey::RetryListener(index) => self.retry_listener(index),
                 TimerKey::RetryThreadListener(sock_id) => self.retry_thread_listener(sock_id),
                 TimerKey::FrameWait(output, draw) => self.wait_over(output, Some(draw)),
+                TimerKey::DrawDeadline(output, generation) => self.draw_deadline(output, generation),
                 TimerKey::OffscreenFrameWait(workspace, draw) => self.offscreen_wait_over(workspace, draw),
                 TimerKey::Clipboard(generation) => self.clipboard_timeout(generation),
                 TimerKey::Quote(generation) => self.quote_timeout(generation),

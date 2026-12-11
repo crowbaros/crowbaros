@@ -1,14 +1,16 @@
 //! The draws that are due, run once a turn, and the wait after each.
 //!
-//! After a draw that sends a frame to the display, the output waits for one
-//! frame time before it draws again: for the display to show the frame, or,
-//! on a backend without page flips, for a timer of the same length. When a
-//! draw finds nothing to show, the output returns to `Idle` at once so a real
-//! change is not held back, while a single per-output `FrameWait` timer holds
-//! any due frame callbacks and presentation feedback until one frame time
-//! passes or a real draw answers them first. A client that commits unchanged
-//! on every frame callback is therefore still held to the display's rate, and
-//! a still desktop wakes on no timer.
+//! On a display that reports paced vertical blanks, changes hold off until an
+//! adaptive margin before the next blank so client commits land in the
+//! upcoming refresh instead of waiting an extra one. When the deadline has
+//! already passed, or on backends that report no paced blank, draws run at the
+//! end of the turn. After a draw that sends a frame to the display, the output
+//! waits for the display to show the frame, or, on a backend without page
+//! flips, for a timer of one frame time. When a draw finds nothing to show,
+//! the output returns to `Idle` at once so a real change is not held back,
+//! while a single per-output `FrameWait` timer holds any due frame callbacks
+//! and presentation feedback until one frame time passes or a real draw
+//! answers them first.
 
 use std::time::{Duration, Instant};
 
@@ -17,12 +19,33 @@ use fulcrum_wire::protocol::wayland::wl_callback;
 use crate::{
     State,
     event_loop::TimerKey,
-    model::{ids::SurfaceId, redraw::Redraw},
+    model::{
+        ids::SurfaceId,
+        redraw::{Redraw, output_period_ns},
+    },
     redraw::OFFSCREEN_REFRESH_MHZ,
     state::Drawn,
 };
 
 impl State {
+    /// Render-late deadline reached for `number`: queues the draw for the end
+    /// of this turn when the timer still matches the active schedule.
+    pub(crate) fn draw_deadline(&mut self, number: u64, generation: u64) {
+        let Some(timer) = self.redraws.deadline_timer(number, generation) else {
+            return;
+        };
+        if self.timer_is_set(timer) {
+            return;
+        }
+        self.redraws.consume_deadline(number);
+        if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
+            && output.redraw == Redraw::Scheduled
+        {
+            output.redraw = Redraw::Queued;
+            self.redraws.queue(number);
+        }
+    }
+
     /// Runs the draws queued in this turn. The event loop calls it once a
     /// turn, after every event was handled.
     pub(crate) fn run_due_draws(&mut self) {
@@ -43,6 +66,8 @@ impl State {
         {
             return;
         }
+        let deferred_target = self.redraws.take_queued_target_blank(number);
+        let draw_started = Instant::now();
         let draw_start = crate::timing::start();
         let drawn = match self.backend.take() {
             Some(mut backend) => {
@@ -52,6 +77,7 @@ impl State {
             }
             None => Drawn::Nothing,
         };
+        let draw_elapsed_ns = u64::try_from(draw_started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         if drawn != Drawn::Nothing {
             crate::timing::record_draw(draw_start);
         }
@@ -79,7 +105,12 @@ impl State {
         self.redraws.frame_drawn();
         crate::log::debug!("frame drawn on output {number}, {} in all", self.redraws.frames_drawn());
         self.report();
-        if let Some(timer) = self.redraws.forget_output(number) {
+        if let Some(timer) = self.redraws.forget_nothing(number) {
+            self.cancel_timer(timer);
+        }
+        if drawn == Drawn::Sent
+            && let Some(timer) = self.redraws.clear_pacing(number, None)
+        {
             self.cancel_timer(timer);
         }
         let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
@@ -88,8 +119,13 @@ impl State {
         output.redraw = Redraw::Waiting { again: false };
         output.draws += 1;
         let draw = output.draws;
+        let is_flip = matches!(drawn, Drawn::Flip | Drawn::CursorFlip);
         match drawn {
-            Drawn::Flip => output.flipping = Some(draw),
+            Drawn::Flip | Drawn::CursorFlip => {
+                output.flipping = Some(draw);
+                self.redraws
+                    .record_flip_submitted(number, draw_elapsed_ns, deferred_target, drawn == Drawn::Flip);
+            }
             Drawn::Sent => {
                 output.flipping = None;
                 output.presented = draw;
@@ -97,14 +133,14 @@ impl State {
             Drawn::Nothing => {}
         }
         let frame = Duration::from_secs_f64(1_000.0 / f64::from(output.refresh.max(1_000)));
-        if drawn != Drawn::Flip {
+        if !is_flip {
             // No display will say when this wait is over.
             self.set_timer(Instant::now() + frame, TimerKey::FrameWait(number, draw));
         }
         let shown = self.send_frames(number);
         self.wait_for_presentation(number, &shown);
         self.note_first_draws(number, &shown);
-        if drawn != Drawn::Flip {
+        if !is_flip {
             // No display will say when the frame was shown, either.
             self.present(number, crate::presentation::Shown::now());
         }
@@ -113,17 +149,44 @@ impl State {
         }
     }
 
-    /// Cancels and drops any `Drawn::Nothing` frame-wait timer held for
-    /// `number`, as when the output goes away.
     pub(crate) fn clear_output_redraw(&mut self, number: u64) {
-        if let Some(timer) = self.redraws.forget_output(number) {
+        for timer in self.redraws.forget_output(number) {
             self.cancel_timer(timer);
+        }
+    }
+
+    pub(crate) fn clear_output_pacing_phase(&mut self, number: u64) {
+        if let Some(timer) = self.redraws.clear_pacing_phase(number) {
+            self.cancel_timer(timer);
+        }
+        if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
+            && output.redraw == Redraw::Scheduled
+        {
+            output.redraw = Redraw::Queued;
+            self.redraws.queue(number);
+        }
+    }
+
+    pub(crate) fn reset_output_pacing(&mut self, number: u64) {
+        let flipping = self
+            .outputs
+            .iter()
+            .find(|output| output.number == number)
+            .and_then(|output| output.flipping);
+        if let Some(timer) = self.redraws.clear_pacing(number, flipping) {
+            self.cancel_timer(timer);
+        }
+        if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
+            && output.redraw == Redraw::Scheduled
+        {
+            output.redraw = Redraw::Queued;
+            self.redraws.queue(number);
         }
     }
 
     /// A backend says the display showed the frame it was sent.
     pub fn frame_shown(&mut self, number: u64) {
-        self.frame_shown_at(number, crate::presentation::Shown::now());
+        self.frame_shown_at(number, crate::presentation::Shown::now(), false);
     }
 
     /// A backend says the flip in flight will never reach the display, as when
@@ -131,6 +194,7 @@ impl State {
     /// discards waiting presentation feedback, and drops queued first-frame
     /// entries without logging them so they log once a real frame shows them.
     pub fn frame_cancelled(&mut self, number: u64) {
+        self.clear_output_pacing_phase(number);
         if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
             && let Some(draw) = output.flipping.take()
         {
@@ -141,10 +205,35 @@ impl State {
         self.wait_over(number, None);
     }
 
-    /// A backend says the display showed the frame it was sent, and when.
-    pub(crate) fn frame_shown_at(&mut self, number: u64, shown: crate::presentation::Shown) {
+    pub(crate) fn frame_shown_at(&mut self, number: u64, shown: crate::presentation::Shown, pace: bool) {
         if shown.flags != 0 {
             crate::timing::record_flip(number, shown.seconds, shown.nanoseconds);
+        }
+        let info = self
+            .outputs
+            .iter()
+            .find(|output| output.number == number)
+            .map(|output| (output.refresh, output.flipping));
+        if let Some((refresh, flipping)) = info {
+            let suppressed = self.redraws.take_suppressed_flip_pacing(number, flipping);
+            let flip_ns = shown
+                .seconds
+                .saturating_mul(1_000_000_000)
+                .saturating_add(u64::from(shown.nanoseconds));
+            if !suppressed && pace && shown.flags != 0 && shown.sequence != 0 && flip_ns > 0 {
+                self.redraws
+                    .record_flip_completed(number, flip_ns, output_period_ns(refresh));
+            } else if !suppressed {
+                if let Some(timer) = self.redraws.clear_pacing(number, None) {
+                    self.cancel_timer(timer);
+                }
+                if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
+                    && output.redraw == Redraw::Scheduled
+                {
+                    output.redraw = Redraw::Queued;
+                    self.redraws.queue(number);
+                }
+            }
         }
         if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
             && let Some(draw) = output.flipping.take()
@@ -156,8 +245,9 @@ impl State {
         self.wait_over(number, None);
     }
 
-    /// The wait after a draw is over. Draws again if something changed
-    /// meanwhile, or answers callbacks held after a draw that changed nothing.
+    /// The wait after a draw is over. Schedules another draw if something
+    /// changed meanwhile, or answers callbacks held after a draw that changed
+    /// nothing.
     pub(crate) fn wait_over(&mut self, number: u64, timer_of_draw: Option<u64>) {
         let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
             return;
@@ -168,15 +258,15 @@ impl State {
         match output.redraw {
             Redraw::Waiting { again: true } => {
                 // Defer redraw to end of turn so we do not draw re-entrantly while backend events run.
-                output.redraw = Redraw::Queued;
-                self.redraws.queue(number);
+                output.redraw = Redraw::Idle;
+                self.queue_redraw(number);
                 return;
             }
             Redraw::Waiting { again: false } => {
                 output.redraw = Redraw::Idle;
                 return;
             }
-            Redraw::Idle | Redraw::Queued => {}
+            Redraw::Idle | Redraw::Scheduled | Redraw::Queued => {}
         }
         let redraw = output.redraw;
         let expired = timer_of_draw.is_some()
@@ -190,7 +280,7 @@ impl State {
         self.redraws.take_nothing_timer(number);
         match redraw {
             Redraw::Idle => self.answer_nothing_callbacks(number),
-            Redraw::Queued => self.redraws.mark_nothing_due(number),
+            Redraw::Scheduled | Redraw::Queued => self.redraws.mark_nothing_due(number),
             Redraw::Waiting { .. } => {}
         }
     }
@@ -335,5 +425,144 @@ impl State {
                 && (self.is_window_offscreen_active(w.surface) || self.redraws.nudged_once(w.surface))
         });
         self.redraws.offscreen_wait_over(workspace, timer_of_draw, has_active);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{model::redraw::monotonic_ns, presentation::Shown, state::Backend};
+
+    struct FixedBackend(Drawn);
+
+    impl Backend for FixedBackend {
+        fn draw(&mut self, _state: &State, _output: u64) -> Drawn {
+            self.0
+        }
+    }
+
+    fn shown_now_flip(sequence: u32) -> Shown {
+        let now_ns = monotonic_ns();
+        let seconds = u32::try_from(now_ns / 1_000_000_000).unwrap_or(u32::MAX);
+        let microseconds = ((now_ns % 1_000_000_000) / 1_000) as u32;
+        Shown::flip(seconds, microseconds, sequence)
+    }
+
+    #[test]
+    fn unpaced_flips_and_zero_sequence_draw_immediately_while_paced_flips_schedule() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (800, 600), 10_000);
+        state.set_backend(FixedBackend(Drawn::Flip));
+        state.run_due_draws();
+
+        state.frame_shown_at(output, shown_now_flip(0), true);
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+        state.run_due_draws();
+
+        state.frame_shown_at(output, shown_now_flip(1), false);
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+        state.run_due_draws();
+
+        state.frame_shown_at(output, shown_now_flip(2), true);
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Scheduled);
+    }
+
+    #[test]
+    fn frame_cancelled_and_mode_change_promote_scheduled_redraw_to_queued() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (800, 600), 10_000);
+        state.set_backend(FixedBackend(Drawn::Flip));
+        state.run_due_draws();
+
+        state.frame_shown_at(output, shown_now_flip(1), true);
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Scheduled);
+        state.frame_cancelled(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+        state.run_due_draws();
+
+        state.frame_shown_at(output, shown_now_flip(2), true);
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Scheduled);
+        state.set_output_mode(output, (1280, 720, 12_000));
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+    }
+
+    #[test]
+    fn stale_draw_deadline_generation_is_ignored_after_reschedule() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (800, 600), 10_000);
+        state.set_backend(FixedBackend(Drawn::Flip));
+        state.run_due_draws();
+
+        state.frame_shown_at(output, shown_now_flip(1), true);
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Scheduled);
+        assert!(state.redraws.deadline_timer(output, 1).is_some());
+
+        state.clear_output_pacing_phase(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+        state.run_due_draws();
+        state.frame_shown_at(output, shown_now_flip(2), true);
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Scheduled);
+        assert!(state.redraws.deadline_timer(output, 2).is_some());
+
+        state.draw_deadline(output, 1);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Scheduled);
+        assert!(state.redraws.deadline_timer(output, 2).is_some());
+    }
+
+    #[test]
+    fn old_mode_in_flight_flip_does_not_re_enable_pacing_after_mode_change() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (800, 600), 10_000);
+        state.set_backend(FixedBackend(Drawn::Flip));
+        state.run_due_draws();
+        assert_eq!(state.outputs()[0].flipping, Some(1));
+
+        state.set_output_mode(output, (1280, 720, 12_000));
+        state.frame_shown_at(output, shown_now_flip(1), true);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+        state.run_due_draws();
+        assert_eq!(state.outputs()[0].flipping, Some(2));
+
+        state.frame_shown_at(output, shown_now_flip(2), true);
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Scheduled);
+    }
+
+    #[test]
+    fn nothing_timer_expiring_while_scheduled_marks_due_and_finishes_on_nothing_draw() {
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (800, 600), 10_000);
+        state.set_backend(FixedBackend(Drawn::Flip));
+        state.run_due_draws();
+        state.frame_shown_at(output, shown_now_flip(1), true);
+
+        let draw = state.outputs()[0].draws;
+        let expired_timer = state.set_timer(Instant::now(), TimerKey::FrameWait(output, draw));
+        state.cancel_timer(expired_timer);
+        state.redraws.set_nothing_timer(output, expired_timer);
+
+        state.queue_redraw(output);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Scheduled);
+
+        state.wait_over(output, Some(draw));
+        assert!(state.redraws.nothing_timer(output).is_none());
+        assert_eq!(state.outputs()[0].redraw, Redraw::Scheduled);
+
+        state.set_backend(FixedBackend(Drawn::Nothing));
+        let deadline_timer = state.redraws.deadline_timer(output, 1).expect("deadline timer");
+        state.cancel_timer(deadline_timer);
+        state.draw_deadline(output, 1);
+        assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+        state.run_due_draws();
+        assert_eq!(state.outputs()[0].redraw, Redraw::Idle);
+        assert!(state.redraws.nothing_timer(output).is_none());
+        assert!(!state.redraws.take_nothing_due(output));
     }
 }

@@ -163,7 +163,7 @@ fn vblank_backend_flips_on_period_with_sequence_and_flags() {
 
 #[test]
 fn vblank_backend_cursor_motion_is_cursor_only_flip_and_unchanged_commit_does_not_flip() {
-    let draw_cost = Duration::from_millis(30);
+    let draw_cost = Duration::from_millis(60);
     let compositor = start_vblank(REFRESH_60HZ_MHZ, draw_cost);
     let mut client = compositor.app();
     let window = client
@@ -173,7 +173,15 @@ fn vblank_backend_cursor_motion_is_cursor_only_flip_and_unchanged_commit_does_no
 
     let started = Instant::now();
     compositor.pointer(220, 180);
-    let (frames_after_pointer, _) = compositor.drawing();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let frames_after_pointer = loop {
+        let (frames, _) = compositor.drawing();
+        if frames > frames_before {
+            break frames;
+        }
+        assert!(Instant::now() < deadline, "cursor-only flip was never drawn");
+        std::thread::sleep(Duration::from_millis(1));
+    };
     let elapsed = started.elapsed();
     assert_eq!(frames_after_pointer, frames_before + 1);
     assert!(
@@ -191,6 +199,76 @@ fn vblank_backend_cursor_motion_is_cursor_only_flip_and_unchanged_commit_does_no
     }
     let (frames_after_unchanged, _) = compositor.wait_until_still();
     assert_eq!(frames_after_unchanged, frames_after_pointer);
+}
+
+#[test]
+fn animating_client_presents_within_one_and_a_half_refreshes_of_callback() {
+    for work in [Duration::ZERO, Duration::from_millis(4)] {
+        let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::from_millis(1));
+        let mut client = compositor.app();
+        let warmup = 5;
+        let measured = 25;
+        let config = LatencyConfig {
+            count: warmup + measured,
+            size: (320, 200),
+            damage: None,
+            work,
+        };
+        let mut sink = std::io::sink();
+        let samples = run_frames(&mut client, &config, &mut sink).unwrap();
+        let period = PERIOD_60HZ_NS as f64;
+        let cb_refreshes: Vec<f64> = samples[warmup..]
+            .iter()
+            .map(|s| s.presented_ns.unwrap().saturating_sub(s.cb_ns) as f64 / period)
+            .collect();
+        let intervals: Vec<f64> = samples[warmup..]
+            .windows(2)
+            .map(|pair| {
+                pair[1]
+                    .presented_ns
+                    .unwrap()
+                    .saturating_sub(pair[0].presented_ns.unwrap()) as f64
+                    / period
+            })
+            .collect();
+        let cb_stats = percentiles(cb_refreshes);
+        let interval_stats = percentiles(intervals);
+        assert!(
+            cb_stats.p50 <= 1.5,
+            "animating work={work:?} callback-to-presented median {:.2} exceeded 1.5 refreshes",
+            cb_stats.p50
+        );
+        assert!(
+            (0.90..=1.10).contains(&interval_stats.p50),
+            "animating work={work:?} present interval median {:.2} outside 0.90..=1.10",
+            interval_stats.p50
+        );
+    }
+}
+
+#[test]
+fn commit_after_pointer_motion_coalesces_into_same_refresh() {
+    let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::from_millis(1));
+    let mut client = compositor.app();
+    let presentation = client.bind(wp_presentation::NAME, 2).unwrap();
+    let window = client
+        .open_toplevel("pointer-coalesce", "test.pointer-coalesce", (64, 64), 0xff20_4080)
+        .unwrap();
+    let buf_a = client.shm_buffer((64, 64), 0xff80_4020).unwrap();
+    let buf_b = client.shm_buffer((64, 64), 0xff20_8040).unwrap();
+
+    let (_, last_vblank_ns, _, _, _) = commit_and_wait_presented(&mut client, presentation, &window, &buf_a);
+    sleep_until_monotonic(last_vblank_ns + 2 * PERIOD_60HZ_NS + 2_000_000);
+    compositor.pointer(180, 140);
+    std::thread::sleep(Duration::from_millis(2));
+
+    let (commit_ns, presented_ns, _, _, flags) = commit_and_wait_presented(&mut client, presentation, &window, &buf_b);
+    let latency_ns = presented_ns.saturating_sub(commit_ns);
+    assert_eq!(flags, EXPECTED_FLIP_FLAGS);
+    assert!(
+        latency_ns < PERIOD_60HZ_NS,
+        "commit 2 ms after pointer motion took {latency_ns} ns (limit {PERIOD_60HZ_NS} ns)"
+    );
 }
 
 #[test]
@@ -581,6 +659,7 @@ fn key_in_same_turn_as_due_draw_reaches_client_before_draw_finishes() {
     compositor.with(|_| timing_enable_capture_for_tests(Duration::ZERO));
     let sent_at = compositor.with(|state| {
         let output = state.outputs()[0].number;
+        state.frame_cancelled(output);
         state.resize_output(output, (OUTPUT_SIZE.0, OUTPUT_SIZE.1 + 1));
         let now = Instant::now();
         state.handle_key(30, true, 0);
@@ -736,7 +815,7 @@ fn disconnect_found_by_pre_draw_flush_is_reconciled_before_drawing() {
     );
 }
 
-fn measure_animating(work: Duration) -> (Stats, Stats) {
+fn measure_animating(work: Duration) -> (Stats, Stats, Stats) {
     let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::from_millis(1));
     let mut client = compositor.app();
     let warmup = 5;
@@ -758,7 +837,21 @@ fn measure_animating(work: Duration) -> (Stats, Stats) {
         .iter()
         .map(|s| s.presented_ns.unwrap().saturating_sub(s.commit_ns) as f64 / period)
         .collect();
-    (percentiles(cb_refreshes), percentiles(commit_refreshes))
+    let intervals: Vec<f64> = samples[warmup..]
+        .windows(2)
+        .map(|pair| {
+            pair[1]
+                .presented_ns
+                .unwrap()
+                .saturating_sub(pair[0].presented_ns.unwrap()) as f64
+                / period
+        })
+        .collect();
+    (
+        percentiles(cb_refreshes),
+        percentiles(commit_refreshes),
+        percentiles(intervals),
+    )
 }
 
 fn measure_single_idle() -> Stats {
@@ -846,9 +939,9 @@ fn measure_after_unchanged_commit() -> Stats {
 #[test]
 #[ignore = "simulated 60 Hz refresh-timeline benchmark; run with --release --features test-support -- --ignored --nocapture"]
 fn vblank_timeline() {
-    let (anim_cb_0, anim_commit_0) = measure_animating(Duration::ZERO);
-    let (_, anim_commit_4) = measure_animating(Duration::from_millis(4));
-    let (_, anim_commit_10) = measure_animating(Duration::from_millis(10));
+    let (anim_cb_0, anim_commit_0, interval_0) = measure_animating(Duration::ZERO);
+    let (anim_cb_4, anim_commit_4, interval_4) = measure_animating(Duration::from_millis(4));
+    let (anim_cb_10, anim_commit_10, interval_10) = measure_animating(Duration::from_millis(10));
     let idle = measure_single_idle();
     let after_motion = measure_after_pointer_motion();
     let after_unchanged = measure_after_unchanged_commit();
@@ -856,8 +949,13 @@ fn vblank_timeline() {
     println!("{:<62} | Time to screen, in refreshes", "Case, simulated 60 Hz display");
     println!("{:-<63}+{:-<34}", "", "");
     println!(
-        "{:<62} | {:.2} (p5 {:.2}, p95 {:.2})",
-        "A client animating on frame callbacks, from callback", anim_cb_0.p50, anim_cb_0.p5, anim_cb_0.p95
+        "{:<62} | {:.2}, {:.2}, {:.2} (0ms p5 {:.2}, p95 {:.2})",
+        "Animating on frame callbacks, from callback (0, 4, 10 ms)",
+        anim_cb_0.p50,
+        anim_cb_4.p50,
+        anim_cb_10.p50,
+        anim_cb_0.p5,
+        anim_cb_0.p95
     );
     println!(
         "{:<62} | {:.2}, {:.2}, {:.2}",
@@ -865,6 +963,10 @@ fn vblank_timeline() {
         anim_commit_0.p50,
         anim_commit_4.p50,
         anim_commit_10.p50
+    );
+    println!(
+        "{:<62} | {:.2}, {:.2}, {:.2}",
+        "The same, present interval (0, 4, 10 ms)", interval_0.p50, interval_4.p50, interval_10.p50
     );
     println!(
         "{:<62} | {:.2} (p5 {:.2}, p95 {:.2})",

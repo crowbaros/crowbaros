@@ -128,7 +128,7 @@ impl Backend for FlipBackend {
         let mut inner = self.inner.lock().unwrap();
         match inner.headless.draw(state, output) {
             Drawn::Nothing => Drawn::Nothing,
-            Drawn::Sent | Drawn::Flip => {
+            Drawn::Sent | Drawn::Flip | Drawn::CursorFlip => {
                 if !inner.pending.contains(&output) {
                     inner.pending.push(output);
                 }
