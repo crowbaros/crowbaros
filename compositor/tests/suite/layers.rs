@@ -573,3 +573,48 @@ fn a_client_that_asks_for_its_pointer_after_mapping_under_it_is_entered() {
     compositor.with(|state| state.pointer_button(BTN_LEFT, true, 3));
     assert_eq!(names(&mut shell), ["button"]);
 }
+
+#[test]
+fn a_pointer_asked_for_with_a_surface_that_covers_it_enters_only_that_surface() {
+    use fulcrum_wire::{ObjectId, codec::Arg, protocol::wayland};
+    use std::sync::mpsc;
+    let compositor = Compositor::start();
+    let mut app = compositor.shell();
+    let window = app.open_layer(bar("test-bar"), 0xff20_4060).unwrap();
+    compositor.pointer(20, 20);
+    let covering = app.create_surface().unwrap();
+    app.subsurface(covering, window.surface).unwrap();
+    let buffer = app.shm_buffer((100, 40), 0xff00_ff00).unwrap();
+    app.show(covering, Some(&buffer)).unwrap();
+    let seat = app.bind(wayland::wl_seat::NAME, 7).unwrap();
+    app.roundtrip().unwrap();
+
+    let (held_tx, held_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            compositor.with(move |_| {
+                held_tx.send(()).unwrap();
+                go_rx.recv().unwrap();
+            });
+        });
+        held_rx.recv().unwrap();
+        app.request(window.surface, wayland::wl_surface::Request::Commit)
+            .unwrap();
+        let pointer = app.new_id(wayland::wl_pointer::NAME);
+        app.request(seat, wayland::wl_seat::Request::GetPointer { id: pointer })
+            .unwrap();
+        go_tx.send(()).unwrap();
+    });
+
+    let entered: Vec<_> = app
+        .take_pointer_events()
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| match (event.name, event.args.get(1)) {
+            ("enter" | "leave", Some(Arg::Object(Some(ObjectId(surface))))) => Some((event.name, *surface)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(entered, [("enter", covering)]);
+}

@@ -184,8 +184,6 @@ impl State {
             .is_some_and(|(_, holder)| matches!(holder, crate::model::agent_input::FocusHolder::Agent(_)))
     }
 
-    /// The person's pointer is on another surface, whose client an Agent's
-    /// pointer holds: the person's next click enters it again.
     fn pointer_focus_moves_quietly(
         &mut self,
         old: Option<(SurfaceId, (f64, f64))>,

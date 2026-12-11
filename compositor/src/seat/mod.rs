@@ -174,6 +174,7 @@ impl State {
                 Ok(())
             }
             wl_seat::Request::GetPointer { id } => {
+                self.pointer_follows_scene();
                 let client = self.dispatching_client(client_id);
                 client.create(
                     id,
