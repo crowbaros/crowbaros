@@ -420,7 +420,9 @@ fn watch(
         } else {
             typing
         };
-        let msg = match lever.next(now).or_else(|error| answer.end().and(Err(error)))? {
+        let msg = match lever.next(now).inspect_err(|_| {
+            let _ = answer.end();
+        })? {
             Happening::Server(msg) => *msg,
             Happening::Interrupt if stopping => return Ok(Some(Ended::Stopped)),
             Happening::Interrupt => {

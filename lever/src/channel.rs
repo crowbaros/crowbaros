@@ -752,6 +752,7 @@ mod tests {
         });
         let mut sent = 0;
         while peer.keeps_up(&mut log) {
+            assert!(sent < 64, "the peer never fell behind");
             peer.queue_event(&event);
             sent += 1;
             assert!(peer.on_writable());
@@ -795,13 +796,8 @@ mod tests {
             last,
             &json!({ "event": "closed", "why": "fell-behind", "threads": ["t-1"] })
         );
-        assert_eq!(
-            before.len(),
-            1,
-            "only the frame the peer was partway through came before"
-        );
-        assert_eq!(before[0]["event"], "text");
-        assert!(sent > 1);
+        assert!(before.len() < sent, "frames the peer had not begun were dropped");
+        assert!(before.iter().all(|frame| frame["event"] == "text"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

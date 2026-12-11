@@ -234,7 +234,7 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
 fn closed_for_falling_behind(peer: &Peer) -> EventFrame {
     let mut threads: Vec<String> = peer
         .subscriptions()
-        .filter(|subscription| *subscription != service::THREAD_LIST_SUBSCRIPTION)
+        .filter(|subscription| service::names_a_thread(subscription))
         .map(str::to_string)
         .collect();
     threads.sort();
@@ -932,6 +932,14 @@ mod tests {
     use super::*;
     use crowbar_protocol::lever::{TurnOrigin, WaitMessage};
     use serde_json::{Value, json};
+
+    #[test]
+    fn a_closed_frame_names_threads_and_no_other_subscription() {
+        for other in [service::THREAD_LIST_SUBSCRIPTION, "*activity", "*waits"] {
+            assert!(!service::names_a_thread(other), "{other}");
+        }
+        assert!(service::names_a_thread("t-01a2b3c4d5e6"));
+    }
 
     #[test]
     fn the_thread_list_goes_out_again_after_the_events_that_change_it_and_says_when_work_finished() {

@@ -161,9 +161,10 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   `(working)`, `--resume ID` picks it up, and `--stop ID` or Ctrl-C stops it.
 - **A client that falls behind is let go, and the turn goes on.** Lever does
   not hold the Agent back for a terminal that stops reading, as one paused
-  with Ctrl-S or Ctrl-Z during a long answer does. Once more than 4 MiB of the
-  answer waits for it, Lever sends the client a last frame and closes the
-  connection (`lever/README.md`, the `closed` event). The client then says
+  with Ctrl-S or Ctrl-Z during a long answer does. Once more than 4 MiB of
+  events wait for it, over and above the longest one, Lever sends the client
+  a last frame and closes the connection (`lever/README.md`, the `closed`
+  event). The client then says
   that the thread goes on working, with the `--resume ID` that picks it up,
   and exits with status 75.
 - **`status`, `harnesses`, `default-start`, `models`, `efforts`, `commands`,

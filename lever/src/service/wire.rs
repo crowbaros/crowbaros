@@ -24,6 +24,15 @@ pub const THREAD_LIST_SUBSCRIPTION: &str = "@thread-list";
 /// The key peers that sent `watch` are subscribed under. No thread has it.
 pub(super) const ACTIVITY: &str = "*activity";
 
+/// The subscription a `waits` op with `watch` puts a peer under. No thread has it.
+pub(super) const WAITS_SUBSCRIPTION: &str = "*waits";
+
+/// Whether a peer subscribed under `subscription` watches a thread, and
+/// not the thread list, activity, or waits.
+pub fn names_a_thread(subscription: &str) -> bool {
+    ![THREAD_LIST_SUBSCRIPTION, ACTIVITY, WAITS_SUBSCRIPTION].contains(&subscription)
+}
+
 /// Why a subagent the harness took up again after it restarted is shown as
 /// failed, though it may go on.
 pub(super) const UNFOLLOWED_MESSAGE: &str = "The Agent took up this subagent again after its harness restarted. The harness \
