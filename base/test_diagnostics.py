@@ -3,6 +3,7 @@ records of a panic, and the desktop services' logs."""
 import fcntl
 import grp
 import os
+import shutil
 from pathlib import Path
 import shlex
 import stat
@@ -449,6 +450,23 @@ class Checks(unittest.TestCase):
         self.assertTrue(ok(every))
         self.assertFalse(ok(every.replace('found clear /usr/bin/clear\n', '')))
         self.assertFalse(ok(every.replace('found time /usr/bin/time', 'found time time')))
+
+    def test_the_common_commands_check_finds_time_as_a_program_under_bash(self):
+        command = next(c[1] for c in boot_checks.CHECKS if c[0] == 'Base has the commands people expect on Linux')
+        ok = self.checks['Base has the commands people expect on Linux']
+        with tempfile.TemporaryDirectory() as bin_dir:
+            for name in boot_checks.COMMON_COMMANDS:
+                program = Path(bin_dir, name)
+                program.write_text('#!/bin/sh\n')
+                program.chmod(0o755)
+
+            def run():
+                return subprocess.run([shutil.which('bash'), '-c', command], env={'PATH': bin_dir},
+                                      capture_output=True, text=True, check=True).stdout
+
+            self.assertTrue(ok(run()))
+            Path(bin_dir, 'time').unlink()
+            self.assertFalse(ok(run()))
 
     def test_the_person_pings(self):
         ok = self.checks['the person pings without root']
