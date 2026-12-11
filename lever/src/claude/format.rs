@@ -228,29 +228,7 @@ pub(crate) fn normalize_tool_name(raw: &str) -> String {
 /// Returns `true` when Lever's MCP tool `tool` is read-only or guarded by
 /// Fulcrum / root elevation so Claude Code should never prompt a second time.
 pub(crate) fn should_auto_allow_crowbar_mcp(tool: &str, action_permissions: &[ActionPermission]) -> bool {
-    if matches!(
-        tool,
-        mcp::TOOL_RUN_AS_ROOT
-            | mcp::TOOL_RUN_AS_ROOT_IN_ORDER
-            | mcp::TOOL_DESKTOP_CONTEXT
-            | mcp::TOOL_READ_CLIPBOARD
-            | mcp::TOOL_READ_SELECTION
-            | mcp::TOOL_CAPTURE_WINDOW
-            | mcp::TOOL_CAPTURE_DISPLAY
-            | mcp::TOOL_CAPTURE
-            | mcp::TOOL_READ_TREE
-            | mcp::TOOL_CLICK
-            | mcp::TOOL_DOUBLE_CLICK
-            | mcp::TOOL_DRAG
-            | mcp::TOOL_SCROLL
-            | mcp::TOOL_TYPE
-            | mcp::TOOL_KEY
-            | mcp::TOOL_WAIT
-            | mcp::TOOL_ZOOM
-            | mcp::TOOL_READ_TERMINAL
-            | mcp::TOOL_LIST_WAITS
-            | mcp::TOOL_END_WAIT
-    ) {
+    if mcp::AUTO_ALLOWED_BUILTIN_TOOLS.contains(&tool) {
         return true;
     }
     if matches!(tool, mcp::TOOL_MAKE_PROJECT | mcp::TOOL_SET_WAIT) {
@@ -306,6 +284,8 @@ pub(crate) fn format_tool_call(
                 | mcp::TOOL_READ_TERMINAL
                 | mcp::TOOL_READ_TREE
                 | mcp::TOOL_LIST_WAITS
+                | mcp::TOOL_READ_THREAD
+                | mcp::TOOL_LIST_THREADS
         ) {
             "read"
         } else {

@@ -1102,6 +1102,8 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
             "crowbar_end_wait": { "*": "allow" },
             "crowbar_run_as_root": { "*": "allow" },
             "crowbar_run_as_root_in_order": { "*": "allow" },
+            "crowbar_read_thread": { "*": "allow" },
+            "crowbar_list_threads": { "*": "allow" },
             "subagent": {
                 "*": "ask",
                 "general": "deny",

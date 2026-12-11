@@ -224,6 +224,8 @@ fn crowbar_mcp_tools_normalize_and_auto_allow_root_and_readonly() {
     assert!(should_auto_allow_crowbar_mcp("run_as_root_in_order", &perms));
     assert!(should_auto_allow_crowbar_mcp("desktop_context", &perms));
     assert!(should_auto_allow_crowbar_mcp("read_clipboard", &perms));
+    assert!(should_auto_allow_crowbar_mcp("read_thread", &perms));
+    assert!(should_auto_allow_crowbar_mcp("list_threads", &perms));
     assert!(should_auto_allow_crowbar_mcp("wifi_scan", &perms));
     assert!(should_auto_allow_crowbar_mcp("package_install", &perms));
 
@@ -231,6 +233,24 @@ fn crowbar_mcp_tools_normalize_and_auto_allow_root_and_readonly() {
     assert!(!should_auto_allow_crowbar_mcp("set_wait", &perms));
     assert!(!should_auto_allow_crowbar_mcp("notes_create", &perms));
     assert!(!should_auto_allow_crowbar_mcp("unknown_dynamic", &perms));
+
+    let read_thread_call = format_tool_call(
+        "mcp__crowbar__read_thread",
+        &json!({ "turn": 1 }),
+        Path::new("/home/person"),
+        None,
+    );
+    assert_eq!(read_thread_call.kind, "read");
+    assert_eq!(read_thread_call.title, "crowbar_read_thread");
+
+    let list_threads_call = format_tool_call(
+        "mcp__crowbar__list_threads",
+        &json!({}),
+        Path::new("/home/person"),
+        None,
+    );
+    assert_eq!(list_threads_call.kind, "read");
+    assert_eq!(list_threads_call.title, "crowbar_list_threads");
 }
 
 #[test]

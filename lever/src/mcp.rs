@@ -20,10 +20,38 @@ use std::time::Duration;
 
 pub use crowbar_protocol::lever::{
     MCP_SERVER_NAME, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_CLICK, TOOL_DESKTOP_CONTEXT,
-    TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT, TOOL_KEY, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT, TOOL_READ_CLIPBOARD,
-    TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_TREE, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_SCROLL,
-    TOOL_SET_WAIT, TOOL_TYPE, TOOL_WAIT, TOOL_ZOOM,
+    TOOL_DOUBLE_CLICK, TOOL_DRAG, TOOL_END_WAIT, TOOL_KEY, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT,
+    TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE, TOOL_RUN_AS_ROOT,
+    TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_SCROLL, TOOL_SET_WAIT, TOOL_TYPE, TOOL_WAIT, TOOL_ZOOM,
 };
+
+/// Built-in `crowbar` MCP tools that are read-only or guarded by Fulcrum /
+/// root elevation, so Ask first auto-allows them on every harness unless
+/// overridden by the person's own rules.
+pub(crate) const AUTO_ALLOWED_BUILTIN_TOOLS: &[&str] = &[
+    TOOL_DESKTOP_CONTEXT,
+    TOOL_READ_CLIPBOARD,
+    TOOL_READ_SELECTION,
+    TOOL_CAPTURE_WINDOW,
+    TOOL_CAPTURE_DISPLAY,
+    TOOL_CAPTURE,
+    TOOL_CLICK,
+    TOOL_DOUBLE_CLICK,
+    TOOL_DRAG,
+    TOOL_SCROLL,
+    TOOL_TYPE,
+    TOOL_KEY,
+    TOOL_WAIT,
+    TOOL_ZOOM,
+    TOOL_READ_TERMINAL,
+    TOOL_READ_TREE,
+    TOOL_LIST_WAITS,
+    TOOL_END_WAIT,
+    TOOL_RUN_AS_ROOT,
+    TOOL_RUN_AS_ROOT_IN_ORDER,
+    TOOL_READ_THREAD,
+    TOOL_LIST_THREADS,
+];
 
 /// Environment variable holding Lever's private tool Unix socket path.
 pub const ENV_MCP_SOCKET: &str = "CROWBAR_MCP_SOCKET";
@@ -681,6 +709,93 @@ pub fn tool_definitions() -> Value {
                 "idempotentHint": true,
                 "openWorldHint": false
             }
+        },
+        {
+            "name": TOOL_READ_THREAD,
+            "description": "Read recorded turns of a thread in Lever (defaulting to the calling thread, or any thread by 'thread_id'). Returns bounded JSON (up to 64 KiB) with thread metadata, newest-first turns (including harness move records), pagination cursors, and Unicode character text offsets. Use view='messages' (default) for conversation or view='activity' to also include acts, requests, subagents, and notes. Never returns raw Share payloads.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "thread_id": {
+                        "type": "string",
+                        "description": "Optional Lever thread ID to read. Defaults to the calling thread."
+                    },
+                    "view": {
+                        "type": "string",
+                        "enum": ["messages", "activity"],
+                        "description": "Detail level: 'messages' (default, conversation and moves) or 'activity' (also includes acts, requests, subagents, and notes)."
+                    },
+                    "turn": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional 1-based turn number to inspect individually. Mutually exclusive with 'before_turn' and 'after_turn'."
+                    },
+                    "before_turn": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Return turns strictly before this 1-based turn number (newest first)."
+                    },
+                    "after_turn": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Return turns strictly after this 1-based turn number (newest first)."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 50,
+                        "description": "Maximum turns to return in a page (default 10, max 50)."
+                    },
+                    "text_offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Unicode character offset into long turn text fields for pagination (default 0)."
+                    },
+                    "max_chars": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20000,
+                        "description": "Maximum Unicode characters per text field (default 4000, max 20000)."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": TOOL_LIST_THREADS,
+            "description": "List recorded threads in Lever, most recently updated first, with pagination ('limit', 'cursor') and optional 'include_archived'. Returns bounded JSON (up to 64 KiB) with each thread's ID, title, project folder, harness instance, model, state, updated timestamp, and turn count.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "description": "Maximum threads to return (default 20, max 100)."
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "description": "Optional pagination cursor returned as 'next_cursor' by a previous call."
+                    },
+                    "include_archived": {
+                        "type": "boolean",
+                        "description": "Whether to include archived threads (default false)."
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            }
         }
     ])
 }
@@ -1243,5 +1358,25 @@ mod tests {
             spec.env
                 .contains(&(ENV_MCP_SESSION.to_string(), "sess-secret".to_string()))
         );
+    }
+
+    #[test]
+    fn thread_reading_tools_are_registered_read_only_and_auto_allowed() {
+        let defs = tool_definitions();
+        let arr = defs.as_array().unwrap();
+        for tool in [TOOL_READ_THREAD, TOOL_LIST_THREADS] {
+            let def = arr
+                .iter()
+                .find(|t| t["name"].as_str() == Some(tool))
+                .unwrap_or_else(|| panic!("{tool} missing from tool_definitions"));
+            assert_eq!(def["annotations"]["readOnlyHint"], true, "{tool}");
+            assert!(is_builtin_tool(tool), "{tool} must be a builtin tool");
+            assert!(
+                AUTO_ALLOWED_BUILTIN_TOOLS.contains(&tool),
+                "{tool} must be in AUTO_ALLOWED_BUILTIN_TOOLS"
+            );
+        }
+        assert!(!AUTO_ALLOWED_BUILTIN_TOOLS.contains(&TOOL_MAKE_PROJECT));
+        assert!(!AUTO_ALLOWED_BUILTIN_TOOLS.contains(&TOOL_SET_WAIT));
     }
 }
