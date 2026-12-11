@@ -606,8 +606,8 @@ impl AgentSurface {
             .border_1()
             .border_color(rgb(style::hairline(p)))
             .when(primary && answerable, |b| {
-                b.bg(rgb(style::mix(style::block_fill(p), p.accent, 0.14)))
-                    .border_color(rgb(style::mix(style::block_fill(p), style::accent_ink(p), 0.55)))
+                b.bg(rgb(style::mix(style::block_fill(p), p.accent, 0.22)))
+                    .border_color(rgb(style::accent_ink(p)))
             })
             .when(answerable, |b| {
                 b.cursor_pointer()

@@ -331,8 +331,10 @@ impl AgentSurface {
                         div()
                             .w_full()
                             .text_size(px(style::UI))
+                            .line_height(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_ellipsis()
+                            .when(folder.is_none(), |d| d.line_clamp(2))
                             .child(title),
                     )
                     .when_some(folder, |d, folder| {
@@ -1009,7 +1011,7 @@ impl AgentSurface {
             n if n > 3 => format!("Waiting for · {n}"),
             _ => "Waiting for".to_string(),
         };
-        let rows = waits.into_iter().map(|wait| {
+        let rows = waits.into_iter().enumerate().map(|(place, wait)| {
             let (line, tone) = wait_line(wait, today);
             let title = wait_title(wait, today);
             let color = match tone {
@@ -1020,7 +1022,8 @@ impl AgentSurface {
             div()
                 .w_full()
                 .px(px(12.))
-                .py(px(6.))
+                .py(px(7.))
+                .when(place > 0, |row| row.border_t_1().border_color(rgb(style::hairline(p))))
                 .flex()
                 .items_center()
                 .gap(px(10.))
@@ -1039,8 +1042,10 @@ impl AgentSurface {
                         .child(
                             div()
                                 .text_size(px(style::UI))
+                                .line_height(px(18.))
                                 .text_color(rgb(p.text))
                                 .text_ellipsis()
+                                .line_clamp(2)
                                 .child(title),
                         )
                         .child(

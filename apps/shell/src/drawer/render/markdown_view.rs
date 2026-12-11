@@ -66,6 +66,55 @@ pub(crate) fn quote_pictures(
     (taken, next)
 }
 
+/// A sent message's blocks with the quote each belongs to: a quote is its
+/// source, what it quotes, and the comment under it, and the rest is the
+/// person's own message. After the last quote the comment is the first
+/// paragraph and the message whatever follows it.
+pub(crate) fn bubble_quotes(blocks: Vec<BubbleBlock>) -> Vec<(Option<usize>, BubbleBlock)> {
+    let begins = |block: &BubbleBlock| matches!(block, BubbleBlock::Source { .. } | BubbleBlock::Quote(_));
+    let last = blocks.iter().rposition(begins);
+    let mut out: Vec<(Option<usize>, BubbleBlock)> = Vec::with_capacity(blocks.len() + 1);
+    let mut quote = None;
+    let mut open = false;
+    let mut sourced = false;
+    for (at, block) in blocks.into_iter().enumerate() {
+        match block {
+            BubbleBlock::Source { .. } => {
+                quote = Some(quote.map_or(0, |n| n + 1));
+                open = true;
+                sourced = true;
+                out.push((quote, block));
+            }
+            BubbleBlock::Quote(_) | BubbleBlock::Code { .. } if open && sourced => {
+                sourced = false;
+                out.push((quote, block));
+            }
+            BubbleBlock::Quote(_) => {
+                quote = Some(quote.map_or(0, |n| n + 1));
+                open = true;
+                sourced = false;
+                out.push((quote, block));
+            }
+            BubbleBlock::Text(text) if open => {
+                open = false;
+                let after_last = last.is_some_and(|last| at > last);
+                match text.split_once("\n\n").filter(|_| after_last) {
+                    Some((comment, own)) => {
+                        out.push((quote, BubbleBlock::Text(comment.to_string())));
+                        out.push((None, BubbleBlock::Text(own.trim_start_matches('\n').to_string())));
+                    }
+                    None => out.push((quote, BubbleBlock::Text(text))),
+                }
+            }
+            other => {
+                open = false;
+                out.push((None, other));
+            }
+        }
+    }
+    out
+}
+
 /// One structural block inside a person's sent message bubble.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BubbleBlock {
@@ -441,7 +490,6 @@ fn quote_source(
     label: String,
     details: Vec<(String, String)>,
     pictures: Option<Div>,
-    first: bool,
     p: Palette,
     sources: &QuoteSources<'_>,
 ) -> Div {
@@ -451,7 +499,6 @@ fn quote_source(
     let (surface, block) = (sources.view.clone(), id.clone());
     div()
         .w_full()
-        .when(!first, |d| d.mt(px(6.)))
         .flex()
         .flex_col()
         .gap(px(4.))
@@ -485,6 +532,7 @@ fn quote_source(
                         })
                 }),
         )
+        .children(pictures)
         .when(shown, |d| {
             d.child(
                 div()
@@ -519,7 +567,6 @@ fn quote_source(
                     })),
             )
         })
-        .children(pictures)
 }
 
 pub(super) fn message_bubble(
@@ -541,19 +588,19 @@ pub(super) fn message_bubble_with(
     sources: &QuoteSources<'_>,
     sel: &SelectionRenderCtx<'_>,
 ) -> Div {
-    let blocks = parse_bubble_blocks(&text);
-    let quotes = blocks.iter().any(|block| matches!(block, BubbleBlock::Source { .. }));
+    let blocks = bubble_quotes(parse_bubble_blocks(&text));
+    let quotes = blocks.iter().any(|(quote, _)| quote.is_some());
     let mut pictures = pictures.into_iter();
     let mut said = div()
         .when(quotes, |d| d.w(relative(0.86)))
         .max_w(relative(0.86))
         .px(px(14.))
-        .py(px(9.))
+        .py(px(if quotes { 12. } else { 9. }))
         .rounded(px(style::RADIUS_L))
         .bg(rgb(bubble_fill(p)))
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(px(if quotes { 16. } else { 6. }))
         .text_size(px(style::BODY))
         .line_height(px(style::BODY_LINE))
         .text_color(rgb(p.text));
@@ -561,22 +608,36 @@ pub(super) fn message_bubble_with(
     within.canvas = bubble_fill(p);
     within.surface = style::mix(bubble_fill(p), p.text, if p.is_dark() { 0.22 } else { 0.1 });
 
+    let rail = || {
+        div()
+            .w_full()
+            .pl(px(10.))
+            .border_l_2()
+            .border_color(rgb(style::mix(p.focus, p.line, 0.35)))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+    };
     let mut said_words = false;
-    for (block_ix, block) in blocks.into_iter().enumerate() {
+    let mut unit: Option<(usize, Div)> = None;
+    for (block_ix, (quote, block)) in blocks.into_iter().enumerate() {
         let block_join = if said_words { "\n\n" } else { "" };
         said_words |= !matches!(block, BubbleBlock::Source { .. });
-        match block {
-            BubbleBlock::Source { label, details } => {
-                said = said.child(quote_source(
-                    format!("{scope}-source-{block_ix}"),
-                    label,
-                    details,
-                    pictures.next().flatten(),
-                    block_ix == 0,
-                    p,
-                    sources,
-                ));
-            }
+        if unit.as_ref().map(|(of, _)| *of) != quote
+            && let Some((_, done)) = unit.take()
+        {
+            said = said.child(done);
+        }
+        let piece: AnyElement = match block {
+            BubbleBlock::Source { label, details } => quote_source(
+                format!("{scope}-source-{block_ix}"),
+                label,
+                details,
+                pictures.next().flatten(),
+                p,
+                sources,
+            )
+            .into_any_element(),
             BubbleBlock::Text(chunk) => {
                 let mut col = div().w_full().flex().flex_col();
                 let mut had_segment = false;
@@ -611,20 +672,13 @@ pub(super) fn message_bubble_with(
                         ));
                     }
                 }
-                said = said.child(col);
+                col.into_any_element()
             }
             BubbleBlock::Quote(quoted) => {
                 let mut quote_palette = within;
                 quote_palette.text = p.muted;
                 let mut quote_box = div()
                     .w_full()
-                    .pl(px(10.))
-                    .pr(px(6.))
-                    .py(px(4.))
-                    .border_l_2()
-                    .border_color(rgb(style::mix(p.focus, p.line, 0.35)))
-                    .rounded_r(px(style::RADIUS_S))
-                    .bg(rgb(style::mix(bubble_fill(p), p.canvas, 0.38)))
                     .flex()
                     .flex_col()
                     .text_size(px(style::SMALL))
@@ -662,7 +716,7 @@ pub(super) fn message_bubble_with(
                         ));
                     }
                 }
-                said = said.child(quote_box);
+                quote_box.into_any_element()
             }
             BubbleBlock::Code {
                 language,
@@ -684,39 +738,48 @@ pub(super) fn message_bubble_with(
                     links: Vec::new(),
                 });
                 let lang_label = code::language_label(language.as_deref());
-                said = said.child(
-                    div()
-                        .w_full()
-                        .rounded(px(style::RADIUS_S))
-                        .bg(rgb(style::mix(bubble_fill(p), p.canvas, 0.55)))
-                        .border_1()
-                        .border_color(rgb(style::hairline(within)))
-                        .px(px(10.))
-                        .py(px(7.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .when_some(lang_label, |card, lang| {
-                            card.child(
-                                div()
-                                    .font_family("IBM Plex Mono")
-                                    .text_size(px(style::META))
-                                    .text_color(rgb(p.muted))
-                                    .child(lang),
-                            )
-                        })
-                        .child(
+                div()
+                    .w_full()
+                    .rounded(px(style::RADIUS_S))
+                    .bg(rgb(style::mix(bubble_fill(p), p.canvas, 0.55)))
+                    .border_1()
+                    .border_color(rgb(style::hairline(within)))
+                    .px(px(10.))
+                    .py(px(7.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .when_some(lang_label, |card, lang| {
+                        card.child(
                             div()
-                                .w_full()
                                 .font_family("IBM Plex Mono")
-                                .text_size(px(style::SMALL))
-                                .line_height(px(18.))
-                                .text_color(rgb(p.text))
-                                .child(code_el),
-                        ),
-                );
+                                .text_size(px(style::META))
+                                .text_color(rgb(p.muted))
+                                .child(lang),
+                        )
+                    })
+                    .child(
+                        div()
+                            .w_full()
+                            .font_family("IBM Plex Mono")
+                            .text_size(px(style::SMALL))
+                            .line_height(px(18.))
+                            .text_color(rgb(p.text))
+                            .child(code_el),
+                    )
+                    .into_any_element()
             }
+        };
+        match quote {
+            Some(of) => {
+                let (_, within_quote) = unit.take().unwrap_or_else(|| (of, rail()));
+                unit = Some((of, within_quote.child(piece)));
+            }
+            None => said = said.child(piece),
         }
+    }
+    if let Some((_, done)) = unit {
+        said = said.child(done);
     }
     div().w_full().flex().justify_end().child(said)
 }

@@ -1572,3 +1572,54 @@ fn a_sent_quotes_pictures_are_the_ones_that_bear_its_places_name() {
         (Vec::new(), 0)
     );
 }
+
+#[test]
+fn a_sent_messages_quotes_each_keep_their_comment_and_the_persons_own_words_stand_apart() {
+    use super::{BubbleBlock, bubble_quotes, parse_bubble_blocks};
+
+    let sent = "From Chromium — images (app_id: chromium):\n\nUse this one\n\nFrom Terminal (app_id: foot):\n> cargo test\n\nWhy does this fail?\n\nAnd tidy the page.\n\nThanks.";
+    let of = |text: &str| -> Vec<(Option<usize>, String)> {
+        bubble_quotes(parse_bubble_blocks(text))
+            .into_iter()
+            .map(|(quote, block)| {
+                (
+                    quote,
+                    match block {
+                        BubbleBlock::Source { label, .. } => format!("source {label}"),
+                        BubbleBlock::Text(text) => format!("text {text}"),
+                        BubbleBlock::Quote(text) => format!("quote {text}"),
+                        BubbleBlock::Code { text, .. } => format!("code {text}"),
+                    },
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        of(sent),
+        [
+            (Some(0), "source Chromium · images".to_string()),
+            (Some(0), "text Use this one".to_string()),
+            (Some(1), "source Terminal".to_string()),
+            (Some(1), "quote cargo test".to_string()),
+            (Some(1), "text Why does this fail?".to_string()),
+            (None, "text And tidy the page.\n\nThanks.".to_string()),
+        ]
+    );
+    assert_eq!(
+        of("> first\n\none\n\n> second\n\ntwo"),
+        [
+            (Some(0), "quote first".to_string()),
+            (Some(0), "text one".to_string()),
+            (Some(1), "quote second".to_string()),
+            (Some(1), "text two".to_string()),
+        ]
+    );
+    assert_eq!(
+        of("look\n\n```sh\nls\n```\n\nplain"),
+        [
+            (None, "text look".to_string()),
+            (None, "code ls".to_string()),
+            (None, "text plain".to_string()),
+        ]
+    );
+}

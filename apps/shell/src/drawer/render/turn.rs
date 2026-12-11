@@ -243,40 +243,22 @@ impl SubagentStands {
     }
 }
 
-/// The line under a group of subagents: what needs the person first, then
-/// what is still working, then what failed, and "All done" when nothing is
-/// left.
-pub(crate) fn subagents_line(stands: &[SubagentStands]) -> (String, SubagentStands) {
-    let count = |which: SubagentStands| stands.iter().filter(|s| **s == which).count();
-    let (waiting, working, failed) = (
-        count(SubagentStands::Waiting),
-        count(SubagentStands::Working),
-        count(SubagentStands::Failed),
-    );
-    let mut said = Vec::new();
-    if waiting > 0 {
-        said.push(format!("{waiting} waiting for you"));
-    }
-    if working > 0 {
-        said.push(format!("{working} working"));
-    }
-    if failed > 0 {
-        said.push(format!("{failed} failed"));
-    }
-    let tone = if waiting > 0 {
-        SubagentStands::Waiting
-    } else if working > 0 {
-        SubagentStands::Working
-    } else if failed > 0 {
-        SubagentStands::Failed
-    } else {
-        SubagentStands::Ended
-    };
-    if said.is_empty() {
-        ("All done".to_string(), tone)
-    } else {
-        (said.join("  ·  "), tone)
-    }
+/// The line under a group of subagents, as the counts it gives and how
+/// each stands: what needs the person first, then what is still working,
+/// what failed, and what ended.
+pub(crate) fn subagents_line(stands: &[SubagentStands]) -> Vec<(String, SubagentStands)> {
+    [
+        (SubagentStands::Waiting, "waiting for you"),
+        (SubagentStands::Working, "working"),
+        (SubagentStands::Failed, "failed"),
+        (SubagentStands::Ended, "done"),
+    ]
+    .into_iter()
+    .filter_map(|(which, word)| {
+        let count = stands.iter().filter(|s| **s == which).count();
+        (count > 0).then(|| (format!("{count} {word}"), which))
+    })
+    .collect()
 }
 
 fn turn_status(label: String, color: u32) -> Div {
@@ -431,6 +413,7 @@ impl AgentSurface {
                                 ActSays::Answered(outcome) => (outcome, p.muted, true),
                                 ActSays::Stands(label) => (label, state_color, false),
                             };
+                            let working = !answered && label == agent::types::ActState::Working.label();
                             div()
                                 .flex_none()
                                 .flex()
@@ -440,7 +423,8 @@ impl AgentSurface {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(color))
                                 .when(answered, |d| d.child(icon("check", color, 12.)))
-                                .child(label.to_string())
+                                .when(working, |d| d.child(style::state_dot(color)))
+                                .when(!working, |d| d.child(label.to_string()))
                         }),
                 ),
         );
@@ -526,7 +510,7 @@ impl AgentSurface {
             .flex_col();
         let several = turn.subagents.len() > 1;
         if several {
-            let (line, tone) = subagents_line(&stands);
+            let line = subagents_line(&stands);
             let began = turn.subagents.iter().filter_map(|sub| sub.started).min();
             let ended = if stands
                 .iter()
@@ -571,11 +555,21 @@ impl AgentSurface {
                             )
                             .child(
                                 div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_x(px(6.))
                                     .text_size(px(style::META))
                                     .line_height(px(16.))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(tone.colour(p)))
-                                    .child(line),
+                                    .children(line.into_iter().enumerate().map(|(place, (count, stands))| {
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .when(place > 0, |d| d.child(div().text_color(rgb(p.muted)).child("·")))
+                                            .child(div().text_color(rgb(stands.colour(p))).child(count))
+                                    })),
                             ),
                     )
                     .when_some(took, |row, took| {
@@ -868,15 +862,18 @@ impl AgentSurface {
                 thread_id.as_deref(),
                 &turn.images,
                 alone..turn.images.len(),
-                false,
+                None,
                 p,
                 cx,
             ) {
                 turn_col = turn_col.child(thumbs);
             }
+            let in_quote = if compact { (96., 68.) } else { (160., 112.) };
             let in_quotes: Vec<Option<Div>> = quoted
                 .into_iter()
-                .map(|shown| self.attachment_thumbnails(thread_id.as_deref(), &turn.images, shown, true, p, cx))
+                .map(|shown| {
+                    self.attachment_thumbnails(thread_id.as_deref(), &turn.images, shown, Some(in_quote), p, cx)
+                })
                 .collect();
             if let Some(docs) = self.document_chips_row(&turn.documents, p, cx) {
                 turn_col = turn_col.child(docs);
@@ -975,7 +972,11 @@ impl AgentSurface {
                     label,
                     controller.opened_turns.contains(&turn.turn),
                     ThreadAction::Acts(turn.turn),
-                    p.muted,
+                    if matches!(turn.state, agent::TurnState::Failed(_)) {
+                        p.danger()
+                    } else {
+                        p.muted
+                    },
                     p,
                     cx,
                 )));
@@ -984,6 +985,8 @@ impl AgentSurface {
                 header = header.child(
                     div()
                         .flex_none()
+                        .pl(px(18.))
+                        .py(px(2.))
                         .text_size(px(style::SMALL))
                         .text_color(rgb(p.muted))
                         .child(match (&turn.state, &elapsed) {
@@ -1359,7 +1362,7 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        self.attachment_thumbnails(thread_id, images, 0..images.len(), false, p, cx)
+        self.attachment_thumbnails(thread_id, images, 0..images.len(), None, p, cx)
     }
 
     /// Some of a message's pictures in a row: the ones sent on their own
@@ -1370,7 +1373,7 @@ impl AgentSurface {
         thread_id: Option<&str>,
         images: &[agent::ImageAttachmentWire],
         shown: std::ops::Range<usize>,
-        in_quote: bool,
+        in_quote: Option<(f32, f32)>,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
@@ -1378,11 +1381,11 @@ impl AgentSurface {
             return None;
         }
         let all_images = images.to_vec();
-        let (size, radius) = if in_quote {
-            ((96., 68.), style::RADIUS_S)
-        } else {
-            ((132., 92.), style::RADIUS_M)
+        let (size, radius) = match in_quote {
+            Some(size) => (size, style::RADIUS_S),
+            None => ((132., 92.), style::RADIUS_M),
         };
+        let in_quote = in_quote.is_some();
         let mut row = div()
             .w_full()
             .flex()
