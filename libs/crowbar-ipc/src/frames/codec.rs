@@ -190,13 +190,24 @@ pub fn read_frame_bytes(stream: &mut impl Read, max_bytes: usize) -> Result<Vec<
                 limit: max_bytes,
             });
         }
-        let start = joined.len();
-        joined.resize(total, 0);
-        stream.read_exact(&mut joined[start..])?;
-        if len < 2 || joined.get(start) != Some(&PART_MARK) {
+        if len < 2 {
+            let start = joined.len();
+            joined.resize(total, 0);
+            stream.read_exact(&mut joined[start..])?;
             return Ok(joined);
         }
-        joined.remove(start);
+        let mut first = [0u8; 1];
+        stream.read_exact(&mut first)?;
+        let part = first[0] == PART_MARK;
+        if !part {
+            joined.push(first[0]);
+        }
+        let start = joined.len();
+        joined.resize(start + len - 1, 0);
+        stream.read_exact(&mut joined[start..])?;
+        if !part {
+            return Ok(joined);
+        }
     }
 }
 

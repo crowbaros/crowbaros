@@ -1287,9 +1287,9 @@ header is read, and the connection is closed.
 No frame Lever sends is longer than 4 MiB. A message longer than that goes in
 parts, one after another, each a frame no longer than 4 MiB whose first byte
 is `0x1e`, with at least one byte after it; the frame after the last part,
-which does not begin with that byte, ends it. The message is the bytes of each part after its first byte, then that
-last frame's. No JSON text holds `0x1e`, so a frame of JSON is never taken for
-a part. `crowbar_ipc::frames::FrameDecoder` joins the parts, and its limit is
+which does not begin with that byte, ends it. The message is the bytes of each
+part after its first byte, then that last frame's. No JSON text holds `0x1e`,
+so a frame of JSON is never taken for a part. `crowbar_ipc::frames::FrameDecoder` joins the parts, and its limit is
 the length of the whole message.
 
 Each socket keeps up to 64 connections open, counted apart, so the person's
@@ -1906,10 +1906,12 @@ newest turns first, and subscribes this connection to future events for that
 thread. The reply holds the thread and the newest part of its record: the
 newest turns whose JSON fits in 1 MiB, and at least one. It reaches back to
 the oldest turn that can still change (one that works, has a subagent that
-works or an act still open, or holds a request, a Share card, or a message
-that waits), however long that makes it, so every turn older than the reply
-holds has ended and no event changes it. A turn goes whole into a part, so a
-part can be longer than 1 MiB, and one that can still change is never cut.
+works, or holds a request, a Share card, or a message that waits, or the
+newest turn while an act of it is still open), however long that makes it.
+Every turn older than the reply holds has ended. A harness can still finish
+an act it left open in an older turn, and an `act` event then says so. A turn
+goes whole into a part, so a part can be longer than 1 MiB, and one that can
+still change is never cut.
 When older turns are left, the reply carries `"more":true`, and
 [`read-turns`](#read-turns) reads them.
 

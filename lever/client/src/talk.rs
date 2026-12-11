@@ -747,16 +747,18 @@ fn resumed_timeline<'a>(
     items
 }
 
-/// Reads whole each text of `turn` that Lever sent cut short. `false` when
-/// Lever refused, and said why.
-fn read_cut_texts(lever: &mut Connection, thread: &str, turn: &mut TurnWire) -> Result<bool> {
+/// Reads whole each text of `turn` that Lever sent cut short. A text Lever
+/// no longer has as it was cut, because the harness changed it since, is
+/// left cut, ending with an ellipsis: an event that follows says what it
+/// became.
+fn read_cut_texts(lever: &mut Connection, thread: &str, turn: &mut TurnWire) -> Result<()> {
     for cut in std::mem::take(&mut turn.cut) {
         let Some(text) = turn.text_mut(cut.name()) else {
             continue;
         };
         let mut whole = std::mem::take(text);
         while (whole.len() as u64) < cut.bytes {
-            let reply = lever.request(&ClientRequest::ReadText {
+            let request = ClientRequest::ReadText {
                 thread: thread.to_string(),
                 turn: turn.turn,
                 text: cut.text,
@@ -764,29 +766,35 @@ fn read_cut_texts(lever: &mut Connection, thread: &str, turn: &mut TurnWire) -> 
                 subagent: cut.subagent.clone(),
                 index: cut.index,
                 offset: whole.len() as u64,
-            })?;
-            if refused(&reply).is_some() {
-                return Ok(false);
-            }
-            let Reply::Text(slice) = reply else {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    "Lever did not send the text asked for",
-                ));
             };
-            if slice.offset != whole.len() as u64 || slice.slice.is_empty() {
-                return Err(Error::new(
-                    ErrorKind::InvalidData,
-                    "Lever sent a text that does not follow on",
-                ));
+            let follows = match lever.request(&request)? {
+                Reply::Text(slice) => {
+                    let follows = slice.thread == thread
+                        && slice.turn == turn.turn
+                        && slice.text == cut.text
+                        && slice.act == cut.act
+                        && slice.subagent == cut.subagent
+                        && slice.index == cut.index
+                        && slice.offset == whole.len() as u64
+                        && slice.bytes == cut.bytes
+                        && !slice.slice.is_empty();
+                    if follows {
+                        whole.push_str(&slice.slice);
+                    }
+                    follows
+                }
+                _ => false,
+            };
+            if !follows {
+                whole.push('…');
+                break;
             }
-            whole.push_str(&slice.slice);
         }
         if let Some(text) = turn.text_mut(cut.name()) {
             *text = whole;
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Follows a thread that is already there, and shows it as it stands.
@@ -819,7 +827,8 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
                 "Lever did not send the thread's older turns",
             ));
         };
-        if part.turns.last().is_some_and(|turn| turn.turn >= before) {
+        let in_order = part.turns.windows(2).all(|pair| pair[0].turn < pair[1].turn);
+        if part.thread != thread || !in_order || part.turns.last().is_some_and(|turn| turn.turn >= before) {
             return Err(Error::new(
                 ErrorKind::InvalidData,
                 "Lever sent turns that are not older",
@@ -831,9 +840,7 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
         resumed.turns = turns;
     }
     for turn in &mut resumed.turns {
-        if !read_cut_texts(lever, thread, turn)? {
-            return Ok(None);
-        }
+        read_cut_texts(lever, thread, turn)?;
     }
     let mut answer = Answer::new();
     let mut working_subagents = HashSet::new();
@@ -1236,6 +1243,36 @@ mod tests {
             queued: Vec::new(),
             cut: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_cut_text_lever_no_longer_has_as_it_was_stays_cut_with_an_ellipsis() {
+        let (mut lever, handle, _quiet) = crate::connection::mock_lever(
+            1,
+            vec![
+                r#"{"reply":"error","code":"invalid-request","message":"Expected offset to be within the text."}"#
+                    .to_string(),
+            ],
+        );
+        let mut turn = stub_turn(3, TurnState::Done);
+        turn.answer = "They".into();
+        turn.cut = vec![serde_json::from_value(serde_json::json!({ "text": "answer", "bytes": 10 })).unwrap()];
+        read_cut_texts(&mut lever, "t-1", &mut turn).unwrap();
+        assert_eq!(turn.answer, "They…");
+        assert!(turn.cut.is_empty());
+        drop(lever);
+        assert_eq!(
+            handle.join().unwrap(),
+            vec![ClientRequest::ReadText {
+                thread: "t-1".into(),
+                turn: 3,
+                text: crowbar_protocol::lever::TurnText::Answer,
+                act: None,
+                subagent: None,
+                index: None,
+                offset: 4,
+            }]
+        );
     }
 
     fn stub_move(turn: u64, failed: bool) -> ThreadMoveWire {

@@ -16,7 +16,8 @@ pub(super) const CUT_BYTES: usize = 64 * 1024;
 /// How many turns `read-turns` reads from the store at once, newest first,
 /// until its part is full.
 pub(super) const TURNS_READ_AT_ONCE: u64 = 64;
-/// The most bytes of a text one `read-text` reply holds.
+/// The most bytes of a text's JSON string, escapes counted, one `read-text`
+/// reply holds.
 pub(super) const SLICE_BYTES: usize = 1024 * 1024;
 
 /// Whether anything of a turn can still change: it works, a subagent of it
@@ -289,8 +290,11 @@ mod tests {
     fn texts_of_a_turn_that_ended_are_cut_and_named_and_one_that_works_is_whole() {
         let long = "é".repeat(CUT_BYTES);
         let mut ended = turn(1, &long, TurnState::Done);
+        ended.message.clone_from(&long);
         ended.acts.push(act("act-1", ActState::Done, &long));
-        ended.subagents.push(subagent(SubagentState::Done, &long));
+        let mut sub = subagent(SubagentState::Done, &long);
+        sub.acts.push(act("act-2", ActState::Done, &long));
+        ended.subagents.push(sub);
         let working = turn(2, &long, TurnState::Working);
         let mut part = Part::new(usize::MAX, None, Some(2));
         assert!(part.take(&working));
@@ -299,12 +303,26 @@ mod tests {
 
         let cut = &turns[0];
         assert!(cut.answer.len() <= CUT_BYTES && long.starts_with(&cut.answer));
-        assert_eq!(cut.cut.len(), 3);
-        assert_eq!(cut.cut[0].text, TurnText::Answer);
-        assert_eq!(cut.cut[0].bytes, long.len() as u64);
-        assert_eq!(cut.cut[1].act.as_deref(), Some("act-1"));
-        assert_eq!(cut.cut[2].subagent.as_deref(), Some("sub-1"));
-        assert_eq!(cut.cut[2].index, Some(0));
+        let named: Vec<_> = cut
+            .cut
+            .iter()
+            .map(|c| (c.text, c.act.as_deref(), c.subagent.as_deref(), c.index, c.bytes))
+            .collect();
+        let bytes = long.len() as u64;
+        assert_eq!(
+            named,
+            [
+                (TurnText::Message, None, None, None, bytes),
+                (TurnText::Answer, None, None, None, bytes),
+                (TurnText::Act, Some("act-1"), None, None, bytes),
+                (TurnText::SubagentMessage, None, Some("sub-1"), Some(0), bytes),
+                (TurnText::SubagentAct, Some("act-2"), Some("sub-1"), None, bytes),
+            ]
+        );
+        for c in &cut.cut {
+            let text = cut.text(c.name()).unwrap();
+            assert!(text.len() <= CUT_BYTES && long.starts_with(text));
+        }
         assert_eq!(turns[1], turn_wire(&working));
     }
 
