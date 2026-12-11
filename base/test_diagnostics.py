@@ -451,7 +451,7 @@ class Checks(unittest.TestCase):
         self.assertFalse(ok(every.replace('found clear /usr/bin/clear\n', '')))
         self.assertFalse(ok(every.replace('found time /usr/bin/time', 'found time time')))
 
-    def test_the_common_commands_check_finds_time_as_a_program_under_bash(self):
+    def test_the_common_commands_check_finds_each_as_a_program_under_bash(self):
         command = next(c[1] for c in boot_checks.CHECKS if c[0] == 'Base has the commands people expect on Linux')
         ok = self.checks['Base has the commands people expect on Linux']
         with tempfile.TemporaryDirectory() as bin_dir:
@@ -465,6 +465,9 @@ class Checks(unittest.TestCase):
                                       capture_output=True, text=True, check=True).stdout
 
             self.assertTrue(ok(run()))
+            Path(bin_dir, 'clear').chmod(0o644)
+            self.assertFalse(ok(run()))
+            Path(bin_dir, 'clear').chmod(0o755)
             Path(bin_dir, 'time').unlink()
             self.assertFalse(ok(run()))
 
