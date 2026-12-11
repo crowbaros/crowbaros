@@ -260,7 +260,9 @@ share one pinned control group layout in [`libs/crowbar-ipc`](../libs/crowbar-ip
 
 - **Delegated subtree on Base**: `/sys/fs/cgroup/crowbar-lever` (cgroup v2
   hierarchy path `/crowbar-lever` after `0::` in `/proc/<pid>/cgroup`), prepared
-  and handed to the person's account by `base/desktop/lever-run`.
+  and handed to the person's account by `base/desktop/lever-run`. That script
+  also sets `memory.high` (RAM minus max(1 GiB, 25% of RAM)) and `memory.max`
+  (RAM minus 512 MiB) on the delegated root and keeps both files root-owned.
 - **Lever's own leaf**: `/sys/fs/cgroup/crowbar-lever/lever`
   (`0::/crowbar-lever/lever`). Lever runs here; processes in this leaf are not
   attributed to any thread.

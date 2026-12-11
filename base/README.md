@@ -233,9 +233,10 @@ that `org.bluez` answers on system D-Bus, that `mpv` links cleanly and handles d
 sockets for the shell and the person alone, runs as the person in the
 launcher's app environment with its state theirs alone, owns its delegated
 control group at `/sys/fs/cgroup/crowbar-lever` with `cpu`, `memory`, and
-`pids` delegated for per-thread harnesses, restarts after a kill
-with a restart entry in its log, and stays under 50 MiB idle, that the
-person's session bus answers them at `/run/user/1003/bus` as the launcher
+`pids` delegated for per-thread harnesses, `memory.high` set to RAM minus
+max(1 GiB, 25% of RAM), and `memory.max` set to RAM minus 512 MiB, restarts
+after a kill with a restart entry in its log, and stays under 50 MiB idle, that
+the person's session bus answers them at `/run/user/1003/bus` as the launcher
 started it, in the apps' environment, comes back from the same launcher after
 a kill, and refuses root, the shell's account, and the compositor's, that a
 login shell and a command over SSH as the person find the bus, and a login

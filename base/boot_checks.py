@@ -384,6 +384,30 @@ def lever_cgroup_ready(out):
             and all(owner == uid for owner in owners.values()))
 
 
+PAGE_BYTES = 4096
+GIB_BYTES = 1024 * 1024 * 1024
+LEVER_MEMORY_MAX_RESERVE = 512 * 1024 * 1024
+
+
+def lever_memory_limits_ready(out):
+    """Whether `/sys/fs/cgroup/crowbar-lever`'s `memory.high` and `memory.max`
+    match `RAM - max(1 GiB, 25% of RAM)` and `RAM - 512 MiB` to within a page."""
+    lines = labelled(out)
+    try:
+        high = int(only(lines, "high") or "")
+        maximum = int(only(lines, "max") or "")
+        ram = int(only(lines, "memtotal") or "") * 1024
+    except ValueError:
+        return False
+    if ram <= 0 or high <= 0 or maximum <= 0 or high >= maximum:
+        return False
+    expected_high = ram - max(GIB_BYTES, ram // 4)
+    expected_max = ram - LEVER_MEMORY_MAX_RESERVE
+    return (expected_high > 0 and expected_max > 0
+            and abs(high - expected_high) <= PAGE_BYTES
+            and abs(maximum - expected_max) <= PAGE_BYTES)
+
+
 def desktop_services_stay_up(out):
     """Whether the check's output shows each of the desktop's services
     running, and for at least STAYED_UP seconds, and the shell's service
@@ -1836,6 +1860,11 @@ CHECKS = [
      f"{LEVER_CGROUP}/cgroup.subtree_control {LEVER_CGROUP}/cgroup.threads "
      f"{LEVER_CGROUP}/lever {LEVER_CGROUP}/lever/cgroup.procs {LEVER_CGROUP}/threads",
      lambda out: lever_cgroup_ready(out)),
+    ("the agent's memory stays below the desktop's",
+     f"echo \"high $(cat {LEVER_CGROUP}/memory.high)\"; "
+     f"echo \"max $(cat {LEVER_CGROUP}/memory.max)\"; "
+     "awk '/^MemTotal:/ {print \"memtotal\", $2; exit}' /proc/meminfo",
+     lambda out: lever_memory_limits_ready(out)),
     ("Lever's service starts it again after a kill, and its log records the restart",
      LEVER_PROBE + LEVER_PID + PERSON_IN_GUEST
      + "b=$(pid); kill -KILL \"$b\"; s=; "
