@@ -482,6 +482,11 @@ mod tests {
         let mut expected = vec![ToShell::Close { id: 7 }; STRAY_BURST as usize];
         expected.extend([show(1), show(2), ToShell::Close { id: 1 }]);
         assert_eq!(sent, expected);
+        let later = now + Duration::from_secs(1);
+        for _ in 0..1000 {
+            link.send_at(ToShell::Close { id: 7 }, later);
+        }
+        assert_eq!(waiting.try_iter().collect::<Vec<_>>(), [ToShell::Close { id: 7 }]);
     }
 
     #[test]
@@ -585,7 +590,7 @@ mod tests {
         drop(peer);
         drop(listener);
         wait_for(|| !link.connected.load(Ordering::Acquire));
-        wait_for(|| !link.open.lock().unwrap().contains(1));
+        assert!(!link.open.lock().unwrap().contains(1));
         let _ = std::fs::remove_file(&path);
     }
 }
