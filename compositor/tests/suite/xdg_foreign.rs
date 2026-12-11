@@ -1046,3 +1046,58 @@ fn moving_a_dialog_leaves_the_shells_window_where_it_is() {
     assert_eq!(compositor.with(|state| state.window_rects()).len(), 1);
     assert!(served(&mut shell));
 }
+
+/// Raising a dialog of a dialog brings each window it belongs to up in
+/// turn, so a sibling dialog never sits between it and its parent.
+#[test]
+fn raising_a_dialog_of_a_dialog_keeps_its_siblings_out_from_between() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let main = app.open_toplevel("main", "test.main", (600, 400), 0xff80_0000).unwrap();
+    let settings = app
+        .open_toplevel_then("settings", "test.main", (400, 300), 0xff00_8000, set_parent(main))
+        .unwrap();
+    app.open_toplevel_then("confirm", "test.main", (100, 60), 0xff00_0080, set_parent(settings))
+        .unwrap();
+    app.open_toplevel_then("about", "test.main", (120, 40), 0xff80_8000, set_parent(main))
+        .unwrap();
+    assert_eq!(titles(&compositor), ["main", "settings", "confirm", "about"]);
+
+    let confirm = rect_of(&compositor, "confirm");
+    let edge = (centre(confirm).0, confirm.y + 5);
+    assert!(!rect_of(&compositor, "about").contains(edge.0, edge.1));
+    compositor.click(edge.0, edge.1);
+    assert_eq!(titles(&compositor), ["main", "about", "settings", "confirm"]);
+    assert!(served(&mut app));
+}
+
+/// A dialog whose parent is another client's window, itself a dialog
+/// through a second import, is left with no parent when that window
+/// unmaps: it never imported the window beyond it.
+#[test]
+fn a_parent_two_imports_away_is_no_parent() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let editor = app
+        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, editor_handle) = export(&mut app, &editor);
+    let mut portal = compositor.app();
+    let editor_import = import(&mut portal, &editor_handle);
+    let picker = open_dialog(&mut portal, editor_import, "picker", (300, 200));
+    let (_, picker_handle) = export(&mut portal, &picker);
+    let mut third = compositor.app();
+    let picker_import = import(&mut third, &picker_handle);
+    open_dialog(&mut third, picker_import, "confirm", (150, 80));
+    assert!(has_parent(&compositor, "confirm"));
+
+    portal.show(picker.surface, None).unwrap();
+    portal.roundtrip().unwrap();
+    assert!(
+        !has_parent(&compositor, "confirm"),
+        "a window two imports away became the parent"
+    );
+    for client in [&mut app, &mut portal, &mut third] {
+        assert!(served(client));
+    }
+}

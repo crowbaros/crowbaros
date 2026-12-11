@@ -78,15 +78,19 @@ impl State {
                 .is_some_and(|client| client.identity.is_shell())
     }
 
-    /// Whether a window is the thread's own, or a dialog of no thread over
-    /// one of the thread's windows, as a portal's picker is.
+    /// Whether a window is the thread's own, or a dialog of no thread whose
+    /// nearest window of a thread is the thread's, as a portal's picker is.
     fn belongs_to_thread(&self, surface: SurfaceId, thread: Option<&str>) -> bool {
         match self.window_thread(surface) {
             Some(own) => Some(own) == thread,
-            None => self
-                .lineage(surface)
-                .skip(1)
-                .any(|ancestor| thread.is_some() && self.window_thread(ancestor) == thread),
+            None => {
+                thread.is_some()
+                    && self
+                        .lineage(surface)
+                        .skip(1)
+                        .find_map(|ancestor| self.window_thread(ancestor))
+                        == thread
+            }
         }
     }
 

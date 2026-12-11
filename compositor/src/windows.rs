@@ -596,12 +596,10 @@ impl State {
     /// dialog brings the windows it belongs to up beneath it, so no other
     /// window sits between them.
     pub(crate) fn raise(&mut self, surface: SurfaceId) {
-        if let Some(root) = self.lineage(surface).last()
-            && root != surface
-        {
-            self.raise_one(root);
+        let lineage: Vec<SurfaceId> = self.lineage(surface).collect();
+        for at in lineage.into_iter().rev() {
+            self.raise_one(at);
         }
-        self.raise_one(surface);
     }
 
     fn raise_one(&mut self, surface: SurfaceId) {

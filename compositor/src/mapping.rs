@@ -126,8 +126,6 @@ impl State {
                 attention: false,
                 thread,
             });
-            // A parent that maps again goes back under its dialogs' feet.
-            self.lift_children(surface);
             if let Some(rect) = self.toplevel_mode_rect(surface, mode)
                 && let Some(window) = self.window_mut(surface)
             {
@@ -320,7 +318,8 @@ impl State {
     /// parent, or none, were theirs, as xdg-shell has it. Mapping it again
     /// does not bring them back. A parent that crossed between clients
     /// through an import is still held by that import: the child's own, or
-    /// else the one that held the unmapped window's parent.
+    /// else the one that held the unmapped window's parent. A child that
+    /// would cross two imports to reach its new parent is left with none.
     fn pass_children_up(&mut self, surface: SurfaceId) {
         let Some(grandparent) = self.xdg_surface(surface).map(|xdg| xdg.toplevel.parent) else {
             return;
@@ -339,6 +338,12 @@ impl State {
             let own = self.foreign.given.contains_key(&child);
             match &holders {
                 _ if grandparent.is_none() => self.foreign.parent_changed(child),
+                Some(_) if own => {
+                    if let Some(xdg) = self.find_xdg_mut(child) {
+                        xdg.toplevel.parent = None;
+                    }
+                    self.foreign.parent_changed(child);
+                }
                 _ if own => {}
                 Some(holders) => {
                     self.foreign.given.insert(child, holders.clone());
