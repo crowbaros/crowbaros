@@ -1,0 +1,3 @@
+#!/bin/sh
+# Removes the link to the apps' pipe, which would otherwise name whatever process reuses the stopped service's process ID.
+rm -f /run/crowbar-apps-output

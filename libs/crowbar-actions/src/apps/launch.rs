@@ -341,10 +341,11 @@ fn launch_for_thread(
     if let Some(home) = env::var_os("HOME").filter(|home| Path::new(home).is_absolute()) {
         command.current_dir(home);
     }
-    let mark = LogMark::now(apps_log);
+    let mut mark = None;
     if let Some(err_file) = open_apps_output(apps_output)
         && let Ok(out) = err_file.try_clone()
     {
+        mark = Some(LogMark::now(apps_log));
         command.stdout(out).stderr(err_file);
     } else {
         command.stdout(Stdio::null()).stderr(Stdio::null());
@@ -356,10 +357,12 @@ fn launch_for_thread(
         .map_err(|e| ActionError::io(format!("Failed waiting for {}: {e}", gio.display())))?
     {
         LaunchEnd::Exited(status) if status.success() => Ok(()),
-        LaunchEnd::Exited(_) => Err(ActionError::io(match mark.launch_diagnostic(DIAGNOSTIC_WAIT) {
-            Some(detail) => format!("The application failed to launch: {detail}"),
-            None => "The application failed to launch.".to_string(),
-        })),
+        LaunchEnd::Exited(_) => Err(ActionError::io(
+            match mark.and_then(|mark| mark.launch_diagnostic(DIAGNOSTIC_WAIT)) {
+                Some(detail) => format!("The application failed to launch: {detail}"),
+                None => "The application failed to launch.".to_string(),
+            },
+        )),
         LaunchEnd::TimedOut => Err(ActionError::unavailable(format!(
             "The launch took longer than {} seconds.",
             THREAD_LAUNCH_TIMEOUT.as_secs()

@@ -1,6 +1,7 @@
 //! The apps' output: the pipe every app the person or a thread starts writes
-//! into, which Base's `crowbar-apps` service hands to svlogd, and the log
-//! svlogd keeps of it, where the reason a launch failed is read back.
+//! into, which runsv keeps for Base's `crowbar-apps` service and hands to
+//! svlogd, and the log svlogd keeps of it, where the reason a launch failed is
+//! read back.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
@@ -10,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 
-/// The pipe an app's output goes into. Base's `crowbar-apps` service holds it
-/// open and hands what it reads to svlogd.
+/// Where an app's output goes: Base's `crowbar-apps` service links it to its
+/// own output, the pipe runsv keeps open for svlogd, so an app writing to it
+/// outlives a restart of the service.
 pub const APPS_OUTPUT: &str = "/run/crowbar-apps-output";
 /// The log svlogd keeps of the apps' output, rotated as each desktop
 /// service's is. The person reads it.
@@ -24,8 +26,9 @@ const MAX_DIAGNOSTIC_SCAN_BYTES: u64 = 4096;
 const MAX_DIAGNOSTIC_BYTES: usize = 256;
 
 /// Opens `path` for an app's standard output and error: the apps' pipe, or a
-/// plain file. None when nothing reads the pipe, so opening it never waits.
-/// The app gets a blocking descriptor, as it would from a terminal.
+/// plain file. None when it cannot be opened, or is a pipe nothing reads, so
+/// opening it never waits. The app gets a blocking descriptor, as it would
+/// from a terminal.
 pub fn open_apps_output(path: &Path) -> Option<File> {
     let file = OpenOptions::new()
         .append(true)
@@ -103,8 +106,11 @@ fn gio_line(bytes: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(whole);
     let chosen = text
         .lines()
-        .map(|line| without_stamp(line.trim()))
-        .find(|line| line.starts_with("gio:"))?;
+        .filter_map(|line| {
+            let line = without_stamp(line.trim());
+            line.find("gio:").map(|at| &line[at..])
+        })
+        .next()?;
     let cleaned: String = chosen.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
@@ -174,6 +180,10 @@ mod tests {
         let mark = LogMark::now(&log);
         append(&log, "gio: plain\n");
         assert_eq!(mark.launch_diagnostic(Duration::ZERO).as_deref(), Some("gio: plain"));
+
+        let mark = LogMark::now(&log);
+        append(&log, "2026-12-11_10:00:02.00001 an app wrote no newline gio: joined\n");
+        assert_eq!(mark.launch_diagnostic(Duration::ZERO).as_deref(), Some("gio: joined"));
     }
 
     #[test]
@@ -220,6 +230,34 @@ mod tests {
         let mark = LogMark::now(&log);
         append(&log, "gio: first\n");
         assert_eq!(mark.launch_diagnostic(Duration::ZERO).as_deref(), Some("gio: first"));
+    }
+
+    #[test]
+    fn an_app_writing_through_the_link_keeps_writing_after_the_process_that_made_it_ends() {
+        let dir = temp_dir();
+        let (read, write) = rustix::pipe::pipe().unwrap();
+        let mut holder = std::process::Command::new("sleep")
+            .arg("30")
+            .stdout(write)
+            .spawn()
+            .unwrap();
+        let link = dir.path().join("output");
+        std::os::unix::fs::symlink(format!("/proc/{}/fd/1", holder.id()), &link).unwrap();
+
+        let mut output = open_apps_output(&link).unwrap();
+        output.write_all(b"before\n").unwrap();
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+        output.write_all(b"after\n").unwrap();
+        drop(output);
+
+        let mut got = String::new();
+        File::from(read).read_to_string(&mut got).unwrap();
+        assert_eq!(got, "before\nafter\n");
+        assert!(
+            open_apps_output(&link).is_none(),
+            "a link to an ended process names nothing"
+        );
     }
 
     #[test]

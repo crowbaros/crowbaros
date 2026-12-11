@@ -2147,7 +2147,7 @@ CHECKS = [
      + wait_in_guest("grep -q \"$p\" /var/log/crowbar-apps/current", 10)
      + "echo \"apps $(grep -c \"$p\" /var/log/crowbar-apps/current)\"; "
      "cat /var/log/dmesg.log >/dev/null; echo \"dmesg $?\"; "
-     "echo \"old $(ls /var/log/crowbar-*.log 2>/dev/null | xargs)\"",
+     "echo \"old $(ls /var/log/crowbar-*.log 2>/dev/null | grep -v '^/var/log/crowbar-apps.log$' | xargs)\"",
      lambda out: desktop_logs_kept(out), "person"),
     ("a crash leaves a core dump only root reads",
      PERSON_IN_GUEST

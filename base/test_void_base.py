@@ -1284,7 +1284,7 @@ class DesktopServicesCheck(unittest.TestCase):
                        if name == "the desktop's services stay up")
         for service in ('seatd', 'crowbar-compositor', 'crowbar-shell', 'crowbar-launcher',
                         'crowbar-unlock', 'crowbar-root-helper', 'crowbar-lever', 'crowbar-pipewire',
-                        'crowbar-monitor-status'):
+                        'crowbar-monitor-status', 'crowbar-apps'):
             self.assertIn(f'/var/service/{service}', command)
 
     def test_stayed_up_and_lever_probe_frames_satisfy_protocol_invariants(self):
@@ -4074,7 +4074,8 @@ class StatedInSeveralPlaces(unittest.TestCase):
             ],
             "the apps' pipe": [
                 const('libs/crowbar-actions/src/apps/output.rs', 'APPS_OUTPUT'),
-                said('base/desktop/apps-run', r'^fifo=(\S+)$'),
+                said('base/desktop/apps-run', r'^ln -sfn "/proc/\$\$/fd/1" (\S+)$'),
+                said('base/desktop/apps-finish', r'^rm -f (\S+)$'),
                 said('base/boot_checks.py', r'> (/run/crowbar-apps-output)'),
             ],
             "the apps' log": [

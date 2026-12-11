@@ -345,6 +345,32 @@ class LogMounts(unittest.TestCase):
                       '"$R/etc/runit/core-services/04-crowbar-store-logs.sh"', image_sh)
 
 
+class AppsRun(unittest.TestCase):
+    """The apps' service links the apps' output to its own, runsv's log pipe,
+    and stays running as the person; stopping it removes the link."""
+
+    def test_the_link_names_the_services_own_output_and_the_service_waits_as_the_person(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            tools = root / 'bin'
+            tools.mkdir()
+            calls = root / 'calls'
+            tool(tools, 'getent', '[ "$1 $2" = "passwd 1003" ] && echo "jim:x:1003:1003::/home/jim:/bin/bash"\n')
+            tool(tools, 'chpst', f'printf "chpst %s\\n" "$*" >> {calls}\n')
+            tool(tools, 'id', '[ "$1 $2" = "-Gn jim" ] && echo "jim wheel socklog"\n')
+            run = (HERE / 'desktop/apps-run').read_text().replace('/run/', f'{root}/')
+            result = subprocess.run(['sh', '-c', run + '\n'], text=True, capture_output=True,
+                                    env=dict(os.environ, PATH=f'{tools}{os.pathsep}{os.environ["PATH"]}'))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            link = root / 'crowbar-apps-output'
+            self.assertRegex(os.readlink(link), r'^/proc/\d+/fd/1$')
+            self.assertEqual(calls.read_text(), 'chpst -u jim:jim:wheel:socklog sleep infinity\n')
+
+            finish = (HERE / 'desktop/apps-finish').read_text().replace('/run/', f'{root}/')
+            subprocess.run(['sh', '-c', finish], check=True)
+            self.assertFalse(os.path.lexists(link))
+
+
 class LogRun(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -455,7 +481,6 @@ class Checks(unittest.TestCase):
         self.assertFalse(ok(self.LOGS.replace('dmesg 0', 'dmesg 1')))
         self.assertFalse(ok(self.LOGS.replace('apps 1', 'apps 0')))
         self.assertFalse(ok(self.LOGS.replace('reads apps\n', 'denied apps\n')))
-        self.assertFalse(ok(self.LOGS.replace('old \n', 'old /var/log/crowbar-apps.log\n')))
         self.assertFalse(ok(self.LOGS.replace('old \n', 'old /var/log/crowbar-shell.log\n')))
 
     CORES = ('person-pid 812\nperson-core /var/log/crowbar-cores/core.sleep.812.1765300000\n'

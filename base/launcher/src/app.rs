@@ -95,20 +95,26 @@ pub(super) fn run_launch(command: &mut Command) -> Result<(), String> {
 }
 
 fn run_launch_with_log(command: &mut Command, output: &Path, log_path: &Path) -> Result<(), String> {
-    let mark = LogMark::now(log_path);
-    match open_apps_output(output) {
+    let mark = match open_apps_output(output) {
         Some(out) => {
+            let mark = LogMark::now(log_path);
             command.stdout(out.try_clone().map_err(|e| e.to_string())?).stderr(out);
+            Some(mark)
         }
         None => {
+            eprintln!(
+                "crowbar-launcher: {} cannot be opened, so the app's output goes nowhere",
+                output.display()
+            );
             command.stdout(Stdio::null()).stderr(Stdio::null());
+            None
         }
-    }
+    };
     sys::new_session(command);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
     match wait_for_launch(&mut child, LAUNCH_TIMEOUT).map_err(|e| e.to_string())? {
         LaunchEnd::Exited(status) if status.success() => Ok(()),
-        LaunchEnd::Exited(_) => match mark.launch_diagnostic(DIAGNOSTIC_WAIT) {
+        LaunchEnd::Exited(_) => match mark.and_then(|mark| mark.launch_diagnostic(DIAGNOSTIC_WAIT)) {
             Some(detail) => Err(format!("The application failed to launch: {detail}")),
             None => Err("The application failed to launch".into()),
         },
@@ -244,14 +250,12 @@ mod tests {
     }
 
     #[test]
-    fn an_app_starts_though_nothing_reads_the_apps_pipe() {
+    fn an_app_starts_though_the_apps_output_is_not_there() {
         let dir = TempDir::new().unwrap();
-        let fifo = dir.path().join("output");
-        assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", "echo 'an app writing'; exit 0"]);
         assert_eq!(
-            run_launch_with_log(&mut cmd, &fifo, &dir.path().join("current")),
+            run_launch_with_log(&mut cmd, &dir.path().join("output"), &dir.path().join("current")),
             Ok(())
         );
     }
