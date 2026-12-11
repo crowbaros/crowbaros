@@ -710,6 +710,26 @@ fn a_record_whose_link_points_out_of_the_app_s_folder_runs_no_step_before_remova
 }
 
 #[test]
+fn a_program_in_the_app_s_folder_that_links_elsewhere_is_not_run_before_removal() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person
+        .stand_in
+        .publish_package("0.1.0", &codex_that_stops_its_daemon("0.1.0"), None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let program = person.app().join("bin/codex");
+    std::fs::remove_file(&program).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
+    let daemon = Daemon::start(&person);
+    let out = person.ok(&["vendor-apps", "remove", "codex"]);
+    assert!(
+        out.contains("is not run: bin/codex points outside the app's folder"),
+        "{out}"
+    );
+    assert!(out.contains(&format!("To stop them: kill {}", daemon.pid)), "{out}");
+}
+
+#[test]
 fn a_server_codex_does_not_stop_is_named_with_how_to_stop_it_and_codex_is_removed_all_the_same() {
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
@@ -918,6 +938,7 @@ fn remove_refuses_a_bin_that_is_a_link_to_storage_elsewhere() {
     std::os::unix::fs::symlink(&shared, &bin).unwrap();
     let out = person.fails(&["vendor-apps", "remove", "codex"]);
     assert!(out.contains("is a symbolic link"), "{out}");
+    assert!(!out.contains("Running codex's own step before removal"), "{out}");
     assert!(std::fs::symlink_metadata(shared.join("codex")).is_ok());
     assert!(person.app().exists());
 }

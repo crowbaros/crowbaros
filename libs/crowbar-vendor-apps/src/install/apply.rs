@@ -403,7 +403,7 @@ pub(super) fn put_in_place(
 }
 
 /// A file the recipe links must be in the app's folder and runnable.
-fn check_program(folder: &Path, target: &str) -> Result<(), String> {
+pub(super) fn check_program(folder: &Path, target: &str) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let not_there = || format!("the release has no program {target}");
     let path = folder.join(target).canonicalize().map_err(|_| not_there())?;

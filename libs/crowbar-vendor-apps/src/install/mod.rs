@@ -128,16 +128,15 @@ fn installed_program(cx: &Context, name: &str, record: &Record, program: &str) -
 /// link to storage elsewhere.
 fn removal_program(cx: &Context, name: &str, record: &Record, program: &str) -> Result<PathBuf, String> {
     let plain = |path: &Path| path.components().all(|c| matches!(c, std::path::Component::Normal(_)));
-    if let Some(target) = record.links.get(program)
-        && !plain(Path::new(target))
-    {
-        return Err(format!(
-            "its link {program} points at {target:?}, outside the app's folder"
-        ));
+    if let Some(target) = record.links.get(program) {
+        if !plain(Path::new(target)) {
+            return Err(format!(
+                "its link {program} points at {target:?}, outside the app's folder"
+            ));
+        }
+        apply::check_program(&cx.home.app(name), target)?;
     }
-    if !record.links.contains_key(program)
-        && std::fs::symlink_metadata(cx.home.bin()).is_ok_and(|meta| meta.file_type().is_symlink())
-    {
+    if std::fs::symlink_metadata(cx.home.bin()).is_ok_and(|meta| meta.file_type().is_symlink()) {
         return Err(format!(
             "{} is a link to storage elsewhere",
             cx.home.show(&cx.home.bin())
