@@ -55,6 +55,8 @@ use std::time::Duration;
 use sys::Account;
 
 const SHELL: &str = "crowbar-shell";
+/// Where Base installs this program.
+const LAUNCHER: &str = "/usr/local/bin/crowbar-launcher";
 
 /// How long the launcher waits for a bus to answer, how often it asks a
 /// running one whether it still does, and how long it pauses after one ends
@@ -328,6 +330,7 @@ fn serve_one(
     person: &Account,
     backlight_root: &Path,
     picker_busy: &Arc<AtomicBool>,
+    picker: &Path,
     runner: &mut dyn CommandRunner,
 ) {
     let Ok((mut connection, _)) = listener.accept() else {
@@ -367,9 +370,11 @@ fn serve_one(
         }
         let busy = PickerBusyGuard(Arc::clone(picker_busy));
         let bus_address = session_bus::address(person.uid);
+        let picker = picker.to_path_buf();
         std::thread::spawn(move || {
             let _guard = busy;
-            let reply = match file_picker::pick_files_on_bus(&bus_address, multiple) {
+            let picked = file_picker::pick_files_in_new_process(&picker, &bus_address, multiple);
+            let reply = match picked {
                 Ok(paths) => Reply::Accepted(PickedFiles { paths }).to_value(),
                 Err(error) => refusal(error),
             };
@@ -411,8 +416,9 @@ fn listen_person(path: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-/// `crowbar-launcher`, as runit starts it, or `crowbar-launcher as-app`, as
-/// the Harness's service does.
+/// `crowbar-launcher`, as runit starts it, `crowbar-launcher as-app`, as
+/// the Harness's service does, or `crowbar-launcher pick-files`, as the
+/// launcher itself does to open the file chooser.
 fn run(args: &[String]) -> Result<(), String> {
     let uid = PERSON_UID;
     if let Some(("as-app", command)) = args.split_first().map(|(first, rest)| (first.as_str(), rest)) {
@@ -426,8 +432,16 @@ fn run(args: &[String]) -> Result<(), String> {
         let error = command.exec();
         return Err(format!("{:?}: {error}", command.get_program()));
     }
+    if let Some((first, rest)) = args.split_first()
+        && first == file_picker::PICK_FILES
+    {
+        return file_picker::run_pick_files(rest);
+    }
     if !args.is_empty() {
-        return Err("usage: crowbar-launcher [as-app PROGRAM [ARGS]]".into());
+        return Err(format!(
+            "usage: crowbar-launcher [as-app PROGRAM [ARGS] | {} BUS-ADDRESS single|multiple]",
+            file_picker::PICK_FILES
+        ));
     }
     let shell = sys::require(sys::account_by_name(SHELL), SHELL)?;
     let person = sys::require(sys::account_by_uid(uid), &format!("with user ID {uid}"))?;
@@ -449,7 +463,15 @@ fn run(args: &[String]) -> Result<(), String> {
     let backlight = Path::new(quick_controls::BACKLIGHT_ROOT);
     let picker_busy = Arc::new(AtomicBool::new(false));
     loop {
-        serve_one(&listener, shell.uid, &person, backlight, &picker_busy, &mut runner);
+        serve_one(
+            &listener,
+            shell.uid,
+            &person,
+            backlight,
+            &picker_busy,
+            Path::new(LAUNCHER),
+            &mut runner,
+        );
     }
 }
 
@@ -1127,6 +1149,7 @@ mod tests {
             &person(home.path()),
             backlight.path(),
             &picker_busy,
+            Path::new("/nonexistent/crowbar-launcher"),
             &mut runner,
         );
         if let Some(reply) = asker.join().unwrap() {
@@ -2238,7 +2261,15 @@ mod tests {
             stream.read_to_string(&mut out).unwrap();
             serde_json::from_str::<Value>(&out).unwrap()
         });
-        serve_one(&listener, shell_uid, &person, backlight.path(), &busy, &mut runner);
+        serve_one(
+            &listener,
+            shell_uid,
+            &person,
+            backlight.path(),
+            &busy,
+            Path::new("/nonexistent/crowbar-launcher"),
+            &mut runner,
+        );
         let reply = client.join().unwrap();
         assert_eq!(reply, json!({"ok": false, "error": "A file picker is already open"}));
 
@@ -2258,5 +2289,47 @@ mod tests {
         assert_eq!(inspected["kind"], "document");
         assert_eq!(inspected["size"], 5);
         assert!(inspected.get("data_base64").is_none());
+    }
+
+    #[test]
+    fn serve_one_asks_for_files_from_a_new_process_of_the_picker() {
+        use std::os::unix::net::UnixStream;
+
+        let dir = TempDir::new().unwrap();
+        let socket_path = dir.path().join("launch.sock");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let backlight = TempDir::new().unwrap();
+        let person = person(dir.path());
+        let picker = dir.path().join("picker");
+        std::fs::write(
+            &picker,
+            "#!/bin/sh\n[ \"$1 $3\" = \"pick-files multiple\" ] && echo '[\"/home/alex/a.png\"]'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&picker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let busy = Arc::new(AtomicBool::new(false));
+
+        let client_path = socket_path.clone();
+        let client = std::thread::spawn(move || {
+            let mut stream = UnixStream::connect(&client_path).unwrap();
+            stream
+                .write_all(b"{\"op\":\"pick_files\",\"multiple\":true}\n")
+                .unwrap();
+            let mut out = String::new();
+            stream.read_to_string(&mut out).unwrap();
+            serde_json::from_str::<Value>(&out).unwrap()
+        });
+        serve_one(
+            &listener,
+            sys::uid(),
+            &person,
+            backlight.path(),
+            &busy,
+            &picker,
+            &mut FakeRunner::new(),
+        );
+        let reply = client.join().unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["paths"], json!(["/home/alex/a.png"]));
     }
 }
