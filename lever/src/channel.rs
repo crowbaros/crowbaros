@@ -1090,6 +1090,7 @@ mod tests {
         let full = Instant::now();
         assert_eq!(peer.clock(full, deadlines, &mut log), Some(full + deadlines.stall));
 
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut taken = vec![0u8; 64 * 1024];
         client.read_exact(&mut taken).unwrap();
         assert!(peer.on_writable());
@@ -1126,6 +1127,7 @@ mod tests {
         let full = Instant::now();
         assert!(peer.clock(full, deadlines, &mut log).is_some());
 
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut taken = vec![0u8; 64 * 1024];
         client.read_exact(&mut taken).unwrap();
         let due = full + deadlines.stall;
