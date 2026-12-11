@@ -18,8 +18,9 @@ depend on it, which `xtask` checks
   (`app_environment`, `app_command`), with the system's locale (`LOCALE`,
   `system_locale`), the apps' `PATH` (`app_path`), the session bus's socket
   and address (`session_bus_socket`, `session_bus_address`,
-  `bus_address_at`), the desktop's names (`DESKTOP_NAMES`), what tells an app to offer its tree on the
-  accessibility bus (`ACCESSIBILITY_ENVIRONMENT`), and what keeps NVIDIA's
+  `bus_address_at`), the desktop's names (`DESKTOP_NAMES`), what tells an
+  app to offer its tree on the accessibility bus
+  (`ACCESSIBILITY_ENVIRONMENT`), and what keeps NVIDIA's
   driver out of it (`graphics_drivers`). The launcher gives it to every app
   and to the session bus, and the unlock helper to the keyring's daemon, so
   a program either starts is at the same bus, compositor socket, and locale.
