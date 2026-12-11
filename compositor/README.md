@@ -372,7 +372,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
 - **The TTY backend**: the seat from seatd, through Fulcrum's own client of
   its socket; displays through the kernel's atomic mode setting; input
   through libinput; and monitors and input devices plugged in and out, heard
-  from the kernel's netlink uevents. Ctrl+Alt+F1 to F12 switch virtual
+  from the kernel's netlink uevents. A monitor still plugged in that offers
+  other modes, as a virtual machine's display does when its window is
+  resized, shows its saved mode from them, or else its preferred one.
+  Ctrl+Alt+F1 to F12 switch virtual
   terminals. The kernel never sees Ctrl+Alt+Del, so with
   `--ctrl-alt-del-socket` the compositor says `ctrl-alt-del` at that socket,
   even locked, and Base reboots.
