@@ -1,6 +1,12 @@
 //! The layout of displays: each monitor's mode, place, and
 //! scale, kept by the monitor's identity (see `edid.rs`), so that a monitor
-//! keeps them on any port and after a restart.
+//! keeps them on any port and after a restart. Two monitors connected at
+//! once can report one identity, as a pair of one model without serials
+//! does: the first keeps the identity, and each further one is kept by the
+//! identity and its connector's name. Once the person has set the place of
+//! one kept by its connector, it keeps that on that connector, and each
+//! keeps its place whichever connects first. Until then, whichever connects
+//! first takes the place kept under the identity (see `State::layout_key`).
 //!
 //! The layout is machine state. The compositor holds it, in a file of its
 //! own that the binary names with `--layout`, and changes it only when the

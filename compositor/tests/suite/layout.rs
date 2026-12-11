@@ -122,7 +122,7 @@ fn plug(
     mode: (i32, i32, i32),
     mm: (u32, u32),
 ) -> u64 {
-    let (width, height, refresh) = state.saved_mode(identity).unwrap_or(mode);
+    let (width, height, refresh) = state.saved_mode(&state.layout_key(identity, name)).unwrap_or(mode);
     let output = state.add_output(name, (width, height), refresh);
     state.identify_output(output, identity, vec![mode], mm);
     output
@@ -208,4 +208,91 @@ fn a_monitor_plugged_in_again_without_a_chosen_scale_takes_the_default_again() {
         state.outputs().iter().find(|o| o.number == output).unwrap().scale_120
     });
     assert_eq!(scale, 180);
+}
+
+/// A compositor that keeps its layout in `file`, with two dense monitors of
+/// one model that report one identity, `DP-1` plugged in first.
+fn twins(file: PathBuf) -> Compositor {
+    Compositor::start_with(own_uid(), own_uid(), move |state| {
+        state.keep_layout_in(&file);
+        plug(state, "DP-1", DENSE, FOUR_K, DENSE_MM);
+        plug(state, "DP-2", DENSE, FOUR_K, DENSE_MM);
+        state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+    })
+}
+
+#[test]
+fn two_monitors_that_report_one_identity_keep_a_place_each() {
+    let file = layout_file("twins");
+    {
+        let compositor = dense(file.clone());
+        let mut control = Control::connect(&compositor);
+        assert_eq!(
+            control.ask(r#"{"op":"configure_output","name":"DP-1","scale":120}"#),
+            OK
+        );
+    }
+    let first = std::fs::read_to_string(&file).unwrap();
+
+    {
+        let compositor = twins(file.clone());
+        assert_eq!(
+            rects(&compositor),
+            [Rect::new(0, 0, 3840, 2160), Rect::new(3840, 0, 2560, 1440)],
+            "the second comes up to the right of the first, at a scale of its own"
+        );
+
+        assert_eq!(
+            compositor.with(|state| state.saved_mode(&state.layout_key(DENSE, "DP-2"))),
+            None,
+            "the second is not lit in the mode kept for the first"
+        );
+        let mut control = Control::connect(&compositor);
+        assert_eq!(
+            control.ask(r#"{"op":"configure_output","name":"DP-2","x":0,"y":2160,"scale":120}"#),
+            OK
+        );
+        let kept = std::fs::read_to_string(&file).unwrap();
+        assert!(kept.contains(first.trim()), "the first's place is as it was: {kept}");
+    }
+
+    let compositor = twins(file.clone());
+    assert_eq!(
+        rects(&compositor),
+        [Rect::new(0, 0, 3840, 2160), Rect::new(0, 2160, 3840, 2160)]
+    );
+    drop(compositor);
+
+    let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
+        state.keep_layout_in(&file);
+        plug(state, "DP-2", DENSE, FOUR_K, DENSE_MM);
+        plug(state, "DP-1", DENSE, FOUR_K, DENSE_MM);
+        state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+    });
+    assert_eq!(
+        rects(&compositor),
+        [Rect::new(0, 2160, 3840, 2160), Rect::new(0, 0, 3840, 2160)],
+        "each keeps its place when the second connects first"
+    );
+}
+
+#[test]
+fn a_monitor_already_shown_keeps_its_key_and_another_on_its_connector_does_not() {
+    let compositor = twins(layout_file("twins-keys"));
+
+    let keys = compositor.with(|state| {
+        let first = state.outputs()[0].number;
+        state.remove_output(first);
+        (
+            state.layout_key(DENSE, "DP-2"),
+            state.layout_key(MONITOR, "DP-2"),
+            state.layout_key(DENSE, "DP-1"),
+        )
+    });
+
+    assert_eq!(
+        keys,
+        (format!("{DENSE} DP-2"), MONITOR.to_owned(), DENSE.to_owned()),
+        "the second keeps its key once the first is gone, a different monitor on its connector has its own, and the first comes back to its own"
+    );
 }

@@ -126,10 +126,9 @@ def agent_surface(session):
     session.guest.plug_monitor(1, 1024, 768)
     session.wait('the second display comes up',
                  lambda: session.count('output connected name=Virtual-2') > connected)
-    session.displays({'op': 'configure_output', 'name': 'Virtual-2', 'x': 1280, 'y': 0})
     layout = {o['name']: (o['x'], o['y'], o['width'], o['height'], o['scale'])
               for o in session.displays({'op': 'outputs'})['outputs']}
-    session.check('the second display is to the right of the first',
+    session.check('the second display comes up to the right of the first by itself',
                   layout == {'Virtual-1': (0, 0, 1280, 960, 120), 'Virtual-2': (1280, 0, 1024, 768, 120)}, str(layout))
     time.sleep(2)
     for output, (x, y), head, place, width, point in (
