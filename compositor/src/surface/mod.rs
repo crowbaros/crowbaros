@@ -47,12 +47,17 @@ impl Pending {
 
     /// Newer state over older, as when a held commit is followed by another.
     pub(crate) fn over(self, mut older: Pending) -> Pending {
+        let older_whole_attach =
+            matches!(older.buffer, Some(Some(_))) && older.damage.is_empty() && older.damage_buffer.is_empty();
         if self.buffer.is_some() {
             older.buffer = self.buffer;
         }
         if let Some((dx, dy)) = self.offset {
             let (x, y) = older.offset.unwrap_or_default();
             older.offset = Some((x.saturating_add(dx), y.saturating_add(dy)));
+        }
+        if older_whole_attach && (!self.damage.is_empty() || !self.damage_buffer.is_empty()) {
+            older.damage.push(Rect::new(0, 0, i32::MAX, i32::MAX));
         }
         older.damage.extend(self.damage);
         older.damage_buffer.extend(self.damage_buffer);

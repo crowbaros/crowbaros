@@ -204,3 +204,487 @@ fn a_commit_that_damages_a_patch_redraws_that_patch_alone() {
     assert!(same(&drawn, &whole), "the frame drawn where it changed differs");
     assert_eq!(drawn.pixel(at.x + 25, at.y + 15), Some(0xff00_8000));
 }
+
+#[test]
+fn a_damaged_shm_commit_copies_only_the_damaged_square() {
+    use fulcrum_wire::{ObjectId, protocol::wayland::wl_surface};
+
+    let compositor = Compositor::start();
+    let mut client = compositor.app();
+    let red = 0xff80_0000;
+    let green = 0xff00_8000;
+    let window = client.open_toplevel("one", "test.one", (200, 100), red).unwrap();
+    client.roundtrip().unwrap();
+
+    let second = client.shm_buffer((200, 100), green).unwrap();
+    client
+        .request(
+            window.surface,
+            wl_surface::Request::Attach {
+                buffer: Some(ObjectId(second.buffer)),
+                x: 0,
+                y: 0,
+            },
+        )
+        .unwrap();
+    client
+        .request(
+            window.surface,
+            wl_surface::Request::DamageBuffer {
+                x: 20,
+                y: 10,
+                width: 10,
+                height: 10,
+            },
+        )
+        .unwrap();
+    client.request(window.surface, wl_surface::Request::Commit).unwrap();
+    client.roundtrip().unwrap();
+
+    let at = compositor.with(|state| state.window_rects()[0]);
+    let screen = compositor.screen(0);
+    assert_eq!(screen.pixel(at.x + 20, at.y + 10), Some(green));
+    assert_eq!(screen.pixel(at.x + 29, at.y + 19), Some(green));
+    assert_eq!(screen.pixel(at.x + 19, at.y + 15), Some(red));
+    assert_eq!(screen.pixel(at.x + 30, at.y + 15), Some(red));
+    assert_eq!(screen.pixel(at.x + 25, at.y + 9), Some(red));
+    assert_eq!(screen.pixel(at.x + 25, at.y + 20), Some(red));
+}
+
+#[test]
+fn overlapping_damage_rectangles_copy_their_exact_union_and_stay_within_budget() {
+    use fulcrum_wire::{ObjectId, protocol::wayland::wl_surface};
+
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_pixel_budget(200 * 100 * 4));
+    let mut client = compositor.app();
+    let red = 0xff80_0000;
+    let green = 0xff00_8000;
+    let blue = 0xff00_0080;
+    let window = client.open_toplevel("one", "test.one", (200, 100), red).unwrap();
+    client.roundtrip().unwrap();
+
+    let buffer_green = client.shm_buffer((200, 100), green).unwrap();
+    let buffer_blue = client.shm_buffer((200, 100), blue).unwrap();
+    client
+        .request(
+            window.surface,
+            wl_surface::Request::Attach {
+                buffer: Some(ObjectId(buffer_green.buffer)),
+                x: 0,
+                y: 0,
+            },
+        )
+        .unwrap();
+    client
+        .request(
+            window.surface,
+            wl_surface::Request::DamageBuffer {
+                x: 10,
+                y: 10,
+                width: 20,
+                height: 20,
+            },
+        )
+        .unwrap();
+    client
+        .request(
+            window.surface,
+            wl_surface::Request::DamageBuffer {
+                x: 20,
+                y: 20,
+                width: 20,
+                height: 20,
+            },
+        )
+        .unwrap();
+    client.request(window.surface, wl_surface::Request::Commit).unwrap();
+    client.roundtrip().unwrap();
+
+    let at = compositor.with(|state| state.window_rects()[0]);
+    let screen = compositor.screen(0);
+    assert_eq!(screen.pixel(at.x + 12, at.y + 12), Some(green));
+    assert_eq!(screen.pixel(at.x + 25, at.y + 25), Some(green));
+    assert_eq!(screen.pixel(at.x + 35, at.y + 35), Some(green));
+    assert_eq!(screen.pixel(at.x + 35, at.y + 12), Some(red));
+    assert_eq!(screen.pixel(at.x + 12, at.y + 35), Some(red));
+
+    for i in 0..8 {
+        let buf = if i % 2 == 0 { &buffer_blue } else { &buffer_green };
+        client
+            .request(
+                window.surface,
+                wl_surface::Request::Attach {
+                    buffer: Some(ObjectId(buf.buffer)),
+                    x: 0,
+                    y: 0,
+                },
+            )
+            .unwrap();
+        client
+            .request(
+                window.surface,
+                wl_surface::Request::DamageBuffer {
+                    x: 0,
+                    y: 0,
+                    width: 8,
+                    height: 8,
+                },
+            )
+            .unwrap();
+        client.request(window.surface, wl_surface::Request::Commit).unwrap();
+    }
+    client.roundtrip().unwrap();
+    let screen = compositor.screen(0);
+    assert_eq!(screen.pixel(at.x + 4, at.y + 4), Some(green));
+    assert_eq!(screen.pixel(at.x + 150, at.y + 50), Some(red));
+}
+
+#[test]
+fn damage_with_new_size_scale_transform_or_viewport_copies_the_whole_buffer() {
+    use fulcrum_wire::{
+        Fixed, ObjectId,
+        protocol::{
+            viewporter::{wp_viewport, wp_viewporter},
+            wayland::wl_surface,
+        },
+    };
+
+    let red = 0xff80_0000;
+    let green = 0xff00_8000;
+
+    {
+        let compositor = Compositor::start();
+        let mut client = compositor.app();
+        let window = client.open_toplevel("size", "test.size", (100, 100), red).unwrap();
+        client.roundtrip().unwrap();
+        let bigger = client.shm_buffer((120, 100), green).unwrap();
+        client
+            .request(
+                window.surface,
+                wl_surface::Request::Attach {
+                    buffer: Some(ObjectId(bigger.buffer)),
+                    x: 0,
+                    y: 0,
+                },
+            )
+            .unwrap();
+        client
+            .request(
+                window.surface,
+                wl_surface::Request::DamageBuffer {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 10,
+                },
+            )
+            .unwrap();
+        client.request(window.surface, wl_surface::Request::Commit).unwrap();
+        client.roundtrip().unwrap();
+        let at = compositor.with(|state| state.window_rects()[0]);
+        let screen = compositor.screen(0);
+        assert_eq!(screen.pixel(at.x + 90, at.y + 90), Some(green));
+    }
+
+    {
+        let compositor = Compositor::start();
+        let mut client = compositor.app();
+        let window = client.open_toplevel("scale", "test.scale", (100, 100), red).unwrap();
+        client.roundtrip().unwrap();
+        let next = client.shm_buffer((100, 100), green).unwrap();
+        client
+            .request(window.surface, wl_surface::Request::SetBufferScale { scale: 2 })
+            .unwrap();
+        client
+            .request(
+                window.surface,
+                wl_surface::Request::Attach {
+                    buffer: Some(ObjectId(next.buffer)),
+                    x: 0,
+                    y: 0,
+                },
+            )
+            .unwrap();
+        client
+            .request(
+                window.surface,
+                wl_surface::Request::DamageBuffer {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 10,
+                },
+            )
+            .unwrap();
+        client.request(window.surface, wl_surface::Request::Commit).unwrap();
+        client.roundtrip().unwrap();
+        let at = compositor.with(|state| state.window_rects()[0]);
+        let screen = compositor.screen(0);
+        assert_eq!(screen.pixel(at.x + 40, at.y + 40), Some(green));
+    }
+
+    {
+        let compositor = Compositor::start();
+        let mut client = compositor.app();
+        let window = client
+            .open_toplevel("transform", "test.transform", (100, 100), red)
+            .unwrap();
+        client.roundtrip().unwrap();
+        let next = client.shm_buffer((100, 100), green).unwrap();
+        client
+            .request(window.surface, wl_surface::Request::SetBufferTransform { transform: 1 })
+            .unwrap();
+        client
+            .request(
+                window.surface,
+                wl_surface::Request::Attach {
+                    buffer: Some(ObjectId(next.buffer)),
+                    x: 0,
+                    y: 0,
+                },
+            )
+            .unwrap();
+        client
+            .request(
+                window.surface,
+                wl_surface::Request::DamageBuffer {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 10,
+                },
+            )
+            .unwrap();
+        client.request(window.surface, wl_surface::Request::Commit).unwrap();
+        client.roundtrip().unwrap();
+        let at = compositor.with(|state| state.window_rects()[0]);
+        let screen = compositor.screen(0);
+        assert_eq!(screen.pixel(at.x + 90, at.y + 90), Some(green));
+    }
+
+    {
+        let compositor = Compositor::start();
+        let mut client = compositor.app();
+        let window = client
+            .open_toplevel("viewport", "test.viewport", (100, 100), red)
+            .unwrap();
+        client.roundtrip().unwrap();
+        let viewporter = client.bind(wp_viewporter::NAME, 1).unwrap();
+        let viewport = client.new_id(wp_viewport::NAME);
+        client
+            .request(
+                viewporter,
+                wp_viewporter::Request::GetViewport {
+                    id: viewport,
+                    surface: ObjectId(window.surface),
+                },
+            )
+            .unwrap();
+        client
+            .request(
+                viewport.0,
+                wp_viewport::Request::SetSource {
+                    x: Fixed::from_f64(0.0),
+                    y: Fixed::from_f64(0.0),
+                    width: Fixed::from_f64(100.0),
+                    height: Fixed::from_f64(100.0),
+                },
+            )
+            .unwrap();
+        let next = client.shm_buffer((100, 100), green).unwrap();
+        client
+            .request(
+                window.surface,
+                wl_surface::Request::Attach {
+                    buffer: Some(ObjectId(next.buffer)),
+                    x: 0,
+                    y: 0,
+                },
+            )
+            .unwrap();
+        client
+            .request(
+                window.surface,
+                wl_surface::Request::DamageBuffer {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 10,
+                },
+            )
+            .unwrap();
+        client.request(window.surface, wl_surface::Request::Commit).unwrap();
+        client.roundtrip().unwrap();
+        let at = compositor.with(|state| state.window_rects()[0]);
+        let screen = compositor.screen(0);
+        assert_eq!(screen.pixel(at.x + 90, at.y + 90), Some(green));
+
+        let blue = 0xff00_0080;
+        let third = client.shm_buffer((100, 100), blue).unwrap();
+        client
+            .request(
+                window.surface,
+                wl_surface::Request::Attach {
+                    buffer: Some(ObjectId(third.buffer)),
+                    x: 0,
+                    y: 0,
+                },
+            )
+            .unwrap();
+        client
+            .request(
+                window.surface,
+                wl_surface::Request::DamageBuffer {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 10,
+                },
+            )
+            .unwrap();
+        client.request(window.surface, wl_surface::Request::Commit).unwrap();
+        client.roundtrip().unwrap();
+        let screen = compositor.screen(0);
+        assert_eq!(screen.pixel(at.x + 90, at.y + 90), Some(blue));
+    }
+}
+
+#[test]
+fn damage_over_half_the_buffer_copies_the_whole_buffer() {
+    use fulcrum_wire::{ObjectId, protocol::wayland::wl_surface};
+
+    let compositor = Compositor::start();
+    let mut client = compositor.app();
+    let red = 0xff80_0000;
+    let green = 0xff00_8000;
+    let window = client.open_toplevel("half", "test.half", (100, 100), red).unwrap();
+    client.roundtrip().unwrap();
+
+    let next = client.shm_buffer((100, 100), green).unwrap();
+    client
+        .request(
+            window.surface,
+            wl_surface::Request::Attach {
+                buffer: Some(ObjectId(next.buffer)),
+                x: 0,
+                y: 0,
+            },
+        )
+        .unwrap();
+    client
+        .request(
+            window.surface,
+            wl_surface::Request::DamageBuffer {
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 51,
+            },
+        )
+        .unwrap();
+    client.request(window.surface, wl_surface::Request::Commit).unwrap();
+    client.roundtrip().unwrap();
+
+    let at = compositor.with(|state| state.window_rects()[0]);
+    let screen = compositor.screen(0);
+    assert_eq!(screen.pixel(at.x + 50, at.y + 90), Some(green));
+}
+
+#[test]
+fn surface_damage_at_scale_two_scales_into_buffer_pixels() {
+    use fulcrum_wire::{ObjectId, protocol::wayland::wl_surface};
+
+    let compositor = Compositor::start();
+    let mut client = compositor.app();
+    let red = 0xff80_0000;
+    let green = 0xff00_8000;
+    let surface = client.create_surface().unwrap();
+    let first = client.shm_buffer((200, 100), red).unwrap();
+    client
+        .request(surface, wl_surface::Request::SetBufferScale { scale: 2 })
+        .unwrap();
+    client.show(surface, Some(&first)).unwrap();
+    client.roundtrip().unwrap();
+
+    let second = client.shm_buffer((200, 100), green).unwrap();
+    client
+        .request(
+            surface,
+            wl_surface::Request::Attach {
+                buffer: Some(ObjectId(second.buffer)),
+                x: 0,
+                y: 0,
+            },
+        )
+        .unwrap();
+    client
+        .request(
+            surface,
+            wl_surface::Request::Damage {
+                x: 10,
+                y: 5,
+                width: 5,
+                height: 5,
+            },
+        )
+        .unwrap();
+    client.request(surface, wl_surface::Request::Commit).unwrap();
+    client.roundtrip().unwrap();
+
+    let drawn = compositor.with(|state| state.render_root_surfaces());
+    assert_eq!(drawn.len(), 1);
+    assert_eq!((drawn[0].width, drawn[0].height), (100, 50));
+    assert_eq!(drawn[0].pixel(10, 5), Some(green));
+    assert_eq!(drawn[0].pixel(14, 9), Some(green));
+    assert_eq!(drawn[0].pixel(9, 7), Some(red));
+    assert_eq!(drawn[0].pixel(15, 7), Some(red));
+}
+
+#[test]
+fn a_pool_truncated_under_a_damaged_rectangle_is_a_protocol_error() {
+    use fulcrum_wire::{
+        ObjectId,
+        protocol::wayland::{wl_shm, wl_surface},
+    };
+
+    let compositor = Compositor::start();
+    let mut client = compositor.app();
+    let red = 0xff80_0000;
+    let green = 0xff00_8000;
+    let window = client.open_toplevel("trunc", "test.trunc", (200, 100), red).unwrap();
+    client.roundtrip().unwrap();
+
+    let truncated = client.shm_buffer((200, 100), green).unwrap();
+    client.roundtrip().unwrap();
+    rustix::fs::ftruncate(&truncated.file, 15 * 200 * 4).unwrap();
+    client
+        .request(
+            window.surface,
+            wl_surface::Request::Attach {
+                buffer: Some(ObjectId(truncated.buffer)),
+                x: 0,
+                y: 0,
+            },
+        )
+        .unwrap();
+    client
+        .request(
+            window.surface,
+            wl_surface::Request::DamageBuffer {
+                x: 20,
+                y: 10,
+                width: 10,
+                height: 10,
+            },
+        )
+        .unwrap();
+    client.request(window.surface, wl_surface::Request::Commit).unwrap();
+    let _ = client.roundtrip();
+    let error = client.error.clone().expect("truncated damaged pool must error");
+    assert_eq!(error.code, wl_shm::error::INVALID_FD);
+    assert!(error.message.contains("SHM"), "{}", error.message);
+
+    let mut bystander = compositor.app();
+    bystander.roundtrip().unwrap();
+}

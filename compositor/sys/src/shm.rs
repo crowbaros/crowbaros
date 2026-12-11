@@ -106,17 +106,55 @@ impl BufferFile {
     /// partial copy in the destination and returns an I/O error.
     pub fn read_pixels(&self, offset: usize, stride: usize, width: usize, pixels: &mut [u32]) -> io::Result<()> {
         let (row_bytes, _) = self.pixel_end(offset, stride, width, pixels.len())?;
-
-        // SAFETY: pixels is an exclusive slice of initialized u32s. Every byte
-        // can be written independently because all bit patterns are valid.
-        let bytes =
-            unsafe { std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u8>(), mem::size_of_val(pixels)) };
+        let bytes = pixels_as_bytes_mut(pixels);
         match &self.storage {
             Storage::File(file) => read_rows(offset, stride, row_bytes, bytes, |at, row| {
                 file.read_exact_at(row, at as u64)
             }),
             Storage::Dmabuf(mapping) => mapping.with_cpu_read(|mapping| {
                 read_rows(offset, stride, row_bytes, bytes, |at, row| mapping.read_at(at, row))
+            }),
+        }
+    }
+
+    /// Copies four-byte pixels inside each `(x, y, width, height)` rectangle of
+    /// a `buf_width` by `buf_height` buffer into tightly packed `pixels`,
+    /// preserving the byte order and leaving pixels outside the rectangles
+    /// untouched. An incomplete read returns an I/O error.
+    pub fn read_pixel_rects(
+        &self,
+        offset: usize,
+        stride: usize,
+        buf_width: usize,
+        buf_height: usize,
+        rects: &[(usize, usize, usize, usize)],
+        pixels: &mut [u32],
+    ) -> io::Result<()> {
+        let bad_layout = || io::Error::new(io::ErrorKind::InvalidInput, "pixel rows do not fit the buffer");
+        let expected_pixels = buf_width.checked_mul(buf_height).ok_or_else(bad_layout)?;
+        if pixels.len() != expected_pixels {
+            return Err(bad_layout());
+        }
+        let (row_bytes, _) = self.pixel_end(offset, stride, buf_width, expected_pixels)?;
+        for &(x, y, width, height) in rects {
+            if x.checked_add(width).is_none_or(|right| right > buf_width)
+                || y.checked_add(height).is_none_or(|bottom| bottom > buf_height)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "damaged rectangle lies outside the buffer",
+                ));
+            }
+        }
+        let bytes = pixels_as_bytes_mut(pixels);
+        match &self.storage {
+            Storage::File(file) => read_rect_rows(offset, stride, buf_width, row_bytes, rects, bytes, |at, dst| {
+                file.read_exact_at(dst, at as u64)
+            }),
+            Storage::Dmabuf(mapping) => mapping.with_cpu_read(|mapping| {
+                read_rect_rows(offset, stride, buf_width, row_bytes, rects, bytes, |at, dst| {
+                    mapping.read_at(at, dst)
+                })
             }),
         }
     }
@@ -148,6 +186,12 @@ impl BufferFile {
     }
 }
 
+fn pixels_as_bytes_mut(pixels: &mut [u32]) -> &mut [u8] {
+    // SAFETY: pixels is an exclusive slice of initialized u32s. Every byte
+    // can be written independently because all bit patterns are valid.
+    unsafe { std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u8>(), mem::size_of_val(pixels)) }
+}
+
 fn read_rows(
     offset: usize,
     stride: usize,
@@ -160,6 +204,36 @@ fn read_rows(
     }
     for (row, destination) in destination.chunks_exact_mut(row_bytes).enumerate() {
         read(offset + row * stride, destination)?;
+    }
+    Ok(())
+}
+
+fn read_rect_rows(
+    offset: usize,
+    stride: usize,
+    buf_width: usize,
+    row_bytes: usize,
+    rects: &[(usize, usize, usize, usize)],
+    destination: &mut [u8],
+    mut read: impl FnMut(usize, &mut [u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    for &(x, y, width, height) in rects {
+        if width == 0 || height == 0 {
+            continue;
+        }
+        if x == 0 && width == buf_width && stride == row_bytes {
+            let start = y * row_bytes;
+            let len = height * row_bytes;
+            read(offset + start, &mut destination[start..start + len])?;
+            continue;
+        }
+        let copy_bytes = width * size_of::<u32>();
+        let x_bytes = x * size_of::<u32>();
+        for row in y..y + height {
+            let dst_start = row * row_bytes + x_bytes;
+            let src_start = offset + row * stride + x_bytes;
+            read(src_start, &mut destination[dst_start..dst_start + copy_bytes])?;
+        }
     }
     Ok(())
 }
@@ -258,5 +332,47 @@ mod tests {
         assert!(buffer.read_pixels(usize::MAX - 4, 8, 2, &mut pixels[..2]).is_err());
         assert!(buffer.read_pixels(60, 8, 2, &mut pixels[..2]).is_err());
         assert!(buffer.read_pixels(0, 8, 2, &mut []).is_err());
+    }
+
+    #[test]
+    fn read_pixel_rects_copies_only_the_requested_rectangles() {
+        let width = 4usize;
+        let height = 4usize;
+        let stride = 20usize;
+        let offset = 8usize;
+        let len = offset + stride * height;
+        let fd = memfd(len as u64);
+        for y in 0..height {
+            for x in 0..width {
+                let value = ((y as u32) << 8) | (x as u32) | 0xaa00_0000;
+                rustix::io::pwrite(&fd, &value.to_le_bytes(), (offset + y * stride + x * 4) as u64).unwrap();
+            }
+        }
+        let buffer = BufferFile::new(fd.try_clone().unwrap(), len).unwrap();
+        let mut pixels = vec![0x1111_1111u32; width * height];
+        buffer
+            .read_pixel_rects(offset, stride, width, height, &[(1, 1, 2, 2)], &mut pixels)
+            .unwrap();
+        for y in 0..height {
+            for x in 0..width {
+                let got = u32::from_le(pixels[y * width + x]);
+                if (1..3).contains(&x) && (1..3).contains(&y) {
+                    assert_eq!(got, ((y as u32) << 8) | (x as u32) | 0xaa00_0000);
+                } else {
+                    assert_eq!(got, 0x1111_1111);
+                }
+            }
+        }
+        assert!(
+            buffer
+                .read_pixel_rects(offset, stride, width, height, &[(3, 0, 2, 1)], &mut pixels)
+                .is_err()
+        );
+        rustix::fs::ftruncate(&fd, (offset + stride * 2) as u64).unwrap();
+        assert!(
+            buffer
+                .read_pixel_rects(offset, stride, width, height, &[(0, 2, 2, 1)], &mut pixels)
+                .is_err()
+        );
     }
 }

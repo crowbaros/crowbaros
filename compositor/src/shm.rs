@@ -17,6 +17,7 @@ use fulcrum_wire::protocol::wayland::{wl_buffer, wl_shm, wl_shm_pool};
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
+    geometry::Rect,
     image::{Image, format},
     model::{
         ids::{BufferId, ClientId, PoolId},
@@ -216,9 +217,17 @@ impl State {
 
     /// What a committed buffer shows. Pixels are copied and the buffer is
     /// released at once; a dma-buf the GPU imported is held, uncopied, until
-    /// [`State::let_go`]. A pool whose file the client truncated is a
-    /// protocol error on the buffer.
-    pub(crate) fn take_content(&mut self, buffer_id: BufferId) -> Result<Content, ProtocolError> {
+    /// [`State::let_go`]. When `reuse` provides the surface's previous image
+    /// and buffer-coordinate damage rectangles, only the coalesced damaged
+    /// pixels are read unless damage covers more than half of the buffer, in
+    /// which case the whole buffer is read into the reused image in one call.
+    /// A pool whose file the client truncated is a protocol error on the
+    /// buffer.
+    pub(crate) fn take_content(
+        &mut self,
+        buffer_id: BufferId,
+        reuse: Option<(Image, &[Rect])>,
+    ) -> Result<Content, ProtocolError> {
         let Some(buffer) = self.buffers.get_mut(&buffer_id) else {
             return Err(ProtocolError {
                 object: 1,
@@ -252,17 +261,57 @@ impl State {
             }
         };
         let copy_start = crate::timing::start();
-        let mut image = Image::new(width, height);
-        file.read_pixels(offset, stride as usize, width as usize, &mut image.pixels)
-            .map_err(|error| ProtocolError {
-                object,
-                code: wl_shm::error::INVALID_FD,
-                message: format!("error accessing SHM buffer: {error}"),
-            })?;
         let alpha = if format == format::XRGB8888 { 0xff00_0000 } else { 0 };
-        for pixel in &mut image.pixels {
-            *pixel = u32::from_le(*pixel) | alpha;
-        }
+        let read_error = |error| ProtocolError {
+            object,
+            code: wl_shm::error::INVALID_FD,
+            message: format!("error accessing SHM buffer: {error}"),
+        };
+        let image = match reuse {
+            Some((mut image, damage)) if (image.width, image.height) == (width, height) => {
+                let coalesced = coalesce_damage(damage, (width, height));
+                let damaged_pixels: u64 = coalesced
+                    .iter()
+                    .map(|&(_, _, w, h)| (w as u64).saturating_mul(h as u64))
+                    .sum();
+                let total_pixels = (width as u64).saturating_mul(height as u64);
+                let packed_row = stride as usize == width as usize * 4;
+                let total_reads: usize = coalesced
+                    .iter()
+                    .map(|&(x, _, w, h)| {
+                        if x == 0 && w == width as usize && packed_row {
+                            1
+                        } else {
+                            h
+                        }
+                    })
+                    .sum();
+                if damaged_pixels.saturating_mul(2) > total_pixels || total_reads > height as usize {
+                    file.read_pixels(offset, stride as usize, width as usize, &mut image.pixels)
+                        .map_err(read_error)?;
+                    apply_alpha(&mut image.pixels, alpha);
+                } else {
+                    file.read_pixel_rects(
+                        offset,
+                        stride as usize,
+                        width as usize,
+                        height as usize,
+                        &coalesced,
+                        &mut image.pixels,
+                    )
+                    .map_err(read_error)?;
+                    apply_alpha_rects(&mut image.pixels, width as usize, &coalesced, alpha);
+                }
+                image
+            }
+            _ => {
+                let mut image = Image::new(width, height);
+                file.read_pixels(offset, stride as usize, width as usize, &mut image.pixels)
+                    .map_err(read_error)?;
+                apply_alpha(&mut image.pixels, alpha);
+                image
+            }
+        };
         crate::timing::record_shm_copy(copy_start);
         if let Some(client) = self.client_mut(client_id) {
             client.send(object, wl_buffer::Event::Release);
@@ -442,6 +491,308 @@ impl State {
             let encoded: Vec<u32> = image.pixels.iter().map(|&px| (px | alpha_mask).to_le()).collect();
             pool.file
                 .write_pixels(buffer.offset, buffer.stride as usize, buffer.width as usize, &encoded)
+        }
+    }
+}
+
+fn apply_alpha(pixels: &mut [u32], alpha: u32) {
+    if alpha == 0 && cfg!(target_endian = "little") {
+        return;
+    }
+    for pixel in pixels {
+        *pixel = u32::from_le(*pixel) | alpha;
+    }
+}
+
+fn apply_alpha_rects(pixels: &mut [u32], width: usize, rects: &[(usize, usize, usize, usize)], alpha: u32) {
+    if alpha == 0 && cfg!(target_endian = "little") {
+        return;
+    }
+    for &(x, y, w, h) in rects {
+        if x == 0 && w == width {
+            for pixel in &mut pixels[y * width..(y + h) * width] {
+                *pixel = u32::from_le(*pixel) | alpha;
+            }
+        } else {
+            for row in y..y + h {
+                let start = row * width + x;
+                for pixel in &mut pixels[start..start + w] {
+                    *pixel = u32::from_le(*pixel) | alpha;
+                }
+            }
+        }
+    }
+}
+
+fn coalesce_damage(damage: &[Rect], size: (i32, i32)) -> Vec<(usize, usize, usize, usize)> {
+    let bounds = Rect::new(0, 0, size.0, size.1);
+    if bounds.is_empty() {
+        return Vec::new();
+    }
+    let clipped: Vec<Rect> = damage
+        .iter()
+        .map(|rect| rect.intersection(&bounds))
+        .filter(|rect| !rect.is_empty())
+        .collect();
+    if clipped.is_empty() {
+        return Vec::new();
+    }
+    if clipped.len() == 1 {
+        let r = clipped[0];
+        return vec![(r.x as usize, r.y as usize, r.width as usize, r.height as usize)];
+    }
+
+    let mut ys = Vec::with_capacity(clipped.len() * 2);
+    for rect in &clipped {
+        ys.push(rect.y);
+        ys.push(rect.y + rect.height);
+    }
+    ys.sort_unstable();
+    ys.dedup();
+
+    struct Band {
+        y0: i32,
+        y1: i32,
+        spans: Vec<(i32, i32)>,
+    }
+
+    let mut bands: Vec<Band> = Vec::with_capacity(ys.len().saturating_sub(1));
+    let mut spans: Vec<(i32, i32)> = Vec::new();
+    for pair in ys.windows(2) {
+        let (y0, y1) = (pair[0], pair[1]);
+        spans.clear();
+        for rect in &clipped {
+            if rect.y <= y0 && rect.y + rect.height >= y1 {
+                spans.push((rect.x, rect.x + rect.width));
+            }
+        }
+        if spans.is_empty() {
+            continue;
+        }
+        spans.sort_unstable();
+        let mut merged: Vec<(i32, i32)> = Vec::with_capacity(spans.len());
+        for &(x0, x1) in &spans {
+            if let Some(last) = merged.last_mut()
+                && x0 <= last.1
+            {
+                last.1 = last.1.max(x1);
+            } else {
+                merged.push((x0, x1));
+            }
+        }
+        if let Some(prev) = bands.last_mut()
+            && prev.y1 == y0
+            && prev.spans == merged
+        {
+            prev.y1 = y1;
+        } else {
+            bands.push(Band { y0, y1, spans: merged });
+        }
+    }
+
+    let mut out = Vec::with_capacity(bands.len());
+    for band in bands {
+        let h = (band.y1 - band.y0) as usize;
+        for (x0, x1) in band.spans {
+            out.push((x0 as usize, band.y0 as usize, (x1 - x0) as usize, h));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
+
+    use super::*;
+
+    fn memfd_buffer(state: &mut State, width: i32, height: i32, pixel: u32, fmt: u32) -> BufferId {
+        let stride = width * 4;
+        let byte_len = stride as usize * height as usize;
+        let fd = memfd_create("fulcrum-shm-test", MemfdFlags::CLOEXEC).unwrap();
+        ftruncate(&fd, byte_len as u64).unwrap();
+        let row = vec![pixel.to_le(); width as usize];
+        let row_bytes: Vec<u8> = row.iter().flat_map(|p| p.to_ne_bytes()).collect();
+        for y in 0..height as usize {
+            rustix::io::pwrite(&fd, &row_bytes, (y * stride as usize) as u64).unwrap();
+        }
+        let file = BufferFile::new(fd, byte_len).unwrap();
+        let pool_id = state.next_resource();
+        let buffer_id = state.next_resource();
+        state.pools.insert(
+            pool_id,
+            Pool {
+                client: 1,
+                file,
+                buffers: 1,
+                object_alive: true,
+            },
+        );
+        state.buffers.insert(
+            buffer_id,
+            Buffer::new(1, 10, Source::Pool(pool_id), 0, (width, height), stride, fmt),
+        );
+        buffer_id
+    }
+
+    #[test]
+    fn coalesce_damage_merges_overlaps_and_adjacent_bands_without_duplicates() {
+        let rects = coalesce_damage(
+            &[
+                Rect::new(10, 10, 20, 20),
+                Rect::new(20, 15, 20, 20),
+                Rect::new(10, 10, 20, 20),
+            ],
+            (100, 100),
+        );
+        assert_eq!(rects, vec![(10, 10, 20, 5), (10, 15, 30, 15), (20, 30, 20, 5)]);
+
+        let adjacent = coalesce_damage(&[Rect::new(0, 10, 100, 20), Rect::new(0, 30, 100, 15)], (100, 100));
+        assert_eq!(adjacent, vec![(0, 10, 100, 35)]);
+
+        let clipped = coalesce_damage(
+            &[
+                Rect::new(-10, -5, 30, 20),
+                Rect::new(200, 200, 10, 10),
+                Rect::new(0, 0, 0, 10),
+            ],
+            (100, 100),
+        );
+        assert_eq!(clipped, vec![(0, 0, 20, 15)]);
+    }
+
+    #[test]
+    fn take_content_applies_xrgb_alpha_only_to_damaged_pixels_and_falls_back_over_half() {
+        let mut state = State::new().unwrap();
+        let buffer_b = memfd_buffer(&mut state, 100, 100, 0x0011_2233, format::XRGB8888);
+        let mut prev = Image::new(100, 100);
+        prev.pixels.fill(0x80aa_bbcc);
+
+        let Content::Copied(partial) = state
+            .take_content(buffer_b, Some((prev, &[Rect::new(10, 20, 10, 10)])))
+            .unwrap()
+        else {
+            panic!("expected copied image");
+        };
+        assert_eq!(partial.pixel(15, 25), Some(0xff11_2233));
+        assert_eq!(partial.pixel(5, 25), Some(0x80aa_bbcc));
+        assert_eq!(partial.pixel(15, 5), Some(0x80aa_bbcc));
+
+        let Content::Copied(whole) = state
+            .take_content(buffer_b, Some((partial, &[Rect::new(0, 0, 100, 51)])))
+            .unwrap()
+        else {
+            panic!("expected copied image");
+        };
+        assert!(whole.pixels.iter().all(|&p| p == 0xff11_2233));
+
+        let mut prev_strips = Image::new(100, 100);
+        prev_strips.pixels.fill(0x80aa_bbcc);
+        let Content::Copied(strips) = state
+            .take_content(
+                buffer_b,
+                Some((prev_strips, &[Rect::new(0, 0, 1, 100), Rect::new(10, 0, 1, 100)])),
+            )
+            .unwrap()
+        else {
+            panic!("expected copied image");
+        };
+        assert!(strips.pixels.iter().all(|&p| p == 0xff11_2233));
+    }
+
+    #[test]
+    #[ignore]
+    fn shm_commit_copy_benchmark() {
+        const WARMUP: usize = 10;
+        const RUNS: usize = 300;
+
+        fn measure(mut step: impl FnMut()) -> (Duration, Duration, Duration) {
+            for _ in 0..WARMUP {
+                step();
+            }
+            let mut times = Vec::with_capacity(RUNS);
+            for _ in 0..RUNS {
+                let start = Instant::now();
+                step();
+                times.push(start.elapsed());
+            }
+            times.sort_unstable();
+            (times[RUNS / 2], times[RUNS * 5 / 100], times[RUNS * 95 / 100])
+        }
+
+        let mut state = State::new().unwrap();
+        for (width, height) in [(1280, 960), (2560, 1440), (3840, 2160)] {
+            let buffer = memfd_buffer(&mut state, width, height, 0x0022_3344, format::XRGB8888);
+            let whole_fresh = measure(|| {
+                let content = state.take_content(buffer, None).unwrap();
+                std::hint::black_box(content);
+            });
+            let mut held = Some(Image::new(width, height));
+            let full_reused = measure(|| {
+                let prev = held.take().unwrap();
+                let Content::Copied(next) = state
+                    .take_content(buffer, Some((prev, &[Rect::new(0, 0, width, height)])))
+                    .unwrap()
+                else {
+                    unreachable!()
+                };
+                held = Some(next);
+            });
+            let caret = measure(|| {
+                let prev = held.take().unwrap();
+                let Content::Copied(next) = state
+                    .take_content(buffer, Some((prev, &[Rect::new(100, 100, 2, 40)])))
+                    .unwrap()
+                else {
+                    unreachable!()
+                };
+                held = Some(next);
+            });
+            let line = measure(|| {
+                let prev = held.take().unwrap();
+                let Content::Copied(next) = state
+                    .take_content(buffer, Some((prev, &[Rect::new(0, 100, width, 24)])))
+                    .unwrap()
+                else {
+                    unreachable!()
+                };
+                held = Some(next);
+            });
+            let tenth = measure(|| {
+                let prev = held.take().unwrap();
+                let Content::Copied(next) = state
+                    .take_content(buffer, Some((prev, &[Rect::new(0, 0, width, height / 10)])))
+                    .unwrap()
+                else {
+                    unreachable!()
+                };
+                held = Some(next);
+            });
+            eprintln!(
+                "{width}x{height}: whole_fresh={:.3}ms (p5={:.3}, p95={:.3}) full_reused={:.3}ms caret={:.3}ms line={:.3}ms tenth={:.3}ms",
+                whole_fresh.0.as_secs_f64() * 1e3,
+                whole_fresh.1.as_secs_f64() * 1e3,
+                whole_fresh.2.as_secs_f64() * 1e3,
+                full_reused.0.as_secs_f64() * 1e3,
+                caret.0.as_secs_f64() * 1e3,
+                line.0.as_secs_f64() * 1e3,
+                tenth.0.as_secs_f64() * 1e3,
+            );
+            if (width, height) == (3840, 2160) {
+                assert!(
+                    line.0 <= Duration::from_micros(100),
+                    "4K text-line median {:.3}ms exceeded 0.100ms",
+                    line.0.as_secs_f64() * 1e3,
+                );
+                assert!(
+                    full_reused.0.as_secs_f64() <= whole_fresh.0.as_secs_f64() * 1.10,
+                    "4K full-damage median {:.3}ms exceeded 110% of whole_fresh {:.3}ms",
+                    full_reused.0.as_secs_f64() * 1e3,
+                    whole_fresh.0.as_secs_f64() * 1e3,
+                );
+            }
         }
     }
 }
