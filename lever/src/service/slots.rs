@@ -359,7 +359,8 @@ impl HarnessSlots {
         })
     }
 
-    /// The process of each running harness but the one in `exclude`.
+    /// The process of each running harness, and of each stopped one yet to
+    /// end, but those of the slot `exclude`.
     pub(super) fn pids_except<'a>(&'a self, exclude: Option<&'a HarnessKey>) -> impl Iterator<Item = u32> + 'a {
         self.slots
             .iter()
