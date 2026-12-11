@@ -1187,14 +1187,21 @@ mod tests {
             peer.queue_event(&event);
             assert!(peer.on_writable());
         }
+        let behind = Instant::now();
+        assert_eq!(peer.clock(behind, deadlines, &mut log), Some(behind + deadlines.stall));
         let closed = EventFrame::from(wire::Event::Closed {
             why: wire::ClosedWhy::FellBehind,
             threads: Vec::new(),
         });
         assert!(peer.part(&closed));
 
-        let parted = Instant::now();
+        let parted = behind + Duration::from_secs(29);
         assert_eq!(peer.clock(parted, deadlines, &mut log), Some(parted + deadlines.stall));
+        assert_eq!(
+            peer.clock(behind + deadlines.stall, deadlines, &mut log),
+            Some(parted + deadlines.stall)
+        );
+        assert!(!peer.gave_way(), "parting starts a fresh window");
         assert_eq!(peer.clock(parted + deadlines.stall, deadlines, &mut log), None);
         assert!(peer.gave_way());
         let lines = log_lines(&dir);
@@ -1209,8 +1216,12 @@ mod tests {
         let (mut log, dir) = test_log("half-closed");
         let deadlines = Deadlines::DEFAULT;
 
-        peer.queue(&json!({ "reply": "ok", "pad": "x".repeat(WAITING_MARK) }));
-        assert!(peer.on_writable());
+        let chunk = json!({ "reply": "ok", "pad": "x".repeat(64 * 1024) });
+        while peer.write_buf.is_empty() {
+            peer.queue(&chunk);
+            assert!(peer.on_writable());
+        }
+        assert!(peer.write_buf.len() < WAITING_MARK);
         client.shutdown(std::net::Shutdown::Write).unwrap();
         assert!(peer.on_readable(&mut dispatcher, &mut log).0);
         assert!(peer.closing && !peer.write_buf.is_empty());
