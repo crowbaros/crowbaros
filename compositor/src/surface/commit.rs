@@ -13,7 +13,10 @@ use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     geometry::{Rect, Region},
-    model::ids::{BufferId, ClientId},
+    model::{
+        ids::{BufferId, ClientId},
+        surface::ShownState,
+    },
 };
 
 impl State {
@@ -60,7 +63,7 @@ impl State {
                         fractional_scale: None,
                         fractional_sent: 0,
                         syncobj: None,
-                        shown: crate::model::surface::ShownState::Never,
+                        shown: ShownState::Never,
                         first_counted_commit: None,
                     },
                 );

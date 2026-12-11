@@ -334,13 +334,32 @@ fn a_layer_window_can_unmap_and_remap_without_recreating_its_surface() {
     assert!(test_window.contains("fn set_layer_mapped(&self, mapped: bool)"));
     assert!(test_window.contains("fn is_layer_mapped(&self) -> bool"));
 
+    let wayland_client = source("gpui_linux/src/linux/wayland/client.rs");
+    assert!(wayland_client.contains("window.frame_callback_fired(&callback.id(),"));
+
     let wayland = source("gpui_linux/src/linux/wayland/window.rs");
     let frame = between(&wayland, "pub fn frame(", "fn complete_frame(");
     assert!(frame.contains("!self.state.borrow().surface_state.is_mapped()"));
     let complete = between(&wayland, "fn complete_frame(", "pub fn frame_callback_fired(");
     assert!(complete.contains("!state.surface_state.is_mapped()"));
+    let callback_fired = between(
+        &wayland,
+        "pub fn frame_callback_fired(",
+        "pub fn scheduled_frame_fired(",
+    );
+    assert!(callback_fired.contains("layer.remap_sync.as_ref() == Some(callback_id)"));
+    assert!(
+        callback_fired.contains("state.pending_frame_callback.as_ref().map(Proxy::id).as_ref() != Some(callback_id)")
+    );
     let schedule = between(&wayland, "pub fn schedule_frame(", "fn request_redraw(");
     assert!(schedule.contains("!self.state.borrow().surface_state.is_mapped()"));
+    let layer_event = between(
+        &wayland,
+        "pub fn handle_layersurface_event(",
+        "pub fn handle_popup_event(",
+    );
+    assert!(layer_event.contains("!state.surface_state.is_mapped()"));
+    assert!(layer_event.contains("state.surface_state.is_remap_sync_pending()"));
     let draw = between(&wayland, "fn draw(&self, scene: &Scene) {", "fn schedule_frame(&self)");
     assert!(draw.contains("!state.surface_state.is_mapped()"));
     let set_mapped = between(
@@ -348,6 +367,11 @@ fn a_layer_window_can_unmap_and_remap_without_recreating_its_surface() {
         "fn set_layer_mapped(&self, mapped: bool) {",
         "fn is_layer_mapped(",
     );
+    assert!(set_mapped.contains("layer.layer_surface.set_size("));
+    assert!(set_mapped.contains(".set_anchor("));
+    assert!(set_mapped.contains(".set_margin("));
+    assert!(set_mapped.contains(".set_exclusive_zone("));
+    assert!(set_mapped.contains(".display()\n                    .sync("));
     assert!(set_mapped.contains("state.surface.attach(None, 0, 0);"));
     assert!(set_mapped.contains("KeyboardInteractivity::None"));
     assert!(set_mapped.contains("state.surface.commit();"));

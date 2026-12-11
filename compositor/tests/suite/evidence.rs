@@ -648,3 +648,69 @@ fn kept_layer_logs_shown_again_on_remap_and_clears_buffer_on_unmap() {
         lines[2]
     );
 }
+
+#[test]
+fn unmapping_a_layer_before_its_flip_drops_its_pending_first_draw() {
+    use fulcrum_wire::protocol::{wayland::wl_surface, wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1};
+
+    let backend = FlipBackend::default();
+    let installed = backend.clone();
+    let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
+        state.add_output("TEST-1", OUTPUT_SIZE, 60_000);
+        state.set_backend(installed);
+    });
+    compositor.with(|_| {});
+    assert_eq!(backend.flip_all(&compositor), 1);
+
+    let mut shell = compositor.shell();
+    let layer = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-launcher",
+                layer: 3,
+                anchor: TOP | LEFT | RIGHT,
+                size: (0, 200),
+                exclusive_zone: 0,
+                keyboard: 1,
+            },
+            0xff10_2030,
+        )
+        .unwrap();
+    assert!(backend.has_pending(&compositor));
+
+    shell.show(layer.surface, None).unwrap();
+    shell.roundtrip().unwrap();
+
+    shell.layer_sizes.remove(&layer.layer_surface);
+    shell
+        .request(
+            layer.layer_surface,
+            zwlr_layer_surface_v1::Request::SetKeyboardInteractivity {
+                keyboard_interactivity: 1,
+            },
+        )
+        .unwrap();
+    shell.request(layer.surface, wl_surface::Request::Commit).unwrap();
+    shell
+        .wait_until(|client| client.layer_sizes.contains_key(&layer.layer_surface))
+        .unwrap();
+    let size = shell.layer_sizes[&layer.layer_surface];
+    let buffer = shell.shm_buffer((size.0 as i32, size.1 as i32), 0xff20_3040).unwrap();
+    shell.show(layer.surface, Some(&buffer)).unwrap();
+    shell.roundtrip().unwrap();
+
+    assert_eq!(backend.flip_all(&compositor), 1);
+    assert!(
+        compositor.with(|state| state.first_frames_shown()).is_empty(),
+        "the prior frame's flip must not log for a rapid reopen whose own frame has not flipped yet"
+    );
+
+    assert_eq!(backend.flip_all(&compositor), 1);
+    let lines = compositor.with(|state| state.first_frames_shown());
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("first frame shown: layer crowbaros-launcher pid="),
+        "{}",
+        lines[0]
+    );
+}

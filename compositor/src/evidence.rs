@@ -159,7 +159,7 @@ impl State {
             let pid = client.pid.unwrap_or(0);
             let after_connect = now.saturating_duration_since(client.connected_at);
             let after_commit = first_commit.map(|at| now.saturating_duration_since(at));
-            let reshow = shown_state == ShownState::ReshowPending && !is_window;
+            let reshow = shown_state == ShownState::ReshowPending;
             let after_launching = if is_window {
                 self.evidence.take_launching(now)
             } else {
@@ -208,6 +208,11 @@ impl State {
     /// Drops any pending first-frame entries queued on a removed output.
     pub(crate) fn forget_output_first_draws(&mut self, output: u64) {
         self.evidence.forget_output(output);
+    }
+
+    /// Drops any pending first-frame entries queued for `surface`.
+    pub(crate) fn forget_surface_first_draws(&mut self, surface: SurfaceId) {
+        self.evidence.forget_surface(surface);
     }
 
     /// The layers that drew since the workspaces last changed, and how long

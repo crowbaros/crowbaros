@@ -9,9 +9,9 @@
 //!
 //! A layer surface is placed by its anchors and margins, and may reserve an
 //! exclusive zone along the edge it is anchored to. What is left is the
-//! output's usable area, where windows open. Layers are arranged in the
-//! order they were made, so the first to reserve room keeps it; this is the
-//! arrangement wlroots and Smithay use.
+//! output's usable area, where windows open. Layers are ordered by when they
+//! were last mapped, so a kept layer mapped anew sits above layers that were
+//! already open.
 
 use std::borrow::Cow;
 
@@ -24,7 +24,7 @@ use crate::{
     model::{
         ids::{ClientId, SurfaceId},
         layer::{LayerSurface, Placement},
-        surface::Role,
+        surface::{Role, ShownState},
     },
 };
 
@@ -259,18 +259,26 @@ impl State {
             });
         }
         let was_mapped = layer.mapped;
-        let shown = has_buffer && !was_mapped;
+        let newly_mapped = has_buffer && !was_mapped;
         layer.mapped = has_buffer;
         if !has_buffer {
             layer.initial_commit = false;
             layer.configured = false;
+            layer.sent.clear();
         }
         let output = layer.output;
         let takes_keys = layer.takes_keys();
-        if !has_buffer && let Some(state) = self.find_surface_mut(surface) {
-            state.first_counted_commit = None;
-            if was_mapped && state.shown == crate::model::surface::ShownState::Shown {
-                state.shown = crate::model::surface::ShownState::ReshowPending;
+        if newly_mapped && let Some(pos) = self.layers.iter().position(|entry| entry.surface == surface) {
+            let entry = self.layers.remove(pos);
+            self.layers.push(entry);
+        }
+        if !has_buffer {
+            self.forget_surface_first_draws(surface);
+            if let Some(state) = self.find_surface_mut(surface) {
+                state.first_counted_commit = None;
+                if was_mapped && state.shown == ShownState::Shown {
+                    state.shown = ShownState::ReshowPending;
+                }
             }
         }
         let before = self.layer_rects(output);
@@ -287,7 +295,7 @@ impl State {
             }
             self.refresh_keyboard_focus();
         }
-        if shown {
+        if newly_mapped {
             self.lock_layer_shown(surface);
             self.layer_shown(surface);
         }
@@ -420,7 +428,7 @@ impl State {
         self.shares_agent_surface_check();
     }
 
-    /// Each layer surface's namespace and place, in the order they were made.
+    /// Each mapped layer surface's namespace and place, in stacking order.
     #[cfg(any(test, feature = "test-support"))]
     pub fn layer_rects_by_namespace(&self) -> Vec<(String, Rect)> {
         self.layers

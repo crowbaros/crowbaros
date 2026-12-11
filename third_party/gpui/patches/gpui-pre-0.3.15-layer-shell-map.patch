@@ -68,9 +68,39 @@ diff --git a/gpui/src/window.rs b/gpui/src/window.rs
      /// Return the `WindowBounds` to indicate that how a window should be opened
      /// after it has been closed
      pub fn window_bounds(&self) -> WindowBounds {
+diff --git a/gpui_linux/src/linux/wayland/client.rs b/gpui_linux/src/linux/wayland/client.rs
+--- a/gpui_linux/src/linux/wayland/client.rs
++++ b/gpui_linux/src/linux/wayland/client.rs
+@@ -1725,7 +1725,7 @@
+ impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
+     fn event(
+         state: &mut WaylandClientStatePtr,
+-        _: &wl_callback::WlCallback,
++        callback: &wl_callback::WlCallback,
+         event: wl_callback::Event,
+         surface_id: &ObjectId,
+         _: &Connection,
+@@ -1741,7 +1741,7 @@
+         // The callback's timestamp uses a clock the protocol leaves unspecified,
+         // so frame timing measures from receipt, as the other platforms do.
+         if let wl_callback::Event::Done { .. } = event {
+-            window.frame_callback_fired(PlatformFrameSignal::capture(Instant::now));
++            window.frame_callback_fired(&callback.id(), PlatformFrameSignal::capture(Instant::now));
+         }
+     }
+ }
 diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayland/window.rs
 --- a/gpui_linux/src/linux/wayland/window.rs
 +++ b/gpui_linux/src/linux/wayland/window.rs
+@@ -15,7 +15,7 @@
+ use wayland_backend::client::ObjectId;
+ use wayland_client::WEnum;
+ use wayland_client::{
+-    Proxy,
++    Connection, Proxy,
+     protocol::{wl_callback, wl_output, wl_seat, wl_surface},
+ };
+ use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1;
 @@ -41,7 +41,7 @@
      PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
      WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls, WindowDecorations,
@@ -80,31 +110,70 @@ diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayla
      popup::PopupOptions,
      px, size,
  };
-@@ -204,8 +204,10 @@
+@@ -184,28 +184,38 @@
+                 super::layer_shell::wayland_keyboard_interactivity(options.keyboard_interactivity),
+             );
+ 
+-            if let Some(margin) = options.margin {
+-                layer_surface.set_margin(
++            let margin = options.margin.map(|margin| {
++                (
+                     f32::from(margin.0) as i32,
+                     f32::from(margin.1) as i32,
+                     f32::from(margin.2) as i32,
+                     f32::from(margin.3) as i32,
+                 )
++            });
++            if let Some((top, right, bottom, left)) = margin {
++                layer_surface.set_margin(top, right, bottom, left);
+             }
+ 
+-            if let Some(exclusive_zone) = options.exclusive_zone {
+-                layer_surface.set_exclusive_zone(f32::from(exclusive_zone) as i32);
++            let exclusive_zone = options.exclusive_zone.map(|zone| f32::from(zone) as i32);
++            if let Some(exclusive_zone) = exclusive_zone {
++                layer_surface.set_exclusive_zone(exclusive_zone);
+             }
+ 
+-            if let Some(exclusive_edge) = options.exclusive_edge {
+-                Self::apply_exclusive_edge(&layer_surface, options.anchor, exclusive_edge);
+-            }
++            let exclusive_edge = options
++                .exclusive_edge
++                .filter(|edge| Self::apply_exclusive_edge(&layer_surface, options.anchor, *edge));
+ 
              return Ok(WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState {
                  layer_surface,
                  anchor: options.anchor,
 +                keyboard_interactivity: options.keyboard_interactivity,
++                margin,
++                exclusive_zone,
++                exclusive_edge,
                  stretch_width: width == 0.0,
                  stretch_height: height == 0.0,
 +                mapped: true,
++                remap_sync: None,
              }));
          }
  
-@@ -316,10 +318,12 @@
+@@ -316,10 +326,16 @@
  pub struct WaylandLayerSurfaceState {
      layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
      anchor: Anchor,
 +    keyboard_interactivity: KeyboardInteractivity,
++    margin: Option<(i32, i32, i32, i32)>,
++    exclusive_zone: Option<i32>,
++    exclusive_edge: Option<Anchor>,
      // CrowbarOS: an axis asked for at zero is stretched by the compositor,
      // and stays zero in every later request.
      stretch_width: bool,
      stretch_height: bool,
 +    mapped: bool,
++    remap_sync: Option<ObjectId>,
  }
  
  pub struct WaylandPopupSurfaceState {
-@@ -434,6 +438,13 @@
+@@ -434,6 +450,22 @@
          }
      }
  
@@ -115,10 +184,60 @@ diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayla
 +        }
 +    }
 +
++    fn is_remap_sync_pending(&self) -> bool {
++        match self {
++            WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState { remap_sync, .. }) => {
++                remap_sync.is_some()
++            }
++            _ => false,
++        }
++    }
++
      fn set_geometry(&self, x: i32, y: i32, width: i32, height: i32) {
          match self {
              WaylandSurfaceState::Xdg(WaylandXdgSurfaceState { xdg_surface, .. }) => {
-@@ -961,6 +972,10 @@
+@@ -485,10 +517,14 @@
+         }
+     }
+ 
+-    fn set_exclusive_zone(&self, zone: i32) -> bool {
+-        if let WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState { layer_surface, .. }) =
+-            self
++    fn set_exclusive_zone(&mut self, zone: i32) -> bool {
++        if let WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState {
++            layer_surface,
++            exclusive_zone,
++            ..
++        }) = self
+         {
++            *exclusive_zone = Some(zone);
+             layer_surface.set_exclusive_zone(zone);
+             true
+         } else {
+@@ -515,14 +551,20 @@
+         }
+     }
+ 
+-    fn set_exclusive_edge(&self, edge: Anchor) -> bool {
++    fn set_exclusive_edge(&mut self, edge: Anchor) -> bool {
+         if let WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState {
+             layer_surface,
+             anchor,
++            exclusive_edge,
+             ..
+         }) = self
+         {
+-            Self::apply_exclusive_edge(layer_surface, *anchor, edge)
++            if Self::apply_exclusive_edge(layer_surface, *anchor, edge) {
++                *exclusive_edge = Some(edge);
++                true
++            } else {
++                false
++            }
+         } else {
+             false
+         }
+@@ -961,6 +1003,10 @@
      }
  
      pub fn frame(&self, signal_at: Option<Instant>, signal_source: FrameRequestSource) {
@@ -129,7 +248,7 @@ diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayla
          self.frame_loop.set(FrameLoop::Ticking);
          let mut state = self.state.borrow_mut();
          state.resize_throttle = false;
-@@ -989,6 +1004,10 @@
+@@ -989,6 +1035,10 @@
  
      fn complete_frame(&self) {
          let mut state = self.state.borrow_mut();
@@ -140,7 +259,31 @@ diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayla
  
          let frame_loop = self.frame_loop.get();
          if frame_loop == FrameLoop::AwaitingCallback {
-@@ -1067,6 +1086,9 @@
+@@ -1031,10 +1081,21 @@
+         self.frame_loop.set(FrameLoop::Parked);
+     }
+ 
+-    pub fn frame_callback_fired(&self, signal_at: Option<Instant>) {
++    pub fn frame_callback_fired(&self, callback_id: &ObjectId, signal_at: Option<Instant>) {
++        let mut state = self.state.borrow_mut();
++        if let WaylandSurfaceState::LayerShell(layer) = &mut state.surface_state
++            && layer.remap_sync.as_ref() == Some(callback_id)
++        {
++            layer.remap_sync = None;
++            return;
++        }
++        if state.pending_frame_callback.as_ref().map(Proxy::id).as_ref() != Some(callback_id) {
++            return;
++        }
+         // Another wl_surface commit may have carried this callback while a retry
+         // timer owned the render-loop wakeup.
+-        self.state.borrow_mut().pending_frame_callback = None;
++        state.pending_frame_callback = None;
++        drop(state);
+         if self.frame_loop.get() == FrameLoop::AwaitingCallback {
+             self.frame(signal_at, FrameRequestSource::NativeCallback);
+         }
+@@ -1067,6 +1128,9 @@
      }
  
      pub fn schedule_frame(&self) {
@@ -150,7 +293,7 @@ diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayla
          match self.frame_loop.get() {
              FrameLoop::Parked => {
                  self.frame_loop.set(FrameLoop::Scheduled);
-@@ -1185,6 +1207,9 @@
+@@ -1185,6 +1249,9 @@
                  }
              }
              let state = self.state.borrow_mut();
@@ -160,7 +303,22 @@ diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayla
              state.surface_state.ack_configure(serial);
  
              let window_geometry = inset_by_tiling(
-@@ -2068,6 +2093,9 @@
+@@ -1375,6 +1442,14 @@
+                 height,
+                 serial,
+             } => {
++                {
++                    let state = self.state.borrow();
++                    if !state.surface_state.is_mapped()
++                        || state.surface_state.is_remap_sync_pending()
++                    {
++                        return false;
++                    }
++                }
+                 let size = if width == 0 || height == 0 {
+                     None
+                 } else {
+@@ -2068,6 +2143,9 @@
      fn draw(&self, scene: &Scene) {
          let mut state = self.borrow_mut();
          let state = &mut *state;
@@ -170,12 +328,37 @@ diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayla
          let Some(renderer) = &mut state.renderer else {
              return;
          };
-@@ -2220,6 +2248,42 @@
+@@ -2168,10 +2246,11 @@
+     }
+ 
+     fn set_exclusive_zone(&self, zone: Pixels) {
+-        let state = self.borrow();
++        let mut state = self.borrow_mut();
+         if state
+             .surface_state
+             .set_exclusive_zone(f32::from(zone) as i32)
++            && state.surface_state.is_mapped()
+         {
+             // Commit to apply it immediately, otherwise it only takes effect
+             // on the next frame.
+@@ -2180,8 +2259,8 @@
+     }
+ 
+     fn set_exclusive_edge(&self, edge: Anchor) {
+-        let state = self.borrow();
+-        if state.surface_state.set_exclusive_edge(edge) {
++        let mut state = self.borrow_mut();
++        if state.surface_state.set_exclusive_edge(edge) && state.surface_state.is_mapped() {
+             // Commit to apply it immediately, otherwise it only takes effect
+             // on the next frame.
+             state.surface.commit();
+@@ -2220,6 +2299,73 @@
          state.surface.commit();
      }
  
 +    fn set_layer_mapped(&self, mapped: bool) {
 +        let mut state = self.borrow_mut();
++        let state = &mut *state;
 +        let WaylandSurfaceState::LayerShell(layer) = &mut state.surface_state else {
 +            return;
 +        };
@@ -184,13 +367,43 @@ diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayla
 +        }
 +        layer.mapped = mapped;
 +        if mapped {
++            let width = if layer.stretch_width {
++                0
++            } else {
++                f32::from(state.bounds.size.width) as u32
++            };
++            let height = if layer.stretch_height {
++                0
++            } else {
++                f32::from(state.bounds.size.height) as u32
++            };
++            layer.layer_surface.set_size(width, height);
++            layer
++                .layer_surface
++                .set_anchor(super::layer_shell::wayland_anchor(layer.anchor));
 +            let interactivity =
 +                super::layer_shell::wayland_keyboard_interactivity(layer.keyboard_interactivity);
 +            layer.layer_surface.set_keyboard_interactivity(interactivity);
++            if let Some((top, right, bottom, left)) = layer.margin {
++                layer.layer_surface.set_margin(top, right, bottom, left);
++            }
++            if let Some(zone) = layer.exclusive_zone {
++                layer.layer_surface.set_exclusive_zone(zone);
++            }
++            if let Some(edge) = layer.exclusive_edge {
++                WaylandSurfaceState::apply_exclusive_edge(&layer.layer_surface, layer.anchor, edge);
++            }
++            layer.remap_sync = state.surface.backend().upgrade().map(|backend| {
++                Connection::from_backend(backend)
++                    .display()
++                    .sync(&state.globals.qh, state.surface.id())
++                    .id()
++            });
 +            self.0.frame_loop.set(FrameLoop::Unconfigured);
 +            state.redraw_requested = true;
 +            state.surface.commit();
 +        } else {
++            layer.remap_sync = None;
 +            layer
 +                .layer_surface
 +                .set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
