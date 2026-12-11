@@ -1500,6 +1500,7 @@ fn emit_fake_context_snapshot(
                     height: rect.and_then(|r| r["height"].as_i64()).unwrap_or(600) as i32,
                     attention: u32::from(w["attention"].as_bool().unwrap_or(false)),
                     thread: w["thread"].as_str().map(str::to_string),
+                    minimized: u32::from(w["minimized"].as_bool().unwrap_or(false)),
                 },
             );
         }
@@ -1585,7 +1586,7 @@ impl FakeFulcrum {
                                                 wl_registry::Event::Global {
                                                     name: 2,
                                                     interface: crowbar_agent_context_v1::NAME.into(),
-                                                    version: 1,
+                                                    version: crowbar_agent_context_v1::VERSION,
                                                 },
                                             );
                                         }
@@ -4440,7 +4441,7 @@ impl FakeShareFulcrum {
                                                 wl_registry::Event::Global {
                                                     name: 2,
                                                     interface: crowbar_agent_context_v1::NAME.into(),
-                                                    version: 1,
+                                                    version: crowbar_agent_context_v1::VERSION,
                                                 },
                                             );
                                             fake_wl_send(

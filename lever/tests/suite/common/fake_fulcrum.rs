@@ -347,6 +347,7 @@ pub(crate) fn emit_context_batch(
                     height: 600,
                     attention: 0,
                     thread: None,
+                    minimized: 0,
                 },
             );
         }
@@ -399,7 +400,7 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                                 wl_registry::Event::Global {
                                     name: 2,
                                     interface: crowbar_agent_context_v1::NAME.into(),
-                                    version: 1,
+                                    version: crowbar_agent_context_v1::VERSION,
                                 },
                             );
                         }
@@ -575,7 +576,7 @@ pub(crate) fn serve_thread_conn(stream: UnixStream, thread_id: String, state: Ar
                                     wl_registry::Event::Global {
                                         name: 1,
                                         interface: crowbar_agent_context_v1::NAME.into(),
-                                        version: 1,
+                                        version: crowbar_agent_context_v1::VERSION,
                                     },
                                 );
                             }

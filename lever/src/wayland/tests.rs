@@ -37,7 +37,63 @@ fn context_window(id: &str, workspace: u32, thread: Option<&str>) -> crowbar_age
         height: 600,
         attention: 0,
         thread: thread.map(str::to_string),
+        minimized: 0,
     }
+}
+
+#[test]
+fn context_cache_tracks_minimized_across_snapshots_and_diffs_while_preserving_mode() {
+    let mut cache = ContextCache::default();
+    let window = |id: &str, mode: u32, minimized: u32| crowbar_agent_context_v1::Event::Window {
+        id: id.to_string(),
+        app_id: "foot".to_string(),
+        title: id.to_string(),
+        workspace: 1,
+        display: Some("DP-1".to_string()),
+        mode,
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+        attention: 0,
+        thread: None,
+        minimized,
+    };
+    cache.apply(window("0x1", crowbar_agent_context_v1::window_mode::FLOATING, 0));
+    cache.apply(window("0x2", crowbar_agent_context_v1::window_mode::MAXIMIZED, 1));
+    cache.apply(window("0x3", crowbar_agent_context_v1::window_mode::FULLSCREEN, 1));
+    cache.apply(window("0x4", crowbar_agent_context_v1::window_mode::TILED, 0));
+    cache.apply(crowbar_agent_context_v1::Event::Done);
+
+    let snap = cache.to_desktop_context();
+    let by_id =
+        |ctx: &crate::fulcrum::DesktopContext, id: &str| ctx.windows.iter().find(|w| w.id == id).unwrap().clone();
+    assert_eq!(by_id(&snap, "0x1").mode.as_deref(), Some("floating"));
+    assert!(!by_id(&snap, "0x1").minimized);
+    assert_eq!(by_id(&snap, "0x2").mode.as_deref(), Some("maximized"));
+    assert!(by_id(&snap, "0x2").minimized);
+    assert_eq!(by_id(&snap, "0x3").mode.as_deref(), Some("fullscreen"));
+    assert!(by_id(&snap, "0x3").minimized);
+    assert_eq!(by_id(&snap, "0x4").mode.as_deref(), Some("tiled"));
+    assert!(!by_id(&snap, "0x4").minimized);
+
+    cache.apply(window("0x4", crowbar_agent_context_v1::window_mode::TILED, 1));
+    cache.apply(window("0x2", crowbar_agent_context_v1::window_mode::MAXIMIZED, 0));
+    cache.apply(crowbar_agent_context_v1::Event::Done);
+
+    let after = cache.to_desktop_context();
+    assert_eq!(by_id(&after, "0x4").mode.as_deref(), Some("tiled"));
+    assert!(by_id(&after, "0x4").minimized);
+    assert_eq!(by_id(&after, "0x2").mode.as_deref(), Some("maximized"));
+    assert!(!by_id(&after, "0x2").minimized);
+
+    let delta = crate::fulcrum::compute_delta(&snap, &after);
+    assert_eq!(delta.minimized.len(), 1);
+    assert_eq!(delta.minimized[0].id, "0x4");
+    assert_eq!(delta.unminimized.len(), 1);
+    assert_eq!(delta.unminimized[0].id, "0x2");
+    assert!(delta.opened.is_empty());
+    assert!(delta.closed.is_empty());
 }
 
 #[test]
@@ -86,6 +142,7 @@ fn context_cache_computes_window_scale_from_overlapping_displays() {
         height: 720,
         attention: 0,
         thread: None,
+        minimized: 0,
     });
     cache.apply(crowbar_agent_context_v1::Event::Window {
         id: "0x2".into(),
@@ -100,6 +157,7 @@ fn context_cache_computes_window_scale_from_overlapping_displays() {
         height: 720,
         attention: 0,
         thread: None,
+        minimized: 0,
     });
     cache.apply(crowbar_agent_context_v1::Event::Window {
         id: "0x3".into(),
@@ -114,6 +172,7 @@ fn context_cache_computes_window_scale_from_overlapping_displays() {
         height: 720,
         attention: 0,
         thread: Some("t-1".into()),
+        minimized: 0,
     });
     cache.apply(crowbar_agent_context_v1::Event::Window {
         id: "0x4".into(),
@@ -128,6 +187,7 @@ fn context_cache_computes_window_scale_from_overlapping_displays() {
         height: 720,
         attention: 0,
         thread: Some("t-2".into()),
+        minimized: 0,
     });
     cache.apply(crowbar_agent_context_v1::Event::Window {
         id: "0x5".into(),
@@ -142,6 +202,7 @@ fn context_cache_computes_window_scale_from_overlapping_displays() {
         height: 720,
         attention: 0,
         thread: Some("t-3".into()),
+        minimized: 0,
     });
     cache.apply(crowbar_agent_context_v1::Event::Window {
         id: "0x6".into(),
@@ -156,6 +217,7 @@ fn context_cache_computes_window_scale_from_overlapping_displays() {
         height: 720,
         attention: 0,
         thread: Some("t-4".into()),
+        minimized: 0,
     });
     assert_eq!(cache.window_scale_120("0x1"), 150);
     assert_eq!(cache.window_scale_120("0x2"), 240);
@@ -1512,6 +1574,7 @@ fn refresh_tree_watch_scales_emits_updated_watch_when_display_scale_changes() {
         height: 720,
         attention: 0,
         thread: None,
+        minimized: 0,
     });
     context.apply(crowbar_agent_context_v1::Event::Done);
 

@@ -116,6 +116,7 @@ fn window_event_payload_carries_only_desktop_context_metadata() {
         mode: Some("floating".to_string()),
         rect: None,
         attention: false,
+        minimized: false,
         thread: None,
     };
     let payload = format_window_event_json(&WindowEvent::Opened(win.lean()));
@@ -146,6 +147,7 @@ fn out_of_order_matches_consume_only_matched_event_without_discarding_earlier_ev
         mode: None,
         rect: None,
         attention: false,
+        minimized: false,
         thread: None,
     };
     let win_b = DesktopWindow {
@@ -157,6 +159,7 @@ fn out_of_order_matches_consume_only_matched_event_without_discarding_earlier_ev
         mode: None,
         rect: None,
         attention: false,
+        minimized: false,
         thread: None,
     };
     coord.record_thread_window_events("t-1", vec![WindowEvent::Opened(win_a), WindowEvent::Opened(win_b)]);

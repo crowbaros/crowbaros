@@ -109,6 +109,7 @@ impl ContextCache {
                 height,
                 attention,
                 thread,
+                minimized,
             } => {
                 let mode_str = match mode {
                     crowbar_agent_context_v1::window_mode::FLOATING => "floating",
@@ -130,6 +131,7 @@ impl ContextCache {
                         mode: Some(mode_str.to_string()),
                         rect: Some(WindowRect { x, y, width, height }),
                         attention: attention != 0,
+                        minimized: minimized != 0,
                         thread: thread.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty()),
                     },
                 );
@@ -423,7 +425,11 @@ impl FulcrumWaylandManager {
         let manager_id = raw
             .bind_global(crowbar_agent_manager_v1::NAME, 1, deadline)
             .map_err(|e| format!("Fulcrum Wayland socket missing manager global: {e}"))?;
-        let context_id = match raw.bind_global(crowbar_agent_context_v1::NAME, 1, deadline) {
+        let context_id = match raw.bind_global(
+            crowbar_agent_context_v1::NAME,
+            crowbar_agent_context_v1::VERSION,
+            deadline,
+        ) {
             Ok(id) => Some(id),
             Err(WireError::MissingGlobal(_)) => None,
             Err(e) => return Err(format!("Fulcrum Wayland context bind failed: {e}")),
@@ -1018,7 +1024,11 @@ impl ThreadContextWatcher {
             }
         }
         let context_id = raw
-            .bind_global(crowbar_agent_context_v1::NAME, 1, deadline)
+            .bind_global(
+                crowbar_agent_context_v1::NAME,
+                crowbar_agent_context_v1::VERSION,
+                deadline,
+            )
             .map_err(|e| format!("Thread Wayland socket did not offer crowbar_agent_context_v1: {e}"))?;
         let mut context = ContextCache::default();
         let init_sync = raw.alloc_id();

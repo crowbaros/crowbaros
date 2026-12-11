@@ -124,6 +124,8 @@ pub(crate) fn compute_delta(prev: &DesktopContext, curr: &DesktopContext) -> Des
     let mut opened = Vec::new();
     let mut moved = Vec::new();
     let mut retitled = Vec::new();
+    let mut minimized = Vec::new();
+    let mut unminimized = Vec::new();
     for win in &curr.windows {
         match prev_by_id.get(win.id.as_str()) {
             None => opened.push(win.lean()),
@@ -140,6 +142,11 @@ pub(crate) fn compute_delta(prev: &DesktopContext, curr: &DesktopContext) -> Des
                         previous_app_id: (old.app_id != win.app_id).then(|| old.app_id.clone()),
                         window: win.lean(),
                     });
+                }
+                if !old.minimized && win.minimized {
+                    minimized.push(win.lean());
+                } else if old.minimized && !win.minimized {
+                    unminimized.push(win.lean());
                 }
             }
         }
@@ -159,6 +166,8 @@ pub(crate) fn compute_delta(prev: &DesktopContext, curr: &DesktopContext) -> Des
         closed,
         moved,
         retitled,
+        minimized,
+        unminimized,
     }
 }
 
@@ -229,6 +238,8 @@ pub(crate) fn format_desktop_context(ctx: &DesktopContext, thread: Option<&str>)
                 .map(|w| {
                     let marker = if active_id == Some(w.id.as_str()) {
                         " [active]"
+                    } else if w.minimized {
+                        " [minimized]"
                     } else {
                         ""
                     };
@@ -265,7 +276,8 @@ pub(crate) fn format_desktop_context_delta(
     if !delta.opened.is_empty() {
         lines.push("Opened:".to_string());
         for win in &delta.opened {
-            lines.push(format!("- {}: {}", at(win), format_window_for(win, thread)));
+            let marker = if win.minimized { " [minimized]" } else { "" };
+            lines.push(format!("- {}: {}{marker}", at(win), format_window_for(win, thread)));
         }
     }
     if !delta.closed.is_empty() {
@@ -284,7 +296,11 @@ pub(crate) fn format_desktop_context_delta(
                 let from = workspace_label(moved.from_workspace, moved.window.thread.as_deref(), thread);
                 format!("{from} -> {}", at(&moved.window))
             };
-            lines.push(format!("- {route}: {}", format_window_for(&moved.window, thread)));
+            let marker = if moved.window.minimized { " [minimized]" } else { "" };
+            lines.push(format!(
+                "- {route}: {}{marker}",
+                format_window_for(&moved.window, thread)
+            ));
         }
     }
     if !delta.retitled.is_empty() {
@@ -310,6 +326,18 @@ pub(crate) fn format_desktop_context_delta(
             ));
         }
     }
+    if !delta.minimized.is_empty() {
+        lines.push("Minimized:".to_string());
+        for win in &delta.minimized {
+            lines.push(format!("- {}: {}", at(win), format_window_for(win, thread)));
+        }
+    }
+    if !delta.unminimized.is_empty() {
+        lines.push("Unminimized:".to_string());
+        for win in &delta.unminimized {
+            lines.push(format!("- {}: {}", at(win), format_window_for(win, thread)));
+        }
+    }
     lines.push("</desktop-context>".to_string());
     lines.join("\n")
 }
@@ -331,6 +359,7 @@ pub(crate) fn format_desktop_context_json(ctx: &DesktopContext, thread: Option<&
             "mode": w.mode,
             "rect": w.rect,
             "attention": w.attention,
+            "minimized": w.minimized,
             "thread": w.thread,
             "yours": w.thread.is_some() && w.thread.as_deref() == thread,
         })
@@ -933,6 +962,7 @@ mod tests {
             mode: None,
             rect: None,
             attention: false,
+            minimized: false,
             thread: None,
         }
     }
@@ -1044,6 +1074,7 @@ mod tests {
                 height: 888,
             }),
             attention: true,
+            minimized: true,
             thread: None,
         };
         let w2 = DesktopWindow {
@@ -1060,6 +1091,7 @@ mod tests {
                 height: 600,
             }),
             attention: false,
+            minimized: false,
             thread: None,
         };
         let ctx = DesktopContext {
@@ -1095,18 +1127,27 @@ mod tests {
         assert!(formatted.ends_with("\n</desktop-context>"));
         assert!(formatted.contains("Workspace: 2"));
         assert!(formatted.contains("Active window: shell prompt ok (id: 0x2, app_id: foot)"));
-        assert!(formatted.contains("- Workspace 1: Settings (id: 0x1, app_id: com.crowbaros.StudioSettings)"));
+        assert!(
+            formatted.contains("- Workspace 1: Settings (id: 0x1, app_id: com.crowbaros.StudioSettings) [minimized]")
+        );
         assert!(formatted.contains("- Workspace 2: shell prompt ok (id: 0x2, app_id: foot) [active]"));
         assert!(!formatted.contains("Virtual-1"));
         assert!(!formatted.contains("Displays:"));
         assert!(!formatted.contains("tiled"));
 
         let mcp_json = format_desktop_context_json(&ctx, None);
+        let raw_mcp: serde_json::Value = serde_json::from_str(&mcp_json).expect("valid JSON");
+        assert_eq!(raw_mcp["windows"][0]["mode"], "tiled");
+        assert_eq!(raw_mcp["windows"][0]["minimized"], true);
+        assert_eq!(raw_mcp["windows"][1]["mode"], "floating");
+        assert_eq!(raw_mcp["windows"][1]["minimized"], false);
         let parsed_mcp: DesktopContext = serde_json::from_str(&mcp_json).expect("valid DesktopContext JSON");
         assert_eq!(parsed_mcp.pointer_display.as_deref(), Some("Virtual-2"));
         assert_eq!(parsed_mcp.displays.len(), 2);
         assert_eq!(parsed_mcp.windows[0].mode.as_deref(), Some("tiled"));
         assert!(parsed_mcp.windows[0].attention);
+        assert!(parsed_mcp.windows[0].minimized);
+        assert!(!parsed_mcp.windows[1].minimized);
     }
 
     #[test]
@@ -1205,6 +1246,32 @@ mod tests {
         assert_eq!(app_delta.retitled[0].previous_app_id.as_deref(), Some("foot"));
         let app_text = format_desktop_context_delta(&app_changed, &app_delta, None);
         assert!(app_text.contains("app_id: foot -> org.foot.Terminal"), "{app_text}");
+
+        let mut min_changed = next.clone();
+        min_changed.windows[0].minimized = true;
+        let min_delta = compute_delta(&next, &min_changed);
+        assert_eq!(min_delta.minimized.len(), 1);
+        assert!(min_delta.unminimized.is_empty());
+        assert_eq!(min_delta.minimized[0].id, "0x1");
+        assert!(min_delta.minimized[0].minimized);
+        let min_text = format_desktop_context_delta(&min_changed, &min_delta, None);
+        assert!(
+            min_text.contains("Minimized:\n- Workspace 1: cargo test (id: 0x1, app_id: foot)"),
+            "{min_text}"
+        );
+
+        let mut unmin_changed = min_changed.clone();
+        unmin_changed.windows[0].minimized = false;
+        let unmin_delta = compute_delta(&min_changed, &unmin_changed);
+        assert!(unmin_delta.minimized.is_empty());
+        assert_eq!(unmin_delta.unminimized.len(), 1);
+        assert_eq!(unmin_delta.unminimized[0].id, "0x1");
+        assert!(!unmin_delta.unminimized[0].minimized);
+        let unmin_text = format_desktop_context_delta(&unmin_changed, &unmin_delta, None);
+        assert!(
+            unmin_text.contains("Unminimized:\n- Workspace 1: cargo test (id: 0x1, app_id: foot)"),
+            "{unmin_text}"
+        );
 
         let mcp_json = format_desktop_context_json(&base, None);
         assert!(!mcp_json.contains('\n'), "MCP JSON should be compact: {mcp_json}");
