@@ -217,16 +217,17 @@ impl State {
 
     /// What a committed buffer shows. Pixels are copied and the buffer is
     /// released at once; a dma-buf the GPU imported is held, uncopied, until
-    /// [`State::let_go`]. When `reuse` provides the surface's previous image
-    /// and buffer-coordinate damage rectangles, only the coalesced damaged
-    /// pixels are read unless damage covers more than half of the buffer, in
-    /// which case the whole buffer is read into the reused image in one call.
-    /// A pool whose file the client truncated is a protocol error on the
-    /// buffer.
+    /// [`State::let_go`]. When `reuse` provides the surface's previous image,
+    /// its format, and buffer-coordinate damage rectangles, only the coalesced
+    /// damaged pixels are read unless the pixel format changed, damage covers
+    /// more than half of the buffer, or per-rectangle row reads would exceed
+    /// `height`, in which case the whole buffer is read into the reused image
+    /// in one call. A pool whose file the client truncated is a protocol error
+    /// on the buffer.
     pub(crate) fn take_content(
         &mut self,
         buffer_id: BufferId,
-        reuse: Option<(Image, &[Rect])>,
+        reuse: Option<(Image, u32, &[Rect])>,
     ) -> Result<Content, ProtocolError> {
         let Some(buffer) = self.buffers.get_mut(&buffer_id) else {
             return Err(ProtocolError {
@@ -268,7 +269,7 @@ impl State {
             message: format!("error accessing SHM buffer: {error}"),
         };
         let image = match reuse {
-            Some((mut image, damage)) if (image.width, image.height) == (width, height) => {
+            Some((mut image, prev_format, damage)) if (image.width, image.height) == (width, height) => {
                 let coalesced = coalesce_damage(damage, (width, height));
                 let damaged_pixels: u64 = coalesced
                     .iter()
@@ -286,7 +287,10 @@ impl State {
                         }
                     })
                     .sum();
-                if damaged_pixels.saturating_mul(2) > total_pixels || total_reads > height as usize {
+                if prev_format != format
+                    || damaged_pixels.saturating_mul(2) > total_pixels
+                    || total_reads > height as usize
+                {
                     file.read_pixels(offset, stride as usize, width as usize, &mut image.pixels)
                         .map_err(read_error)?;
                     apply_alpha(&mut image.pixels, alpha);
@@ -316,7 +320,7 @@ impl State {
         if let Some(client) = self.client_mut(client_id) {
             client.send(object, wl_buffer::Event::Release);
         }
-        Ok(Content::Copied(image))
+        Ok(Content::Copied(image, format))
     }
 
     /// Content a surface no longer shows. A dma-buf it held is done with:
@@ -524,6 +528,8 @@ fn apply_alpha_rects(pixels: &mut [u32], width: usize, rects: &[(usize, usize, u
     }
 }
 
+const MAX_COALESCE_RECTS: usize = 128;
+
 fn coalesce_damage(damage: &[Rect], size: (i32, i32)) -> Vec<(usize, usize, usize, usize)> {
     let bounds = Rect::new(0, 0, size.0, size.1);
     if bounds.is_empty() {
@@ -540,6 +546,10 @@ fn coalesce_damage(damage: &[Rect], size: (i32, i32)) -> Vec<(usize, usize, usiz
     if clipped.len() == 1 {
         let r = clipped[0];
         return vec![(r.x as usize, r.y as usize, r.width as usize, r.height as usize)];
+    }
+    if clipped.len() > MAX_COALESCE_RECTS {
+        let all = clipped.iter().fold(Rect::default(), |all, rect| all.union(rect));
+        return vec![(all.x as usize, all.y as usize, all.width as usize, all.height as usize)];
     }
 
     let mut ys = Vec::with_capacity(clipped.len() * 2);
@@ -661,27 +671,60 @@ mod tests {
             (100, 100),
         );
         assert_eq!(clipped, vec![(0, 0, 20, 15)]);
+
+        let many: Vec<Rect> = (0..130).map(|i| Rect::new(i % 50, i / 50, 2, 2)).collect();
+        assert_eq!(coalesce_damage(&many, (100, 100)), vec![(0, 0, 51, 4)]);
     }
 
     #[test]
-    fn take_content_applies_xrgb_alpha_only_to_damaged_pixels_and_falls_back_over_half() {
+    fn take_content_applies_xrgb_alpha_only_to_damaged_pixels_and_falls_back_when_needed() {
         let mut state = State::new().unwrap();
         let buffer_b = memfd_buffer(&mut state, 100, 100, 0x0011_2233, format::XRGB8888);
         let mut prev = Image::new(100, 100);
         prev.pixels.fill(0x80aa_bbcc);
 
-        let Content::Copied(partial) = state
-            .take_content(buffer_b, Some((prev, &[Rect::new(10, 20, 10, 10)])))
+        let Content::Copied(partial, fmt) = state
+            .take_content(buffer_b, Some((prev, format::XRGB8888, &[Rect::new(10, 20, 10, 10)])))
             .unwrap()
         else {
             panic!("expected copied image");
         };
+        assert_eq!(fmt, format::XRGB8888);
         assert_eq!(partial.pixel(15, 25), Some(0xff11_2233));
         assert_eq!(partial.pixel(5, 25), Some(0x80aa_bbcc));
         assert_eq!(partial.pixel(15, 5), Some(0x80aa_bbcc));
 
-        let Content::Copied(whole) = state
-            .take_content(buffer_b, Some((partial, &[Rect::new(0, 0, 100, 51)])))
+        let mut prev_band = Image::new(100, 100);
+        prev_band.pixels.fill(0x80aa_bbcc);
+        let Content::Copied(band, _) = state
+            .take_content(
+                buffer_b,
+                Some((prev_band, format::XRGB8888, &[Rect::new(0, 20, 100, 15)])),
+            )
+            .unwrap()
+        else {
+            panic!("expected copied image");
+        };
+        assert_eq!(band.pixel(0, 20), Some(0xff11_2233));
+        assert_eq!(band.pixel(99, 34), Some(0xff11_2233));
+        assert_eq!(band.pixel(50, 19), Some(0x80aa_bbcc));
+        assert_eq!(band.pixel(50, 35), Some(0x80aa_bbcc));
+
+        let mut prev_argb = Image::new(100, 100);
+        prev_argb.pixels.fill(0x80aa_bbcc);
+        let Content::Copied(switched, _) = state
+            .take_content(
+                buffer_b,
+                Some((prev_argb, format::ARGB8888, &[Rect::new(10, 20, 10, 10)])),
+            )
+            .unwrap()
+        else {
+            panic!("expected copied image");
+        };
+        assert!(switched.pixels.iter().all(|&p| p == 0xff11_2233));
+
+        let Content::Copied(whole, _) = state
+            .take_content(buffer_b, Some((partial, format::XRGB8888, &[Rect::new(0, 0, 100, 51)])))
             .unwrap()
         else {
             panic!("expected copied image");
@@ -690,10 +733,14 @@ mod tests {
 
         let mut prev_strips = Image::new(100, 100);
         prev_strips.pixels.fill(0x80aa_bbcc);
-        let Content::Copied(strips) = state
+        let Content::Copied(strips, _) = state
             .take_content(
                 buffer_b,
-                Some((prev_strips, &[Rect::new(0, 0, 1, 100), Rect::new(10, 0, 1, 100)])),
+                Some((
+                    prev_strips,
+                    format::XRGB8888,
+                    &[Rect::new(0, 0, 1, 100), Rect::new(10, 0, 1, 100)],
+                )),
             )
             .unwrap()
         else {
@@ -703,7 +750,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "host microbenchmark"]
     fn shm_commit_copy_benchmark() {
         const WARMUP: usize = 10;
         const RUNS: usize = 300;
@@ -732,8 +779,11 @@ mod tests {
             let mut held = Some(Image::new(width, height));
             let full_reused = measure(|| {
                 let prev = held.take().unwrap();
-                let Content::Copied(next) = state
-                    .take_content(buffer, Some((prev, &[Rect::new(0, 0, width, height)])))
+                let Content::Copied(next, _) = state
+                    .take_content(
+                        buffer,
+                        Some((prev, format::XRGB8888, &[Rect::new(0, 0, width, height)])),
+                    )
                     .unwrap()
                 else {
                     unreachable!()
@@ -742,8 +792,8 @@ mod tests {
             });
             let caret = measure(|| {
                 let prev = held.take().unwrap();
-                let Content::Copied(next) = state
-                    .take_content(buffer, Some((prev, &[Rect::new(100, 100, 2, 40)])))
+                let Content::Copied(next, _) = state
+                    .take_content(buffer, Some((prev, format::XRGB8888, &[Rect::new(100, 100, 2, 40)])))
                     .unwrap()
                 else {
                     unreachable!()
@@ -752,8 +802,8 @@ mod tests {
             });
             let line = measure(|| {
                 let prev = held.take().unwrap();
-                let Content::Copied(next) = state
-                    .take_content(buffer, Some((prev, &[Rect::new(0, 100, width, 24)])))
+                let Content::Copied(next, _) = state
+                    .take_content(buffer, Some((prev, format::XRGB8888, &[Rect::new(0, 100, width, 24)])))
                     .unwrap()
                 else {
                     unreachable!()
@@ -762,8 +812,11 @@ mod tests {
             });
             let tenth = measure(|| {
                 let prev = held.take().unwrap();
-                let Content::Copied(next) = state
-                    .take_content(buffer, Some((prev, &[Rect::new(0, 0, width, height / 10)])))
+                let Content::Copied(next, _) = state
+                    .take_content(
+                        buffer,
+                        Some((prev, format::XRGB8888, &[Rect::new(0, 0, width, height / 10)])),
+                    )
                     .unwrap()
                 else {
                     unreachable!()

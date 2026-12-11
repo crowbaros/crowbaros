@@ -61,8 +61,8 @@ pub(crate) struct Crop {
 /// What a surface shows.
 #[derive(Debug)]
 pub(crate) enum Content {
-    /// Pixels copied from the buffer at its commit.
-    Copied(Image),
+    /// Pixels copied from the buffer at its commit, together with its `wl_shm` format.
+    Copied(Image, u32),
     /// A dma-buf the GPU draws from where it is.
     Gpu(GpuContent),
 }
@@ -87,7 +87,7 @@ impl Content {
     /// Its size in the buffer's pixels.
     pub(crate) fn size(&self) -> (i32, i32) {
         match self {
-            Content::Copied(image) => (image.width, image.height),
+            Content::Copied(image, _) => (image.width, image.height),
             Content::Gpu(gpu) => gpu.size,
         }
     }
@@ -95,7 +95,7 @@ impl Content {
     /// Its pixels, where the CPU has them.
     pub(crate) fn image(&self) -> Option<&Image> {
         match self {
-            Content::Copied(image) => Some(image),
+            Content::Copied(image, _) => Some(image),
             Content::Gpu(_) => None,
         }
     }

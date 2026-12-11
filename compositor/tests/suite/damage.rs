@@ -649,42 +649,206 @@ fn a_pool_truncated_under_a_damaged_rectangle_is_a_protocol_error() {
     };
 
     let compositor = Compositor::start();
-    let mut client = compositor.app();
     let red = 0xff80_0000;
     let green = 0xff00_8000;
-    let window = client.open_toplevel("trunc", "test.trunc", (200, 100), red).unwrap();
-    client.roundtrip().unwrap();
+    for truncated_len in [15 * 200 * 4, 80 * 200 * 4] {
+        let mut client = compositor.app();
+        let window = client.open_toplevel("trunc", "test.trunc", (200, 100), red).unwrap();
+        client.roundtrip().unwrap();
 
-    let truncated = client.shm_buffer((200, 100), green).unwrap();
-    client.roundtrip().unwrap();
-    rustix::fs::ftruncate(&truncated.file, 15 * 200 * 4).unwrap();
-    client
-        .request(
-            window.surface,
-            wl_surface::Request::Attach {
-                buffer: Some(ObjectId(truncated.buffer)),
-                x: 0,
-                y: 0,
-            },
-        )
-        .unwrap();
-    client
-        .request(
-            window.surface,
-            wl_surface::Request::DamageBuffer {
-                x: 20,
-                y: 10,
-                width: 10,
-                height: 10,
-            },
-        )
-        .unwrap();
-    client.request(window.surface, wl_surface::Request::Commit).unwrap();
-    let _ = client.roundtrip();
-    let error = client.error.clone().expect("truncated damaged pool must error");
-    assert_eq!(error.code, wl_shm::error::INVALID_FD);
-    assert!(error.message.contains("SHM"), "{}", error.message);
+        let truncated = client.shm_buffer((200, 100), green).unwrap();
+        client.roundtrip().unwrap();
+        rustix::fs::ftruncate(&truncated.file, truncated_len).unwrap();
+        client
+            .request(
+                window.surface,
+                wl_surface::Request::Attach {
+                    buffer: Some(ObjectId(truncated.buffer)),
+                    x: 0,
+                    y: 0,
+                },
+            )
+            .unwrap();
+        client
+            .request(
+                window.surface,
+                wl_surface::Request::DamageBuffer {
+                    x: 20,
+                    y: 10,
+                    width: 10,
+                    height: 10,
+                },
+            )
+            .unwrap();
+        client.request(window.surface, wl_surface::Request::Commit).unwrap();
+        let _ = client.roundtrip();
+        let error = client.error.clone().expect("truncated damaged pool must error");
+        assert_eq!(error.code, wl_shm::error::INVALID_FD);
+        assert!(error.message.contains("SHM"), "{}", error.message);
+    }
 
     let mut bystander = compositor.app();
     bystander.roundtrip().unwrap();
+}
+
+#[test]
+fn synchronized_subsurface_held_commits_invalidate_whole_buffer_when_needed() {
+    use fulcrum_wire::{
+        ObjectId,
+        protocol::wayland::{wl_subcompositor, wl_subsurface, wl_surface},
+    };
+
+    let red = 0xff80_0000;
+    let green = 0xff00_8000;
+    let blue = 0xff00_0080;
+
+    let setup = |compositor: &Compositor| {
+        let mut client = compositor.app();
+        let parent = client.create_surface().unwrap();
+        let child = client.create_surface().unwrap();
+        let subcompositor = client.bind(wl_subcompositor::NAME, 1).unwrap();
+        let sub = client.new_id(wl_subsurface::NAME);
+        client
+            .request(
+                subcompositor,
+                wl_subcompositor::Request::GetSubsurface {
+                    id: sub,
+                    surface: ObjectId(child),
+                    parent: ObjectId(parent),
+                },
+            )
+            .unwrap();
+        let pbuf = client.shm_buffer((100, 100), red).unwrap();
+        let cbuf = client.shm_buffer((100, 100), red).unwrap();
+        client.show(child, Some(&cbuf)).unwrap();
+        client.show(parent, Some(&pbuf)).unwrap();
+        client.roundtrip().unwrap();
+        (client, parent, child)
+    };
+
+    {
+        let compositor = Compositor::start();
+        let (mut client, parent, child) = setup(&compositor);
+        let next = client.shm_buffer((100, 100), green).unwrap();
+        client
+            .request(
+                child,
+                wl_surface::Request::DamageBuffer {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 10,
+                },
+            )
+            .unwrap();
+        client.request(child, wl_surface::Request::Commit).unwrap();
+        client
+            .request(
+                child,
+                wl_surface::Request::Attach {
+                    buffer: Some(ObjectId(next.buffer)),
+                    x: 0,
+                    y: 0,
+                },
+            )
+            .unwrap();
+        client.request(child, wl_surface::Request::Commit).unwrap();
+        client.request(parent, wl_surface::Request::Commit).unwrap();
+        client.roundtrip().unwrap();
+        let drawn = compositor.with(|state| state.render_root_surfaces());
+        assert_eq!(drawn[0].pixel(80, 80), Some(green));
+    }
+
+    {
+        let compositor = Compositor::start();
+        let (mut client, parent, child) = setup(&compositor);
+        let next = client.shm_buffer((100, 100), blue).unwrap();
+        client
+            .request(
+                child,
+                wl_surface::Request::Attach {
+                    buffer: None,
+                    x: 0,
+                    y: 0,
+                },
+            )
+            .unwrap();
+        client.request(child, wl_surface::Request::Commit).unwrap();
+        client
+            .request(
+                child,
+                wl_surface::Request::Attach {
+                    buffer: Some(ObjectId(next.buffer)),
+                    x: 0,
+                    y: 0,
+                },
+            )
+            .unwrap();
+        client
+            .request(
+                child,
+                wl_surface::Request::DamageBuffer {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 10,
+                },
+            )
+            .unwrap();
+        client.request(child, wl_surface::Request::Commit).unwrap();
+        client.request(parent, wl_surface::Request::Commit).unwrap();
+        client.roundtrip().unwrap();
+        let drawn = compositor.with(|state| state.render_root_surfaces());
+        assert_eq!(drawn[0].pixel(80, 80), Some(blue));
+    }
+
+    {
+        let compositor = Compositor::start();
+        let (mut client, parent, child) = setup(&compositor);
+        let next = client.shm_buffer((100, 100), green).unwrap();
+        client
+            .request(child, wl_surface::Request::SetBufferScale { scale: 2 })
+            .unwrap();
+        client
+            .request(
+                child,
+                wl_surface::Request::Damage {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 10,
+                },
+            )
+            .unwrap();
+        client.request(child, wl_surface::Request::Commit).unwrap();
+        client
+            .request(child, wl_surface::Request::SetBufferScale { scale: 1 })
+            .unwrap();
+        client
+            .request(
+                child,
+                wl_surface::Request::Attach {
+                    buffer: Some(ObjectId(next.buffer)),
+                    x: 0,
+                    y: 0,
+                },
+            )
+            .unwrap();
+        client
+            .request(
+                child,
+                wl_surface::Request::Damage {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 10,
+                },
+            )
+            .unwrap();
+        client.request(child, wl_surface::Request::Commit).unwrap();
+        client.request(parent, wl_surface::Request::Commit).unwrap();
+        client.roundtrip().unwrap();
+        let drawn = compositor.with(|state| state.render_root_surfaces());
+        assert_eq!(drawn[0].pixel(80, 80), Some(green));
+    }
 }

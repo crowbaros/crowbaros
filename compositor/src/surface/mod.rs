@@ -49,6 +49,24 @@ impl Pending {
     pub(crate) fn over(self, mut older: Pending) -> Pending {
         let older_whole_attach =
             matches!(older.buffer, Some(Some(_))) && older.damage.is_empty() && older.damage_buffer.is_empty();
+        let self_whole_attach =
+            matches!(self.buffer, Some(Some(_))) && self.damage.is_empty() && self.damage_buffer.is_empty();
+        let reattached_after_detach = matches!(older.buffer, Some(None)) && matches!(self.buffer, Some(Some(_)));
+        let mapping_changed = older.scale.is_some()
+            || older.transform.is_some()
+            || older.source.is_some()
+            || older.destination.is_some()
+            || self.scale.is_some()
+            || self.transform.is_some()
+            || self.source.is_some()
+            || self.destination.is_some();
+        let has_any_damage = !older.damage.is_empty()
+            || !older.damage_buffer.is_empty()
+            || !self.damage.is_empty()
+            || !self.damage_buffer.is_empty();
+        let invalidate_whole = reattached_after_detach
+            || ((older_whole_attach || self_whole_attach) && has_any_damage)
+            || (has_any_damage && mapping_changed);
         if self.buffer.is_some() {
             older.buffer = self.buffer;
         }
@@ -56,11 +74,17 @@ impl Pending {
             let (x, y) = older.offset.unwrap_or_default();
             older.offset = Some((x.saturating_add(dx), y.saturating_add(dy)));
         }
-        if older_whole_attach && (!self.damage.is_empty() || !self.damage_buffer.is_empty()) {
-            older.damage.push(Rect::new(0, 0, i32::MAX, i32::MAX));
+        if invalidate_whole {
+            older.damage = vec![Rect::new(0, 0, i32::MAX, i32::MAX)];
+            older.damage_buffer.clear();
+        } else {
+            for rect in self.damage {
+                older.damage(rect, false);
+            }
+            for rect in self.damage_buffer {
+                older.damage(rect, true);
+            }
         }
-        older.damage.extend(self.damage);
-        older.damage_buffer.extend(self.damage_buffer);
         older.frames.extend(self.frames);
         older.presentation.extend(self.presentation);
         // Signal the unshown older commit's release point immediately when a newer release replaces it.
@@ -169,4 +193,28 @@ pub(super) fn pixel_bytes(content: Option<&Content>) -> usize {
     content
         .and_then(Content::image)
         .map_or(0, |image| image.pixels.len() * 4)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_over_caps_accumulated_damage_at_max_damage() {
+        let mut older = Pending::default();
+        let mut newer = Pending::default();
+        for i in 0..MAX_DAMAGE as i32 {
+            older.damage(Rect::new(i, 0, 1, 1), true);
+            newer.damage(Rect::new(i, 1, 1, 1), true);
+        }
+        let merged = newer.over(older);
+        assert!(merged.damage_buffer.len() <= MAX_DAMAGE);
+        assert!(merged.damage_buffer.iter().any(|r| r.contains(0, 0)));
+        assert!(
+            merged
+                .damage_buffer
+                .iter()
+                .any(|r| r.contains(MAX_DAMAGE as i32 - 1, 1))
+        );
+    }
 }

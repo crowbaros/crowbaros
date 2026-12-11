@@ -344,17 +344,18 @@ impl State {
                             .as_ref()
                             .and_then(Content::image)
                             .is_some_and(|image| (image.width, image.height) == (width, height));
-                    let mut content =
-                        if can_reuse && let Some(Content::Copied(prev)) = self.surface_mut(id).current.content.take() {
-                            let taken_bytes = prev.pixels.len() * 4;
-                            if let Some(client) = self.client_mut(client_id) {
-                                client.pixel_bytes = client.pixel_bytes.saturating_sub(taken_bytes);
-                            }
-                            let damage = damage_in_buffer(&surface_damage, &buffer_damage, scale, (width, height));
-                            self.take_content(buffer, Some((prev, &damage)))?
-                        } else {
-                            self.take_content(buffer, None)?
-                        };
+                    let mut content = if can_reuse
+                        && let Some(Content::Copied(prev, prev_format)) = self.surface_mut(id).current.content.take()
+                    {
+                        let taken_bytes = prev.pixels.len() * 4;
+                        if let Some(client) = self.client_mut(client_id) {
+                            client.pixel_bytes = client.pixel_bytes.saturating_sub(taken_bytes);
+                        }
+                        let damage = damage_in_buffer(&surface_damage, &buffer_damage, scale, (width, height));
+                        self.take_content(buffer, Some((prev, prev_format, &damage)))?
+                    } else {
+                        self.take_content(buffer, None)?
+                    };
                     if let Content::Gpu(gpu) = &mut content {
                         gpu.release = release.take();
                     }

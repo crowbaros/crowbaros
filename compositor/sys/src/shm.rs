@@ -135,7 +135,7 @@ impl BufferFile {
         if pixels.len() != expected_pixels {
             return Err(bad_layout());
         }
-        let (row_bytes, _) = self.pixel_end(offset, stride, buf_width, expected_pixels)?;
+        let (row_bytes, end) = self.pixel_end(offset, stride, buf_width, expected_pixels)?;
         for &(x, y, width, height) in rects {
             if x.checked_add(width).is_none_or(|right| right > buf_width)
                 || y.checked_add(height).is_none_or(|bottom| bottom > buf_height)
@@ -148,9 +148,12 @@ impl BufferFile {
         }
         let bytes = pixels_as_bytes_mut(pixels);
         match &self.storage {
-            Storage::File(file) => read_rect_rows(offset, stride, buf_width, row_bytes, rects, bytes, |at, dst| {
-                file.read_exact_at(dst, at as u64)
-            }),
+            Storage::File(file) => {
+                check_file_size(file.metadata()?.len(), end)?;
+                read_rect_rows(offset, stride, buf_width, row_bytes, rects, bytes, |at, dst| {
+                    file.read_exact_at(dst, at as u64)
+                })
+            }
             Storage::Dmabuf(mapping) => mapping.with_cpu_read(|mapping| {
                 read_rect_rows(offset, stride, buf_width, row_bytes, rects, bytes, |at, dst| {
                     mapping.read_at(at, dst)
@@ -374,5 +377,41 @@ mod tests {
                 .read_pixel_rects(offset, stride, width, height, &[(0, 2, 2, 1)], &mut pixels)
                 .is_err()
         );
+        assert!(
+            buffer
+                .read_pixel_rects(offset, stride, width, height, &[(0, 0, 1, 1)], &mut pixels)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn read_pixel_rects_fast_path_copies_packed_full_width_band() {
+        let width = 8usize;
+        let height = 10usize;
+        let stride = width * 4;
+        let offset = 16usize;
+        let len = offset + stride * height;
+        let fd = memfd(len as u64);
+        for y in 0..height {
+            for x in 0..width {
+                let value = ((y as u32) << 8) | (x as u32) | 0xbb00_0000;
+                rustix::io::pwrite(&fd, &value.to_le_bytes(), (offset + y * stride + x * 4) as u64).unwrap();
+            }
+        }
+        let buffer = BufferFile::new(fd, len).unwrap();
+        let mut pixels = vec![0x2222_2222u32; width * height];
+        buffer
+            .read_pixel_rects(offset, stride, width, height, &[(0, 3, width, 2)], &mut pixels)
+            .unwrap();
+        for y in 0..height {
+            for x in 0..width {
+                let got = u32::from_le(pixels[y * width + x]);
+                if (3..5).contains(&y) {
+                    assert_eq!(got, ((y as u32) << 8) | (x as u32) | 0xbb00_0000);
+                } else {
+                    assert_eq!(got, 0x2222_2222);
+                }
+            }
+        }
     }
 }

@@ -45,7 +45,7 @@ impl Renderer {
         self.textures.retain(|surface, _| {
             state
                 .surface(*surface)
-                .is_some_and(|surface| matches!(surface.current.content, Some(Content::Copied(_))))
+                .is_some_and(|surface| matches!(surface.current.content, Some(Content::Copied(..))))
         });
         for element in &scene.elements {
             let Element::Cursor { shape, .. } = element else {
@@ -126,7 +126,7 @@ impl Renderer {
             let Some(surface) = state.surface(*id) else {
                 continue;
             };
-            let Some(Content::Copied(image)) = &surface.current.content else {
+            let Some(Content::Copied(image, _)) = &surface.current.content else {
                 continue;
             };
             let serial = surface.current.content_serial;
@@ -190,7 +190,7 @@ impl Renderer {
                         };
                         let texture = match &surface.current.content {
                             Some(Content::Gpu(gpu)) => &*gpu.texture,
-                            Some(Content::Copied(_)) => match self.textures.get(id) {
+                            Some(Content::Copied(..)) => match self.textures.get(id) {
                                 Some((_, _, texture)) => texture,
                                 None => continue,
                             },
