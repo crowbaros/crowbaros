@@ -628,13 +628,19 @@ class Changes(unittest.TestCase):
             ran = subprocess.run(['bash', '-eo', 'pipefail', '-c', count], env=env, capture_output=True,
                                  text=True, check=True)
             self.assertEqual(ran.stdout, 'No tests ran, so none were skipped.\n')
+            (Path(temporary) / 'test.log').write_text('   Compiling fulcrum-sys\nerror: could not compile\n')
+            ran = subprocess.run(['bash', '-eo', 'pipefail', '-c', count], env=env, capture_output=True,
+                                 text=True, check=True)
+            self.assertEqual(ran.stdout, 'No tests ran, so none were skipped.\n')
             (Path(temporary) / 'test.log').write_text(
-                'test a ... ok\nskipped: no EGL (x)\nskipped: no render node\nskipped: no EGL (x)\n')
+                'test a ... ok\nskipped: no EGL (x)\nskipped: no render node\nskipped: no EGL (x)\n'
+                'test result: ok. 1 passed\n')
             ran = subprocess.run(['bash', '-eo', 'pipefail', '-c', count], env=env, capture_output=True,
                                  text=True, check=True)
             self.assertIn('Skipped tests: 3\n', ran.stdout)
             self.assertIn('2 skipped: no EGL (x)', ran.stdout)
-            (Path(temporary) / 'test.log').write_text('test a ... ok\n')
+            self.assertIn('Skipped tests: 3\n\n```\n', (Path(temporary) / 'summary').read_text())
+            (Path(temporary) / 'test.log').write_text('test a ... ok\ntest result: ok. 1 passed\n')
             ran = subprocess.run(['bash', '-eo', 'pipefail', '-c', count], env=env, capture_output=True,
                                  text=True, check=True)
             self.assertIn('Skipped tests: 0\n', ran.stdout)

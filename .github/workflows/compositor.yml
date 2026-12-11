@@ -111,13 +111,15 @@ jobs:
         working-directory: .
         run: |
           log="$RUNNER_TEMP/test.log"
-          if [ ! -f "$log" ]; then
+          if ! grep -q '^test result: ' "$log" 2>/dev/null; then
             echo "No tests ran, so none were skipped."
             exit 0
           fi
           count=$(grep -c 'skipped: ' "$log" || true)
-          echo "Skipped tests: $count" | tee -a "$GITHUB_STEP_SUMMARY"
-          grep -o 'skipped: .*' "$log" | sort | uniq -c | tee -a "$GITHUB_STEP_SUMMARY" || true
+          reasons=$(grep -o 'skipped: .*' "$log" | sort | uniq -c || true)
+          echo "Skipped tests: $count"
+          printf '%s\n' "$reasons"
+          printf 'Skipped tests: %s\n\n```\n%s\n```\n' "$count" "$reasons" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Record cache revision
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'

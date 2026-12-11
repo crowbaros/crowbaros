@@ -19,7 +19,7 @@ fn both(compositor: &Compositor) -> Option<(Image, Image)> {
         let gles = fulcrum_sys::skip::surfaceless_gles()?;
         let mut renderer = Renderer::new(gles);
         let number = state.outputs()[0].number;
-        let cpu = state.render_output(number)?;
+        let cpu = state.render_output(number).unwrap();
         let gpu = crowbar_compositor::render::render_output_offscreen(state, number, &mut renderer).unwrap();
         Some((cpu, gpu))
     })
@@ -115,7 +115,7 @@ fn both_kept(compositor: &Compositor) -> Option<(Image, Image)> {
             }
             let renderer = kept.as_mut()?;
             let number = state.outputs()[0].number;
-            let cpu = state.render_output(number)?;
+            let cpu = state.render_output(number).unwrap();
             let gpu = crowbar_compositor::render::render_output_offscreen(state, number, renderer).unwrap();
             Some((cpu, gpu))
         })
