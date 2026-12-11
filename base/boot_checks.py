@@ -442,6 +442,7 @@ BUS_SOCKET = f"/run/user/{image.PERSON_UID}/bus"
 BUS_ADDRESS = f"unix:path={BUS_SOCKET}"
 BUS_COMMAND = f"/usr/bin/dbus-daemon --session --nofork --nopidfile --address={BUS_ADDRESS}"
 LAUNCHER_PROGRAM = "/usr/local/bin/crowbar-launcher"
+DESKTOP_NAMES = "CrowbarOS:GNOME"
 LIST_NAMES = "--print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames"
 COUNT_BUS_NAME = "grep -c '\"org.freedesktop.DBus\"'"
 BUS_IN_GUEST = (
@@ -479,7 +480,7 @@ def session_bus_answers(out):
             and env.get("DBUS_SESSION_BUS_ADDRESS") == BUS_ADDRESS
             and env.get("XDG_RUNTIME_DIR") == f"/run/user/{uid}"
             and env.get("WAYLAND_DISPLAY") == "wayland-0"
-            and env.get("XDG_CURRENT_DESKTOP") == "CrowbarOS"
+            and env.get("XDG_CURRENT_DESKTOP") == DESKTOP_NAMES
             and bool(env.get("LANG")) and bool(env.get("HOME")))
 
 
@@ -705,7 +706,7 @@ def portal_follows_the_appearance(out):
             and signals == changes([initial, dark, light, restored])
             and namespaces == ["org.freedesktop.appearance"]
             and backend == [str(image.PERSON_UID), BUS_ADDRESS]
-            and only(lines, "desktop") == "CrowbarOS")
+            and only(lines, "desktop") == DESKTOP_NAMES)
 
 
 PORTALS_WITH_NO_BACKEND = tuple(f"org.freedesktop.portal.{name}" for name in (

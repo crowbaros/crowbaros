@@ -557,6 +557,14 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   takes `pam_gnome_keyring`, so a new password reaches the keyring too. If
   the two passwords ever differ, the desktop still unlocks, and the helper
   logs that the keyring stayed locked.
+- Apps are told the desktop is `CrowbarOS:GNOME` in `XDG_CURRENT_DESKTOP`.
+  Electron picks its password store by the first desktop it knows there, and
+  knows `GNOME` but not `CrowbarOS`. So an Electron app that names no store
+  with `--password-store` keeps its key in the person's keyring through
+  `libsecret`, as one that names `gnome-libsecret` does, rather than using its
+  basic store, which reports encryption unavailable. The shell and `crowbar
+  apps` match an entry's `OnlyShowIn` and `NotShowIn` against `CrowbarOS`
+  alone, with `crowbar-actions`, and do not read the list.
 
 Apps reach the compositor at one ordinary Wayland socket, in a directory only
 the compositor and the person's group may enter, and the compositor takes only
@@ -591,8 +599,9 @@ asks.
   and tells apps when the scheme changes, so an app that follows the portal
   turns dark or light with no restart.
 - `crowbaros-portals.conf`, in `/usr/share/xdg-desktop-portal`, says which
-  backend serves what. The portal finds it by the desktop's name in
-  `XDG_CURRENT_DESKTOP`, `CrowbarOS`, in lower case. It names ours for
+  backend serves what. The portal finds it by the first of the desktop's
+  names in `XDG_CURRENT_DESKTOP`, `CrowbarOS`, in lower case, before it
+  looks for one by the second, `GNOME`. It names ours for
   settings, and GTK's for file pickers and choosing an app, with no default.
   No other portal that needs a backend has one, so the portal does not offer
   printing, notifications, or adding launcher entries, and GTK's backend asks
