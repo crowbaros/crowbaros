@@ -45,11 +45,11 @@ impl State {
     /// A window's or a layer surface's root committed.
     pub(crate) fn count_commit(&mut self, surface: SurfaceId) {
         let root = self.root_of(surface);
-        let label = if let Some(layer) = self.layer_of(root) {
-            format!("layer {}", layer.namespace)
+        let (label, mapped) = if let Some(layer) = self.layer_of(root) {
+            (format!("layer {}", layer.namespace), layer.mapped)
         } else if self.window_stack().iter().any(|window| window.surface == root) {
             let app_id = self.xdg_surface(root).map_or("", |xdg| xdg.toplevel.app_id.as_str());
-            format!("window {} {app_id}", window_id(root))
+            (format!("window {} {app_id}", window_id(root)), true)
         } else {
             return;
         };
@@ -57,7 +57,8 @@ impl State {
             .surfaces
             .get(&root)
             .is_some_and(crate::model::surface::Surface::damaged_by_last_commit);
-        if let Some(root_surface) = self.surfaces.get_mut(&root)
+        if mapped
+            && let Some(root_surface) = self.surfaces.get_mut(&root)
             && root_surface.first_counted_commit.is_none()
         {
             root_surface.first_counted_commit = Some(Instant::now());
@@ -128,7 +129,7 @@ impl State {
             }
             let client_id = state.client;
             let first_commit = state.first_counted_commit;
-            let (label, is_window) = if let Some(layer) = self.layer_of(surface) {
+            let (label, is_window) = if let Some(layer) = self.layer_of(surface).filter(|layer| layer.mapped) {
                 (format!("layer {}", layer.namespace), false)
             } else if self.window_stack().iter().any(|window| window.surface == surface) {
                 let app_id = self.xdg_surface(surface).map_or("", |xdg| xdg.toplevel.app_id.as_str());
@@ -197,6 +198,19 @@ impl State {
     #[doc(hidden)]
     pub fn first_frames_shown(&self) -> Vec<String> {
         self.evidence.first_frames_shown()
+    }
+
+    /// Backdates the `launching` mark by `age` so tests can verify expiry
+    /// without waiting a minute. Returns `false` if the monotonic clock has
+    /// not yet reached `age`.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn backdate_launching(&mut self, age: Duration) -> bool {
+        let Some(past) = Instant::now().checked_sub(age) else {
+            return false;
+        };
+        self.evidence.note_launching(past);
+        true
     }
 
     /// After a commit or a frame: reports, if the last report is old enough.

@@ -6,7 +6,7 @@ Run against a fresh Base VM:
   lab/void/launch_timing.py --apps chromium,calculator --runs 6
 
 Run against an already-booted VM or hardware over SSH:
-  lab/void/launch_timing.py --ssh root@example.org --apps chromium,calculator --runs 6 --password ...
+  CROWBAR_UNLOCK_PASSWORD=... lab/void/launch_timing.py --ssh root@example.org --apps chromium,calculator --runs 6
 
 Writes `launch-timing.json` with median, min, max, and every run for each app
 in three modes (through the launcher service, directly via `crowbar-launcher
@@ -16,6 +16,7 @@ open time idle and with a stalled launcher-service connection.
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -39,7 +40,9 @@ LAUNCHER_SOCKET = '/run/crowbar-launch/socket'
 UNLOCK_SOCKET = '/run/crowbar-unlock/socket'
 SHELL_CONTROL = '/run/user/1001/crowbaros-shell/control.sock'
 SHELL_USER = 'crowbar-shell'
+COMPOSITOR_LOG_DIR = '/var/log/crowbar-compositor'
 LAUNCHER_LAYER_NAMESPACE = 'crowbaros-launcher'
+UNLOCK_PASSWORD_ENV = 'CROWBAR_UNLOCK_PASSWORD'
 
 APPS = {
     'chromium': {
@@ -122,7 +125,119 @@ AFTER_CONNECT_RE = re.compile(r'(?P<ms>\d+(?:\.\d+)?) ms after its client connec
 AFTER_COMMIT_RE = re.compile(r'(?P<ms>\d+(?:\.\d+)?) ms after its first commit')
 AFTER_LAUNCHING_RE = re.compile(r'(?P<ms>\d+(?:\.\d+)?) ms after the shell said it is launching')
 
-GUEST_SHELL_LAUNCH = """
+GUEST_LOG_CURSOR = r"""
+import json, os, sys
+
+path = os.path.join(sys.argv[1], 'current')
+try:
+    st = os.stat(path)
+    cursor = {'ino': st.st_ino, 'size': st.st_size}
+except FileNotFoundError:
+    cursor = {'ino': 0, 'size': 0}
+print(json.dumps(cursor))
+"""
+
+GUEST_WAIT_FIRST_FRAME = r"""
+import glob, os, re, sys, time
+
+log_dir = sys.argv[1]
+start_ino = int(sys.argv[2])
+start_size = int(sys.argv[3])
+kind = sys.argv[4]
+target = sys.argv[5].lower()
+require_launching = sys.argv[6] == '1'
+timeout = float(sys.argv[7])
+
+window_re = re.compile(
+    r'first frame shown: window (?P<window_id>0x[0-9a-fA-F]+)(?: (?P<app_id>\S+))? '
+    r'pid=(?P<pid>\d+) (?P<rest>.+)$'
+)
+layer_re = re.compile(
+    r'first frame shown: layer (?P<namespace>\S+) '
+    r'pid=(?P<pid>\d+) (?P<rest>.+)$'
+)
+
+def matches(line):
+    if 'first frame shown:' not in line:
+        return False
+    if kind == 'window':
+        m = window_re.search(line)
+        if not m or (m.group('app_id') or '').lower() != target:
+            return False
+        if require_launching and 'after the shell said it is launching' not in m.group('rest'):
+            return False
+        return True
+    m = layer_re.search(line)
+    return bool(m and m.group('namespace').lower() == target)
+
+def read_range(path, offset):
+    with open(path, 'rb') as handle:
+        handle.seek(offset)
+        data = handle.read()
+        return data, handle.tell()
+
+def find_rotated(directory, ino):
+    if not ino:
+        return None
+    for candidate in sorted(glob.glob(os.path.join(directory, '@*'))):
+        try:
+            if os.stat(candidate).st_ino == ino:
+                return candidate
+        except OSError:
+            continue
+    return None
+
+current_path = os.path.join(log_dir, 'current')
+cur_ino = start_ino
+cur_offset = start_size
+checked_rotated = False
+buf = b''
+deadline = time.monotonic() + timeout
+
+while True:
+    chunks = []
+    try:
+        st = os.stat(current_path)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if st.st_ino != cur_ino:
+            if cur_ino and not checked_rotated:
+                rotated = find_rotated(log_dir, cur_ino)
+                if rotated is not None:
+                    try:
+                        tail_data, _ = read_range(rotated, cur_offset)
+                        if tail_data:
+                            chunks.append(tail_data)
+                    except OSError:
+                        pass
+                checked_rotated = True
+            cur_ino = st.st_ino
+            cur_offset = 0
+        if st.st_size < cur_offset:
+            cur_offset = 0
+        if st.st_size > cur_offset:
+            try:
+                data, cur_offset = read_range(current_path, cur_offset)
+                if data:
+                    chunks.append(data)
+            except OSError:
+                pass
+    for chunk in chunks:
+        buf += chunk
+        while b'\n' in buf:
+            raw_line, buf = buf.split(b'\n', 1)
+            line = raw_line.decode('utf-8', errors='replace').strip()
+            if matches(line):
+                print(line)
+                sys.exit(0)
+    if time.monotonic() >= deadline:
+        sys.stderr.write(f'timed out waiting for first frame shown ({kind} {target})\n')
+        sys.exit(1)
+    time.sleep(0.05)
+"""
+
+GUEST_SHELL_LAUNCH = r"""
 import json, socket, struct, sys
 
 control_path, launcher_path, desktop = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -159,14 +274,14 @@ with socket.socket(socket.AF_UNIX) as ctrl:
 with socket.socket(socket.AF_UNIX) as launch:
     launch.settimeout(15.0)
     launch.connect(launcher_path)
-    launch.sendall((json.dumps({'op': 'launch', 'desktop': desktop}) + '\\n').encode())
+    launch.sendall((json.dumps({'op': 'launch', 'desktop': desktop}) + '\n').encode())
     line = launch.makefile('rb').readline().decode()
     reply = json.loads(line)
     if not reply.get('ok'):
         raise RuntimeError(f'launch refused: {reply}')
 """
 
-GUEST_DIRECT_LAUNCH = """
+GUEST_DIRECT_LAUNCH = r"""
 import subprocess, sys, time
 
 program = sys.argv[1:]
@@ -181,44 +296,66 @@ subprocess.Popen(
 print(f'{started:.6f}')
 """
 
-GUEST_UNLOCK_STDIN = """
+GUEST_UNLOCK_STDIN = r"""
 import json, socket, sys
 
-password = sys.stdin.read().rstrip('\\r\\n')
+password = sys.stdin.read().rstrip('\r\n')
 with socket.socket(socket.AF_UNIX) as sock:
     sock.settimeout(10.0)
     sock.connect(sys.argv[1])
-    sock.sendall((json.dumps({'password': password}) + '\\n').encode())
+    sock.sendall((json.dumps({'password': password}) + '\n').encode())
     reply = json.loads(sock.makefile('rb').readline().decode())
 if not reply.get('ok'):
     raise SystemExit(f'unlock failed: {reply}')
 """
 
-GUEST_TEMP_UNLOCK = """
-import json, os, pwd, secrets, socket, subprocess, sys
+GUEST_TEMP_UNLOCK = r"""
+import os, pwd, secrets, signal, subprocess, sys
 
 uid = int(sys.argv[1])
 unlock_sock = sys.argv[2]
 shell_user = sys.argv[3]
-shadow_path = '/etc/shadow'
+unlock_script = sys.argv[4]
+shadow_path = sys.argv[5] if len(sys.argv) > 5 else '/etc/shadow'
+unlock_bin = sys.argv[6] if len(sys.argv) > 6 else '/usr/local/bin/crowbar-unlock'
+
 user = pwd.getpwuid(uid).pw_name
 original = open(shadow_path, 'rb').read()
 stat_info = os.stat(shadow_path)
 
+def on_signal(signum, _frame):
+    raise SystemExit(128 + signum)
+
+for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    signal.signal(sig, on_signal)
+
 def write_shadow(data):
     tmp = f'{shadow_path}.crowbar-timing-{os.getpid()}'
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat_info.st_mode & 0o7777)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        os.fchown(fd, stat_info.st_uid, stat_info.st_gid)
-        os.write(fd, data)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    os.replace(tmp, shadow_path)
+        try:
+            os.fchown(fd, stat_info.st_uid, stat_info.st_gid)
+        except PermissionError:
+            pass
+        os.fchmod(fd, stat_info.st_mode & 0o7777)
+        with os.fdopen(fd, 'wb') as handle:
+            fd = -1
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, shadow_path)
+    except BaseException:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 password = secrets.token_hex(24)
 pw_hash = subprocess.check_output(
-    ['/usr/local/bin/crowbar-unlock', 'hash', password],
+    [unlock_bin, 'hash', password],
     text=True,
 ).strip()
 
@@ -237,11 +374,16 @@ for line in lines:
 if not replaced:
     raise SystemExit(f'{user} not found in {shadow_path}')
 
+written = False
 try:
     write_shadow(''.join(updated).encode('utf-8'))
+    written = True
+    cmd = ['python3', '-c', unlock_script, unlock_sock]
+    if shell_user:
+        cmd = ['chpst', '-u', f'{shell_user}:{shell_user}', *cmd]
     proc = subprocess.run(
-        ['chpst', '-u', f'{shell_user}:{shell_user}', 'python3', '-c', sys.argv[4], unlock_sock],
-        input=password + '\\n',
+        cmd,
+        input=password + '\n',
         text=True,
         capture_output=True,
         check=False,
@@ -249,11 +391,14 @@ try:
     if proc.returncode != 0:
         raise SystemExit(proc.stderr or proc.stdout or f'unlock exited {proc.returncode}')
 finally:
-    write_shadow(original)
+    if written:
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            signal.signal(sig, signal.SIG_IGN)
+        write_shadow(original)
 """
 
-GUEST_LAUNCHER_OPEN = """
-import json, os, socket, subprocess, sys, time
+GUEST_LAUNCHER_OPEN = r"""
+import json, socket, subprocess, sys, time
 
 shell_control = sys.argv[1]
 stall_socket = sys.argv[2] if len(sys.argv) > 2 else ''
@@ -261,16 +406,15 @@ stall_hold_secs = float(sys.argv[3]) if len(sys.argv) > 3 else 4.0
 
 stall_pid = None
 if stall_socket:
-    holder = (
-        'import socket, sys, time\\n'
-        's = socket.socket(socket.AF_UNIX)\\n'
-        's.settimeout(5.0)\\n'
-        's.connect(sys.argv[1])\\n'
-        'sys.stdout.write("ready\\n")\\n'
-        'sys.stdout.flush()\\n'
-        'time.sleep(float(sys.argv[2]))\\n'
-        's.close()\\n'
-    )
+    holder = '\n'.join([
+        'import socket, sys, time',
+        's = socket.socket(socket.AF_UNIX)',
+        's.settimeout(5.0)',
+        's.connect(sys.argv[1])',
+        'print("ready", flush=True)',
+        'time.sleep(float(sys.argv[2]))',
+        's.close()',
+    ])
     proc = subprocess.Popen(
         ['python3', '-c', holder, stall_socket, str(stall_hold_secs)],
         start_new_session=True,
@@ -294,7 +438,7 @@ with socket.socket(socket.AF_UNIX) as ctrl:
 print(json.dumps({'t0': started, 'stall_pid': stall_pid}))
 """
 
-GUEST_LAUNCHER_TOGGLE = """
+GUEST_LAUNCHER_TOGGLE = r"""
 import socket, sys
 
 with socket.socket(socket.AF_UNIX) as ctrl:
@@ -303,19 +447,54 @@ with socket.socket(socket.AF_UNIX) as ctrl:
     ctrl.sendall(b'launcher')
 """
 
-GUEST_WAIT_PID_EXIT = """
-import os, sys, time
+GUEST_WAIT_PID_EXIT = r"""
+import os, signal, sys, time
 
 pid = int(sys.argv[1])
-deadline = time.monotonic() + float(sys.argv[2])
-while time.monotonic() < deadline:
+grace = float(sys.argv[2])
+
+def alive(target):
     try:
-        os.kill(pid, 0)
+        os.kill(target, 0)
+        return True
     except ProcessLookupError:
-        break
+        return False
     except PermissionError:
-        pass
-    time.sleep(0.1)
+        return True
+
+def managed_by_runsv(target):
+    try:
+        stat_text = open(f'/proc/{target}/stat', 'r', encoding='utf-8').read()
+        rest = stat_text.rsplit(')', 1)[1].split()
+        ppid = int(rest[1])
+        comm = open(f'/proc/{ppid}/comm', 'r', encoding='utf-8').read().strip()
+        return comm == 'runsv'
+    except OSError:
+        return False
+
+def wait_until_gone(target, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not alive(target):
+            return True
+        time.sleep(0.1)
+    return not alive(target)
+
+if wait_until_gone(pid, grace):
+    sys.exit(0)
+if managed_by_runsv(pid):
+    sys.exit(0)
+try:
+    os.kill(pid, signal.SIGTERM)
+except ProcessLookupError:
+    sys.exit(0)
+if wait_until_gone(pid, 2.0):
+    sys.exit(0)
+try:
+    os.kill(pid, signal.SIGKILL)
+except ProcessLookupError:
+    sys.exit(0)
+wait_until_gone(pid, 1.0)
 """
 
 
@@ -391,6 +570,28 @@ def resolve_app_names(raw):
     return names
 
 
+def resolve_modes(raw):
+    """Parse a comma-separated `--modes` list and validate non-empty known modes."""
+    modes = tuple(m.strip().lower() for m in raw.split(',') if m.strip())
+    if not modes:
+        raise ValueError(f"at least one mode must be named; choose from: {', '.join(ALL_MODES)}")
+    unknown = [m for m in modes if m not in ALL_MODES]
+    if unknown:
+        raise ValueError(f"unknown modes: {', '.join(unknown)}; choose from: {', '.join(ALL_MODES)}")
+    return modes
+
+
+def resolve_password(password_arg, password_stdin, environ=None, stdin_stream=None):
+    """Resolve the unlock password from stdin, CLI flag, or environment variable."""
+    env = os.environ if environ is None else environ
+    stream = sys.stdin if stdin_stream is None else stdin_stream
+    if password_stdin or password_arg == '-':
+        return stream.readline().rstrip('\r\n')
+    if password_arg is not None:
+        return password_arg
+    return env.get(UNLOCK_PASSWORD_ENV)
+
+
 def summarize_runs(runs):
     """Compute median, min, max, and full run list for a series of timed runs."""
     values = [run['ms'] for run in runs]
@@ -413,8 +614,9 @@ class SshTarget:
         self.work.mkdir(parents=True, exist_ok=True)
         self.port = port
         self.identity = identity
-        self.revision = git_revision()
-        self.dirty = git_dirty()
+        self.target_kind = 'ssh'
+        self.revision = None
+        self.dirty = None
 
     def ssh(self, command, check=True, timeout=120, user=None, input=None):
         destination = self.target
@@ -437,40 +639,49 @@ class SshTarget:
         return result
 
 
-def git_revision():
-    try:
-        return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=void_base.ROOT, text=True).strip()
-    except (OSError, subprocess.CalledProcessError):
-        return ''
+def compositor_log_cursor(session):
+    """Capture the current inode and byte offset of Fulcrum's active svlogd file."""
+    out = session.guest.ssh(
+        'python3 -c ' + shlex.quote(GUEST_LOG_CURSOR) + ' ' + shlex.quote(COMPOSITOR_LOG_DIR),
+        check=True,
+        timeout=15,
+    ).stdout
+    data = json.loads(out.strip().splitlines()[-1])
+    return int(data['ino']), int(data['size'])
 
 
-def git_dirty():
-    try:
-        return bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=void_base.ROOT))
-    except (OSError, subprocess.CalledProcessError):
-        return False
+def wait_first_frame(session, cursor, kind, target, require_launching=False, timeout=30.0):
+    """Watch Fulcrum's log inside the guest until a matching `first frame shown:` line arrives."""
+    ino, size = cursor
+    cmd = (
+        'python3 -c '
+        + shlex.quote(GUEST_WAIT_FIRST_FRAME)
+        + ' '
+        + ' '.join(
+            shlex.quote(str(arg))
+            for arg in (
+                COMPOSITOR_LOG_DIR,
+                ino,
+                size,
+                kind,
+                target,
+                '1' if require_launching else '0',
+                f'{timeout:.1f}',
+            )
+        )
+    )
+    result = session.guest.ssh(cmd, check=False, timeout=max(int(timeout) + 15, 20))
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip() or f'{kind} {target}'
+        raise TimeoutError(f'timed out waiting for first frame shown: {detail}')
+    line = result.stdout.strip().splitlines()[-1]
+    parsed = parse_first_frame_line(line)
+    if parsed is None:
+        raise RuntimeError(f'could not parse first frame line: {line!r}')
+    return parsed
 
 
-def compositor_log_lines(session):
-    """Return all lines currently in Fulcrum's svlogd log."""
-    out = session.guest.ssh(desktop_session.service_log('compositor'), check=False, timeout=20).stdout
-    return out.splitlines()
-
-
-def wait_first_frame(session, start_index, predicate, description, timeout=30.0):
-    """Poll Fulcrum's log from `start_index` until a matching `first frame shown:` line arrives."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        lines = compositor_log_lines(session)
-        for line in lines[start_index:]:
-            parsed = parse_first_frame_line(line)
-            if parsed is not None and predicate(parsed):
-                return parsed
-        time.sleep(0.1)
-    raise TimeoutError(f'timed out waiting for first frame shown: {description}')
-
-
-def unlock_session(session, password=None, temp_password=False):
+def unlock_session(session, password=None, temp_password=False, allow_default_lab_password=True):
     """Unlock the desktop if locked, using a supplied password or a temporary shadow hash."""
     session.ready()
     if not session.snapshot().get('locked'):
@@ -487,7 +698,14 @@ def unlock_session(session, password=None, temp_password=False):
             timeout=30,
         )
     else:
-        secret = 'crowbar' if password is None else password
+        if password is None:
+            if not allow_default_lab_password:
+                raise RuntimeError(
+                    f'desktop is locked; pass --password-stdin or set {UNLOCK_PASSWORD_ENV}'
+                )
+            secret = 'crowbar'
+        else:
+            secret = password
         session.guest.ssh(
             f'chpst -u {SHELL_USER}:{SHELL_USER} python3 -c '
             + shlex.quote(GUEST_UNLOCK_STDIN) + ' ' + shlex.quote(UNLOCK_SOCKET),
@@ -499,7 +717,7 @@ def unlock_session(session, password=None, temp_password=False):
 
 
 def close_window_and_wait(session, window_id, pid=None):
-    """Close `window_id` through Fulcrum's control channel and wait for it to leave."""
+    """Close `window_id` through Fulcrum's control channel and wait for its process to exit."""
     session.ask_framed(
         FULCRUM_CONTROL,
         {'op': 'close_window', 'id': window_id},
@@ -515,7 +733,7 @@ def close_window_and_wait(session, window_id, pid=None):
         session.guest.ssh(
             'python3 -c ' + shlex.quote(GUEST_WAIT_PID_EXIT) + f' {int(pid)} 3.0',
             check=False,
-            timeout=10,
+            timeout=15,
         )
 
 
@@ -538,7 +756,7 @@ def run_launcher_launch(session, app_spec, cold=False):
     app_id = app_spec['app_id']
     if cold:
         drop_page_cache(session)
-    start_index = len(compositor_log_lines(session))
+    cursor = compositor_log_cursor(session)
     session.run(
         f'chpst -u {SHELL_USER}:{SHELL_USER} python3 -c '
         + shlex.quote(GUEST_SHELL_LAUNCH)
@@ -548,13 +766,10 @@ def run_launcher_launch(session, app_spec, cold=False):
     )
     event = wait_first_frame(
         session,
-        start_index,
-        lambda item: (
-            item['kind'] == 'window'
-            and item['app_id'].lower() == app_id.lower()
-            and item['after_launching_ms'] is not None
-        ),
-        f'{app_id} via launcher',
+        cursor,
+        'window',
+        app_id,
+        require_launching=True,
         timeout=45.0,
     )
     try:
@@ -576,7 +791,7 @@ def run_direct_launch(session, app_spec):
     """Launch an app directly via `crowbar-launcher as-app` and measure from guest timestamp."""
     app_id = app_spec['app_id']
     person, _home = session.person()
-    start_index = len(compositor_log_lines(session))
+    cursor = compositor_log_cursor(session)
     out = session.run(
         f'chpst -u "{person}:$(id -Gn {person} | tr " " :)" python3 -c '
         + shlex.quote(GUEST_DIRECT_LAUNCH)
@@ -587,15 +802,14 @@ def run_direct_launch(session, app_spec):
     t0 = float(out.strip().splitlines()[-1])
     event = wait_first_frame(
         session,
-        start_index,
-        lambda item: (
-            item['kind'] == 'window'
-            and item['app_id'].lower() == app_id.lower()
-            and item['svlogd_epoch'] is not None
-        ),
-        f'{app_id} direct',
+        cursor,
+        'window',
+        app_id,
+        require_launching=False,
         timeout=45.0,
     )
+    if event['svlogd_epoch'] is None:
+        raise RuntimeError(f'missing svlogd timestamp on line: {event["line"]!r}')
     elapsed_ms = round((event['svlogd_epoch'] - t0) * 1000.0, 1)
     try:
         return {
@@ -613,7 +827,8 @@ def run_direct_launch(session, app_spec):
 
 def run_launcher_open(session, stalled=False):
     """Time opening the shell launcher via its control socket, idle or with a stalled launcher service."""
-    start_index = len(compositor_log_lines(session))
+    cursor = compositor_log_cursor(session)
+    open_count_before = session.count('SHELL launcher open=true', service='shell')
     close_count_before = session.count('SHELL launcher open=false', service='shell')
     args = [SHELL_CONTROL]
     if stalled:
@@ -628,18 +843,19 @@ def run_launcher_open(session, stalled=False):
     info = json.loads(out.strip().splitlines()[-1])
     t0 = float(info['t0'])
     stall_pid = info.get('stall_pid')
+    opened = False
     try:
         event = wait_first_frame(
             session,
-            start_index,
-            lambda item: (
-                item['kind'] == 'layer'
-                and item['namespace'] == LAUNCHER_LAYER_NAMESPACE
-                and item['svlogd_epoch'] is not None
-            ),
-            f'layer {LAUNCHER_LAYER_NAMESPACE}',
+            cursor,
+            'layer',
+            LAUNCHER_LAYER_NAMESPACE,
+            require_launching=False,
             timeout=20.0,
         )
+        opened = True
+        if event['svlogd_epoch'] is None:
+            raise RuntimeError(f'missing svlogd timestamp on line: {event["line"]!r}')
         elapsed_ms = round((event['svlogd_epoch'] - t0) * 1000.0, 1)
         return {
             'ms': elapsed_ms,
@@ -650,26 +866,34 @@ def run_launcher_open(session, stalled=False):
             'line': event['line'],
         }
     finally:
-        if stall_pid:
-            session.guest.ssh(f'kill {int(stall_pid)} 2>/dev/null || true', check=False, timeout=5)
-        session.guest.ssh(
-            f'chpst -u {SHELL_USER}:{SHELL_USER} python3 -c '
-            + shlex.quote(GUEST_LAUNCHER_TOGGLE) + ' ' + shlex.quote(SHELL_CONTROL),
-            check=False,
-            timeout=10,
-        )
-        session.wait(
-            'launcher closes',
-            lambda: session.count('SHELL launcher open=false', service='shell') > close_count_before,
-            timeout=10,
-        )
+        try:
+            if stall_pid:
+                session.guest.ssh(f'kill {int(stall_pid)} 2>/dev/null || true', check=False, timeout=5)
+            should_close = opened or session.count('SHELL launcher open=true', service='shell') > open_count_before
+            if should_close:
+                session.guest.ssh(
+                    f'chpst -u {SHELL_USER}:{SHELL_USER} python3 -c '
+                    + shlex.quote(GUEST_LAUNCHER_TOGGLE) + ' ' + shlex.quote(SHELL_CONTROL),
+                    check=False,
+                    timeout=10,
+                )
+                session.wait(
+                    'launcher closes',
+                    lambda: session.count('SHELL launcher open=false', service='shell') > close_count_before,
+                    timeout=10,
+                )
+        except Exception as cleanup_error:
+            session.log(f'launcher cleanup warning: {cleanup_error!r}')
+            if opened:
+                raise
 
 
 def measure_all(session, app_names, runs, modes=ALL_MODES, include_launcher_open=True, launcher_runs=None):
     """Run all requested app launch modes and launcher-open timings and return the report dict."""
     report = {
-        'revision': getattr(session.guest, 'revision', ''),
-        'dirty': getattr(session.guest, 'dirty', False),
+        'target': getattr(session.guest, 'target_kind', 'vm'),
+        'revision': getattr(session.guest, 'revision', None),
+        'dirty': getattr(session.guest, 'dirty', None),
         'runs': runs,
         'apps': {},
         'launcher_open': {},
@@ -780,12 +1004,20 @@ def build_parser():
     parser.add_argument(
         '--password',
         default=None,
-        help="person's password for unlocking a locked desktop (default: lab password on a VM)",
+        help=(
+            f"person's password for unlocking a locked desktop (prefer {UNLOCK_PASSWORD_ENV} "
+            "or --password-stdin to keep it off argv; pass '-' to read one line from stdin)"
+        ),
+    )
+    parser.add_argument(
+        '--password-stdin',
+        action='store_true',
+        help="read the person's unlock password from the first line of stdin",
     )
     parser.add_argument(
         '--temp-password',
         action='store_true',
-        help='unlock with a temporary /etc/shadow hash and restore the original entry immediately',
+        help='unlock a disposable VM with a temporary /etc/shadow hash and restore the original entry immediately',
     )
     return parser
 
@@ -797,14 +1029,20 @@ def main(argv=None):
         parser.error('--runs must be at least 1')
     if args.launcher_runs is not None and args.launcher_runs < 1:
         parser.error('--launcher-runs must be at least 1')
+    if args.temp_password and args.ssh:
+        parser.error(
+            f'--temp-password cannot be used with --ssh; supply --password-stdin or {UNLOCK_PASSWORD_ENV}'
+        )
     try:
         app_names = resolve_app_names(args.apps)
     except ValueError as error:
         parser.error(str(error))
-    modes = tuple(m.strip().lower() for m in args.modes.split(',') if m.strip())
-    unknown_modes = [m for m in modes if m not in ALL_MODES]
-    if unknown_modes:
-        parser.error(f"unknown modes: {', '.join(unknown_modes)}; choose from: {', '.join(ALL_MODES)}")
+    try:
+        modes = resolve_modes(args.modes)
+    except ValueError as error:
+        parser.error(str(error))
+
+    password = resolve_password(args.password, args.password_stdin)
 
     vm = None
     if args.ssh:
@@ -826,7 +1064,12 @@ def main(argv=None):
             guest.build_base(build_log, build=args.build)
             vm.start()
             vm.wait_ssh()
-        unlock_session(session, password=args.password, temp_password=args.temp_password)
+        unlock_session(
+            session,
+            password=password,
+            temp_password=args.temp_password,
+            allow_default_lab_password=vm is not None,
+        )
         report = measure_all(
             session,
             app_names,

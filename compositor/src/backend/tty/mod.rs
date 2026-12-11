@@ -245,7 +245,7 @@ impl Tty {
                         cursor.showing = None;
                     }
                     if std::mem::take(&mut monitor.flip_pending) {
-                        state.frame_shown(monitor.output);
+                        state.frame_cancelled(monitor.output);
                     }
                 }
                 if let Err(error) = self.session.borrow_mut().acknowledge_disable() {

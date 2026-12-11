@@ -1,9 +1,18 @@
 """Unit tests for `lab/void/launch_timing.py`."""
+from datetime import datetime, timezone
+import io
 import json
+import os
 from pathlib import Path
+import pwd
+import signal
+import socket
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -18,22 +27,28 @@ import launch_timing  # noqa: E402
 class FakeGuest:
     """In-memory guest adapter recording SSH calls and feeding scripted logs."""
 
-    def __init__(self, work):
+    def __init__(self, work, target_kind='vm', revision='deadbeef', dirty=False):
         self.work = Path(work)
-        self.revision = 'deadbeef'
-        self.dirty = False
+        self.target_kind = target_kind
+        self.revision = revision
+        self.dirty = dirty
         self.commands = []
         self.inputs = []
         self.compositor_lines = []
         self.locked = True
         self.lock_shown = True
         self.clients = []
+        self.shell_launcher_opens = 0
         self.shell_launcher_closes = 0
         self.next_window_num = 1
         self.base_epoch = 1765470000.0
+        self.fail_wait_first_frame = False
 
     def _ok(self, stdout=''):
         return subprocess.CompletedProcess(['ssh'], 0, stdout=stdout, stderr='')
+
+    def _err(self, stderr='error'):
+        return subprocess.CompletedProcess(['ssh'], 1, stdout='', stderr=stderr)
 
     def _append_window_frame(self, app_id, after_connect, after_commit, after_launching=None, offset_s=0.5):
         win_id = f'0x{self.next_window_num:x}'
@@ -64,8 +79,6 @@ class FakeGuest:
 
     @staticmethod
     def _format_stamp(epoch):
-        from datetime import datetime, timezone
-
         dt = datetime.fromtimestamp(epoch, tz=timezone.utc)
         frac = f'{dt.microsecond:06d}'[:5]
         return dt.strftime('%Y-%m-%d_%H:%M:%S') + '.' + frac
@@ -83,10 +96,16 @@ class FakeGuest:
             }))
         if 'session locked by=' in command:
             return self._ok('lock screen shown\n' if self.lock_shown else '')
+        if 'SHELL launcher open=true' in command and 'grep -c' in command:
+            return self._ok(f'{self.shell_launcher_opens}\n')
         if 'SHELL launcher open=false' in command and 'grep -c' in command:
             return self._ok(f'{self.shell_launcher_closes}\n')
-        if '/var/log/crowbar-compositor/' in command:
-            return self._ok('\n'.join(self.compositor_lines) + ('\n' if self.compositor_lines else ''))
+        if 'find_rotated' in command:
+            if self.fail_wait_first_frame:
+                return self._err('timed out waiting for first frame shown')
+            return self._ok(self.compositor_lines[-1] + '\n')
+        if "cursor = {'ino'" in command or 'st_ino' in command:
+            return self._ok(json.dumps({'ino': 101, 'size': len(self.compositor_lines)}) + '\n')
         if launch_timing.UNLOCK_SOCKET in command:
             self.locked = False
             return self._ok('')
@@ -114,12 +133,14 @@ class FakeGuest:
         if launch_timing.SHELL_CONTROL in command and 'stall_socket' in command:
             t0 = self.base_epoch
             stalled = launch_timing.LAUNCHER_SOCKET in command
-            self._append_layer_frame(
-                launch_timing.LAUNCHER_LAYER_NAMESPACE,
-                400.0,
-                110.0,
-                offset_s=2.150 if stalled else 0.265,
-            )
+            if not self.fail_wait_first_frame:
+                self.shell_launcher_opens += 1
+                self._append_layer_frame(
+                    launch_timing.LAUNCHER_LAYER_NAMESPACE,
+                    400.0,
+                    110.0,
+                    offset_s=2.150 if stalled else 0.265,
+                )
             self.base_epoch += 5.0
             return self._ok(json.dumps({'t0': t0, 'stall_pid': 4242 if stalled else None}) + '\n')
         if launch_timing.SHELL_CONTROL in command:
@@ -129,6 +150,17 @@ class FakeGuest:
 
 
 class LaunchTimingParseTests(unittest.TestCase):
+    def test_all_guest_scripts_compile_cleanly(self):
+        guest_scripts = {
+            name: value
+            for name, value in vars(launch_timing).items()
+            if name.startswith('GUEST_') and isinstance(value, str)
+        }
+        self.assertGreaterEqual(len(guest_scripts), 7)
+        for name, source in guest_scripts.items():
+            with self.subTest(script=name):
+                compile(source, name, 'exec')
+
     def test_parse_svlogd_timestamp_handles_ten_microsecond_and_iso_formats(self):
         stamp = launch_timing.parse_svlogd_timestamp('2026-12-10_18:41:47.12345 INFO crowbar_compositor: hi')
         self.assertAlmostEqual(stamp, 1796928107.12345, places=5)
@@ -200,7 +232,7 @@ class LaunchTimingParseTests(unittest.TestCase):
             )
         )
 
-    def test_resolve_app_names_and_summarize_runs(self):
+    def test_resolve_app_names_modes_password_and_summarize_runs(self):
         self.assertEqual(
             launch_timing.resolve_app_names('chromium, calc, calculator, terminal'),
             ['chromium', 'calculator', 'foot'],
@@ -210,6 +242,25 @@ class LaunchTimingParseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             launch_timing.resolve_app_names(' , ')
 
+        self.assertEqual(launch_timing.resolve_modes('launcher, cold'), ('launcher', 'cold'))
+        with self.assertRaises(ValueError):
+            launch_timing.resolve_modes('')
+        with self.assertRaises(ValueError):
+            launch_timing.resolve_modes('bogus')
+
+        self.assertEqual(
+            launch_timing.resolve_password(None, False, environ={launch_timing.UNLOCK_PASSWORD_ENV: 'from-env'}),
+            'from-env',
+        )
+        self.assertEqual(
+            launch_timing.resolve_password(None, True, environ={}, stdin_stream=io.StringIO('from-stdin\n')),
+            'from-stdin',
+        )
+        self.assertEqual(
+            launch_timing.resolve_password('-', False, environ={}, stdin_stream=io.StringIO('dash-stdin\n')),
+            'dash-stdin',
+        )
+
         summary = launch_timing.summarize_runs([{'ms': 100.0}, {'ms': 120.0}, {'ms': 140.0}, {'ms': 160.0}])
         self.assertEqual(summary['median_ms'], 130.0)
         self.assertEqual(summary['min_ms'], 100.0)
@@ -218,6 +269,185 @@ class LaunchTimingParseTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             launch_timing.summarize_runs([])
+
+
+class GuestHelperExecutionTests(unittest.TestCase):
+    def test_guest_launcher_open_runs_stalled_holder_against_real_unix_sockets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl_path = os.path.join(tmp, 'control.sock')
+            stall_path = os.path.join(tmp, 'launcher.sock')
+            received = []
+            accepted_stall = []
+
+            ctrl_srv = socket.socket(socket.AF_UNIX)
+            ctrl_srv.bind(ctrl_path)
+            ctrl_srv.listen(2)
+            stall_srv = socket.socket(socket.AF_UNIX)
+            stall_srv.bind(stall_path)
+            stall_srv.listen(2)
+
+            def accept_ctrl():
+                conn, _ = ctrl_srv.accept()
+                with conn:
+                    received.append(conn.recv(64))
+
+            def accept_stall():
+                conn, _ = stall_srv.accept()
+                accepted_stall.append(conn)
+
+            t1 = threading.Thread(target=accept_ctrl, daemon=True)
+            t2 = threading.Thread(target=accept_stall, daemon=True)
+            t1.start()
+            t2.start()
+
+            proc = subprocess.run(
+                [sys.executable, '-c', launch_timing.GUEST_LAUNCHER_OPEN, ctrl_path, stall_path, '2.0'],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            try:
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                payload = json.loads(proc.stdout.strip())
+                self.assertIsInstance(payload['t0'], float)
+                self.assertIsInstance(payload['stall_pid'], int)
+                t1.join(timeout=2)
+                t2.join(timeout=2)
+                self.assertEqual(received, [b'launcher'])
+                self.assertEqual(len(accepted_stall), 1)
+            finally:
+                if proc.returncode == 0:
+                    pid = json.loads(proc.stdout.strip()).get('stall_pid')
+                    if pid:
+                        try:
+                            os.kill(pid, signal.SIGTERM)
+                        except ProcessLookupError:
+                            pass
+                for conn in accepted_stall:
+                    conn.close()
+                ctrl_srv.close()
+                stall_srv.close()
+
+    def test_guest_wait_first_frame_follows_append_and_svlogd_rotation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            current = Path(tmp) / 'current'
+            old_line = (
+                '2026-12-10_18:41:40.00000 INFO crowbar_compositor: '
+                'first frame shown: window 0x1 chromium pid=10 10.0 ms after its client connected, '
+                '1.0 ms after its first commit, 20.0 ms after the shell said it is launching\n'
+            )
+            current.write_text(old_line, encoding='utf-8')
+            cursor_out = subprocess.check_output(
+                [sys.executable, '-c', launch_timing.GUEST_LOG_CURSOR, tmp],
+                text=True,
+            )
+            cursor = json.loads(cursor_out)
+
+            new_line = (
+                '2026-12-10_18:41:47.12345 INFO crowbar_compositor: '
+                'first frame shown: window 0x2 chromium pid=20 40.0 ms after its client connected, '
+                '5.0 ms after its first commit, 120.0 ms after the shell said it is launching\n'
+            )
+
+            def rotate_and_append():
+                time.sleep(0.1)
+                rotated = Path(tmp) / '@400000006900000000000000.s'
+                current.rename(rotated)
+                current.write_text(new_line, encoding='utf-8')
+
+            writer = threading.Thread(target=rotate_and_append, daemon=True)
+            writer.start()
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    '-c',
+                    launch_timing.GUEST_WAIT_FIRST_FRAME,
+                    tmp,
+                    str(cursor['ino']),
+                    str(cursor['size']),
+                    'window',
+                    'chromium',
+                    '1',
+                    '3.0',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            writer.join(timeout=2)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), new_line.strip())
+
+    def test_guest_temp_unlock_restores_shadow_on_failure_and_sigterm(self):
+        uid = os.getuid()
+        user = pwd.getpwuid(uid).pw_name
+        original_shadow = f'root:!:19000:0:99999:7:::\n{user}:ORIGINAL_HASH:19000:0:99999:7:::\n'
+
+        with tempfile.TemporaryDirectory() as tmp:
+            shadow = Path(tmp) / 'shadow'
+            shadow.write_text(original_shadow, encoding='utf-8')
+            os.chmod(shadow, 0o600)
+
+            fake_unlock = Path(tmp) / 'fake-unlock'
+            fake_unlock.write_text("#!/bin/sh\nprintf '%s\\n' '$6$salt$temp_hash'\n", encoding='utf-8')
+            os.chmod(fake_unlock, 0o755)
+
+            failing_client = 'import sys; sys.exit(1)'
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    '-c',
+                    launch_timing.GUEST_TEMP_UNLOCK,
+                    str(uid),
+                    '/nonexistent/sock',
+                    '',
+                    failing_client,
+                    str(shadow),
+                    str(fake_unlock),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(shadow.read_text(encoding='utf-8'), original_shadow)
+            self.assertEqual(stat.S_IMODE(shadow.stat().st_mode), 0o600)
+
+            marker = Path(tmp) / 'swapped'
+            sleeping_client = (
+                f'from pathlib import Path; import time; '
+                f'Path({str(marker)!r}).write_text("ready"); time.sleep(10)'
+            )
+            child = subprocess.Popen(
+                [
+                    sys.executable,
+                    '-c',
+                    launch_timing.GUEST_TEMP_UNLOCK,
+                    str(uid),
+                    '/nonexistent/sock',
+                    '',
+                    sleeping_client,
+                    str(shadow),
+                    str(fake_unlock),
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                deadline = time.monotonic() + 5.0
+                while not marker.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(marker.exists(), 'temp shadow should be active before SIGTERM')
+                self.assertIn('$6$salt$temp_hash', shadow.read_text(encoding='utf-8'))
+            finally:
+                child.terminate()
+                child.communicate(timeout=5)
+            self.assertEqual(shadow.read_text(encoding='utf-8'), original_shadow)
+            self.assertEqual(stat.S_IMODE(shadow.stat().st_mode), 0o600)
 
 
 class LaunchTimingSessionTests(unittest.TestCase):
@@ -233,6 +463,21 @@ class LaunchTimingSessionTests(unittest.TestCase):
             self.assertTrue(all('secret-test-value' not in cmd for cmd in fake.commands))
             self.assertIn('secret-test-value\n', fake.inputs)
 
+    def test_unlock_session_refuses_default_lab_password_when_disallowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeGuest(tmp, target_kind='ssh', revision=None, dirty=None)
+            session = desktop_session.DesktopSession(fake)
+            try:
+                with self.assertRaises(RuntimeError):
+                    launch_timing.unlock_session(
+                        session,
+                        password=None,
+                        temp_password=False,
+                        allow_default_lab_password=False,
+                    )
+            finally:
+                session.close()
+
     def test_unlock_session_temp_password_uses_shadow_restore_script(self):
         with tempfile.TemporaryDirectory() as tmp:
             fake = FakeGuest(tmp)
@@ -243,6 +488,20 @@ class LaunchTimingSessionTests(unittest.TestCase):
                 session.close()
             self.assertFalse(fake.locked)
             self.assertTrue(any('/etc/shadow' in cmd and 'finally:' in cmd for cmd in fake.commands))
+
+    def test_run_launcher_open_timeout_does_not_toggle_unopened_launcher(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeGuest(tmp)
+            fake.locked = False
+            fake.fail_wait_first_frame = True
+            session = desktop_session.DesktopSession(fake)
+            try:
+                with self.assertRaises(TimeoutError):
+                    launch_timing.run_launcher_open(session, stalled=True)
+            finally:
+                session.close()
+            self.assertTrue(any('kill 4242' in cmd for cmd in fake.commands))
+            self.assertEqual(fake.shell_launcher_closes, 0)
 
     def test_measure_all_runs_all_three_app_modes_and_launcher_open_idle_and_stalled(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -258,6 +517,7 @@ class LaunchTimingSessionTests(unittest.TestCase):
             finally:
                 session.close()
 
+            self.assertEqual(report['target'], 'vm')
             self.assertEqual(report['revision'], 'deadbeef')
             self.assertEqual(report['runs'], 2)
             self.assertEqual(set(report['apps'].keys()), {'chromium', 'calculator'})
@@ -283,11 +543,23 @@ class LaunchTimingSessionTests(unittest.TestCase):
             self.assertIn('chromium', summary)
             self.assertIn('launcher-open', summary)
 
-    def test_main_ssh_writes_launch_timing_json(self):
+    def test_main_ssh_writes_launch_timing_json_and_cli_rejects_bad_flags(self):
+        with self.assertRaises(SystemExit) as temp_ssh:
+            launch_timing.main(['--ssh', 'root@example.org', '--temp-password'])
+        self.assertEqual(temp_ssh.exception.code, 2)
+
+        with self.assertRaises(SystemExit) as empty_modes:
+            launch_timing.main(['--ssh', 'root@example.org', '--modes', ''])
+        self.assertEqual(empty_modes.exception.code, 2)
+
         with tempfile.TemporaryDirectory() as tmp:
             out_path = Path(tmp) / 'launch-timing.json'
-            fake = FakeGuest(tmp)
-            with mock.patch.object(launch_timing, 'SshTarget', return_value=fake):
+            fake = FakeGuest(tmp, target_kind='ssh', revision=None, dirty=None)
+            with mock.patch.object(launch_timing, 'SshTarget', return_value=fake), mock.patch.dict(
+                os.environ,
+                {launch_timing.UNLOCK_PASSWORD_ENV: 'env-pass'},
+                clear=False,
+            ):
                 code = launch_timing.main([
                     '--ssh',
                     'root@example.org',
@@ -301,6 +573,9 @@ class LaunchTimingSessionTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertTrue(out_path.exists())
             data = json.loads(out_path.read_text(encoding='utf-8'))
+            self.assertEqual(data['target'], 'ssh')
+            self.assertIsNone(data['revision'])
+            self.assertIsNone(data['dirty'])
             self.assertEqual(data['apps']['calculator']['launcher']['median_ms'], 610.0)
             self.assertEqual(data['launcher_open']['idle']['median_ms'], 265.0)
             self.assertEqual(data['launcher_open']['stalled']['median_ms'], 2150.0)

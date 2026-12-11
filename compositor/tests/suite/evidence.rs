@@ -1,7 +1,10 @@
 //! The line the compositor logs for the checks that run it: commits by
 //! window and layer, and frames drawn.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use crate::common;
 
@@ -11,7 +14,19 @@ use crowbar_compositor::{
     backend::{Backend, Drawn, headless::Headless},
 };
 use crowbar_probe::LayerRequest;
-use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::anchor::{LEFT, RIGHT, TOP};
+use fulcrum_wire::{
+    ObjectId,
+    protocol::{
+        wayland::wl_surface,
+        wlr_layer_shell_unstable_v1::{
+            zwlr_layer_shell_v1,
+            zwlr_layer_surface_v1::{
+                self,
+                anchor::{LEFT, RIGHT, TOP},
+            },
+        },
+    },
+};
 
 #[test]
 fn the_report_counts_commits_by_window_and_layer_and_the_frames_drawn() {
@@ -131,6 +146,18 @@ impl FlipBackend {
             let count = pending.len();
             for output in pending {
                 state.frame_shown(output);
+            }
+            count
+        })
+    }
+
+    fn cancel_all(&self, compositor: &Compositor) -> usize {
+        let inner = self.inner.clone();
+        compositor.with(move |state| {
+            let pending = std::mem::take(&mut inner.lock().unwrap().pending);
+            let count = pending.len();
+            for output in pending {
+                state.frame_cancelled(output);
             }
             count
         })
@@ -281,5 +308,182 @@ fn a_window_mapped_while_locked_is_logged_only_after_unlock_shows_it() {
         shown.iter().filter(|line| line.contains("com.crowbaros.Calc")).count(),
         1,
         "window should log once after unlock shows it: {shown:?}"
+    );
+}
+
+#[test]
+fn layer_first_counted_commit_starts_at_mapping_not_initial_bufferless_commit() {
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    let layer_shell = shell.bind(zwlr_layer_shell_v1::NAME, 4).unwrap();
+    let surface = shell.create_surface().unwrap();
+    let layer = shell.new_id(zwlr_layer_surface_v1::NAME);
+    shell
+        .request(
+            layer_shell,
+            zwlr_layer_shell_v1::Request::GetLayerSurface {
+                id: layer,
+                surface: ObjectId(surface),
+                output: None,
+                layer: zwlr_layer_shell_v1::layer::TOP,
+                namespace: "crowbaros-bar".into(),
+            },
+        )
+        .unwrap();
+    shell
+        .request(
+            layer.0,
+            zwlr_layer_surface_v1::Request::SetSize { width: 200, height: 44 },
+        )
+        .unwrap();
+    shell
+        .request(
+            layer.0,
+            zwlr_layer_surface_v1::Request::SetAnchor { anchor: TOP | LEFT },
+        )
+        .unwrap();
+    shell.request(surface, wl_surface::Request::Commit).unwrap();
+    shell.roundtrip().unwrap();
+    assert!(
+        shell.take_event(layer.0, "configure").is_some(),
+        "layer configure after initial commit"
+    );
+
+    std::thread::sleep(Duration::from_millis(60));
+
+    let buffer = shell.shm_buffer((200, 44), 0xff20_4060).unwrap();
+    shell.show(surface, Some(&buffer)).unwrap();
+    shell.roundtrip().unwrap();
+    compositor.wait_until_still();
+
+    let lines = compositor.with(|state| state.first_frames_shown());
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let line = &lines[0];
+    let after_connect: f64 = line
+        .split("pid=")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let after_commit: f64 = line
+        .split("after its client connected, ")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        after_connect - after_commit >= 50.0,
+        "first_counted_commit should be recorded at mapping commit, not initial bufferless commit: {line}"
+    );
+}
+
+#[test]
+fn cancelled_flip_does_not_log_first_frame_or_consume_launching() {
+    let backend = FlipBackend::default();
+    let installed = backend.clone();
+    let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
+        state.add_output("TEST-1", OUTPUT_SIZE, 60_000);
+        state.set_backend(installed);
+    });
+    compositor.with(|_| {});
+    assert_eq!(backend.flip_all(&compositor), 1);
+
+    let mut control = common::control::Control::connect(&compositor);
+    assert_eq!(control.ask(r#"{"op":"launching"}"#), r#"{"reply":"ok"}"#);
+
+    let mut client = compositor.app();
+    let window = client
+        .open_toplevel("Calc", "com.crowbaros.Calc", (200, 120), 0xff20_4060)
+        .unwrap();
+    assert!(backend.has_pending(&compositor));
+    assert_eq!(backend.cancel_all(&compositor), 1);
+    assert!(
+        compositor.with(|state| state.first_frames_shown()).is_empty(),
+        "cancelled flip must not log first frame shown"
+    );
+
+    client.redraw(&window, (200, 120), 0xff40_6080).unwrap();
+    assert_eq!(backend.flip_all(&compositor), 1);
+    let lines = compositor.with(|state| state.first_frames_shown());
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("after the shell said it is launching"),
+        "cancelled flip must not consume launching mark: {}",
+        lines[0]
+    );
+}
+
+#[test]
+fn destroyed_window_before_flip_logs_nothing_and_preserves_launching() {
+    let backend = FlipBackend::default();
+    let installed = backend.clone();
+    let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
+        state.add_output("TEST-1", OUTPUT_SIZE, 60_000);
+        state.set_backend(installed);
+    });
+    compositor.with(|_| {});
+    assert_eq!(backend.flip_all(&compositor), 1);
+
+    let mut control = common::control::Control::connect(&compositor);
+    assert_eq!(control.ask(r#"{"op":"launching"}"#), r#"{"reply":"ok"}"#);
+
+    let mut gone_client = compositor.app();
+    gone_client
+        .open_toplevel("Gone", "com.crowbaros.Gone", (200, 120), 0xff20_4060)
+        .unwrap();
+    assert!(backend.has_pending(&compositor));
+    drop(gone_client);
+    compositor.with(|_| {});
+
+    assert_eq!(backend.flip_all(&compositor), 1);
+    assert!(
+        compositor.with(|state| state.first_frames_shown()).is_empty(),
+        "a window whose client disconnected before flip must not log"
+    );
+    compositor.with(|_| {});
+    let _ = backend.flip_all(&compositor);
+
+    let mut next_client = compositor.app();
+    next_client
+        .open_toplevel("Calc", "com.crowbaros.Calc", (200, 120), 0xff40_6080)
+        .unwrap();
+    assert_eq!(backend.flip_all(&compositor), 1);
+    let lines = compositor.with(|state| state.first_frames_shown());
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("com.crowbaros.Calc"), "{lines:?}");
+    assert!(
+        lines[0].contains("after the shell said it is launching"),
+        "a destroyed window must not consume the launching mark: {}",
+        lines[0]
+    );
+}
+
+#[test]
+fn launching_mark_older_than_sixty_seconds_is_dropped_by_state() {
+    let compositor = Compositor::start();
+    let mut control = common::control::Control::connect(&compositor);
+    assert_eq!(control.ask(r#"{"op":"launching"}"#), r#"{"reply":"ok"}"#);
+    if !compositor.with(|state| state.backdate_launching(Duration::from_secs(61))) {
+        return;
+    }
+
+    let mut client = compositor.app();
+    client
+        .open_toplevel("Calc", "com.crowbaros.Calc", (200, 120), 0xff20_4060)
+        .unwrap();
+    compositor.wait_until_still();
+
+    let lines = compositor.with(|state| state.first_frames_shown());
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        !lines[0].contains("after the shell said it is launching"),
+        "stale launching mark (>60s) must be dropped: {}",
+        lines[0]
     );
 }

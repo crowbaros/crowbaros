@@ -158,6 +158,18 @@ impl State {
         }
     }
 
+    /// An output's in-flight flip was cancelled: its waiting feedback is
+    /// discarded rather than presented.
+    pub(crate) fn discard_output_presentation(&mut self, number: u64) {
+        let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
+            return;
+        };
+        let presenting = std::mem::take(&mut output.presenting);
+        for (client_id, feedback) in presenting {
+            self.discard_feedback(client_id, vec![feedback]);
+        }
+    }
+
     /// Answers waiting presentation feedback for surfaces drawn on an
     /// off-screen workspace without tying presentation to a physical display.
     pub(crate) fn present_offscreen(&mut self, surfaces: &[SurfaceId], shown: Shown, refresh_mhz: i32) {
