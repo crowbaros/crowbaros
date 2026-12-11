@@ -121,8 +121,8 @@ or shell names.
 Only the person’s pointer operates the frame. The Agent’s virtual pointer
 and the app’s accessibility tree stop at the client boundary. The person
 can use Super+M to minimize, Super+Up to maximize, Super+Down to restore,
-Super+Left or Right to snap and Super+W to close. The Agent can request
-closure through Lever’s existing window command.
+Super+Left or Right to snap and Super+W to close. Lever’s window commands
+let the Agent minimize, unminimize or close a window it can act on.
 
 The app keeps its own toolbar and answers the normal Wayland close request,
 including any prompt to save. Fulcrum handles the frame buttons, movement,

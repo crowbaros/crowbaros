@@ -448,9 +448,11 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
 - Base's Chromium, `/usr/local/bin/chromium`, is a wrapper
   ([`desktop/chromium-wrapper`](desktop/chromium-wrapper)) that every
   launcher entry for Chromium runs: native on Wayland, with no first-run
-  page and no prompt to be the default browser. It tells a Chromium a thread
-  starts from the person's by `CROWBAR_THREAD_ID`, which Lever sets on each
-  thread's harness and on everything it starts.
+  page and no prompt to be the default browser. New default profiles for
+  the person and each thread use Fulcrum’s titlebar. The wrapper leaves
+  existing profiles and caller-selected profiles alone.
+  The wrapper recognizes a thread by `CROWBAR_THREAD_ID`, which Lever sets
+  on each thread’s harness and on everything it starts.
   A thread's Chromium gets `--force-renderer-accessibility`, so each page's
   content is in its tree,
   and a profile of the thread's own at
