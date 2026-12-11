@@ -808,6 +808,20 @@ def pipewire_audio_ready(out):
             and "WirePlumber" in out)
 
 
+def pipewire_runs_realtime(out):
+    """Whether PipeWire and pipewire-pulse, as the person, each run a thread
+    under a realtime scheduling policy, and PipeWire has logged no RTKit
+    error since it started."""
+    lines = labelled(out)
+    processes = {rest.split()[0] for rest in lines.get("process", [])}
+    realtime = set()
+    for rest in lines.get("thread", []):
+        pid, policy, priority, *_ = rest.split() + ["", "", ""]
+        if policy in ("FF", "RR") and priority.isdigit() and int(priority) > 0:
+            realtime.add(pid)
+    return len(processes) >= 2 and processes <= realtime and only(lines, "rtkit-errors") == "0"
+
+
 def bluetooth_reachable(out):
     """Whether `bluetoothd` is supervised by runit and answers `org.bluez`
     over the system D-Bus (even with no physical Bluetooth adapter)."""
@@ -1715,6 +1729,14 @@ CHECKS = [
      + f"[ -S /run/user/{image.PERSON_UID}/pulse/native ] && echo 'pulse-socket yes' || echo 'pulse-socket no'; "
      f"su -s /bin/sh \"$u\" -c 'XDG_RUNTIME_DIR=/run/user/{image.PERSON_UID} wpctl status'",
      lambda out: pipewire_audio_ready(out)),
+    ("PipeWire takes realtime priority without RTKit",
+     PERSON_IN_GUEST
+     + "for p in $(pgrep -u \"$u\" -f '^/usr/bin/pipewire( |$)'); do "
+     "echo \"process $p\"; ps -L -o cls=,rtprio=,comm= -p \"$p\" | sed \"s/^/thread $p /\"; done; "
+     "p=$(sv status /var/service/crowbar-pipewire | sed -n 's|^run: [^ ]* (pid \\([0-9]*\\)).*|\\1|p'); "
+     "since=$(date -u -d \"$(ps -o lstart= -p \"$p\")\" +%Y-%m-%d_%H:%M:%S); "
+     "echo \"rtkit-errors $(awk -v s=\"$since\" '$1 >= s && /RTKit error/' /var/log/crowbar-pipewire/current | wc -l)\"",
+     lambda out: pipewire_runs_realtime(out)),
     ("bluetoothd is supervised and reachable over system D-Bus",
      wait_in_guest("dbus-send --system --print-reply --dest=org.bluez / "
                    "org.freedesktop.DBus.ObjectManager.GetManagedObjects >/dev/null 2>&1")

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import struct
 from pathlib import Path
 import subprocess
@@ -1954,6 +1955,70 @@ class SessionBusChecks(unittest.TestCase):
         self.assertEqual(self.login(me + 1), ['', ''])
         self.assertEqual(self.login(me, DBUS_SESSION_BUS_ADDRESS='unix:path=/tmp/mine'),
                          [f'/run/user/{me}', 'unix:path=/tmp/mine'])
+
+
+class PipeWireRealtime(unittest.TestCase):
+    """PipeWire starts with limits that let it take realtime priority
+    itself, with no RTKit, and the boot checks see it do so."""
+    NAME = 'PipeWire takes realtime priority without RTKit'
+
+    def started(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bin_dir = tmp / 'bin'
+        bin_dir.mkdir()
+        record = tmp / 'argv'
+        stubs = {
+            'getent': 'echo "alex:x:1003:1003::/home/alex:/bin/bash"',
+            'id': 'echo "alex audio"',
+            'install': 'true',
+            'sleep': 'true',
+            'prlimit': f'printf "%s\\n" prlimit "$@" > {shlex.quote(str(record))}',
+            'chpst': f'printf "%s\\n" chpst "$@" > {shlex.quote(str(record))}',
+        }
+        for name, body in stubs.items():
+            stub = bin_dir / name
+            stub.write_text(f'#!/bin/sh\n{body}\n')
+            stub.chmod(0o755)
+        run = subprocess.run(['/bin/sh', str(rootfs.HERE / 'desktop/pipewire-run')],
+                             env={'PATH': f'{bin_dir}:/usr/bin:/bin'}, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        return record.read_text().splitlines()
+
+    def test_pipewire_starts_under_raised_realtime_and_nice_limits(self):
+        argv = self.started()
+        self.assertEqual(argv[:4], ['prlimit', '--rtprio=95', '--nice=39', '--'])
+        self.assertEqual(argv[4:7], ['chpst', '-u', 'alex:alex:audio'])
+        self.assertEqual(argv[-1], '/usr/bin/pipewire')
+
+    def test_prlimit_takes_the_options_the_run_script_gives_it(self):
+        if not shutil.which('prlimit'):
+            self.skipTest('prlimit is not installed')
+        run = subprocess.run(['prlimit', '--rtprio=0', '--nice=0', '--', 'sh', '-c', 'echo "$@"', 'sh',
+                              '-u', 'alex'], text=True, capture_output=True)
+        self.assertEqual((run.returncode, run.stdout), (0, '-u alex\n'), run.stderr)
+
+    GOOD = ('process 700\nthread 700  TS      - pipewire\nthread 700  FF     88 data-loop.0\n'
+            'process 760\nthread 760  TS      - pipewire\nthread 760  FF     88 data-loop.0\n'
+            'rtkit-errors 0\n')
+
+    def test_the_check_passes_when_both_processes_run_a_realtime_thread_and_rtkit_is_quiet(self):
+        self.assertTrue(boot_checks.pipewire_runs_realtime(self.GOOD))
+
+    def test_the_check_fails_otherwise(self):
+        for out in (self.GOOD.replace('thread 760  FF     88', 'thread 760  TS      -'),
+                    self.GOOD.replace('rtkit-errors 0', 'rtkit-errors 3'),
+                    self.GOOD.replace('rtkit-errors 0\n', ''),
+                    self.GOOD.split('process 760')[0] + 'rtkit-errors 0\n',
+                    ''):
+            with self.subTest(out=out):
+                self.assertFalse(boot_checks.pipewire_runs_realtime(out))
+
+    def test_the_check_runs_after_the_audio_graph_is_up_and_its_shell_parses(self):
+        names = [name for name, *_ in boot_checks.CHECKS]
+        audio = names.index('PipeWire and WirePlumber serve a working audio graph for the person')
+        self.assertEqual(names.index(self.NAME), audio + 1)
+        command = dict((name, command) for name, command, *_ in boot_checks.CHECKS)[self.NAME]
+        self.assertEqual(subprocess.run(['sh', '-n', '-c', command]).returncode, 0)
 
 
 class PersonEntriesCheck(unittest.TestCase):

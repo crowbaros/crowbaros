@@ -13,7 +13,8 @@ while { [ ! -S /run/dbus/system_bus_socket ] || [ ! -S "$BUS" ]; } && [ "$i" -lt
   sleep 0.1
   i=$((i + 1))
 done
-exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':')" \
+exec prlimit --rtprio=95 --nice=39 -- \
+  chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':')" \
   /usr/bin/env -i \
   HOME="$PERSON_HOME" \
   USER="$PERSON" \
