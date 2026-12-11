@@ -593,6 +593,16 @@ impl FulcrumWaylandManager {
         }
     }
 
+    /// The desktop context as Fulcrum last told it on Lever's persistent
+    /// manager connection, without asking Fulcrum again. `None` while there is
+    /// no connection, no `crowbar_agent_context_v1`, or no first snapshot yet.
+    pub(crate) fn cached_snapshot(&self) -> Option<DesktopContext> {
+        self.conn
+            .as_ref()
+            .filter(|c| c.context_id.is_some() && c.context.received_done)
+            .map(|c| c.context.to_desktop_context())
+    }
+
     /// Fetches a fresh desktop context snapshot over `crowbar_agent_context_v1`
     /// on Lever's persistent manager connection.
     pub fn fetch_snapshot(&mut self, timeout: Duration) -> Option<DesktopContext> {
@@ -629,6 +639,9 @@ impl FulcrumWaylandManager {
 
     /// Tells Fulcrum a thread's turn ended so turn-scoped (`once`) use shares
     /// and active window ownership for that thread are released immediately.
+    /// Returns once the request is written, without waiting for Fulcrum to
+    /// answer: Fulcrum takes Lever's requests in order, so nothing Lever asks
+    /// later reaches it before the turn has ended there.
     pub(crate) fn end_turn(&mut self, thread_id: &str, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         let Ok(conn) = self.ensure_connected(deadline) else {
@@ -648,14 +661,7 @@ impl FulcrumWaylandManager {
             self.drop_connection();
             return false;
         }
-        match Self::sync_manager_conn(conn, deadline) {
-            Ok(()) => true,
-            Err(SocketCreateError::Transport(_)) => {
-                self.drop_connection();
-                false
-            }
-            Err(SocketCreateError::Refused(_)) => false,
-        }
+        true
     }
 
     /// Revokes all Fulcrum shares for `thread_id`. Fail-closed: if Fulcrum does

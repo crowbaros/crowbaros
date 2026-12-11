@@ -2,6 +2,7 @@
 
 use crate::common;
 
+use common::fake_fulcrum::{FakeFulcrum, FakeWindow};
 use common::*;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -715,6 +716,99 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
     let prec = resume(&mut person, &ptid);
     assert!(prec["turns"][0].get("context").is_none());
 
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn a_drawer_send_while_fulcrum_stalls_holds_no_other_thread_and_carries_what_fulcrum_pushed() {
+    let dir = TempDir::new();
+    let uid = my_uid();
+    let fulcrum = FakeFulcrum::start(
+        &dir.0,
+        vec![FakeWindow {
+            id: "0x1".into(),
+            app_id: "foot".into(),
+            title: "build".into(),
+            workspace: 1,
+        }],
+    );
+    let mut steps = Vec::new();
+    for n in 0..30 {
+        steps.push(json!({ "kind": "pause_ms", "ms": 50 }));
+        steps.push(json!({ "kind": "text", "text": format!("{n} ") }));
+    }
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "turns": [
+                { "match": "long", "steps": steps },
+                { "match": "", "steps": [{ "kind": "text", "text": "seen" }] }
+            ]
+        }),
+    );
+    let mut extra = stub_extra(&script, &[]);
+    extra.extend([
+        "--fulcrum-wayland-socket".into(),
+        fulcrum.socket.to_str().unwrap().into(),
+    ]);
+    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut surface = handshake(&lever.surface);
+    let mut person = handshake(&lever.person);
+
+    let (drawer_tid, first) = send(&mut surface, None, "what is open?");
+    let evs = turn_events(&mut surface, &drawer_tid, first);
+    assert!(evs.iter().any(|ev| ev["event"] == "turn-context"), "{evs:?}");
+    let (other_tid, warm) = send(&mut person, None, "warm up");
+    turn_events(&mut person, &other_tid, warm);
+
+    fulcrum.open_window("0x2", "org.gnome.TextEditor", "notes", 1);
+    std::thread::sleep(Duration::from_millis(300));
+    fulcrum.set_stall_manager(true);
+
+    let (_, long_turn) = send(&mut person, Some(&other_tid), "long");
+    let mut arrivals = Vec::new();
+    let mut drawer_reply_took = None;
+    let mut drawer_turn = None;
+    loop {
+        let frame = read_frame(&mut person).unwrap();
+        if frame["thread"] != other_tid.as_str() || frame["turn"] != long_turn {
+            continue;
+        }
+        if frame["event"] == "text" {
+            arrivals.push(Instant::now());
+            if arrivals.len() == 5 {
+                let asked = Instant::now();
+                let (_, turn) = send(&mut surface, Some(&drawer_tid), "and now?");
+                drawer_reply_took = Some(asked.elapsed());
+                drawer_turn = Some(turn);
+            }
+        }
+        if frame["event"] == "done" {
+            break;
+        }
+    }
+    let drawer_reply_took = drawer_reply_took.expect("the drawer sent mid-stream");
+    assert!(
+        drawer_reply_took < Duration::from_millis(500),
+        "the drawer's send waited on Fulcrum: {drawer_reply_took:?}"
+    );
+    let longest_gap = arrivals.windows(2).map(|w| w[1] - w[0]).max().unwrap();
+    assert!(
+        longest_gap < Duration::from_millis(600),
+        "the other thread stopped streaming while Fulcrum stalled: {longest_gap:?}"
+    );
+    assert_eq!(arrivals.len(), 30);
+
+    let evs = turn_events(&mut surface, &drawer_tid, drawer_turn.unwrap());
+    let ctx = evs
+        .iter()
+        .find(|ev| ev["event"] == "turn-context")
+        .unwrap_or_else(|| panic!("the drawer's turn carried no desktop context: {evs:?}"));
+    assert!(ctx["context"].to_string().contains("notes"), "{ctx}");
+    assert_eq!(text_of(&evs), "seen");
+
+    fulcrum.set_stall_manager(false);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }

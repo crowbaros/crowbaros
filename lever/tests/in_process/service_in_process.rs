@@ -1519,6 +1519,9 @@ fn emit_fake_context_snapshot(
 struct FakeFulcrum {
     sock: PathBuf,
     snapshot: std::sync::Arc<std::sync::Mutex<serde_json::Value>>,
+    version: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pushed: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    watched: std::sync::Arc<std::sync::atomic::AtomicBool>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -1537,7 +1540,7 @@ impl FakeFulcrum {
         use std::os::unix::net::UnixListener;
         use std::sync::{
             Arc, Mutex,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicBool, AtomicU64, Ordering},
         };
 
         let _ = std::fs::remove_file(&sock);
@@ -1546,8 +1549,14 @@ impl FakeFulcrum {
         let threads_dir = sock.parent().unwrap().join("fake-threads");
         std::fs::create_dir_all(&threads_dir).expect("create fake threads dir");
         let snapshot = Arc::new(Mutex::new(initial));
+        let version = Arc::new(AtomicU64::new(0));
+        let pushed = Arc::new(AtomicU64::new(0));
+        let watched = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let snap_ref = Arc::clone(&snapshot);
+        let version_ref = Arc::clone(&version);
+        let pushed_ref = Arc::clone(&pushed);
+        let watched_ref = Arc::clone(&watched);
         let stop_ref = Arc::clone(&stop);
         let thread = std::thread::spawn(move || {
             let mut next_sock = 0u32;
@@ -1562,7 +1571,28 @@ impl FakeFulcrum {
                         let mut context_id = 0u32;
                         let mut prev_displays = std::collections::HashSet::new();
                         let mut prev_windows = std::collections::HashSet::new();
-                        while let Some(msg) = fake_wl_next(&mut conn, &stop_ref) {
+                        loop {
+                            let next = {
+                                let mut push_changes = |conn: &mut Connection| {
+                                    let wanted = version_ref.load(Ordering::SeqCst);
+                                    if context_id == 0 || pushed_ref.load(Ordering::SeqCst) == wanted {
+                                        return;
+                                    }
+                                    let snap = snap_ref.lock().unwrap().clone();
+                                    emit_fake_context_snapshot(
+                                        conn,
+                                        context_id,
+                                        &snap,
+                                        &mut prev_displays,
+                                        &mut prev_windows,
+                                    );
+                                    pushed_ref.store(wanted, Ordering::SeqCst);
+                                };
+                                fake_wl_next_idle(&mut conn, &stop_ref, &mut push_changes)
+                            };
+                            let Some(msg) = next else {
+                                break;
+                            };
                             let mut reader = ArgReader::new(&msg.body, conn.fds());
                             let obj = msg.header.object;
                             if obj == 1 {
@@ -1606,6 +1636,7 @@ impl FakeFulcrum {
                                         manager_id = id.id;
                                     } else if id.interface == crowbar_agent_context_v1::NAME {
                                         context_id = id.id;
+                                        let wanted = version_ref.load(Ordering::SeqCst);
                                         let snap = snap_ref.lock().unwrap().clone();
                                         emit_fake_context_snapshot(
                                             &mut conn,
@@ -1614,6 +1645,8 @@ impl FakeFulcrum {
                                             &mut prev_displays,
                                             &mut prev_windows,
                                         );
+                                        pushed_ref.store(wanted, Ordering::SeqCst);
+                                        watched_ref.store(true, Ordering::SeqCst);
                                     }
                                 }
                             } else if obj == manager_id {
@@ -1636,6 +1669,7 @@ impl FakeFulcrum {
                                 && let Ok(crowbar_agent_context_v1::Request::Refresh) =
                                     crowbar_agent_context_v1::Request::decode(msg.header.opcode, &mut reader)
                             {
+                                let wanted = version_ref.load(Ordering::SeqCst);
                                 let snap = snap_ref.lock().unwrap().clone();
                                 emit_fake_context_snapshot(
                                     &mut conn,
@@ -1644,8 +1678,10 @@ impl FakeFulcrum {
                                     &mut prev_displays,
                                     &mut prev_windows,
                                 );
+                                pushed_ref.store(wanted, Ordering::SeqCst);
                             }
                         }
+                        watched_ref.store(false, Ordering::SeqCst);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(2));
@@ -1657,13 +1693,28 @@ impl FakeFulcrum {
         Self {
             sock,
             snapshot,
+            version,
+            pushed,
+            watched,
             stop,
             thread: Some(thread),
         }
     }
 
+    /// Changes the desktop and, while Lever watches it, waits until the
+    /// change is pushed to Lever, as Fulcrum pushes each change it makes.
     fn set(&self, next: serde_json::Value) {
+        use std::sync::atomic::Ordering;
         *self.snapshot.lock().unwrap() = next;
+        let wanted = self.version.fetch_add(1, Ordering::SeqCst) + 1;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while self.watched.load(Ordering::SeqCst) && self.pushed.load(Ordering::SeqCst) < wanted {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the fake Fulcrum never pushed the change"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -3311,31 +3362,6 @@ fn fake_wl_send(conn: &mut fulcrum_wire::Connection, object: u32, msg: impl fulc
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-}
-
-fn fake_wl_next(
-    conn: &mut fulcrum_wire::Connection,
-    stop: &std::sync::atomic::AtomicBool,
-) -> Option<fulcrum_wire::Incoming> {
-    use std::os::fd::AsRawFd;
-    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-        if let Ok(Some(msg)) = conn.next_message() {
-            return Some(msg);
-        }
-        match conn.fill() {
-            Ok(0) => {
-                let mut pfd = [libc::pollfd {
-                    fd: conn.stream().as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                }];
-                let _ = crowbar_lever::sys::poll(&mut pfd, 5);
-            }
-            Ok(_) => {}
-            Err(_) => return None,
-        }
-    }
-    None
 }
 
 fn deterministic_bgra_pixels(w: u32, h: u32, seed: &str) -> Vec<u8> {

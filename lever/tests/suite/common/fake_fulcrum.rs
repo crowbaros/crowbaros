@@ -48,6 +48,9 @@ pub(crate) struct FakeFulcrumState {
     pub stall_thread_handshake: bool,
     /// Count of thread socket connections that received `wl_display.sync` while stalled.
     pub stalled_handshakes: usize,
+    /// When true, Lever's manager connection is neither read nor answered,
+    /// as when Fulcrum hangs, and no change is pushed on it.
+    pub stall_manager: bool,
     /// When true, thread sockets are bound with backlog=1 and `serve_thread_socket`
     /// stops calling `accept()` while `pause_thread_accept` is set.
     pub small_thread_backlog: bool,
@@ -108,6 +111,7 @@ impl FakeFulcrum {
             draw_waits_destroyed: 0,
             stall_thread_handshake: false,
             stalled_handshakes: 0,
+            stall_manager: false,
             small_thread_backlog: false,
             fill_new_thread_queues: false,
             pause_thread_accept: false,
@@ -205,6 +209,10 @@ impl FakeFulcrum {
         wait_until("stalled thread handshake", || {
             self.state.lock().unwrap().stalled_handshakes >= 1
         });
+    }
+
+    pub(crate) fn set_stall_manager(&self, stall: bool) {
+        self.state.lock().unwrap().stall_manager = stall;
     }
 
     pub(crate) fn set_small_thread_backlog(&self, enabled: bool) {
@@ -368,6 +376,10 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
     let mut filled_queues: Vec<std::os::fd::OwnedFd> = Vec::new();
 
     while !state.lock().unwrap().stop {
+        if state.lock().unwrap().stall_manager {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
         match conn.fill() {
             Ok(_) => {}
             Err(ConnectionError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
