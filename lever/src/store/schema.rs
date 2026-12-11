@@ -58,6 +58,12 @@ pub(super) fn refuse_newer(path: &Path) -> Result<(), String> {
 
 pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(), String> {
     let prev_schema_version = stored_version(conn);
+    if let Some(stored) = prev_schema_version.filter(|&v| v > SCHEMA_VERSION) {
+        return Err(format!(
+            "database {} has schema version {stored}, newer than this Lever's {SCHEMA_VERSION}; it was written by a newer Lever",
+            path.display()
+        ));
+    }
 
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;\n\

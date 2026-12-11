@@ -941,10 +941,10 @@ impl Service {
             let tail = slot.harness.off_protocol();
             let inst_id = slot.instance_id;
             slot.harness.kill_tree(&keep);
-            off_protocol = tail.and_then(OffProtocolTail::collect);
             if let Some(tid) = key.thread_id() {
                 self.cgroups.kill_thread_group(tid, &keep);
             }
+            off_protocol = tail.and_then(OffProtocolTail::collect);
             let who = self.harness_label(key, Some(&inst_id), pid);
             let mut what = match fault {
                 Some(fault) => format!("{who} was stopped: it {fault}"),

@@ -403,8 +403,7 @@ ACP today:
   of what a harness writes on standard error, and of the lines on its standard
   output that are not a message. When a thread's harness exits on its own, or
   Lever stops it for breaking its protocol, that is shown in the thread as a
-  note; Lever's log has only how many
-  bytes it wrote.
+  note. Lever's log has only how many bytes it wrote.
 - **How a turn ends.** `end_turn` is `done`. `cancelled`, or the JSON-RPC
   error for a cancelled request (`-32800`), is `stopped`. Any other stop
   reason, and any other error, is `failed`, whether or not a stop was asked

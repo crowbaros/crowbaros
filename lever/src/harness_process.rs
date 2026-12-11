@@ -244,10 +244,7 @@ impl HarnessProcess {
             match message {
                 Some((true, _)) => {}
                 Some((false, Ok(value))) => on_message(value),
-                _ => {
-                    keep_said(&self.said, &line);
-                    keep_said(&self.said, b"\n");
-                }
+                _ => keep_said(&self.said, &[line.as_slice(), b"\n"].concat()),
             }
         }
         self.scanned = self.read_buf.len();
@@ -257,6 +254,9 @@ impl HarnessProcess {
     /// `keep_pids`, and reaps what exits, for up to a second.
     pub(crate) fn kill_tree(mut self, keep_pids: &[u32]) {
         self.stdin.take();
+        if !self.read_buf.is_empty() {
+            keep_said(&self.said, &self.read_buf);
+        }
         let pid = self.child.id();
         sys::kill_all_of_harness(pid, self.started, keep_pids);
         if !self.exited {
@@ -341,6 +341,20 @@ mod tests {
         assert_eq!(said.bytes, 100_009);
         assert!(said.tail.len() <= crate::harness::SAID_TAIL, "{}", said.tail.len());
         assert!(said.tail.ends_with("the end"), "{}", said.tail);
+    }
+
+    #[test]
+    fn a_last_line_a_child_holds_open_is_kept_when_the_harness_is_ended() {
+        let mut process = harness("printf 'half a line'; sleep 30");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while process.read_buf.is_empty() {
+            assert!(Instant::now() < deadline, "the harness wrote nothing");
+            process.read_messages(|_| {});
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let tail = process.off_protocol();
+        process.kill_tree(&[]);
+        assert_eq!(tail.collect().unwrap().tail, "half a line");
     }
 
     #[test]
