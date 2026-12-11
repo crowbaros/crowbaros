@@ -2187,6 +2187,141 @@ class FulcrumRealtime(unittest.TestCase):
                 self.assertFalse(boot_checks.fulcrum_runs_realtime(bad.stdout))
 
 
+class DesktopOomProtection(unittest.TestCase):
+    """Fulcrum and the shell lower oom_score_adj to -900 as root before
+    dropping privileges, while Lever and the launcher service stay at 0."""
+    NAME = "the kernel's OOM killer spares Fulcrum and the shell"
+    GOOD = "compositor -900\nshell -900\nlever 0\nlauncher 0\n"
+
+    def run_script_recording_oom(self, script_name, exec_stub_name):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bin_dir = tmp / 'bin'
+        bin_dir.mkdir()
+        oom_file = tmp / 'oom_score_adj'
+        oom_file.write_text('0\n')
+        seen_at_exec = tmp / 'seen'
+        text = (rootfs.HERE / 'desktop' / script_name).read_text()
+        self.assertIn('/proc/self/oom_score_adj', text)
+        write_lines = [line.strip() for line in text.splitlines() if '/proc/self/oom_score_adj' in line]
+        self.assertEqual(len(write_lines), 1)
+        self.assertFalse(write_lines[0].startswith('('))
+        patched = tmp / script_name
+        patched.write_text(text.replace('/proc/self/oom_score_adj', str(oom_file)))
+        capture_cmd = f'cat {shlex.quote(str(oom_file))} > {shlex.quote(str(seen_at_exec))}'
+        stubs = {
+            'getent': 'echo "alex:x:1003:1003::/home/alex:/bin/bash"',
+            'install': 'true',
+            'chown': 'true',
+            'openvt': capture_cmd if exec_stub_name == 'openvt' else 'true',
+            'chrt': 'true',
+            'chpst': capture_cmd if exec_stub_name == 'chpst' else 'true',
+        }
+        for name, body in stubs.items():
+            stub = bin_dir / name
+            stub.write_text(f'#!/bin/sh\n{body}\n')
+            stub.chmod(0o755)
+        wrapper = (
+            'test() { if [ "$1" = -S ] && [ "$2" = /run/seatd.sock ]; then return 0; fi; '
+            'command test "$@"; }; . "$1"'
+        )
+        run = subprocess.run(['/bin/sh', '-c', wrapper, 'sh', str(patched)],
+                             env={'PATH': f'{bin_dir}:/usr/bin:/bin'}, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        return seen_at_exec.read_text()
+
+    def test_compositor_and_shell_write_oom_score_adj_before_dropping_privileges(self):
+        self.assertEqual(self.run_script_recording_oom('compositor-run', 'openvt'), '-900\n')
+        self.assertEqual(self.run_script_recording_oom('shell-run', 'chpst'), '-900\n')
+
+    def test_launcher_and_lever_leave_oom_score_adj_untouched(self):
+        for name in ('launcher-run', 'lever-run'):
+            with self.subTest(script=name):
+                self.assertNotIn('oom_score_adj', (rootfs.HERE / 'desktop' / name).read_text())
+
+    def test_the_check_passes_when_only_fulcrum_and_shell_are_protected(self):
+        self.assertTrue(boot_checks.desktop_oom_scores(self.GOOD))
+
+    def test_the_check_fails_otherwise(self):
+        for out in (
+            self.GOOD.replace('compositor -900', 'compositor 0'),
+            self.GOOD.replace('compositor -900', 'compositor -1000'),
+            self.GOOD.replace('compositor -900', 'compositor bad-pid()'),
+            self.GOOD.replace('compositor -900', 'compositor '),
+            self.GOOD.replace('shell -900', 'shell 0'),
+            self.GOOD.replace('shell -900', 'shell -1000'),
+            self.GOOD.replace('lever 0', 'lever -900'),
+            self.GOOD.replace('lever 0', 'lever 100'),
+            self.GOOD.replace('launcher 0', 'launcher -900'),
+            self.GOOD.replace('launcher 0', 'launcher '),
+            self.GOOD.removeprefix('compositor -900\n'),
+            self.GOOD.replace('shell -900\n', ''),
+            self.GOOD.replace('lever 0\n', ''),
+            self.GOOD.replace('launcher 0\n', ''),
+            self.GOOD + 'compositor -900\n',
+            self.GOOD + 'extra 0\n',
+            '',
+        ):
+            with self.subTest(out=out):
+                self.assertFalse(boot_checks.desktop_oom_scores(out))
+
+    def test_the_check_runs_after_compositor_restart_and_reads_each_services_oom_score_adj(self):
+        names = [name for name, *_ in boot_checks.CHECKS]
+        pos = names.index(self.NAME)
+        self.assertGreater(pos, names.index("the compositor's service restarts"))
+        self.assertGreater(pos, names.index("the desktop's services stay up"))
+        command = dict((name, command) for name, command, *_ in boot_checks.CHECKS)[self.NAME]
+        self.assertEqual(subprocess.run(['sh', '-n', '-c', command]).returncode, 0)
+
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bin_dir = tmp / 'bin'
+        bin_dir.mkdir()
+        proc_dir = tmp / 'proc'
+        for pid, score in (('1669', '-900'), ('2001', '-900'), ('2002', '0'), ('2003', '0')):
+            (proc_dir / pid).mkdir(parents=True)
+            (proc_dir / pid / 'oom_score_adj').write_text(f'{score}\n')
+        pgrep_args = tmp / 'pgrep_args'
+        sv_args = tmp / 'sv_args'
+        (bin_dir / 'pgrep').write_text(
+            f'#!/bin/sh\nprintf "%s\\n" "$@" > {shlex.quote(str(pgrep_args))}\nprintf "%s" "$STUB_COMP_PIDS"\n'
+        )
+        (bin_dir / 'pgrep').chmod(0o755)
+        (bin_dir / 'sv').write_text(
+            '#!/bin/sh\n'
+            f'printf "%s %s\\n" "$1" "$2" >> {shlex.quote(str(sv_args))}\n'
+            'case "$2" in\n'
+            '  /var/service/crowbar-shell) printf "%s\\n" "$STUB_SHELL_SV" ;;\n'
+            '  /var/service/crowbar-lever) echo "run: /var/service/crowbar-lever: (pid 2002) 12s" ;;\n'
+            '  /var/service/crowbar-launcher) echo "run: /var/service/crowbar-launcher: (pid 2003) 12s" ;;\n'
+            'esac\n'
+        )
+        (bin_dir / 'sv').chmod(0o755)
+        patched_cmd = command.replace('/proc/', f'{proc_dir}/')
+        env = {
+            'PATH': f'{bin_dir}:/usr/bin:/bin',
+            'STUB_COMP_PIDS': '1669\n',
+            'STUB_SHELL_SV': 'run: /var/service/crowbar-shell: (pid 2001) 12s',
+        }
+        run = subprocess.run(['/bin/sh', '-c', patched_cmd], env=env, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(pgrep_args.read_text().splitlines(), ['-x', 'crowbar-composi'])
+        self.assertEqual(sv_args.read_text().splitlines(), [
+            'status /var/service/crowbar-shell',
+            'status /var/service/crowbar-lever',
+            'status /var/service/crowbar-launcher',
+        ])
+        self.assertTrue(boot_checks.desktop_oom_scores(run.stdout))
+
+        for bad_env in (
+            {**env, 'STUB_COMP_PIDS': ''},
+            {**env, 'STUB_COMP_PIDS': '1669\n1700\n'},
+            {**env, 'STUB_SHELL_SV': 'down: /var/service/crowbar-shell: 0s, normally up'},
+        ):
+            with self.subTest(bad_env=bad_env):
+                bad = subprocess.run(['/bin/sh', '-c', patched_cmd], env=bad_env, text=True, capture_output=True)
+                self.assertEqual(bad.returncode, 0, bad.stderr)
+                self.assertFalse(boot_checks.desktop_oom_scores(bad.stdout))
+
+
 class PersonEntriesCheck(unittest.TestCase):
     """The launcher gives the shell the person's own launcher entries and
     their icons."""
