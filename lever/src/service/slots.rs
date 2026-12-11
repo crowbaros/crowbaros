@@ -276,6 +276,15 @@ impl HarnessSlots {
         }
     }
 
+    /// The processes of `key`'s stopped harnesses that have yet to end.
+    pub(super) fn departing_pids_of(&self, key: &HarnessKey) -> Vec<u32> {
+        self.departures
+            .iter()
+            .filter(|d| d.key == *key)
+            .map(|d| d.process.pid())
+            .collect()
+    }
+
     /// Takes out the stopped harnesses of `key` that have yet to end.
     fn take_departures_of(&mut self, key: &HarnessKey) -> Vec<Departure> {
         let (theirs, others) = std::mem::take(&mut self.departures)
@@ -737,6 +746,11 @@ impl Service {
     /// Takes on the processes the running harnesses stopped on their own.
     pub(super) fn gather_departing(&mut self) {
         self.harnesses.gather_departing();
+    }
+
+    /// The processes of `key`'s stopped harnesses that have yet to end.
+    pub(super) fn departing_pids_of(&self, key: &HarnessKey) -> Vec<u32> {
+        self.harnesses.departing_pids_of(key)
     }
 
     /// How long until Lever next has to act on a stopped harness.
