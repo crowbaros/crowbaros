@@ -169,6 +169,7 @@ impl Renderer {
         let _ = self.draw_inner(state, scene, target, damage, false);
     }
 
+    /// Draws a primary display frame, flushing with a native EGL fence when supported.
     pub(crate) fn draw_frame(
         &mut self,
         state: &State,

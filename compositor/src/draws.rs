@@ -772,7 +772,7 @@ mod tests {
                 crate::image::format::XRGB8888,
             ),
         );
-        let content = state.take_content(buffer_id, None).unwrap();
+        let content = state.take_content(buffer_id, None, &mut None).unwrap();
         let surface_id = state.next_resource();
         state.surfaces.insert(
             surface_id,

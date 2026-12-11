@@ -125,8 +125,8 @@ impl State {
                 self.surface_mut(id).sync = false;
                 if !self.is_synchronized(id)
                     && let Some(held) = self.surface_mut(id).cached.take()
+                    && self.apply_or_hold(id, held)?
                 {
-                    self.apply(id, held)?;
                     let root = self.root_of(id);
                     if self.drag_icon() == Some(root) || self.is_visible_agent_drag_icon(root) {
                         self.queue_redraw_all();

@@ -281,6 +281,7 @@ impl State {
         &mut self,
         buffer_id: BufferId,
         reuse: Option<(Image, u32, &[Rect])>,
+        release: &mut Option<crate::model::timeline::Point>,
     ) -> Result<Content, ProtocolError> {
         let Some(buffer) = self.buffers.get_mut(&buffer_id) else {
             return Err(ProtocolError {
@@ -310,7 +311,7 @@ impl State {
                     texture: texture.clone(),
                     size: (width, height),
                     buffer: buffer_id,
-                    release: None,
+                    release: release.take(),
                 })));
             }
         };
@@ -749,7 +750,11 @@ mod tests {
         prev.pixels.fill(0x80aa_bbcc);
 
         let Content::Copied(partial, fmt) = state
-            .take_content(buffer_b, Some((prev, format::XRGB8888, &[Rect::new(10, 20, 10, 10)])))
+            .take_content(
+                buffer_b,
+                Some((prev, format::XRGB8888, &[Rect::new(10, 20, 10, 10)])),
+                &mut None,
+            )
             .unwrap()
         else {
             panic!("expected copied image");
@@ -765,6 +770,7 @@ mod tests {
             .take_content(
                 buffer_b,
                 Some((prev_band, format::XRGB8888, &[Rect::new(0, 20, 100, 15)])),
+                &mut None,
             )
             .unwrap()
         else {
@@ -781,6 +787,7 @@ mod tests {
             .take_content(
                 buffer_b,
                 Some((prev_argb, format::ARGB8888, &[Rect::new(10, 20, 10, 10)])),
+                &mut None,
             )
             .unwrap()
         else {
@@ -789,7 +796,11 @@ mod tests {
         assert!(switched.pixels.iter().all(|&p| p == 0xff11_2233));
 
         let Content::Copied(whole, _) = state
-            .take_content(buffer_b, Some((partial, format::XRGB8888, &[Rect::new(0, 0, 100, 51)])))
+            .take_content(
+                buffer_b,
+                Some((partial, format::XRGB8888, &[Rect::new(0, 0, 100, 51)])),
+                &mut None,
+            )
             .unwrap()
         else {
             panic!("expected copied image");
@@ -806,6 +817,7 @@ mod tests {
                     format::XRGB8888,
                     &[Rect::new(0, 0, 1, 100), Rect::new(10, 0, 1, 100)],
                 )),
+                &mut None,
             )
             .unwrap()
         else {
@@ -838,7 +850,7 @@ mod tests {
         for (width, height) in [(1280, 960), (2560, 1440), (3840, 2160)] {
             let buffer = memfd_buffer(&mut state, width, height, 0x0022_3344, format::XRGB8888);
             let whole_fresh = measure(|| {
-                let content = state.take_content(buffer, None).unwrap();
+                let content = state.take_content(buffer, None, &mut None).unwrap();
                 std::hint::black_box(content);
             });
             let mut held = Some(Image::new(width, height));
@@ -848,6 +860,7 @@ mod tests {
                     .take_content(
                         buffer,
                         Some((prev, format::XRGB8888, &[Rect::new(0, 0, width, height)])),
+                        &mut None,
                     )
                     .unwrap()
                 else {
@@ -858,7 +871,11 @@ mod tests {
             let caret = measure(|| {
                 let prev = held.take().unwrap();
                 let Content::Copied(next, _) = state
-                    .take_content(buffer, Some((prev, format::XRGB8888, &[Rect::new(100, 100, 2, 40)])))
+                    .take_content(
+                        buffer,
+                        Some((prev, format::XRGB8888, &[Rect::new(100, 100, 2, 40)])),
+                        &mut None,
+                    )
                     .unwrap()
                 else {
                     unreachable!()
@@ -868,7 +885,11 @@ mod tests {
             let line = measure(|| {
                 let prev = held.take().unwrap();
                 let Content::Copied(next, _) = state
-                    .take_content(buffer, Some((prev, format::XRGB8888, &[Rect::new(0, 100, width, 24)])))
+                    .take_content(
+                        buffer,
+                        Some((prev, format::XRGB8888, &[Rect::new(0, 100, width, 24)])),
+                        &mut None,
+                    )
                     .unwrap()
                 else {
                     unreachable!()
@@ -881,6 +902,7 @@ mod tests {
                     .take_content(
                         buffer,
                         Some((prev, format::XRGB8888, &[Rect::new(0, 0, width, height / 10)])),
+                        &mut None,
                     )
                     .unwrap()
                 else {
@@ -969,15 +991,12 @@ mod tests {
                 Rc::new(Timeline::import(&node, exported.as_fd()).unwrap())
             });
 
-        let mut content = state.take_content(buffer_id, None).unwrap();
-        if let Content::Gpu(gpu) = &mut content
-            && let Some(timeline) = &timeline_handle
-        {
-            Rc::get_mut(gpu).unwrap().release = Some(Point {
-                timeline: timeline.clone(),
-                point: 7,
-            });
-        }
+        let mut release = timeline_handle.as_ref().map(|timeline| Point {
+            timeline: timeline.clone(),
+            point: 7,
+        });
+        let content = state.take_content(buffer_id, None, &mut release).unwrap();
+        assert!(release.is_none());
         let Content::Gpu(surface_ref) = content else {
             panic!("expected GPU content");
         };

@@ -278,15 +278,27 @@ impl State {
         let replaces = held.is_some();
         if let Some(mut prev) = held {
             if state.buffer.is_none() && state.acquire.is_none() && !held_ready(&prev) {
-                prev.state = state.over(prev.state);
+                let (merged, discarded) = state.over(prev.state);
+                if !discarded.is_empty()
+                    && let Some(client_id) = self.surface(id).map(|surface| surface.client)
+                {
+                    self.discard_feedback(client_id, discarded);
+                }
+                prev.state = merged;
                 self.explicit_sync.held.insert(id, prev);
                 return Ok(None);
             }
             self.unwatch(prev.event.as_fd());
+            drop(prev.event);
             let prev_implicit = prev.state.acquire.is_none();
             let prev_held_buf = prev.held_buffer;
             let superseded = state.buffer.is_some() && state.buffer != prev.state.buffer;
-            let merged = state.over(prev.state);
+            let (merged, discarded) = state.over(prev.state);
+            if !discarded.is_empty()
+                && let Some(client_id) = self.surface(id).map(|surface| surface.client)
+            {
+                self.discard_feedback(client_id, discarded);
+            }
             let keep_for_apply = if superseded {
                 if let Some(old_buf) = prev_held_buf {
                     self.discard_held_buffer(old_buf, prev_implicit);
@@ -414,18 +426,21 @@ impl State {
         };
         let mut merged: Option<OwnedFd> = None;
         for fd in dmabuf_fds {
-            let Ok(sync_fd) = fulcrum_sys::dmabuf::export_read_sync_file(fd.as_fd()) else {
-                continue;
+            let sync_fd = match fulcrum_sys::dmabuf::export_read_sync_file(fd.as_fd()) {
+                Ok(sync_fd) => sync_fd,
+                Err(error) => {
+                    if !is_export_unsupported(&error) {
+                        log::warning!("could not export implicit dma-buf fence: {error}");
+                    }
+                    continue;
+                }
             };
             if fulcrum_sys::dmabuf::sync_file_ready(sync_fd.as_fd()) {
                 continue;
             }
             merged = match merged {
                 None => Some(sync_fd),
-                Some(existing) => match fulcrum_sys::dmabuf::merge_sync_files(existing.as_fd(), sync_fd.as_fd()) {
-                    Ok(combined) => Some(combined),
-                    Err(_) => Some(existing),
-                },
+                Some(existing) => Some(merge_or_wait_sync_files(existing, sync_fd)),
             };
         }
         merged
@@ -455,6 +470,29 @@ pub(crate) fn signal_release(release: Option<Point>) {
         && let Err(error) = release.timeline.signal(release.point)
     {
         log::warning!("could not signal a release point: {error}");
+    }
+}
+
+fn is_export_unsupported(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::Unsupported
+        || (error.kind() == std::io::ErrorKind::InvalidInput && error.raw_os_error().is_none())
+    {
+        return true;
+    }
+    matches!(
+        error.raw_os_error().map(rustix::io::Errno::from_raw_os_error),
+        Some(rustix::io::Errno::NOTTY | rustix::io::Errno::NOSYS | rustix::io::Errno::OPNOTSUPP)
+    )
+}
+
+fn merge_or_wait_sync_files(existing: OwnedFd, next: OwnedFd) -> OwnedFd {
+    match fulcrum_sys::dmabuf::merge_sync_files(existing.as_fd(), next.as_fd()) {
+        Ok(combined) => combined,
+        Err(error) => {
+            log::warning!("could not merge implicit dma-buf fences: {error}");
+            let _ = fulcrum_sys::dmabuf::wait_sync_file(existing.as_fd());
+            next
+        }
     }
 }
 
@@ -691,5 +729,92 @@ mod tests {
         state.release_held(surface_id);
         assert_eq!(state.surfaces[&surface_id].commits, 1);
         assert_eq!(state.surfaces[&surface_id].current.frames, vec![201]);
+    }
+
+    #[test]
+    fn superseding_held_commit_discards_old_presentation_feedback() {
+        use fulcrum_wire::{NewId, protocol::presentation_time::wp_presentation_feedback};
+
+        let (mut state, surface_id, mut peer) = state_with_surface();
+        let pool_id = state.next_resource();
+        let buf_a = state.next_resource();
+        let buf_b = state.next_resource();
+        state
+            .buffers
+            .insert(buf_a, Buffer::new(1, 51, Source::Pool(pool_id), 0, (4, 4), 16, 0));
+        state
+            .buffers
+            .insert(buf_b, Buffer::new(1, 52, Source::Pool(pool_id), 0, (4, 4), 16, 0));
+
+        let client = state.client_mut(1).unwrap();
+        for fb in [81u32, 82, 83] {
+            client
+                .create(
+                    NewId(fb),
+                    Cow::Borrowed(wp_presentation_feedback::NAME),
+                    Some(&wp_presentation_feedback::INFO),
+                    1,
+                    ObjectKind::PresentationFeedback,
+                )
+                .unwrap();
+        }
+
+        let fence_a = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).unwrap();
+        let pending_a = Pending {
+            buffer: Some(Some(buf_a)),
+            presentation: vec![81],
+            ..Default::default()
+        };
+        assert!(
+            state
+                .hold_commit_on_fd(surface_id, pending_a, fence_a, false)
+                .unwrap()
+                .is_none()
+        );
+
+        let metadata_only = Pending {
+            presentation: vec![82],
+            ..Default::default()
+        };
+        assert!(state.hold_commit(surface_id, metadata_only).unwrap().is_none());
+        assert_eq!(state.explicit_sync.held[&surface_id].state.presentation, vec![81, 82]);
+
+        let pending_b = Pending {
+            buffer: Some(Some(buf_b)),
+            presentation: vec![83],
+            ..Default::default()
+        };
+        let (merged, _) = state
+            .hold_commit(surface_id, pending_b)
+            .unwrap()
+            .expect("replacement without fence is ready");
+        assert_eq!(merged.presentation, vec![83]);
+
+        let _ = state.flush_clients();
+        assert!(peer.fill().unwrap() > 0);
+        let mut discarded = Vec::new();
+        while let Some(msg) = peer.next_message().unwrap() {
+            if msg.header.opcode == 2 {
+                discarded.push(msg.header.object);
+            }
+        }
+        assert_eq!(discarded, vec![81, 82]);
+        assert!(!state.clients[&1].objects.contains_key(&81));
+        assert!(!state.clients[&1].objects.contains_key(&82));
+        assert!(state.clients[&1].objects.contains_key(&83));
+    }
+
+    #[test]
+    fn merge_or_wait_sync_files_preserves_second_fence_when_merge_fails() {
+        let first = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).unwrap();
+        rustix::io::write(&first, &1u64.to_ne_bytes()).unwrap();
+        let second = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).unwrap();
+        let trigger_second = second.try_clone().unwrap();
+
+        let kept = merge_or_wait_sync_files(first, second);
+        assert!(!fulcrum_sys::dmabuf::sync_file_ready(kept.as_fd()));
+
+        rustix::io::write(&trigger_second, &1u64.to_ne_bytes()).unwrap();
+        assert!(fulcrum_sys::dmabuf::sync_file_ready(kept.as_fd()));
     }
 }

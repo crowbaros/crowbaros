@@ -553,6 +553,7 @@ impl Backend for Tty {
                         let (mut fence, mut sampled) = gpu.renderer.draw_frame(state, &scene, &buffer.target, &damage);
                         let fence_created = fence.as_ref().and_then(|_| crate::timing::start());
                         if fence.as_ref().is_some_and(|fd| sync_file_ready(fd.as_fd())) {
+                            crate::timing::record_gpu_fence_wait(fence_created);
                             fence = None;
                             for gpu in &sampled {
                                 debug_assert!(Rc::strong_count(gpu) > 1);
@@ -616,6 +617,7 @@ impl Backend for Tty {
                     Err(error) => {
                         let monitor = &mut self.monitors[index];
                         log::warning!("could not show a frame on {}: {error}", monitor.name);
+                        invalidate_gpu_damage(monitor);
                         if error.kind() != io::ErrorKind::PermissionDenied && monitor.cursor.take().is_some() {
                             log::warning!("the pointer is drawn with the frame on {}", monitor.name);
                         }
@@ -651,6 +653,7 @@ impl Backend for Tty {
                 Err(error) => {
                     log::warning!("could not watch GPU fence on {}: {error}", self.monitors[index].name);
                     let _ = wait_sync_file(fence_fd.as_fd());
+                    crate::timing::record_gpu_fence_wait(fence_created);
                     drop(fence_fd);
                     for gpu in &sampled {
                         debug_assert!(Rc::strong_count(gpu) > 1);
@@ -680,6 +683,9 @@ impl Backend for Tty {
             Err(error) => {
                 let monitor = &mut self.monitors[index];
                 log::warning!("could not show a frame on {}: {error}", monitor.name);
+                if framebuffer.is_some() {
+                    invalidate_gpu_damage(monitor);
+                }
                 if error.kind() != io::ErrorKind::PermissionDenied && monitor.cursor.take().is_some() {
                     log::warning!("the pointer is drawn with the frame on {}", monitor.name);
                 }
@@ -919,7 +925,7 @@ mod tests {
                 crate::image::format::XRGB8888,
             ),
         );
-        let Content::Gpu(gpu) = state.take_content(buf_id, None).unwrap() else {
+        let Content::Gpu(gpu) = state.take_content(buf_id, None, &mut None).unwrap() else {
             panic!("expected GPU content");
         };
 
