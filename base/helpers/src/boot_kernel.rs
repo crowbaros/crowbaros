@@ -1,22 +1,25 @@
 //! Which kernel the system root boots. Base's boot menu names one kernel, and
 //! a package update leaves the kernels it replaces in `/boot`. The menu moves
 //! to the newest kernel there only once that kernel can boot the desktop: its
-//! initramfs is built and, where DKMS builds NVIDIA's module, so is the
+//! initramfs is built and, where NVIDIA's driver is installed, so is its
 //! module. xbps reports success when DKMS fails, so this is what tells the
 //! person. Void runs it as a kernel hook after DKMS and dracut, and the root
 //! helper runs it after every software act.
 
 use crate::snapshots::boot_version;
-use std::cmp::Ordering;
 use std::fs;
 use std::io;
 use std::path::Path;
 
 /// The boot menu, relative to the system root.
 const MENU: &str = "boot/grub/crowbar-system.cfg";
-/// Where DKMS keeps NVIDIA's module source and build logs, relative to the
-/// system root. It exists only where NVIDIA's driver is installed.
+/// Where DKMS keeps NVIDIA's module and its build logs, relative to the
+/// system root.
 const NVIDIA_DKMS: &str = "var/lib/dkms/nvidia";
+/// Where `nvidia-dkms` puts the module's source, relative to the system
+/// root, as `nvidia-<version>`. An update unpacks the new source before
+/// any package's hooks run, and DKMS registers it only later.
+const KERNEL_SOURCES: &str = "usr/src";
 /// NVIDIA's kernel modules. Fulcrum needs the first three.
 const NVIDIA_MODULES: [&str; 4] = ["nvidia", "nvidia-modeset", "nvidia-drm", "nvidia-uvm"];
 
@@ -29,33 +32,54 @@ pub(crate) enum Settled {
     Boots(String),
     /// The menu moved from one kernel to a newer one that is ready.
     Moved { from: String, to: String },
-    /// A newer kernel is not ready, so the menu keeps the kernel it had.
+    /// A newer kernel is not ready, so the menu keeps the ready kernel it had.
     Held {
         boots: String,
         newer: String,
         lacks: Vec<String>,
     },
     /// The menu's own kernel is not ready, and no newer one is.
-    Unready { boots: String, lacks: Vec<String> },
+    Unready {
+        boots: String,
+        lacks: Vec<String>,
+        newer: Option<(String, Vec<String>)>,
+    },
 }
 
 impl Settled {
-    /// What the person is told: a line for a kernel the next boot uses, and
-    /// an error for one it cannot.
+    /// What the person is told: a line for a kernel the next boot moves to
+    /// or one it holds back, and an error when the next boot lacks
+    /// something it needs.
     pub(crate) fn outcome(&self) -> Result<Option<String>, String> {
         match self {
             Self::NoMenu | Self::Boots(_) => Ok(None),
             Self::Moved { from, to } => Ok(Some(format!("The next boot uses kernel {to}, in place of {from}."))),
-            Self::Held { boots, newer, lacks } => Err(format!(
+            Self::Held { boots, newer, lacks } => Ok(Some(format!(
                 "Kernel {newer} lacks {}, so the machine keeps booting kernel {boots}.{}",
                 lacks.join(", "),
                 build_log_hint(lacks)
-            )),
-            Self::Unready { boots, lacks } => Err(format!(
-                "Kernel {boots}, the one the machine boots, lacks {}.{}",
-                lacks.join(", "),
-                build_log_hint(lacks)
-            )),
+            ))),
+            Self::Unready { boots, lacks, newer } => {
+                let newer = newer.as_ref().map_or(String::new(), |(newer, lacks)| {
+                    format!(" Kernel {newer} lacks {} too.", lacks.join(", "))
+                });
+                let all: Vec<String> = lacks.iter().chain(self.newer_lacks()).cloned().collect();
+                Err(format!(
+                    "Kernel {boots}, the one the machine boots, lacks {}.{newer}{}",
+                    lacks.join(", "),
+                    build_log_hint(&all)
+                ))
+            }
+        }
+    }
+
+    fn newer_lacks(&self) -> &[String] {
+        match self {
+            Self::Unready {
+                newer: Some((_, lacks)),
+                ..
+            } => lacks,
+            _ => &[],
         }
     }
 }
@@ -80,32 +104,110 @@ pub(crate) fn settle(root: &Path) -> io::Result<Settled> {
     let boots = boot_version(&menu)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", menu_path.display())))?
         .to_string();
-    let newest = newest_kernel(root)?;
-    if let Some(newer) = newest.filter(|newest| compare_versions(newest, &boots) == Ordering::Greater) {
-        let lacks = lacks(root, &newer)?;
-        if !lacks.is_empty() {
-            return Ok(Settled::Held { boots, newer, lacks });
-        }
-        let moved = menu
-            .replace(&format!("vmlinuz-{boots} "), &format!("vmlinuz-{newer} "))
-            .replace(&format!("initramfs-{boots}.img"), &format!("initramfs-{newer}.img"))
-            .replace(&format!("kernel {boots})"), &format!("kernel {newer})"));
-        let staged = menu_path.with_extension("cfg.new");
-        fs::write(&staged, moved)?;
-        fs::File::open(&staged)?.sync_all()?;
-        fs::rename(&staged, &menu_path)?;
-        return Ok(Settled::Moved { from: boots, to: newer });
-    }
-    let lacks = lacks(root, &boots)?;
-    if lacks.is_empty() {
-        Ok(Settled::Boots(boots))
+    let nvidia = nvidia_installed(root, &boots)?;
+    let boots_lacks = lacks(root, &boots, nvidia)?;
+    let newer = newest_kernel(root)?.filter(|newest| kernel_version(newest) > kernel_version(&boots));
+    let Some(newer) = newer else {
+        return Ok(if boots_lacks.is_empty() {
+            Settled::Boots(boots)
+        } else {
+            Settled::Unready {
+                boots,
+                lacks: boots_lacks,
+                newer: None,
+            }
+        });
+    };
+    let newer_lacks = lacks(root, &newer, nvidia)?;
+    if newer_lacks.is_empty() {
+        write_menu(&menu_path, &menu, &boots, &newer)?;
+        Ok(Settled::Moved { from: boots, to: newer })
+    } else if boots_lacks.is_empty() {
+        Ok(Settled::Held {
+            boots,
+            newer,
+            lacks: newer_lacks,
+        })
     } else {
-        Ok(Settled::Unready { boots, lacks })
+        Ok(Settled::Unready {
+            boots,
+            lacks: boots_lacks,
+            newer: Some((newer, newer_lacks)),
+        })
     }
 }
 
-/// What kernel `version` in `root` lacks to boot the desktop.
-fn lacks(root: &Path, version: &str) -> io::Result<Vec<String>> {
+/// Replaces the menu at `path` with `menu` booting kernel `newer` in place
+/// of `boots`, checked before it is written, through a file of its own.
+fn write_menu(path: &Path, menu: &str, boots: &str, newer: &str) -> io::Result<()> {
+    let moved = menu
+        .replace(&format!("vmlinuz-{boots} "), &format!("vmlinuz-{newer} "))
+        .replace(&format!("initramfs-{boots}.img"), &format!("initramfs-{newer}.img"))
+        .replace(&format!("kernel {boots})"), &format!("kernel {newer})"));
+    if boot_version(&moved).ok() != Some(newer) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{}: the menu could not be moved to kernel {newer}", path.display()),
+        ));
+    }
+    let staged = path.with_extension(format!("cfg.{}.new", std::process::id()));
+    let written = fs::write(&staged, moved)
+        .and_then(|()| fs::File::open(&staged)?.sync_all())
+        .and_then(|()| fs::rename(&staged, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&staged);
+    }
+    written?;
+    match path.parent() {
+        Some(dir) => fs::File::open(dir)?.sync_all(),
+        None => Ok(()),
+    }
+}
+
+/// Whether NVIDIA's driver is installed in `root`: DKMS holds its module,
+/// `nvidia-dkms`'s source is there, or kernel `boots` has its module.
+fn nvidia_installed(root: &Path, boots: &str) -> io::Result<bool> {
+    if root.join(NVIDIA_DKMS).is_dir() {
+        return Ok(true);
+    }
+    match fs::read_dir(root.join(KERNEL_SOURCES)) {
+        Ok(sources) => {
+            for source in sources {
+                if source?
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("nvidia-"))
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    Ok(modules(root, boots)?
+        .iter()
+        .any(|name| NVIDIA_MODULES.contains(&name.as_str())))
+}
+
+/// The names of the modules kernel `version` in `root` lists in its
+/// `modules.dep`.
+fn modules(root: &Path, version: &str) -> io::Result<Vec<String>> {
+    let listed = match fs::read_to_string(root.join(format!("usr/lib/modules/{version}/modules.dep"))) {
+        Ok(listed) => listed,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    Ok(listed
+        .lines()
+        .filter_map(|line| line.split(':').next()?.rsplit('/').next()?.split(".ko").next())
+        .map(str::to_string)
+        .collect())
+}
+
+/// What kernel `version` in `root` lacks to boot the desktop, with NVIDIA's
+/// module asked for where `nvidia` says its driver is installed.
+fn lacks(root: &Path, version: &str, nvidia: bool) -> io::Result<Vec<String>> {
     let mut lacks = Vec::new();
     if !root.join(format!("boot/vmlinuz-{version}")).is_file() {
         lacks.push("its kernel image".to_string());
@@ -113,28 +215,23 @@ fn lacks(root: &Path, version: &str) -> io::Result<Vec<String>> {
     if !root.join(format!("boot/initramfs-{version}.img")).is_file() {
         lacks.push("its initramfs".to_string());
     }
-    if root.join(NVIDIA_DKMS).is_dir() {
-        let listed = match fs::read_to_string(root.join(format!("usr/lib/modules/{version}/modules.dep"))) {
-            Ok(listed) => listed,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e),
-        };
-        let names: Vec<&str> = listed
-            .lines()
-            .filter_map(|line| line.split(':').next()?.rsplit('/').next()?.split(".ko").next())
-            .collect();
+    if nvidia {
+        let names = modules(root, version)?;
         let missing: Vec<&str> = NVIDIA_MODULES
             .into_iter()
-            .filter(|module| !names.contains(module))
+            .filter(|module| !names.iter().any(|name| name == module))
             .collect();
-        if !missing.is_empty() {
-            lacks.push(format!("NVIDIA's {} module", missing.join(", ")));
+        match missing.as_slice() {
+            [] => {}
+            [one] => lacks.push(format!("NVIDIA's {one} module")),
+            many => lacks.push(format!("NVIDIA's {} modules", many.join(", "))),
         }
     }
     Ok(lacks)
 }
 
-/// The newest kernel version in `root`'s `/boot`, by its image.
+/// The newest kernel version in `root`'s `/boot`, by its image, among the
+/// names Void gives its kernels.
 fn newest_kernel(root: &Path) -> io::Result<Option<String>> {
     let mut newest: Option<String> = None;
     for entry in fs::read_dir(root.join("boot"))? {
@@ -142,9 +239,10 @@ fn newest_kernel(root: &Path) -> io::Result<Option<String>> {
         let Some(version) = name.to_str().and_then(|name| name.strip_prefix("vmlinuz-")) else {
             continue;
         };
-        if newest
-            .as_deref()
-            .is_none_or(|newest| compare_versions(version, newest) == Ordering::Greater)
+        if kernel_version(version).is_some()
+            && newest
+                .as_deref()
+                .is_none_or(|newest| kernel_version(version) > kernel_version(newest))
         {
             newest = Some(version.to_string());
         }
@@ -152,41 +250,27 @@ fn newest_kernel(root: &Path) -> io::Result<Option<String>> {
     Ok(newest)
 }
 
-/// Compares two kernel versions by their runs of digits as numbers and the
-/// rest as text, so `6.18.9_1` comes before `6.18.10_1`.
-fn compare_versions(a: &str, b: &str) -> Ordering {
-    fn parts(version: &str) -> Vec<(u8, u64, &str)> {
-        let mut parts = Vec::new();
-        let mut rest = version;
-        while let Some(first) = rest.chars().next() {
-            let digit = first.is_ascii_digit();
-            let end = rest.find(|c: char| c.is_ascii_digit() != digit).unwrap_or(rest.len());
-            let (part, tail) = rest.split_at(end);
-            parts.push(if digit {
-                (0, part.parse().unwrap_or(u64::MAX), "")
-            } else {
-                (1, 0, part)
-            });
-            rest = tail;
-        }
-        parts
-    }
-    parts(a).cmp(&parts(b))
+/// A Void kernel version, `6.18.10_1`, as its release's numbers and its
+/// package revision, so `6.18_1` comes before `6.18.1_1` and `6.18.9_1`
+/// before `6.18.10_1`. Nothing for a name of another form.
+fn kernel_version(version: &str) -> Option<(Vec<u64>, u64)> {
+    let (release, revision) = version.rsplit_once('_')?;
+    let numbers = release
+        .split('.')
+        .map(|part| part.parse().ok())
+        .collect::<Option<Vec<u64>>>()?;
+    Some((numbers, revision.parse().ok()?))
 }
 
-/// Settles the boot menu in `root` after a software act changed packages,
-/// writing a kernel the next boot moves to through `on_output`. Fails when
-/// the next boot lacks something it needs.
+/// Settles the boot menu in `root` after a software act, writing what the
+/// next boot uses, or a newer kernel it holds back, through `on_output`.
+/// Fails when the next boot lacks something it needs.
 pub(crate) fn after_packages(root: &Path, on_output: &mut dyn FnMut(&str)) -> Result<(), String> {
-    let settled = settle(root).map_err(|e| format!("Packages changed, but the boot menu could not be settled: {e}"))?;
-    match settled.outcome() {
-        Ok(Some(line)) => {
-            on_output(&format!("{line}\n"));
-            Ok(())
-        }
-        Ok(None) => Ok(()),
-        Err(message) => Err(format!("Packages changed. {message}")),
+    let settled = settle(root).map_err(|e| format!("The boot menu could not be settled: {e}"))?;
+    if let Some(line) = settled.outcome()? {
+        on_output(&format!("{line}\n"));
     }
+    Ok(())
 }
 
 /// Settles the boot menu of the root named by the one argument, `/` by
@@ -198,11 +282,7 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
         [root] => Path::new(root),
         _ => return Err("usage: crowbar-boot-kernel [ROOT]".into()),
     };
-    let settled = settle(root).map_err(|e| format!("The boot menu could not be settled: {e}"))?;
-    if let Some(line) = settled.outcome()? {
-        println!("{line}");
-    }
-    Ok(())
+    after_packages(root, &mut |line| print!("{line}"))
 }
 
 #[cfg(test)]
@@ -267,11 +347,12 @@ mod tests {
             }
         );
         assert_eq!(root.menu(), MENU_TEXT.replace("6.18.9_1", "6.18.10_1"));
+        assert_eq!(fs::read_dir(root.path("boot/grub")).unwrap().count(), 1);
         assert_eq!(root.settle(), Settled::Boots("6.18.10_1".into()));
     }
 
     #[test]
-    fn a_newer_kernel_whose_nvidia_build_failed_is_not_booted_and_the_update_says_so() {
+    fn a_newer_kernel_whose_nvidia_build_failed_is_held_back_with_a_warning() {
         let root = Root::with_menu()
             .nvidia()
             .kernel("6.18.9_1", &NVIDIA_MODULES)
@@ -282,13 +363,30 @@ mod tests {
             Settled::Held {
                 boots: "6.18.9_1".into(),
                 newer: "6.18.10_1".into(),
-                lacks: vec!["NVIDIA's nvidia-modeset, nvidia-drm module".into()],
+                lacks: vec!["NVIDIA's nvidia-modeset, nvidia-drm modules".into()],
             }
         );
         assert_eq!(root.menu(), MENU_TEXT);
-        let message = settled.outcome().unwrap_err();
-        assert!(message.contains("keeps booting kernel 6.18.9_1"), "{message}");
-        assert!(message.contains("/var/lib/dkms/nvidia"), "{message}");
+        let warning = settled.outcome().unwrap().unwrap();
+        assert!(warning.contains("keeps booting kernel 6.18.9_1"), "{warning}");
+        assert!(warning.contains("/var/lib/dkms/nvidia"), "{warning}");
+    }
+
+    #[test]
+    fn mid_update_with_dkms_between_driver_versions_the_drivers_source_still_asks_for_the_module() {
+        let root = Root::with_menu().kernel("6.18.9_1", &[]).kernel("6.18.10_1", &[]);
+        fs::create_dir_all(root.path("usr/src/nvidia-620.85.02")).unwrap();
+        assert!(matches!(root.settle(), Settled::Unready { .. }));
+        assert_eq!(root.menu(), MENU_TEXT);
+    }
+
+    #[test]
+    fn a_booted_kernel_with_nvidias_module_asks_for_it_in_the_next_one() {
+        let root = Root::with_menu()
+            .kernel("6.18.9_1", &NVIDIA_MODULES)
+            .kernel("6.18.10_1", &[]);
+        assert!(matches!(root.settle(), Settled::Held { .. }));
+        assert_eq!(root.menu(), MENU_TEXT);
     }
 
     #[test]
@@ -312,14 +410,29 @@ mod tests {
     }
 
     #[test]
-    fn a_booted_kernel_that_lost_nvidias_module_is_reported() {
+    fn a_booted_kernel_that_lost_nvidias_module_is_an_error() {
         let root = Root::with_menu().nvidia().kernel("6.18.9_1", &["nvidia"]);
-        let settled = root.settle();
-        let message = settled.outcome().unwrap_err();
+        let message = root.settle().outcome().unwrap_err();
         assert!(
-            message.starts_with("Kernel 6.18.9_1, the one the machine boots, lacks NVIDIA's"),
+            message.starts_with("Kernel 6.18.9_1, the one the machine boots, lacks NVIDIA's nvidia-modeset, nvidia-drm, nvidia-uvm modules."),
             "{message}"
         );
+    }
+
+    #[test]
+    fn when_neither_kernel_is_ready_the_error_names_both() {
+        let root = Root::with_menu()
+            .nvidia()
+            .kernel("6.18.9_1", &[])
+            .kernel("6.18.10_1", &["nvidia"]);
+        assert_eq!(root.menu(), MENU_TEXT);
+        let message = root.settle().outcome().unwrap_err();
+        assert!(
+            message.contains("Kernel 6.18.9_1, the one the machine boots, lacks"),
+            "{message}"
+        );
+        assert!(message.contains("Kernel 6.18.10_1 lacks"), "{message}");
+        assert!(!message.contains("keeps booting"), "{message}");
     }
 
     #[test]
@@ -336,7 +449,17 @@ mod tests {
     }
 
     #[test]
-    fn a_software_act_says_which_kernel_the_next_boot_uses_or_why_it_cannot() {
+    fn a_menu_that_cannot_be_moved_is_left_as_it_was() {
+        let root = Root::with_menu().kernel("6.18.9_1", &[]).kernel("6.18.10_1", &[]);
+        let odd = MENU_TEXT.replace("vmlinuz-6.18.9_1 root", "vmlinuz-6.18.9_1\troot");
+        fs::write(root.path(MENU), &odd).unwrap();
+        assert!(settle(root.0.path()).is_err());
+        assert_eq!(root.menu(), odd);
+        assert_eq!(fs::read_dir(root.path("boot/grub")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_software_act_says_which_kernel_the_next_boot_uses_or_holds_back() {
         let root = Root::with_menu()
             .nvidia()
             .kernel("6.18.9_1", &NVIDIA_MODULES)
@@ -346,18 +469,29 @@ mod tests {
         assert_eq!(said, "The next boot uses kernel 6.18.10_1, in place of 6.18.9_1.\n");
 
         let root = root.kernel("6.18.11_1", &[]);
-        let message = after_packages(root.0.path(), &mut |_| {}).unwrap_err();
-        assert!(
-            message.starts_with("Packages changed. Kernel 6.18.11_1 lacks NVIDIA's"),
-            "{message}"
-        );
+        let mut said = String::new();
+        after_packages(root.0.path(), &mut |text| said.push_str(text)).unwrap();
+        assert!(said.starts_with("Kernel 6.18.11_1 lacks NVIDIA's"), "{said}");
+
+        fs::write(root.path("usr/lib/modules/6.18.10_1/modules.dep"), "").unwrap();
+        assert!(after_packages(root.0.path(), &mut |_| {}).is_err());
     }
 
     #[test]
-    fn kernel_versions_compare_by_their_numbers() {
-        assert_eq!(compare_versions("6.18.10_1", "6.18.9_1"), Ordering::Greater);
-        assert_eq!(compare_versions("6.18.9_2", "6.18.9_1"), Ordering::Greater);
-        assert_eq!(compare_versions("6.9.1_1", "6.18.1_1"), Ordering::Less);
-        assert_eq!(compare_versions("6.18_1", "6.18_1"), Ordering::Equal);
+    fn kernel_versions_compare_by_their_numbers_then_their_revision() {
+        assert!(kernel_version("6.18.10_1") > kernel_version("6.18.9_1"));
+        assert!(kernel_version("6.18.9_2") > kernel_version("6.18.9_1"));
+        assert!(kernel_version("6.9.1_1") < kernel_version("6.18.1_1"));
+        assert!(kernel_version("6.18.1_1") > kernel_version("6.18_1"));
+        assert!(kernel_version("6.18.10_1") > kernel_version("6.18_1"));
+        assert_eq!(kernel_version("6.18_1"), kernel_version("6.18_1"));
+        assert_eq!(kernel_version("6.18.10_1.old"), None);
+    }
+
+    #[test]
+    fn a_kernel_image_of_another_name_is_not_a_kernel_to_boot() {
+        let root = Root::with_menu().kernel("6.18.9_1", &[]);
+        fs::write(root.path("boot/vmlinuz-6.18.9_1.old"), "kernel").unwrap();
+        assert_eq!(root.settle(), Settled::Boots("6.18.9_1".into()));
     }
 }

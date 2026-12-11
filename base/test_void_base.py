@@ -4016,6 +4016,12 @@ class KernelBootMenu(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(done.stdout.split(), ['.', str(Path(root).resolve())])
 
+    def test_the_boot_menu_asks_for_the_nvidia_modules_the_build_checks(self):
+        source = (Path(__file__).parent / 'helpers/src/boot_kernel.rs').read_text()
+        stated = re.search(r'const NVIDIA_MODULES: \[&str; \d+\] = \[([^\]]+)\];', source)
+        self.assertIsNotNone(stated)
+        self.assertEqual(tuple(re.findall(r'"([^"]+)"', stated.group(1))), rootfs.NVIDIA_MODULES)
+
     def test_the_hook_does_nothing_in_a_root_without_base_helpers(self):
         with tempfile.TemporaryDirectory() as root:
             done = self.run_hook(root)

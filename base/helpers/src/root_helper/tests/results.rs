@@ -1,6 +1,7 @@
 use super::super::acts::{PowerAct, ResolvedAct, ServiceAct, SnapshotAct, SoftwareAct};
-use super::super::exec::ran_result;
-use serde_json::Value;
+use super::super::exec::{ran_result, with_boot_check};
+use crowbar_ipc::root_helper::RootErrorCode;
+use serde_json::{Value, json};
 
 fn written(text: &str) -> Value {
     serde_json::from_str(text).unwrap()
@@ -78,4 +79,27 @@ fn a_package_transaction_answers_with_its_word_its_packages_and_xbps_exit_code()
     ] {
         assert_eq!(ran_result(&ResolvedAct::Software(act)).unwrap(), written(text));
     }
+}
+
+#[test]
+fn a_software_act_fails_when_the_next_boot_lacks_something_and_keeps_its_own_error_first() {
+    let ok = || Ok(json!({ "exit_code": 0 }));
+    let lacks = || Err("Kernel 6.18.9_1, the one the machine boots, lacks its initramfs.".to_string());
+    assert_eq!(with_boot_check(ok(), Ok(())), ok());
+    assert_eq!(
+        with_boot_check(ok(), lacks()),
+        Err((
+            RootErrorCode::CorruptState,
+            "Packages changed. Kernel 6.18.9_1, the one the machine boots, lacks its initramfs.".to_string()
+        ))
+    );
+    let failed = || Err((RootErrorCode::IoError, "xbps-install exited with 1".to_string()));
+    assert_eq!(with_boot_check(failed(), Ok(())), failed());
+    assert_eq!(
+        with_boot_check(failed(), lacks()),
+        Err((
+            RootErrorCode::IoError,
+            "xbps-install exited with 1 Kernel 6.18.9_1, the one the machine boots, lacks its initramfs.".to_string()
+        ))
+    );
 }

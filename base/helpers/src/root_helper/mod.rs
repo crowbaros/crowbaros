@@ -329,10 +329,10 @@ impl Backend for SystemBackend {
                 sys::run_as_alone(command, &self.person)
             }),
             ResolvedAct::Software(_) => {
-                let result = exec::run_root_act(act, caller_gone, on_output)?;
-                boot_kernel::after_packages(Path::new("/"), &mut |text| on_output(OutputStream::Stdout, text))
-                    .map_err(|message| (RootErrorCode::IoError, message))?;
-                Ok(result)
+                let ran = exec::run_root_act(act, caller_gone, on_output);
+                let boot =
+                    boot_kernel::after_packages(Path::new("/"), &mut |text| on_output(OutputStream::Stdout, text));
+                exec::with_boot_check(ran, boot)
             }
             _ => exec::run_root_act(act, caller_gone, on_output),
         }

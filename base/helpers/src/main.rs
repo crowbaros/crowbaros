@@ -106,6 +106,8 @@ mod tests {
             helper(&root_helper_named),
             Some((Helper::Root, &root_helper_named[2..]))
         );
+        let hook = strings(&["usr/local/bin/crowbar-boot-kernel", "."]);
+        assert_eq!(helper(&hook), Some((Helper::BootKernel, &hook[1..])));
     }
 
     #[test]
