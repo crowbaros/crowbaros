@@ -555,11 +555,10 @@ impl Service {
         effects
     }
 
-    /// The desktop context Fulcrum has pushed on Lever's own connection, after
-    /// taking what is already there to read, without a round trip that could
-    /// hold Lever's loop while Fulcrum is slow.
-    pub(super) fn pushed_desktop_context(&mut self) -> Option<fulcrum::DesktopContext> {
-        self.drain_fulcrum_events();
+    /// The desktop context as of the last batch Fulcrum pushed on Lever's own
+    /// connection, which Lever's loop reads before any peer's request, so no
+    /// round trip holds the loop while Fulcrum is slow.
+    pub(super) fn pushed_desktop_context(&self) -> Option<fulcrum::DesktopContext> {
         self.fulcrum.cached_snapshot()
     }
 

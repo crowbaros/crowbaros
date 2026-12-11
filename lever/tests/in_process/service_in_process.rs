@@ -1702,8 +1702,9 @@ impl FakeFulcrum {
     }
 
     /// Changes the desktop and, while Lever watches it, waits until the
-    /// change is pushed to Lever, as Fulcrum pushes each change it makes.
-    fn set(&self, next: serde_json::Value) {
+    /// change is pushed to Lever, as Fulcrum pushes each change it makes, and
+    /// lets `svc` read it as Lever's loop does.
+    fn set(&self, svc: &mut Service, next: serde_json::Value) {
         use std::sync::atomic::Ordering;
         *self.snapshot.lock().unwrap() = next;
         let wanted = self.version.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1715,6 +1716,7 @@ impl FakeFulcrum {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
+        svc.frames_on_fulcrum_wayland_readable();
     }
 }
 
@@ -1959,7 +1961,7 @@ fn desktop_context_baseline_unchanged_and_delta_across_turns_and_steers() {
     enriched_only["pointer_display"] = json!("HDMI-A-1");
     enriched_only["windows"][0]["mode"] = json!("maximized");
     enriched_only["windows"][0]["attention"] = json!(true);
-    fulcrum.set(enriched_only);
+    fulcrum.set(&mut svc, enriched_only);
 
     let out2 = svc.handle_request(
         1,
@@ -1991,20 +1993,23 @@ fn desktop_context_baseline_unchanged_and_delta_across_turns_and_steers() {
     assert!(rec.turns[0].context.is_some());
     assert!(rec.turns[1].context.is_none(), "turn 2 context in SQLite must be NULL");
 
-    fulcrum.set(json!({
-        "reply": "snapshot",
-        "workspace": 2,
-        "active": "0x3",
-        "locked": false,
-        "pointer_display": "DP-1",
-        "windows": [
-            { "id": "0x1", "app_id": "foot", "title": "vim", "workspace": 1 },
-            { "id": "0x3", "app_id": "com.crowbaros.Editor", "title": "main.rs", "workspace": 2 }
-        ],
-        "displays": [
-            { "name": "DP-1", "width": 1280, "height": 960, "x": 0, "y": 0, "scale": 120 }
-        ]
-    }));
+    fulcrum.set(
+        &mut svc,
+        json!({
+            "reply": "snapshot",
+            "workspace": 2,
+            "active": "0x3",
+            "locked": false,
+            "pointer_display": "DP-1",
+            "windows": [
+                { "id": "0x1", "app_id": "foot", "title": "vim", "workspace": 1 },
+                { "id": "0x3", "app_id": "com.crowbaros.Editor", "title": "main.rs", "workspace": 2 }
+            ],
+            "displays": [
+                { "name": "DP-1", "width": 1280, "height": 960, "x": 0, "y": 0, "scale": 120 }
+            ]
+        }),
+    );
     let out3 = svc.handle_request(
         1,
         false,
@@ -2065,18 +2070,21 @@ fn desktop_context_baseline_unchanged_and_delta_across_turns_and_steers() {
     });
     svc.on_harness_readable(&mut log);
 
-    fulcrum.set(json!({
-        "reply": "snapshot",
-        "workspace": 2,
-        "active": "0x3",
-        "locked": false,
-        "pointer_display": "DP-1",
-        "windows": [
-            { "id": "0x1", "app_id": "foot", "title": "vim", "workspace": 2 },
-            { "id": "0x3", "app_id": "com.crowbaros.Editor", "title": "main.rs", "workspace": 2 }
-        ],
-        "displays": []
-    }));
+    fulcrum.set(
+        &mut svc,
+        json!({
+            "reply": "snapshot",
+            "workspace": 2,
+            "active": "0x3",
+            "locked": false,
+            "pointer_display": "DP-1",
+            "windows": [
+                { "id": "0x1", "app_id": "foot", "title": "vim", "workspace": 2 },
+                { "id": "0x3", "app_id": "com.crowbaros.Editor", "title": "main.rs", "workspace": 2 }
+            ],
+            "displays": []
+        }),
+    );
     let _ = svc.handle_request(
         1,
         false,
@@ -2161,19 +2169,22 @@ fn queued_message_computes_ambient_delta_at_drain_time_and_terminal_stays_pull_o
     );
     assert_eq!(q_term.reply.unwrap()["reply"], "queued");
 
-    fulcrum.set(json!({
-        "reply": "snapshot",
-        "workspace": 1,
-        "active": "0x9",
-        "locked": false,
-        "pointer_display": "DP-1",
-        "windows": [
-            { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
-            { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
-            { "id": "0x9", "app_id": "com.crowbaros.Calc", "title": "Calculator", "workspace": 1 }
-        ],
-        "displays": []
-    }));
+    fulcrum.set(
+        &mut svc,
+        json!({
+            "reply": "snapshot",
+            "workspace": 1,
+            "active": "0x9",
+            "locked": false,
+            "pointer_display": "DP-1",
+            "windows": [
+                { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
+                { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
+                { "id": "0x9", "app_id": "com.crowbaros.Calc", "title": "Calculator", "workspace": 1 }
+            ],
+            "displays": []
+        }),
+    );
 
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
     let prompt2 = handle
@@ -2193,14 +2204,17 @@ fn queued_message_computes_ambient_delta_at_drain_time_and_terminal_stays_pull_o
         "{ctx2}"
     );
 
-    fulcrum.set(json!({
-        "reply": "snapshot",
-        "workspace": 3,
-        "active": null,
-        "locked": false,
-        "windows": [],
-        "displays": []
-    }));
+    fulcrum.set(
+        &mut svc,
+        json!({
+            "reply": "snapshot",
+            "workspace": 3,
+            "active": null,
+            "locked": false,
+            "windows": [],
+            "displays": []
+        }),
+    );
     finish_turn(&mut svc, &handle, &mut log, &tid, 2);
     let prompt3 = handle
         .take_calls()
@@ -2258,29 +2272,32 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
         .1
         .clone();
 
-    fulcrum.set(json!({
-        "reply": "snapshot",
-        "workspace": 2,
-        "active": "0x5",
-        "locked": false,
-        "pointer_display": "HDMI-A-1",
-        "windows": [
-            {
-                "id": "0x5",
-                "app_id": "com.crowbaros.Viewer",
-                "title": "photo.png",
-                "workspace": 2,
-                "display": "HDMI-A-1",
-                "mode": "fullscreen",
-                "rect": { "x": 1280, "y": 0, "width": 1920, "height": 1080 },
-                "attention": true
-            }
-        ],
-        "displays": [
-            { "name": "DP-1", "width": 1280, "height": 960, "x": 0, "y": 0, "scale": 120 },
-            { "name": "HDMI-A-1", "width": 1920, "height": 1080, "x": 1280, "y": 0, "scale": 180 }
-        ]
-    }));
+    fulcrum.set(
+        &mut svc,
+        json!({
+            "reply": "snapshot",
+            "workspace": 2,
+            "active": "0x5",
+            "locked": false,
+            "pointer_display": "HDMI-A-1",
+            "windows": [
+                {
+                    "id": "0x5",
+                    "app_id": "com.crowbaros.Viewer",
+                    "title": "photo.png",
+                    "workspace": 2,
+                    "display": "HDMI-A-1",
+                    "mode": "fullscreen",
+                    "rect": { "x": 1280, "y": 0, "width": 1920, "height": 1080 },
+                    "attention": true
+                }
+            ],
+            "displays": [
+                { "name": "DP-1", "width": 1280, "height": 960, "x": 0, "y": 0, "scale": 120 },
+                { "name": "HDMI-A-1", "width": 1920, "height": 1080, "x": 1280, "y": 0, "scale": 180 }
+            ]
+        }),
+    );
 
     let mcp_out = svc.handle_request(
         99,
@@ -2526,7 +2543,7 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         ],
         "displays": []
     });
-    fulcrum.set(state_b.clone());
+    fulcrum.set(&mut svc, state_b.clone());
     let _ = svc.handle_request(
         1,
         false,
@@ -2558,7 +2575,7 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         ],
         "displays": []
     });
-    fulcrum.set(state_c.clone());
+    fulcrum.set(&mut svc, state_c.clone());
     let _ = svc.handle_request(
         1,
         false,
@@ -2621,7 +2638,7 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         .1
         .clone();
 
-    fulcrum.set(state_b);
+    fulcrum.set(&mut svc, state_b);
     let _ = svc.handle_request(
         1,
         false,
@@ -2638,7 +2655,7 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         })
         .expect("steer 3");
 
-    fulcrum.set(state_c);
+    fulcrum.set(&mut svc, state_c);
     let mcp_out = svc.handle_request(
         99,
         false,
@@ -2660,7 +2677,7 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
     });
     svc.on_harness_readable(&mut log);
 
-    fulcrum.set(enriched_snapshot_a());
+    fulcrum.set(&mut svc, enriched_snapshot_a());
     let _ = svc.handle_request(
         1,
         false,
@@ -2694,7 +2711,7 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         ],
         "displays": []
     });
-    fulcrum.set(state_d);
+    fulcrum.set(&mut svc, state_d);
     let _ = svc.handle_request(
         1,
         false,
@@ -2711,7 +2728,7 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
         })
         .expect("steer 5");
 
-    fulcrum.set(enriched_snapshot_a());
+    fulcrum.set(&mut svc, enriched_snapshot_a());
     let mcp_overlap = svc.handle_request(
         99,
         false,
@@ -2755,7 +2772,7 @@ fn concurrent_in_flight_steers_and_failed_turn_retries_keep_desktop_context_cohe
     );
     assert!(prompt4.contains("Workspace: 1"), "{prompt4}");
 
-    fulcrum.set(enriched_snapshot_a());
+    fulcrum.set(&mut svc, enriched_snapshot_a());
     let _ = svc.handle_request(
         1,
         false,
@@ -2940,7 +2957,7 @@ fn desktop_context_mcp_subagent_isolation_and_error_paths() {
         ],
         "displays": []
     });
-    fulcrum.set(state_b);
+    fulcrum.set(&mut svc, state_b);
 
     let sub_call = svc.handle_request(
         99,
@@ -3077,7 +3094,7 @@ fn overlapping_accepted_steers_with_reverted_window_send_fresh_baseline() {
         ],
         "displays": []
     });
-    fulcrum.set(state_b.clone());
+    fulcrum.set(&mut svc, state_b.clone());
     let _ = svc.handle_request(
         1,
         false,
@@ -3109,7 +3126,7 @@ fn overlapping_accepted_steers_with_reverted_window_send_fresh_baseline() {
         ],
         "displays": []
     });
-    fulcrum.set(state_c);
+    fulcrum.set(&mut svc, state_c);
     let _ = svc.handle_request(
         1,
         false,
@@ -3140,7 +3157,7 @@ fn overlapping_accepted_steers_with_reverted_window_send_fresh_baseline() {
     });
     svc.on_harness_readable(&mut log);
 
-    fulcrum.set(state_b);
+    fulcrum.set(&mut svc, state_b);
     let _ = svc.handle_request(
         1,
         false,
@@ -3157,19 +3174,22 @@ fn overlapping_accepted_steers_with_reverted_window_send_fresh_baseline() {
         })
         .expect("steer 3");
 
-    fulcrum.set(json!({
-        "reply": "snapshot",
-        "workspace": 1,
-        "active": "0x4",
-        "locked": false,
-        "pointer_display": "DP-1",
-        "windows": [
-            { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
-            { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
-            { "id": "0x4", "app_id": "com.crowbaros.Calc", "title": "win-y", "workspace": 1 }
-        ],
-        "displays": []
-    }));
+    fulcrum.set(
+        &mut svc,
+        json!({
+            "reply": "snapshot",
+            "workspace": 1,
+            "active": "0x4",
+            "locked": false,
+            "pointer_display": "DP-1",
+            "windows": [
+                { "id": "0x1", "app_id": "foot", "title": "shell", "workspace": 1 },
+                { "id": "0x2", "app_id": "com.crowbaros.Files", "title": "Home", "workspace": 2 },
+                { "id": "0x4", "app_id": "com.crowbaros.Calc", "title": "win-y", "workspace": 1 }
+            ],
+            "displays": []
+        }),
+    );
     let _ = svc.handle_request(
         1,
         false,

@@ -1499,6 +1499,7 @@ fn the_pushed_context_is_read_without_asking_fulcrum_and_a_turn_ends_without_its
     let mgr_path = dir.join("mgr");
     let listener = UnixListener::bind(&mgr_path).unwrap();
     let (go, step) = std::sync::mpsc::channel::<()>();
+    let (wrote, written) = std::sync::mpsc::channel::<()>();
 
     let server = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
@@ -1547,6 +1548,7 @@ fn the_pushed_context_is_read_without_asking_fulcrum_and_a_turn_ends_without_its
                     },
                 );
                 send_msg(&mut conn, ctx_id, context_window("0x1", 3, None));
+                wrote.send(()).unwrap();
                 break;
             }
         }
@@ -1554,6 +1556,7 @@ fn the_pushed_context_is_read_without_asking_fulcrum_and_a_turn_ends_without_its
         send_msg(&mut conn, ctx_id, crowbar_agent_context_v1::Event::Done);
         step.recv().unwrap();
         send_msg(&mut conn, ctx_id, context_window("0x2", 3, None));
+        wrote.send(()).unwrap();
         step.recv().unwrap();
         send_msg(&mut conn, ctx_id, crowbar_agent_context_v1::Event::Done);
         step.recv().unwrap();
@@ -1574,7 +1577,7 @@ fn the_pushed_context_is_read_without_asking_fulcrum_and_a_turn_ends_without_its
         false
     };
 
-    std::thread::sleep(Duration::from_millis(50));
+    written.recv().unwrap();
     mgr.drain_events();
     assert!(
         mgr.cached_snapshot().is_none(),
@@ -1588,7 +1591,7 @@ fn the_pushed_context_is_read_without_asking_fulcrum_and_a_turn_ends_without_its
     assert_eq!(ctx.windows.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["0x1"]);
 
     go.send(()).unwrap();
-    std::thread::sleep(Duration::from_millis(50));
+    written.recv().unwrap();
     mgr.drain_events();
     assert_eq!(
         mgr.cached_snapshot().unwrap().windows.len(),
@@ -1612,6 +1615,10 @@ fn the_pushed_context_is_read_without_asking_fulcrum_and_a_turn_ends_without_its
     go.send(()).unwrap();
     server.join().unwrap();
     mgr.shutdown();
+
+    let mut away = FulcrumWaylandManager::new(dir.join("missing"));
+    assert!(away.end_turn("thread-1", Duration::from_secs(2)));
+    assert!(!away.is_connected(), "ending a turn does not connect to Fulcrum");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
