@@ -58,8 +58,8 @@ use picker::{
 };
 #[cfg(test)]
 use quotes::{
-    QuoteLine, anchor_visible_in_area, picture_size, place_in_rect, preview_snippet, quote_lines, tile_cells,
-    tray_window,
+    QuoteLine, anchor_visible_in_area, picture_removable, picture_size, place_in_rect, preview_snippet, quote_lines,
+    tile_cells, tray_window,
 };
 pub(crate) use quotes::{TRAY_ROWS, edit_stands};
 use shares::{initial_visual_share_row, visual_share_scroll_child_index};

@@ -1188,7 +1188,15 @@ impl AgentSurface {
         self.quotes
             .comment_input
             .update(cx, |input, cx| input.set_text(comment, cx));
-        window.focus(&self.quotes.comment_input.focus_handle(cx), cx);
+        let field = self.quotes.comment_input.focus_handle(cx);
+        if self.quotes.comment_blur.is_none() {
+            self.quotes.comment_blur = Some(cx.on_blur(&field, window, |this, window, cx| {
+                if this.quote_editing_id().is_some() && !this.has_lightbox() {
+                    this.finish_quote_popover(false, window, cx);
+                }
+            }));
+        }
+        window.focus(&field, cx);
         cx.notify();
     }
 
@@ -1216,6 +1224,12 @@ impl AgentSurface {
 
     /// Confirms the Quote popover, staging or updating the quote card and returning focus.
     pub(crate) fn confirm_quote_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_quote_popover(true, window, cx);
+    }
+
+    /// Stages or updates the quote being written, moving the keys on from
+    /// its comment unless the person has already put them elsewhere.
+    fn finish_quote_popover(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(popover) = self.quotes.popover.take() else {
             return;
         };
@@ -1236,21 +1250,28 @@ impl AgentSurface {
         self.quotes.selecting = false;
         self.quotes.copied = false;
         self.dispatch_intent(intent, window, cx);
-        if was_editing {
-            window.focus(&self.input.focus_handle(cx), cx);
-        } else {
-            window.focus(&self.focus, cx);
+        if refocus {
+            let next = if was_editing {
+                self.input.focus_handle(cx)
+            } else {
+                self.focus.clone()
+            };
+            window.focus(&next, cx);
         }
         cx.notify();
     }
 
     /// Cancels the Quote popover without modifying staged quotes.
     pub(crate) fn cancel_quote_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.quotes.popover.take().is_none() {
+        let Some(popover) = self.quotes.popover.take() else {
             return;
-        }
+        };
         self.quotes.comment_input.update(cx, |input, cx| input.set_text("", cx));
-        window.focus(&self.focus, cx);
+        if popover.editing_id.is_some() {
+            window.focus(&self.input.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 
@@ -1729,7 +1750,9 @@ impl AgentSurface {
     pub(crate) fn close_lightbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.quotes.lightbox.is_some() {
             self.drop_lightbox_image(Some(window), cx);
-            if !self.model.read(cx).agent.state().list_view() {
+            if self.quote_editing_id().is_some() {
+                window.focus(&self.quotes.comment_input.focus_handle(cx), cx);
+            } else if !self.model.read(cx).agent.state().list_view() {
                 window.focus(&self.input.focus_handle(cx), cx);
             }
             cx.notify();

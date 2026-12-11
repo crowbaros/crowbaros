@@ -1355,8 +1355,8 @@ fn the_tray_shows_the_newest_quotes_whole_and_folds_the_earlier_ones() {
 }
 
 #[test]
-fn a_staged_quotes_row_leads_with_the_comment_and_names_a_picture_by_where_it_came_from() {
-    use super::{QuoteLine, quote_lines};
+fn a_staged_quotes_row_says_what_it_quotes_then_the_comment_and_names_a_picture_by_where_it_came_from() {
+    use super::{QuoteLine, picture_removable, quote_lines};
 
     let mut picture = staged_quote("", "Interesting", 1);
     picture.source = Some(agent::QuoteSource {
@@ -1365,26 +1365,20 @@ fn a_staged_quotes_row_leads_with_the_comment_and_names_a_picture_by_where_it_ca
         ..Default::default()
     });
     let from = QuoteLine::Source("Chrome · images - Google Search".into());
-    assert_eq!(
-        quote_lines(&picture),
-        (QuoteLine::Comment("Interesting".into()), Some(from.clone()))
-    );
+    assert_eq!(quote_lines(&picture), (from.clone(), Some("Interesting".into())));
+    assert!(!picture_removable(&picture));
     picture.comment.clear();
-    assert_eq!(quote_lines(&picture), (from.clone(), None));
+    assert_eq!(quote_lines(&picture), (from, None));
 
     let mut words = staged_quote("Chrome registers\n itself", "Does this need a restart?", 0);
     let excerpt = QuoteLine::Excerpt("\u{201c}Chrome registers itself\u{201d}".into());
     assert_eq!(
         quote_lines(&words),
-        (
-            QuoteLine::Comment("Does this need a restart?".into()),
-            Some(excerpt.clone())
-        )
+        (excerpt.clone(), Some("Does this need a restart?".into()))
     );
     words.comment = "  ".into();
-    assert_eq!(quote_lines(&words), (excerpt.clone(), None));
     words.source.clone_from(&picture.source);
-    assert_eq!(quote_lines(&words), (excerpt, Some(from)));
+    assert_eq!(quote_lines(&words), (excerpt, None));
 
     let mut code = staged_quote("xdg-settings get default-web-browser", "", 0);
     code.is_code = true;
@@ -1392,22 +1386,23 @@ fn a_staged_quotes_row_leads_with_the_comment_and_names_a_picture_by_where_it_ca
         quote_lines(&code),
         (QuoteLine::Code("xdg-settings get default-web-browser".into()), None)
     );
+
+    assert!(picture_removable(&staged_quote("", "", 2)));
+    assert!(picture_removable(&staged_quote("Quoted words", "", 1)));
 }
 
 #[test]
-fn a_quotes_tile_has_room_for_four_pictures_and_counts_the_rest() {
+fn a_quotes_tile_has_room_for_four_pictures() {
     use super::{picture_size, tile_cells};
 
-    assert_eq!(tile_cells(0), (Vec::new(), 0));
-    assert_eq!(tile_cells(1), (vec![(0., 0., 40., 40.)], 0));
-    assert_eq!(tile_cells(2), (vec![(0., 0., 19., 40.), (21., 0., 19., 40.)], 0));
+    assert!(tile_cells(0).is_empty());
+    assert_eq!(tile_cells(1), vec![(0., 0., 40., 40.)]);
+    assert_eq!(tile_cells(2), vec![(0., 0., 19., 40.), (21., 0., 19., 40.)]);
     assert_eq!(
-        tile_cells(3).0,
+        tile_cells(3),
         vec![(0., 0., 19., 40.), (21., 0., 19., 19.), (21., 21., 19., 19.)]
     );
-    let (cells, more) = tile_cells(6);
-    assert_eq!(cells.len(), 4);
-    assert_eq!(more, 2);
+    assert_eq!(tile_cells(6).len(), 4);
 
     assert_eq!(picture_size(400, 300, 120.), (160., 120.));
     assert_eq!(picture_size(4000, 100, 120.), (288., 120.));

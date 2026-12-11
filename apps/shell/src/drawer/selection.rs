@@ -148,6 +148,7 @@ pub(crate) struct QuoteSelection {
     /// The person asked to see every staged quote, not the newest few.
     pub(crate) tray_unfolded: bool,
     pub(crate) tray_scroll: ScrollHandle,
+    pub(crate) comment_blur: Option<Subscription>,
     pub(crate) thumb_cache: RefCell<HashMap<String, Arc<RenderImage>>>,
     pub(crate) lightbox: Option<LightboxState>,
     pub(crate) file_picker_open: bool,
@@ -175,6 +176,7 @@ impl QuoteSelection {
             comment_input,
             tray_unfolded: false,
             tray_scroll: ScrollHandle::new(),
+            comment_blur: None,
             thumb_cache: RefCell::new(HashMap::new()),
             lightbox: None,
             file_picker_open: false,
