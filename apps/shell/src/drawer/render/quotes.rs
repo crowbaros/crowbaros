@@ -53,6 +53,8 @@ const TRAY_INSET: f32 = 8.;
 const OPEN_MARGIN: f32 = 4.;
 const OPEN_INSET: f32 = 8.;
 const PICTURE_GAP: f32 = 6.;
+/// How long removed quotes can be put back.
+pub(crate) const UNDO_OFFER: std::time::Duration = std::time::Duration::from_secs(6);
 
 /// The staged quotes the tray shows, by their place: all of them when there
 /// are few or the person unfolded it, and otherwise the newest, reaching back
@@ -154,7 +156,7 @@ fn picture_edge(p: Palette, radius: f32) -> Div {
         .border_color(if p.is_dark() {
             rgba(0xffff_ff24)
         } else {
-            rgba(0x0000_0024)
+            rgba(0x0000_0038)
         })
 }
 
@@ -640,14 +642,17 @@ impl AgentSurface {
                 )
         });
 
+        let removals = self.quotes.removals;
         let undo = (removed > 0).then(|| {
             div()
+                .relative()
                 .w_full()
                 .h(px(style::CONTROL))
                 .pl(px(8.))
                 .pr(px(4.))
                 .rounded(px(style::RADIUS_S))
                 .bg(rgb(tray_fill(p, 0.07)))
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -674,6 +679,19 @@ impl AgentSurface {
                         .on_click(cx.listener(|this, _, w, cx| {
                             this.dispatch_intent(AgentIntent::RestoreQuotes, w, cx);
                         })),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .bottom_0()
+                        .h(px(2.))
+                        .bg(rgb(tray_fill(p, 0.28)))
+                        .with_animation(
+                            SharedString::from(format!("staged-quotes-undo-lapse-{removals}")),
+                            Animation::new(UNDO_OFFER),
+                            |line, spent| line.w(relative(1. - spent)),
+                        ),
                 )
         });
 
@@ -718,11 +736,32 @@ impl AgentSurface {
                 .child(mark);
         };
         let render = self.cached_thumbnail_shaped(image, (TILE, TILE), cx);
+        let pictures = quote.images.len();
         tile.bg(rgb(p.canvas))
             .when_some(render, |tile, r| {
                 tile.child(img(r).size_full().rounded(px(4.)).object_fit(ObjectFit::Fill))
             })
             .child(picture_edge(p, 4.))
+            .when(pictures > 1, |tile| {
+                tile.child(
+                    div()
+                        .absolute()
+                        .right(px(2.))
+                        .bottom(px(2.))
+                        .min_w(px(14.))
+                        .h(px(14.))
+                        .px(px(3.))
+                        .rounded(px(4.))
+                        .bg(rgba(0x0000_00c7))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(9.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(0x00ff_ffff))
+                        .child(pictures.to_string()),
+                )
+            })
     }
 
     fn staged_quote_row(
@@ -735,7 +774,7 @@ impl AgentSurface {
         let q_id = quote.id;
         let q_edit = quote.clone();
         let (quoted, comment) = quote_lines(quote);
-        let excerpt = matches!(quoted, QuoteLine::Excerpt(_));
+        let wraps = !matches!(quoted, QuoteLine::Source(_));
         let (words, mono) = match quoted {
             QuoteLine::Excerpt(words) | QuoteLine::Source(words) => (words, false),
             QuoteLine::Code(words) => (words, true),
@@ -784,7 +823,7 @@ impl AgentSurface {
                         div()
                             .w_full()
                             .text_ellipsis()
-                            .when(excerpt, |d| d.line_clamp(2))
+                            .when(wraps, |d| d.line_clamp(2))
                             .when(mono, |d| d.font_family("IBM Plex Mono"))
                             .text_size(px(if mono { style::META } else { style::SMALL }))
                             .line_height(px(16.))
@@ -802,7 +841,11 @@ impl AgentSurface {
                                 d.font_weight(FontWeight::MEDIUM).text_color(rgb(p.text))
                             })
                             .when(comment.is_none(), |d| {
-                                d.text_color(rgb(style::mix(p.muted, field_fill(p), 0.3)))
+                                d.text_color(rgb(crowbar_theme::ensure_contrast(
+                                    style::mix(p.muted, field_fill(p), 0.2),
+                                    field_fill(p),
+                                    4.5,
+                                )))
                             })
                             .child(comment.unwrap_or_else(|| "Add a comment".to_string())),
                     ),
@@ -901,18 +944,28 @@ impl AgentSurface {
                                 .absolute()
                                 .top(px(4.))
                                 .right(px(4.))
-                                .size(px(18.))
+                                .size(px(20.))
                                 .rounded_full()
-                                .bg(rgba(0x0000_00b3))
+                                .when(p.is_dark(), |badge| {
+                                    badge.bg(rgba(0x0000_00b3)).border_color(rgba(0xffff_ff99))
+                                })
+                                .when(!p.is_dark(), |badge| {
+                                    badge.bg(rgba(0xffff_ffeb)).border_color(rgba(0x0000_0038))
+                                })
                                 .border_1()
-                                .border_color(rgba(0xffff_ff99))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .hover(|s| s.bg(rgba(0x0000_00e6)))
+                                .hover(move |s| {
+                                    s.bg(if p.is_dark() {
+                                        rgba(0x0000_00e6)
+                                    } else {
+                                        rgba(0xffff_ffff)
+                                    })
+                                })
                                 .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Remove image", p)).into())
-                                .child(icon("close", 0x00ff_ffff, 10.))
+                                .child(icon("close", if p.is_dark() { 0x00ff_ffff } else { p.text }, 10.))
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     cx.stop_propagation();
                                     this.dispatch_intent(
@@ -939,6 +992,20 @@ impl AgentSurface {
             .border_color(rgb(p.focus))
             .child(self.quote_comment_entity());
 
+        let button = move |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .h(px(style::CONTROL))
+                .px(px(10.))
+                .rounded(px(style::RADIUS_S))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .text_size(px(style::SMALL))
+                .font_weight(FontWeight::MEDIUM)
+                .child(label)
+        };
         let (media, field) = if beside {
             let row = div()
                 .w_full()
@@ -1018,21 +1085,10 @@ impl AgentSurface {
                     .justify_between()
                     .gap(px(8.))
                     .child(
-                        div()
-                            .id("staged-quote-open-remove")
-                            .flex_none()
-                            .h(px(24.))
-                            .px(px(8.))
+                        button("staged-quote-open-remove", "Remove quote")
                             .ml(px(-8.))
-                            .rounded(px(style::RADIUS_S))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(px(style::SMALL))
-                            .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.muted))
                             .hover(move |s| s.text_color(rgb(p.danger)).bg(rgb(tray_fill(p, 0.16))))
-                            .child("Remove quote")
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.cancel_quote_popover(w, cx);
                                 this.remove_staged_quotes(AgentIntent::RemoveQuote(q_id), w, cx);
@@ -1043,31 +1099,25 @@ impl AgentSurface {
                             .flex_none()
                             .flex()
                             .items_center()
-                            .gap(px(10.))
+                            .gap(px(6.))
                             .child(
-                                div()
-                                    .text_size(px(style::META))
-                                    .text_color(rgb(p.muted))
-                                    .child("Esc to cancel"),
+                                button("staged-quote-open-cancel", "Cancel")
+                                    .bg(rgb(tray_fill(p, 0.16)))
+                                    .text_color(rgb(p.text))
+                                    .hover(move |s| s.bg(rgb(tray_fill(p, 0.24))))
+                                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Esc", p)).into())
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.cancel_quote_popover(w, cx);
+                                    })),
                             )
                             .child(
-                                div()
-                                    .id("staged-quote-open-save")
-                                    .h(px(24.))
-                                    .px(px(12.))
-                                    .rounded(px(style::RADIUS_S))
-                                    .bg(rgb(tray_fill(p, 0.22)))
-                                    .border_1()
-                                    .border_color(rgb(style::mix(p.line, p.text, 0.25)))
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .text_size(px(style::SMALL))
+                                button("staged-quote-open-save", "Save")
+                                    .px(px(14.))
+                                    .bg(rgb(p.text))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.text))
-                                    .hover(move |s| s.bg(rgb(tray_fill(p, 0.28))))
+                                    .text_color(rgb(field_fill(p)))
+                                    .hover(|s| s.opacity(0.9))
                                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Enter", p)).into())
-                                    .child("Save")
                                     .on_click(cx.listener(|this, _, w, cx| {
                                         this.confirm_quote_popover(w, cx);
                                     })),

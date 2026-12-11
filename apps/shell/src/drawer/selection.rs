@@ -180,6 +180,8 @@ pub(crate) struct QuoteSelection {
     pub(crate) comment_blur: Option<Subscription>,
     /// Ends the offer to put removed quotes back.
     pub(crate) undo_lapse: Option<Task<()>>,
+    /// Counts removals, so each one's offer runs its own time.
+    pub(crate) removals: u64,
     pub(crate) thumb_cache: RefCell<HashMap<String, Arc<RenderImage>>>,
     pub(crate) lightbox: Option<LightboxState>,
     pub(crate) file_picker_open: bool,
@@ -209,6 +211,7 @@ impl QuoteSelection {
             tray_scroll: ScrollHandle::new(),
             comment_blur: None,
             undo_lapse: None,
+            removals: 0,
             thumb_cache: RefCell::new(HashMap::new()),
             lightbox: None,
             file_picker_open: false,

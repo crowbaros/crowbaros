@@ -1225,8 +1225,9 @@ impl AgentSurface {
     /// Removes staged quotes, and offers for a few seconds to put them back.
     pub(crate) fn remove_staged_quotes(&mut self, removal: AgentIntent, window: &mut Window, cx: &mut Context<Self>) {
         self.dispatch_intent(removal, window, cx);
+        self.quotes.removals += 1;
         self.quotes.undo_lapse = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(6)).await;
+            cx.background_executor().timer(render::UNDO_OFFER).await;
             let _ = this.update(cx, |this, cx| {
                 let effects = this
                     .model

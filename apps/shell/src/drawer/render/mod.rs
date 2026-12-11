@@ -61,7 +61,7 @@ use quotes::{
     QuoteLine, anchor_visible_in_area, picture_column, picture_removable, picture_size, place_in_rect, preview_snippet,
     quote_lines, scroll_thumb, tray_height, tray_window,
 };
-pub(crate) use quotes::{TRAY_ROWS, edit_stands};
+pub(crate) use quotes::{TRAY_ROWS, UNDO_OFFER, edit_stands};
 use shares::{initial_visual_share_row, visual_share_scroll_child_index};
 use turn::{TurnView, act_outcomes, title_adds_to_path};
 #[cfg(test)]
@@ -753,11 +753,7 @@ impl Render for AgentSurface {
             // GPUI dispatches bound actions (SendMessage) before on_key_down, so intercept menu/rename first.
             .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
                 if this.has_quote_popover() {
-                    let sends = this.quote_editing_id().is_some() && !this.quote_comment_focused(w, cx);
                     this.confirm_quote_popover(w, cx);
-                    if sends {
-                        cx.propagate();
-                    }
                 } else if this.thread_menu.is_some() {
                     this.thread_menu_key("enter", w, cx);
                 } else if this.renaming.is_some() {
