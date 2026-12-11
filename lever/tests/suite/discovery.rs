@@ -1643,7 +1643,15 @@ fn an_opencode_database_link_pointed_elsewhere_is_watched_where_it_leads_now() {
     for folder in [&store_dir, &first, &second] {
         std::fs::create_dir_all(folder).unwrap();
     }
-    write_sessions_file(&first.join("real.db"), &json!([]));
+    write_sessions_file(
+        &first.join("real.db"),
+        &json!([{
+            "session_id": "ses_before",
+            "cwd": "/tmp",
+            "title": "At the first target",
+            "updated_at": "2026-04-10T10:00:00Z"
+        }]),
+    );
     let already_there = json!({
         "session_id": "ses_there",
         "cwd": "/tmp",
@@ -1655,6 +1663,11 @@ fn an_opencode_database_link_pointed_elsewhere_is_watched_where_it_leads_now() {
     std::os::unix::fs::symlink(first.join("real.db"), &link).unwrap();
     let exports = dir.0.join("exports");
     std::fs::create_dir_all(&exports).unwrap();
+    std::fs::write(
+        exports.join("export-ses_before.json"),
+        r#"{"info":{"id":"ses_before","title":"At the first target"},"messages":[{}]}"#,
+    )
+    .unwrap();
     std::fs::write(
         exports.join("export-ses_there.json"),
         r#"{"info":{"id":"ses_there","title":"Already at the new target"},"messages":[{}]}"#,
@@ -1695,16 +1708,24 @@ fn an_opencode_database_link_pointed_elsewhere_is_watched_where_it_leads_now() {
     let mut watcher = handshake(&lever.surface);
     watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
-    assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
+    let lists = |f: &Value, title: &str| {
+        f["threads"]
+            .as_array()
+            .is_some_and(|ts| ts.iter().any(|t| t["title"] == title))
+    };
+    let listed = read_frame(&mut watcher).unwrap();
+    assert_eq!(listed["reply"], "list");
+    if !lists(&listed, "At the first target") {
+        read_until(&mut watcher, |f| {
+            f["event"] == "threads" && lists(f, "At the first target")
+        });
+    }
 
     let relinked = store_dir.join("opencode.db.new");
     std::os::unix::fs::symlink(second.join("real.db"), &relinked).unwrap();
     std::fs::rename(&relinked, &link).unwrap();
     read_until(&mut watcher, |f| {
-        f["event"] == "threads"
-            && f["threads"]
-                .as_array()
-                .is_some_and(|ts| ts.iter().any(|t| t["title"] == "Already at the new target"))
+        f["event"] == "threads" && lists(f, "Already at the new target")
     });
     write_sessions_file(
         &second.join("real.db"),
@@ -1720,10 +1741,7 @@ fn an_opencode_database_link_pointed_elsewhere_is_watched_where_it_leads_now() {
     );
 
     read_until(&mut watcher, |f| {
-        f["event"] == "threads"
-            && f["threads"]
-                .as_array()
-                .is_some_and(|ts| ts.iter().any(|t| t["title"] == "Through the new target"))
+        f["event"] == "threads" && lists(f, "Through the new target")
     });
 
     lever.signal(libc::SIGTERM);
