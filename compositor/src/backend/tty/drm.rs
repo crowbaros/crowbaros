@@ -24,6 +24,7 @@ pub(super) struct Props {
     pub(super) connector_crtc: u32,
     pub(super) plane_fb: u32,
     pub(super) plane_crtc: u32,
+    pub(super) plane_in_fence_fd: Option<u32>,
     pub(super) src_x: u32,
     pub(super) src_y: u32,
     pub(super) src_w: u32,
@@ -49,6 +50,8 @@ pub(super) struct Monitor {
     /// The next commit must set the mode, as after a switch back.
     pub(super) needs_modeset: bool,
     pub(super) flip_pending: bool,
+    pub(super) in_fence_supported: bool,
+    pub(super) pending_fence: Option<u64>,
     /// What each frame changed, for the GPU to draw only that.
     pub(super) damage: DamageTracker,
     /// The plane the pointer is shown on, where the display has one.
@@ -300,6 +303,9 @@ impl Tty {
         for index in gone {
             let monitor = self.monitors.remove(index);
             log::info!("output disconnected name={}", monitor.name);
+            if let Some(source) = monitor.pending_fence {
+                super::cancel_pending_commit(&mut self.fences, state, source);
+            }
             self.turn_off(&monitor);
             state.remove_output(monitor.output);
             release(&self.device, monitor.buffers);
@@ -430,6 +436,7 @@ impl Tty {
             connector_crtc: find(connector.id, OBJECT_CONNECTOR, "CRTC_ID")?,
             plane_fb: find(plane, OBJECT_PLANE, "FB_ID")?,
             plane_crtc: find(plane, OBJECT_PLANE, "CRTC_ID")?,
+            plane_in_fence_fd: find(plane, OBJECT_PLANE, "IN_FENCE_FD").ok(),
             src_x: find(plane, OBJECT_PLANE, "SRC_X")?,
             src_y: find(plane, OBJECT_PLANE, "SRC_Y")?,
             src_w: find(plane, OBJECT_PLANE, "SRC_W")?,
@@ -484,6 +491,8 @@ impl Tty {
             front: 1,
             needs_modeset: true,
             flip_pending: false,
+            in_fence_supported: props.plane_in_fence_fd.is_some(),
+            pending_fence: None,
             damage: DamageTracker::default(),
             frames: 0,
             cursor,

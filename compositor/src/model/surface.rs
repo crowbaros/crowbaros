@@ -64,7 +64,7 @@ pub(crate) enum Content {
     /// Pixels copied from the buffer at its commit, together with its `wl_shm` format.
     Copied(Image, u32),
     /// A dma-buf the GPU draws from where it is.
-    Gpu(GpuContent),
+    Gpu(Rc<GpuContent>),
 }
 
 /// A dma-buf a surface shows uncopied, which the compositor holds until

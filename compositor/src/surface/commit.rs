@@ -1,4 +1,4 @@
-use std::{borrow::Cow, os::fd::AsFd};
+use std::{borrow::Cow, os::fd::AsFd, rc::Rc};
 
 use fulcrum_wire::{
     ObjectId,
@@ -359,7 +359,9 @@ impl State {
                     } else {
                         self.take_content(buffer, None)?
                     };
-                    if let Content::Gpu(gpu) = &mut content {
+                    if let Content::Gpu(gpu) = &mut content
+                        && let Some(gpu) = Rc::get_mut(gpu)
+                    {
                         gpu.release = release.take();
                     }
                     Some(content)

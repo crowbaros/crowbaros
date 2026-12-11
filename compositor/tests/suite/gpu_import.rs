@@ -364,6 +364,49 @@ fn a_buffer_in_the_gpus_own_layout_is_shown() {
     assert!(!released(&mut client, buffer));
 }
 
+#[test]
+fn a_dmabuf_on_gpu_keeps_its_descriptor_for_implicit_sync_and_drops_it_on_destroy() {
+    let Some(compositor) = compositor_with(render_node_gpu, false) else {
+        return;
+    };
+    let device = render_node_gbm().unwrap();
+    let gles = Gles::on_gbm(&device).unwrap();
+    let modifiers: Vec<u64> = gles
+        .dmabuf_formats()
+        .iter()
+        .filter(|format| format.format == XR24)
+        .map(|format| format.modifier)
+        .collect();
+    let made = device
+        .create_buffer(64, 48, XR24, &modifiers, gbm::USE_RENDERING)
+        .unwrap();
+    let planes: Vec<(OwnedFd, u32, u32)> = made
+        .planes()
+        .iter()
+        .enumerate()
+        .map(|(index, plane)| (made.export(index).unwrap(), plane.offset, plane.stride))
+        .collect();
+
+    let (mut client, window) = window(&compositor);
+    client.roundtrip().unwrap();
+    let before = compositor.with(|state| state.descriptors_held());
+
+    let buf_id = buffer(&mut client, planes, made.modifier());
+    show(&mut client, window.surface, Some(buf_id));
+    let during = compositor.with(|state| state.descriptors_held());
+    assert!(
+        during > before,
+        "GPU dma-buf should retain its descriptor for implicit sync fence export (before={before}, during={during})"
+    );
+
+    client
+        .request(buf_id, fulcrum_wire::protocol::wayland::wl_buffer::Request::Destroy)
+        .unwrap();
+    show(&mut client, window.surface, None);
+    let after = compositor.with(|state| state.descriptors_held());
+    assert_eq!(after, before);
+}
+
 /// Under explicit sync, a held buffer's release point is signalled when
 /// other content replaces it, not at its commit.
 #[test]

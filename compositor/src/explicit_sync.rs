@@ -30,7 +30,7 @@ use fulcrum_wire::protocol::{
     linux_drm_syncobj_v1::{
         wp_linux_drm_syncobj_manager_v1, wp_linux_drm_syncobj_surface_v1, wp_linux_drm_syncobj_timeline_v1,
     },
-    wayland::wl_display,
+    wayland::{wl_buffer, wl_display},
 };
 
 use crate::{
@@ -41,7 +41,7 @@ use crate::{
     model::{
         explicit_sync::Held,
         globals::GlobalKind,
-        ids::{ClientId, SurfaceId, TimelineId},
+        ids::{BufferId, ClientId, SurfaceId, TimelineId},
         shm::Source,
         surface::Pending,
         timeline::Point,
@@ -260,43 +260,93 @@ impl State {
         Ok(())
     }
 
-    /// Holds a commit whose acquire point is not signalled yet, or one that
-    /// must wait behind a held commit. `None` if it was held, and the
-    /// client's `no_memory` error if its wait cannot be set up.
+    /// Holds a commit whose acquire point or implicit dma-buf read fence is
+    /// not signalled yet, or one that must wait behind a held commit. `None`
+    /// if it was held, and the client's `no_memory` error if an explicit-sync
+    /// wait cannot be set up.
     pub(crate) fn hold_commit(&mut self, id: SurfaceId, state: Pending) -> Result<Option<Pending>, ProtocolError> {
         let held = self.explicit_sync.held.remove(&id);
         let replaces = held.is_some();
-        let state = match held {
-            Some(held) => {
-                self.unwatch(held.event.as_fd());
-                state.over(held.state)
+        if let Some(mut prev) = held {
+            if state.buffer.is_none() && state.acquire.is_none() && !held_ready(&prev) {
+                prev.state = state.over(prev.state);
+                self.explicit_sync.held.insert(id, prev);
+                return Ok(None);
             }
-            None => state,
-        };
-        let waiting = state.acquire.as_ref().and_then(|acquire| {
+            self.unwatch(prev.event.as_fd());
+            let superseded_implicit =
+                if prev.state.acquire.is_none() && state.buffer.is_some() && state.buffer != prev.state.buffer {
+                    prev.state.buffer.flatten()
+                } else {
+                    None
+                };
+            let merged = state.over(prev.state);
+            if let Some(old_buf) = superseded_implicit {
+                self.release_unused_buffer(old_buf);
+            }
+            return self.hold_merged_commit(id, merged, replaces);
+        }
+        self.hold_merged_commit(id, state, replaces)
+    }
+
+    fn hold_merged_commit(
+        &mut self,
+        id: SurfaceId,
+        state: Pending,
+        replaces: bool,
+    ) -> Result<Option<Pending>, ProtocolError> {
+        if let Some(acquire) = state.acquire.as_ref() {
             let signalled = acquire.timeline.signalled().unwrap_or(0);
-            (signalled < acquire.point).then(|| acquire.clone())
-        });
-        let Some(acquire) = waiting else {
+            if signalled >= acquire.point {
+                return Ok(Some(state));
+            }
+            if !replaces
+                && let Some(client) = self.surface(id).map(|surface| surface.client)
+                && self.may_hold_descriptor(client).is_err()
+            {
+                return Ok(Some(state));
+            }
+            let event = match acquire.timeline.eventfd(acquire.point) {
+                Ok(event) => event,
+                Err(error) => {
+                    State::signal_release(state.release);
+                    return Err(ProtocolError {
+                        object: 1,
+                        code: wl_display::error::NO_MEMORY,
+                        message: format!("cannot wait for a buffer's acquire point: {error}"),
+                    });
+                }
+            };
+            return self.hold_commit_on_fd(id, state, event, true);
+        }
+        let Some(Some(buffer_id)) = state.buffer else {
             return Ok(Some(state));
         };
-        // Only charge the fd reserve for new waits; fall back to immediate commit if exhausted.
+        let Some(fence) = self.implicit_dmabuf_fence(buffer_id) else {
+            return Ok(Some(state));
+        };
         if !replaces
             && let Some(client) = self.surface(id).map(|surface| surface.client)
             && self.may_hold_descriptor(client).is_err()
         {
             return Ok(Some(state));
         }
-        let watched = acquire
-            .timeline
-            .eventfd(acquire.point)
-            .and_then(|event| self.watch_as(event.as_fd(), Token::Held(id), false).map(|()| event));
-        match watched {
-            Ok(event) => {
+        self.hold_commit_on_fd(id, state, fence, false)
+    }
+
+    pub(crate) fn hold_commit_on_fd(
+        &mut self,
+        id: SurfaceId,
+        state: Pending,
+        event: OwnedFd,
+        protocol_error_on_fail: bool,
+    ) -> Result<Option<Pending>, ProtocolError> {
+        match self.watch_as(event.as_fd(), Token::Held(id), false) {
+            Ok(()) => {
                 self.explicit_sync.held.insert(id, Held { state, event });
                 Ok(None)
             }
-            Err(error) => {
+            Err(error) if protocol_error_on_fail => {
                 State::signal_release(state.release);
                 Err(ProtocolError {
                     object: 1,
@@ -304,7 +354,34 @@ impl State {
                     message: format!("cannot wait for a buffer's acquire point: {error}"),
                 })
             }
+            Err(error) => {
+                log::warning!("could not watch implicit dma-buf fence: {error}");
+                Ok(Some(state))
+            }
         }
+    }
+
+    fn implicit_dmabuf_fence(&self, buffer_id: BufferId) -> Option<OwnedFd> {
+        let Source::Gpu { dmabuf_fds, .. } = &self.buffers.get(&buffer_id)?.source else {
+            return None;
+        };
+        let mut merged: Option<OwnedFd> = None;
+        for fd in dmabuf_fds {
+            let Ok(sync_fd) = fulcrum_sys::dmabuf::export_read_sync_file(fd.as_fd()) else {
+                continue;
+            };
+            if fulcrum_sys::dmabuf::sync_file_ready(sync_fd.as_fd()) {
+                continue;
+            }
+            merged = match merged {
+                None => Some(sync_fd),
+                Some(existing) => match fulcrum_sys::dmabuf::merge_sync_files(existing.as_fd(), sync_fd.as_fd()) {
+                    Ok(combined) => Some(combined),
+                    Err(_) => Some(existing),
+                },
+            };
+        }
+        merged
     }
 
     /// The compositor is done with a buffer: its release point is signalled.
@@ -321,7 +398,186 @@ impl State {
     pub(crate) fn forget_held(&mut self, id: SurfaceId) {
         if let Some(mut held) = self.explicit_sync.held.remove(&id) {
             self.unwatch(held.event.as_fd());
+            let implicit_buffer = held
+                .state
+                .acquire
+                .is_none()
+                .then(|| held.state.buffer.flatten())
+                .flatten();
             State::signal_release(held.state.release.take());
+            if let Some(buffer_id) = implicit_buffer {
+                self.release_unused_buffer(buffer_id);
+            }
         }
+    }
+
+    fn release_unused_buffer(&mut self, buffer_id: BufferId) {
+        let Some(buffer) = self.buffers.get(&buffer_id) else {
+            return;
+        };
+        if buffer.held != 0 {
+            return;
+        }
+        let (client_id, object) = (buffer.client, buffer.object);
+        if let Some(client) = self.client_mut(client_id) {
+            client.send(object, wl_buffer::Event::Release);
+        }
+    }
+}
+
+fn held_ready(held: &Held) -> bool {
+    if let Some(acquire) = &held.state.acquire
+        && acquire.timeline.signalled().unwrap_or(0) >= acquire.point
+    {
+        return true;
+    }
+    fulcrum_sys::dmabuf::sync_file_ready(held.event.as_fd())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{os::unix::net::UnixStream, time::Duration};
+
+    use fulcrum_wire::socket::Connection;
+    use rustix::event::{EventfdFlags, eventfd};
+
+    use super::*;
+    use crate::{
+        client::Client,
+        identity::Identity,
+        model::{
+            shm::Buffer,
+            surface::{Current, Role, Surface},
+        },
+    };
+
+    fn state_with_surface() -> (State, SurfaceId, Connection) {
+        let mut state = State::new().unwrap();
+        let (server, peer) = UnixStream::pair().unwrap();
+        state.clients.insert(1, Client::new(1, server, Identity::App).unwrap());
+        let surface_id = state.next_resource();
+        state.surfaces.insert(
+            surface_id,
+            Surface {
+                client: 1,
+                object: 10,
+                pending: Pending::default(),
+                cached: None,
+                current: Current::default(),
+                role: Role::None,
+                parent: None,
+                stack: vec![surface_id],
+                pending_stack: None,
+                position: (0, 0),
+                pending_position: None,
+                sync: true,
+                commits: 0,
+                entered: Vec::new(),
+                viewport: None,
+                fractional_scale: None,
+                fractional_sent: 0,
+                syncobj: None,
+                first_frame_shown: false,
+                first_counted_commit: None,
+            },
+        );
+        (state, surface_id, Connection::new(peer).unwrap())
+    }
+
+    #[test]
+    fn implicit_fence_holds_commit_merges_metadata_and_applies_when_signalled() {
+        let (mut state, surface_id, _peer) = state_with_surface();
+        let baseline_fds = state.descriptors_held();
+
+        let fence = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).unwrap();
+        let trigger = fence.try_clone().unwrap();
+        let pending = Pending {
+            frames: vec![101],
+            ..Default::default()
+        };
+        assert!(
+            state
+                .hold_commit_on_fd(surface_id, pending, fence, false)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(state.descriptors_held(), baseline_fds + 1);
+        assert_eq!(state.surfaces[&surface_id].commits, 0);
+
+        let metadata_only = Pending {
+            frames: vec![102],
+            ..Default::default()
+        };
+        assert!(state.hold_commit(surface_id, metadata_only).unwrap().is_none());
+        assert_eq!(state.descriptors_held(), baseline_fds + 1);
+
+        state.turn(Some(Duration::from_millis(5))).unwrap();
+        assert_eq!(state.surfaces[&surface_id].commits, 0);
+
+        rustix::io::write(&trigger, &1u64.to_ne_bytes()).unwrap();
+        state.turn(Some(Duration::from_millis(50))).unwrap();
+        assert_eq!(state.surfaces[&surface_id].commits, 1);
+        assert_eq!(state.surfaces[&surface_id].current.frames, vec![101, 102]);
+        assert_eq!(state.descriptors_held(), baseline_fds);
+    }
+
+    #[test]
+    fn superseding_and_forgetting_held_implicit_commit_releases_unused_buffers() {
+        let (mut state, surface_id, mut peer) = state_with_surface();
+        let pool_id = state.next_resource();
+        let buf_a = state.next_resource();
+        let buf_b = state.next_resource();
+        state
+            .buffers
+            .insert(buf_a, Buffer::new(1, 51, Source::Pool(pool_id), 0, (4, 4), 16, 0));
+        state
+            .buffers
+            .insert(buf_b, Buffer::new(1, 52, Source::Pool(pool_id), 0, (4, 4), 16, 0));
+        let baseline_fds = state.descriptors_held();
+
+        let fence_a = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).unwrap();
+        let pending_a = Pending {
+            buffer: Some(Some(buf_a)),
+            ..Default::default()
+        };
+        assert!(
+            state
+                .hold_commit_on_fd(surface_id, pending_a, fence_a, false)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(state.descriptors_held(), baseline_fds + 1);
+
+        let pending_b = Pending {
+            buffer: Some(Some(buf_b)),
+            ..Default::default()
+        };
+        let applied = state.hold_commit(surface_id, pending_b).unwrap();
+        assert!(applied.is_some());
+        assert_eq!(state.descriptors_held(), baseline_fds);
+        let _ = state.flush_clients();
+        assert!(peer.fill().unwrap() > 0);
+        let msg = peer.next_message().unwrap().expect("wl_buffer.release for buf_a");
+        assert_eq!(msg.header.object, 51);
+        assert_eq!(msg.header.opcode, 0);
+
+        let fence_b = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).unwrap();
+        let pending_b2 = Pending {
+            buffer: Some(Some(buf_b)),
+            ..Default::default()
+        };
+        assert!(
+            state
+                .hold_commit_on_fd(surface_id, pending_b2, fence_b, false)
+                .unwrap()
+                .is_none()
+        );
+        state.forget_held(surface_id);
+        assert_eq!(state.descriptors_held(), baseline_fds);
+        let _ = state.flush_clients();
+        assert!(peer.fill().unwrap() > 0);
+        let msg = peer.next_message().unwrap().expect("wl_buffer.release for buf_b");
+        assert_eq!(msg.header.object, 52);
+        assert_eq!(msg.header.opcode, 0);
     }
 }

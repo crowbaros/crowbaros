@@ -325,7 +325,7 @@ impl State {
 
     /// Watches a descriptor for the backend. When it is readable, the
     /// backend's `ready` is called with `source`.
-    pub(crate) fn watch(&mut self, fd: std::os::fd::BorrowedFd<'_>, source: u64) -> io::Result<()> {
+    pub(crate) fn watch(&self, fd: std::os::fd::BorrowedFd<'_>, source: u64) -> io::Result<()> {
         self.event_loop.add(fd, Token::Backend(source), false)
     }
 

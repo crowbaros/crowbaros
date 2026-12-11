@@ -44,8 +44,8 @@
 //!   held commit's place takes its eventfd's place.
 //!
 //! A timeline takes none: every timeline shares the compositor's one
-//! descriptor of the DRM device. The compositor keeps no descriptor of a
-//! dma-buf once the GPU has imported it.
+//! descriptor of the DRM device. A GPU-imported dma-buf keeps its unique
+//! dma-buf descriptors so commits can export its implicit sync fence.
 //!
 //! [`State::descriptors_held`] counts what clients make the compositor
 //! hold. What the compositor opens for itself, as its display and input
@@ -111,11 +111,15 @@ impl State {
             .connected_clients()
             .map(|(_, client)| 1 + client.conn.queued_fds() + client.conn.waiting_fds())
             .sum();
-        let dmabufs = self
+        let dmabufs: usize = self
             .buffers
             .values()
-            .filter(|buffer| matches!(buffer.source, Source::Dmabuf { .. }))
-            .count()
+            .map(|buffer| match &buffer.source {
+                Source::Dmabuf { .. } => 1,
+                Source::Gpu { dmabuf_fds, .. } => dmabuf_fds.len(),
+                Source::Pool(_) => 0,
+            })
+            .sum::<usize>()
             + self
                 .dmabufs
                 .params

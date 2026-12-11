@@ -9,7 +9,7 @@
 //! A dma-buf the GPU imported is not copied: the surface shows it where it
 //! is, and the compositor releases it once other content replaces it.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, rc::Rc};
 
 use fulcrum_sys::{gles::Target, shm::BufferFile};
 use fulcrum_wire::protocol::wayland::{wl_buffer, wl_shm, wl_shm_pool};
@@ -253,12 +253,12 @@ impl State {
             Source::Dmabuf { file } => file,
             Source::Gpu { texture, .. } => {
                 buffer.held += 1;
-                return Ok(Content::Gpu(GpuContent {
+                return Ok(Content::Gpu(Rc::new(GpuContent {
                     texture: texture.clone(),
                     size: (width, height),
                     buffer: buffer_id,
                     release: None,
-                }));
+                })));
             }
         };
         let copy_start = crate::timing::start();
@@ -323,11 +323,15 @@ impl State {
         Ok(Content::Copied(image, format))
     }
 
-    /// Content a surface no longer shows. A dma-buf it held is done with:
-    /// its release point is signalled, and the buffer is released once no
-    /// surface shows it.
     pub(crate) fn let_go(&mut self, content: Option<Content>) {
         let Some(Content::Gpu(gpu)) = content else {
+            return;
+        };
+        self.let_go_gpu(gpu);
+    }
+
+    pub(crate) fn let_go_gpu(&mut self, gpu: Rc<GpuContent>) {
+        let Ok(gpu) = Rc::try_unwrap(gpu) else {
             return;
         };
         State::signal_release(gpu.release);
@@ -340,6 +344,12 @@ impl State {
             && let Some(client) = self.client_mut(client_id)
         {
             client.send(object, wl_buffer::Event::Release);
+        }
+    }
+
+    pub(crate) fn release_gpu_content(&mut self, sampled: Vec<Rc<GpuContent>>) {
+        for gpu in sampled {
+            self.let_go_gpu(gpu);
         }
     }
 
@@ -402,6 +412,7 @@ impl State {
             fourcc,
             modifier,
             capture_target,
+            ..
         } = &mut buffer.source
         else {
             return Err("capture buffer is not a GPU dma-buf");
@@ -846,6 +857,105 @@ mod tests {
                     whole_fresh.0.as_secs_f64() * 1e3,
                 );
             }
+        }
+    }
+
+    #[test]
+    fn deferred_gpu_buffer_release_waits_for_last_sampling_frame() {
+        use std::os::{fd::AsFd, unix::net::UnixStream};
+
+        use fulcrum_sys::syncobj::{self, Timeline};
+        use fulcrum_wire::socket::Connection;
+
+        use crate::{client::Client, identity::Identity, model::timeline::Point};
+
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let texture = Rc::new(gles.upload(4, 4, &[0xff20_4080; 16]).unwrap());
+
+        let mut state = State::new().unwrap();
+        let (server, peer) = UnixStream::pair().unwrap();
+        state.clients.insert(1, Client::new(1, server, Identity::App).unwrap());
+        let mut peer = Connection::new(peer).unwrap();
+
+        let buffer_id = state.next_resource();
+        let wl_buffer_obj = 42u32;
+        state.buffers.insert(
+            buffer_id,
+            Buffer::new(
+                1,
+                wl_buffer_obj,
+                Source::Gpu {
+                    texture,
+                    fourcc: fulcrum_sys::drm::FORMAT_XRGB8888,
+                    modifier: 0,
+                    capture_target: None,
+                    dmabuf_fds: Vec::new(),
+                },
+                0,
+                (4, 4),
+                16,
+                format::XRGB8888,
+            ),
+        );
+
+        let timeline_handle = std::fs::read_dir("/dev/dri")
+            .ok()
+            .and_then(|entries| {
+                entries
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .find(|p| p.to_string_lossy().contains("renderD"))
+            })
+            .and_then(|path| std::fs::OpenOptions::new().read(true).write(true).open(path).ok())
+            .map(|file| Rc::new(std::os::fd::OwnedFd::from(file)))
+            .filter(|node| syncobj::supported(node.as_fd()))
+            .map(|node| {
+                let exported = syncobj::create_exported(node.as_fd()).unwrap();
+                Rc::new(Timeline::import(&node, exported.as_fd()).unwrap())
+            });
+
+        let mut content = state.take_content(buffer_id, None).unwrap();
+        if let Content::Gpu(gpu) = &mut content
+            && let Some(timeline) = &timeline_handle
+        {
+            Rc::get_mut(gpu).unwrap().release = Some(Point {
+                timeline: timeline.clone(),
+                point: 7,
+            });
+        }
+        let Content::Gpu(surface_ref) = content else {
+            panic!("expected GPU content");
+        };
+        let frame1_ref = surface_ref.clone();
+        let frame2_ref = surface_ref.clone();
+        assert_eq!(state.buffers[&buffer_id].held, 1);
+
+        state.let_go(Some(Content::Gpu(surface_ref)));
+        let _ = state.flush_clients();
+        assert_eq!(state.buffers[&buffer_id].held, 1);
+        assert_eq!(peer.fill().unwrap(), 0);
+        if let Some(timeline) = &timeline_handle {
+            assert_eq!(timeline.signalled().unwrap(), 0);
+        }
+
+        state.release_gpu_content(vec![frame1_ref]);
+        let _ = state.flush_clients();
+        assert_eq!(state.buffers[&buffer_id].held, 1);
+        assert_eq!(peer.fill().unwrap(), 0);
+        if let Some(timeline) = &timeline_handle {
+            assert_eq!(timeline.signalled().unwrap(), 0);
+        }
+
+        state.release_gpu_content(vec![frame2_ref]);
+        let _ = state.flush_clients();
+        assert_eq!(state.buffers[&buffer_id].held, 0);
+        assert!(peer.fill().unwrap() > 0);
+        let msg = peer.next_message().unwrap().expect("wl_buffer.release event");
+        assert_eq!(msg.header.object, wl_buffer_obj);
+        assert_eq!(msg.header.opcode, 0);
+        if let Some(timeline) = &timeline_handle {
+            assert_eq!(timeline.signalled().unwrap(), 7);
         }
     }
 }

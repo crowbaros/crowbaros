@@ -268,4 +268,27 @@ mod tests {
         let verify = gles.import(&dmabuf()).unwrap();
         assert_eq!(shown(&gles, &verify)[9], 0xffc0_4020);
     }
+
+    #[test]
+    fn flush_fence_signals_and_preserves_rendered_pixels() {
+        let Some(gles) = gpu().map(|(_, gles)| gles).or_else(gles) else {
+            return;
+        };
+        let target = gles.offscreen(8, 8).unwrap();
+        let mut frame = gles.frame(&target);
+        frame.clear((0, 0, 8, 8), 0xff20_c040);
+        let fence = frame.flush_fence();
+        if let Some(fence) = fence {
+            let flags = rustix::io::fcntl_getfd(&fence).unwrap();
+            assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
+            crate::dmabuf::wait_sync_file(std::os::fd::AsFd::as_fd(&fence)).unwrap();
+            assert!(crate::dmabuf::sync_file_ready(std::os::fd::AsFd::as_fd(&fence)));
+        } else {
+            assert!(!gles.supports_native_fence());
+        }
+        let reader = gles.frame(&target);
+        let read = reader.read((0, 0, 8, 8));
+        reader.finish();
+        assert_eq!(read[0], 0xff20_c040);
+    }
 }

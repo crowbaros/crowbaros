@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{os::fd::OwnedFd, rc::Rc};
 
 use fulcrum_sys::{
     gles::{Target, Texture},
@@ -31,6 +31,7 @@ pub(crate) enum Source {
         fourcc: u32,
         modifier: u64,
         capture_target: Option<Target>,
+        dmabuf_fds: Vec<OwnedFd>,
     },
 }
 
