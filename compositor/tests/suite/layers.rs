@@ -472,3 +472,150 @@ fn screenshot_layer_stays_on_its_prepared_fractionally_scaled_output() {
         .unwrap();
     assert_eq!(overlay.size, (720, 480));
 }
+
+#[test]
+fn a_layer_that_maps_under_a_still_pointer_gets_the_pointer_and_its_click() {
+    const BTN_LEFT: u32 = 0x110;
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    shell.listen_to_pointer().unwrap();
+    compositor.pointer(600, 20);
+    assert!(shell.take_pointer_events().unwrap().is_empty());
+
+    shell.open_layer(bar("test-card"), 0xff20_4060).unwrap();
+    let names = |client: &mut Client| -> Vec<&'static str> {
+        client
+            .take_pointer_events()
+            .unwrap()
+            .into_iter()
+            .map(|event| event.name)
+            .collect()
+    };
+    assert_eq!(
+        names(&mut shell),
+        ["enter"],
+        "the new layer was not told the pointer is on it"
+    );
+
+    compositor.with(|state| state.pointer_button(BTN_LEFT, true, 1));
+    assert_eq!(
+        names(&mut shell),
+        ["button"],
+        "the click missed the layer under the pointer"
+    );
+}
+
+#[test]
+fn a_layer_that_unmaps_under_a_still_pointer_gives_the_pointer_to_what_is_below() {
+    use fulcrum_wire::{ObjectId, codec::Arg};
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    shell.listen_to_pointer().unwrap();
+    let wallpaper = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "test-wallpaper",
+                layer: BACKGROUND,
+                anchor: TOP | BOTTOM | LEFT | RIGHT,
+                size: (0, 0),
+                exclusive_zone: -1,
+                keyboard: 0,
+            },
+            0xff11_2233,
+        )
+        .unwrap();
+    let card = shell.open_layer(bar("test-card"), 0xff20_4060).unwrap();
+    compositor.pointer(600, 20);
+    let crossings = |client: &mut Client| -> Vec<(&'static str, u32)> {
+        client
+            .take_pointer_events()
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match (event.name, event.args.get(1)) {
+                ("enter" | "leave", Some(Arg::Object(Some(ObjectId(surface))))) => Some((event.name, *surface)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(crossings(&mut shell).last(), Some(&("enter", card.surface)));
+
+    shell.show(card.surface, None).unwrap();
+    assert_eq!(
+        crossings(&mut shell),
+        [("leave", card.surface), ("enter", wallpaper.surface)],
+        "the pointer stayed on a layer that unmapped"
+    );
+}
+
+#[test]
+fn a_client_that_asks_for_its_pointer_after_mapping_under_it_is_entered() {
+    const BTN_LEFT: u32 = 0x110;
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    compositor.pointer(600, 20);
+    shell.open_layer(bar("test-card"), 0xff20_4060).unwrap();
+    compositor.wait_until_still();
+    compositor.with(|state| {
+        state.pointer_button(BTN_LEFT, true, 1);
+        state.pointer_button(BTN_LEFT, false, 2);
+    });
+    shell.listen_to_pointer().unwrap();
+    let names = |client: &mut Client| -> Vec<&'static str> {
+        client
+            .take_pointer_events()
+            .unwrap()
+            .into_iter()
+            .map(|event| event.name)
+            .collect()
+    };
+    assert_eq!(names(&mut shell), ["enter"], "the new pointer was not entered");
+
+    compositor.with(|state| state.pointer_button(BTN_LEFT, true, 3));
+    assert_eq!(names(&mut shell), ["button"]);
+}
+
+#[test]
+fn a_pointer_asked_for_with_a_surface_that_covers_it_enters_only_that_surface() {
+    use fulcrum_wire::{ObjectId, codec::Arg, protocol::wayland};
+    use std::sync::mpsc;
+    let compositor = Compositor::start();
+    let mut app = compositor.shell();
+    let window = app.open_layer(bar("test-bar"), 0xff20_4060).unwrap();
+    compositor.pointer(20, 20);
+    let covering = app.create_surface().unwrap();
+    app.subsurface(covering, window.surface).unwrap();
+    let buffer = app.shm_buffer((100, 40), 0xff00_ff00).unwrap();
+    app.show(covering, Some(&buffer)).unwrap();
+    let seat = app.bind(wayland::wl_seat::NAME, 7).unwrap();
+    app.roundtrip().unwrap();
+
+    let (held_tx, held_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let release = go_tx;
+        scope.spawn(|| {
+            compositor.with(move |_| {
+                held_tx.send(()).unwrap();
+                let _ = go_rx.recv();
+            });
+        });
+        held_rx.recv().unwrap();
+        app.request(window.surface, wayland::wl_surface::Request::Commit)
+            .unwrap();
+        let pointer = app.new_id(wayland::wl_pointer::NAME);
+        app.request(seat, wayland::wl_seat::Request::GetPointer { id: pointer })
+            .unwrap();
+        release.send(()).unwrap();
+    });
+
+    let entered: Vec<_> = app
+        .take_pointer_events()
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| match (event.name, event.args.get(1)) {
+            ("enter" | "leave", Some(Arg::Object(Some(ObjectId(surface))))) => Some((event.name, *surface)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(entered, [("enter", covering)]);
+}

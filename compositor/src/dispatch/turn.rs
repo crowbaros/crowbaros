@@ -91,6 +91,7 @@ impl State {
         self.tell_agent_of_changes();
         self.run_due_draws();
         self.run_due_offscreen_draws();
+        self.pointer_follows_scene();
         // Reconcile shares, captures, and draws before sleeping if flushing disconnected any client.
         let disconnected = self.flush_clients();
         if disconnected {
@@ -103,6 +104,9 @@ impl State {
         if disconnected || self.redraws.any_due() {
             self.run_due_draws();
             self.run_due_offscreen_draws();
+            if disconnected {
+                self.pointer_follows_scene();
+            }
             let _ = self.flush_clients();
         }
         self.answer_locks_shown();

@@ -149,7 +149,10 @@ impl State {
         if self.seat.keyboard_focus() == Some(surface) {
             self.refresh_keyboard_focus();
         }
-        self.seat.clear_pointer_focus_if(surface);
+        if self.seat.pointer_focus().is_some_and(|(focus, _)| focus == surface) {
+            self.leave_pointer_focus();
+            self.reset_cursor();
+        }
         self.agent_input_surface_removed(surface);
     }
 

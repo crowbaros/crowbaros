@@ -110,6 +110,9 @@ impl State {
             }
             return;
         }
+        if pressed && !self.seat.has_buttons_held() {
+            self.pointer_follows_scene();
+        }
         if pressed && !self.seat.has_buttons_held() && self.seat.any_key_held(&SUPER) {
             let window = self
                 .surface_under(self.pointer_at().0, self.pointer_at().1)
@@ -201,6 +204,7 @@ impl State {
             }
             return;
         }
+        self.pointer_follows_scene();
         let Some((surface, origin)) = self.seat.pointer_focus() else {
             return;
         };

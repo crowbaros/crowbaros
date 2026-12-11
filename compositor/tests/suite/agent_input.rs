@@ -4287,3 +4287,60 @@ fn subsurface_position_change_without_new_buffer_wakes_input_wait() {
         "moving an already-buffered subsurface must wake input_wait with drawn:true: {reply}"
     );
 }
+
+#[test]
+fn a_surface_that_maps_under_the_persons_still_pointer_leaves_an_agents_pointer_alone() {
+    let compositor = Compositor::start();
+    let mut agent = agent_connect(&compositor);
+    compositor.with(|state| state.set_yolo_mode(true));
+    let mut app = compositor.app();
+    app.listen_to_pointer().unwrap();
+    let window = app.open_toplevel("TargetApp", "foot", (240, 180), 0xff44_5566).unwrap();
+    let snap = agent.ask(r#"{"op":"snapshot"}"#);
+    let win_id = first_window_id(&snap);
+    let rect = snap.split(r#""rect":{"x":"#).nth(1).unwrap();
+    let rx: i32 = rect.split(',').next().unwrap().parse().unwrap();
+    let ry: i32 = rect
+        .split(r#""y":"#)
+        .nth(1)
+        .unwrap()
+        .split(',')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    compositor.pointer(rx + 24, ry + 24);
+    let click = agent.ask(&format!(
+        r#"{{"op":"input_click","thread":"t-hold","id":"{win_id}","x":150,"y":120}}"#
+    ));
+    assert!(click.contains(r#""reply":"input_done""#), "{click}");
+    app.take_pointer_events().unwrap();
+
+    let subsurface = app.open_subsurface(&window, (100, 100), 0xff00_ff00).unwrap();
+    let names = |app: &mut crowbar_probe::Client| -> Vec<&'static str> {
+        app.take_pointer_events().unwrap().into_iter().map(|e| e.name).collect()
+    };
+    let crossed = names(&mut app);
+    assert!(
+        !crossed.contains(&"leave") && !crossed.contains(&"enter"),
+        "a surface mapping under the person's still pointer took the client from the Agent: {crossed:?}"
+    );
+
+    compositor.with(|state| state.pointer_button(0x110, true, 10));
+    let clicked = app.take_pointer_events().unwrap();
+    let entered = clicked
+        .iter()
+        .find(|event| event.name == "enter")
+        .map(|event| &event.args[1]);
+    assert!(
+        matches!(entered, Some(fulcrum_wire::Arg::Object(Some(fulcrum_wire::ObjectId(id)))) if *id == subsurface),
+        "the person's click did not enter the new surface: {clicked:?}"
+    );
+    let clicked: Vec<&str> = clicked.iter().map(|event| event.name).collect();
+    let enter = clicked.iter().position(|name| *name == "enter");
+    let button = clicked.iter().position(|name| *name == "button");
+    assert!(
+        enter.is_some() && enter < button,
+        "the person's click did not reach the new surface: {clicked:?}"
+    );
+}
