@@ -511,9 +511,9 @@ fn in_surface_units(damaged: &Rect, scale: i32, buffer: (i32, i32)) -> Rect {
     if damaged.is_empty() {
         return Rect::default();
     }
-    let scale = scale.max(1);
-    let down = |value: i32| value.div_euclid(scale);
-    let up = |value: i32| (value + scale - 1).div_euclid(scale);
+    let scale = i64::from(scale.max(1));
+    let down = |value: i32| i64::from(value).div_euclid(scale) as i32;
+    let up = |value: i32| (i64::from(value) + scale - 1).div_euclid(scale) as i32;
     let (left, top) = (down(damaged.x), down(damaged.y));
     let right = up(damaged.x + damaged.width);
     let bottom = up(damaged.y + damaged.height);
@@ -529,6 +529,12 @@ mod tests {
         let damaged = Rect::new(10, 20, i32::MAX, i32::MAX);
         assert_eq!(in_surface_units(&damaged, 1, (200, 100)), Rect::new(10, 20, 190, 80));
         assert_eq!(in_surface_units(&damaged, 2, (200, 100)), Rect::new(5, 10, 95, 40));
+    }
+
+    #[test]
+    fn damage_at_the_largest_scale_is_one_surface_pixel() {
+        let damaged = Rect::new(10, 20, 30, 40);
+        assert_eq!(in_surface_units(&damaged, i32::MAX, (200, 100)), Rect::new(0, 0, 1, 1));
     }
 
     #[test]

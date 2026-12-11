@@ -9,8 +9,8 @@
 //! commit then. The wait costs the compositor a descriptor, so an app's
 //! commit waits only while the shell's reserve is whole, and is applied at
 //! once when it is not (see `limits.rs`). A wait that cannot be set up for
-//! any other reason is the client's `no_memory` error, never a buffer read
-//! before its acquire point; Fulcrum offers explicit sync only where the
+//! any other reason is the client's `no_memory` error, and its release point
+//! is signalled; Fulcrum offers explicit sync only where the
 //! kernel can set one up.
 //! A later commit is held behind it, and merges over it. A
 //! dma-buf the compositor copies at the commit is done with then, and its
@@ -285,16 +285,24 @@ impl State {
         {
             return Ok(Some(state));
         }
-        let cannot_wait = |error: std::io::Error| ProtocolError {
-            object: 1,
-            code: wl_display::error::NO_MEMORY,
-            message: format!("cannot wait for a buffer's acquire point: {error}"),
-        };
-        let event = acquire.timeline.eventfd(acquire.point).map_err(cannot_wait)?;
-        self.watch_as(event.as_fd(), Token::Held(id), false)
-            .map_err(cannot_wait)?;
-        self.explicit_sync.held.insert(id, Held { state, event });
-        Ok(None)
+        let watched = acquire
+            .timeline
+            .eventfd(acquire.point)
+            .and_then(|event| self.watch_as(event.as_fd(), Token::Held(id), false).map(|()| event));
+        match watched {
+            Ok(event) => {
+                self.explicit_sync.held.insert(id, Held { state, event });
+                Ok(None)
+            }
+            Err(error) => {
+                State::signal_release(state.release);
+                Err(ProtocolError {
+                    object: 1,
+                    code: wl_display::error::NO_MEMORY,
+                    message: format!("cannot wait for a buffer's acquire point: {error}"),
+                })
+            }
+        }
     }
 
     /// The compositor is done with a buffer: its release point is signalled.

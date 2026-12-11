@@ -378,9 +378,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   buffer: at once for a copy, and when other content replaces it for a
   buffer the GPU draws where it is. Drivers without implicit sync, as NVIDIA's, need it. It is offered
   where the display's device has timeline syncobjs and the kernel can wake
-  an eventfd at a timeline point. A commit whose wait cannot be set up is
-  the client's `no_memory` error, never a buffer read before its acquire
-  point.
+  an eventfd at a timeline point. An app's commit is applied at once,
+  unwaited, only when the wait would take the shell's reserve of
+  descriptors; a wait that cannot be set up for any other reason is the
+  client's `no_memory` error.
 - **The data device**: copy and paste work between the shell and every app,
   as on any desktop. There is one selection, and the client that
   holds the keyboard is offered it, as it gains the keyboard and when the

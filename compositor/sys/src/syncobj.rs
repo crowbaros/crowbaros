@@ -200,8 +200,7 @@ impl Drop for Timeline {
     }
 }
 
-/// Makes a timeline syncobj and exports it, as a client does, for tests.
-#[cfg(any(test, feature = "test-support"))]
+/// Makes a timeline syncobj and exports it, as a client does.
 pub fn create_exported(device: BorrowedFd<'_>) -> io::Result<OwnedFd> {
     #[repr(C)]
     #[derive(Default)]
