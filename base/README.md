@@ -583,6 +583,11 @@ asks.
   for settings as well, and GTK's would report GNOME's, which nothing in
   CrowbarOS sets. So settings come from ours alone.
 
+GTK 3 does not follow the portal's colour scheme, so the picker draws by GTK's
+own dark preference. Saving an appearance in Studio Settings writes it to the
+person's `gtk-3.0/settings.ini` and `gtk-4.0/settings.ini`: dark for Dark and
+Studio mode, light for Light and Warm Paper.
+
 The picker is GTK's own window. To attach it to the window of the app that
 asked, GTK's backend uses `xdg-foreign`, which Fulcrum offers: a dialog with a
 parent opens over it, on its workspace, and stays above it. The lab's portal

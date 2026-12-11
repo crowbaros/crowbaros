@@ -4,7 +4,7 @@ use super::{ThemeStore, atomic_write, backgrounds::copy_background_image, refuse
 use crate::{
     ActiveTheme, Appearance, SCHEMA_VERSION, Theme, ThemeColors,
     builtin::is_builtin_id,
-    generators::{render_foot_ini, render_gtk_css},
+    generators::{render_foot_ini, render_gtk_css, render_gtk_settings},
     preferences::AppearancePreferences,
     slugify, validate_filename, validate_slug,
 };
@@ -123,6 +123,7 @@ impl ThemeStore {
             if !config.exists() {
                 atomic_write(&config, b"@import url(\"colors.css\");\n")?;
             }
+            self.write_gtk_settings(version, active.studio || active.appearance.is_dark())?;
         }
         Ok(active)
     }
@@ -206,6 +207,18 @@ impl ThemeStore {
         }
 
         Ok(())
+    }
+}
+
+impl ThemeStore {
+    fn write_gtk_settings(&self, version: &str, prefer_dark: bool) -> Result<(), String> {
+        let path = self.xdg_config_dir.join(version).join("settings.ini");
+        let existing = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("Failed to read '{}': {e}", path.display())),
+        };
+        atomic_write(&path, render_gtk_settings(&existing, prefer_dark).as_bytes())
     }
 }
 

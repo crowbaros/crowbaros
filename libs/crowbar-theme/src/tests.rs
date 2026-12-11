@@ -568,3 +568,78 @@ fn every_saved_theme_choice_stands_for_the_built_in_theme_it_names() {
         "Invalid wallpaper 'aurora'. Expected one of: signal-feather, nightwatch, quiet-signal."
     );
 }
+
+fn gtk_settings(fx: &TestFixture, version: &str) -> String {
+    fs::read_to_string(fx.store.xdg_config_dir().join(version).join("settings.ini")).unwrap()
+}
+
+#[test]
+fn apply_theme_sets_gtk_dark_preference_from_the_appearance() {
+    let fx = TestFixture::new("gtk-prefer-dark");
+
+    fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
+    for ver in ["gtk-3.0", "gtk-4.0"] {
+        assert_eq!(
+            gtk_settings(&fx, ver),
+            "[Settings]\ngtk-application-prefer-dark-theme=true\n"
+        );
+    }
+
+    fx.store.apply_theme("nullkeel-light", None, Some(false)).unwrap();
+    for ver in ["gtk-3.0", "gtk-4.0"] {
+        assert_eq!(
+            gtk_settings(&fx, ver),
+            "[Settings]\ngtk-application-prefer-dark-theme=false\n"
+        );
+    }
+
+    fx.store.apply_theme("nullkeel-light", None, Some(true)).unwrap();
+    for ver in ["gtk-3.0", "gtk-4.0"] {
+        assert_eq!(
+            gtk_settings(&fx, ver),
+            "[Settings]\ngtk-application-prefer-dark-theme=true\n"
+        );
+    }
+}
+
+#[test]
+fn apply_theme_keeps_the_persons_other_gtk_settings() {
+    let fx = TestFixture::new("gtk-settings-kept");
+    let path = fx.store.xdg_config_dir().join("gtk-3.0/settings.ini");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        "# mine\n[Settings]\ngtk-font-name=Inter 11\ngtk-application-prefer-dark-theme = 0\n\n[Other]\nkey=value\n",
+    )
+    .unwrap();
+
+    fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
+
+    assert_eq!(
+        gtk_settings(&fx, "gtk-3.0"),
+        "# mine\n[Settings]\ngtk-font-name=Inter 11\ngtk-application-prefer-dark-theme=true\n\n[Other]\nkey=value\n"
+    );
+}
+
+#[test]
+fn render_gtk_settings_adds_the_preference_where_it_is_missing() {
+    assert_eq!(
+        render_gtk_settings("[Settings]\ngtk-font-name=Inter 11\n\n[Other]\nk=v\n", true),
+        "[Settings]\ngtk-font-name=Inter 11\ngtk-application-prefer-dark-theme=true\n\n[Other]\nk=v\n"
+    );
+    assert_eq!(
+        render_gtk_settings("[Other]\nk=v\n", false),
+        "[Other]\nk=v\n\n[Settings]\ngtk-application-prefer-dark-theme=false\n"
+    );
+    assert_eq!(
+        render_gtk_settings("[Other]\ngtk-application-prefer-dark-theme=true\n", false),
+        "[Other]\ngtk-application-prefer-dark-theme=true\n\n[Settings]\ngtk-application-prefer-dark-theme=false\n"
+    );
+    assert_eq!(
+        render_gtk_settings(
+            "[Settings]\ngtk-application-prefer-dark-theme=1\ngtk-application-prefer-dark-theme=1\n",
+            false
+        ),
+        "[Settings]\ngtk-application-prefer-dark-theme=false\n"
+    );
+}
