@@ -334,7 +334,7 @@ impl AgentSurface {
                             .line_height(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_ellipsis()
-                            .line_clamp(2)
+                            .when(folder.is_none(), |d| d.line_clamp(2))
                             .child(title),
                     )
                     .when_some(folder, |d, folder| {
