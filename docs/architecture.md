@@ -789,8 +789,8 @@ record.
   follows because Electron chooses its password store by the first desktop
   it knows, and for `GNOME` chooses the person's keyring; with `CrowbarOS`
   alone it chooses its basic store, which reports encryption unavailable.
-  The cost: any library that reads the list takes the desktop for GNOME. Qt
-  picks its GNOME theme; GLib, where a program lists apps with it, shows an
+  The cost: a library that knows GNOME but not CrowbarOS takes the desktop
+  for GNOME. Qt picks its GTK theme, or its GNOME theme without that; GLib, where a program lists apps with it, shows an
   entry with `OnlyShowIn=GNOME` and hides one with `NotShowIn=GNOME`, while
   `crowbar-actions`, which the shell and `crowbar apps` list apps with,
   matches those keys against `CrowbarOS` alone; and a program may look for a
