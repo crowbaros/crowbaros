@@ -298,7 +298,11 @@ impl Tty {
         sampled: Vec<Rc<GpuContent>>,
     ) {
         let track_completion = output.is_some_and(|id| state.output_is_paced(id)) || crate::timing::is_active();
-        if (sampled.is_empty() && !track_completion) || sync_file_ready(fence.as_fd()) {
+        if sampled.is_empty() && !track_completion {
+            return;
+        }
+        if sync_file_ready(fence.as_fd()) {
+            crate::timing::record_gpu_fence_wait(fence_created);
             for gpu in &sampled {
                 debug_assert!(Rc::strong_count(gpu) > 1);
             }
@@ -308,6 +312,7 @@ impl Tty {
         if let Err(error) = state.watch(fence.as_fd(), source) {
             log::warning!("could not watch GPU release fence: {error}");
             let _ = wait_sync_file(fence.as_fd());
+            crate::timing::record_gpu_fence_wait(fence_created);
             for gpu in &sampled {
                 debug_assert!(Rc::strong_count(gpu) > 1);
             }

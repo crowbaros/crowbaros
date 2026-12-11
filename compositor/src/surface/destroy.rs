@@ -45,7 +45,7 @@ impl State {
         if self.cursor_surface() == Some(id) {
             self.reset_cursor();
         }
-        self.forget_held(id);
+        self.forget_held(id, tell);
         let Some(mut surface) = self.surfaces.remove(&id) else {
             return;
         };

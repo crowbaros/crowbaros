@@ -388,9 +388,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   (`--lock-after`) honours it.
 - **Explicit sync and implicit dma-buf fences**: a commit with a dma-buf waits,
   without blocking the compositor, until its explicit acquire point on the
-  client's timeline is signalled — or, for an implicitly synchronized GPU
-  dma-buf, until the read fence exported via `DMA_BUF_IOCTL_EXPORT_SYNC_FILE`
-  signals — so a slow client delays only its own commits. The compositor
+  client's timeline is signalled, or, for an implicitly synchronized GPU
+  dma-buf, until the read fence exported with `DMA_BUF_IOCTL_EXPORT_SYNC_FILE`
+  signals, so a slow client delays only its own commits. The compositor
   signals a buffer's release point (and sends `wl_buffer.release`) when it is
   done with the buffer: at once for a copy, and once neither any surface nor
   any unfinished GPU frame still holds a buffer the GPU draws where it is.

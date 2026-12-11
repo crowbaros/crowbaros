@@ -704,7 +704,7 @@ mod tests {
             identity::Identity,
             model::{
                 shm::{Buffer, Source},
-                surface::{Content, Current, GpuContent, Pending, Role, Surface},
+                surface::{Content, Current, GpuContent, Pending, Role, ShownState, Surface},
             },
         };
 
@@ -798,7 +798,7 @@ mod tests {
                 fractional_scale: None,
                 fractional_sent: 0,
                 syncobj: None,
-                first_frame_shown: false,
+                shown: ShownState::Never,
                 first_counted_commit: None,
             },
         );

@@ -450,13 +450,19 @@ impl State {
         self.explicit_sync.held.get(&id).is_some_and(held_ready)
     }
 
-    /// A surface is gone: a commit it held goes with it, and its buffer is
-    /// done with.
-    pub(crate) fn forget_held(&mut self, id: SurfaceId) {
+    /// A surface is gone: a commit it held goes with it, its buffer is done
+    /// with, and any held presentation feedback is discarded when `tell` is set.
+    pub(crate) fn forget_held(&mut self, id: SurfaceId, tell: bool) {
         if let Some(mut held) = self.explicit_sync.held.remove(&id) {
             self.unwatch(held.event.as_fd());
             let release_if_unused = held.state.acquire.is_none();
             signal_release(held.state.release.take());
+            if tell
+                && !held.state.presentation.is_empty()
+                && let Some(client_id) = self.surface(id).map(|surface| surface.client)
+            {
+                self.discard_feedback(client_id, std::mem::take(&mut held.state.presentation));
+            }
             if let Some(buffer_id) = held.held_buffer {
                 self.discard_held_buffer(buffer_id, release_if_unused);
             }
@@ -518,7 +524,7 @@ mod tests {
         identity::Identity,
         model::{
             shm::Buffer,
-            surface::{Current, Role, Surface},
+            surface::{Current, Role, ShownState, Surface},
         },
     };
 
@@ -548,7 +554,7 @@ mod tests {
                 fractional_scale: None,
                 fractional_sent: 0,
                 syncobj: None,
-                first_frame_shown: false,
+                shown: ShownState::Never,
                 first_counted_commit: None,
             },
         );
@@ -643,7 +649,7 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        state.forget_held(surface_id);
+        state.forget_held(surface_id, true);
         assert_eq!(state.descriptors_held(), baseline_fds);
         let _ = state.flush_clients();
         assert!(peer.fill().unwrap() > 0);
@@ -802,6 +808,25 @@ mod tests {
         assert!(!state.clients[&1].objects.contains_key(&81));
         assert!(!state.clients[&1].objects.contains_key(&82));
         assert!(state.clients[&1].objects.contains_key(&83));
+
+        let fence_c = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).unwrap();
+        assert!(
+            state
+                .hold_commit_on_fd(surface_id, merged, fence_c, false)
+                .unwrap()
+                .is_none()
+        );
+        state.forget_held(surface_id, true);
+        let _ = state.flush_clients();
+        assert!(peer.fill().unwrap() > 0);
+        let mut destroyed_discarded = Vec::new();
+        while let Some(msg) = peer.next_message().unwrap() {
+            if msg.header.opcode == 2 {
+                destroyed_discarded.push(msg.header.object);
+            }
+        }
+        assert_eq!(destroyed_discarded, vec![83]);
+        assert!(!state.clients[&1].objects.contains_key(&83));
     }
 
     #[test]
