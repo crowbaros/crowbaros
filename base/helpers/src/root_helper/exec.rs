@@ -383,8 +383,14 @@ pub(super) fn with_boot_check(
 ) -> Result<Value, (RootErrorCode, String)> {
     match (ran, boot) {
         (ran, Ok(())) => ran,
-        (Ok(_), Err(boot)) => Err((RootErrorCode::CorruptState, format!("Packages changed. {boot}"))),
-        (Err((code, message)), Err(boot)) => Err((code, format!("{message} {boot}"))),
+        (Ok(_), Err(boot)) => Err((
+            RootErrorCode::CorruptState,
+            format!("The software act finished. {boot}"),
+        )),
+        (Err((code, message)), Err(boot)) => {
+            let stop = if message.ends_with('.') { "" } else { "." };
+            Err((code, format!("{message}{stop} {boot}")))
+        }
     }
 }
 

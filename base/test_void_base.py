@@ -4014,7 +4014,7 @@ class KernelBootMenu(unittest.TestCase):
             helper.chmod(0o755)
             done = self.run_hook(root)
             self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertEqual(done.stdout.split(), ['.', str(Path(root).resolve())])
+            self.assertEqual(done.stdout.split(), ['--hook', '.', str(Path(root).resolve())])
 
     def test_the_boot_menu_asks_for_the_nvidia_modules_the_build_checks(self):
         source = (Path(__file__).parent / 'helpers/src/boot_kernel.rs').read_text()

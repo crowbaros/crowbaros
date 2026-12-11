@@ -53,7 +53,7 @@ use crate::boot_kernel;
 use crate::root_password;
 use crate::snapshots;
 use crate::sys;
-use acts::ResolvedAct;
+use acts::{ResolvedAct, SoftwareAct};
 use crowbar_ipc::cgroup::{
     CgroupCaller, DEFAULT_LEVER_CGROUP_DIR, DEFAULT_LEVER_CGROUP_PATH, THREADS_DIR_NAME, caller_for_peer_under,
     cgroup_path_from_dir,
@@ -328,10 +328,12 @@ impl Backend for SystemBackend {
             ResolvedAct::Core(core) => exec::copy_core(core, Path::new(CORES_DIR), &|command| {
                 sys::run_as_alone(command, &self.person)
             }),
-            ResolvedAct::Software(_) => {
+            ResolvedAct::Software(software) => {
                 let ran = exec::run_root_act(act, caller_gone, on_output);
-                let boot =
-                    boot_kernel::after_packages(Path::new("/"), &mut |text| on_output(OutputStream::Stdout, text));
+                let held_fails = matches!(software, SoftwareAct::Update);
+                let boot = boot_kernel::after_packages(Path::new("/"), held_fails, &mut |text| {
+                    on_output(OutputStream::Stdout, text);
+                });
                 exec::with_boot_check(ran, boot)
             }
             _ => exec::run_root_act(act, caller_gone, on_output),

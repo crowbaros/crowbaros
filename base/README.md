@@ -125,14 +125,16 @@ to keep one image.
   initramfs and NVIDIA's four modules are there. It runs as Void's last
   kernel hook and again after every `software` act the root helper runs
   ([`helpers/`](helpers/README.md)).
-  - When the new kernel's module did not build, the machine keeps booting
-    the kernel it had, and the act's output says so and points at DKMS's
-    `make.log`.
+  - When no newer kernel has its module built, the machine keeps booting
+    the newest one that has. The act's output says so and points at DKMS's
+    `make.log`, and `software update` fails with the same words.
   - When the kernel the machine boots lacks its module, as after a driver
     update whose build failed, the act fails and says what is missing.
-  - The kernel hook runs before an update's new driver is built, so an
-    update from a terminal can hold the new kernel back until the next
-    `software` act, or `sudo crowbar-boot-kernel`, finds its module built.
+  - The kernel hook runs before an update's new driver is built, so there it
+    only notes a kernel that is not ready. An update of the kernel or the
+    driver from a terminal moves the menu only when `sudo
+    crowbar-boot-kernel` runs, or the next `software` act does: run it
+    before restarting.
   - The module is asked for only while NVIDIA's driver is installed: DKMS
     holds it, its source is in `/usr/src`, or the kernel the machine boots
     has it.

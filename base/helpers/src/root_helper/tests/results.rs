@@ -90,7 +90,7 @@ fn a_software_act_fails_when_the_next_boot_lacks_something_and_keeps_its_own_err
         with_boot_check(ok(), lacks()),
         Err((
             RootErrorCode::CorruptState,
-            "Packages changed. Kernel 6.18.9_1, the one the machine boots, lacks its initramfs.".to_string()
+            "The software act finished. Kernel 6.18.9_1, the one the machine boots, lacks its initramfs.".to_string()
         ))
     );
     let failed = || Err((RootErrorCode::IoError, "xbps-install exited with 1".to_string()));
@@ -99,7 +99,7 @@ fn a_software_act_fails_when_the_next_boot_lacks_something_and_keeps_its_own_err
         with_boot_check(failed(), lacks()),
         Err((
             RootErrorCode::IoError,
-            "xbps-install exited with 1 Kernel 6.18.9_1, the one the machine boots, lacks its initramfs.".to_string()
+            "xbps-install exited with 1. Kernel 6.18.9_1, the one the machine boots, lacks its initramfs.".to_string()
         ))
     );
 }
