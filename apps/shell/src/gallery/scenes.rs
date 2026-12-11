@@ -58,6 +58,9 @@ pub(super) fn scene(name: &str) -> Scene {
                 TurnState::Done,
                 (60, 41),
             ));
+            if let Some(sent) = thread.turns.last_mut() {
+                sent.images = vec![sent_picture("p-1", "dusk"), sent_picture("p-2", "chart")];
+            }
             Scene {
                 events: with(thread),
                 then: if name == "quotes-sent-details" {

@@ -1020,6 +1020,19 @@ pub(super) fn picture(kind: &str) -> StagedImage {
     }
 }
 
+/// A picture as Lever keeps it on a sent message.
+pub(super) fn sent_picture(id: &str, kind: &str) -> crate::agent::ImageAttachmentWire {
+    let staged = picture(kind);
+    crate::agent::ImageAttachmentWire {
+        id: id.into(),
+        mime_type: staged.mime_type,
+        width: staged.width,
+        height: staged.height,
+        label: None,
+        thumbnail_base64: Some(staged.data_base64),
+    }
+}
+
 pub(super) fn from_window(app_id: &str, title: &str) -> QuoteSource {
     QuoteSource {
         app_id: Some(app_id.into()),
