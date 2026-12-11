@@ -249,7 +249,7 @@ impl State {
             self.surface_mut(id).cached = Some(state);
             return Ok(true);
         }
-        match self.hold_commit(id, state) {
+        match self.hold_commit(id, state)? {
             Some(state) => {
                 self.apply(id, state)?;
                 Ok(true)
@@ -425,18 +425,12 @@ impl State {
             || (attached && surface_damage.is_empty() && buffer_damage.is_empty())
             || (viewport && !buffer_damage.is_empty());
         let damage = (!whole).then(|| {
-            let scale = surface.current.scale.max(1);
-            // Out to whole surface pixels: the near edges down, the far up.
-            let scale = i64::from(scale);
-            let down = |value: i64| value.div_euclid(scale) as i32;
-            let up = |value: i64| (value + scale - 1).div_euclid(scale) as i32;
-            let in_surface = buffer_damage.iter().map(|rect| {
-                let (x, y) = (i64::from(rect.x), i64::from(rect.y));
-                let (left, top) = (down(x), down(y));
-                let right = up(x + i64::from(rect.width));
-                let bottom = up(y + i64::from(rect.height));
-                Rect::new(left, top, right - left, bottom - top)
-            });
+            let scale = surface.current.scale;
+            let buffer = surface.current.content.as_ref().map_or((0, 0), Content::size);
+            let in_surface = buffer_damage
+                .iter()
+                .map(|rect| in_surface_units(rect, scale, buffer))
+                .filter(|rect| !rect.is_empty());
             surface_damage.iter().copied().chain(in_surface).collect()
         });
         let commits = surface.commits;
@@ -507,5 +501,45 @@ impl State {
         {
             client.post_error(error);
         }
+    }
+}
+
+/// Buffer damage as whole surface pixels, cut to the buffer first so a
+/// client's `i32::MAX` cannot overflow: the near edges round down, the far up.
+fn in_surface_units(damaged: &Rect, scale: i32, buffer: (i32, i32)) -> Rect {
+    let damaged = damaged.intersection(&Rect::new(0, 0, buffer.0, buffer.1));
+    if damaged.is_empty() {
+        return Rect::default();
+    }
+    let scale = scale.max(1);
+    let down = |value: i32| value.div_euclid(scale);
+    let up = |value: i32| (value + scale - 1).div_euclid(scale);
+    let (left, top) = (down(damaged.x), down(damaged.y));
+    let right = up(damaged.x + damaged.width);
+    let bottom = up(damaged.y + damaged.height);
+    Rect::new(left, top, right - left, bottom - top)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn damage_that_reaches_i32_max_is_cut_to_the_buffer() {
+        let damaged = Rect::new(10, 20, i32::MAX, i32::MAX);
+        assert_eq!(in_surface_units(&damaged, 1, (200, 100)), Rect::new(10, 20, 190, 80));
+        assert_eq!(in_surface_units(&damaged, 2, (200, 100)), Rect::new(5, 10, 95, 40));
+    }
+
+    #[test]
+    fn damage_rounds_out_to_whole_surface_pixels() {
+        let damaged = Rect::new(3, 5, 4, 2);
+        assert_eq!(in_surface_units(&damaged, 2, (200, 100)), Rect::new(1, 2, 3, 2));
+    }
+
+    #[test]
+    fn damage_outside_the_buffer_is_none() {
+        let damaged = Rect::new(300, 0, 10, 10);
+        assert!(in_surface_units(&damaged, 1, (200, 100)).is_empty());
     }
 }

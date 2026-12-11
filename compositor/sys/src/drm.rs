@@ -642,6 +642,19 @@ impl Device {
         Ok(blob.blob_id)
     }
 
+    /// Destroys a blob made with [`Device::mode_blob`].
+    pub fn destroy_blob(&self, blob: u32) {
+        let mut id = blob;
+        // SAFETY: the opcode matches `struct drm_mode_destroy_blob`, one
+        // unsigned int, which the kernel reads.
+        let _ = unsafe {
+            ioctl(
+                &self.fd,
+                Updater::<{ opcode::read_write::<u32>(DRM, 0xbe) }, _>::new(&mut id),
+            )
+        };
+    }
+
     /// The size of buffer a cursor plane takes, as the driver says, or the
     /// 64x64 every driver takes.
     pub fn cursor_size(&self) -> (u32, u32) {

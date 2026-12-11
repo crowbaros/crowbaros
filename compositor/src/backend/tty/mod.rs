@@ -335,27 +335,13 @@ impl Backend for Tty {
                 }
             }
         };
-        let (width, height) = (u64::from(monitor.mode.hdisplay), u64::from(monitor.mode.vdisplay));
-        let props = monitor.props;
         let mut changes: Vec<Change> = Vec::new();
         if let Some(framebuffer) = framebuffer {
-            changes.push((monitor.plane, props.plane_fb, u64::from(framebuffer)));
+            changes.push((monitor.plane, monitor.props.plane_fb, u64::from(framebuffer)));
         }
         if monitor.needs_modeset {
-            changes.extend([
-                (monitor.crtc, props.crtc_mode, u64::from(monitor.mode_blob)),
-                (monitor.crtc, props.crtc_active, 1),
-                (monitor.connector, props.connector_crtc, u64::from(monitor.crtc)),
-                (monitor.plane, props.plane_crtc, u64::from(monitor.crtc)),
-                (monitor.plane, props.src_x, 0),
-                (monitor.plane, props.src_y, 0),
-                (monitor.plane, props.src_w, width << 16),
-                (monitor.plane, props.src_h, height << 16),
-                (monitor.plane, props.crtc_x, 0),
-                (monitor.plane, props.crtc_y, 0),
-                (monitor.plane, props.crtc_w, width),
-                (monitor.plane, props.crtc_h, height),
-            ]);
+            let size = (u32::from(monitor.mode.hdisplay), u32::from(monitor.mode.vdisplay));
+            changes.extend(drm::modeset(monitor, size, monitor.mode_blob));
         }
         let wanted = on_plane.flatten();
         let crtc = monitor.crtc;
@@ -398,7 +384,8 @@ impl Backend for Tty {
     }
 
     /// Shows a monitor in another of its modes: new buffers of its size,
-    /// set with the next frame's commit.
+    /// set with the next frame's commit. A mode the kernel would refuse is an
+    /// error, and the monitor keeps the mode it shows.
     fn set_mode(&mut self, state: &mut State, output: u64, wanted: (i32, i32, i32)) -> Result<(), String> {
         let Some(index) = self.monitors.iter().position(|monitor| monitor.output == output) else {
             return Err("no such monitor".into());
@@ -427,7 +414,23 @@ impl Backend for Tty {
                     .map_err(|error| error.to_string())?,
             ]),
         };
-        let blob = self.device.mode_blob(&mode).map_err(|error| error.to_string())?;
+        let blob = match self.device.mode_blob(&mode) {
+            Ok(blob) => blob,
+            Err(error) => {
+                release(&self.device, buffers);
+                return Err(error.to_string());
+            }
+        };
+        let monitor = &self.monitors[index];
+        let mut trial = vec![(monitor.plane, monitor.props.plane_fb, u64::from(buffers.framebuffer(0)))];
+        trial.extend(drm::modeset(monitor, (width, height), blob));
+        if let Err(error) = self.device.commit(&trial, true, true)
+            && error.kind() != io::ErrorKind::PermissionDenied
+        {
+            release(&self.device, buffers);
+            self.device.destroy_blob(blob);
+            return Err(format!("{} cannot show {width}x{height}: {error}", monitor.name));
+        }
         let monitor = &mut self.monitors[index];
         let old = std::mem::replace(&mut monitor.buffers, buffers);
         if let Some(older) = monitor.retired.replace(old) {

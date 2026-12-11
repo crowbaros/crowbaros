@@ -254,7 +254,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
 - **The layout of displays**: each monitor's mode, place, and
   scale, kept by its identity from its EDID in the file `--layout` names,
   and set only through the shell's control channel (`outputs` and
-  `configure_output`). Of monitors connected at once that report one
+  `configure_output`). A mode the kernel refuses in a test commit is
+  an error, and the display keeps the mode it shows. Of monitors connected at once that report one
   identity, the first keeps it and each further one is kept by the
   identity and its connector's name, so each keeps a place of its own.
   Once the person has set the place of one kept by its connector, each
@@ -376,7 +377,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   and the compositor signals its release point when it is done with the
   buffer: at once for a copy, and when other content replaces it for a
   buffer the GPU draws where it is. Drivers without implicit sync, as NVIDIA's, need it. It is offered
-  where the display's device has timeline syncobjs.
+  where the display's device has timeline syncobjs and the kernel can wake
+  an eventfd at a timeline point. A commit whose wait cannot be set up is
+  the client's `no_memory` error, never a buffer read before its acquire
+  point.
 - **The data device**: copy and paste work between the shell and every app,
   as on any desktop. There is one selection, and the client that
   holds the keyboard is offered it, as it gains the keyboard and when the

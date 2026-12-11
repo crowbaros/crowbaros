@@ -8,7 +8,10 @@
 //! the kernel wakes an eventfd at that point, and the event loop applies the
 //! commit then. The wait costs the compositor a descriptor, so an app's
 //! commit waits only while the shell's reserve is whole, and is applied at
-//! once when it is not (see `limits.rs`).
+//! once when it is not (see `limits.rs`). A wait that cannot be set up for
+//! any other reason is the client's `no_memory` error, never a buffer read
+//! before its acquire point; Fulcrum offers explicit sync only where the
+//! kernel can set one up.
 //! A later commit is held behind it, and merges over it. A
 //! dma-buf the compositor copies at the commit is done with then, and its
 //! release point is signalled at once; one the GPU shows uncopied, when other
@@ -23,8 +26,11 @@ use std::{
 };
 
 use fulcrum_sys::syncobj::{self, Timeline};
-use fulcrum_wire::protocol::linux_drm_syncobj_v1::{
-    wp_linux_drm_syncobj_manager_v1, wp_linux_drm_syncobj_surface_v1, wp_linux_drm_syncobj_timeline_v1,
+use fulcrum_wire::protocol::{
+    linux_drm_syncobj_v1::{
+        wp_linux_drm_syncobj_manager_v1, wp_linux_drm_syncobj_surface_v1, wp_linux_drm_syncobj_timeline_v1,
+    },
+    wayland::wl_display,
 };
 
 use crate::{
@@ -45,6 +51,15 @@ use crate::{
 /// The `wp_linux_drm_syncobj_manager_v1` version Fulcrum offers.
 pub(crate) const EXPLICIT_SYNC_VERSION: u32 = 1;
 
+/// Whether the kernel can wake an eventfd at a point of a timeline on the
+/// device, which holding a commit for its acquire point needs.
+fn can_wait(device: &Rc<OwnedFd>) -> bool {
+    syncobj::create_exported(device.as_fd())
+        .and_then(|exported| Timeline::import(device, exported.as_fd()))
+        .and_then(|timeline| timeline.eventfd(1))
+        .is_ok()
+}
+
 impl State {
     /// Offers explicit sync on a DRM device, if the device has timeline
     /// syncobjs. The table still decides who sees it.
@@ -53,7 +68,12 @@ impl State {
             log::info!("no explicit sync: the DRM device has no timeline syncobjs");
             return;
         }
-        self.explicit_sync.device = Some(Rc::new(device));
+        let device = Rc::new(device);
+        if !can_wait(&device) {
+            log::info!("no explicit sync: the kernel cannot wake an eventfd at a timeline point");
+            return;
+        }
+        self.explicit_sync.device = Some(device);
         self.add_global(
             &wp_linux_drm_syncobj_manager_v1::INFO,
             EXPLICIT_SYNC_VERSION,
@@ -241,7 +261,7 @@ impl State {
 
     /// Holds a commit whose acquire point is not signalled yet, or one that
     /// must wait behind a held commit. `None` if it was held.
-    pub(crate) fn hold_commit(&mut self, id: SurfaceId, state: Pending) -> Option<Pending> {
+    pub(crate) fn hold_commit(&mut self, id: SurfaceId, state: Pending) -> Result<Option<Pending>, ProtocolError> {
         let held = self.explicit_sync.held.remove(&id);
         let replaces = held.is_some();
         let state = match held {
@@ -256,26 +276,25 @@ impl State {
             (signalled < acquire.point).then(|| acquire.clone())
         });
         let Some(acquire) = waiting else {
-            return Some(state);
+            return Ok(Some(state));
         };
         // Only charge the fd reserve for new waits; fall back to immediate commit if exhausted.
         if !replaces
             && let Some(client) = self.surface(id).map(|surface| surface.client)
             && self.may_hold_descriptor(client).is_err()
         {
-            return Some(state);
+            return Ok(Some(state));
         }
-        match acquire.timeline.eventfd(acquire.point) {
-            Ok(event) => {
-                if self.watch_as(event.as_fd(), Token::Held(id), false).is_err() {
-                    return Some(state);
-                }
-                self.explicit_sync.held.insert(id, Held { state, event });
-                None
-            }
-            // Fall back to implicit-sync immediate commit when the kernel lacks the eventfd ioctl.
-            Err(_) => Some(state),
-        }
+        let cannot_wait = |error: std::io::Error| ProtocolError {
+            object: 1,
+            code: wl_display::error::NO_MEMORY,
+            message: format!("cannot wait for a buffer's acquire point: {error}"),
+        };
+        let event = acquire.timeline.eventfd(acquire.point).map_err(cannot_wait)?;
+        self.watch_as(event.as_fd(), Token::Held(id), false)
+            .map_err(cannot_wait)?;
+        self.explicit_sync.held.insert(id, Held { state, event });
+        Ok(None)
     }
 
     /// The compositor is done with a buffer: its release point is signalled.
