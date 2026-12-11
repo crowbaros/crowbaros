@@ -791,8 +791,8 @@ impl Service {
         self.harnesses.gather_departing();
         for d in self.harnesses.take_departures_of(key) {
             let who = self.harness_label(key, Some(&d.instance_id), Some(d.process.pid()));
-            d.process.kill();
-            let _ = log.write(Event::Harness, &format!("{who} was killed with its slot"));
+            let how = d.process.kill().map_or("was killed with its slot", Ending::describe);
+            let _ = log.write(Event::Harness, &format!("{who} {how}"));
         }
     }
 

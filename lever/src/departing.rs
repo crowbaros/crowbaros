@@ -4,7 +4,8 @@
 
 use crate::sys;
 use std::io::Read;
-use std::process::{Child, ChildStdout};
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Child, ChildStdout, ExitStatus};
 use std::time::{Duration, Instant};
 
 /// How long a stopped harness has to end once its input closes, before Lever
@@ -86,7 +87,7 @@ impl Departing {
     pub(crate) fn advance(&mut self, now: Instant) -> Option<Ending> {
         self.discard_output();
         match self.child.try_wait() {
-            Ok(Some(_)) => return Some(self.ending_so_far()),
+            Ok(Some(status)) => return Some(self.ending_of(status)),
             Err(_) => return Some(Ending::Unknown),
             Ok(None) => {}
         }
@@ -108,20 +109,25 @@ impl Departing {
         None
     }
 
-    /// Kills the harness and reaps it.
-    pub(crate) fn kill(mut self) {
-        if !matches!(self.child.try_wait(), Ok(None)) {
-            return;
+    /// Kills the harness and reaps it. Returns how it ended when it had
+    /// already ended before it could be killed.
+    pub(crate) fn kill(mut self) -> Option<Ending> {
+        match self.child.try_wait() {
+            Ok(Some(status)) => return Some(self.ending_of(status)),
+            Err(_) => return Some(Ending::Unknown),
+            Ok(None) => {}
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        None
     }
 
-    fn ending_so_far(&self) -> Ending {
-        match self.stage {
-            Stage::Closed => Ending::Closed,
-            Stage::Terminated => Ending::Terminated,
-            Stage::Killed => Ending::Killed,
+    fn ending_of(&self, status: ExitStatus) -> Ending {
+        match status.signal() {
+            Some(libc::SIGKILL) => Ending::Killed,
+            Some(libc::SIGTERM) => Ending::Terminated,
+            _ if self.stage == Stage::Closed => Ending::Closed,
+            _ => Ending::Terminated,
         }
     }
 

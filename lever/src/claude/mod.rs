@@ -516,7 +516,7 @@ impl Harness for ClaudeHarness {
 
     fn kill_tree(self: Box<Self>, keep_pids: &[u32]) {
         for departing in self.departing {
-            departing.kill();
+            let _ = departing.kill();
         }
         if let Some(transport) = self.transport {
             transport.kill_tree(keep_pids);
