@@ -77,6 +77,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::Context(turn) => format!("context:{turn}"),
         ThreadAction::Acts(turn) => format!("acts:{turn}"),
         ThreadAction::Subagent(id) => format!("subagent:{id}"),
+        ThreadAction::Subagents(turn) => format!("subagents:{turn}"),
         ThreadAction::Unqueue(id) => format!("unqueue:{id}"),
         ThreadAction::EndWait(id) => format!("end-wait:{id}"),
         ThreadAction::ToggleShareMenu => "share-clipboard".into(),

@@ -13,6 +13,7 @@ impl AgentController {
                 | ThreadAction::Context(_)
                 | ThreadAction::Acts(_)
                 | ThreadAction::Subagent(_)
+                | ThreadAction::Subagents(_)
                 | ThreadAction::SignIn
                 | ThreadAction::OpenSettings { .. }
                 | ThreadAction::ChooseFreeModels(_)
@@ -374,6 +375,7 @@ impl AgentController {
             ThreadAction::Context(turn) => self.unfolded.toggle_context(turn),
             ThreadAction::Acts(turn) => self.unfolded.toggle_acts(turn),
             ThreadAction::Subagent(id) => self.unfolded.toggle_subagent(id),
+            ThreadAction::Subagents(turn) => self.unfolded.toggle_subagent_group(turn),
             ThreadAction::ChooseFreeModels(enabled) => {
                 if self.state.connected() && !self.state.no_harness() && self.state.configured() {
                     self.state.begin_choosing_free_models(enabled);

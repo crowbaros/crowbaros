@@ -1497,7 +1497,7 @@ fn a_sent_quotes_first_line_reads_as_where_it_came_from_with_the_rest_set_aside(
     );
     assert_eq!(
         quote_source_line("From clipboard:"),
-        Some(("Clipboard".into(), Vec::new()))
+        Some(("From clipboard".into(), Vec::new()))
     );
     for typed in [
         "From Ana (see below):",
@@ -1527,5 +1527,48 @@ fn a_sent_quotes_first_line_reads_as_where_it_came_from_with_the_rest_set_aside(
             "quote cargo test",
             "text why does this fail",
         ]
+    );
+}
+
+#[test]
+fn a_sent_quotes_pictures_are_the_ones_that_bear_its_places_name() {
+    use super::{parse_bubble_blocks, quote_pictures};
+
+    let chromium = "From Chromium — images (app_id: chromium):";
+    let terminal = "From Terminal (app_id: foot):";
+    let named = |names: &[&str]| -> Vec<Option<String>> {
+        names
+            .iter()
+            .map(|name| (!name.is_empty()).then(|| (*name).to_string()))
+            .collect()
+    };
+
+    let two = parse_bubble_blocks(&format!("{chromium}\n\nfirst\n\n{chromium}\n\nsecond"));
+    assert_eq!(
+        quote_pictures(&two, &named(&["Chromium · images", "Chromium · images"])),
+        (vec![0..1, 1..2], 2)
+    );
+    assert_eq!(
+        quote_pictures(
+            &two,
+            &named(&[
+                "Chromium · images",
+                "Chromium · images",
+                "Chromium · images",
+                "notes.png"
+            ])
+        ),
+        (vec![0..2, 2..3], 3)
+    );
+
+    let mixed = parse_bubble_blocks(&format!("{chromium}\n\nlook\n\n{terminal}\n> cargo test\n\nwhy"));
+    assert_eq!(
+        quote_pictures(&mixed, &named(&["Chromium · images", "Chromium · images", ""])),
+        (vec![0..2, 2..2], 2)
+    );
+    assert_eq!(quote_pictures(&mixed, &named(&["", ""])), (vec![0..0, 0..0], 0));
+    assert_eq!(
+        quote_pictures(&parse_bubble_blocks("just words"), &named(&["a.png"])),
+        (Vec::new(), 0)
     );
 }

@@ -12,6 +12,60 @@ fn bubble_fill(p: Palette) -> u32 {
     }
 }
 
+/// Which of a sent message's pictures belong to each of its quotes, in the
+/// quotes' order, and where the pictures sent on their own begin. A picture
+/// carries the name of the place it was quoted from, and a message's
+/// pictures come in its quotes' order, so each quote takes the pictures at
+/// the front that bear its name; of quotes from one place in a row, each
+/// that quotes no words keeps at least one.
+pub(crate) fn quote_pictures(
+    blocks: &[BubbleBlock],
+    labels: &[Option<String>],
+) -> (Vec<std::ops::Range<usize>>, usize) {
+    let named = |label: &str, picture: &Option<String>| {
+        let (label, picture) = (
+            label.trim_end_matches('…'),
+            picture.as_deref().unwrap_or_default().trim_end_matches('…'),
+        );
+        !picture.is_empty() && (label.starts_with(picture) || picture.starts_with(label))
+    };
+    let sources: Vec<(&str, bool)> = blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(at, block)| match block {
+            BubbleBlock::Source { label, .. } => Some((
+                label.as_str(),
+                !matches!(
+                    blocks.get(at + 1),
+                    Some(BubbleBlock::Quote(_) | BubbleBlock::Code { .. })
+                ),
+            )),
+            _ => None,
+        })
+        .collect();
+    let mut next = 0;
+    let mut taken = Vec::with_capacity(sources.len());
+    for (place, (label, pictures_only)) in sources.iter().enumerate() {
+        let here = labels[next..]
+            .iter()
+            .take_while(|picture| named(label, picture))
+            .count();
+        let owed = sources[place + 1..]
+            .iter()
+            .take_while(|(later, _)| later == label)
+            .filter(|(_, pictures_only)| *pictures_only)
+            .count();
+        let takes = if *pictures_only {
+            here.saturating_sub(owed).max(1).min(here)
+        } else {
+            here.saturating_sub(owed)
+        };
+        taken.push(next..next + takes);
+        next += takes;
+    }
+    (taken, next)
+}
+
 /// One structural block inside a person's sent message bubble.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BubbleBlock {
@@ -39,7 +93,7 @@ const SOURCE_DETAILS: [&str; 6] = ["window id", "app_id", "workspace", "url", "f
 /// that only looks like one is left as the person typed it.
 pub(crate) fn quote_source_line(line: &str) -> Option<(String, Vec<(String, String)>)> {
     if line == "From clipboard:" {
-        return Some(("Clipboard".to_string(), Vec::new()));
+        return Some(("From clipboard".to_string(), Vec::new()));
     }
     let said = line.strip_prefix("From ")?.strip_suffix("):")?;
     let begins = |text: &str| SOURCE_DETAILS.iter().any(|name| text.starts_with(&format!("{name}: ")));
@@ -386,6 +440,7 @@ fn quote_source(
     id: String,
     label: String,
     details: Vec<(String, String)>,
+    pictures: Option<Div>,
     first: bool,
     p: Palette,
     sources: &QuoteSources<'_>,
@@ -445,6 +500,15 @@ fn quote_source(
                     .text_size(px(style::META))
                     .line_height(px(16.))
                     .children(details.into_iter().map(|(name, value)| {
+                        let name = match name.as_str() {
+                            "window id" => "Window",
+                            "app_id" => "App",
+                            "workspace" => "Workspace",
+                            "url" => "Address",
+                            "file" => "File",
+                            "page" => "Page",
+                            _ => "",
+                        };
                         div()
                             .w_full()
                             .flex()
@@ -455,6 +519,7 @@ fn quote_source(
                     })),
             )
         })
+        .children(pictures)
 }
 
 pub(super) fn message_bubble(
@@ -464,7 +529,23 @@ pub(super) fn message_bubble(
     sources: &QuoteSources<'_>,
     sel: &SelectionRenderCtx<'_>,
 ) -> Div {
+    message_bubble_with(scope, text, Vec::new(), p, sources, sel)
+}
+
+/// A person's message, with each quote's pictures set under its source line.
+pub(super) fn message_bubble_with(
+    scope: &str,
+    text: String,
+    pictures: Vec<Option<Div>>,
+    p: Palette,
+    sources: &QuoteSources<'_>,
+    sel: &SelectionRenderCtx<'_>,
+) -> Div {
+    let blocks = parse_bubble_blocks(&text);
+    let quotes = blocks.iter().any(|block| matches!(block, BubbleBlock::Source { .. }));
+    let mut pictures = pictures.into_iter();
     let mut said = div()
+        .when(quotes, |d| d.w(relative(0.86)))
         .max_w(relative(0.86))
         .px(px(14.))
         .py(px(9.))
@@ -480,7 +561,6 @@ pub(super) fn message_bubble(
     within.canvas = bubble_fill(p);
     within.surface = style::mix(bubble_fill(p), p.text, if p.is_dark() { 0.22 } else { 0.1 });
 
-    let blocks = parse_bubble_blocks(&text);
     let mut said_words = false;
     for (block_ix, block) in blocks.into_iter().enumerate() {
         let block_join = if said_words { "\n\n" } else { "" };
@@ -491,6 +571,7 @@ pub(super) fn message_bubble(
                     format!("{scope}-source-{block_ix}"),
                     label,
                     details,
+                    pictures.next().flatten(),
                     block_ix == 0,
                     p,
                     sources,

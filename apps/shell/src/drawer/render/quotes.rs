@@ -172,7 +172,7 @@ pub(crate) fn quote_writing_takes_keys(writing: bool, lightbox: bool) -> bool {
 
 /// A hairline drawn over a picture's edge, so a picture the colour of the
 /// tray still has one.
-fn picture_edge(p: Palette, radius: f32) -> Div {
+pub(super) fn picture_edge(p: Palette, radius: f32) -> Div {
     div()
         .absolute()
         .inset_0()
@@ -753,7 +753,8 @@ impl AgentSurface {
                 .justify_center()
                 .child(mark);
         };
-        let render = self.cached_thumbnail_shaped(image, (TILE, TILE), cx);
+        let render =
+            self.cached_thumbnail_shaped(&format!("staged-{}", image.id), &image.data_base64, (TILE, TILE), cx);
         let pictures = quote.images.len();
         tile.bg(rgb(p.canvas))
             .when_some(render, |tile, r| {
@@ -924,7 +925,7 @@ impl AgentSurface {
             let img_id = image.id;
             let all = quote.images.clone();
             let size = frame(image);
-            let render = self.cached_thumbnail_shaped(image, size, cx);
+            let render = self.cached_thumbnail_shaped(&format!("staged-{img_id}"), &image.data_base64, size, cx);
             pictures = pictures.child(
                 div()
                     .relative()

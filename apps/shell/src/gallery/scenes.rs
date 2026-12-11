@@ -59,7 +59,8 @@ pub(super) fn scene(name: &str) -> Scene {
                 (60, 41),
             ));
             if let Some(sent) = thread.turns.last_mut() {
-                sent.images = vec![sent_picture("p-1", "dusk"), sent_picture("p-2", "chart")];
+                let from = "Chromium \u{b7} images - Google Search";
+                sent.images = vec![sent_picture("p-1", "dusk", from), sent_picture("p-2", "chart", from)];
             }
             Scene {
                 events: with(thread),
@@ -1426,6 +1427,14 @@ pub(super) fn scene(name: &str) -> Scene {
         },
         "trouble" => Scene {
             events: with(trouble_thread()),
+            then: vec![action(ThreadAction::Subagent("sub-1".into()))],
+        },
+        "subagents" => Scene {
+            events: with(subagents_thread()),
+            then: Vec::new(),
+        },
+        "subagents-open" => Scene {
+            events: with(subagents_thread()),
             then: vec![action(ThreadAction::Subagent("sub-1".into()))],
         },
         "failed" => Scene {

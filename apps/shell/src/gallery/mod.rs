@@ -58,7 +58,7 @@ pub(crate) use bar::run_bar;
 #[cfg(test)]
 use bar::{BAR_SCENES, bar_options, bar_snapshot, bar_theme_catalog};
 
-pub(crate) const SCENES: [&str; 53] = [
+pub(crate) const SCENES: [&str; 55] = [
     "thread",
     "quotes-one",
     "quotes-mixed",
@@ -102,6 +102,8 @@ pub(crate) const SCENES: [&str; 53] = [
     "thread-instance-removed",
     "thread-no-harness",
     "trouble",
+    "subagents",
+    "subagents-open",
     "failed",
     "offline",
     "project",

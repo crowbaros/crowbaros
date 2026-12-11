@@ -186,6 +186,8 @@ pub(crate) enum ThreadAction {
     Acts(u64),
     /// Open or fold a subagent in its turn.
     Subagent(String),
+    /// Fold or show again the list of a turn's subagents.
+    Subagents(u64),
     /// Take back a message that waits behind a turn.
     Unqueue(String),
     /// End a wait that outlasts its turn.
