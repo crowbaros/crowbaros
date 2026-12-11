@@ -392,32 +392,8 @@ fn quote_source(
 ) -> Div {
     let shown = sources.shown.contains(&id);
     let ground = style::mix(bubble_fill(p), p.canvas, 0.38);
-    let toggle = (!details.is_empty()).then(|| {
-        let (surface, block) = (sources.view.clone(), id.clone());
-        div()
-            .id(SharedString::from(format!("quote-source-{id}")))
-            .flex_none()
-            .h(px(18.))
-            .px(px(5.))
-            .rounded(px(4.))
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .cursor_pointer()
-            .text_size(px(style::META))
-            .text_color(rgb(p.muted))
-            .when(shown, |b| b.bg(rgb(ground)))
-            .hover(move |s| s.bg(rgb(ground)).text_color(rgb(p.text)))
-            .tooltip(move |_, cx| {
-                cx.new(|_| style::Tip::new("What the Agent was told about where this came from", p))
-                    .into()
-            })
-            .child("Details")
-            .child(icon(if shown { "chevron-down" } else { "chevron-right" }, p.muted, 11.))
-            .on_click(move |_, _, cx| {
-                let _ = surface.update(cx, |this, cx| this.toggle_quote_details(block.clone(), cx));
-            })
-    });
+    let opens = !details.is_empty();
+    let (surface, block) = (sources.view.clone(), id.clone());
     div()
         .w_full()
         .when(!first, |d| d.mt(px(6.)))
@@ -426,22 +402,33 @@ fn quote_source(
         .gap(px(4.))
         .child(
             div()
-                .w_full()
+                .id(SharedString::from(format!("quote-source-{id}")))
+                .max_w_full()
                 .flex()
                 .items_center()
                 .gap(px(6.))
+                .text_size(px(style::SMALL))
+                .line_height(px(18.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(p.muted))
                 .child(div().flex_none().child(icon("quote", p.muted, 13.)))
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_ellipsis()
-                        .text_size(px(style::SMALL))
-                        .line_height(px(18.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(p.muted))
-                        .child(label),
-                )
-                .children(toggle),
+                .child(div().min_w_0().text_ellipsis().child(label))
+                .when(opens, |row| {
+                    row.cursor_pointer()
+                        .hover(move |s| s.text_color(rgb(p.text)))
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| style::Tip::new("What the Agent was told about where this came from", p))
+                                .into()
+                        })
+                        .child(div().flex_none().child(icon(
+                            if shown { "chevron-down" } else { "chevron-right" },
+                            p.muted,
+                            11.,
+                        )))
+                        .on_click(move |_, _, cx| {
+                            let _ = surface.update(cx, |this, cx| this.toggle_quote_details(block.clone(), cx));
+                        })
+                }),
         )
         .when(shown, |d| {
             d.child(
@@ -491,7 +478,7 @@ pub(super) fn message_bubble(
         .text_color(rgb(p.text));
     let mut within = p;
     within.canvas = bubble_fill(p);
-    within.surface = style::mix(bubble_fill(p), p.text, 0.22);
+    within.surface = style::mix(bubble_fill(p), p.text, if p.is_dark() { 0.22 } else { 0.1 });
 
     let blocks = parse_bubble_blocks(&text);
     let mut said_words = false;

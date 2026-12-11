@@ -764,6 +764,20 @@ impl AgentSurface {
                     cx,
                 )));
             }
+            if acts.is_none() {
+                header = header.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .child(match (&turn.state, &elapsed) {
+                            (agent::TurnState::Stopped, Some(elapsed)) => format!("Stopped after {elapsed}"),
+                            (agent::TurnState::Stopped, None) => "Stopped".to_string(),
+                            (_, Some(elapsed)) => format!("Answered in {elapsed}"),
+                            (_, None) => "Answered".to_string(),
+                        }),
+                );
+            }
             if let Some(ct) = context_toggle {
                 header = header.child(ct);
             }
