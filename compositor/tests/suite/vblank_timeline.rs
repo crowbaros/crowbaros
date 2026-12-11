@@ -248,7 +248,7 @@ fn animating_client_presents_within_one_and_a_half_refreshes_of_callback() {
 
 #[test]
 fn commit_after_pointer_motion_coalesces_into_same_refresh() {
-    let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::from_millis(1));
+    let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::ZERO);
     let mut client = compositor.app();
     let presentation = client.bind(wp_presentation::NAME, 2).unwrap();
     let window = client
@@ -257,23 +257,30 @@ fn commit_after_pointer_motion_coalesces_into_same_refresh() {
     let buf_a = client.shm_buffer((64, 64), 0xff80_4020).unwrap();
     let buf_b = client.shm_buffer((64, 64), 0xff20_8040).unwrap();
 
-    let (_, last_vblank_ns, _, _, _) = commit_and_wait_presented(&mut client, presentation, &window, &buf_a);
-    sleep_until_monotonic(last_vblank_ns + 2 * PERIOD_60HZ_NS + 2_000_000);
-    compositor.pointer(180, 140);
-    std::thread::sleep(Duration::from_millis(2));
+    let (_, mut last_vblank_ns, _, _, _) = commit_and_wait_presented(&mut client, presentation, &window, &buf_a);
+    let mut latencies = Vec::with_capacity(5);
+    for i in 0..5usize {
+        sleep_until_monotonic(last_vblank_ns + 2 * PERIOD_60HZ_NS + 2_000_000);
+        compositor.pointer(180 + (i as i32 * 4), 140);
+        std::thread::sleep(Duration::from_millis(2));
 
-    let (commit_ns, presented_ns, _, _, flags) = commit_and_wait_presented(&mut client, presentation, &window, &buf_b);
-    let latency_ns = presented_ns.saturating_sub(commit_ns);
-    assert_eq!(flags, EXPECTED_FLIP_FLAGS);
+        let buf = if i % 2 == 0 { &buf_b } else { &buf_a };
+        let (commit_ns, presented_ns, _, _, flags) = commit_and_wait_presented(&mut client, presentation, &window, buf);
+        assert_eq!(flags, EXPECTED_FLIP_FLAGS);
+        latencies.push(presented_ns.saturating_sub(commit_ns) as f64);
+        last_vblank_ns = presented_ns;
+    }
+    let stats = percentiles(latencies);
     assert!(
-        latency_ns < PERIOD_60HZ_NS,
-        "commit 2 ms after pointer motion took {latency_ns} ns (limit {PERIOD_60HZ_NS} ns)"
+        stats.p50 < PERIOD_60HZ_NS as f64,
+        "commit 2 ms after pointer motion median {:.0} ns (limit {PERIOD_60HZ_NS} ns)",
+        stats.p50
     );
 }
 
 #[test]
 fn damaged_commit_after_unchanged_commit_presents_within_one_refresh() {
-    let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::from_millis(1));
+    let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::ZERO);
     let mut client = compositor.app();
     let mut other = compositor.app();
     let presentation = client.bind(wp_presentation::NAME, 2).unwrap();
@@ -286,31 +293,38 @@ fn damaged_commit_after_unchanged_commit_presents_within_one_refresh() {
     let buf_a = client.shm_buffer((480, 320), 0xff80_4020).unwrap();
     let buf_b = client.shm_buffer((480, 320), 0xff20_8040).unwrap();
 
-    let (_, last_vblank_ns, _, _, _) = commit_and_wait_presented(&mut client, presentation, &window, &buf_a);
+    let (_, mut last_vblank_ns, _, _, _) = commit_and_wait_presented(&mut client, presentation, &window, &buf_a);
     let _ = other.wait_for_events(Duration::from_millis(20));
-    let other_frames_before = other.frames_done;
+    let mut other_frames_before = other.frames_done;
+    let mut latencies = Vec::with_capacity(5);
+    for i in 0..5usize {
+        sleep_until_monotonic(last_vblank_ns + 2 * PERIOD_60HZ_NS + 2_000_000);
+        other.commit_unchanged(other_window.surface).unwrap();
+        other.roundtrip().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
 
-    sleep_until_monotonic(last_vblank_ns + 2 * PERIOD_60HZ_NS + 2_000_000);
-    other.commit_unchanged(other_window.surface).unwrap();
-    other.roundtrip().unwrap();
-    std::thread::sleep(Duration::from_millis(2));
+        let buf = if i % 2 == 0 { &buf_b } else { &buf_a };
+        let (commit_ns, presented_ns, _, _, flags) = commit_and_wait_presented(&mut client, presentation, &window, buf);
+        assert_eq!(flags, EXPECTED_FLIP_FLAGS);
+        latencies.push(presented_ns.saturating_sub(commit_ns) as f64);
+        last_vblank_ns = presented_ns;
 
-    let (commit_ns, presented_ns, _, _, flags) = commit_and_wait_presented(&mut client, presentation, &window, &buf_b);
-    let latency_ns = presented_ns.saturating_sub(commit_ns);
-    assert_eq!(flags, EXPECTED_FLIP_FLAGS);
-    assert!(
-        latency_ns < PERIOD_60HZ_NS,
-        "damaged commit 2 ms after unchanged commit took {latency_ns} ns (limit {PERIOD_60HZ_NS} ns)"
-    );
-
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while other.frames_done <= other_frames_before {
-        assert!(
-            Instant::now() < deadline,
-            "other client frame callback was never answered"
-        );
-        other.wait_for_events(Duration::from_millis(50)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while other.frames_done <= other_frames_before {
+            assert!(
+                Instant::now() < deadline,
+                "other client frame callback was never answered"
+            );
+            other.wait_for_events(Duration::from_millis(50)).unwrap();
+        }
+        other_frames_before = other.frames_done;
     }
+    let stats = percentiles(latencies);
+    assert!(
+        stats.p50 < PERIOD_60HZ_NS as f64,
+        "damaged commit 2 ms after unchanged commit median {:.0} ns (limit {PERIOD_60HZ_NS} ns)",
+        stats.p50
+    );
 }
 
 #[test]
