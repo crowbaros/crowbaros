@@ -142,6 +142,21 @@ fn super_and_the_right_button_resize_from_the_nearest_corner() {
 }
 
 #[test]
+fn super_right_drag_on_the_titlebar_resizes_the_nearest_corner() {
+    let compositor = Compositor::start();
+    let (mut client, win) = window(&compositor);
+    compositor.pointer(100, 33);
+    compositor.key(KEY_SUPER, true);
+    button(&compositor, BTN_RIGHT, true);
+    compositor.pointer(80, 23);
+    let (width, height, states) = last_configure(&mut client, &win);
+    assert_eq!((width, height), (220, 110));
+    assert!(states.contains(&xdg_toplevel::state::RESIZING));
+    button(&compositor, BTN_RIGHT, false);
+    compositor.key(KEY_SUPER, false);
+}
+
+#[test]
 fn a_resize_from_the_left_keeps_the_right_edge_where_it_was() {
     let compositor = Compositor::start();
     let (mut client, window) = window(&compositor);
@@ -404,6 +419,25 @@ fn dragging_the_tile_seam_resizes_both_clients_and_keeps_them_tiled() {
     let mut rects = compositor.with(|s| s.window_rects());
     rects.sort_by_key(|r| r.x);
     assert_eq!(rects, [Rect::new(2, 32, 726, 766), Rect::new(732, 32, 546, 766)]);
+
+    use fulcrum_wire::protocol::wayland::{wl_compositor, wl_region, wl_surface};
+    let global = right.bind(wl_compositor::NAME, 6).unwrap();
+    let region = right.new_id(wl_region::NAME);
+    right
+        .request(global, wl_compositor::Request::CreateRegion { id: region })
+        .unwrap();
+    right
+        .request(
+            b.surface,
+            wl_surface::Request::SetInputRegion {
+                region: Some(ObjectId(region.0)),
+            },
+        )
+        .unwrap();
+    right.request(b.surface, wl_surface::Request::Commit).unwrap();
+    right.roundtrip().unwrap();
+    drag_split(&compositor, 735, 755);
+    assert_eq!(last_configure(&mut left, &a).0, 746);
 }
 
 #[test]

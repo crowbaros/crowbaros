@@ -183,7 +183,12 @@ impl State {
                 .surface_under(self.pointer_at().0, self.pointer_at().1)
                 .map(|(surface, _)| self.root_of(surface))
                 .and_then(|root| self.toplevel_of(root))
-                .filter(|toplevel| self.window_stack().iter().any(|window| window.surface == *toplevel));
+                .filter(|toplevel| self.window_stack().iter().any(|window| window.surface == *toplevel))
+                .or_else(|| {
+                    self.frame_under_pointer()
+                        .filter(|_| source == InputSource::Human && button == BTN_RIGHT)
+                        .map(|(window, _)| window)
+                });
             if let Some(window) = window {
                 self.raise(window);
                 // Count the initial grab-start click as a human press on that window (unlike the subsequent drag).

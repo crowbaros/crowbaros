@@ -47,6 +47,7 @@ fn theme() -> PathBuf {
     std::fs::write(cursors.join("default"), xcursor_file_for_tests(&[(16, ARROW)])).unwrap();
     std::fs::write(cursors.join("xterm"), xcursor_file_for_tests(&[(16, TEXT)])).unwrap();
     std::fs::write(cursors.join("ew-resize"), xcursor_file_for_tests(&[(16, 0xff12_3456)])).unwrap();
+    std::fs::write(cursors.join("pointer"), xcursor_file_for_tests(&[(16, 0xff32_1654)])).unwrap();
     dir
 }
 
@@ -535,6 +536,18 @@ fn screencopy_with_cursor_at_scale_one_and_a_half_matches_composited_and_plane_p
         drop(compositor);
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+#[test]
+fn pressing_a_titlebar_button_keeps_the_pointing_hand() {
+    let (compositor, dir) = themed();
+    let (_client, _, _) = window(&compositor);
+    compositor.pointer(228, 33);
+    assert_eq!(screen(&compositor).pixel(228, 33), Some(0xff32_1654));
+    compositor.with(|s| s.pointer_button(0x110, true, 0));
+    assert_eq!(screen(&compositor).pixel(228, 33), Some(0xff32_1654));
+    compositor.with(|s| s.pointer_button(0x110, false, 0));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

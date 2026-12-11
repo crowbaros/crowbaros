@@ -118,6 +118,12 @@ inside the frame. The shell can supply a 16px launcher icon over its control
 channel. Fulcrum decodes a fixed number of pixels and opens no path the app
 or shell names.
 
+Only the person’s pointer operates the frame. The Agent’s virtual pointer
+and the app’s accessibility tree stop at the client boundary. The person
+can use Super+M to minimize, Super+Up to maximize, Super+Down to restore,
+Super+Left or Right to snap and Super+W to close. The Agent can request
+closure through Lever’s existing window command.
+
 The app keeps its own toolbar and answers the normal Wayland close request,
 including any prompt to save. Fulcrum handles the frame buttons, movement,
 floating resize and the split between snapped windows. A resize starts in

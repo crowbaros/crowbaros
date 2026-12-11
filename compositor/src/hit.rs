@@ -92,8 +92,7 @@ impl State {
         };
         let windows_hit = |windows: &[&crate::model::windows::Window]| {
             windows.iter().rev().find_map(|window| {
-                let geometry = self.window_geometry(window.surface);
-                let origin = (window.location.0 - geometry.x, window.location.1 - geometry.y);
+                let origin = self.window_origin(window);
                 let part = frame::hit(
                     self.window_rect(window),
                     self.bar_height(window.surface),
@@ -118,6 +117,10 @@ impl State {
                             )
                             && frame::outer(self.window_rect(other), self.bar_height(other.surface))
                                 .contains(point.0, point.1)
+                            && (point.1 < other.location.1
+                                || self
+                                    .tree_hit(other.surface, self.window_origin(other), point, 0)
+                                    .is_some())
                     })
                 {
                     return None;

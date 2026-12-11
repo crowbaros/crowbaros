@@ -59,13 +59,15 @@ impl State {
             frame::{self, Part},
             grabs::Grab,
         };
+        use fulcrum_wire::protocol::cursor_shape_v1::wp_cursor_shape_device_v1::shape;
         match self.pointer_grab() {
+            Some(Grab::Control { .. }) => shape::POINTER,
             Some(Grab::Resize { edges, .. }) => frame::cursor(edges),
             Some(_) => crate::xcursor::DEFAULT_SHAPE,
             None => match self.frame_under_pointer() {
                 Some((_, Part::Resize(edges))) => frame::cursor(edges),
                 Some((_, Part::Move)) | None => crate::xcursor::DEFAULT_SHAPE,
-                Some(_) => fulcrum_wire::protocol::cursor_shape_v1::wp_cursor_shape_device_v1::shape::POINTER,
+                Some(_) => shape::POINTER,
             },
         }
     }
