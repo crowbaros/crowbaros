@@ -161,7 +161,8 @@ fn vblank_backend_flips_on_period_with_sequence_and_flags() {
 
 #[test]
 fn vblank_backend_cursor_motion_is_cursor_only_flip_and_unchanged_commit_does_not_flip() {
-    let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::from_millis(30));
+    let draw_cost = Duration::from_millis(30);
+    let compositor = start_vblank(REFRESH_60HZ_MHZ, draw_cost);
     let mut client = compositor.app();
     let window = client
         .open_toplevel("cursor", "test.cursor", (200, 120), 0xff20_4080)
@@ -170,13 +171,15 @@ fn vblank_backend_cursor_motion_is_cursor_only_flip_and_unchanged_commit_does_no
 
     let started = Instant::now();
     compositor.pointer(220, 180);
+    let (frames_after_pointer, _) = compositor.drawing();
     let elapsed = started.elapsed();
-    assert!(
-        elapsed < Duration::from_millis(20),
-        "cursor-only flip must not spin for draw_cost, took {elapsed:?}"
-    );
-    let (frames_after_pointer, _) = compositor.wait_until_still();
     assert_eq!(frames_after_pointer, frames_before + 1);
+    assert!(
+        elapsed < draw_cost / 2,
+        "cursor-only flip must not spin for draw_cost ({draw_cost:?}), took {elapsed:?}"
+    );
+    let (frames_settled, _) = compositor.wait_until_still();
+    assert_eq!(frames_settled, frames_after_pointer);
 
     client.commit_unchanged(window.surface).unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -186,6 +189,37 @@ fn vblank_backend_cursor_motion_is_cursor_only_flip_and_unchanged_commit_does_no
     }
     let (frames_after_unchanged, _) = compositor.wait_until_still();
     assert_eq!(frames_after_unchanged, frames_after_pointer);
+}
+
+#[test]
+fn vblank_backend_draw_finishing_after_missed_blank_completes_on_next_blank() {
+    let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::from_millis(20));
+    let mut client = compositor.app();
+    let presentation = client.bind(wp_presentation::NAME, 2).unwrap();
+    let window = client
+        .open_toplevel("missed", "test.missed", (200, 120), 0xff20_4080)
+        .unwrap();
+    let buf_a = client.shm_buffer((200, 120), 0xff80_4020).unwrap();
+    let buf_b = client.shm_buffer((200, 120), 0xff20_8040).unwrap();
+
+    let (_, prev_vblank_ns, _, prev_seq, _) = commit_and_wait_presented(&mut client, presentation, &window, &buf_a);
+    let (commit_ns, presented_ns, _, seq, flags) =
+        commit_and_wait_presented(&mut client, presentation, &window, &buf_b);
+    assert_eq!(flags, EXPECTED_FLIP_FLAGS);
+    assert!(
+        seq >= prev_seq + 2,
+        "a 20 ms draw at 60 Hz must miss at least one blank: prev_seq={prev_seq} seq={seq}"
+    );
+    assert!(
+        presented_ns >= commit_ns + 20_000_000,
+        "presented ({presented_ns}) must follow commit ({commit_ns}) plus draw cost"
+    );
+    let delta = presented_ns.saturating_sub(prev_vblank_ns);
+    let expected = (seq - prev_seq) * PERIOD_60HZ_NS;
+    assert!(
+        delta.abs_diff(expected) <= 2_000,
+        "scheduled blank timestamp drifted: delta={delta} expected={expected}"
+    );
 }
 
 #[test]
@@ -265,6 +299,34 @@ fn probe_latency_input_prints_one_line_per_press() {
         assert!(line.starts_with(&format!("press={idx} key=30 heard_ns=")), "{line}");
         assert!(line.contains("presented_ns="), "{line}");
     }
+}
+
+#[test]
+fn probe_latency_input_errors_on_premature_disconnect() {
+    let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::from_millis(1));
+    let mut client = compositor.app();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let config = LatencyConfig {
+            count: 4,
+            size: (200, 120),
+            damage: None,
+            work: Duration::ZERO,
+        };
+        let mut buf = Vec::new();
+        run_input(&mut client, &config, &mut buf, || {
+            let _ = ready_tx.send(());
+        })
+    });
+
+    ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    drop(compositor);
+
+    let err = handle.join().unwrap().expect_err("premature disconnect must fail");
+    assert!(
+        err.to_string().contains("closed the connection"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! presentation timing via `wp_presentation`.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::Write,
     time::{Duration, Instant},
 };
@@ -20,6 +20,7 @@ use crate::{Client, Error, PATIENCE};
 const DEFAULT_FRAMES_COUNT: usize = 300;
 const DEFAULT_INPUT_COUNT: usize = 80;
 const DEFAULT_SIZE: (i32, i32) = (480, 320);
+const CLOCK_MONOTONIC: u32 = 1;
 
 /// Which latency probe to run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,10 +133,8 @@ pub fn parse_cli(args: &[String]) -> Result<(LatencyMode, LatencyConfig), Error>
             "--work-ms" => {
                 let value = args.get(i + 1).ok_or("--work-ms requires a value")?;
                 let ms: f64 = value.parse().map_err(|e| format!("invalid --work-ms {value:?}: {e}"))?;
-                if !ms.is_finite() || ms < 0.0 {
-                    return Err(format!("--work-ms must be non-negative and finite, got {value:?}").into());
-                }
-                config.work = Duration::from_secs_f64(ms / 1000.0);
+                config.work = Duration::try_from_secs_f64(ms / 1000.0)
+                    .map_err(|e| format!("invalid --work-ms {value:?}: {e}"))?;
                 i += 2;
             }
             other => return Err(format!("unknown latency flag {other:?}").into()),
@@ -164,7 +163,19 @@ fn bind_presentation(client: &mut Client) -> Result<u32, Error> {
         .find(|g| g.interface == wp_presentation::NAME)
         .map(|g| g.version.min(2))
         .ok_or("wp_presentation is not offered to this client")?;
-    client.bind(wp_presentation::NAME, version)
+    let id = client.bind(wp_presentation::NAME, version)?;
+    client.roundtrip()?;
+    let event = client
+        .take_event(id, "clock_id")
+        .ok_or("wp_presentation did not report a clock_id")?;
+    match event.args.as_slice() {
+        [Arg::Uint(CLOCK_MONOTONIC)] => Ok(id),
+        [Arg::Uint(other)] => Err(format!(
+            "wp_presentation reported clock_id {other}, expected CLOCK_MONOTONIC ({CLOCK_MONOTONIC})"
+        )
+        .into()),
+        other => Err(format!("unexpected wp_presentation.clock_id arguments: {other:?}").into()),
+    }
 }
 
 fn decode_presented(args: &[Arg]) -> Option<(u64, u32, u64, u32)> {
@@ -197,6 +208,41 @@ struct PendingInput {
     key: u32,
     heard_ns: u64,
     commit_ns: u64,
+    submitted_at: Instant,
+}
+
+fn wait_for_keyboard_enter(client: &mut Client, surface: u32) -> Result<(), Error> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let mut entered = false;
+        let mut kept = VecDeque::new();
+        while let Some(event) = client.events.pop_front() {
+            if !entered
+                && event.interface == "wl_keyboard"
+                && event.name == "enter"
+                && matches!(event.args.as_slice(), [_, Arg::Object(Some(target)), ..] if target.0 == surface)
+            {
+                entered = true;
+            } else if entered {
+                kept.push_back(event);
+            }
+        }
+        client.events = kept;
+        if entered {
+            return Ok(());
+        }
+        if let Some(error) = &client.error {
+            return Err(error.clone().into());
+        }
+        if client.is_eof() {
+            return Err("the compositor closed the connection before keyboard focus arrived".into());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("timed out waiting for keyboard focus".into());
+        }
+        client.wait_for_events(left.min(Duration::from_millis(100)))?;
+    }
 }
 
 /// Maps a window, animates it on frame callbacks for `config.count` frames,
@@ -376,8 +422,12 @@ pub fn run_frames_streaming(
         if let Some(error) = &client.error {
             return Err(error.clone().into());
         }
-        if client.is_closed() {
-            return Ok(());
+        if client.is_eof() {
+            return Err(format!(
+                "the compositor closed the connection after {completed} of {} frames",
+                config.count
+            )
+            .into());
         }
         if last_activity.elapsed() > PATIENCE {
             return Err("timed out waiting for frame presentation".into());
@@ -394,9 +444,9 @@ pub fn run_frames(client: &mut Client, config: &LatencyConfig, out: &mut dyn Wri
     Ok(samples)
 }
 
-/// Maps a window, takes keyboard events, commits once per key press for
+/// Maps a window, takes keyboard focus, commits once per key press for
 /// `config.count` presses, writes one line per press to `out`, and invokes
-/// `on_ready` once mapped and `on_sample` for each completed press.
+/// `on_ready` once focused and `on_sample` for each completed press.
 pub fn run_input_streaming(
     client: &mut Client,
     config: &LatencyConfig,
@@ -415,7 +465,7 @@ pub fn run_input_streaming(
     let buf_a = client.shm_buffer(config.size, 0xff22_6699)?;
     let buf_b = client.shm_buffer(config.size, 0xffcc_6633)?;
     let (dw, dh) = config.effective_damage();
-    client.events.clear();
+    wait_for_keyboard_enter(client, window.surface)?;
     on_ready();
 
     let mut submitted: usize = 0;
@@ -423,7 +473,25 @@ pub fn run_input_streaming(
     let mut in_flight: HashMap<u32, PendingInput> = HashMap::new();
 
     while completed < config.count {
-        client.wait_for_events(Duration::from_millis(500))?;
+        if client.events.is_empty() {
+            if let Some(error) = &client.error {
+                return Err(error.clone().into());
+            }
+            if client.is_eof() {
+                return Err(format!(
+                    "the compositor closed the connection after {completed} of {} key presses",
+                    config.count
+                )
+                .into());
+            }
+            if in_flight
+                .values()
+                .any(|pending| pending.submitted_at.elapsed() > PATIENCE)
+            {
+                return Err("timed out waiting for key press presentation".into());
+            }
+            client.wait_for_events(Duration::from_millis(100))?;
+        }
         let heard_ns = monotonic_ns();
 
         while let Some(event) = client.events.pop_front() {
@@ -471,6 +539,7 @@ pub fn run_input_streaming(
                             key,
                             heard_ns,
                             commit_ns,
+                            submitted_at: Instant::now(),
                         },
                     );
                     submitted += 1;
@@ -530,16 +599,6 @@ pub fn run_input_streaming(
                 }
                 _ => {}
             }
-        }
-
-        if completed >= config.count {
-            break;
-        }
-        if let Some(error) = &client.error {
-            return Err(error.clone().into());
-        }
-        if client.is_closed() {
-            return Ok(());
         }
     }
     Ok(())
@@ -601,6 +660,9 @@ mod tests {
         assert!(parse_cli(&args(&["frames", "--size", "0x100"])).is_err());
         assert!(parse_cli(&args(&["frames", "--damage", "bad"])).is_err());
         assert!(parse_cli(&args(&["frames", "--work-ms", "-1"])).is_err());
+        assert!(parse_cli(&args(&["frames", "--work-ms", "1e300"])).is_err());
+        assert!(parse_cli(&args(&["frames", "--work-ms", "inf"])).is_err());
+        assert!(parse_cli(&args(&["frames", "--work-ms", "NaN"])).is_err());
         assert!(parse_cli(&args(&["frames", "--unknown"])).is_err());
     }
 }

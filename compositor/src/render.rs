@@ -163,7 +163,17 @@ impl Renderer {
     /// Draws a scene into a target, only inside `damage`, then waits until
     /// the GPU is done. Outside it, the target keeps what it held.
     pub(crate) fn draw(&mut self, state: &State, scene: &Scene, target: &Target, damage: &[Rect]) {
-        let draw_start = crate::timing::start();
+        self.draw_inner(state, scene, target, damage, false);
+    }
+
+    /// Draws a primary display frame into a target and records GPU draw and
+    /// `glFinish` timing samples when debug timing is active.
+    pub(crate) fn draw_frame(&mut self, state: &State, scene: &Scene, target: &Target, damage: &[Rect]) {
+        self.draw_inner(state, scene, target, damage, true);
+    }
+
+    fn draw_inner(&mut self, state: &State, scene: &Scene, target: &Target, damage: &[Rect], timed: bool) {
+        let draw_start = timed.then(crate::timing::start).flatten();
         self.prepare(state, scene);
         let mut frame = self.gles.frame(target);
         for clip in damage {
@@ -266,10 +276,12 @@ impl Renderer {
                 }
             }
         }
-        let finish_start = crate::timing::start();
+        let finish_start = timed.then(crate::timing::start).flatten();
         frame.finish();
-        crate::timing::record_gl_finish(finish_start);
-        crate::timing::record_gpu_draw(draw_start);
+        if timed {
+            crate::timing::record_gl_finish(finish_start);
+            crate::timing::record_gpu_draw(draw_start);
+        }
     }
 
     /// Draws a scene whole into a target of its own and reads it back, for

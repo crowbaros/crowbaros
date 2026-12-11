@@ -326,7 +326,7 @@ impl Backend for Tty {
                         _ => 0,
                     };
                     let damage = monitor.damage.damage(state, &scene, age);
-                    gpu.renderer.draw(state, &scene, &buffer.target, &damage);
+                    gpu.renderer.draw_frame(state, &scene, &buffer.target, &damage);
                     monitor.frames += 1;
                     buffer.holds = Some(monitor.frames);
                     Some(buffer.framebuffer)

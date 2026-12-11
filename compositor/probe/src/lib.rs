@@ -371,6 +371,12 @@ impl Client {
         self.closed
     }
 
+    /// Whether a previous read already saw the connection close, without
+    /// reading further events from the socket.
+    pub fn is_eof(&self) -> bool {
+        self.closed
+    }
+
     /// The advertised interface names, sorted.
     pub fn interfaces(&self) -> Vec<String> {
         let mut names: Vec<String> = self.globals.iter().map(|global| global.interface.clone()).collect();

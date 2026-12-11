@@ -11,6 +11,7 @@ use crate::log;
 
 const SUMMARY_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_SAMPLES: usize = 8192;
+const MAX_FLIP_INTERVAL_US: u64 = 250_000;
 
 #[derive(Clone, Copy)]
 enum MetricKind {
@@ -138,7 +139,20 @@ impl Timing {
             return Vec::new();
         }
         self.window_start = None;
+        self.last_flip_us.clear();
         self.drain_lines()
+    }
+
+    fn record_flip_at(&mut self, output: u64, flip_us: u64, now_us: u64, now: Instant) {
+        self.record(MetricKind::FlipLate, now_us.saturating_sub(flip_us), now);
+        self.last_flip_us
+            .retain(|&id, &mut prev| id == output || flip_us.saturating_sub(prev) <= MAX_FLIP_INTERVAL_US);
+        if let Some(prev_us) = self.last_flip_us.insert(output, flip_us) {
+            let interval = flip_us.saturating_sub(prev_us);
+            if interval > 0 && interval <= MAX_FLIP_INTERVAL_US {
+                self.record(MetricKind::FlipInterval, interval, now);
+            }
+        }
     }
 
     fn drain_lines(&mut self) -> Vec<String> {
@@ -277,14 +291,9 @@ pub(crate) fn record_flip(output: u64, seconds: u64, nanoseconds: u32) {
         .saturating_mul(1_000_000)
         .saturating_add(u64::from(nanoseconds / 1_000));
     let now_us = monotonic_us();
-    let late_us = now_us.saturating_sub(flip_us);
     let now = Instant::now();
     TIMING.with(|cell| {
-        let mut timing = cell.borrow_mut();
-        timing.record(MetricKind::FlipLate, late_us, now);
-        if let Some(prev_us) = timing.last_flip_us.insert(output, flip_us) {
-            timing.record(MetricKind::FlipInterval, flip_us.saturating_sub(prev_us), now);
-        }
+        cell.borrow_mut().record_flip_at(output, flip_us, now_us, now);
     });
 }
 
@@ -345,5 +354,28 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert!(lines[0].contains(&format!("n={}", MAX_SAMPLES + 25)));
         assert!(lines[0].contains(&format!("max={}", MAX_SAMPLES + 25)));
+    }
+
+    #[test]
+    fn flip_interval_skips_idle_gaps_and_prunes_stale_outputs() {
+        let mut timing = Timing::new(Duration::from_secs(5));
+        let t0 = Instant::now();
+        timing.record_flip_at(99, 1_000_000, 1_000_050, t0);
+        timing.record_flip_at(1, 1_000_000, 1_000_050, t0);
+        timing.record_flip_at(1, 1_016_667, 1_016_717, t0);
+        timing.record_flip_at(1, 3_016_667, 3_016_717, t0);
+        timing.record_flip_at(1, 3_033_334, 3_033_384, t0);
+
+        assert!(!timing.last_flip_us.contains_key(&99));
+        let lines = timing.flush_if_due(t0 + Duration::from_secs(5));
+        assert!(timing.last_flip_us.is_empty());
+        let interval_line = lines
+            .iter()
+            .find(|line| line.contains("metric=flip_interval"))
+            .expect("flip_interval line");
+        assert_eq!(
+            interval_line,
+            "timing_us metric=flip_interval n=2 p50=16667 p95=16667 max=16667"
+        );
     }
 }
