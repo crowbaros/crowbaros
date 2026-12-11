@@ -126,9 +126,12 @@ let the Agent minimize, unminimize or close a window it can act on.
 
 The app keeps its own toolbar and answers the normal Wayland close request,
 including any prompt to save. Fulcrum handles the frame buttons, movement,
-floating resize and the split between snapped windows. A resize starts in
-the frame or up to eight logical pixels beyond it where the client has no
-input. The [design system](../DESIGN.md#window-titlebar-and-controls) gives
+floating resize and the split between snapped windows. A snapped window’s
+assigned tile bounds its frame, clipped surface tree and desktop input
+even if the app commits a larger buffer. Popups may cross the divider.
+A resize starts in the frame or up to eight logical pixels beyond it
+where the client has no input. The
+[design system](../DESIGN.md#window-titlebar-and-controls) gives
 the measurements.
 
 ### The sockets

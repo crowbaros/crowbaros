@@ -441,6 +441,44 @@ fn dragging_the_tile_seam_resizes_both_clients_and_keeps_them_tiled() {
 }
 
 #[test]
+fn a_client_drawing_past_its_tile_cannot_cover_the_divider_or_the_next_tile() {
+    let compositor = Compositor::start();
+    let (mut left, a) = window(&compositor);
+    compositor.click(200, 33);
+    assert_eq!(last_configure(&mut left, &a).0, 636);
+    let wide = left.shm_buffer((800, 766), COLOUR).unwrap();
+    left.show(a.surface, Some(&wide)).unwrap();
+    left.roundtrip().unwrap();
+    let (mut right, b) = window(&compositor);
+    compositor.click(100, 100);
+    compositor.chord(&[KEY_SUPER, 106]);
+    assert_eq!(last_configure(&mut right, &b).0, 636);
+    let blue = 0xff20_30c0;
+    right.redraw(&b, (1, 1), blue).unwrap();
+    drag_split(&compositor, 640, 660);
+    assert_eq!(last_configure(&mut left, &a).0, 656);
+    assert_eq!(last_configure(&mut right, &b).0, 616);
+    right.redraw(&b, (1, 1), blue).unwrap();
+    compositor.click(300, 200);
+    assert_eq!(compositor.screen(0).pixel(720, 200), Some(blue));
+    drag_split(&compositor, 660, 640);
+    assert_eq!(last_configure(&mut left, &a).0, 636);
+    assert_eq!(last_configure(&mut right, &b).0, 636);
+}
+
+#[test]
+fn dragging_off_a_control_does_not_highlight_another_action() {
+    let compositor = Compositor::start();
+    let (_client, _) = window(&compositor);
+    compositor.pointer(144, 33);
+    button(&compositor, BTN_LEFT, true);
+    compositor.pointer(228, 33);
+    assert_eq!(compositor.screen(0).pixel(220, 25), Some(0xff2b_2c30));
+    button(&compositor, BTN_LEFT, false);
+    assert_eq!(compositor.screen(0).pixel(220, 25), Some(0xffbf_3844));
+}
+
+#[test]
 fn restoring_after_tile_then_maximize_requests_the_original_floating_size() {
     let compositor = Compositor::start();
     let (mut client, win) = window(&compositor);
@@ -589,8 +627,10 @@ fn the_bar_moves_on_drag_and_maximizes_on_double_click() {
     compositor.pointer(150, 80);
     button(&compositor, BTN_LEFT, false);
     assert_eq!(rect(&compositor), Rect::new(98, 98, 200, 100));
+    client.take_pointer_events().unwrap();
     compositor.click(150, 80);
     compositor.click(150, 80);
+    assert!(client.take_pointer_events().unwrap().iter().any(|e| e.name == "enter"));
     assert!(
         last_configure(&mut client, &window)
             .2

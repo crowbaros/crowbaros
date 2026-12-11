@@ -213,8 +213,13 @@ impl Renderer {
             frame.clear(clip_box, scene.background);
             for element in &scene.elements {
                 match element {
-                    Element::Surface { surface: id, rect } => {
-                        if !rect.overlaps(clip) {
+                    Element::Surface {
+                        surface: id,
+                        rect,
+                        clip: tile,
+                    } => {
+                        let visible = tile.map_or(*clip, |tile| tile.intersection(clip));
+                        if visible.is_empty() || !rect.overlaps(&visible) {
                             continue;
                         }
                         let Some(surface) = state.surface(*id) else {
@@ -237,7 +242,7 @@ impl Renderer {
                             texture,
                             surface.current.source_in_buffer(),
                             (rect.x, rect.y, rect.width, rect.height),
-                            clip_box,
+                            (visible.x, visible.y, visible.width, visible.height),
                             false,
                             1.0,
                         );

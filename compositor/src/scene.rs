@@ -506,6 +506,9 @@ impl State {
         scene.size = output.size;
         if output.scale_120 != crate::model::output::SCALE_ONE {
             for element in &mut scene.elements {
+                if let Element::Surface { clip: Some(clip), .. } = element {
+                    *clip = scale_rect(*clip, output.scale_120);
+                }
                 match element {
                     Element::Surface { rect, .. }
                     | Element::Solid { rect, .. }
@@ -542,14 +545,23 @@ impl State {
         } else {
             self.theme_colors[1]
         };
-        let rect = self.window_rect(window);
+        let tile = window.tile();
+        let rect = tile.unwrap_or_else(|| self.window_rect(window));
         let (x, y) = to_output((rect.x, rect.y));
         let rect = Rect::new(x, y, rect.width, rect.height);
         let fullscreen = window.mode == Mode::Fullscreen;
         let agent_owner = include_agent_overlays
             .then(|| self.window_owner(window.surface))
             .flatten();
+        let first = elements.len();
         self.push_tree(window.surface, to_output(self.window_origin(window)), elements, 0);
+        if tile.is_some() {
+            for element in &mut elements[first..] {
+                if let Element::Surface { clip, .. } = element {
+                    *clip = Some(rect);
+                }
+            }
+        }
         if !fullscreen {
             let height = self.bar_height(window.surface);
             let outer = crate::model::frame::outer(rect, height);
@@ -654,6 +666,7 @@ impl State {
                 elements.push(Element::Surface {
                     surface: id,
                     rect: Rect::new(at.0, at.1, width, height),
+                    clip: None,
                 });
             } else if depth < MAX_SUBSURFACE_DEPTH
                 && let Some(child) = self.surface(*member)
@@ -677,9 +690,9 @@ impl State {
         image.fill(Rect::new(0, 0, scene.size.0, scene.size.1), scene.background);
         for element in &scene.elements {
             match element {
-                Element::Surface { surface, rect } => {
+                Element::Surface { surface, rect, clip } => {
                     if let Some(surface) = self.surface(*surface) {
-                        surface.current.draw_into(&mut image, *rect);
+                        surface.current.draw_into(&mut image, *rect, clip.unwrap_or(*rect));
                     }
                 }
                 Element::Solid { rect, colour } => image.fill(*rect, *colour),
@@ -903,7 +916,7 @@ impl State {
         let Some(pos) = showing.iter().position(|w| w.surface == surface) else {
             return true;
         };
-        let rect = self.window_rect(showing[pos]);
+        let rect = showing[pos].tile().unwrap_or_else(|| self.window_rect(showing[pos]));
         if rect.width <= 0 || rect.height <= 0 {
             return true;
         }
@@ -926,7 +939,10 @@ impl State {
             let cover_rect = if cover.mode == Mode::Fullscreen {
                 self.window_rect(cover)
             } else {
-                crate::model::frame::outer(self.window_rect(cover), self.bar_height(cover.surface))
+                crate::model::frame::outer(
+                    cover.tile().unwrap_or_else(|| self.window_rect(cover)),
+                    self.bar_height(cover.surface),
+                )
             };
             if cover_rect.is_empty() {
                 continue;

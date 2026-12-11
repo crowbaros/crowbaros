@@ -678,6 +678,7 @@ impl State {
         let Some(window) = self.window_mut(surface) else {
             return;
         };
+        window.resize_anchor = None;
         match target {
             Some(rect) => {
                 window.location = (rect.x, rect.y);

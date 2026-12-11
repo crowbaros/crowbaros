@@ -28,6 +28,15 @@ pub(crate) struct Window {
     pub thread: Option<String>,
 }
 
+impl Window {
+    pub(crate) fn tile(&self) -> Option<Rect> {
+        match self.mode {
+            crate::model::modes::Mode::Left | crate::model::modes::Mode::Right => self.fitted,
+            _ => None,
+        }
+    }
+}
+
 /// The colour behind everything, until the shell's wallpaper covers it:
 /// CrowbarOS Nullkeel Void (`#080D12`).
 pub const BACKGROUND: u32 = 0xff08_0d12;

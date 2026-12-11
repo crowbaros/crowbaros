@@ -166,12 +166,12 @@ impl State {
             if let Some((window, part)) = hit {
                 self.note_human_window_press(window, None);
                 self.raise(window);
-                if self.exclusive_layer_keyboard_focus().is_none() {
-                    self.set_keyboard_focus(Some(window));
-                }
+                self.focus_from_click(window);
                 if double {
                     self.withhold_button(button);
                     self.activate_control(window, Part::Maximize);
+                    self.refresh_pointer_focus();
+                    self.queue_redraw_all();
                 } else {
                     self.start_frame_grab(window, button, part);
                 }
@@ -314,6 +314,10 @@ impl State {
         } else if !self.layer_of(root).is_some_and(LayerSurface::takes_keys) {
             return;
         }
+        self.focus_from_click(root);
+    }
+
+    fn focus_from_click(&mut self, root: SurfaceId) {
         if self.locked() || self.exclusive_layer_keyboard_focus().is_none() {
             self.set_keyboard_focus(Some(root));
             if self.seat.keyboard_focus() == Some(root) {

@@ -212,6 +212,9 @@ impl State {
         let crop = offer.pixels;
         scene.size = (crop.width, crop.height);
         for element in &mut scene.elements {
+            if let Element::Surface { clip: Some(clip), .. } = element {
+                *clip = clip.translated(-crop.x, -crop.y);
+            }
             let (Element::Solid { rect, .. }
             | Element::Scrim { rect, .. }
             | Element::Surface { rect, .. }

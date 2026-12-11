@@ -74,6 +74,9 @@ impl State {
             window.location = (window.location.0 + dx, window.location.1 + dy);
             window.floating = window.floating.map(shift);
             window.fitted = window.fitted.map(shift);
+            if let Some((_, _, rect)) = &mut window.resize_anchor {
+                *rect = shift(*rect);
+            }
         }
     }
 

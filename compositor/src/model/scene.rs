@@ -15,7 +15,11 @@ pub const FRAME_UNFOCUSED: u32 = 0xff36_4957;
 pub enum Element {
     /// A surface, drawn into `rect` at the size it is shown, in the output's
     /// pixels.
-    Surface { surface: SurfaceId, rect: Rect },
+    Surface {
+        surface: SurfaceId,
+        rect: Rect,
+        clip: Option<Rect>,
+    },
     /// A rectangle of one opaque colour: part of a frame.
     Solid { rect: Rect, colour: u32 },
     /// The cursor theme's image of a shape at `scale_120`, drawn into `rect`

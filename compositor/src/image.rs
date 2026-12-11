@@ -138,6 +138,16 @@ impl Image {
     /// buffer pixels scaled into `dest` over this image, clipped to this image
     /// without allocating any intermediate viewport or resized buffer.
     pub fn draw_cropped_scaled(&mut self, source: &Image, src_crop: (f64, f64, f64, f64), dest: Rect) {
+        self.draw_cropped_scaled_in(source, src_crop, dest, dest);
+    }
+
+    pub(crate) fn draw_cropped_scaled_in(
+        &mut self,
+        source: &Image,
+        src_crop: (f64, f64, f64, f64),
+        dest: Rect,
+        clip: Rect,
+    ) {
         let (crop_x, crop_y, crop_w, crop_h) = src_crop;
         if source.width <= 0
             || source.height <= 0
@@ -148,10 +158,11 @@ impl Image {
         {
             return;
         }
-        let y0 = dest.y.max(0);
-        let y1 = dest.y.saturating_add(dest.height).min(self.height);
-        let x0 = dest.x.max(0);
-        let x1 = dest.x.saturating_add(dest.width).min(self.width);
+        let area = dest.intersection(&clip);
+        let y0 = area.y.max(0);
+        let y1 = area.y.saturating_add(area.height).min(self.height);
+        let x0 = area.x.max(0);
+        let x1 = area.x.saturating_add(area.width).min(self.width);
         let dw = f64::from(dest.width);
         let dh = f64::from(dest.height);
         for y in y0..y1 {

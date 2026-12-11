@@ -31,7 +31,16 @@ impl State {
         }
         let (x, y) = self.pointer_at();
         match self.desktop_hit(x, y)? {
-            Hit::Frame(surface, part) => Some((surface, part)),
+            Hit::Frame(surface, part) => {
+                if let Some(crate::model::grabs::Grab::Control {
+                    window, part: pressed, ..
+                }) = self.pointer_grab()
+                    && (window, pressed) != (surface, part)
+                {
+                    return None;
+                }
+                Some((surface, part))
+            }
             Hit::Surface(..) => None,
         }
     }
@@ -92,9 +101,9 @@ impl State {
         };
         let windows_hit = |windows: &[&crate::model::windows::Window]| {
             windows.iter().rev().find_map(|window| {
-                let origin = self.window_origin(window);
+                let tile = window.tile();
                 let part = frame::hit(
-                    self.window_rect(window),
+                    tile.unwrap_or_else(|| self.window_rect(window)),
                     self.bar_height(window.surface),
                     window.mode,
                     point,
@@ -102,25 +111,22 @@ impl State {
                 if let Some(part) = part.filter(|p| !matches!(p, Part::Resize(_))) {
                     return Some(Hit::Frame(window.surface, part));
                 }
-                if let Some(hit) = self.tree_hit(window.surface, origin, point, 0) {
+                if tile.is_none_or(|r| r.contains(point.0, point.1))
+                    && let Some(hit) = self.tree_hit(window.surface, self.window_origin(window), point, 0)
+                {
                     return Some(hit.into());
                 }
-                if matches!(
-                    window.mode,
-                    crate::model::modes::Mode::Left | crate::model::modes::Mode::Right
-                ) && part.is_some()
+                if tile.is_some()
+                    && part.is_some()
                     && windows.iter().any(|other| {
                         other.mode != window.mode
-                            && matches!(
-                                other.mode,
-                                crate::model::modes::Mode::Left | crate::model::modes::Mode::Right
-                            )
-                            && frame::outer(self.window_rect(other), self.bar_height(other.surface))
-                                .contains(point.0, point.1)
-                            && (point.1 < other.location.1
-                                || self
-                                    .tree_hit(other.surface, self.window_origin(other), point, 0)
-                                    .is_some())
+                            && other.tile().is_some_and(|bounds| {
+                                frame::outer(bounds, self.bar_height(other.surface)).contains(point.0, point.1)
+                                    && (point.1 < bounds.y
+                                        || self
+                                            .tree_hit(other.surface, self.window_origin(other), point, 0)
+                                            .is_some())
+                            })
                     })
                 {
                     return None;
@@ -200,6 +206,9 @@ impl State {
                         return Some(window.surface);
                     }
                 }
+            }
+            if window.tile().is_some_and(|r| !r.contains(point.0, point.1)) {
+                continue;
             }
             let origin = self.window_origin(window);
             if self.tree_hit(window.surface, origin, point, 0).is_some() {

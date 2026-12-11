@@ -140,7 +140,7 @@ fn changed(old: &[Drawn], new: &[Drawn], since: Since<'_>) -> Vec<Rect> {
     // Damage both new/moved element rects and partial commit rects for elements at the same position.
     for drawn in new.iter().filter(|drawn| !old.contains(drawn)) {
         let before = old.iter().find(|(element, _)| *element == drawn.0);
-        if let (Element::Surface { surface, rect }, Some((_, commits))) = (&drawn.0, before)
+        if let (Element::Surface { surface, rect, .. }, Some((_, commits))) = (&drawn.0, before)
             && let Some((rects, size)) = since(*surface, *commits)
         {
             damage.extend(rects.iter().map(|damaged| onto(damaged, size, rect)));
@@ -195,7 +195,14 @@ mod tests {
     use super::*;
 
     fn surface(id: u64, rect: Rect, commits: u64) -> Drawn {
-        (Element::Surface { surface: id, rect }, commits)
+        (
+            Element::Surface {
+                surface: id,
+                rect,
+                clip: None,
+            },
+            commits,
+        )
     }
 
     fn solid(rect: Rect, colour: u32) -> Drawn {
