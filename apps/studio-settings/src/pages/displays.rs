@@ -1164,6 +1164,28 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_reply_with_nothing_acknowledged_does_not_claim_nothing_took() {
+        let mut state = loaded(&FakeFulcrum {
+            outputs: Mutex::new(Ok(vec![output("DP-1", 120)])),
+            refuses: None,
+        });
+        assert!(state.set_scale(0, 150));
+        let (_, _, sel_name) = state.begin_apply().unwrap();
+        let failure = ApplyFailure::Apply {
+            applied: Vec::new(),
+            error: DisplayError::Failed("no reply".into()),
+            outputs: None,
+        };
+
+        assert!(state.finish_apply(Err(failure), sel_name.as_deref()).is_err());
+        assert_eq!(
+            state.footer_status(),
+            "Could not read the displays again to tell which changes took."
+        );
+        assert!(state.dirty());
+    }
+
+    #[test]
     fn a_change_the_displays_show_counts_as_applied_though_fulcrum_did_not_answer() {
         let mut state = loaded(&FakeFulcrum {
             outputs: Mutex::new(Ok(vec![output("DP-1", 120)])),
