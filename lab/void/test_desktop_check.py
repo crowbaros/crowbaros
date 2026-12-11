@@ -393,6 +393,47 @@ class AgentSurface(unittest.TestCase):
                          + " | grep -c -e 'op=act:software.install outcome=ok'")
 
 
+class LockScreen(unittest.TestCase):
+    """The password is typed only once Fulcrum has shown the lock screen:
+    keys sent while the session is locked and it is not yet up reach
+    nothing."""
+
+    LOCKED = 'INFO crowbar_compositor: session locked by=authority\n'
+    SHOWN = 'INFO crowbar_compositor: lock screen shown\n'
+    UNLOCKED = 'INFO crowbar_compositor: session unlocked\n'
+
+    def make_session(self, responder, pressed):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        session = desktop_session.DesktopSession(FakeGuest(temporary.name, responder), qmp=FakeQmp(pressed.append))
+        self.addCleanup(session.close)
+        return session
+
+    def test_the_password_waits_for_the_lock_screen_to_be_shown(self):
+        pressed = []
+        typed_before_shown = []
+
+        def responder(user, command):
+            typed_before_shown.append(len(pressed))
+            log = self.SHOWN + self.LOCKED + (self.SHOWN if len(typed_before_shown) >= 3 else '')
+            return 0, log, ''
+
+        session = self.make_session(responder, pressed)
+        with patch.object(desktop_session.time, 'sleep'):
+            session.unlock()
+        self.assertEqual(typed_before_shown, [0, 0, 0])
+        self.assertEqual(pressed, [*'crowbar', 'ret'])
+        self.assertIn("grep -e 'session locked by=' -e 'session unlocked' -e 'lock screen shown'",
+                      session.guest.calls[0][1])
+
+    def test_only_a_lock_screen_shown_since_the_last_lock_counts(self):
+        for log, shown in (('', False), (self.LOCKED, False), (self.SHOWN + self.LOCKED, False),
+                           (self.LOCKED + self.SHOWN + self.UNLOCKED, False),
+                           (self.LOCKED + self.SHOWN, True), (self.SHOWN, True)):
+            session = self.make_session(lambda user, command, log=log: (0 if log else 1, log, ''), [])
+            self.assertEqual(session.lock_screen_shown(), shown, log)
+
+
 class EvidenceAndStubSession(unittest.TestCase):
     def test_evidence_log_records_results_and_writes_json(self):
         with tempfile.TemporaryDirectory() as directory:

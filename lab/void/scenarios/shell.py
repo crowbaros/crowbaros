@@ -265,6 +265,7 @@ def launcher_popovers_and_locks(session):
     session.check('Super+L locks the session and shows the lock screen',
                   session.snapshot()['locked'] and 'SHELL lock open=true' in shell_log())
     # Type the real password first so Ctrl+Alt+Enter would unlock if Enter leaked to the lock screen.
+    session.wait('the lock screen is shown', session.lock_screen_shown)
     session.type('crowbar')
     session.key('ctrl', 'alt', 'ret')
     time.sleep(1)

@@ -547,11 +547,13 @@ impl Service {
     }
 
     /// The process of a thread's harness, and those of every other harness
-    /// Lever has running: what tells a thread's own processes from theirs.
+    /// Lever has running or has stopped, the thread's own stopped ones among
+    /// them: what tells a thread's own processes from theirs.
     pub(super) fn thread_harness_identity(&self, thread_id: &str) -> (Option<u32>, Vec<u32>) {
         let key = super::HarnessKey::Thread(thread_id.to_string());
         let harness_pid = self.thread_harness(thread_id).and_then(crate::harness::Harness::pid);
-        let other_harnesses = self.active_harness_pids(Some(&key));
+        let mut other_harnesses = self.active_harness_pids(Some(&key));
+        other_harnesses.extend(self.departing_pids_of(&key));
         (harness_pid, other_harnesses)
     }
 
@@ -594,6 +596,7 @@ impl Service {
     pub(super) fn harvest_reaped_orphans(&mut self) {
         // Read kernel proc events before reaping orphans so fork events capture /proc start_time for deduplication.
         self.waits.read_proc_events();
+        self.gather_departing();
         let keep = self.active_harness_pids(None);
         let reaped = sys::reap_orphans_with_info(&keep);
         for orphan in reaped {

@@ -3,6 +3,7 @@
 //! that end the process and everything it started. Each adapter builds its
 //! own protocol's messages on top.
 
+use crate::departing::Departing;
 use crate::harness::HarnessSpawnError;
 use crate::sys;
 use serde_json::Value;
@@ -218,36 +219,13 @@ impl HarnessProcess {
         }
     }
 
-    /// Closes the harness's stdin and waits for it to end on its own, then
-    /// asks it to with `SIGTERM`, then kills it.
-    pub(crate) fn stop(mut self) {
+    /// Closes the harness's stdin and hands back the process to be seen to
+    /// its end on Lever's later wakes, or nothing when it has already ended.
+    pub(crate) fn stop(mut self) -> Option<Departing> {
         self.stdin.take();
         if self.exited {
-            return;
+            return None;
         }
-        if self.wait_exit(Duration::from_millis(200)) {
-            self.exited = true;
-            return;
-        }
-        sys::signal_pid(self.child.id(), libc::SIGTERM);
-        if self.wait_exit(Duration::from_millis(500)) {
-            self.exited = true;
-            return;
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        self.exited = true;
-    }
-
-    fn wait_exit(&mut self, patience: Duration) -> bool {
-        let deadline = Instant::now() + patience;
-        loop {
-            match self.child.try_wait() {
-                Ok(Some(_)) => return true,
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-                Ok(None) => return false,
-                Err(_) => return true,
-            }
-        }
+        Some(Departing::new(self.child, self.stdout))
     }
 }

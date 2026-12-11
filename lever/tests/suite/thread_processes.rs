@@ -1001,3 +1001,100 @@ fn a_deleted_threads_own_files_go_with_it_and_an_archived_ones_stay() {
     );
     assert_eq!(std::fs::read(files.join("not-a-thread")).unwrap(), b"left alone");
 }
+
+fn lingering_harness(dir: &Path) -> (Vec<String>, PathBuf) {
+    let pid_file = dir.join("harness.pid");
+    let script = write_script(
+        dir,
+        &json!({
+            "pid_file": pid_file.to_str().unwrap(),
+            "linger_after_close": true,
+            "turns": [{ "match": "hello", "steps": [{ "kind": "text", "text": "Hi" }] }]
+        }),
+    );
+    let extra = stub_args(&script, &dir.join("stub.log"), &["--idle-timeout-ms", "200"]);
+    (extra, pid_file)
+}
+
+fn logged_ending(log: &str, harness: u32, how: &str) -> bool {
+    log.lines()
+        .any(|line| line.contains(&format!("(process {harness})")) && line.ends_with(how))
+}
+
+fn harness_pid(pid_file: &Path) -> u32 {
+    std::fs::read_to_string(pid_file).unwrap().trim().parse().unwrap()
+}
+
+#[test]
+fn a_stopped_harness_that_lingers_holds_back_no_peer_and_is_gone_within_its_deadline() {
+    let dir = TempDir::new();
+    let uid = my_uid();
+    let (extra, pid_file) = lingering_harness(&dir.0);
+    let lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut peer = handshake(&lever.person);
+
+    send(&mut peer, None, "hello");
+    read_until(&mut peer, |f| f["event"] == "done");
+    let harness = harness_pid(&pid_file);
+    wait_until("the idle harness is stopped", || {
+        ask_lever(&mut peer, json!({ "op": "status" }))["harness_started"] == false
+    });
+    let stopped = Instant::now();
+
+    let mut other = handshake(&lever.person);
+    assert_eq!(
+        ask_lever(&mut other, json!({ "op": "status" }))["harness_started"],
+        false
+    );
+    assert!(alive(harness), "the status came after the harness had gone");
+
+    wait_until("the stopped harness is gone", || !alive(harness));
+    assert!(
+        stopped.elapsed() < Duration::from_millis(1500),
+        "took {:?}",
+        stopped.elapsed()
+    );
+    wait_until("Lever's log says how the harness ended", || {
+        logged_ending(&lever.log_text(), harness, "was killed, having not ended after SIGTERM")
+    });
+}
+
+#[test]
+fn lever_told_to_stop_leaves_only_once_its_lingering_harness_is_gone() {
+    let dir = TempDir::new();
+    let uid = my_uid();
+    let (extra, pid_file) = lingering_harness(&dir.0);
+    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut peer = handshake(&lever.person);
+
+    send(&mut peer, None, "hello");
+    read_until(&mut peer, |f| f["event"] == "done");
+    let harness = harness_pid(&pid_file);
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    assert!(!alive(harness), "Lever left its harness running");
+    assert!(logged_ending(
+        &lever.log_text(),
+        harness,
+        "was killed, having not ended after SIGTERM"
+    ));
+}
+
+#[test]
+fn deleting_a_thread_kills_its_stopped_harness_that_lingers() {
+    let dir = TempDir::new();
+    let uid = my_uid();
+    let (extra, pid_file) = lingering_harness(&dir.0);
+    let lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut peer = handshake(&lever.person);
+
+    let (thread, _) = send(&mut peer, None, "hello");
+    read_until(&mut peer, |f| f["event"] == "done");
+    let harness = harness_pid(&pid_file);
+    wait_until("the idle harness is stopped", || {
+        ask_lever(&mut peer, json!({ "op": "status" }))["harness_started"] == false
+    });
+    ask_lever(&mut peer, json!({ "op": "delete", "thread": thread }));
+    assert!(!alive(harness), "the deleted thread's harness still runs");
+    assert!(logged_ending(&lever.log_text(), harness, "was killed with its slot"));
+}

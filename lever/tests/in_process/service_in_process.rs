@@ -13287,3 +13287,12 @@ fn stuck_queued_message_does_not_spin_poll_timeout_at_zero() {
     );
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn an_idle_lever_with_no_harness_wakes_for_nothing() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    svc.on_wake(&mut log);
+    assert_eq!(handle.spawns(), 0);
+    assert_eq!(svc.poll_timeout_ms(), -1);
+}

@@ -2,7 +2,8 @@
 
 use super::wire::PeerReply;
 use super::{HarnessKey, HarnessPollFd, Service};
-use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions, HarnessSpawnError};
+use crate::departing::Ending;
+use crate::harness::{Departing, Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions, HarnessSpawnError};
 use crate::log::{Event, Log};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -42,11 +43,47 @@ pub(super) struct HarnessBatch {
     pub(super) instance_id: String,
 }
 
+/// A harness Lever stopped that has yet to end, and the slot it served.
+struct Departure {
+    key: HarnessKey,
+    instance_id: String,
+    process: Departing,
+}
+
+/// A stopped harness that has ended, and how.
+pub(super) struct Departed {
+    pub(super) key: HarnessKey,
+    pub(super) instance_id: String,
+    pub(super) pid: u32,
+    pub(super) ending: Ending,
+}
+
+/// Moves each stopped harness in `departures` on towards its end, and takes
+/// out those that have ended.
+fn advance(departures: &mut Vec<Departure>, now: Instant) -> Vec<Departed> {
+    let mut departed = Vec::new();
+    departures.retain_mut(|d| match d.process.advance(now) {
+        Some(ending) => {
+            departed.push(Departed {
+                key: d.key.clone(),
+                instance_id: d.instance_id.clone(),
+                pid: d.process.pid(),
+                ending,
+            });
+            false
+        }
+        None => true,
+    });
+    departed
+}
+
 /// The harness processes Lever has running, each in the slot of the thread
-/// or the instance's probe it serves.
+/// or the instance's probe it serves, and those it stopped that have yet to
+/// end.
 #[derive(Default)]
 pub(super) struct HarnessSlots {
     slots: BTreeMap<HarnessKey, ManagedHarness>,
+    departures: Vec<Departure>,
 }
 
 impl HarnessSlots {
@@ -206,12 +243,84 @@ impl HarnessSlots {
         let slot = self.slots.get_mut(key)?;
         let events = slot.harness.on_readable();
         let probes = slot.harness.take_new_probe_sessions();
+        let departing = slot.harness.take_departing();
+        let instance_id = slot.instance_id.clone();
+        let generation = slot.generation;
+        self.depart(key, &instance_id, departing);
         Some(HarnessBatch {
             events,
             probes,
-            generation: slot.generation,
-            instance_id: slot.instance_id.clone(),
+            generation,
+            instance_id,
         })
+    }
+
+    /// Takes on stopped processes of a slot's harness, to see them to their end.
+    fn depart(&mut self, key: &HarnessKey, instance_id: &str, departing: Vec<Departing>) {
+        self.departures.extend(departing.into_iter().map(|process| Departure {
+            key: key.clone(),
+            instance_id: instance_id.to_string(),
+            process,
+        }));
+    }
+
+    /// Takes on the processes the running harnesses stopped on their own.
+    pub(super) fn gather_departing(&mut self) {
+        let found: Vec<_> = self
+            .slots
+            .iter_mut()
+            .map(|(key, slot)| (key.clone(), slot.instance_id.clone(), slot.harness.take_departing()))
+            .collect();
+        for (key, instance_id, departing) in found {
+            self.depart(&key, &instance_id, departing);
+        }
+    }
+
+    /// The processes of `key`'s stopped harnesses that have yet to end.
+    pub(super) fn departing_pids_of(&self, key: &HarnessKey) -> Vec<u32> {
+        self.departures
+            .iter()
+            .filter(|d| d.key == *key)
+            .map(|d| d.process.pid())
+            .collect()
+    }
+
+    /// Takes out the stopped harnesses of `key` that have yet to end.
+    fn take_departures_of(&mut self, key: &HarnessKey) -> Vec<Departure> {
+        let (theirs, others) = std::mem::take(&mut self.departures)
+            .into_iter()
+            .partition(|d| d.key == *key);
+        self.departures = others;
+        theirs
+    }
+
+    /// When Lever next has to act on a stopped harness that has yet to end.
+    pub(super) fn next_departure_deadline(&self) -> Option<Instant> {
+        self.departures.iter().map(|d| d.process.deadline()).min()
+    }
+
+    /// Moves each stopped harness on towards its end, and returns those that
+    /// have ended.
+    pub(super) fn advance_departures(&mut self, now: Instant) -> Vec<Departed> {
+        advance(&mut self.departures, now)
+    }
+
+    /// Waits for the stopped harnesses of `key`, or of every slot, to end,
+    /// each on its own deadlines.
+    pub(super) fn finish_departures(&mut self, key: Option<&HarnessKey>) -> Vec<Departed> {
+        let mut waiting = match key {
+            Some(key) => self.take_departures_of(key),
+            None => std::mem::take(&mut self.departures),
+        };
+        let mut departed = Vec::new();
+        loop {
+            let now = Instant::now();
+            departed.extend(advance(&mut waiting, now));
+            let Some(next) = waiting.iter().map(|d| d.process.deadline()).min() else {
+                return departed;
+            };
+            std::thread::sleep(next.saturating_duration_since(now).min(Duration::from_millis(10)));
+        }
     }
 
     /// Whether a slot's harness process has exited.
@@ -250,12 +359,19 @@ impl HarnessSlots {
         })
     }
 
-    /// The process of each running harness but the one in `exclude`.
+    /// The process of each running harness, and of each stopped one yet to
+    /// end, but those of the slot `exclude`.
     pub(super) fn pids_except<'a>(&'a self, exclude: Option<&'a HarnessKey>) -> impl Iterator<Item = u32> + 'a {
         self.slots
             .iter()
             .filter(move |(k, _)| exclude != Some(*k))
             .filter_map(|(_, s)| s.harness.pid())
+            .chain(
+                self.departures
+                    .iter()
+                    .filter(move |d| exclude != Some(&d.key))
+                    .map(|d| d.process.pid()),
+            )
     }
 
     /// Marks every running harness to be stopped once idle.
@@ -473,6 +589,9 @@ impl Service {
                 return Ok(());
             }
         }
+        if key.thread_id().is_some() {
+            self.finish_departures(Some(&key), log);
+        }
         let cfg = match pre_resolved {
             Some(cfg) => cfg,
             None => self
@@ -602,10 +721,11 @@ impl Service {
         if let Some(slot) = self.harnesses.slots.remove(key) {
             let pid = slot.harness.pid();
             let inst_id = slot.instance_id;
-            slot.harness.stop();
-            if let Some(tid) = key.thread_id() {
-                self.cgroups.remove_if_empty(tid);
-                self.cgroups.prune_fallback_groups(tid, &keep);
+            let departing = slot.harness.stop();
+            let gone = departing.is_empty();
+            self.harnesses.depart(key, &inst_id, departing);
+            if gone {
+                self.forget_thread_group_if_gone(key, &keep);
             }
             let who = self.harness_label(key, Some(&inst_id), pid);
             let _ = log.write(Event::Harness, &format!("stopped {who} {reason}"));
@@ -618,6 +738,66 @@ impl Service {
     pub(super) fn stop_harness_slots(&mut self, reason: &str, log: &mut Log) {
         for key in self.harnesses.keys() {
             self.stop_harness_slot(&key, reason, log);
+        }
+    }
+
+    /// Takes on the processes the running harnesses stopped on their own.
+    pub(super) fn gather_departing(&mut self) {
+        self.harnesses.gather_departing();
+    }
+
+    /// The processes of `key`'s stopped harnesses that have yet to end.
+    pub(super) fn departing_pids_of(&self, key: &HarnessKey) -> Vec<u32> {
+        self.harnesses.departing_pids_of(key)
+    }
+
+    /// How long until Lever next has to act on a stopped harness.
+    pub(super) fn next_departure_wait(&self) -> Option<Duration> {
+        self.harnesses
+            .next_departure_deadline()
+            .map(|at| at.saturating_duration_since(Instant::now()))
+    }
+
+    /// Logs how each stopped harness that has now ended came to its end.
+    pub(super) fn advance_departures(&mut self, log: &mut Log) {
+        self.harnesses.gather_departing();
+        let departed = self.harnesses.advance_departures(Instant::now());
+        self.note_departed(departed, log);
+    }
+
+    /// Waits for the stopped harnesses of `key`, or of every slot, to end.
+    pub(super) fn finish_departures(&mut self, key: Option<&HarnessKey>, log: &mut Log) {
+        self.harnesses.gather_departing();
+        let departed = self.harnesses.finish_departures(key);
+        self.note_departed(departed, log);
+    }
+
+    fn note_departed(&mut self, departed: Vec<Departed>, log: &mut Log) {
+        for d in departed {
+            let keep = self.active_harness_pids(Some(&d.key));
+            if !self.harnesses.holds(&d.key) {
+                self.forget_thread_group_if_gone(&d.key, &keep);
+            }
+            let who = self.harness_label(&d.key, Some(&d.instance_id), Some(d.pid));
+            let _ = log.write(Event::Harness, &format!("{who} {}", d.ending.describe()));
+        }
+    }
+
+    /// Kills the stopped harnesses of `key` that have yet to end, as their
+    /// slot is ended with every process under it.
+    pub(super) fn kill_departures_of(&mut self, key: &HarnessKey, log: &mut Log) {
+        self.harnesses.gather_departing();
+        for d in self.harnesses.take_departures_of(key) {
+            let who = self.harness_label(key, Some(&d.instance_id), Some(d.process.pid()));
+            let how = d.process.kill().map_or("was killed with its slot", Ending::describe);
+            let _ = log.write(Event::Harness, &format!("{who} {how}"));
+        }
+    }
+
+    fn forget_thread_group_if_gone(&mut self, key: &HarnessKey, keep: &[u32]) {
+        if let Some(tid) = key.thread_id() {
+            self.cgroups.remove_if_empty(tid);
+            self.cgroups.prune_fallback_groups(tid, keep);
         }
     }
 
@@ -659,6 +839,7 @@ impl Service {
     /// Takes a harness out of its slot and ends every process under it. The
     /// harness instance it ran is returned, when the slot held one.
     pub(super) fn kill_slot(&mut self, key: &HarnessKey, why: &str, log: &mut Log) -> Option<String> {
+        self.kill_departures_of(key, log);
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
         if let Some(slot) = self.harnesses.slots.remove(key) {
@@ -685,6 +866,7 @@ impl Service {
     /// one.
     pub(super) fn end_thread_slot(&mut self, thread_id: &str, reason: &str, log: &mut Log) -> Option<String> {
         let key = HarnessKey::Thread(thread_id.to_string());
+        self.kill_departures_of(&key, log);
         let keep = self.active_harness_pids(Some(&key));
         let mut stopped_instance = None;
         if let Some(slot) = self.harnesses.slots.remove(&key) {
@@ -706,6 +888,7 @@ impl Service {
     /// under it. The harness instance it ran is returned, when the slot held
     /// one.
     pub(super) fn reap_exited_slot(&mut self, key: &HarnessKey, log: &mut Log) -> Option<String> {
+        self.kill_departures_of(key, log);
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
         if let Some(slot) = self.harnesses.slots.remove(key) {
