@@ -14,6 +14,7 @@ use std::os::fd::RawFd;
 /// Non-blocking Linux `inotify` watcher usable directly in `poll(2)`.
 pub struct StoreWatcher {
     watcher: DirWatcher,
+    targets: Vec<Target>,
 }
 
 /// What changes a store. Closing a file written to is not watched: every
@@ -30,8 +31,13 @@ impl StoreWatcher {
         if targets.is_empty() {
             return Ok(None);
         }
-        let (watcher, _) = DirWatcher::replacing(targets, TARGET_MASK)?;
-        Ok(Some(Self { watcher }))
+        let (watcher, _) = DirWatcher::replacing(targets.clone(), TARGET_MASK)?;
+        Ok(Some(Self { watcher, targets }))
+    }
+
+    /// What the watcher was made to watch.
+    pub fn targets(&self) -> &[Target] {
+        &self.targets
     }
 
     pub fn fd(&self) -> RawFd {

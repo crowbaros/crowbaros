@@ -481,7 +481,15 @@ impl Service {
         let Some(disc) = self.discovery.by_instance.get_mut(instance_id) else {
             return;
         };
-        if disc.watcher.as_mut().is_some_and(StoreWatcher::drain_changed) && disc.runner.is_some() {
+        if disc.watcher.as_mut().is_some_and(StoreWatcher::drain_changed)
+            && let Some(runner) = disc.runner.as_ref()
+        {
+            let targets = runner.watch_specs();
+            if disc.watcher.as_ref().is_some_and(|w| w.targets() != targets.as_slice())
+                && let Ok(Some(moved)) = StoreWatcher::new(targets)
+            {
+                disc.watcher = Some(moved);
+            }
             let now = Instant::now();
             if let StoreSeen::Settling { written, .. } = &mut disc.store_seen {
                 *written = now;

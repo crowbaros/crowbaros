@@ -203,5 +203,5 @@ pub(crate) fn discoverer(
         keyring.as_ref(),
         &sensitive_env,
     ));
-    Some(Box::new(OpenCodeSessionDiscoverer::new(config.clone(), specs, lister)))
+    Some(Box::new(OpenCodeSessionDiscoverer::new(config.clone(), lister)))
 }
