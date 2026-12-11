@@ -1051,6 +1051,7 @@ alike.
 | `src/input/` | The person's keys, pointer, and buttons as a backend reads them: `keys.rs` (each key, and the compositor's Super chords) and `pointer.rs` (motion, buttons, and the wheel) |
 | `src/workspaces.rs` | The nine workspaces |
 | `src/modes.rs` | Maximized, fullscreen, and snapped windows |
+| `src/minimize.rs` | Minimizing and restoring windows, parent/child families, output refit on restore, and hidden-prompt auto-restore |
 | `src/grabs.rs` | Moving and resizing windows with the pointer |
 | `src/control/`, `src/frames.rs`, `src/json.rs` | The shell's control channel and the unlock authority's socket (`mod.rs` for the two sockets and what the shell is told, `requests.rs` for each request and its reply, `shares.rs` for the requests that grant, bind, revoke, and list shares), the framing of both channels, and the flat JSON a request is |
 | `src/ask/`, `src/text.rs` | Fulcrum's asks: `socket.rs` (the root helper's ask socket), `render.rs` (unthemed self-rendered ask cards), `input.rs` (the confirm chord, the buttons, and scrolling), `lifecycle.rs` (which ask shows, the 500 ms dwell, and what resets it), `authority.rs` (YOLO mode and a thread's root allowance, each through an ask of Fulcrum's own, and YOLO mode's record, its keeper on the ask socket, and its deadline), and `cosmic-text` shaping from root-owned system fonts |
