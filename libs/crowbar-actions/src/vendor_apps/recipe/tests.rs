@@ -415,6 +415,14 @@ fn removal_runs_a_program_the_app_has_and_keeps_only_the_app_s_own_dot_paths() {
     );
     let error = parse(&CODEX.replace(&format!("{before}\n{keeps}\n"), "")).unwrap_err();
     assert!(error.contains("`[remove]` names neither"), "{error}");
+    let claude = format!("{CLAUDE_CODE}\n[remove]\nkeeps = [\".local/share/claude/data\"]\n");
+    let error = parse(&claude).unwrap_err();
+    assert!(
+        error.contains("overlaps .local/share/claude in `install.creates`"),
+        "{error}"
+    );
+    let claude = format!("{CLAUDE_CODE}\n[remove]\nkeeps = [\".claude\"]\n");
+    parse(&claude).unwrap().check_supported().unwrap();
     let error = parse(&CODEX.replace(keeps, "kept = []")).unwrap_err();
     assert!(error.contains("unknown field `kept`"), "{error}");
 }

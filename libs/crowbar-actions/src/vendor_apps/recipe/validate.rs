@@ -236,8 +236,15 @@ impl Recipe {
             if let Some(program) = removal.before.first() {
                 check_name(program).map_err(|e| format!("`remove.before`: {e}"))?;
             }
+            let creates = self.install.as_ref().map_or(&[][..], |step| &step.creates[..]);
+            let within = |inner: &str, outer: &str| inner == outer || inner.starts_with(&format!("{outer}/"));
             for path in &removal.keeps {
                 check_keeps(path)?;
+                if let Some(made) = creates.iter().find(|made| within(path, made) || within(made, path)) {
+                    return Err(format!(
+                        "`remove.keeps` names {path}, which overlaps {made} in `install.creates`, which removing the app deletes"
+                    ));
+                }
             }
         }
         if let Some(root) = &self.root {
