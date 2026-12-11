@@ -273,9 +273,8 @@ holds no retired Harness, no Node.js, and no `crowbar-agent` service, that
 `/var/log` is the store's log subvolume and the snapshot an earlier check made
 holds none of the desktop's logs, that the person finds the debugging tools,
 the commands most people expect on Linux, each a program on their `PATH`,
-that they ping without root,
 the agent CLI tools (`gh`, `curl`, `jq`, `fd`, `unzip`, `zip`, `zstd`, `patch`,
-`rsync`, `tree`, and `python3`), `/etc/gitconfig` wiring GitHub and Gist HTTPS
+`rsync`, `tree`, and `python3`), that they ping without root, `/etc/gitconfig` wiring GitHub and Gist HTTPS
 credentials to `gh` with `user.name` and `user.email` unset, and the root-owned
 `crowbaros` OS skill linked into `~/.agents/skills/crowbaros` and
 `~/.config/opencode/skills/crowbaros`, that svlogd keeps each desktop service's

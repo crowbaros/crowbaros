@@ -792,6 +792,7 @@ class Desktop(BuildFixture):
     def test_check_tools_are_only_in_an_image_built_for_the_lab_checks(self):
         self.assertIn('python3', rootfs.CFG['packages'])
         self.assertNotIn('python3', rootfs.CFG['lab_packages'])
+        self.assertIn('wl-clipboard', rootfs.CFG['packages'])
         self.assertNotIn('wl-clipboard', rootfs.CFG['lab_packages'])
         self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
         image.build()

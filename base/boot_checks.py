@@ -2134,7 +2134,7 @@ CHECKS = [
      f"for c in {' '.join(DEBUGGING_TOOLS)}; do command -v \"$c\" >/dev/null && echo \"found $c\"; done; true",
      lambda out: debugging_tools_installed(out), "person"),
     ("Base has the commands people expect on Linux",
-     f"for c in {' '.join(COMMON_COMMANDS)}; do p=$(command -v \"$c\") && echo \"found $c $p\"; done; true",
+     f"for c in {' '.join(COMMON_COMMANDS)}; do p=$(type -P \"$c\") && echo \"found $c $p\"; done; true",
      lambda out: common_commands_installed(out), "person"),
     ("the person pings without root",
      "ping -c 1 -W 2 127.0.0.1 >/dev/null 2>&1; echo \"ping-rc $?\"",
