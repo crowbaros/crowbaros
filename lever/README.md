@@ -1078,9 +1078,17 @@ ACP today:
     sidecar files (`-wal`, `-journal`, `-shm`): `OPENCODE_DB` when it is set,
     taken from OpenCode's data directory unless absolute, or `opencode.db`
     there; the data directory is `$XDG_DATA_HOME/opencode`, or
-    `~/.local/share/opencode`. A database that is a link is watched where it
-    leads as well, as it was when Lever started, even when the file it leads
-    to is not there yet, following each link from the folder it is really
+    `~/.local/share/opencode`. This is where a release build of OpenCode keeps
+    its database, and Base bundles one. Lever does not watch the database of a
+    build on a channel that names it after the channel
+    (`opencode-<channel>.db`, such as `opencode-local.db` for a build from
+    source): the channel is built into each OpenCode build, not read from its
+    environment. The person who runs such a build sets `OPENCODE_DB` in its
+    instance's `env` in `lever.json` to the file name at the end of the `db`
+    line from that build's `opencode debug paths`, so that the database stays
+    in the instance's own data directory. A database that is a link is watched
+    where it leads as well, as it was when Lever started, even when the file it
+    leads to is not there yet, following each link from the folder it is really
     in. Additional watch directories can be configured per instance via
     `watch_paths` in `~/.config/crowbaros/lever.json` for any ACP harness.
   - **Listing without keeping the harness running.** After a short debounce
