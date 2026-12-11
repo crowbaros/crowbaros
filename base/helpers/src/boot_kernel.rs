@@ -30,8 +30,13 @@ pub(crate) enum Settled {
     NoMenu,
     /// The menu's kernel is the newest, and it is ready.
     Boots(String),
-    /// The menu moved from one kernel to a newer one that is ready.
-    Moved { from: String, to: String },
+    /// The menu moved from one kernel to a newer one that is ready, with a
+    /// still newer kernel it holds back, if any, and what that one lacks.
+    Moved {
+        from: String,
+        to: String,
+        held: Option<(String, Vec<String>)>,
+    },
     /// A newer kernel is not ready, so the menu keeps the ready kernel it had.
     Held {
         boots: String,
@@ -53,12 +58,14 @@ impl Settled {
     pub(crate) fn outcome(&self) -> Result<Option<String>, String> {
         match self {
             Self::NoMenu | Self::Boots(_) => Ok(None),
-            Self::Moved { from, to } => Ok(Some(format!("The next boot uses kernel {to}, in place of {from}."))),
-            Self::Held { boots, newer, lacks } => Ok(Some(format!(
-                "Kernel {newer} lacks {}, so the machine keeps booting kernel {boots}.{}",
-                lacks.join(", "),
-                build_log_hint(lacks)
-            ))),
+            Self::Moved { from, to, held } => {
+                let moved = format!("The next boot uses kernel {to}, in place of {from}.");
+                Ok(Some(match held {
+                    Some((newer, lacks)) => format!("{moved} {}", held_line(newer, lacks, to)),
+                    None => moved,
+                }))
+            }
+            Self::Held { boots, newer, lacks } => Ok(Some(held_line(newer, lacks, boots))),
             Self::Unready { boots, lacks, newer } => {
                 let newer = newer.as_ref().map_or(String::new(), |(newer, lacks)| {
                     format!(" Kernel {newer} lacks {} too.", lacks.join(", "))
@@ -82,6 +89,19 @@ impl Settled {
             _ => &[],
         }
     }
+}
+
+fn held_line(newer: &str, lacks: &[String], boots: &str) -> String {
+    format!(
+        "Kernel {newer} lacks {}, so the machine boots kernel {boots}.{}",
+        lacks.join(", "),
+        build_log_hint(lacks)
+    )
+}
+
+/// Whether a newer kernel is held back.
+fn holds_back(settled: &Settled) -> bool {
+    matches!(settled, Settled::Held { .. } | Settled::Moved { held: Some(_), .. })
 }
 
 fn build_log_hint(lacks: &[String]) -> String {
@@ -115,6 +135,7 @@ pub(crate) fn settle(root: &Path) -> io::Result<Settled> {
             return Ok(Settled::Moved {
                 from: boots,
                 to: kernel,
+                held: newest_lacks,
             });
         }
         newest_lacks.get_or_insert((kernel, kernel_lacks));
@@ -268,7 +289,7 @@ fn kernel_version(version: &str) -> Option<(Vec<u64>, u64)> {
 pub(crate) fn after_packages(root: &Path, held_fails: bool, on_output: &mut dyn FnMut(&str)) -> Result<(), String> {
     let settled = settle(root).map_err(|e| format!("The boot menu could not be settled: {e}"))?;
     match settled.outcome()? {
-        Some(line) if held_fails && matches!(settled, Settled::Held { .. }) => Err(line),
+        Some(line) if held_fails && holds_back(&settled) => Err(line),
         Some(line) => {
             on_output(&format!("{line}\n"));
             Ok(())
@@ -277,25 +298,36 @@ pub(crate) fn after_packages(root: &Path, held_fails: bool, on_output: &mut dyn 
     }
 }
 
+/// Settles the boot menu as Void's kernel hook, which runs before an
+/// update's new NVIDIA driver is built: a kernel that is not ready is only
+/// noted, with how to check again once the update is done.
+fn as_hook(root: &Path, on_output: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let settled = settle(root).map_err(|e| format!("The boot menu could not be settled: {e}"))?;
+    if let Settled::Moved { from, to, .. } = &settled {
+        on_output(&format!("The next boot uses kernel {to}, in place of {from}.\n"));
+    }
+    if holds_back(&settled) || matches!(settled, Settled::Unready { .. }) {
+        on_output(&format!("{HOOK_NOTE}\n"));
+    }
+    Ok(())
+}
+
 /// Settles the boot menu of the root named by the last argument, `/` by
 /// default, and prints what it boots. Fails when the next boot lacks
-/// something it needs. As Void's kernel hook (`--hook`), it runs before an
-/// update's new NVIDIA driver is built, so a kernel that is not ready is
-/// only noted, with how to check again once the update is done.
+/// something it needs. `--hook` runs it as Void's kernel hook.
 pub(crate) fn main(args: &[String]) -> Result<(), String> {
     let (hook, root) = match args {
         [] => (false, "/"),
+        [flag] if flag == "--hook" => (true, "/"),
         [flag, root] if flag == "--hook" => (true, root.as_str()),
         [root] if !root.starts_with('-') => (false, root.as_str()),
         _ => return Err("usage: crowbar-boot-kernel [--hook] [ROOT]".into()),
     };
-    let said = after_packages(Path::new(root), false, &mut |line| print!("{line}"));
-    match said {
-        Err(_) if hook => {
-            println!("{HOOK_NOTE}");
-            Ok(())
-        }
-        said => said,
+    let mut print = |line: &str| print!("{line}");
+    if hook {
+        as_hook(Path::new(root), &mut print)
+    } else {
+        after_packages(Path::new(root), false, &mut print)
     }
 }
 
@@ -365,7 +397,8 @@ mod tests {
             root.settle(),
             Settled::Moved {
                 from: "6.18.9_1".into(),
-                to: "6.18.10_1".into()
+                to: "6.18.10_1".into(),
+                held: None,
             }
         );
         assert_eq!(root.menu(), MENU_TEXT.replace("6.18.9_1", "6.18.10_1"));
@@ -390,7 +423,7 @@ mod tests {
         );
         assert_eq!(root.menu(), MENU_TEXT);
         let warning = settled.outcome().unwrap().unwrap();
-        assert!(warning.contains("keeps booting kernel 6.18.9_1"), "{warning}");
+        assert!(warning.contains("the machine boots kernel 6.18.9_1"), "{warning}");
         assert!(warning.contains("/var/lib/dkms/nvidia"), "{warning}");
     }
 
@@ -454,7 +487,7 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("Kernel 6.18.10_1 lacks"), "{message}");
-        assert!(!message.contains("keeps booting"), "{message}");
+        assert!(!message.contains("so the machine boots"), "{message}");
     }
 
     #[test]
@@ -496,7 +529,7 @@ mod tests {
         assert!(said.starts_with("Kernel 6.18.11_1 lacks NVIDIA's"), "{said}");
 
         let held = after_packages(root.0.path(), true, &mut |_| {}).unwrap_err();
-        assert!(held.contains("keeps booting kernel 6.18.10_1"), "{held}");
+        assert!(held.contains("the machine boots kernel 6.18.10_1"), "{held}");
 
         fs::write(root.path("usr/lib/modules/6.18.10_1/modules.dep"), "").unwrap();
         assert!(after_packages(root.0.path(), false, &mut |_| {}).is_err());
@@ -524,7 +557,11 @@ mod tests {
             root.settle(),
             Settled::Moved {
                 from: "6.18.9_1".into(),
-                to: "6.18.10_1".into()
+                to: "6.18.10_1".into(),
+                held: Some((
+                    "6.18.11_1".into(),
+                    vec!["NVIDIA's nvidia-modeset, nvidia-drm, nvidia-uvm modules".into()]
+                )),
             }
         );
         assert!(matches!(root.settle(), Settled::Held { .. }));
@@ -542,11 +579,43 @@ mod tests {
 
     #[test]
     fn as_the_kernel_hook_a_kernel_not_ready_yet_is_only_noted() {
-        let root = Root::with_menu().nvidia().kernel("6.18.9_1", &[]);
-        let path = root.0.path().to_str().unwrap().to_string();
-        assert!(main(&["--hook".into(), path.clone()]).is_ok());
-        assert!(main(std::slice::from_ref(&path)).is_err());
+        let held = Root::with_menu()
+            .nvidia()
+            .kernel("6.18.9_1", &NVIDIA_MODULES)
+            .kernel("6.18.10_1", &[]);
+        let unready = Root::with_menu().nvidia().kernel("6.18.9_1", &[]);
+        for root in [held, unready] {
+            let mut said = String::new();
+            as_hook(root.0.path(), &mut |text| said.push_str(text)).unwrap();
+            assert_eq!(said, format!("{HOOK_NOTE}\n"));
+        }
+        let ready = Root::with_menu().kernel("6.18.9_1", &[]).kernel("6.18.10_1", &[]);
+        let mut said = String::new();
+        as_hook(ready.0.path(), &mut |text| said.push_str(text)).unwrap();
+        assert_eq!(said, "The next boot uses kernel 6.18.10_1, in place of 6.18.9_1.\n");
+    }
+
+    #[test]
+    fn as_the_kernel_hook_a_menu_it_cannot_read_is_still_an_error() {
+        let root = Root::with_menu();
+        fs::write(root.path(MENU), "menuentry {}\n").unwrap();
+        assert!(as_hook(root.0.path(), &mut |_| {}).is_err());
         assert!(main(&["--quiet".into()]).is_err());
+    }
+
+    #[test]
+    fn an_update_that_moves_to_a_ready_kernel_still_fails_on_a_newer_one_held_back() {
+        let root = Root::with_menu()
+            .nvidia()
+            .kernel("6.18.9_1", &NVIDIA_MODULES)
+            .kernel("6.18.10_1", &NVIDIA_MODULES)
+            .kernel("6.18.11_1", &[]);
+        let message = after_packages(root.0.path(), true, &mut |_| {}).unwrap_err();
+        assert!(
+            message.starts_with("The next boot uses kernel 6.18.10_1, in place of 6.18.9_1. Kernel 6.18.11_1 lacks"),
+            "{message}"
+        );
+        assert_eq!(root.menu(), MENU_TEXT.replace("6.18.9_1", "6.18.10_1"));
     }
 
     #[test]
