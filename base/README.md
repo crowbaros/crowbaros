@@ -225,6 +225,8 @@ service leaves one new compositor running, that `seatd`, the compositor, the
 shell, the launcher, the unlock helper, Lever, and PipeWire then stay up and the shell's
 service runs the shell, that Fulcrum's main thread runs under
 `SCHED_RR|SCHED_RESET_ON_FORK` at priority 10 while its other threads do not,
+that Fulcrum and the shell run with `oom_score_adj` `-900` while Lever and the
+launcher service stay at `0`,
 that PipeWire and WirePlumber answer `wpctl status` as the person,
 that PipeWire and `pipewire-pulse` each run a thread at realtime priority with no RTKit,
 that restarting PipeWire's service leaves one new `pipewire-pulse` and one WirePlumber,
@@ -374,13 +376,16 @@ it is. Both wait for the person's yes.
 Three accounts run the desktop. Nothing in the desktop runs as root to start an app.
 
 - `crowbar-compositor` (UID 1000) owns the seat and is the only `_seatd` member.
-  Its service runs the compositor on virtual terminal 2 through `openvt` and
+  Its service writes `-900` to `/proc/self/oom_score_adj` before dropping
+  privileges and runs the compositor on virtual terminal 2 through `openvt` and
   `chrt --reset-on-fork --rr 10`, so Fulcrum's main thread runs at realtime
   priority while its other threads reset to the ordinary policy. `openvt` does
   not pass runit's signals on, so the service's `finish` script stops a
   compositor left behind before the next one starts. The new one starts locked.
-- `crowbar-shell` (UID 1001) is a separate runit service. Its two compositor
-  sockets check its kernel UID; neither service launches the other.
+- `crowbar-shell` (UID 1001) is a separate runit service. Its service writes
+  `-900` to `/proc/self/oom_score_adj` before dropping privileges so the
+  kernel's OOM killer spares it while apps and Lever stay at `0`. Its two
+  compositor sockets check its kernel UID; neither service launches the other.
 - The person's account (UID 1003) has a home and a login shell, and its
   password unlocks the desktop. Its name and password come from the account
   file; see [The person's account](#the-persons-account). Every app runs as it.

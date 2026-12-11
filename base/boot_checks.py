@@ -181,6 +181,23 @@ def fulcrum_runs_realtime(out):
     )
 
 
+DESKTOP_OOM_SCORES = {
+    "compositor": "-900",
+    "shell": "-900",
+    "lever": "0",
+    "launcher": "0",
+}
+
+
+def desktop_oom_scores(out):
+    """Whether `oom_score_adj` is `-900` for Fulcrum and the shell and `0` for
+    Lever and the launcher service."""
+    lines = labelled(out)
+    return set(lines) == set(DESKTOP_OOM_SCORES) and all(
+        only(lines, service) == score for service, score in DESKTOP_OOM_SCORES.items()
+    )
+
+
 # Require >= STAYED_UP seconds uptime because crash-looping runit services briefly report 'run' every second.
 DESKTOP_SERVICES = ("seatd", "crowbar-compositor", "crowbar-shell", "crowbar-launcher",
                     "crowbar-unlock", "crowbar-root-helper", "crowbar-lever", "crowbar-pipewire",
@@ -1797,6 +1814,16 @@ CHECKS = [
      "p=$(pgrep -u crowbar-compositor | xargs); echo \"process $p\"; "
      "case \"$p\" in ''|*[!0-9]*) ;; *) LC_ALL=C chrt -a -p \"$p\" ;; esac",
      lambda out: fulcrum_runs_realtime(out)),
+    ("the kernel's OOM killer spares Fulcrum and the shell",
+     "svc_pid() { sv status \"/var/service/$1\" | "
+     "sed -n 's|^run: [^ ]* (pid \\([0-9]*\\)).*|\\1|p'; }; "
+     "adj() { case \"$2\" in ''|*[!0-9]*) echo \"$1 bad-pid($2)\" ;; "
+     "*) echo \"$1 $(cat \"/proc/$2/oom_score_adj\" 2>/dev/null)\" ;; esac; }; "
+     "adj compositor \"$(pgrep -x crowbar-composi | xargs)\"; "
+     "adj shell \"$(svc_pid crowbar-shell)\"; "
+     "adj lever \"$(svc_pid crowbar-lever)\"; "
+     "adj launcher \"$(svc_pid crowbar-launcher)\"",
+     lambda out: desktop_oom_scores(out)),
     # Live IPC check between unlock helper and compositor; safe because the desktop starts locked.
     ("the compositor answers the unlock helper's lock",
      "/usr/local/bin/crowbar-unlock lock; echo \"exit $?\"",
