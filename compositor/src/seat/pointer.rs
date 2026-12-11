@@ -45,21 +45,6 @@ impl State {
         self.seat.withhold_held_buttons();
     }
 
-    /// An ask took the desktop's input: a move, resize or drag in progress
-    /// ends, as when the desktop locks, and no client keeps the keyboard or
-    /// the pointer until the ask ends.
-    pub(crate) fn input_taken_by_ask(&mut self) {
-        self.grab = None;
-        self.cancel_drag();
-        self.seat.set_drag_press(None);
-        self.seat.clear_super_alone();
-        self.refresh_keyboard_focus();
-        self.leave_pointer_focus();
-        self.reset_cursor();
-        // Mark buttons still held when an ask starts as withheld so pointer focus resumes cleanly afterward.
-        self.seat.withhold_held_buttons();
-    }
-
     pub(crate) fn has_drag_press(&self, origin: SurfaceId, serial: u32) -> bool {
         self.seat.has_drag_press(origin, serial)
     }
@@ -107,6 +92,15 @@ impl State {
     pub(crate) fn refresh_pointer_focus(&mut self) {
         let time = self.start_time.elapsed().as_millis() as u32;
         self.update_pointer_focus(time);
+    }
+
+    /// A surface that is being destroyed loses the pointer without being
+    /// told, and the cursor it chose goes with it.
+    pub(crate) fn forget_pointer_focus_on(&mut self, surface: SurfaceId) {
+        if self.seat.pointer_focus().is_some_and(|(focus, _)| focus == surface) {
+            self.seat.clear_pointer_focus_if(surface);
+            self.reset_cursor();
+        }
     }
 
     /// Gives the pointer to what is under it when that changed with no
@@ -159,19 +153,20 @@ impl State {
         let (x, y) = self.pointer_at();
         let serial = self.next_serial();
         self.agent_input.record_human_serial(serial);
-        if let Some(client) = self.clients.get_mut(&client_id) {
-            client.send(
-                pointer,
-                wl_pointer::Event::Enter {
-                    serial,
-                    surface: ObjectId(object),
-                    surface_x: Fixed::from_f64(x - origin.0),
-                    surface_y: Fixed::from_f64(y - origin.1),
-                },
-            );
-            if version >= 5 {
-                client.send(pointer, wl_pointer::Event::Frame);
-            }
+        let Some(client) = self.clients.get_mut(&client_id) else {
+            return;
+        };
+        client.send(
+            pointer,
+            wl_pointer::Event::Enter {
+                serial,
+                surface: ObjectId(object),
+                surface_x: Fixed::from_f64(x - origin.0),
+                surface_y: Fixed::from_f64(y - origin.1),
+            },
+        );
+        if version >= 5 {
+            client.send(pointer, wl_pointer::Event::Frame);
         }
         self.agent_input
             .set_pointer_focus(client_id, surface, crate::model::agent_input::FocusHolder::Human);

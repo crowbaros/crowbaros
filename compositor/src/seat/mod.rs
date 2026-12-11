@@ -73,6 +73,21 @@ pub(crate) fn pointer_speed_multiplier(speed: i32) -> f64 {
 }
 
 impl State {
+    /// An ask took the desktop's input: a move, resize or drag in progress
+    /// ends, as when the desktop locks, and no client keeps the keyboard or
+    /// the pointer until the ask ends.
+    pub(crate) fn input_taken_by_ask(&mut self) {
+        self.grab = None;
+        self.cancel_drag();
+        self.seat.set_drag_press(None);
+        self.seat.clear_super_alone();
+        self.refresh_keyboard_focus();
+        self.leave_pointer_focus();
+        self.reset_cursor();
+        // Mark buttons still held when an ask starts as withheld so pointer focus resumes cleanly afterward.
+        self.seat.withhold_held_buttons();
+    }
+
     /// A client bound `wl_seat`: tells it what the seat has.
     pub(crate) fn seat_bound(&mut self, client_id: ClientId, object: u32) {
         let has_keyboard = self.seat.has_keyboard();
