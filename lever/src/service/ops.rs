@@ -1730,7 +1730,7 @@ impl Service {
             || parsed.requested_model.is_some()
             || parsed.requested_effort.is_some()
         {
-            let pick_model = if parsed.requested_instance.is_some() {
+            let pick_model = if parsed.requested_instance.is_some() && !target.model_gave_way {
                 target.desired_model.as_deref()
             } else {
                 parsed.requested_model

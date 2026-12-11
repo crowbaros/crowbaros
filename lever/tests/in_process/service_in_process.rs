@@ -14484,7 +14484,7 @@ fn a_switch_that_lands_on_the_saved_model_after_a_stop_is_kept() {
 
 #[test]
 fn a_model_a_new_thread_gave_way_from_is_still_the_persons_pick() {
-    for warm in [true, false] {
+    for (warm, named) in [(true, false), (false, false), (true, true), (false, true)] {
         let dir = TempDir::new();
         let project = dir.0.join("project");
         std::fs::create_dir_all(&project).unwrap();
@@ -14513,7 +14513,11 @@ fn a_model_a_new_thread_gave_way_from_is_still_the_persons_pick() {
                 1,
                 true,
                 false,
-                &json!({ "op": "send", "text": "hello", "cwd": project }),
+                &if named {
+                    json!({ "op": "send", "text": "hello", "cwd": project, "instance": "fake" })
+                } else {
+                    json!({ "op": "send", "text": "hello", "cwd": project })
+                },
                 &mut log,
             )
             .reply
@@ -14536,11 +14540,14 @@ fn a_model_a_new_thread_gave_way_from_is_still_the_persons_pick() {
             .handle_request(1, true, false, &json!({ "op": "resume", "thread": tid }), &mut log)
             .reply
             .unwrap();
-        assert_eq!(resumed["model"], "project/b", "warm {warm}: {resumed}");
+        assert_eq!(resumed["model"], "project/b", "warm {warm}, named {named}: {resumed}");
         let instances = svc
             .handle_request(1, true, false, &json!({ "op": "instances" }), &mut log)
             .reply
             .unwrap();
-        assert_eq!(instances["last_pick"]["model"], "home/a", "warm {warm}: {instances}");
+        assert_eq!(
+            instances["last_pick"]["model"], "home/a",
+            "warm {warm}, named {named}: {instances}"
+        );
     }
 }
