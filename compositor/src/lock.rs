@@ -30,7 +30,7 @@
 use std::time::Duration;
 
 pub use crate::model::lock::LOCK_NAMESPACE;
-use crate::{State, event_loop::TimerKey, log};
+use crate::{State, event_loop::TimerKey, log, model::ids::SurfaceId};
 
 /// What a locked display shows where no lock screen is: Nightwatch Void ground
 /// (`#030B13`), matching the lock screen's wallpaper edge.
@@ -88,6 +88,14 @@ impl State {
         self.input_seen();
         self.arm_idle_timer();
         self.queue_redraw_all();
+    }
+
+    /// A layer surface was shown. A lock screen shown while the session is
+    /// locked, and given the keyboard, says so in the log.
+    pub(crate) fn lock_layer_shown(&self, surface: SurfaceId) {
+        if self.locked() && self.is_lock_screen(surface) && self.keyboard_focus_surface() == Some(surface) {
+            log::info!("lock screen shown");
+        }
     }
 
     /// Whether every display shows the session locked, or it is not locked:

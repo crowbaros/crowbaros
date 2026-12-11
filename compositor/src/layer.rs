@@ -282,6 +282,7 @@ impl State {
             self.refresh_keyboard_focus();
         }
         if shown {
+            self.lock_layer_shown(surface);
             self.layer_shown(surface);
         }
         self.queue_redraw(output);

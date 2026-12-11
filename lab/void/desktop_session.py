@@ -362,9 +362,18 @@ class DesktopSession:
             parse_json=False,
         )
 
+    def lock_screen_shown(self):
+        """Whether Fulcrum has shown the shell's lock screen since the session
+        last locked, and so given it the keyboard. Until then a locked
+        session's keys reach nothing."""
+        lines = self.guest.ssh(f"{service_log('compositor')} | grep -e 'session locked by=' "
+                               "-e 'session unlocked' -e 'lock screen shown'", check=False).stdout.splitlines()
+        return bool(lines) and 'lock screen shown' in lines[-1]
+
     def unlock(self, password='crowbar'):
         """The person's password, typed with nothing first, as the lock screen
-        sends it to the unlock helper."""
+        sends it to the unlock helper, once the lock screen is shown."""
+        self.wait('the lock screen is shown', self.lock_screen_shown)
         self.type(password)
         self.key('ret')
 
