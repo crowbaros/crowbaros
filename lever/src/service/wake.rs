@@ -34,10 +34,7 @@ impl Service {
         let later_timeout = self.later_next_timeout();
         let queue_drain = self.queue_drain_next_timeout();
         let capture_expiry = self.next_capture_expiry();
-        let departure = self
-            .harnesses
-            .next_departure_deadline()
-            .map(|at| at.saturating_duration_since(std::time::Instant::now()));
+        let departure = self.next_departure_wait();
         match [
             idle,
             own,

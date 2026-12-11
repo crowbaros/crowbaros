@@ -291,10 +291,6 @@ pub(crate) struct ClaudeHarness {
 }
 
 impl ClaudeHarness {
-    fn depart(&mut self, transport: ClaudeTransport) {
-        self.departing.extend(transport.stop());
-    }
-
     pub(crate) fn spawn_with_options(
         config: &HarnessConfig,
         options: HarnessLaunchOptions,

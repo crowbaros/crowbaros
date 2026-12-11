@@ -10,6 +10,10 @@ use crate::mcp;
 use std::path::PathBuf;
 
 impl ClaudeHarness {
+    pub(super) fn depart(&mut self, transport: ClaudeTransport) {
+        self.departing.extend(transport.stop());
+    }
+
     pub(super) fn spawn_thread_process(
         &mut self,
         spawn: &PendingSessionSpawn,
@@ -17,6 +21,11 @@ impl ClaudeHarness {
         resume: bool,
         afresh: bool,
     ) -> Result<(), HarnessSpawnError> {
+        if resume {
+            for departing in std::mem::take(&mut self.departing) {
+                departing.finish();
+            }
+        }
         self.session_initialized = false;
         self.pending_controls.clear();
         self.permissions.clear();

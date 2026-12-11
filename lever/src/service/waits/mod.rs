@@ -594,7 +594,7 @@ impl Service {
     pub(super) fn harvest_reaped_orphans(&mut self) {
         // Read kernel proc events before reaping orphans so fork events capture /proc start_time for deduplication.
         self.waits.read_proc_events();
-        self.harnesses.gather_departing();
+        self.gather_departing();
         let keep = self.active_harness_pids(None);
         let reaped = sys::reap_orphans_with_info(&keep);
         for orphan in reaped {

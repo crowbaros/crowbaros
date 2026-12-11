@@ -13,7 +13,7 @@ use std::os::fd::RawFd;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-pub use crate::harness_process::{Departing, Ending};
+pub use crate::departing::{Departing, Ending};
 
 /// The mode a thread starts in when the person has chosen none.
 pub const STARTING_MODE: &str = "ask-first";
