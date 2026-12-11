@@ -319,7 +319,7 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
     let (hook, root) = match args {
         [] => (false, "/"),
         [flag] if flag == "--hook" => (true, "/"),
-        [flag, root] if flag == "--hook" => (true, root.as_str()),
+        [flag, root] if flag == "--hook" && !root.starts_with('-') => (true, root.as_str()),
         [root] if !root.starts_with('-') => (false, root.as_str()),
         _ => return Err("usage: crowbar-boot-kernel [--hook] [ROOT]".into()),
     };
@@ -333,7 +333,7 @@ pub(crate) fn main(args: &[String]) -> Result<(), String> {
 
 /// What the kernel hook says when a kernel is not ready while an update
 /// is still under way.
-const HOOK_NOTE: &str = "The boot menu keeps its kernel until the update has built what a newer one needs. After an update from a terminal, run sudo crowbar-boot-kernel before restarting.";
+const HOOK_NOTE: &str = "The boot menu moves to a newer kernel only once the update has built what it needs. After an update from a terminal, run sudo crowbar-boot-kernel before restarting.";
 
 #[cfg(test)]
 mod tests {

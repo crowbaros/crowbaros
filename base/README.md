@@ -121,20 +121,20 @@ to keep one image.
 - **A kernel update boots only once its module is built.** A Void kernel
   update leaves the kernel it replaces in `/boot`, and DKMS builds the module
   for the new one. Base's boot menu names one kernel, and
-  `crowbar-boot-kernel` moves it to the newest kernel only when that kernel's
+  `crowbar-boot-kernel` moves it to the newest kernel that is ready: its
   initramfs and NVIDIA's four modules are there. It runs as Void's last
   kernel hook and again after every `software` act the root helper runs
   ([`helpers/`](helpers/README.md)).
-  - When no newer kernel has its module built, the machine keeps booting
-    the newest one that has. The act's output says so and points at DKMS's
+  - When a newer kernel lacks its module, the machine boots the newest
+    kernel that has it. The act's output says so and points at DKMS's
     `make.log`, and `software update` fails with the same words.
   - When the kernel the machine boots lacks its module, as after a driver
     update whose build failed, the act fails and says what is missing.
-  - The kernel hook runs before an update's new driver is built, so there it
-    only notes a kernel that is not ready. An update of the kernel or the
-    driver from a terminal moves the menu only when `sudo
-    crowbar-boot-kernel` runs, or the next `software` act does: run it
-    before restarting.
+  - The kernel hook runs before an update's new driver is built. It moves
+    the menu when a kernel is already ready, and otherwise only notes it. So
+    after an update of the kernel or the driver from a terminal, run `sudo
+    crowbar-boot-kernel` before restarting; a `software` act does this
+    itself.
   - The module is asked for only while NVIDIA's driver is installed: DKMS
     holds it, its source is in `/usr/src`, or the kernel the machine boots
     has it.
