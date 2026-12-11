@@ -170,6 +170,11 @@ deletes it inside the namespace, or with
 `unshare --map-root-user --map-users=1:<start>:<count> --map-groups=1:<start>:<count> rm -rf .lab/base/rootfs`.
 The same goes for `.lab/base/buildroot`.
 
+A file capability that a package's install script sets with `setcap` is bound
+to the namespace's root, so the booted kernel ignores it. `ping` needs none:
+`net.ipv4.ping_group_range` lets every group open an ICMP echo socket
+([`system/sysctl.conf`](system/sysctl.conf)).
+
 ## What the host needs
 
 Python 3.11 or later, and on Arch or Omarchy:
@@ -271,10 +276,11 @@ nothing, and that the root helper's log says it ran on the password and no
 log holds the wrong one typed (`checks/root_helper_password_check.sh`), that the image
 holds no retired Harness, no Node.js, and no `crowbar-agent` service, that
 `/var/log` is the store's log subvolume and the snapshot an earlier check made
-holds none of the desktop's logs, that the person finds the debugging tools,
-the commands most people expect on Linux, each a program on their `PATH`,
+holds none of the desktop's logs, that each of the commands most people
+expect on Linux is a program the person runs from their `PATH`, that the
+person pings without root, that they find the debugging tools,
 the agent CLI tools (`gh`, `curl`, `jq`, `fd`, `unzip`, `zip`, `zstd`, `patch`,
-`rsync`, `tree`, and `python3`), that they ping without root, `/etc/gitconfig` wiring GitHub and Gist HTTPS
+`rsync`, `tree`, and `python3`), `/etc/gitconfig` wiring GitHub and Gist HTTPS
 credentials to `gh` with `user.name` and `user.email` unset, and the root-owned
 `crowbaros` OS skill linked into `~/.agents/skills/crowbaros` and
 `~/.config/opencode/skills/crowbaros`, that svlogd keeps each desktop service's
@@ -347,10 +353,6 @@ the system's root, and says so.
   `fs.suid_dumpable = 2` lets a program that changed its account, as the
   launcher service does, leave a core too. A Rust panic unwinds and exits, and leaves its
   message in the service's log, not a core.
-- **Ping.** `net.ipv4.ping_group_range` lets every group open an ICMP echo
-  socket ([`system/sysctl.conf`](system/sysctl.conf)), so `ping` needs no
-  capability. The one its package sets is bound to the build's user
-  namespace, which the booted kernel ignores.
 - **Debugging tools.** `strace`, `gdb`, `lsof`, `lspci`, `lsusb`, and `perf`.
   The kernel's Yama setting lets the person trace only their own programs'
   children, so to attach to a program already running, a tool needs root.
