@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ThemeStore, atomic_write, backgrounds::copy_background_image, refuse_symlink_ancestors};
+use super::{MAX_JSON_BYTES, ThemeStore, atomic_write, backgrounds::copy_background_image, refuse_symlink_ancestors};
 use crate::{
     ActiveTheme, Appearance, SCHEMA_VERSION, Theme, ThemeColors,
     builtin::is_builtin_id,
-    generators::{render_foot_ini, render_gtk_css},
+    generators::{render_foot_ini, render_gtk_css, render_gtk_settings},
     preferences::AppearancePreferences,
     slugify, validate_filename, validate_slug,
 };
 use std::{
     fs,
+    io::Read as _,
     path::{Path, PathBuf},
 };
 
@@ -124,6 +125,7 @@ impl ThemeStore {
                 atomic_write(&config, b"@import url(\"colors.css\");\n")?;
             }
         }
+        self.write_gtk_settings(active.studio || active.appearance.is_dark())?;
         Ok(active)
     }
 
@@ -206,6 +208,33 @@ impl ThemeStore {
         }
 
         Ok(())
+    }
+}
+
+impl ThemeStore {
+    fn write_gtk_settings(&self, prefer_dark: bool) -> Result<(), String> {
+        let relative = Path::new("gtk-3.0/settings.ini");
+        let path = self.xdg_config_dir.join(relative);
+        let existing =
+            match crowbar_fs::open_regular_beneath_nofollow(&self.xdg_config_dir, relative, Some(MAX_JSON_BYTES)) {
+                Ok((file, _)) => {
+                    let mut text = String::new();
+                    if file.take(MAX_JSON_BYTES + 1).read_to_string(&mut text).is_err()
+                        || text.len() as u64 > MAX_JSON_BYTES
+                    {
+                        return Ok(());
+                    }
+                    text
+                }
+                Err(crowbar_fs::ReadError::NotFound(_)) => String::new(),
+                Err(_) => return Ok(()),
+            };
+        crowbar_fs::write_atomic_preserving_mode(
+            &path,
+            render_gtk_settings(&existing, prefer_dark).as_bytes(),
+            crowbar_fs::WriteOptions::private().with_refuse_symlink_ancestors(true),
+        )
+        .map_err(|e| format!("Failed to write '{}': {e}", path.display()))
     }
 }
 

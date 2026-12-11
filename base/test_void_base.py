@@ -3082,6 +3082,12 @@ class AudioBluetoothAndMpv(unittest.TestCase):
         image_sh = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('install -D -m 755 "$DESKTOP/crowbar-foot-pipe" "$R/usr/local/bin/crowbar-foot-pipe"', image_sh)
 
+    def test_gtk_3_prefers_dark_before_an_appearance_is_saved(self):
+        settings = (rootfs.HERE / 'desktop/gtk-3.0-settings.ini').read_text()
+        self.assertEqual('[Settings]\ngtk-application-prefer-dark-theme=true\n', settings)
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('install -D -m 644 "$DESKTOP/gtk-3.0-settings.ini" "$R/etc/gtk-3.0/settings.ini"', image_sh)
+
     def test_foot_pipe_bindings_boot_check_parser(self):
         good = "\n".join([
             "helper-exec yes",

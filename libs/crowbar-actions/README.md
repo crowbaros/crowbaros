@@ -638,8 +638,9 @@ appearance files under `$XDG_CONFIG_HOME/crowbaros` (or `~/.config/crowbaros`):
 - `appearance.json`: strict schema-1 JSON (`schema_version`, `theme`,
   `wallpaper`, `studio`, `reduced_motion`), written under `appearance.lock`
   with a mode-`0600` temp file and atomic rename.
-- `current-theme.json`, `foot/theme.ini` (and `foot/foot.ini` if absent), and
-  `gtk-3.0/colors.css` / `gtk-4.0/colors.css` (and `gtk.css` if absent), synced
+- `current-theme.json`, `foot/theme.ini` (and `foot/foot.ini` if absent),
+  `gtk-3.0/colors.css` / `gtk-4.0/colors.css` (and `gtk.css` if absent), and
+  GTK 3's dark preference in `gtk-3.0/settings.ini`, synced
   through `crowbar-theme`'s `ThemeStore`. A `reduced_motion`-only change skips
   rewriting `crowbar-theme` files when `current-theme.json` already exists, a
   `studio`-only change preserves an active custom theme, and setting `theme` or

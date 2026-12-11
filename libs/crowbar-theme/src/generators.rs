@@ -84,3 +84,64 @@ pub fn render_gtk_css(active: &ActiveTheme) -> String {
         success = hex(c.success),
     )
 }
+
+const GTK_SETTINGS_GROUP: &str = "[Settings]";
+const GTK_PREFER_DARK_KEY: &str = "gtk-application-prefer-dark-theme";
+
+/// Render `<xdg_config>/gtk-3.0/settings.ini` from the person's `existing` file, setting GTK's
+/// dark preference to `prefer_dark` and keeping every other line as it was.
+pub fn render_gtk_settings(existing: &str, prefer_dark: bool) -> String {
+    let setting = format!("{GTK_PREFER_DARK_KEY}={prefer_dark}");
+    let mut out: Vec<String> = Vec::new();
+    let mut in_settings = false;
+    let mut settings_end: Option<usize> = None;
+    let mut written = false;
+
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            if in_settings {
+                settings_end = Some(out.len());
+            }
+            in_settings = trimmed == GTK_SETTINGS_GROUP;
+        } else if in_settings && is_gtk_key(trimmed, GTK_PREFER_DARK_KEY) {
+            if !written {
+                out.push(setting.clone());
+                written = true;
+            }
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    if in_settings {
+        settings_end = Some(out.len());
+    }
+
+    if !written {
+        match settings_end {
+            Some(end) => {
+                let at = out[..end]
+                    .iter()
+                    .rposition(|l| !l.trim().is_empty())
+                    .map_or(end, |i| i + 1);
+                out.insert(at, setting);
+            }
+            None => {
+                if out.last().is_some_and(|l| !l.trim().is_empty()) {
+                    out.push(String::new());
+                }
+                out.push(GTK_SETTINGS_GROUP.to_string());
+                out.push(setting);
+            }
+        }
+    }
+
+    let mut text = out.join("\n");
+    text.push('\n');
+    text
+}
+
+fn is_gtk_key(line: &str, key: &str) -> bool {
+    line.split_once('=')
+        .is_some_and(|(k, _)| k.trim().replace('_', "-") == key)
+}
