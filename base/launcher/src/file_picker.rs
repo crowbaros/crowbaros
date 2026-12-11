@@ -7,17 +7,17 @@
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use crowbar_fs::{ReadError, parse_file_uri, read_regular_bounded};
-use crowbar_protocol::launcher::{AttachmentInspected, AttachmentKind};
+use crowbar_protocol::launcher::{AttachmentInspected, AttachmentKind, MAX_REPLY_BYTES};
 use crowbar_protocol::lever::MAX_DOCUMENT_BYTES;
 use zbus::MatchRule;
 use zbus::blocking::{Connection, MessageIterator, Proxy, connection::Builder};
@@ -34,6 +34,8 @@ const DBUS_IFACE: &str = "org.freedesktop.DBus";
 const PICKER_TIMEOUT: Duration = Duration::from_secs(295);
 const PORTAL_METHOD_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_IMAGE_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const PICKER_PROCESS_DEADLINE: Duration = Duration::from_secs(297);
+const MAX_ERROR_BYTES: u64 = 4096;
 
 /// The launcher's first argument that has it ask the portal for files and
 /// print the chosen paths as a JSON array.
@@ -332,18 +334,52 @@ pub(super) fn pick_files_in_new_process(
     bus_address: &str,
     multiple: bool,
 ) -> Result<Vec<String>, String> {
+    pick_files_in_new_process_within(program, bus_address, multiple, PICKER_PROCESS_DEADLINE)
+}
+
+fn pick_files_in_new_process_within(
+    program: &Path,
+    bus_address: &str,
+    multiple: bool,
+    deadline: Duration,
+) -> Result<Vec<String>, String> {
     let mut command = Command::new(program);
     command
         .args([PICK_FILES, bus_address, if multiple { MANY_FILES } else { ONE_FILE }])
+        .env_clear()
+        .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::sys::end_with_parent(&mut command);
-    let output = command
-        .output()
+    let mut child = command
+        .spawn()
         .map_err(|e| format!("Could not start the file picker: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = child.stdout.take().map(|out| read_bounded(out, MAX_REPLY_BYTES as u64));
+    let stderr = child.stderr.take().map(|err| read_bounded(err, MAX_ERROR_BYTES));
+    let ends_at = Instant::now() + deadline;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < ends_at => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("File picker timed out".into());
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Could not wait for the file picker: {e}"));
+            }
+        }
+    };
+    let collect =
+        |reader: Option<std::thread::JoinHandle<Option<Vec<u8>>>>| reader.and_then(|r| r.join().ok().flatten());
+    let stdout = collect(stdout).ok_or("The file picker's answer was too long")?;
+    let stderr = collect(stderr).unwrap_or_default();
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr);
         let error = stderr.trim();
         let error = error.strip_prefix("crowbar-launcher: ").unwrap_or(error);
         return Err(if error.is_empty() {
@@ -352,7 +388,17 @@ pub(super) fn pick_files_in_new_process(
             error.to_string()
         });
     }
-    serde_json::from_slice(&output.stdout).map_err(|e| format!("Could not read the file picker's answer: {e}"))
+    serde_json::from_slice(&stdout).map_err(|e| format!("Could not read the file picker's answer: {e}"))
+}
+
+/// Reads at most `limit` bytes from `from` on a thread of its own, or None
+/// when there are more, and then stops reading.
+fn read_bounded(from: impl Read + Send + 'static, limit: u64) -> std::thread::JoinHandle<Option<Vec<u8>>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        from.take(limit + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() as u64 <= limit).then_some(bytes)
+    })
 }
 
 /// `crowbar-launcher pick-files ADDRESS single|multiple`: asks the portal on
@@ -432,6 +478,38 @@ mod tests {
         assert_eq!(
             pick_files_in_new_process(&silent, "unix:path=/x", false).unwrap_err(),
             "The file picker ended without an answer"
+        );
+    }
+
+    #[test]
+    fn one_file_is_asked_for_when_the_shell_wants_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let picker = stub_picker(dir.path(), r#"[ "$3" = single ] && echo '["/home/alex/a.png"]'"#);
+        assert_eq!(
+            pick_files_in_new_process(&picker, "unix:path=/x", false).unwrap(),
+            ["/home/alex/a.png"]
+        );
+    }
+
+    #[test]
+    fn a_picker_that_outlives_its_deadline_is_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let picker = stub_picker(dir.path(), "exec sleep 30");
+        let started = Instant::now();
+        assert_eq!(
+            pick_files_in_new_process_within(&picker, "unix:path=/x", true, Duration::from_millis(200)).unwrap_err(),
+            "File picker timed out"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_picker_that_says_too_much_is_not_read_to_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let picker = stub_picker(dir.path(), "exec yes");
+        assert_eq!(
+            pick_files_in_new_process_within(&picker, "unix:path=/x", true, Duration::from_secs(10)).unwrap_err(),
+            "The file picker's answer was too long"
         );
     }
 

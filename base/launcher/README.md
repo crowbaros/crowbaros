@@ -131,8 +131,9 @@ cargo test --locked -p crowbar-launcher
 ```
 
 The tests need no root, and serve real sockets in the system's temporary
-directory. One test starts a real session bus with the host's
-`dbus-daemon`, kills it, and sees it started again. It runs only with
-`CROWBAR_HOST_BUS_TESTS=1`, which CI sets, and otherwise prints that it
-skipped. Its bus has a configuration of its own that activates nothing, and
-its runtime directory is a temporary one.
+directory. Two tests start a real session bus with the host's
+`dbus-daemon`: one kills it and sees it started again, and one asks a
+stand-in for the file chooser portal there through `crowbar-launcher
+pick-files`. They run only with `CROWBAR_HOST_BUS_TESTS=1`, which CI sets,
+and otherwise print that they skipped. Each bus has a configuration of its
+own that activates nothing, and its runtime directory is a temporary one.

@@ -185,11 +185,6 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &[],
     },
     OutsideInterface {
-        name: "crowbar-launcher",
-        spelled_by: &[],
-        started_by: &["base/launcher"],
-    },
-    OutsideInterface {
         name: "visudo",
         spelled_by: &["base/helpers"],
         started_by: &["base/helpers"],
@@ -258,6 +253,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         name: "claude",
         spelled_by: &[],
         started_by: &["lever/client"],
+    },
+    OutsideInterface {
+        name: "crowbar-launcher",
+        spelled_by: &[],
+        started_by: &["base/launcher"],
     },
     OutsideInterface {
         name: "crowbaros-shell",
