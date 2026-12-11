@@ -38,6 +38,10 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(chrome_thread()),
             then: Vec::new(),
         },
+        "thread-more" => Scene {
+            events: with(chrome_thread()),
+            then: vec![action(ThreadAction::HeaderMenu)],
+        },
         "request" => Scene {
             events: with(request_thread()),
             then: Vec::new(),

@@ -412,7 +412,10 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
             }
             AgentIntent::Dismiss => {
-                if self.shares.share_menu_open() {
+                if self.unfolded.header_menu {
+                    self.unfolded.header_menu = false;
+                    effects.push(AgentEffect::NotifyDrawer);
+                } else if self.shares.share_menu_open() {
                     self.shares.close_share_menu();
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::NotifyDrawer);

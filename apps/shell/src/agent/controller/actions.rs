@@ -6,6 +6,7 @@ impl AgentController {
     /// Applies a `ThreadAction`. Returns `true` when it ran reconciliation and
     /// drawer notification, or `false` if it returned early without doing so.
     pub(super) fn apply_action(&mut self, action: ThreadAction, effects: &mut Vec<AgentEffect>) -> bool {
+        let was_header_menu = std::mem::take(&mut self.unfolded.header_menu);
         let allowed_while_busy = matches!(
             action,
             ThreadAction::Act(_)
@@ -15,6 +16,7 @@ impl AgentController {
                 | ThreadAction::Subagent(_)
                 | ThreadAction::Subagents(_)
                 | ThreadAction::Waits
+                | ThreadAction::HeaderMenu
                 | ThreadAction::SignIn
                 | ThreadAction::OpenSettings { .. }
                 | ThreadAction::ChooseFreeModels(_)
@@ -378,6 +380,7 @@ impl AgentController {
             ThreadAction::Subagent(id) => self.unfolded.toggle_subagent(id),
             ThreadAction::Subagents(turn) => self.unfolded.toggle_subagent_group(turn),
             ThreadAction::Waits => self.unfolded.waits_folded = !self.unfolded.waits_folded,
+            ThreadAction::HeaderMenu => self.unfolded.header_menu = !was_header_menu,
             ThreadAction::ChooseFreeModels(enabled) => {
                 if self.state.connected() && !self.state.no_harness() && self.state.configured() {
                     self.state.begin_choosing_free_models(enabled);

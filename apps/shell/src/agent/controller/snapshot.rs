@@ -40,6 +40,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) expanded_subagents: HashSet<String>,
     pub(crate) folded_subagent_groups: HashSet<u64>,
     pub(crate) waits_folded: bool,
+    pub(crate) header_menu: bool,
     pub(crate) clipboard_share: ClipboardShareMode,
     pub(crate) visual_share: VisualShareMode,
     /// All active visual (`window` or `display`) Allowances held by the current
@@ -99,6 +100,7 @@ impl AgentController {
             expanded_subagents: self.unfolded.expanded_subagents.clone(),
             folded_subagent_groups: self.unfolded.folded_subagent_groups.clone(),
             waits_folded: self.unfolded.waits_folded,
+            header_menu: self.unfolded.header_menu,
             clipboard_share: self.current_clipboard_share(),
             visual_share: self.current_visual_share(),
             visual_allowances: self.active_visual_allowances(),

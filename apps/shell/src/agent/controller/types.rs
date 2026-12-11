@@ -190,6 +190,8 @@ pub(crate) enum ThreadAction {
     Subagents(u64),
     /// Fold or show again what the thread waits for, over the message box.
     Waits,
+    /// Open or close the menu of a thread's further actions, in its header.
+    HeaderMenu,
     /// Take back a message that waits behind a turn.
     Unqueue(String),
     /// End a wait that outlasts its turn.

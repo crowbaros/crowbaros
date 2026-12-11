@@ -411,6 +411,9 @@ impl AgentSurface {
                         .map(|said| {
                             let (label, color, answered) = match said {
                                 ActSays::Answered(outcome) => (outcome, p.muted, true),
+                                ActSays::Stands(label) if label == agent::types::ActState::Pending.label() => {
+                                    (label, p.warning(), false)
+                                }
                                 ActSays::Stands(label) => (label, state_color, false),
                             };
                             let working = !answered && label == agent::types::ActState::Working.label();
@@ -987,7 +990,6 @@ impl AgentSurface {
                 header = header.child(
                     div()
                         .flex_none()
-                        .pl(px(18.))
                         .py(px(2.))
                         .text_size(px(style::SMALL))
                         .text_color(rgb(p.muted))
@@ -1249,6 +1251,7 @@ impl AgentSurface {
                     .h(px(style::CONTROL))
                     .px(px(12.))
                     .rounded(px(style::RADIUS_S))
+                    .bg(rgb(p.elevated()))
                     .border_1()
                     .border_color(rgb(p.line))
                     .flex()
@@ -1342,15 +1345,7 @@ impl AgentSurface {
         sel: &SelectionRenderCtx<'_>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut col = div().w_full().flex().flex_col().gap(px(6.)).child(
-            div()
-                .w_full()
-                .flex()
-                .justify_end()
-                .text_size(px(style::META))
-                .text_color(rgb(p.muted))
-                .child("Sent while the Agent worked"),
-        );
+        let mut col = div().w_full().flex().flex_col().gap(px(6.));
         if let Some(thumbs) = self.attachment_thumbnails_row(thread_id, &steer.images, p, cx) {
             col = col.child(thumbs);
         }
@@ -1366,7 +1361,15 @@ impl AgentSurface {
                 sel,
             ));
         }
-        col
+        col.child(
+            div()
+                .w_full()
+                .flex()
+                .justify_end()
+                .text_size(px(style::META))
+                .text_color(rgb(p.muted))
+                .child("Sent while the Agent worked"),
+        )
     }
 
     fn attachment_thumbnails_row(

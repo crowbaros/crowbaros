@@ -615,10 +615,10 @@ impl Render for AgentSurface {
                                 .top_0()
                                 .left_0()
                                 .w_full()
-                                .h(px(60.))
+                                .h(px(20.))
                                 .bg(linear_gradient(
                                     180.,
-                                    linear_color_stop(rgb(p.canvas), 0.50),
+                                    linear_color_stop(rgb(p.canvas), 0.),
                                     linear_color_stop(rgba(p.canvas << 8), 1.),
                                 )),
                         )
@@ -1050,6 +1050,7 @@ impl Render for AgentSurface {
             .child(main)
             .children(self.selection_pill(p, window, cx))
             .children(self.quote_popover_layer(p, window, cx))
+            .children(self.header_menu_layer(&controller, p, cx))
             .children(self.lightbox_layer(p, cx))
             .children(self.thread_menu_layer(&controller, p, window, cx))
             .children(crate::composer::Composer::context_menu_overlay(&self.input, window, cx))

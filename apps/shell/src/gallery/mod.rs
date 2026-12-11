@@ -58,8 +58,9 @@ pub(crate) use bar::run_bar;
 #[cfg(test)]
 use bar::{BAR_SCENES, bar_options, bar_snapshot, bar_theme_catalog};
 
-pub(crate) const SCENES: [&str; 56] = [
+pub(crate) const SCENES: [&str; 57] = [
     "thread",
+    "thread-more",
     "quotes-one",
     "quotes-mixed",
     "quotes-many",

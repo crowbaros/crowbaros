@@ -373,11 +373,12 @@ impl AgentSurface {
                     })),
             );
         }
-        if view == View::Thread && state.thread().is_some() {
+        let in_thread = view == View::Thread && state.thread().is_some();
+        let can_project = state.connected() && !state.mode_locked();
+        if in_thread && (split || state.thread_has_root_allowance()) {
             bar = bar.child(self.root_allowance_control(state, p, cx));
         }
-        if view == View::Thread && state.thread().is_some() {
-            let can_project = state.connected() && !state.mode_locked();
+        if in_thread && split {
             bar = bar.child(
                 style::icon_button(
                     "agent-make-project",
@@ -392,6 +393,16 @@ impl AgentSurface {
                         this.action(ThreadAction::AskMakeProject, w, cx);
                     }
                 })),
+            );
+        }
+        if in_thread && !split {
+            bar = bar.child(
+                style::icon_button("agent-thread-more", "more", "More for this thread", true, p)
+                    .when(controller.header_menu, |b| b.bg(rgb(style::hover_fill(p))))
+                    .child(tracked(&self.frame, "thread-more".into(), false))
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.action(ThreadAction::HeaderMenu, w, cx);
+                    })),
             );
         }
         let popped = self.popped;
@@ -426,6 +437,104 @@ impl AgentSurface {
             style::icon_button("close-agent-surface", "close", "Put away (Super+Space)", true, p)
                 .child(tracked(&self.frame, "close".into(), false))
                 .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx))),
+        )
+    }
+
+    /// The further actions of a thread, under its header where the drawer is
+    /// too narrow to show each as its own control: letting it act as root,
+    /// and making it a project.
+    pub(super) fn header_menu_layer(
+        &self,
+        controller: &AgentRenderSnapshot,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Deferred> {
+        let state = &controller.state;
+        if !controller.header_menu || state.thread().is_none() {
+            return None;
+        }
+        let can_root = state.connected();
+        let can_project = state.connected() && !state.mode_locked();
+        let item = move |id: &'static str, glyph: &'static str, label: &'static str, enabled: bool| {
+            div()
+                .id(id)
+                .relative()
+                .w_full()
+                .h(px(32.))
+                .px(px(10.))
+                .rounded(px(style::RADIUS_S))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .text_size(px(style::UI))
+                .text_color(rgb(p.text))
+                .when(enabled, |row| {
+                    row.cursor_pointer()
+                        .hover(move |s| s.bg(rgb(style::popover_row_focus(p))))
+                })
+                .when(!enabled, |row| row.opacity(0.45))
+                .child(div().flex_none().child(icon(glyph, p.muted, 15.)))
+                .child(label)
+        };
+        let mut menu = div()
+            .id("agent-thread-menu")
+            .absolute()
+            .top(px(AGENT_HEADER_HEIGHT - 6.))
+            .right(px(44.))
+            .w(px(248.))
+            .p(px(4.))
+            .rounded(px(style::RADIUS_M))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .shadow(style::popover_shadow(p))
+            .flex()
+            .flex_col()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if !state.thread_has_root_allowance() {
+            menu = menu.child(
+                item(
+                    "agent-root-allowance",
+                    "shield-root",
+                    "Let this thread act as root",
+                    can_root,
+                )
+                .child(tracked(&self.frame, "root-allowance".into(), false))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if can_root {
+                        this.action(ThreadAction::HeaderMenu, w, cx);
+                        this.dispatch_intent(AgentIntent::SwitchRootAllowance(true), w, cx);
+                    }
+                })),
+            );
+        }
+        menu = menu.child(
+            item("agent-make-project", "folder-plus", "Make this a project", can_project)
+                .child(tracked(&self.frame, "make-project".into(), false))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if can_project {
+                        this.action(ThreadAction::AskMakeProject, w, cx);
+                    }
+                })),
+        );
+        Some(
+            deferred(
+                div()
+                    .id("agent-thread-menu-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| {
+                            cx.stop_propagation();
+                            this.action(ThreadAction::HeaderMenu, w, cx);
+                        }),
+                    )
+                    .child(menu),
+            )
+            .with_priority(2),
         )
     }
 
@@ -1091,6 +1200,7 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .gap(px(6.))
+                        .when(!folded, |row| row.border_b_1().border_color(rgb(style::hairline(p))))
                         .cursor_pointer()
                         .text_size(px(style::SMALL))
                         .font_weight(FontWeight::SEMIBOLD)
