@@ -9,6 +9,27 @@ PERSON_HOME=$(getent passwd "$PERSON_UID" | cut -d: -f6)
 SHELL_UID=$(id -u crowbar-shell)
 install -d -o "$PERSON" -g "$PERSON" -m 0700 "/run/user/$PERSON_UID"
 install -d -o "$PERSON" -g crowbar-shell -m 2750 /run/crowbar-lever
+set_memory_limit() {
+  limit_path=$1
+  limit_target=$2
+  [ -w "$limit_path" ] || return 1
+  if [ -r "$limit_path" ]; then
+    limit_current=$(cat "$limit_path" 2>/dev/null || true)
+    case "$limit_current" in
+      ''|0*|*[!0-9]*) ;;
+      *)
+        limit_diff=$((limit_current - limit_target))
+        if [ "$limit_diff" -lt 0 ]; then
+          limit_diff=$((-limit_diff))
+        fi
+        if [ "$limit_diff" -le 4096 ]; then
+          return 0
+        fi
+        ;;
+    esac
+  fi
+  printf '%s\n' "$limit_target" > "$limit_path"
+}
 # Delegate cgroup subtree and move Lever into a leaf so cgroup v2 lets Lever manage thread cgroups unprivileged.
 CGROUP_ROOT=/sys/fs/cgroup/crowbar-lever
 if [ -r /sys/fs/cgroup/cgroup.controllers ]; then
@@ -38,10 +59,12 @@ if [ -r /sys/fs/cgroup/cgroup.controllers ]; then
       mem_high=$((ram_bytes - reserve_high))
       mem_max=$((ram_bytes - 512 * 1024 * 1024))
       if [ "$mem_high" -gt 0 ] && [ "$mem_max" -gt 0 ]; then
-        { [ -w "$CGROUP_ROOT/memory.high" ] && printf '%s\n' "$mem_high" > "$CGROUP_ROOT/memory.high"; } || \
-          echo "crowbar-lever: could not set $CGROUP_ROOT/memory.high"
-        { [ -w "$CGROUP_ROOT/memory.max" ] && printf '%s\n' "$mem_max" > "$CGROUP_ROOT/memory.max"; } || \
+        if set_memory_limit "$CGROUP_ROOT/memory.max" "$mem_max"; then
+          set_memory_limit "$CGROUP_ROOT/memory.high" "$mem_high" || \
+            echo "crowbar-lever: could not set $CGROUP_ROOT/memory.high"
+        else
           echo "crowbar-lever: could not set $CGROUP_ROOT/memory.max"
+        fi
       else
         echo "crowbar-lever: could not compute memory limits for $CGROUP_ROOT"
       fi

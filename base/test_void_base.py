@@ -1753,7 +1753,8 @@ class LeverMemoryLimitsCheck(unittest.TestCase):
         checks = {name: (user, command, ok) for name, user, command, ok in boot_checks.boot_checks()}
         self.user, self.command, self.passes = checks[self.NAME]
 
-    def run_lever(self, mem_kib, with_memory_files=True, with_meminfo=True):
+    def run_lever(self, mem_kib, with_memory_files=True, with_meminfo=True,
+                  initial_high='max', initial_max='max', max_writable=True):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         cgroup = root / 'sys/fs/cgroup'
         lever_cg = cgroup / 'crowbar-lever'
@@ -1768,8 +1769,12 @@ class LeverMemoryLimitsCheck(unittest.TestCase):
         ):
             (lever_cg / rel).write_text('')
         if with_memory_files:
-            (lever_cg / 'memory.high').write_text('max\n')
-            (lever_cg / 'memory.max').write_text('max\n')
+            (lever_cg / 'memory.high').write_text(f'{initial_high}\n')
+            max_path = lever_cg / 'memory.max'
+            max_path.write_text(f'{initial_max}\n')
+            if not max_writable:
+                max_path.chmod(0o444)
+                self.addCleanup(lambda: max_path.exists() and max_path.chmod(0o644))
 
         meminfo = root / 'proc/meminfo'
         if with_meminfo:
@@ -1834,21 +1839,62 @@ class LeverMemoryLimitsCheck(unittest.TestCase):
                 self.assertEqual(check_run.returncode, 0, check_run.stderr)
                 self.assertTrue(self.passes(check_run.stdout), check_run.stdout)
 
-    def test_missing_memory_controller_or_small_ram_or_missing_meminfo_warns_and_continues(self):
-        lever_cg, _, _, out = self.run_lever(4 * 1024 * 1024, with_memory_files=False)
+    def test_fallbacks_warn_and_continue(self):
+        scenarios = [
+            ('missing_memory_controller', dict(mem_kib=4 * 1024 * 1024, with_memory_files=False),
+             'could not set', None),
+            ('small_ram_512_mib', dict(mem_kib=512 * 1024),
+             'could not compute memory limits', 'max'),
+            ('exact_1_gib_boundary', dict(mem_kib=1024 * 1024),
+             'could not compute memory limits', 'max'),
+            ('missing_meminfo', dict(mem_kib=0, with_meminfo=False),
+             'could not read MemTotal', 'max'),
+        ]
+        for label, kwargs, expected_warning, expected_contents in scenarios:
+            with self.subTest(case=label):
+                lever_cg, _, _, out = self.run_lever(**kwargs)
+                self.assertIn(expected_warning, out)
+                if expected_contents is None:
+                    self.assertFalse((lever_cg / 'memory.high').exists())
+                    self.assertFalse((lever_cg / 'memory.max').exists())
+                else:
+                    self.assertEqual((lever_cg / 'memory.high').read_text().strip(), expected_contents)
+                    self.assertEqual((lever_cg / 'memory.max').read_text().strip(), expected_contents)
+
+    def test_memory_max_failure_skips_setting_memory_high(self):
+        lever_cg, _, _, out = self.run_lever(4 * 1024 * 1024, max_writable=False)
         self.assertIn('could not set', out)
-        self.assertFalse((lever_cg / 'memory.high').exists())
-        self.assertFalse((lever_cg / 'memory.max').exists())
-
-        lever_cg, _, _, out = self.run_lever(512 * 1024)
-        self.assertIn('could not compute memory limits', out)
-        self.assertEqual((lever_cg / 'memory.high').read_text().strip(), 'max')
+        self.assertIn('memory.max', out)
+        self.assertNotIn('memory.high', out)
         self.assertEqual((lever_cg / 'memory.max').read_text().strip(), 'max')
-
-        lever_cg, _, _, out = self.run_lever(0, with_meminfo=False)
-        self.assertIn('could not read MemTotal', out)
         self.assertEqual((lever_cg / 'memory.high').read_text().strip(), 'max')
-        self.assertEqual((lever_cg / 'memory.max').read_text().strip(), 'max')
+
+    def test_matching_limits_within_a_page_skip_rewrite_and_drifted_limits_update(self):
+        mem_kib = 4 * 1024 * 1024
+        expected_high = 3 * self.GIB
+        expected_max = 3 * self.GIB + 512 * self.MIB
+
+        with self.subTest(case='within_a_page_skips_rewrite'):
+            preset_high = expected_high - 4096
+            preset_max = expected_max - 4096
+            lever_cg, _, _, out = self.run_lever(
+                mem_kib,
+                initial_high=str(preset_high),
+                initial_max=str(preset_max),
+            )
+            self.assertNotIn('could not', out)
+            self.assertEqual((lever_cg / 'memory.high').read_text().strip(), str(preset_high))
+            self.assertEqual((lever_cg / 'memory.max').read_text().strip(), str(preset_max))
+
+        with self.subTest(case='beyond_a_page_rewrites'):
+            lever_cg, _, _, out = self.run_lever(
+                mem_kib,
+                initial_high=str(expected_high - 4097),
+                initial_max=str(expected_max + 4097),
+            )
+            self.assertNotIn('could not', out)
+            self.assertEqual((lever_cg / 'memory.high').read_text().strip(), str(expected_high))
+            self.assertEqual((lever_cg / 'memory.max').read_text().strip(), str(expected_max))
 
     def test_boot_check_validates_formula_within_a_page_and_rejects_bad_values(self):
         self.assertEqual(self.user, 'root')
