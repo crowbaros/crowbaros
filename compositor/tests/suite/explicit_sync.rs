@@ -23,7 +23,7 @@ use fulcrum_wire::{
         linux_drm_syncobj_v1::{
             wp_linux_drm_syncobj_manager_v1, wp_linux_drm_syncobj_surface_v1, wp_linux_drm_syncobj_timeline_v1,
         },
-        wayland::wl_surface,
+        wayland::{wl_compositor, wl_subcompositor, wl_subsurface, wl_surface},
     },
 };
 
@@ -442,4 +442,97 @@ fn a_descriptor_that_is_not_a_timeline_is_refused() {
         client.error.clone().unwrap().code,
         wp_linux_drm_syncobj_manager_v1::error::INVALID_TIMELINE
     );
+}
+
+#[test]
+fn synchronized_subsurface_waits_for_acquire_point_on_parent_commit_and_desync() {
+    let Some((compositor, node)) = compositor() else { return };
+    let mut synced = synced(&compositor, &node);
+    let wl_comp = synced.client.bind(wl_compositor::NAME, 4).unwrap();
+    let subcomp = synced.client.bind(wl_subcompositor::NAME, 1).unwrap();
+    let manager = synced.client.bind(wp_linux_drm_syncobj_manager_v1::NAME, 1).unwrap();
+
+    let child = synced.client.new_id(wl_surface::NAME);
+    synced
+        .client
+        .request(wl_comp, wl_compositor::Request::CreateSurface { id: child })
+        .unwrap();
+    let sub = synced.client.new_id(wl_subsurface::NAME);
+    synced
+        .client
+        .request(
+            subcomp,
+            wl_subcompositor::Request::GetSubsurface {
+                id: sub,
+                surface: ObjectId(child.0),
+                parent: ObjectId(synced.window.surface),
+            },
+        )
+        .unwrap();
+    let child_sync = synced.client.new_id(wp_linux_drm_syncobj_surface_v1::NAME);
+    synced
+        .client
+        .request(
+            manager,
+            wp_linux_drm_syncobj_manager_v1::Request::GetSurface {
+                id: child_sync,
+                surface: ObjectId(child.0),
+            },
+        )
+        .unwrap();
+
+    let buf_parent = dmabuf_buffer(&mut synced.client, BLUE);
+    point(&mut synced.client, child_sync.0, synced.timeline, true, 1);
+    point(&mut synced.client, child_sync.0, synced.timeline, false, 2);
+    attach_and_commit(&mut synced.client, child.0, buf_parent);
+    synced
+        .client
+        .request(synced.window.surface, wl_surface::Request::Commit)
+        .unwrap();
+    synced.client.roundtrip().unwrap();
+    compositor.wait_until_still();
+
+    assert_eq!(
+        compositor.screen(0).pixel(60, 60),
+        Some(RED),
+        "synchronized subsurface drew before its acquire point on parent commit"
+    );
+    assert!(synced.handle.signalled().unwrap() < 2);
+
+    synced.handle.signal(1).unwrap();
+    synced.client.roundtrip().unwrap();
+    compositor.wait_until_still();
+
+    assert_eq!(
+        compositor.screen(0).pixel(60, 60),
+        Some(BLUE),
+        "synchronized subsurface did not draw after its acquire point"
+    );
+    assert_eq!(synced.handle.signalled().unwrap(), 2);
+
+    let buf_desync = dmabuf_buffer(&mut synced.client, RED);
+    point(&mut synced.client, child_sync.0, synced.timeline, true, 3);
+    point(&mut synced.client, child_sync.0, synced.timeline, false, 4);
+    attach_and_commit(&mut synced.client, child.0, buf_desync);
+    synced.client.request(sub.0, wl_subsurface::Request::SetDesync).unwrap();
+    synced.client.roundtrip().unwrap();
+    compositor.wait_until_still();
+
+    assert_eq!(
+        compositor.screen(0).pixel(60, 60),
+        Some(BLUE),
+        "synchronized subsurface drew before its acquire point on set_desync"
+    );
+    assert!(synced.handle.signalled().unwrap() < 4);
+
+    synced.handle.signal(3).unwrap();
+    synced.client.roundtrip().unwrap();
+    compositor.wait_until_still();
+
+    assert_eq!(
+        compositor.screen(0).pixel(60, 60),
+        Some(RED),
+        "desynced subsurface did not draw after its acquire point"
+    );
+    assert_eq!(synced.handle.signalled().unwrap(), 4);
 }

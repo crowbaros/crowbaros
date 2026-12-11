@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{os::fd::OwnedFd, rc::Rc};
 
 use fulcrum_sys::{
     gles::{Target, Texture},
@@ -31,6 +31,7 @@ pub(crate) enum Source {
         fourcc: u32,
         modifier: u64,
         capture_target: Option<Target>,
+        dmabuf_fds: Vec<OwnedFd>,
     },
 }
 
@@ -49,9 +50,13 @@ pub(crate) struct Buffer {
     pub(crate) height: i32,
     pub(crate) stride: i32,
     pub(crate) format: u32,
-    /// How many surfaces' contents show it, uncopied. It is released when
-    /// none does.
+    /// How many surfaces' contents or in-flight GPU frames hold it, uncopied.
+    /// It is released once none does.
     pub(crate) held: usize,
+    /// How many held commits in `explicit_sync.held` reference this buffer.
+    pub(crate) pending_holds: usize,
+    /// Whether the client's `wl_buffer` protocol object is still alive.
+    pub(crate) object_alive: bool,
 }
 
 impl Pool {
@@ -81,6 +86,8 @@ impl Buffer {
             stride,
             format,
             held: 0,
+            pending_holds: 0,
+            object_alive: true,
         }
     }
 

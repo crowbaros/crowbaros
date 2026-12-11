@@ -8,6 +8,7 @@ use crate::dl::{Library, functions};
 pub(super) type Display = *mut c_void;
 pub(super) type Context = *mut c_void;
 pub(super) type Image = *mut c_void;
+pub(super) type Sync = *mut c_void;
 
 pub(super) const EGL_NONE: i32 = 0x3038;
 pub(super) const EGL_TRUE: u32 = 1;
@@ -24,6 +25,7 @@ pub(super) const EGL_IMAGE_PRESERVED_KHR: i32 = 0x30D2;
 pub(super) const EGL_DEVICE_EXT: i32 = 0x322C;
 pub(super) const EGL_DRM_DEVICE_FILE_EXT: i32 = 0x3233;
 pub(super) const EGL_DRM_RENDER_NODE_FILE_EXT: i32 = 0x3377;
+pub(super) const EGL_SYNC_NATIVE_FENCE_ANDROID: u32 = 0x3144;
 
 /// The EGL attribute names for each of up to four dma-buf planes.
 pub(super) const PLANE_ATTRIBUTES: [[i32; 5]; 4] = [
@@ -116,6 +118,16 @@ functions! {
 }
 
 functions! {
+    /// Native sync fences exported from an EGL display (`EGL_ANDROID_native_fence_sync`).
+    #[expect(non_snake_case, reason = "C symbol names match EGL headers")]
+    EglNativeFenceFunctions {
+        fn eglCreateSyncKHR(display: Display, kind: u32, attributes: *const i32) -> Sync;
+        fn eglDestroySyncKHR(display: Display, sync: Sync) -> u32;
+        fn eglDupNativeFenceFDANDROID(display: Display, sync: Sync) -> i32;
+    }
+}
+
+functions! {
     /// GLES 2.0, from libGLESv2.
     #[expect(non_snake_case, reason = "C symbol names match GLES headers")]
     GlFunctions {
@@ -188,6 +200,7 @@ functions! {
         fn glEnableVertexAttribArray(index: u32);
         fn glDrawArrays(mode: u32, first: i32, count: i32);
         fn glReadPixels(x: i32, y: i32, width: i32, height: i32, format: u32, kind: u32, pixels: *mut c_void);
+        fn glFlush();
         fn glFinish();
     }
 }

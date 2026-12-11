@@ -10,13 +10,14 @@
 
 use std::{
     io,
-    os::fd::{AsFd, BorrowedFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
     ptr::{self, NonNull},
 };
 
 use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
     fs::{SeekFrom, seek},
-    ioctl::{Setter, ioctl, opcode},
+    ioctl::{Setter, Updater, ioctl, opcode},
     mm::{MapFlags, ProtFlags, mmap, munmap},
 };
 
@@ -99,6 +100,124 @@ const SYNC_READ: u64 = 1;
 const SYNC_START: u64 = 0;
 const SYNC_END: u64 = 4;
 
+#[repr(C)]
+struct ExportSyncFile {
+    flags: u32,
+    fd: i32,
+}
+
+#[repr(C)]
+struct SyncMergeData {
+    name: [u8; 32],
+    fd2: i32,
+    fence: i32,
+    flags: u32,
+    pad: u32,
+}
+
+/// Exports a `sync_file` waiting on any pending writes to a dma-buf
+/// (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE` with `DMA_BUF_SYNC_READ`).
+pub fn export_read_sync_file(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+    if !is_dmabuf(fd) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a DMA-BUF"));
+    }
+    let mut export = ExportSyncFile {
+        flags: SYNC_READ as u32,
+        fd: -1,
+    };
+    loop {
+        // SAFETY: `fd` is verified to be a DMA-BUF, and the opcode is
+        // `_IOWR('b', 2, struct dma_buf_export_sync_file)`, which reads `flags`
+        // and writes the new sync_file descriptor into `export.fd`.
+        let result = unsafe {
+            ioctl(
+                fd,
+                Updater::<{ opcode::read_write::<ExportSyncFile>(b'b', 2) }, _>::new(&mut export),
+            )
+        };
+        match result {
+            Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+            Ok(()) => break,
+        }
+    }
+    if export.fd < 0 {
+        return Err(io::Error::other("DMA_BUF_IOCTL_EXPORT_SYNC_FILE returned invalid fd"));
+    }
+    // SAFETY: the kernel created a new sync_file descriptor owned by this caller.
+    let sync_fd = unsafe { OwnedFd::from_raw_fd(export.fd) };
+    let _ = rustix::io::fcntl_setfd(&sync_fd, rustix::io::FdFlags::CLOEXEC);
+    Ok(sync_fd)
+}
+
+/// Merges two `sync_file` descriptors into one (`SYNC_IOC_MERGE`) that
+/// signals once both inputs have signalled.
+pub fn merge_sync_files(first: BorrowedFd<'_>, second: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+    let mut name = [0u8; 32];
+    name[..7].copy_from_slice(b"fulcrum");
+    let mut merge = SyncMergeData {
+        name,
+        fd2: second.as_raw_fd(),
+        fence: -1,
+        flags: 0,
+        pad: 0,
+    };
+    loop {
+        // SAFETY: the opcode is `_IOWR('>', 3, struct sync_merge_data)`,
+        // both input fds stay live through the call, and the kernel writes the
+        // merged sync_file descriptor into `merge.fence`.
+        let result = unsafe {
+            ioctl(
+                first,
+                Updater::<{ opcode::read_write::<SyncMergeData>(b'>', 3) }, _>::new(&mut merge),
+            )
+        };
+        match result {
+            Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+            Ok(()) => break,
+        }
+    }
+    if merge.fence < 0 {
+        return Err(io::Error::other("SYNC_IOC_MERGE returned invalid fd"));
+    }
+    // SAFETY: the kernel created a new merged sync_file descriptor owned by this caller.
+    let merged = unsafe { OwnedFd::from_raw_fd(merge.fence) };
+    let _ = rustix::io::fcntl_setfd(&merged, rustix::io::FdFlags::CLOEXEC);
+    Ok(merged)
+}
+
+/// Returns whether a `sync_file` (or eventfd) is already signalled without blocking.
+pub fn sync_file_ready(fd: BorrowedFd<'_>) -> bool {
+    let zero = Timespec { tv_sec: 0, tv_nsec: 0 };
+    loop {
+        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+        match poll(&mut fds, Some(&zero)) {
+            Ok(ready) if ready > 0 => {
+                return fds[0]
+                    .revents()
+                    .intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP);
+            }
+            Ok(_) => return false,
+            Err(rustix::io::Errno::INTR) => {}
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Blocks until a `sync_file` (or eventfd) signals.
+pub fn wait_sync_file(fd: BorrowedFd<'_>) -> io::Result<()> {
+    loop {
+        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+        match poll(&mut fds, None) {
+            Ok(ready) if ready > 0 => return Ok(()),
+            Ok(_) => {}
+            Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 fn sync(fd: BorrowedFd<'_>, flags: u64) -> io::Result<()> {
     loop {
         // SAFETY: the opcode is `_IOW('b', 0, struct dma_buf_sync)`, which the
@@ -148,5 +267,59 @@ mod tests {
         mapping
             .with_cpu_read(|mapping| mapping.read_at(0, &mut [0; 16]))
             .unwrap();
+    }
+
+    #[test]
+    fn sync_file_structs_match_kernel_uapi_sizes() {
+        assert_eq!(size_of::<ExportSyncFile>(), 8);
+        assert_eq!(size_of::<SyncMergeData>(), 48);
+    }
+
+    #[test]
+    fn export_read_sync_file_rejects_memfd_and_ready_tracks_eventfd() {
+        let memfd = rustix::fs::memfd_create("not-a-dmabuf", rustix::fs::MemfdFlags::CLOEXEC).unwrap();
+        assert!(export_read_sync_file(memfd.as_fd()).is_err());
+
+        let ev = rustix::event::eventfd(
+            0,
+            rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK,
+        )
+        .unwrap();
+        assert!(!sync_file_ready(ev.as_fd()));
+        rustix::io::write(&ev, &1u64.to_ne_bytes()).unwrap();
+        assert!(sync_file_ready(ev.as_fd()));
+        wait_sync_file(ev.as_fd()).unwrap();
+    }
+
+    #[test]
+    fn gbm_dmabuf_exports_and_merges_read_sync_files() {
+        let Some(node) = std::fs::read_dir("/dev/dri").ok().and_then(|entries| {
+            entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .find(|path| path.to_string_lossy().contains("renderD"))
+        }) else {
+            crate::skip::skipped("no render node");
+            return;
+        };
+        let Ok(device) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(node)
+            .map_err(drop)
+            .and_then(|file| crate::gbm::Device::new(file.into()).map_err(drop))
+        else {
+            crate::skip::skipped("no GBM on the render node");
+            return;
+        };
+        let format = u32::from_le_bytes(*b"XR24");
+        let buffer = device.create_linear_buffer(4, 4, format).unwrap();
+        let fd = buffer.export(0).unwrap();
+        let first = export_read_sync_file(fd.as_fd()).unwrap();
+        let second = export_read_sync_file(fd.as_fd()).unwrap();
+        let merged = merge_sync_files(first.as_fd(), second.as_fd()).unwrap();
+        wait_sync_file(merged.as_fd()).unwrap();
+        assert!(sync_file_ready(merged.as_fd()));
+        let flags = rustix::io::fcntl_getfd(&merged).unwrap();
+        assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
     }
 }

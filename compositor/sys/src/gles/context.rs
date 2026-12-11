@@ -12,8 +12,8 @@ use super::ffi::{
     Context, Display, EGL_CONTEXT_CLIENT_VERSION, EGL_DEVICE_EXT, EGL_DRM_DEVICE_FILE_EXT,
     EGL_DRM_RENDER_NODE_FILE_EXT, EGL_EXTENSIONS, EGL_NONE, EGL_OPENGL_ES_API, EGL_PLATFORM_GBM_KHR,
     EGL_PLATFORM_SURFACELESS_MESA, EGL_TRUE, EglDeviceQueries, EglDmabufQueries, EglExtensions, EglFunctions,
-    GL_COMPILE_STATUS, GL_EXTENSIONS, GL_FRAGMENT_SHADER, GL_LINK_STATUS, GL_RENDERER, GL_VERTEX_SHADER, GlFunctions,
-    GlImageFunctions, libraries,
+    EglNativeFenceFunctions, GL_COMPILE_STATUS, GL_EXTENSIONS, GL_FRAGMENT_SHADER, GL_LINK_STATUS, GL_RENDERER,
+    GL_VERTEX_SHADER, GlFunctions, GlImageFunctions, libraries,
 };
 use crate::gbm;
 
@@ -71,6 +71,7 @@ pub(super) struct Inner {
     pub(super) extensions: EglExtensions,
     pub(super) gl: &'static GlFunctions,
     pub(super) images: Option<GlImageFunctions>,
+    pub(super) native_fence: Option<EglNativeFenceFunctions>,
     dmabuf_queries: Option<EglDmabufQueries>,
     device_queries: Option<EglDeviceQueries>,
     pub(super) display: Display,
@@ -226,6 +227,10 @@ impl Gles {
         let device_queries = has_extension(&client, "EGL_EXT_device_query")
             .then(|| EglDeviceQueries::load(lookup).ok())
             .flatten();
+        let native_fence = (has_extension(&display_extensions, "EGL_KHR_fence_sync")
+            && has_extension(&display_extensions, "EGL_ANDROID_native_fence_sync"))
+        .then(|| EglNativeFenceFunctions::load(lookup).ok())
+        .flatten();
         let compile = |prelude: &str, sampler: &str| -> io::Result<Program> {
             let fragment = format!("{prelude}precision mediump float;\nuniform {sampler} sampler;\n{FRAGMENT_BODY}");
             // Safety: the context is current.
@@ -240,6 +245,7 @@ impl Gles {
             extensions,
             gl,
             images,
+            native_fence,
             dmabuf_queries,
             device_queries,
             display,
@@ -258,6 +264,12 @@ impl Gles {
         unsafe { CStr::from_ptr((self.0.gl.glGetString)(GL_RENDERER).cast()) }
             .to_string_lossy()
             .into_owned()
+    }
+
+    /// Whether the EGL display supports exporting native sync fences
+    /// (`EGL_ANDROID_native_fence_sync`).
+    pub fn supports_native_fence(&self) -> bool {
+        self.0.native_fence.is_some()
     }
 
     /// The render node of the device EGL draws on, where it says.

@@ -2,14 +2,16 @@
 //! until its content changes, and a scene drawn into a target. A dma-buf the
 //! GPU imported is its own texture, drawn where it is.
 //!
-//! Each draw waits until the GPU is done, so no buffer a client gets back
-//! is still being read. A draw touches only the damage it is given (see
-//! `damage.rs`): the rest of the target keeps the frame it held.
+//! Primary display frames flush with an EGL native fence so the event loop
+//! does not block in `glFinish`, falling back to `glFinish` only when native
+//! fences are unavailable; readback and capture draws finish synchronously.
+//! Each draw touches only the damage it is given (see `damage.rs`): the rest
+//! of the target keeps the frame it held.
 //!
 //! What to draw, and in what order, is the scene's (see `scene.rs`), the
 //! same scene the CPU renderer draws. The GPU calls are `fulcrum-sys`'s.
 
-use std::{collections::HashMap, io, rc::Rc};
+use std::{collections::HashMap, io, os::fd::OwnedFd, rc::Rc};
 
 use fulcrum_sys::gles::{Gles, Target};
 
@@ -20,7 +22,7 @@ use crate::{
     image::Image,
     model::{
         scene::{Element, Scene},
-        surface::Content,
+        surface::{Content, GpuContent},
     },
 };
 
@@ -164,17 +166,30 @@ impl Renderer {
     /// Draws a scene into a target, only inside `damage`, then waits until
     /// the GPU is done. Outside it, the target keeps what it held.
     pub(crate) fn draw(&mut self, state: &State, scene: &Scene, target: &Target, damage: &[Rect]) {
-        self.draw_inner(state, scene, target, damage, false);
+        let _ = self.draw_inner(state, scene, target, damage, false);
     }
 
-    /// Draws a primary display frame into a target and records GPU draw and
-    /// `glFinish` timing samples when debug timing is active.
-    pub(crate) fn draw_frame(&mut self, state: &State, scene: &Scene, target: &Target, damage: &[Rect]) {
-        self.draw_inner(state, scene, target, damage, true);
+    /// Draws a primary display frame, flushing with a native EGL fence when supported.
+    pub(crate) fn draw_frame(
+        &mut self,
+        state: &State,
+        scene: &Scene,
+        target: &Target,
+        damage: &[Rect],
+    ) -> (Option<OwnedFd>, Vec<Rc<GpuContent>>) {
+        self.draw_inner(state, scene, target, damage, true)
     }
 
-    fn draw_inner(&mut self, state: &State, scene: &Scene, target: &Target, damage: &[Rect], timed: bool) {
-        let draw_start = timed.then(crate::timing::start).flatten();
+    fn draw_inner(
+        &mut self,
+        state: &State,
+        scene: &Scene,
+        target: &Target,
+        damage: &[Rect],
+        async_frame: bool,
+    ) -> (Option<OwnedFd>, Vec<Rc<GpuContent>>) {
+        let draw_start = async_frame.then(crate::timing::start).flatten();
+        let mut sampled: Vec<Rc<GpuContent>> = Vec::new();
         self.prepare(state, scene);
         let mut frame = self.gles.frame(target);
         for clip in damage {
@@ -190,7 +205,12 @@ impl Renderer {
                             continue;
                         };
                         let texture = match &surface.current.content {
-                            Some(Content::Gpu(gpu)) => &*gpu.texture,
+                            Some(Content::Gpu(gpu)) => {
+                                if async_frame && !sampled.iter().any(|existing| Rc::ptr_eq(existing, gpu)) {
+                                    sampled.push(gpu.clone());
+                                }
+                                &*gpu.texture
+                            }
                             Some(Content::Copied(..)) => match self.textures.get(id) {
                                 Some((_, _, texture)) => texture,
                                 None => continue,
@@ -279,11 +299,21 @@ impl Renderer {
                 }
             }
         }
-        let finish_start = timed.then(crate::timing::start).flatten();
-        frame.finish();
-        if timed {
-            crate::timing::record_gl_finish(finish_start);
+        if async_frame {
+            let finish_start = crate::timing::start();
+            let fence = frame.flush_fence();
+            if fence.is_none() {
+                crate::timing::record_gl_finish(finish_start);
+                for gpu in &sampled {
+                    debug_assert!(Rc::strong_count(gpu) > 1);
+                }
+                sampled.clear();
+            }
             crate::timing::record_gpu_draw(draw_start);
+            (fence, sampled)
+        } else {
+            frame.finish();
+            (None, Vec::new())
         }
     }
 

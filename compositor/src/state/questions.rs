@@ -18,7 +18,7 @@ use crate::{
         capture::WindowVisMeta,
         cursor::Cursor,
         grabs::Grab,
-        ids::{ClientId, SurfaceId},
+        ids::{BufferId, ClientId, SurfaceId},
         layer::LayerSurface,
         lock::LOCK_NAMESPACE,
         modes::Mode,
@@ -49,6 +49,12 @@ impl State {
     /// A surface to change, while it exists.
     pub(crate) fn find_surface_mut(&mut self, id: SurfaceId) -> Option<&mut Surface> {
         self.surfaces.get_mut(&id)
+    }
+
+    pub(crate) fn any_surface_caches_buffer(&self, buffer: BufferId) -> bool {
+        self.surfaces
+            .values()
+            .any(|surface| surface.cached.as_ref().is_some_and(|c| c.buffer == Some(Some(buffer))))
     }
 
     /// What is kept for a surface that is an xdg surface.

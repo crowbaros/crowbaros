@@ -161,6 +161,23 @@ impl State {
         }
     }
 
+    pub(crate) fn output_is_paced(&self, number: u64) -> bool {
+        self.redraws.output_is_paced(number)
+    }
+
+    pub(crate) fn record_gpu_frame_finished(
+        &mut self,
+        output: Option<u64>,
+        draw_started: Instant,
+        fence_created: Option<Instant>,
+    ) {
+        crate::timing::record_gpu_fence_wait(fence_created);
+        if let Some(output) = output {
+            let total_ns = u64::try_from(draw_started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            self.redraws.update_gpu_draw_duration(output, total_ns);
+        }
+    }
+
     fn cancel_pacing_timer_and_promote_scheduled(&mut self, number: u64, timer: Option<TimerId>) {
         if let Some(timer) = timer {
             self.cancel_timer(timer);
@@ -667,5 +684,157 @@ mod tests {
         complete_flip(&mut state, output, t - 80_000_000, t, 0);
         state.queue_redraw(output);
         assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
+    }
+
+    #[test]
+    fn async_gpu_fence_backend_keeps_loop_responsive_and_defers_buffer_release() {
+        use std::{
+            os::{
+                fd::{AsFd, OwnedFd},
+                unix::net::UnixStream,
+            },
+            rc::Rc,
+        };
+
+        use fulcrum_wire::socket::Connection;
+        use rustix::event::{EventfdFlags, eventfd};
+
+        use crate::{
+            client::Client,
+            identity::Identity,
+            model::{
+                shm::{Buffer, Source},
+                surface::{Content, Current, GpuContent, Pending, Role, ShownState, Surface},
+            },
+        };
+
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let texture = Rc::new(gles.upload(4, 4, &[0xff10_2030; 16]).unwrap());
+
+        struct AsyncFenceBackend {
+            surface: SurfaceId,
+            fence: Option<OwnedFd>,
+            sampled: Vec<Rc<GpuContent>>,
+            committed: bool,
+        }
+
+        impl Backend for AsyncFenceBackend {
+            fn draw(&mut self, state: &State, _output: u64) -> Drawn {
+                if let Some(surface) = state.surface(self.surface)
+                    && let Some(Content::Gpu(gpu)) = &surface.current.content
+                {
+                    self.sampled.push(gpu.clone());
+                }
+                if let Some(fence) = self.fence.as_ref() {
+                    state.watch(fence.as_fd(), 9001).unwrap();
+                }
+                Drawn::Flip
+            }
+
+            fn ready(&mut self, state: &mut State, source: u64) {
+                if source != 9001 {
+                    return;
+                }
+                if let Some(fence) = self.fence.take() {
+                    state.unwatch(fence.as_fd());
+                }
+                let sampled = std::mem::take(&mut self.sampled);
+                state.release_gpu_content(sampled);
+                self.committed = true;
+            }
+        }
+
+        let mut state = State::new().unwrap();
+        let output = state.add_output("TEST-1", (800, 600), 60_000);
+        let (server, peer) = UnixStream::pair().unwrap();
+        state.clients.insert(1, Client::new(1, server, Identity::App).unwrap());
+        let mut peer = Connection::new(peer).unwrap();
+
+        let buffer_id = state.next_resource();
+        let wl_buffer_obj = 77u32;
+        state.buffers.insert(
+            buffer_id,
+            Buffer::new(
+                1,
+                wl_buffer_obj,
+                Source::Gpu {
+                    texture,
+                    fourcc: fulcrum_sys::drm::FORMAT_XRGB8888,
+                    modifier: 0,
+                    capture_target: None,
+                    dmabuf_fds: Vec::new(),
+                },
+                0,
+                (4, 4),
+                16,
+                crate::image::format::XRGB8888,
+            ),
+        );
+        let content = state.take_content(buffer_id, None, &mut None).unwrap();
+        let surface_id = state.next_resource();
+        state.surfaces.insert(
+            surface_id,
+            Surface {
+                client: 1,
+                object: 11,
+                pending: Pending::default(),
+                cached: None,
+                current: Current {
+                    content: Some(content),
+                    ..Default::default()
+                },
+                role: Role::None,
+                parent: None,
+                stack: vec![surface_id],
+                pending_stack: None,
+                position: (0, 0),
+                pending_position: None,
+                sync: true,
+                commits: 1,
+                entered: vec![output],
+                viewport: None,
+                fractional_scale: None,
+                fractional_sent: 0,
+                syncobj: None,
+                shown: ShownState::Never,
+                first_counted_commit: None,
+            },
+        );
+
+        let fence = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).unwrap();
+        let trigger = fence.try_clone().unwrap();
+        state.set_backend(AsyncFenceBackend {
+            surface: surface_id,
+            fence: Some(fence),
+            sampled: Vec::new(),
+            committed: false,
+        });
+
+        state.run_due_draws();
+        assert_eq!(state.outputs()[0].redraw, Redraw::Waiting { again: false });
+
+        let replaced = state.surfaces.get_mut(&surface_id).unwrap().current.content.take();
+        state.let_go(replaced);
+
+        let remote = state.remote();
+        let handled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mark = handled.clone();
+        remote.send(Box::new(move |_| {
+            mark.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+        state.turn(Some(Duration::from_millis(20))).unwrap();
+        assert!(handled.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(state.buffers[&buffer_id].held, 1);
+        assert_eq!(peer.fill().unwrap(), 0);
+
+        rustix::io::write(&trigger, &1u64.to_ne_bytes()).unwrap();
+        state.turn(Some(Duration::from_millis(50))).unwrap();
+        assert_eq!(state.buffers[&buffer_id].held, 0);
+        assert!(peer.fill().unwrap() > 0);
+        let msg = peer.next_message().unwrap().expect("wl_buffer.release event");
+        assert_eq!(msg.header.object, wl_buffer_obj);
+        assert_eq!(msg.header.opcode, 0);
     }
 }

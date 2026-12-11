@@ -1,9 +1,11 @@
+use std::os::fd::{FromRawFd, OwnedFd};
+
 use super::{
     context::{Gles, Inner},
     ffi::{
-        GL_BLEND, GL_COLOR_BUFFER_BIT, GL_FLOAT, GL_FRAMEBUFFER, GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_PACK_ALIGNMENT,
-        GL_RGBA, GL_SCISSOR_TEST, GL_TEXTURE_2D, GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE0, GL_TRIANGLE_STRIP,
-        GL_UNSIGNED_BYTE,
+        EGL_NONE, EGL_SYNC_NATIVE_FENCE_ANDROID, GL_BLEND, GL_COLOR_BUFFER_BIT, GL_FLOAT, GL_FRAMEBUFFER, GL_ONE,
+        GL_ONE_MINUS_SRC_ALPHA, GL_PACK_ALIGNMENT, GL_RGBA, GL_SCISSOR_TEST, GL_TEXTURE_2D, GL_TEXTURE_EXTERNAL_OES,
+        GL_TEXTURE0, GL_TRIANGLE_STRIP, GL_UNSIGNED_BYTE,
     },
     resources::{Target, Texture},
 };
@@ -153,5 +155,39 @@ impl Frame<'_> {
     pub fn finish(self) {
         // Safety: the context is current.
         unsafe { (self.inner.gl.glFinish)() };
+    }
+
+    /// Creates a native EGL fence after the queued draws and flushes the GPU
+    /// stream without blocking on `glFinish`. Falls back to `glFinish` and
+    /// returns `None` when native fence sync is unavailable or fails.
+    pub fn flush_fence(self) -> Option<OwnedFd> {
+        if let Some(fence) = &self.inner.native_fence {
+            let attributes = [EGL_NONE];
+            // SAFETY: the EGL display and GLES context are live and current,
+            // and `attributes` is terminated by `EGL_NONE`.
+            let sync = unsafe {
+                (fence.eglCreateSyncKHR)(self.inner.display, EGL_SYNC_NATIVE_FENCE_ANDROID, attributes.as_ptr())
+            };
+            if !sync.is_null() {
+                // SAFETY: the context is current; flushing before duping the
+                // native fence fd is required by `EGL_ANDROID_native_fence_sync`.
+                let raw_fd = unsafe {
+                    (self.inner.gl.glFlush)();
+                    let fd = (fence.eglDupNativeFenceFDANDROID)(self.inner.display, sync);
+                    (fence.eglDestroySyncKHR)(self.inner.display, sync);
+                    fd
+                };
+                if raw_fd >= 0 {
+                    // SAFETY: `eglDupNativeFenceFDANDROID` returned a newly
+                    // created descriptor owned by this caller.
+                    let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+                    let _ = rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC);
+                    return Some(fd);
+                }
+            }
+        }
+        // SAFETY: the context is current.
+        unsafe { (self.inner.gl.glFinish)() };
+        None
     }
 }

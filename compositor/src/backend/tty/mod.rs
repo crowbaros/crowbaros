@@ -36,13 +36,16 @@
 
 use std::{
     cell::RefCell,
+    collections::HashMap,
     io,
-    os::fd::OwnedFd,
+    os::fd::{AsFd, AsRawFd, OwnedFd},
     path::{Path, PathBuf},
     rc::Rc,
+    time::Instant,
 };
 
 use fulcrum_sys::{
+    dmabuf::{sync_file_ready, wait_sync_file},
     drm::{Change, Device},
     gles::Target,
     libinput::{Input, Opener},
@@ -56,7 +59,7 @@ use crate::{
     },
     cursor::PointerImage,
     log,
-    model::damage::DamageTracker,
+    model::{damage::DamageTracker, surface::GpuContent},
     state::{Backend, Drawn},
 };
 
@@ -64,6 +67,7 @@ const SOURCE_SESSION: u64 = 1;
 const SOURCE_DRM: u64 = 2;
 const SOURCE_INPUT: u64 = 3;
 const SOURCE_UEVENT: u64 = 4;
+const SOURCE_FENCE_BASE: u64 = 1024;
 
 mod drm;
 mod input;
@@ -87,6 +91,53 @@ impl Opener for SeatOpener {
     }
 }
 
+pub(super) struct PendingCommit {
+    output: u64,
+    fence: OwnedFd,
+    draw_started: Instant,
+    fence_created: Option<Instant>,
+    changes: Vec<Change>,
+    modeset: bool,
+    refused_in_fence: bool,
+    back: usize,
+    wrote_cursor: bool,
+    wanted_cursor: Option<CursorShown>,
+    sampled: Vec<Rc<GpuContent>>,
+}
+
+pub(super) enum FenceWait {
+    Release {
+        output: Option<u64>,
+        fence: OwnedFd,
+        draw_started: Instant,
+        fence_created: Option<Instant>,
+        sampled: Vec<Rc<GpuContent>>,
+    },
+    Commit(PendingCommit),
+}
+
+pub(super) fn cancel_pending_commit(fences: &mut HashMap<u64, FenceWait>, state: &mut State, source: u64) {
+    let Some(FenceWait::Commit(pending)) = fences.remove(&source) else {
+        return;
+    };
+    if !pending.sampled.is_empty() && !sync_file_ready(pending.fence.as_fd()) {
+        fences.insert(
+            source,
+            FenceWait::Release {
+                output: None,
+                fence: pending.fence,
+                draw_started: pending.draw_started,
+                fence_created: pending.fence_created,
+                sampled: pending.sampled,
+            },
+        );
+        return;
+    }
+    state.unwatch(pending.fence.as_fd());
+    drop(pending.fence);
+    state.release_gpu_content(pending.sampled);
+}
+
 pub struct Tty {
     session: Rc<RefCell<Session>>,
     device: Device,
@@ -100,6 +151,8 @@ pub struct Tty {
     ctrl_alt_del: Option<PathBuf>,
     /// The GPU, if it draws the frames.
     gpu: Option<Gpu>,
+    fences: HashMap<u64, FenceWait>,
+    next_fence_source: u64,
 }
 
 /// Every `/dev/dri/card*`, in order.
@@ -164,7 +217,11 @@ pub fn init(state: &mut State, ctrl_alt_del: Option<PathBuf>) -> io::Result<()> 
     } else {
         match Gpu::new(&device) {
             Ok(gpu) => {
-                log::info!("renderer=gles gpu={}", gpu.renderer.gles().renderer());
+                log::info!(
+                    "renderer=gles gpu={} native_fence={}",
+                    gpu.renderer.gles().renderer(),
+                    gpu.renderer.gles().supports_native_fence()
+                );
                 Some(gpu)
             }
             Err(error) => {
@@ -184,6 +241,8 @@ pub fn init(state: &mut State, ctrl_alt_del: Option<PathBuf>) -> io::Result<()> 
         modifiers: Vec::new(),
         ctrl_alt_del,
         gpu,
+        fences: HashMap::new(),
+        next_fence_source: SOURCE_FENCE_BASE,
     };
     tty.scan(state);
     // Prefer the GPU render node for client dma-buf allocation when EGL names one.
@@ -214,6 +273,161 @@ pub fn init(state: &mut State, ctrl_alt_del: Option<PathBuf>) -> io::Result<()> 
 }
 
 impl Tty {
+    fn alloc_fence_source(&mut self) -> u64 {
+        const MAX_SOURCE: u64 = (1 << 56) - 1;
+        loop {
+            let source = self.next_fence_source;
+            self.next_fence_source = if source >= MAX_SOURCE {
+                SOURCE_FENCE_BASE
+            } else {
+                source + 1
+            };
+            if !self.fences.contains_key(&source) {
+                return source;
+            }
+        }
+    }
+
+    fn watch_release_fence(
+        &mut self,
+        state: &State,
+        output: Option<u64>,
+        fence: OwnedFd,
+        draw_started: Instant,
+        fence_created: Option<Instant>,
+        sampled: Vec<Rc<GpuContent>>,
+    ) {
+        let track_completion = output.is_some_and(|id| state.output_is_paced(id)) || crate::timing::is_active();
+        if sampled.is_empty() && !track_completion {
+            return;
+        }
+        if sync_file_ready(fence.as_fd()) {
+            crate::timing::record_gpu_fence_wait(fence_created);
+            for gpu in &sampled {
+                debug_assert!(Rc::strong_count(gpu) > 1);
+            }
+            return;
+        }
+        let source = self.alloc_fence_source();
+        if let Err(error) = state.watch(fence.as_fd(), source) {
+            log::warning!("could not watch GPU release fence: {error}");
+            let _ = wait_sync_file(fence.as_fd());
+            crate::timing::record_gpu_fence_wait(fence_created);
+            for gpu in &sampled {
+                debug_assert!(Rc::strong_count(gpu) > 1);
+            }
+            return;
+        }
+        self.fences.insert(
+            source,
+            FenceWait::Release {
+                output,
+                fence,
+                draw_started,
+                fence_created,
+                sampled,
+            },
+        );
+    }
+
+    fn apply_commit_success(
+        device: &Device,
+        monitor: &mut Monitor,
+        back: usize,
+        has_framebuffer: bool,
+        wrote_cursor: bool,
+        wanted_cursor: Option<CursorShown>,
+    ) {
+        if has_framebuffer {
+            monitor.front = back;
+        }
+        if let Some(retired) = monitor.retired.take() {
+            release(device, retired);
+        }
+        if let Some(plane) = &mut monitor.cursor {
+            if wrote_cursor {
+                plane.front = 1 - plane.front;
+            }
+            plane.showing = wanted_cursor;
+        }
+        monitor.needs_modeset = false;
+        monitor.flip_pending = true;
+    }
+
+    fn fence_ready(&mut self, state: &mut State, source: u64) {
+        let Some(wait) = self.fences.remove(&source) else {
+            return;
+        };
+        match wait {
+            FenceWait::Release {
+                output,
+                fence,
+                draw_started,
+                fence_created,
+                sampled,
+            } => {
+                state.unwatch(fence.as_fd());
+                drop(fence);
+                state.record_gpu_frame_finished(output, draw_started, fence_created);
+                state.release_gpu_content(sampled);
+            }
+            FenceWait::Commit(pending) => {
+                state.unwatch(pending.fence.as_fd());
+                drop(pending.fence);
+                state.record_gpu_frame_finished(Some(pending.output), pending.draw_started, pending.fence_created);
+                state.release_gpu_content(pending.sampled);
+                let Some(index) = self
+                    .monitors
+                    .iter()
+                    .position(|monitor| monitor.output == pending.output)
+                else {
+                    return;
+                };
+                self.monitors[index].pending_fence = None;
+                if !self.session.borrow().active {
+                    let monitor = &mut self.monitors[index];
+                    invalidate_gpu_damage(monitor);
+                    monitor.flip_pending = false;
+                    state.frame_cancelled(pending.output);
+                    return;
+                }
+                let commit_start = crate::timing::start();
+                match self.device.commit(&pending.changes, pending.modeset, false) {
+                    Ok(()) => {
+                        crate::timing::record_kms_commit(commit_start, true);
+                        let monitor = &mut self.monitors[index];
+                        if pending.refused_in_fence && monitor.in_fence_supported {
+                            monitor.in_fence_supported = false;
+                            log::info!(
+                                "{} refused IN_FENCE_FD; waiting on GPU fences in the event loop",
+                                monitor.name
+                            );
+                        }
+                        Self::apply_commit_success(
+                            &self.device,
+                            monitor,
+                            pending.back,
+                            true,
+                            pending.wrote_cursor,
+                            pending.wanted_cursor,
+                        );
+                    }
+                    Err(error) => {
+                        let monitor = &mut self.monitors[index];
+                        log::warning!("could not show a frame on {}: {error}", monitor.name);
+                        if error.kind() != io::ErrorKind::PermissionDenied && monitor.cursor.take().is_some() {
+                            log::warning!("the pointer is drawn with the frame on {}", monitor.name);
+                        }
+                        invalidate_gpu_damage(monitor);
+                        monitor.flip_pending = false;
+                        state.frame_cancelled(pending.output);
+                        state.queue_redraw(pending.output);
+                    }
+                }
+            }
+        }
+    }
+
     fn session_events(&mut self, state: &mut State) {
         let events = match self.session.borrow_mut().dispatch() {
             Ok(events) => events,
@@ -237,6 +451,14 @@ impl Tty {
                 self.input.remove_all();
                 for event in self.input.dispatch() {
                     self.handle_input(state, event);
+                }
+                let pending_fences: Vec<u64> = self
+                    .monitors
+                    .iter_mut()
+                    .filter_map(|monitor| monitor.pending_fence.take())
+                    .collect();
+                for source in pending_fences {
+                    cancel_pending_commit(&mut self.fences, state, source);
                 }
                 for monitor in &mut self.monitors {
                     monitor.needs_modeset = true;
@@ -280,101 +502,183 @@ impl Backend for Tty {
         if !self.session.borrow().active {
             return Drawn::Nothing;
         }
-        let Some(monitor) = self.monitors.iter_mut().find(|monitor| monitor.output == output) else {
+        let Some(index) = self.monitors.iter().position(|monitor| monitor.output == output) else {
             return Drawn::Nothing;
         };
-        if monitor.flip_pending {
+        if self.monitors[index].flip_pending {
             return Drawn::Nothing;
         }
-        let back = 1 - monitor.front;
-        // Put compositor pointers on the cursor plane to avoid frame redraws; composite client cursors in-frame.
+        let back = 1 - self.monitors[index].front;
         let pointer = state.pointer_image(output);
-        let on_plane: Option<Option<CursorShown>> = match (&monitor.cursor, pointer, &monitor.buffers) {
-            (Some(plane), PointerImage::Own { cursor, at }, Buffers::Gpu(_))
-                if cursor.image.width as u32 <= plane.size.0 && cursor.image.height as u32 <= plane.size.1 =>
-            {
-                Some(Some((cursor, at)))
+        let on_plane: Option<Option<CursorShown>> = {
+            let monitor = &self.monitors[index];
+            match (&monitor.cursor, pointer, &monitor.buffers) {
+                (Some(plane), PointerImage::Own { cursor, at }, Buffers::Gpu(_))
+                    if cursor.image.width as u32 <= plane.size.0 && cursor.image.height as u32 <= plane.size.1 =>
+                {
+                    Some(Some((cursor, at)))
+                }
+                (Some(_), PointerImage::None, Buffers::Gpu(_)) => Some(None),
+                _ => None,
             }
-            (Some(_), PointerImage::None, Buffers::Gpu(_)) => Some(None),
-            _ => None,
         };
-        let framebuffer = match &mut monitor.buffers {
-            Buffers::Dumb(buffers) => {
-                // Render GPU-only dma-bufs via the GPU when present alongside dumb buffers, then copy on CPU.
-                let image = match self.gpu.as_mut() {
-                    Some(gpu) => state
-                        .scene_with_cursor(output)
-                        .and_then(|scene| gpu.renderer.draw_to_image(state, &scene).ok()),
-                    None => state.render_output_with_cursor(output),
-                };
-                let Some(image) = image else {
-                    return Drawn::Nothing;
-                };
-                buffers[back].write(&image.pixels, image.width as u32);
-                Some(buffers[back].framebuffer)
-            }
-            Buffers::Gpu(buffers) => {
-                let scene = if on_plane.is_some() {
-                    state.scene(output)
-                } else {
-                    state.scene_with_cursor(output)
-                };
-                let (Some(scene), Some(gpu)) = (scene, self.gpu.as_mut()) else {
-                    return Drawn::Nothing;
-                };
-                if monitor.needs_modeset || monitor.damage.changes(state, &scene) {
-                    let buffer = &mut buffers[back];
-                    let age = match buffer.holds {
-                        Some(held) if !monitor.needs_modeset => (monitor.frames + 1 - held) as usize,
-                        _ => 0,
+        let draw_started = Instant::now();
+        let (framebuffer, mut fence, fence_created, mut sampled) = {
+            let monitor = &mut self.monitors[index];
+            match &mut monitor.buffers {
+                Buffers::Dumb(buffers) => {
+                    let image = match self.gpu.as_mut() {
+                        Some(gpu) => state
+                            .scene_with_cursor(output)
+                            .and_then(|scene| gpu.renderer.draw_to_image(state, &scene).ok()),
+                        None => state.render_output_with_cursor(output),
                     };
-                    let damage = monitor.damage.damage(state, &scene, age);
-                    gpu.renderer.draw_frame(state, &scene, &buffer.target, &damage);
-                    monitor.frames += 1;
-                    buffer.holds = Some(monitor.frames);
-                    Some(buffer.framebuffer)
-                } else {
-                    None
+                    let Some(image) = image else {
+                        return Drawn::Nothing;
+                    };
+                    buffers[back].write(&image.pixels, image.width as u32);
+                    (Some(buffers[back].framebuffer), None, None, Vec::new())
+                }
+                Buffers::Gpu(buffers) => {
+                    let scene = if on_plane.is_some() {
+                        state.scene(output)
+                    } else {
+                        state.scene_with_cursor(output)
+                    };
+                    let (Some(scene), Some(gpu)) = (scene, self.gpu.as_mut()) else {
+                        return Drawn::Nothing;
+                    };
+                    if monitor.needs_modeset || monitor.damage.changes(state, &scene) {
+                        let buffer = &mut buffers[back];
+                        let age = match buffer.holds {
+                            Some(held) if !monitor.needs_modeset => (monitor.frames + 1 - held) as usize,
+                            _ => 0,
+                        };
+                        let damage = monitor.damage.damage(state, &scene, age);
+                        let (mut fence, mut sampled) = gpu.renderer.draw_frame(state, &scene, &buffer.target, &damage);
+                        let fence_created = fence.as_ref().and_then(|_| crate::timing::start());
+                        if fence.as_ref().is_some_and(|fd| sync_file_ready(fd.as_fd())) {
+                            crate::timing::record_gpu_fence_wait(fence_created);
+                            fence = None;
+                            for gpu in &sampled {
+                                debug_assert!(Rc::strong_count(gpu) > 1);
+                            }
+                            sampled.clear();
+                        }
+                        monitor.frames += 1;
+                        buffer.holds = Some(monitor.frames);
+                        (Some(buffer.framebuffer), fence, fence_created, sampled)
+                    } else {
+                        (None, None, None, Vec::new())
+                    }
                 }
             }
         };
         let mut changes: Vec<Change> = Vec::new();
-        if let Some(framebuffer) = framebuffer {
-            changes.push((monitor.plane, monitor.props.plane_fb, u64::from(framebuffer)));
-        }
-        if monitor.needs_modeset {
-            let size = (u32::from(monitor.mode.hdisplay), u32::from(monitor.mode.vdisplay));
-            changes.extend(drm::modeset(monitor, size, monitor.mode_blob));
-        }
         let wanted = on_plane.flatten();
-        let crtc = monitor.crtc;
-        let mut wrote = false;
-        if let Some(plane) = &mut monitor.cursor
-            && !plane.shows(wanted.as_ref())
-        {
-            wrote = plane.changes(crtc, wanted.as_ref(), &mut changes);
-        }
+        let (plane, in_fence_prop, in_fence_supported, needs_modeset, wrote) = {
+            let monitor = &mut self.monitors[index];
+            if let Some(framebuffer) = framebuffer {
+                changes.push((monitor.plane, monitor.props.plane_fb, u64::from(framebuffer)));
+            }
+            if monitor.needs_modeset {
+                let size = (u32::from(monitor.mode.hdisplay), u32::from(monitor.mode.vdisplay));
+                changes.extend(drm::modeset(monitor, size, monitor.mode_blob));
+            }
+            let crtc = monitor.crtc;
+            let mut wrote = false;
+            if let Some(plane) = &mut monitor.cursor
+                && !plane.shows(wanted.as_ref())
+            {
+                wrote = plane.changes(crtc, wanted.as_ref(), &mut changes);
+            }
+            (
+                monitor.plane,
+                monitor.props.plane_in_fence_fd,
+                monitor.in_fence_supported,
+                monitor.needs_modeset,
+                wrote,
+            )
+        };
         if changes.is_empty() {
             return Drawn::Nothing;
         }
+        if let Some(fence_fd) = fence.take() {
+            let mut refused_in_fence = false;
+            if in_fence_supported && let Some(prop) = in_fence_prop {
+                changes.push((plane, prop, fence_fd.as_raw_fd() as u64));
+                let commit_start = crate::timing::start();
+                match self.device.commit(&changes, needs_modeset, false) {
+                    Ok(()) => {
+                        crate::timing::record_kms_commit(commit_start, true);
+                        Self::apply_commit_success(&self.device, &mut self.monitors[index], back, true, wrote, wanted);
+                        self.watch_release_fence(state, Some(output), fence_fd, draw_started, fence_created, sampled);
+                        return Drawn::Flip;
+                    }
+                    Err(error) if is_in_fence_refusal(&error) => {
+                        changes.pop();
+                        refused_in_fence = !needs_modeset;
+                    }
+                    Err(error) => {
+                        let monitor = &mut self.monitors[index];
+                        log::warning!("could not show a frame on {}: {error}", monitor.name);
+                        invalidate_gpu_damage(monitor);
+                        if error.kind() != io::ErrorKind::PermissionDenied && monitor.cursor.take().is_some() {
+                            log::warning!("the pointer is drawn with the frame on {}", monitor.name);
+                        }
+                        self.watch_release_fence(state, None, fence_fd, draw_started, fence_created, sampled);
+                        return Drawn::Nothing;
+                    }
+                }
+            }
+            let source = self.alloc_fence_source();
+            match state.watch(fence_fd.as_fd(), source) {
+                Ok(()) => {
+                    let monitor = &mut self.monitors[index];
+                    monitor.flip_pending = true;
+                    monitor.pending_fence = Some(source);
+                    self.fences.insert(
+                        source,
+                        FenceWait::Commit(PendingCommit {
+                            output,
+                            fence: fence_fd,
+                            draw_started,
+                            fence_created,
+                            changes,
+                            modeset: needs_modeset,
+                            refused_in_fence,
+                            back,
+                            wrote_cursor: wrote,
+                            wanted_cursor: wanted,
+                            sampled,
+                        }),
+                    );
+                    return Drawn::Flip;
+                }
+                Err(error) => {
+                    log::warning!("could not watch GPU fence on {}: {error}", self.monitors[index].name);
+                    let _ = wait_sync_file(fence_fd.as_fd());
+                    crate::timing::record_gpu_fence_wait(fence_created);
+                    drop(fence_fd);
+                    for gpu in &sampled {
+                        debug_assert!(Rc::strong_count(gpu) > 1);
+                    }
+                    sampled.clear();
+                }
+            }
+        }
         let commit_start = crate::timing::start();
-        match self.device.commit(&changes, monitor.needs_modeset, false) {
+        match self.device.commit(&changes, needs_modeset, false) {
             Ok(()) => {
                 crate::timing::record_kms_commit(commit_start, framebuffer.is_some());
-                if framebuffer.is_some() {
-                    monitor.front = back;
-                }
-                if let Some(retired) = monitor.retired.take() {
-                    release(&self.device, retired);
-                }
-                if let Some(plane) = &mut monitor.cursor {
-                    if wrote {
-                        plane.front = 1 - plane.front;
-                    }
-                    plane.showing = wanted;
-                }
-                monitor.needs_modeset = false;
-                monitor.flip_pending = true;
+                Self::apply_commit_success(
+                    &self.device,
+                    &mut self.monitors[index],
+                    back,
+                    framebuffer.is_some(),
+                    wrote,
+                    wanted,
+                );
                 if framebuffer.is_some() {
                     Drawn::Flip
                 } else {
@@ -382,8 +686,11 @@ impl Backend for Tty {
                 }
             }
             Err(error) => {
+                let monitor = &mut self.monitors[index];
                 log::warning!("could not show a frame on {}: {error}", monitor.name);
-                // Drop the cursor plane permanently on commit failure unless PermissionDenied indicates an inactive VT.
+                if framebuffer.is_some() {
+                    invalidate_gpu_damage(monitor);
+                }
                 if error.kind() != io::ErrorKind::PermissionDenied && monitor.cursor.take().is_some() {
                     log::warning!("the pointer is drawn with the frame on {}", monitor.name);
                 }
@@ -443,6 +750,11 @@ impl Backend for Tty {
                 monitor.name, wanted.2
             ));
         }
+        if let Some(source) = self.monitors[index].pending_fence.take() {
+            cancel_pending_commit(&mut self.fences, state, source);
+            self.monitors[index].flip_pending = false;
+            state.frame_cancelled(output);
+        }
         let monitor = &mut self.monitors[index];
         let old = std::mem::replace(&mut monitor.buffers, buffers);
         if let Some(older) = monitor.retired.replace(old) {
@@ -490,6 +802,9 @@ impl Backend for Tty {
                 let flips = self.device.read_flips().unwrap_or_default();
                 for flip in flips {
                     if let Some(monitor) = self.monitors.iter_mut().find(|monitor| monitor.crtc == flip.crtc) {
+                        if monitor.pending_fence.is_some() {
+                            continue;
+                        }
                         monitor.flip_pending = false;
                         let shown = crate::presentation::Shown::flip(flip.seconds, flip.microseconds, flip.sequence);
                         let pace = matches!(monitor.buffers, Buffers::Gpu(_));
@@ -528,11 +843,153 @@ impl Backend for Tty {
                     }
                 }
             }
+            source if source >= SOURCE_FENCE_BASE => self.fence_ready(state, source),
             _ => {}
         }
         // Drain seatd events buffered during synchronous requests because the socket is already empty and will not wake epoll.
         while self.session.borrow().has_queued() {
             self.session_events(state);
         }
+    }
+}
+
+fn invalidate_gpu_damage(monitor: &mut Monitor) {
+    monitor.damage = DamageTracker::default();
+    if let Buffers::Gpu(buffers) = &mut monitor.buffers {
+        for buffer in buffers {
+            buffer.holds = None;
+        }
+    }
+}
+
+fn is_in_fence_refusal(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported)
+        || error.raw_os_error() == Some(rustix::io::Errno::RANGE.raw_os_error())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+
+    use rustix::event::{EventfdFlags, eventfd};
+
+    use super::*;
+    use crate::{
+        client::Client,
+        identity::Identity,
+        model::{
+            shm::{Buffer, Source},
+            surface::Content,
+        },
+    };
+
+    #[test]
+    fn is_in_fence_refusal_classifies_driver_errors() {
+        assert!(is_in_fence_refusal(&io::Error::from_raw_os_error(
+            rustix::io::Errno::INVAL.raw_os_error()
+        )));
+        assert!(is_in_fence_refusal(&io::Error::from_raw_os_error(
+            rustix::io::Errno::OPNOTSUPP.raw_os_error()
+        )));
+        assert!(is_in_fence_refusal(&io::Error::from_raw_os_error(
+            rustix::io::Errno::RANGE.raw_os_error()
+        )));
+        assert!(!is_in_fence_refusal(&io::Error::from_raw_os_error(
+            rustix::io::Errno::ACCESS.raw_os_error()
+        )));
+        assert!(!is_in_fence_refusal(&io::Error::from_raw_os_error(
+            rustix::io::Errno::BUSY.raw_os_error()
+        )));
+    }
+
+    #[test]
+    fn cancel_pending_commit_preserves_unsignalled_sampled_buffers_and_releases_signalled_ones() {
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let texture = Rc::new(gles.upload(4, 4, &[0xff20_4080; 16]).unwrap());
+        let mut state = State::new().unwrap();
+        let (server, _peer) = UnixStream::pair().unwrap();
+        state.clients.insert(1, Client::new(1, server, Identity::App).unwrap());
+        let buf_id = state.next_resource();
+        state.buffers.insert(
+            buf_id,
+            Buffer::new(
+                1,
+                88,
+                Source::Gpu {
+                    texture,
+                    fourcc: fulcrum_sys::drm::FORMAT_XRGB8888,
+                    modifier: 0,
+                    capture_target: None,
+                    dmabuf_fds: Vec::new(),
+                },
+                0,
+                (4, 4),
+                16,
+                crate::image::format::XRGB8888,
+            ),
+        );
+        let Content::Gpu(gpu) = state.take_content(buf_id, None, &mut None).unwrap() else {
+            panic!("expected GPU content");
+        };
+
+        let mut fences: HashMap<u64, FenceWait> = HashMap::new();
+        cancel_pending_commit(&mut fences, &mut state, SOURCE_FENCE_BASE + 99);
+        assert!(fences.is_empty());
+
+        let fence = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).unwrap();
+        let trigger = fence.try_clone().unwrap();
+        let source = SOURCE_FENCE_BASE;
+        state.watch(fence.as_fd(), source).unwrap();
+        fences.insert(
+            source,
+            FenceWait::Commit(PendingCommit {
+                output: 1,
+                fence,
+                draw_started: Instant::now(),
+                fence_created: None,
+                changes: Vec::new(),
+                modeset: false,
+                refused_in_fence: false,
+                back: 0,
+                wrote_cursor: false,
+                wanted_cursor: None,
+                sampled: vec![gpu.clone()],
+            }),
+        );
+        state.let_go(Some(Content::Gpu(gpu)));
+        assert_eq!(state.buffers[&buf_id].held, 1);
+
+        cancel_pending_commit(&mut fences, &mut state, source);
+        assert!(matches!(
+            fences.get(&source),
+            Some(FenceWait::Release { output: None, .. })
+        ));
+        assert_eq!(state.buffers[&buf_id].held, 1);
+
+        let Some(FenceWait::Release { fence, sampled, .. }) = fences.remove(&source) else {
+            panic!("expected Release wait");
+        };
+        rustix::io::write(&trigger, &1u64.to_ne_bytes()).unwrap();
+        fences.insert(
+            source,
+            FenceWait::Commit(PendingCommit {
+                output: 1,
+                fence,
+                draw_started: Instant::now(),
+                fence_created: None,
+                changes: Vec::new(),
+                modeset: false,
+                refused_in_fence: false,
+                back: 0,
+                wrote_cursor: false,
+                wanted_cursor: None,
+                sampled,
+            }),
+        );
+        cancel_pending_commit(&mut fences, &mut state, source);
+        assert!(fences.is_empty());
+        assert_eq!(state.buffers[&buf_id].held, 0);
     }
 }

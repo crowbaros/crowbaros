@@ -246,17 +246,32 @@ impl State {
         let pending = std::mem::take(&mut self.surface_mut(id).pending);
         self.check_points(id, &pending)?;
         let held = self.surface_mut(id).cached.take();
-        let state = match held {
+        let (state, discarded) = match held {
             Some(held) => pending.over(held),
-            None => pending,
+            None => (pending, Vec::new()),
         };
+        if !discarded.is_empty()
+            && let Some(client_id) = self.surface(id).map(|surface| surface.client)
+        {
+            self.discard_feedback(client_id, discarded);
+        }
         if self.is_synchronized(id) {
             self.surface_mut(id).cached = Some(state);
             return Ok(true);
         }
+        self.apply_or_hold(id, state)
+    }
+
+    /// Holds a commit whose acquire point or implicit dma-buf fence is not
+    /// signalled yet, or applies it now. Returns `false` if it was held.
+    pub(super) fn apply_or_hold(&mut self, id: SurfaceId, state: Pending) -> Result<bool, ProtocolError> {
         match self.hold_commit(id, state)? {
-            Some(state) => {
-                self.apply(id, state)?;
+            Some((state, held_buffer)) => {
+                let result = self.apply(id, state);
+                if let Some(buffer) = held_buffer {
+                    self.finish_held_buffer(buffer);
+                }
+                result?;
                 Ok(true)
             }
             None => Ok(false),
@@ -347,7 +362,7 @@ impl State {
                             .as_ref()
                             .and_then(Content::image)
                             .is_some_and(|image| (image.width, image.height) == (width, height));
-                    let mut content = if can_reuse
+                    let content = if can_reuse
                         && let Some(Content::Copied(prev, prev_format)) = self.surface_mut(id).current.content.take()
                     {
                         let taken_bytes = prev.pixels.len() * 4;
@@ -355,13 +370,10 @@ impl State {
                             client.pixel_bytes = client.pixel_bytes.saturating_sub(taken_bytes);
                         }
                         let damage = damage_in_buffer(&surface_damage, &buffer_damage, scale, (width, height));
-                        self.take_content(buffer, Some((prev, prev_format, &damage)))?
+                        self.take_content(buffer, Some((prev, prev_format, &damage)), &mut release)?
                     } else {
-                        self.take_content(buffer, None)?
+                        self.take_content(buffer, None, &mut release)?
                     };
-                    if let Content::Gpu(gpu) = &mut content {
-                        gpu.release = release.take();
-                    }
                     Some(content)
                 }
                 None => None,
@@ -479,7 +491,7 @@ impl State {
                 }
             }
         }
-        State::signal_release(release);
+        crate::explicit_sync::signal_release(release);
         if !superseded.is_empty() {
             self.discard_feedback(feedback_client, superseded);
         }
@@ -505,7 +517,7 @@ impl State {
             if self.is_synchronized(child)
                 && let Some(held) = self.find_surface_mut(child).and_then(|child| child.cached.take())
             {
-                self.apply(child, held)?;
+                let _ = self.apply_or_hold(child, held)?;
             }
         }
         if before.0 && !after.0 {
@@ -523,16 +535,27 @@ impl State {
         Ok(())
     }
 
-    /// A held commit's acquire point was signalled: it is applied now.
+    /// A held commit's acquire point or implicit dma-buf fence was signalled:
+    /// it is applied now, ignoring stale readiness events for a replaced wait.
     pub(crate) fn release_held(&mut self, id: SurfaceId) {
+        if !self.held_commit_ready(id) {
+            return;
+        }
         let Some(held) = self.explicit_sync.held.remove(&id) else {
             return;
         };
         self.unwatch(held.event.as_fd());
         let Some(client) = self.surface(id).map(|surface| surface.client) else {
+            if let Some(buffer) = held.held_buffer {
+                self.finish_held_buffer(buffer);
+            }
             return;
         };
-        if let Err(error) = self.apply_commit(id, held.state)
+        let result = self.apply_commit(id, held.state);
+        if let Some(buffer) = held.held_buffer {
+            self.finish_held_buffer(buffer);
+        }
+        if let Err(error) = result
             && let Some(client) = self.client_mut(client)
         {
             client.post_error(error);

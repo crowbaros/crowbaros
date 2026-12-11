@@ -460,6 +460,23 @@ impl State {
             return Ok(None);
         }
         if let Some(texture) = self.import_on_gpu(&planes, width, height, fourcc, modifier) {
+            let offset = planes[0].offset;
+            let stride = planes[0].stride;
+            let mut seen_inodes: Vec<(u64, u64)> = Vec::new();
+            let mut dmabuf_fds: Vec<OwnedFd> = Vec::new();
+            for plane in planes {
+                if !fulcrum_sys::dmabuf::is_dmabuf(plane.fd.as_fd()) {
+                    continue;
+                }
+                if let Ok(stat) = rustix::fs::fstat(plane.fd.as_fd()) {
+                    let key = (stat.st_dev, stat.st_ino);
+                    if seen_inodes.contains(&key) {
+                        continue;
+                    }
+                    seen_inodes.push(key);
+                }
+                dmabuf_fds.push(plane.fd);
+            }
             return Ok(Some(Made {
                 buffer: self.next_resource(),
                 source: Source::Gpu {
@@ -467,9 +484,10 @@ impl State {
                     fourcc,
                     modifier,
                     capture_target: None,
+                    dmabuf_fds,
                 },
-                offset: planes[0].offset,
-                stride: planes[0].stride,
+                offset,
+                stride,
             }));
         }
         let readable = FORMATS.contains(&(fourcc, modifier))

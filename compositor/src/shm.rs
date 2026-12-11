@@ -7,9 +7,10 @@
 //! gets a protocol error, and the compositor goes on.
 //!
 //! A dma-buf the GPU imported is not copied: the surface shows it where it
-//! is, and the compositor releases it once other content replaces it.
+//! is, and the compositor releases it once neither any surface nor any
+//! in-flight GPU frame still holds it.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, rc::Rc};
 
 use fulcrum_sys::{gles::Target, shm::BufferFile};
 use fulcrum_wire::protocol::wayland::{wl_buffer, wl_shm, wl_shm_pool};
@@ -185,8 +186,21 @@ impl State {
         }
     }
 
-    /// The client destroyed a buffer, or the client is gone.
+    /// The client destroyed a buffer, or the client is gone. A buffer still
+    /// referenced by a held commit stays alive until that commit is applied
+    /// or discarded, while its protocol object is marked dead so no release
+    /// event is sent on the destroyed ID.
     pub(crate) fn forget_buffer(&mut self, buffer: BufferId) {
+        if let Some(state) = self.buffers.get_mut(&buffer) {
+            state.object_alive = false;
+            if state.pending_holds > 0 {
+                return;
+            }
+        }
+        self.remove_buffer_entry(buffer);
+    }
+
+    fn remove_buffer_entry(&mut self, buffer: BufferId) {
         if let Some(buffer) = self.buffers.remove(&buffer)
             && let Source::Pool(pool) = buffer.source
         {
@@ -194,6 +208,45 @@ impl State {
                 pool_state.buffers -= 1;
             }
             self.drop_pool_if_unused(pool);
+        }
+    }
+
+    pub(crate) fn retain_held_buffer(&mut self, buffer: BufferId) {
+        if let Some(state) = self.buffers.get_mut(&buffer) {
+            state.pending_holds += 1;
+        }
+    }
+
+    pub(crate) fn finish_held_buffer(&mut self, buffer: BufferId) {
+        let should_remove = if let Some(state) = self.buffers.get_mut(&buffer) {
+            state.pending_holds = state.pending_holds.saturating_sub(1);
+            !state.object_alive && state.pending_holds == 0
+        } else {
+            false
+        };
+        if should_remove {
+            self.remove_buffer_entry(buffer);
+        }
+    }
+
+    pub(crate) fn discard_held_buffer(&mut self, buffer: BufferId, release_if_unused: bool) {
+        let (should_remove, release_target) = if let Some(state) = self.buffers.get_mut(&buffer) {
+            state.pending_holds = state.pending_holds.saturating_sub(1);
+            let remove = !state.object_alive && state.pending_holds == 0;
+            let release = (release_if_unused && state.object_alive && state.held == 0 && state.pending_holds == 0)
+                .then_some((state.client, state.object));
+            (remove, release)
+        } else {
+            (false, None)
+        };
+        if let Some((client_id, object)) = release_target
+            && !self.any_surface_caches_buffer(buffer)
+            && let Some(client) = self.client_mut(client_id)
+        {
+            client.send(object, wl_buffer::Event::Release);
+        }
+        if should_remove {
+            self.remove_buffer_entry(buffer);
         }
     }
 
@@ -228,6 +281,7 @@ impl State {
         &mut self,
         buffer_id: BufferId,
         reuse: Option<(Image, u32, &[Rect])>,
+        release: &mut Option<crate::model::timeline::Point>,
     ) -> Result<Content, ProtocolError> {
         let Some(buffer) = self.buffers.get_mut(&buffer_id) else {
             return Err(ProtocolError {
@@ -236,7 +290,7 @@ impl State {
                 message: "committed buffer does not exist".into(),
             });
         };
-        let (client_id, object) = (buffer.client, buffer.object);
+        let (client_id, object, object_alive) = (buffer.client, buffer.object, buffer.object_alive);
         let (offset, width, height, stride, format) =
             (buffer.offset, buffer.width, buffer.height, buffer.stride, buffer.format);
         let file = match &mut buffer.source {
@@ -253,12 +307,12 @@ impl State {
             Source::Dmabuf { file } => file,
             Source::Gpu { texture, .. } => {
                 buffer.held += 1;
-                return Ok(Content::Gpu(GpuContent {
+                return Ok(Content::Gpu(Rc::new(GpuContent {
                     texture: texture.clone(),
                     size: (width, height),
                     buffer: buffer_id,
-                    release: None,
-                }));
+                    release: release.take(),
+                })));
             }
         };
         let copy_start = crate::timing::start();
@@ -317,29 +371,40 @@ impl State {
             }
         };
         crate::timing::record_shm_copy(copy_start);
-        if let Some(client) = self.client_mut(client_id) {
+        if object_alive && let Some(client) = self.client_mut(client_id) {
             client.send(object, wl_buffer::Event::Release);
         }
         Ok(Content::Copied(image, format))
     }
 
-    /// Content a surface no longer shows. A dma-buf it held is done with:
-    /// its release point is signalled, and the buffer is released once no
-    /// surface shows it.
     pub(crate) fn let_go(&mut self, content: Option<Content>) {
         let Some(Content::Gpu(gpu)) = content else {
             return;
         };
-        State::signal_release(gpu.release);
+        self.let_go_gpu(gpu);
+    }
+
+    pub(crate) fn let_go_gpu(&mut self, gpu: Rc<GpuContent>) {
+        let Ok(gpu) = Rc::try_unwrap(gpu) else {
+            return;
+        };
+        crate::explicit_sync::signal_release(gpu.release);
         let Some(buffer) = self.buffers.get_mut(&gpu.buffer) else {
             return;
         };
         buffer.held = buffer.held.saturating_sub(1);
-        let (held, client_id, object) = (buffer.held, buffer.client, buffer.object);
+        let (held, object_alive, client_id, object) = (buffer.held, buffer.object_alive, buffer.client, buffer.object);
         if held == 0
+            && object_alive
             && let Some(client) = self.client_mut(client_id)
         {
             client.send(object, wl_buffer::Event::Release);
+        }
+    }
+
+    pub(crate) fn release_gpu_content(&mut self, sampled: Vec<Rc<GpuContent>>) {
+        for gpu in sampled {
+            self.let_go_gpu(gpu);
         }
     }
 
@@ -402,6 +467,7 @@ impl State {
             fourcc,
             modifier,
             capture_target,
+            ..
         } = &mut buffer.source
         else {
             return Err("capture buffer is not a GPU dma-buf");
@@ -684,7 +750,11 @@ mod tests {
         prev.pixels.fill(0x80aa_bbcc);
 
         let Content::Copied(partial, fmt) = state
-            .take_content(buffer_b, Some((prev, format::XRGB8888, &[Rect::new(10, 20, 10, 10)])))
+            .take_content(
+                buffer_b,
+                Some((prev, format::XRGB8888, &[Rect::new(10, 20, 10, 10)])),
+                &mut None,
+            )
             .unwrap()
         else {
             panic!("expected copied image");
@@ -700,6 +770,7 @@ mod tests {
             .take_content(
                 buffer_b,
                 Some((prev_band, format::XRGB8888, &[Rect::new(0, 20, 100, 15)])),
+                &mut None,
             )
             .unwrap()
         else {
@@ -716,6 +787,7 @@ mod tests {
             .take_content(
                 buffer_b,
                 Some((prev_argb, format::ARGB8888, &[Rect::new(10, 20, 10, 10)])),
+                &mut None,
             )
             .unwrap()
         else {
@@ -724,7 +796,11 @@ mod tests {
         assert!(switched.pixels.iter().all(|&p| p == 0xff11_2233));
 
         let Content::Copied(whole, _) = state
-            .take_content(buffer_b, Some((partial, format::XRGB8888, &[Rect::new(0, 0, 100, 51)])))
+            .take_content(
+                buffer_b,
+                Some((partial, format::XRGB8888, &[Rect::new(0, 0, 100, 51)])),
+                &mut None,
+            )
             .unwrap()
         else {
             panic!("expected copied image");
@@ -741,6 +817,7 @@ mod tests {
                     format::XRGB8888,
                     &[Rect::new(0, 0, 1, 100), Rect::new(10, 0, 1, 100)],
                 )),
+                &mut None,
             )
             .unwrap()
         else {
@@ -773,7 +850,7 @@ mod tests {
         for (width, height) in [(1280, 960), (2560, 1440), (3840, 2160)] {
             let buffer = memfd_buffer(&mut state, width, height, 0x0022_3344, format::XRGB8888);
             let whole_fresh = measure(|| {
-                let content = state.take_content(buffer, None).unwrap();
+                let content = state.take_content(buffer, None, &mut None).unwrap();
                 std::hint::black_box(content);
             });
             let mut held = Some(Image::new(width, height));
@@ -783,6 +860,7 @@ mod tests {
                     .take_content(
                         buffer,
                         Some((prev, format::XRGB8888, &[Rect::new(0, 0, width, height)])),
+                        &mut None,
                     )
                     .unwrap()
                 else {
@@ -793,7 +871,11 @@ mod tests {
             let caret = measure(|| {
                 let prev = held.take().unwrap();
                 let Content::Copied(next, _) = state
-                    .take_content(buffer, Some((prev, format::XRGB8888, &[Rect::new(100, 100, 2, 40)])))
+                    .take_content(
+                        buffer,
+                        Some((prev, format::XRGB8888, &[Rect::new(100, 100, 2, 40)])),
+                        &mut None,
+                    )
                     .unwrap()
                 else {
                     unreachable!()
@@ -803,7 +885,11 @@ mod tests {
             let line = measure(|| {
                 let prev = held.take().unwrap();
                 let Content::Copied(next, _) = state
-                    .take_content(buffer, Some((prev, format::XRGB8888, &[Rect::new(0, 100, width, 24)])))
+                    .take_content(
+                        buffer,
+                        Some((prev, format::XRGB8888, &[Rect::new(0, 100, width, 24)])),
+                        &mut None,
+                    )
                     .unwrap()
                 else {
                     unreachable!()
@@ -816,6 +902,7 @@ mod tests {
                     .take_content(
                         buffer,
                         Some((prev, format::XRGB8888, &[Rect::new(0, 0, width, height / 10)])),
+                        &mut None,
                     )
                     .unwrap()
                 else {
@@ -846,6 +933,102 @@ mod tests {
                     whole_fresh.0.as_secs_f64() * 1e3,
                 );
             }
+        }
+    }
+
+    #[test]
+    fn deferred_gpu_buffer_release_waits_for_last_sampling_frame() {
+        use std::os::{fd::AsFd, unix::net::UnixStream};
+
+        use fulcrum_sys::syncobj::{self, Timeline};
+        use fulcrum_wire::socket::Connection;
+
+        use crate::{client::Client, identity::Identity, model::timeline::Point};
+
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let texture = Rc::new(gles.upload(4, 4, &[0xff20_4080; 16]).unwrap());
+
+        let mut state = State::new().unwrap();
+        let (server, peer) = UnixStream::pair().unwrap();
+        state.clients.insert(1, Client::new(1, server, Identity::App).unwrap());
+        let mut peer = Connection::new(peer).unwrap();
+
+        let buffer_id = state.next_resource();
+        let wl_buffer_obj = 42u32;
+        state.buffers.insert(
+            buffer_id,
+            Buffer::new(
+                1,
+                wl_buffer_obj,
+                Source::Gpu {
+                    texture,
+                    fourcc: fulcrum_sys::drm::FORMAT_XRGB8888,
+                    modifier: 0,
+                    capture_target: None,
+                    dmabuf_fds: Vec::new(),
+                },
+                0,
+                (4, 4),
+                16,
+                format::XRGB8888,
+            ),
+        );
+
+        let timeline_handle = std::fs::read_dir("/dev/dri")
+            .ok()
+            .and_then(|entries| {
+                entries
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .find(|p| p.to_string_lossy().contains("renderD"))
+            })
+            .and_then(|path| std::fs::OpenOptions::new().read(true).write(true).open(path).ok())
+            .map(|file| Rc::new(std::os::fd::OwnedFd::from(file)))
+            .filter(|node| syncobj::supported(node.as_fd()))
+            .map(|node| {
+                let exported = syncobj::create_exported(node.as_fd()).unwrap();
+                Rc::new(Timeline::import(&node, exported.as_fd()).unwrap())
+            });
+
+        let mut release = timeline_handle.as_ref().map(|timeline| Point {
+            timeline: timeline.clone(),
+            point: 7,
+        });
+        let content = state.take_content(buffer_id, None, &mut release).unwrap();
+        assert!(release.is_none());
+        let Content::Gpu(surface_ref) = content else {
+            panic!("expected GPU content");
+        };
+        let frame1_ref = surface_ref.clone();
+        let frame2_ref = surface_ref.clone();
+        assert_eq!(state.buffers[&buffer_id].held, 1);
+
+        state.let_go(Some(Content::Gpu(surface_ref)));
+        let _ = state.flush_clients();
+        assert_eq!(state.buffers[&buffer_id].held, 1);
+        assert_eq!(peer.fill().unwrap(), 0);
+        if let Some(timeline) = &timeline_handle {
+            assert_eq!(timeline.signalled().unwrap(), 0);
+        }
+
+        state.release_gpu_content(vec![frame1_ref]);
+        let _ = state.flush_clients();
+        assert_eq!(state.buffers[&buffer_id].held, 1);
+        assert_eq!(peer.fill().unwrap(), 0);
+        if let Some(timeline) = &timeline_handle {
+            assert_eq!(timeline.signalled().unwrap(), 0);
+        }
+
+        state.release_gpu_content(vec![frame2_ref]);
+        let _ = state.flush_clients();
+        assert_eq!(state.buffers[&buffer_id].held, 0);
+        assert!(peer.fill().unwrap() > 0);
+        let msg = peer.next_message().unwrap().expect("wl_buffer.release event");
+        assert_eq!(msg.header.object, wl_buffer_obj);
+        assert_eq!(msg.header.opcode, 0);
+        if let Some(timeline) = &timeline_handle {
+            assert_eq!(timeline.signalled().unwrap(), 7);
         }
     }
 }

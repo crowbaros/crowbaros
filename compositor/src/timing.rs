@@ -25,10 +25,11 @@ enum MetricKind {
     FlipInterval = 7,
     ShmCommitCopy = 8,
     InputToFlush = 9,
+    GpuFenceWait = 10,
 }
 
 impl MetricKind {
-    const COUNT: usize = 10;
+    const COUNT: usize = 11;
 
     const ALL: [MetricKind; Self::COUNT] = [
         Self::TurnBusy,
@@ -41,6 +42,7 @@ impl MetricKind {
         Self::FlipInterval,
         Self::ShmCommitCopy,
         Self::InputToFlush,
+        Self::GpuFenceWait,
     ];
 
     fn name(self) -> &'static str {
@@ -55,6 +57,7 @@ impl MetricKind {
             Self::FlipInterval => "flip_interval",
             Self::ShmCommitCopy => "shm_commit_copy",
             Self::InputToFlush => "input_to_flush",
+            Self::GpuFenceWait => "gpu_fence_wait",
         }
     }
 }
@@ -198,6 +201,10 @@ pub(crate) fn start() -> Option<Instant> {
     active().then(Instant::now)
 }
 
+pub(crate) fn is_active() -> bool {
+    active()
+}
+
 pub(crate) fn begin_turn() -> Option<Instant> {
     if !active() {
         return None;
@@ -268,6 +275,10 @@ pub(crate) fn record_gpu_draw(started: Option<Instant>) {
 
 pub(crate) fn record_gl_finish(started: Option<Instant>) {
     record_span(MetricKind::GlFinish, started);
+}
+
+pub(crate) fn record_gpu_fence_wait(started: Option<Instant>) {
+    record_span(MetricKind::GpuFenceWait, started);
 }
 
 pub(crate) fn record_kms_commit(started: Option<Instant>, is_frame: bool) {

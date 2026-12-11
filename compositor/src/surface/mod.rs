@@ -46,7 +46,9 @@ impl Pending {
     }
 
     /// Newer state over older, as when a held commit is followed by another.
-    pub(crate) fn over(self, mut older: Pending) -> Pending {
+    /// Returns the merged state and any `wp_presentation` feedback objects
+    /// superseded by a new buffer attachment.
+    pub(crate) fn over(self, mut older: Pending) -> (Pending, Vec<u32>) {
         let older_whole_attach =
             matches!(older.buffer, Some(Some(_))) && older.damage.is_empty() && older.damage_buffer.is_empty();
         let self_whole_attach =
@@ -67,9 +69,15 @@ impl Pending {
         let invalidate_whole = reattached_after_detach
             || ((older_whole_attach || self_whole_attach) && has_any_damage)
             || (has_any_damage && mapping_changed);
-        if self.buffer.is_some() {
+        let discarded_presentation = if self.buffer.is_some() {
             older.buffer = self.buffer;
-        }
+            crate::explicit_sync::signal_release(older.release.take());
+            older.acquire = None;
+            std::mem::replace(&mut older.presentation, self.presentation)
+        } else {
+            older.presentation.extend(self.presentation);
+            Vec::new()
+        };
         if let Some((dx, dy)) = self.offset {
             let (x, y) = older.offset.unwrap_or_default();
             older.offset = Some((x.saturating_add(dx), y.saturating_add(dy)));
@@ -86,10 +94,8 @@ impl Pending {
             }
         }
         older.frames.extend(self.frames);
-        older.presentation.extend(self.presentation);
-        // Signal the unshown older commit's release point immediately when a newer release replaces it.
         if self.release.is_some() {
-            State::signal_release(older.release.take());
+            crate::explicit_sync::signal_release(older.release.take());
         }
         older.acquire = self.acquire.or(older.acquire);
         older.release = self.release.or(older.release);
@@ -103,7 +109,7 @@ impl Pending {
         older.scale = self.scale.or(older.scale);
         older.source = self.source.or(older.source);
         older.destination = self.destination.or(older.destination);
-        older
+        (older, discarded_presentation)
     }
 
     fn damage(&mut self, rect: Rect, in_buffer: bool) {
@@ -207,7 +213,8 @@ mod tests {
             older.damage(Rect::new(i, 0, 1, 1), true);
             newer.damage(Rect::new(i, 1, 1, 1), true);
         }
-        let merged = newer.over(older);
+        let (merged, discarded) = newer.over(older);
+        assert!(discarded.is_empty());
         assert!(merged.damage_buffer.len() <= MAX_DAMAGE);
         assert!(merged.damage_buffer.iter().any(|r| r.contains(0, 0)));
         assert!(
