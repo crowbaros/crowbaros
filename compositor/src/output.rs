@@ -141,6 +141,14 @@ impl State {
         });
     }
 
+    /// Takes the modes an output's monitor offers now: width, height, and
+    /// refresh in millihertz.
+    pub fn set_output_modes(&mut self, number: u64, modes: Vec<(i32, i32, i32)>) {
+        if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) {
+            output.modes = modes;
+        }
+    }
+
     /// Names the monitor an output shows on, the modes it can show, and its
     /// physical size in millimetres, where (0, 0) is none reported. It gives
     /// the output the scale and place the layout keeps for the monitor, and

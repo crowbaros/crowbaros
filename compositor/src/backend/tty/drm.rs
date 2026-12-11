@@ -283,7 +283,12 @@ impl Tty {
         }
         let planes = self.device.planes().unwrap_or_default();
         for connector in connected {
-            if self.monitors.iter().any(|monitor| monitor.connector == connector.id) {
+            if let Some(index) = self
+                .monitors
+                .iter()
+                .position(|monitor| monitor.connector == connector.id)
+            {
+                self.follow_modes(state, index, &connector);
                 continue;
             }
             let used: Vec<u32> = self.monitors.iter().map(|monitor| monitor.crtc).collect();
@@ -328,24 +333,43 @@ impl Tty {
                             .is_ok_and(|props| props.iter().any(|(name, _, value)| name == "type" && *value == 2))
                 })
                 .map(|plane| plane.id);
-            let identity = self
-                .device
-                .edid(connector.id)
-                .and_then(|edid| crate::edid::identity(&edid))
-                .unwrap_or_else(|| connector.name());
-            let saved = state.saved_mode(&identity).and_then(|(width, height, refresh)| {
-                connector.modes.iter().find(|mode| {
-                    (i32::from(mode.hdisplay), i32::from(mode.vdisplay)) == (width, height)
-                        && (refresh == 0 || mode.refresh_millihertz() == refresh)
-                })
-            });
-            let mode = *saved
-                .or_else(|| connector.modes.iter().find(|mode| mode.preferred()))
-                .unwrap_or(&connector.modes[0]);
+            let identity = self.identity(&connector);
+            let Some(mode) = pick_mode(&connector.modes, state.saved_mode(&identity)) else {
+                continue;
+            };
             match self.light(state, &connector, crtc, (plane.id, cursor), mode, &identity) {
                 Ok(monitor) => self.monitors.push(monitor),
                 Err(error) => log::warning!("could not light {}: {error}", connector.name()),
             }
+        }
+    }
+
+    fn identity(&self, connector: &fulcrum_sys::drm::Connector) -> String {
+        self.device
+            .edid(connector.id)
+            .and_then(|edid| crate::edid::identity(&edid))
+            .unwrap_or_else(|| connector.name())
+    }
+
+    /// Takes the modes a lit monitor offers now. Where they changed, as when
+    /// the window a virtual machine shows its display in is resized, the
+    /// monitor shows the mode `pick_mode` picks from them.
+    fn follow_modes(&mut self, state: &mut State, index: usize, connector: &fulcrum_sys::drm::Connector) {
+        if self.monitors[index].modes == connector.modes {
+            return;
+        }
+        let identity = self.identity(connector);
+        let monitor = &mut self.monitors[index];
+        monitor.modes.clone_from(&connector.modes);
+        let (output, current) = (monitor.output, monitor.mode);
+        state.set_output_modes(output, connector.modes.iter().map(mode_triple).collect());
+        let Some(mode) = pick_mode(&connector.modes, state.saved_mode(&identity)) else {
+            return;
+        };
+        if mode != current
+            && let Err(error) = crate::state::Backend::set_mode(self, state, output, mode_triple(&mode))
+        {
+            log::warning!("could not show {} in its new mode: {error}", connector.name());
         }
     }
 
@@ -409,17 +433,7 @@ impl Tty {
         let name = connector.name();
         let refresh = mode.refresh_millihertz();
         let output = state.add_output(&name, (width as i32, height as i32), refresh);
-        let modes = connector
-            .modes
-            .iter()
-            .map(|mode| {
-                (
-                    i32::from(mode.hdisplay),
-                    i32::from(mode.vdisplay),
-                    mode.refresh_millihertz(),
-                )
-            })
-            .collect();
+        let modes = connector.modes.iter().map(mode_triple).collect();
         state.identify_output(output, identity, modes, connector.mm_size);
         let pointer = if cursor.is_some() { "cursor-plane" } else { "frame" };
         log::info!("output connected name={name} size={width}x{height} refresh={refresh} pointer={pointer}");
@@ -487,5 +501,62 @@ impl Tty {
         if let Err(error) = self.device.commit(&changes, true, false) {
             log::warning!("could not turn {} off: {error}", monitor.name);
         }
+    }
+}
+
+/// A mode's width, height, and refresh in millihertz.
+fn mode_triple(mode: &ModeInfo) -> (i32, i32, i32) {
+    (
+        i32::from(mode.hdisplay),
+        i32::from(mode.vdisplay),
+        mode.refresh_millihertz(),
+    )
+}
+
+/// The mode a monitor shows: the one saved for it, where it offers that
+/// (a saved refresh of 0 takes any), else the one it prefers, else its
+/// first.
+fn pick_mode(modes: &[ModeInfo], saved: Option<(i32, i32, i32)>) -> Option<ModeInfo> {
+    let saved = saved.and_then(|(width, height, refresh)| {
+        modes.iter().find(|mode| {
+            let (w, h, r) = mode_triple(mode);
+            (w, h) == (width, height) && (refresh == 0 || r == refresh)
+        })
+    });
+    saved
+        .or_else(|| modes.iter().find(|mode| mode.preferred()))
+        .or_else(|| modes.first())
+        .copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mode(width: u16, height: u16, vrefresh: u32, preferred: bool) -> ModeInfo {
+        ModeInfo {
+            hdisplay: width,
+            vdisplay: height,
+            vrefresh,
+            kind: if preferred { 1 << 3 } else { 0 },
+            ..ModeInfo::default()
+        }
+    }
+
+    #[test]
+    fn a_monitor_shows_its_saved_mode_where_it_offers_it() {
+        let modes = [mode(1920, 1080, 60, true), mode(1280, 720, 60, false)];
+        assert_eq!(pick_mode(&modes, Some((1280, 720, 60_000))), Some(modes[1]));
+        assert_eq!(pick_mode(&modes, Some((1280, 720, 0))), Some(modes[1]));
+        assert_eq!(pick_mode(&modes, Some((1280, 720, 75_000))), Some(modes[0]));
+        assert_eq!(pick_mode(&modes, Some((800, 600, 0))), Some(modes[0]));
+    }
+
+    #[test]
+    fn a_monitor_with_no_saved_mode_shows_the_one_it_prefers_or_else_its_first() {
+        let modes = [mode(1280, 720, 60, false), mode(1920, 1080, 60, true)];
+        assert_eq!(pick_mode(&modes, None), Some(modes[1]));
+        assert_eq!(pick_mode(&modes[..1], None), Some(modes[0]));
+        assert_eq!(pick_mode(&[], None), None);
     }
 }
