@@ -382,7 +382,8 @@ class AppsRun(unittest.TestCase):
             group = grp.getgrgid(os.getgid()).gr_name
             tool(tools, 'getent', '[ "$1 $2" = "passwd 1003" ] && echo "jim:x:1003:1003::/home/jim:/bin/bash"\n')
             tool(tools, 'id', f'case "$1" in -gn) echo {group} ;; -Gn) echo {group} ;; esac\n')
-            tool(tools, 'chpst', f'stat -L -c "%a %g" {root}/crowbar-apps-output > {root}/seen\n')
+            tool(tools, 'chpst', f'seen=$(stat -L -c "%a %g" {root}/crowbar-apps-output)\n'
+                                 f'echo "$seen" > {root}/seen\n')
             run = (HERE / 'desktop/apps-run').read_text().replace('/run/', f'{root}/')
             read, write = os.pipe()
             try:
