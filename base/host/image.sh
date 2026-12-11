@@ -41,7 +41,7 @@ test -f "$R/boot/initramfs-$KVER.img" || { echo "no initramfs for kernel $KVER" 
 
 echo "$HOSTNAME" > "$R/etc/hostname"
 cat > "$R/etc/fstab" <<FSTAB
-LABEL=$ROOT_LABEL	/	btrfs	rw,relatime	0 0
+LABEL=$ROOT_LABEL	/	btrfs	rw,noatime	0 0
 tmpfs	/tmp	tmpfs	defaults,nosuid,nodev	0 0
 FSTAB
 SV="$R/etc/runit/runsvdir/default"

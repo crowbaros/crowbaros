@@ -6,7 +6,7 @@ install -d -m 700 /run/crowbar-storage
 mkdir -p "$top"
 source=$(findmnt -n -o SOURCE --target /)
 device=${source%%\[*}
-mountpoint -q "$top" || mount -t btrfs -o subvolid=5 "$device" "$top"
+mountpoint -q "$top" || mount -t btrfs -o subvolid=5,noatime "$device" "$top"
 store="$top/.crowbar-store"
 seed="$top/.crowbar-factory-home.tar"
 if [ -f "$seed" ]; then
