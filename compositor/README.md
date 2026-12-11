@@ -76,9 +76,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   workspace, centred over its parent, inside the usable area, and stays
   above it: raising a window raises its dialogs with it, and raising a
   dialog raises the windows it belongs to beneath it. Moving a dialog or its
-  parent to another workspace moves them together, except the shell's
-  windows, and into an Agent's workspace only what belongs to its thread,
-  with the pickers over it. A dialog takes the
+  parent to another workspace moves them together, except that a window of
+  the shell's stays unless it is the one moved, and into an Agent's
+  workspace only what belongs to its thread goes, with the pickers over it. A dialog takes the
   keyboard only if its parent has it. A parent that is not mapped is no
   parent. When a parent unmaps, its dialogs take its own parent, or none,
   and it does not get them back when it maps again.

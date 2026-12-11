@@ -610,11 +610,16 @@ impl State {
         let Some(at) = self.windows.iter().position(|window| window.surface == root) else {
             return;
         };
+        let rank: std::collections::HashMap<SurfaceId, usize> = lineage
+            .iter()
+            .enumerate()
+            .map(|(from_surface, member)| (*member, lineage.len() - from_surface))
+            .collect();
         let depth = |state: &Self, window: SurfaceId| {
             state
                 .lineage(window)
-                .find_map(|ancestor| lineage.iter().position(|member| *member == ancestor))
-                .map_or(0, |from_surface| lineage.len() - from_surface)
+                .find_map(|ancestor| rank.get(&ancestor).copied())
+                .unwrap_or(0)
         };
         let before: Vec<SurfaceId> = self.windows[at..].iter().map(|window| window.surface).collect();
         let keys: Vec<usize> = before.iter().map(|window| depth(self, *window)).collect();
