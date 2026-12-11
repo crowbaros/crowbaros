@@ -188,6 +188,7 @@ service leaves one new compositor running, that `seatd`, the compositor, the
 shell, the launcher, the unlock helper, Lever, and PipeWire then stay up and the shell's
 service runs the shell, that PipeWire and WirePlumber answer `wpctl status` as the person,
 that PipeWire and `pipewire-pulse` each run a thread at realtime priority with no RTKit,
+that restarting PipeWire's service leaves one new `pipewire-pulse` and one WirePlumber,
 that `org.bluez` answers on system D-Bus, that `mpv` links cleanly and handles default video and audio MIME types, that the compositor answers the unlock helper's
 `lock`, that Lever answers version 1 and `status` on its surface and person
 sockets for the shell and the person alone, runs as the person in the
@@ -370,6 +371,10 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   shell as the person gets the address from `/etc/profile.d/crowbar-session.sh`,
   and a command over SSH as the person from sshd, so a console and SSH reach the
   same bus. PipeWire waits briefly for the bus and gets its address too.
+  PipeWire starts WirePlumber and `pipewire-pulse`, which runit does not
+  stop with it, so when PipeWire stops its service's finish script stops the
+  person's processes left in the service's session and waits for them
+  ([`desktop/pipewire-finish`](desktop/pipewire-finish)).
 - Beside the session bus, the launcher keeps the person's accessibility bus
   running:
   AT-SPI's `at-spi-bus-launcher`, from `at-spi2-core`, which takes

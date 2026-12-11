@@ -2799,6 +2799,78 @@ class ZramSwap(unittest.TestCase):
             good.replace(memory, '/swapfile  file\t1000\t0\t-2\n' + memory)))
 
 
+class PipeWireStopsWhatItStarted(unittest.TestCase):
+    """When PipeWire stops, its service's finish script stops what PipeWire
+    left in the service's runit session, the person's pipewire-pulse and
+    WirePlumber, and waits for them before the service starts again."""
+    FINISH = rootfs.HERE / 'desktop/pipewire-finish'
+    NAME = 'restarting PipeWire leaves one pipewire-pulse and one WirePlumber, both new'
+
+    def finish(self, lingering):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bin_dir = tmp / 'bin'
+        bin_dir.mkdir()
+        record = tmp / 'calls'
+        count = tmp / 'count'
+        count.write_text('0\n')
+        log = f'printf "%s\\n" "$(basename "$0") $*" >> {shlex.quote(str(record))}'
+        stubs = {
+            'pkill': f'{log}\n[ {lingering} -gt 0 ]',
+            'pgrep': (f'{log}\nn=$(($(cat {shlex.quote(str(count))}) + 1)); '
+                      f'echo "$n" > {shlex.quote(str(count))}; [ "$n" -lt {lingering} ]'),
+            'sleep': 'true',
+        }
+        for name, body in stubs.items():
+            stub = bin_dir / name
+            stub.write_text(f'#!/bin/sh\n{body}\n')
+            stub.chmod(0o755)
+        run = subprocess.run(['/bin/sh', str(self.FINISH)], env={'PATH': f'{bin_dir}:/usr/bin:/bin'},
+                             text=True, capture_output=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        return record.read_text().splitlines() if record.exists() else []
+
+    def test_nothing_left_means_nothing_to_wait_for(self):
+        self.assertEqual(self.finish(0), ['pkill -TERM -u 1003 -s 0'])
+
+    def test_it_stops_the_persons_processes_in_its_session_and_waits_for_them(self):
+        calls = self.finish(3)
+        self.assertEqual(calls[0], 'pkill -TERM -u 1003 -s 0')
+        self.assertEqual(calls[1:], ['pgrep -u 1003 -s 0'] * 3)
+
+    def test_what_outlasts_the_wait_is_killed(self):
+        calls = self.finish(99)
+        self.assertEqual(calls[0], 'pkill -TERM -u 1003 -s 0')
+        self.assertEqual(calls[1:-1], ['pgrep -u 1003 -s 0'] * 10)
+        self.assertEqual(calls[-1], 'pkill -KILL -u 1003 -s 0')
+
+    def test_the_image_installs_it_as_the_services_finish(self):
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('install -m 755 "$DESKTOP/pipewire-finish" "$R/etc/sv/crowbar-pipewire/finish"',
+                      image_sh)
+        self.assertIn(f'PERSON_UID={image.PERSON_UID}\n', self.FINISH.read_text())
+        self.assertEqual(subprocess.run(['sh', '-n', str(self.FINISH)]).returncode, 0)
+
+    GOOD = 'before 760\npulse 801 95\nwireplumber 1\n'
+
+    def test_the_check_wants_one_new_pulse_under_the_raised_limit_and_one_wireplumber(self):
+        check = boot_checks.pipewire_restart_leaves_one_of_each
+        self.assertTrue(check(self.GOOD))
+        for out in (self.GOOD.replace('pulse 801', 'pulse 760'),
+                    self.GOOD + 'pulse 760 0\n',
+                    self.GOOD.replace('801 95', '801 0'),
+                    self.GOOD.replace('wireplumber 1', 'wireplumber 2'),
+                    self.GOOD.replace('before 760', 'before '),
+                    ''):
+            with self.subTest(out=out):
+                self.assertFalse(check(out))
+
+    def test_the_check_runs_after_the_realtime_check_and_its_shell_parses(self):
+        names = [name for name, *_ in boot_checks.CHECKS]
+        self.assertEqual(names.index(self.NAME),
+                         names.index('PipeWire takes realtime priority without RTKit') + 1)
+        command = dict((name, command) for name, command, *_ in boot_checks.CHECKS)[self.NAME]
+        self.assertEqual(subprocess.run(['sh', '-n', '-c', command]).returncode, 0)
+
 class ImageScriptCheck(unittest.TestCase):
     def test_image_script_unsets_host_tmpdir_before_chroot_grub(self):
         script = (Path(__file__).resolve().parent / 'host/image.sh').read_text()
