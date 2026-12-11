@@ -40,9 +40,8 @@
 //!   until the app reads them, and the eventfd a commit waits on for its
 //!   acquire point. Each is made only while more than the reserve is left.
 //!   An app that asks for a keymap or a table past it is refused. A commit
-//!   that cannot wait is applied at once, as where the kernel has no
-//!   eventfd to give, and one in a held commit's place takes its eventfd's
-//!   place.
+//!   whose wait would take the reserve is applied at once, and one in a
+//!   held commit's place takes its eventfd's place.
 //!
 //! A timeline takes none: every timeline shares the compositor's one
 //! descriptor of the DRM device. The compositor keeps no descriptor of a
