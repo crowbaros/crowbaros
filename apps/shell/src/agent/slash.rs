@@ -903,10 +903,8 @@ pub(crate) fn resolve(text: &str, state: &AgentState) -> Resolve {
     }
 }
 
-/// Whether `draft` is a `/model <arg>` whose argument matches at least one
-/// Model row **exactly** (either a unique exact match that should take priority
-/// over a highlighted prefix row, or an ambiguous multi-harness exact match
-/// that must refuse until navigated).
+/// Whether `draft` is `/model <arg>` and `<arg>` names at least one Model row
+/// exactly.
 pub(crate) fn has_exact_model_match(draft: &str, state: &AgentState) -> bool {
     let Typed::Command { name, arg } = typed(draft) else {
         return false;

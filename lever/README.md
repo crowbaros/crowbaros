@@ -1004,7 +1004,7 @@ ACP today:
   `read_thread` and `list_threads` let the Model read thread history from
   Lever's SQLite record (same-thread by default, or any thread by `thread_id`,
   in `messages` or `activity` view with `before_turn`/`after_turn`/`limit`
-  pagination and `text_offset`/`max_chars` slicing, capped at 16 KiB per
+  pagination and `text_offset`/`max_chars` slicing, capped at 64 KiB per
   response). Both are read-only and allowed by default in Ask first
   (`crowbar_read_thread`, `crowbar_list_threads`).
 

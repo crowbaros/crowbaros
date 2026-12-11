@@ -1317,6 +1317,23 @@ mod tests {
         assert_eq!(turn1["requests"].as_array().unwrap().len(), 1);
         assert_eq!(turn1["subagents"][0]["messages"][0]["text"], "Found root cause");
         assert_eq!(turn1["notes"][0]["text"], "A note");
+
+        let paged_activity_raw = read_thread(
+            &ts.store,
+            "t-1",
+            &json!({ "turn": 1, "view": "activity", "text_offset": 100 }),
+        )
+        .unwrap();
+        let paged_activity: Value = serde_json::from_str(&paged_activity_raw).unwrap();
+        let paged_turn = &paged_activity["turns"][0];
+        assert!(
+            paged_turn["acts"][0].get("detail").is_none(),
+            "past-end text_offset must omit act detail rather than serializing empty string: {paged_turn}"
+        );
+        assert!(
+            paged_turn["requests"][0].get("detail").is_none(),
+            "past-end text_offset must omit request detail rather than serializing empty string: {paged_turn}"
+        );
     }
 
     #[test]
