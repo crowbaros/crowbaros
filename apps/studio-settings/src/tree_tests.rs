@@ -73,7 +73,11 @@ mod tests {
             ])
         }
 
-        fn apply_outputs(&self, _live: &[OutputInfo], _drafts: &[OutputDraft]) -> Result<Vec<String>, DisplayError> {
+        fn apply_outputs(
+            &self,
+            _live: &[OutputInfo],
+            _drafts: &[OutputDraft],
+        ) -> Result<Vec<String>, crate::displays::PartialApply> {
             Ok(Vec::new())
         }
     }

@@ -125,20 +125,34 @@ pub fn fetch_outputs(socket: &Path) -> Result<Vec<OutputInfo>, FulcrumError> {
     )?)
 }
 
+/// Why [`apply_outputs`] stopped: the names of the displays it configured
+/// before the request that failed, and how that request failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyStopped {
+    pub applied: Vec<String>,
+    pub error: FulcrumError,
+}
+
 /// Sends one `configure_output` request to the settings bridge at `socket`
 /// for each display whose draft differs from it, pairing `live` with `drafts`
 /// in order, and stops at the first that fails. Returns the names of the
 /// displays it configured.
-pub fn apply_outputs(socket: &Path, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, FulcrumError> {
+pub fn apply_outputs(socket: &Path, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, ApplyStopped> {
     let mut applied = Vec::new();
     for (output, draft) in live.iter().zip(drafts.iter()) {
         if let Some(request) = draft.to_configure_request(output) {
-            let reply = exchange_at(socket, &request, MAX_ACK_REPLY, UNAVAILABLE, REFUSED)?;
-            if ReplyKind::of(&reply) != Some(ReplyKind::Ok) {
-                return Err(FulcrumError::Failed(format!(
-                    "Unexpected reply while configuring {}.",
-                    output.name
-                )));
+            let acked = exchange_at(socket, &request, MAX_ACK_REPLY, UNAVAILABLE, REFUSED).and_then(|reply| {
+                if ReplyKind::of(&reply) == Some(ReplyKind::Ok) {
+                    Ok(())
+                } else {
+                    Err(FulcrumError::Failed(format!(
+                        "Unexpected reply while configuring {}.",
+                        output.name
+                    )))
+                }
+            });
+            if let Err(error) = acked {
+                return Err(ApplyStopped { applied, error });
             }
             applied.push(output.name.clone());
         }
@@ -243,6 +257,60 @@ mod tests {
     }
 
     #[test]
+    fn an_apply_that_stops_partway_names_the_displays_it_configured() {
+        let path = socket_path("partway");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            for reply in [r#"{"reply":"ok"}"#, r#"{"reply":"error","message":"mode refused"}"#] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+            }
+        });
+        let first = OutputInfo {
+            name: "DP-1".into(),
+            identity: "EDID-DP-1".into(),
+            width: 1920,
+            height: 1080,
+            refresh: 60000,
+            x: 0,
+            y: 0,
+            scale: 120,
+            modes: vec![],
+        };
+        let live = [
+            first.clone(),
+            OutputInfo {
+                name: "DP-2".into(),
+                identity: "EDID-DP-2".into(),
+                x: 1920,
+                ..first
+            },
+        ];
+        let drafts: Vec<OutputDraft> = live
+            .iter()
+            .map(|output| OutputDraft {
+                scale: 180,
+                ..OutputDraft::from_output(output)
+            })
+            .collect();
+
+        assert_eq!(
+            apply_outputs(&path, &live, &drafts),
+            Err(ApplyStopped {
+                applied: vec!["DP-1".to_string()],
+                error: FulcrumError::Rejected("mode refused".into()),
+            })
+        );
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn a_draft_carried_onto_a_newer_reading_keeps_only_the_parts_it_changed() {
         let before = OutputInfo {
             name: "DP-2".into(),
@@ -270,11 +338,10 @@ mod tests {
         assert_eq!(carried.mode(), mode(1280, 720, 60000));
         assert_eq!((carried.x, carried.y, carried.scale), (960, 40, 150));
         draft.y = 10;
-        assert_eq!(
-            (draft.carried_onto(&before, &now).x, draft.carried_onto(&before, &now).y),
-            (1920, 10),
-            "a place is carried whole"
-        );
+        draft.scale = 240;
+        let carried = draft.carried_onto(&before, &now);
+        assert_eq!((carried.x, carried.y), (1920, 10), "a place is carried whole");
+        assert_eq!(carried.scale, 240);
     }
 
     #[test]
