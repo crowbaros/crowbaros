@@ -9,6 +9,7 @@ pub(super) struct Unfolded {
     pub(super) opened_turns: HashSet<u64>,
     pub(super) expanded_subagents: HashSet<String>,
     pub(super) folded_subagent_groups: HashSet<u64>,
+    pub(super) waits_folded: bool,
 }
 
 impl Unfolded {
@@ -20,6 +21,7 @@ impl Unfolded {
             opened_turns: HashSet::new(),
             expanded_subagents: HashSet::new(),
             folded_subagent_groups: HashSet::new(),
+            waits_folded: false,
         }
     }
 
@@ -30,6 +32,7 @@ impl Unfolded {
         self.opened_turns.clear();
         self.expanded_subagents.clear();
         self.folded_subagent_groups.clear();
+        self.waits_folded = false;
     }
 
     pub(super) fn toggle_act(&mut self, id: String) {

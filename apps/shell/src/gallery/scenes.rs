@@ -1507,7 +1507,7 @@ pub(super) fn scene(name: &str) -> Scene {
             },
             then: Vec::new(),
         },
-        "waits" | "waits-list" => Scene {
+        "waits" | "waits-list" | "waits-folded" => Scene {
             events: vec![
                 connected(Some(waits_thread())),
                 home(),
@@ -1517,10 +1517,10 @@ pub(super) fn scene(name: &str) -> Scene {
                 commands("t-site"),
                 waits(),
             ],
-            then: if name == "waits-list" {
-                vec![action(ThreadAction::List)]
-            } else {
-                Vec::new()
+            then: match name {
+                "waits-list" => vec![action(ThreadAction::List)],
+                "waits-folded" => vec![action(ThreadAction::Waits)],
+                _ => Vec::new(),
             },
         },
         _ => Scene {

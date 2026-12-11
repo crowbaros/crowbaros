@@ -883,6 +883,7 @@ impl AgentSurface {
                     &format!("turn-user-{}", turn.turn),
                     turn.message.clone(),
                     in_quotes,
+                    !compact,
                     p,
                     &self.quote_sources(cx),
                     sel,
@@ -946,11 +947,12 @@ impl AgentSurface {
                     .when_some(context_toggle, gpui::ParentElement::child),
             );
         } else if acts.is_some() || context_toggle.is_some() {
+            let opened = acts_open && !turn.acts.is_empty();
             let mut header = div()
                 .w_full()
-                .pb(px(8.))
-                .border_b_1()
-                .border_color(rgb(style::hairline(p)))
+                .when(!opened, |header| {
+                    header.pb(px(8.)).border_b_1().border_color(rgb(style::hairline(p)))
+                })
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -1110,6 +1112,9 @@ impl AgentSurface {
                 });
             }
             turn_col = turn_col.child(list);
+            if !working {
+                turn_col = turn_col.child(div().w_full().h(px(1.)).bg(rgb(style::hairline(p))));
+            }
         } else {
             // Keep user-steered messages visible even when acts are folded.
             for (part_ix, part) in parts.work.iter().enumerate() {
@@ -1169,8 +1174,9 @@ impl AgentSurface {
                     .px(px(12.))
                     .py(px(8.))
                     .rounded(px(style::RADIUS_M))
+                    .bg(rgb(style::mix(p.canvas, p.warning(), 0.07)))
                     .border_1()
-                    .border_color(rgb(style::hairline(p)))
+                    .border_color(rgb(style::mix(style::hairline(p), p.warning(), 0.35)))
                     .flex()
                     .items_start()
                     .gap(px(8.))

@@ -95,6 +95,18 @@ pub(crate) fn settings_line(configured: bool, no_harness: bool, connected: bool)
     }
 }
 
+/// A Model's name where room is short: without the maker's name at its
+/// head, which the harness's mark beside it already tells. Only a name that
+/// goes on with another word loses it, so "Claude Sonnet 5.5" is "Sonnet
+/// 5.5" and "Gemini 4 Neon" stays whole.
+pub(crate) fn short_model_name(name: &str) -> &str {
+    let word = |word: &str| !word.is_empty() && word.chars().all(char::is_alphabetic);
+    match name.split_once(' ') {
+        Some((maker, rest)) if word(maker) && rest.split(' ').next().is_some_and(word) => rest,
+        _ => name,
+    }
+}
+
 /// The most room the picker's lists take, on a surface this tall: what is
 /// left once the header, the picker's other rows, and the message box have
 /// theirs. Past it the lists scroll, so nothing of the picker is pushed off
@@ -652,6 +664,9 @@ impl AgentSurface {
             Some(model) => state.model_label(model),
             None => state.harnesses().first().cloned().unwrap_or_else(|| "Model".into()),
         };
+        if compact {
+            runs_on = short_model_name(&runs_on).to_string();
+        }
         if let Some(effort) = state.shown_effort().filter(|effort| effort != "default") {
             let label = state.effort_label(model.as_deref(), &effort);
             let compact_label = if compact && runs_on.chars().count() > 14 {
@@ -719,7 +734,9 @@ impl AgentSurface {
                         c.child(thread_list::harness_icon(&mark, 14., fill, p))
                     })
                     .child(div().min_w_0().text_ellipsis().child(runs_on))
-                    .child(div().flex_none().child(icon("chevron-down", p.muted, 12.))),
+                    .when(!compact, |c| {
+                        c.child(div().flex_none().child(icon("chevron-down", p.muted, 12.)))
+                    }),
             )
             .when_some(mode, |row, mode| {
                 let name = agent::mode_name(&mode, state.modes());
@@ -739,7 +756,9 @@ impl AgentSurface {
                         .text_color(rgb(p.muted))
                         .hover(move |s| s.text_color(rgb(p.text)))
                         .child(name)
-                        .child(div().flex_none().child(icon("chevron-down", p.muted, 12.)))
+                        .when(!compact, |c| {
+                            c.child(div().flex_none().child(icon("chevron-down", p.muted, 12.)))
+                        })
                 })
             })
     }

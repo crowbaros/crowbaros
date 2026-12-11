@@ -58,7 +58,7 @@ pub(crate) use bar::run_bar;
 #[cfg(test)]
 use bar::{BAR_SCENES, bar_options, bar_snapshot, bar_theme_catalog};
 
-pub(crate) const SCENES: [&str; 55] = [
+pub(crate) const SCENES: [&str; 56] = [
     "thread",
     "quotes-one",
     "quotes-mixed",
@@ -113,6 +113,7 @@ pub(crate) const SCENES: [&str; 55] = [
     "long",
     "waits",
     "waits-list",
+    "waits-folded",
     "waits-many",
 ];
 
@@ -530,7 +531,7 @@ mod tests {
                         "{name}"
                     );
                 }
-                "waits" => assert_eq!(state.waits_of("t-site").len(), 3, "{name}"),
+                "waits" | "waits-folded" => assert_eq!(state.waits_of("t-site").len(), 3, "{name}"),
                 "waits-many" => assert_eq!(state.waits_of("t-site").len(), 8, "{name}"),
                 "waits-list" => {
                     assert!(state.list_view(), "{name}");

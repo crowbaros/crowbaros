@@ -1623,3 +1623,15 @@ fn a_sent_messages_quotes_each_keep_their_comment_and_the_persons_own_words_stan
         ]
     );
 }
+
+#[test]
+fn a_models_name_drops_its_makers_where_room_is_short_and_another_word_follows() {
+    use super::short_model_name;
+
+    assert_eq!(short_model_name("Claude Sonnet 5.5"), "Sonnet 5.5");
+    assert_eq!(short_model_name("Claude Opus 5.5"), "Opus 5.5");
+    assert_eq!(short_model_name("Gemini 4 Neon"), "Gemini 4 Neon");
+    assert_eq!(short_model_name("GPT 6.2 Sol"), "GPT 6.2 Sol");
+    assert_eq!(short_model_name("claude-sonnet-5-5"), "claude-sonnet-5-5");
+    assert_eq!(short_model_name("OpenCode"), "OpenCode");
+}

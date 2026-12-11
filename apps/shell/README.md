@@ -30,7 +30,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 
 Its scenes are `thread`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
-`waits`, `waits-list`, and `waits-many`.
+`waits`, `waits-list`, `waits-folded`, and `waits-many`.
 
 The bar gallery shows the real bar, a 24-pixel layer across the top, from a
 fixed snapshot of the desktop and fixed threads, built the same way:

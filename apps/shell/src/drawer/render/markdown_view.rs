@@ -494,7 +494,6 @@ fn quote_source(
     sources: &QuoteSources<'_>,
 ) -> Div {
     let shown = sources.shown.contains(&id);
-    let ground = style::mix(bubble_fill(p), p.canvas, 0.38);
     let opens = !details.is_empty();
     let (surface, block) = (sources.view.clone(), id.clone());
     div()
@@ -532,19 +531,14 @@ fn quote_source(
                         })
                 }),
         )
-        .children(pictures)
         .when(shown, |d| {
             d.child(
                 div()
                     .w_full()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(style::RADIUS_S))
-                    .bg(rgb(ground))
+                    .pl(px(19.))
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
-                    .font_family("IBM Plex Mono")
+                    .gap(px(1.))
                     .text_size(px(style::META))
                     .line_height(px(16.))
                     .children(details.into_iter().map(|(name, value)| {
@@ -562,11 +556,26 @@ fn quote_source(
                             .flex()
                             .items_start()
                             .gap(px(8.))
-                            .child(div().flex_none().w(px(68.)).text_color(rgb(p.muted)).child(name))
-                            .child(div().flex_1().min_w_0().text_color(rgb(p.text)).child(value))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(64.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.muted))
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family("IBM Plex Mono")
+                                    .text_color(rgb(p.text))
+                                    .child(value),
+                            )
                     })),
             )
         })
+        .children(pictures)
 }
 
 pub(super) fn message_bubble(
@@ -576,7 +585,7 @@ pub(super) fn message_bubble(
     sources: &QuoteSources<'_>,
     sel: &SelectionRenderCtx<'_>,
 ) -> Div {
-    message_bubble_with(scope, text, Vec::new(), p, sources, sel)
+    message_bubble_with(scope, text, Vec::new(), false, p, sources, sel)
 }
 
 /// A person's message, with each quote's pictures set under its source line.
@@ -584,6 +593,7 @@ pub(super) fn message_bubble_with(
     scope: &str,
     text: String,
     pictures: Vec<Option<Div>>,
+    wide: bool,
     p: Palette,
     sources: &QuoteSources<'_>,
     sel: &SelectionRenderCtx<'_>,
@@ -592,7 +602,8 @@ pub(super) fn message_bubble_with(
     let quotes = blocks.iter().any(|(quote, _)| quote.is_some());
     let mut pictures = pictures.into_iter();
     let mut said = div()
-        .when(quotes, |d| d.w(relative(0.86)))
+        .when(quotes && !wide, |d| d.w(relative(0.86)))
+        .when(quotes && wide, |d| d.min_w(px(320.)))
         .max_w(relative(0.86))
         .px(px(14.))
         .py(px(if quotes { 12. } else { 9. }))
@@ -619,15 +630,25 @@ pub(super) fn message_bubble_with(
             .gap(px(4.))
     };
     let mut said_words = false;
-    let mut unit: Option<(usize, Div)> = None;
+    let mut unit: Option<(usize, Div, Vec<AnyElement>)> = None;
+    let whole = |quoted: Div, comment: Vec<AnyElement>| {
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(quoted)
+            .children(comment)
+    };
     for (block_ix, (quote, block)) in blocks.into_iter().enumerate() {
         let block_join = if said_words { "\n\n" } else { "" };
         said_words |= !matches!(block, BubbleBlock::Source { .. });
-        if unit.as_ref().map(|(of, _)| *of) != quote
-            && let Some((_, done)) = unit.take()
+        if unit.as_ref().map(|(of, _, _)| *of) != quote
+            && let Some((_, quoted, comment)) = unit.take()
         {
-            said = said.child(done);
+            said = said.child(whole(quoted, comment));
         }
+        let own_words = matches!(block, BubbleBlock::Text(_));
         let piece: AnyElement = match block {
             BubbleBlock::Source { label, details } => quote_source(
                 format!("{scope}-source-{block_ix}"),
@@ -772,14 +793,19 @@ pub(super) fn message_bubble_with(
         };
         match quote {
             Some(of) => {
-                let (_, within_quote) = unit.take().unwrap_or_else(|| (of, rail()));
-                unit = Some((of, within_quote.child(piece)));
+                let (_, quoted, mut comment) = unit.take().unwrap_or_else(|| (of, rail(), Vec::new()));
+                unit = Some(if own_words {
+                    comment.push(piece);
+                    (of, quoted, comment)
+                } else {
+                    (of, quoted.child(piece), comment)
+                });
             }
             None => said = said.child(piece),
         }
     }
-    if let Some((_, done)) = unit {
-        said = said.child(done);
+    if let Some((_, quoted, comment)) = unit {
+        said = said.child(whole(quoted, comment));
     }
     div().w_full().flex().justify_end().child(said)
 }

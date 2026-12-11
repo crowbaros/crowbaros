@@ -1007,64 +1007,67 @@ impl AgentSurface {
         }
         let enabled = state.connected();
         let today = chrono::Local::now().date_naive();
-        let heading = match waits.len() {
-            n if n > 3 => format!("Waiting for · {n}"),
-            _ => "Waiting for".to_string(),
-        };
-        let rows = waits.into_iter().enumerate().map(|(place, wait)| {
-            let (line, tone) = wait_line(wait, today);
-            let title = wait_title(wait, today);
-            let color = match tone {
-                WaitTone::Held => p.warning(),
-                WaitTone::Came => p.focus,
-                WaitTone::Quiet => p.muted,
-            };
-            div()
-                .w_full()
-                .px(px(12.))
-                .py(px(7.))
-                .when(place > 0, |row| row.border_t_1().border_color(rgb(style::hairline(p))))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(div().flex_none().child(icon(
-                    wait_icon(&wait.on),
-                    if tone == WaitTone::Held { color } else { p.muted },
-                    14.,
-                )))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.))
-                        .child(
-                            div()
-                                .text_size(px(style::UI))
-                                .line_height(px(18.))
-                                .text_color(rgb(p.text))
-                                .text_ellipsis()
-                                .line_clamp(2)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(style::SMALL))
-                                .text_color(rgb(color))
-                                .text_ellipsis()
-                                .child(line),
-                        ),
-                )
-                .child(self.button(
-                    SharedString::from(format!("end-wait-{}", wait.wait)),
-                    "End",
-                    ThreadAction::EndWait(wait.wait.clone()),
-                    enabled,
-                    p,
-                    cx,
-                ))
-        });
+        let folded = controller.waits_folded;
+        let held = waits.iter().filter(|wait| wait.held.is_some()).count();
+        let heading = format!("Waiting for {}", waits.len());
+        let rows = waits
+            .into_iter()
+            .enumerate()
+            .map(|(place, wait)| {
+                let (line, tone) = wait_line(wait, today);
+                let title = wait_title(wait, today);
+                let color = match tone {
+                    WaitTone::Held => p.warning(),
+                    WaitTone::Came => p.focus,
+                    WaitTone::Quiet => p.muted,
+                };
+                div()
+                    .w_full()
+                    .px(px(12.))
+                    .py(px(7.))
+                    .when(place > 0, |row| row.border_t_1().border_color(rgb(style::hairline(p))))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().flex_none().child(icon(
+                        wait_icon(&wait.on),
+                        if tone == WaitTone::Held { color } else { p.muted },
+                        14.,
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .text_size(px(style::UI))
+                                    .line_height(px(18.))
+                                    .text_color(rgb(p.text))
+                                    .text_ellipsis()
+                                    .line_clamp(2)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(style::SMALL))
+                                    .text_color(rgb(color))
+                                    .text_ellipsis()
+                                    .child(line),
+                            ),
+                    )
+                    .child(self.button(
+                        SharedString::from(format!("end-wait-{}", wait.wait)),
+                        "End",
+                        ThreadAction::EndWait(wait.wait.clone()),
+                        enabled,
+                        p,
+                        cx,
+                    ))
+            })
+            .collect::<Vec<_>>();
         Some(
             div()
                 .w_full()
@@ -1077,24 +1080,51 @@ impl AgentSurface {
                 .flex_col()
                 .child(
                     div()
-                        .px(px(12.))
-                        .pt(px(4.))
-                        .pb(px(2.))
-                        .text_size(px(style::META))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(p.muted))
-                        .child(heading),
-                )
-                .child(
-                    div()
-                        .id("agent-waits-rows")
+                        .id("agent-waits-fold")
+                        .relative()
                         .w_full()
-                        .max_h(px(WAITS_STRIP_MAX))
-                        .overflow_y_scroll()
+                        .px(px(12.))
+                        .py(px(4.))
                         .flex()
-                        .flex_col()
-                        .children(rows),
-                ),
+                        .items_center()
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .text_size(px(style::SMALL))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.muted))
+                        .hover(move |s| s.text_color(rgb(p.text)))
+                        .child(div().flex_none().child(heading))
+                        .when(held > 0, |row| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .text_color(rgb(p.warning()))
+                                    .child(format!("·  {held} held")),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .child(div().flex_none().child(icon(
+                            if folded { "chevron-right" } else { "chevron-down" },
+                            p.muted,
+                            13.,
+                        )))
+                        .child(tracked(&self.frame, "waits".into(), true))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.action(ThreadAction::Waits, w, cx);
+                        })),
+                )
+                .when(!folded, |strip| {
+                    strip.child(
+                        div()
+                            .id("agent-waits-rows")
+                            .w_full()
+                            .max_h(px(WAITS_STRIP_MAX))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .children(rows),
+                    )
+                }),
         )
     }
 

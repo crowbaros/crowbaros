@@ -188,6 +188,8 @@ pub(crate) enum ThreadAction {
     Subagent(String),
     /// Fold or show again the list of a turn's subagents.
     Subagents(u64),
+    /// Fold or show again what the thread waits for, over the message box.
+    Waits,
     /// Take back a message that waits behind a turn.
     Unqueue(String),
     /// End a wait that outlasts its turn.

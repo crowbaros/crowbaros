@@ -56,7 +56,8 @@ use markdown_view::{
 use picker::{ActSays, act_says, folder_rows, shown_list, stepped_row};
 #[cfg(test)]
 use picker::{
-    SettingsLine, instance_trouble, model_matches, picker_list_room, picker_lists_room, settings_line, typed_path,
+    SettingsLine, instance_trouble, model_matches, picker_list_room, picker_lists_room, settings_line,
+    short_model_name, typed_path,
 };
 use quotes::quote_writing_takes_keys;
 #[cfg(test)]
