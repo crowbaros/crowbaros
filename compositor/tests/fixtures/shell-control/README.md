@@ -43,7 +43,8 @@ more. The last column says what such a reply is written for.
 | `snapshot` | [`snapshot.request.json`](snapshot.request.json) | [`snapshot.reply.json`](snapshot.reply.json) | Lists the windows, the workspace that shows, and the window with the keyboard | The desk |
 | `prepare_screenshot` | [`prepare_screenshot.request.json`](prepare_screenshot.request.json) | [`prepare_screenshot.reply.json`](prepare_screenshot.reply.json) | Names the display a screenshot is of, with its windows' rectangles | The desk: `notes.md` at 48, 48 on `DP-1` |
 | `focus_workspace` | [`focus_workspace.request.json`](focus_workspace.request.json) | [`focus_workspace.reply.json`](focus_workspace.reply.json) | Shows a workspace |  |
-| `focus_window` | [`focus_window.request.json`](focus_window.request.json) | [`focus_window.reply.json`](focus_window.reply.json) | Shows a window's workspace and gives the window the keyboard |  |
+| `focus_window` | [`focus_window.request.json`](focus_window.request.json) | [`focus_window.reply.json`](focus_window.reply.json) | Shows a window's workspace, unminimizes it if minimized, raises it, and gives it the keyboard |  |
+| `minimize_window` | [`minimize_window.request.json`](minimize_window.request.json) | [`minimize_window.reply.json`](minimize_window.reply.json) | Minimizes a window in place on its workspace (refused while locked) |  |
 | `move_window` | [`move_window.request.json`](move_window.request.json) | [`move_window.reply.json`](move_window.reply.json) | Moves a window to one of the person's workspaces |  |
 | `close_window` | [`close_window.request.json`](close_window.request.json) | [`close_window.reply.json`](close_window.reply.json) | Asks a window to close |  |
 | `show_agent_workspace` | [`show_agent_workspace.request.json`](show_agent_workspace.request.json) | [`show_agent_workspace.reply.json`](show_agent_workspace.reply.json) | The person goes to a thread's Agent's workspace |  |

@@ -117,7 +117,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_context_v1" version="1">
+  <interface name="crowbar_agent_context_v1" version="2">
     <description summary="desktop context snapshot and incremental changes">
       Offered on Lever's own Wayland connection and on each thread's Wayland
       socket; never offered to the shell or to the person's apps. Upon bind,
@@ -172,7 +172,8 @@
         its fields change. Never carries window contents. workspace is from 1
         to 9, or 0 for a window in its thread's Agent's workspace. thread is
         the thread whose program opened the window on that thread's Wayland
-        socket, or null for the person's window.
+        socket, or null for the person's window. minimized is 0 or 1 and is
+        independent of mode.
       </description>
       <arg name="id" type="string"/>
       <arg name="app_id" type="string"/>
@@ -186,6 +187,7 @@
       <arg name="height" type="int"/>
       <arg name="attention" type="uint"/>
       <arg name="thread" type="string" allow-null="true"/>
+      <arg name="minimized" type="uint"/>
     </event>
 
     <event name="window_closed">

@@ -45,9 +45,12 @@
 
     Version 3 answers a close with what became of the window: closed, or
     still_open, with the dialog its app opened if it opened one.
+
+    Version 4 adds minimize_window and unminimize_window, and reports
+    minimized (0 or 1) on crowbar_windows_list_v1.window.
   </description>
 
-  <interface name="crowbar_windows_v1" version="3">
+  <interface name="crowbar_windows_v1" version="4">
     <description summary="arrange the person's windows and workspaces">
       Each request makes an object that is answered exactly once. Window IDs
       are Fulcrum's stable IDs (0x...), as the desktop context gives them.
@@ -79,8 +82,8 @@
 
     <request name="focus_window">
       <description summary="give a window the keyboard">
-        Shows the window's workspace, raises the window, and gives it the
-        person's keyboard.
+        Shows the window's workspace, unminimizes the window if minimized,
+        raises the window, and gives it the person's keyboard.
       </description>
       <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>
       <arg name="window" type="string"/>
@@ -120,9 +123,28 @@
       </description>
       <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>
     </request>
+
+    <request name="minimize_window" since="4">
+      <description summary="minimize a window">
+        Hides the window in place on its workspace. Refused typing for a
+        thread when the window holds the person's keyboard or is the
+        focus-return target behind the Agent's surface, launcher, or an ask.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>
+      <arg name="window" type="string"/>
+    </request>
+
+    <request name="unminimize_window" since="4">
+      <description summary="unminimize a window">
+        Clears minimized on the window's workspace without switching
+        workspaces or moving the person's keyboard.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>
+      <arg name="window" type="string"/>
+    </request>
   </interface>
 
-  <interface name="crowbar_windows_list_v1" version="1">
+  <interface name="crowbar_windows_list_v1" version="4">
     <description summary="the answer to one list request">
       Fulcrum sends a window event for each window and then done, or sends
       refused, and nothing after.
@@ -131,9 +153,9 @@
     <event name="window">
       <description summary="one window">
         Its ID, app ID, title, workspace, the display it is on (null when it
-        is on none), and whether it has the person's keyboard (0 or 1). Never
-        what the window holds. workspace is 0 for a window in its thread's
-        Agent's workspace.
+        is on none), whether it has the person's keyboard (0 or 1), and
+        whether it is minimized (0 or 1). Never what the window holds.
+        workspace is 0 for a window in its thread's Agent's workspace.
       </description>
       <arg name="id" type="string"/>
       <arg name="app_id" type="string"/>
@@ -141,6 +163,7 @@
       <arg name="workspace" type="uint"/>
       <arg name="display" type="string" allow-null="true"/>
       <arg name="focused" type="uint"/>
+      <arg name="minimized" type="uint"/>
     </event>
 
     <event name="done">
@@ -163,7 +186,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_windows_op_v1" version="3">
+  <interface name="crowbar_windows_op_v1" version="4">
     <description summary="the answer to one action">
       Fulcrum sends exactly one of done, refused, closed, or still_open.
       closed and still_open answer close_window alone, from version 3.
