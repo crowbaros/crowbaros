@@ -455,6 +455,7 @@ fn desktop_context_parses_legacy_and_enriched_snapshots_and_deltas() {
     assert_eq!(legacy.windows[0].mode, None);
     assert_eq!(legacy.windows[0].rect, None);
     assert!(!legacy.windows[0].attention);
+    assert!(!legacy.windows[0].minimized);
 
     let enriched: DesktopContext = serde_json::from_value(json!({
         "workspace": 2,
@@ -466,7 +467,8 @@ fn desktop_context_parses_legacy_and_enriched_snapshots_and_deltas() {
             "display": "DP-1",
             "mode": "tiled",
             "rect": { "x": 0, "y": 24, "width": 960, "height": 1008 },
-            "attention": true
+            "attention": true,
+            "minimized": false
         },
         "locked": false,
         "pointer_display": "HDMI-A-1",
@@ -479,7 +481,8 @@ fn desktop_context_parses_legacy_and_enriched_snapshots_and_deltas() {
                 "display": "DP-1",
                 "mode": "tiled",
                 "rect": { "x": 0, "y": 24, "width": 960, "height": 1008 },
-                "attention": true
+                "attention": true,
+                "minimized": true
             }
         ],
         "displays": [
@@ -500,6 +503,7 @@ fn desktop_context_parses_legacy_and_enriched_snapshots_and_deltas() {
         })
     );
     assert!(enriched.windows[0].attention);
+    assert!(enriched.windows[0].minimized);
 
     let lean = enriched.lean_baseline();
     assert_eq!(lean.pointer_display, None);
@@ -508,6 +512,7 @@ fn desktop_context_parses_legacy_and_enriched_snapshots_and_deltas() {
     assert_eq!(lean.windows[0].mode, None);
     assert_eq!(lean.windows[0].rect, None);
     assert!(!lean.windows[0].attention);
+    assert!(lean.windows[0].minimized);
 
     let delta_ctx = DesktopContext {
         workspace: 3,
@@ -530,9 +535,11 @@ fn desktop_context_parses_legacy_and_enriched_snapshots_and_deltas() {
                 previous_app_id: None,
                 window: lean.windows[0].clone(),
             }],
+            minimized: vec![lean.windows[0].clone()],
+            unminimized: Vec::new(),
         })),
     };
-    assert_eq!(delta_ctx.delta.as_ref().unwrap().change_count(), 5);
+    assert_eq!(delta_ctx.delta.as_ref().unwrap().change_count(), 6);
     let roundtrip: DesktopContext = serde_json::from_value(serde_json::to_value(&delta_ctx).unwrap()).unwrap();
     assert_eq!(roundtrip, delta_ctx);
 }
