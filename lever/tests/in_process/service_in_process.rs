@@ -624,7 +624,10 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
                 hint: None,
             }],
         },
-        HarnessEvent::ModelsProbed(Ok(catalog)),
+        HarnessEvent::ModelsProbed {
+            cwd: common::home_dir(),
+            result: Ok(catalog),
+        },
     ]);
     let effects = svc.on_harness_readable(&mut log);
     let reply = effects.replies.iter().find(|r| r.peer_id == 1).unwrap();
@@ -13431,12 +13434,15 @@ fn stuck_queued_message_does_not_spin_poll_timeout_at_zero() {
     let _ = svc.handle_request(2, false, false, &json!({ "op": "models" }), &mut log);
     handle.push_events([
         HarnessEvent::Initialized,
-        HarnessEvent::ModelsProbed(Ok(ModelCatalog {
-            supported: true,
-            models: Vec::new(),
-            default_model: None,
-            modes: Vec::new(),
-        })),
+        HarnessEvent::ModelsProbed {
+            cwd: common::home_dir(),
+            result: Ok(ModelCatalog {
+                supported: true,
+                models: Vec::new(),
+                default_model: None,
+                modes: Vec::new(),
+            }),
+        },
     ]);
     svc.on_harness_readable(&mut log);
 
@@ -13458,4 +13464,1094 @@ fn an_idle_lever_with_no_harness_wakes_for_nothing() {
     svc.on_wake(&mut log);
     assert_eq!(handle.spawns(), 0);
     assert_eq!(svc.poll_timeout_ms(), -1);
+}
+
+fn one_model_catalog(id: &str) -> ModelCatalog {
+    ModelCatalog {
+        supported: true,
+        models: vec![ModelOption {
+            id: id.into(),
+            name: id.into(),
+            provider: None,
+        }],
+        default_model: Some(id.into()),
+        modes: Vec::new(),
+    }
+}
+
+#[test]
+fn a_directory_with_its_own_models_is_not_refused_for_the_homes_empty_ones() {
+    let dir = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let project = project.to_str().unwrap().to_string();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let _ = svc.handle_request(1, true, false, &json!({ "op": "models" }), &mut log);
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::ModelsProbed {
+        cwd: common::home_dir(),
+        result: Ok(ModelCatalog {
+            supported: true,
+            models: Vec::new(),
+            default_model: None,
+            modes: Vec::new(),
+        }),
+    });
+    let effects = svc.on_harness_readable(&mut log);
+    let home = effects.replies.iter().find(|r| r.peer_id == 1).unwrap();
+    assert_eq!(home.message["models"], json!([]));
+
+    let refused = svc
+        .handle_request(1, true, false, &json!({ "op": "send", "text": "hello" }), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(refused["code"], "no-model", "{refused}");
+
+    handle.take_calls();
+    let pending = svc.handle_request(2, true, false, &json!({ "op": "models", "cwd": project }), &mut log);
+    assert!(pending.reply.is_none(), "the project's Models are read, not the home's");
+    assert!(
+        handle
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::ProbeModels { cwd } if *cwd == project)),
+        "Models are read in the project directory"
+    );
+    handle.push_event(HarnessEvent::ModelsProbed {
+        cwd: project.clone(),
+        result: Ok(one_model_catalog("local/coder")),
+    });
+    let effects = svc.on_harness_readable(&mut log);
+    let offered = effects.replies.iter().find(|r| r.peer_id == 2).unwrap();
+    assert_eq!(offered.message["default"], "local/coder");
+    assert!(
+        effects.broadcasts.iter().all(|b| b.message["event"] != "models"),
+        "the project's Models are not announced as the instance's"
+    );
+
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "text": "hello", "cwd": project }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{sent}");
+}
+
+#[test]
+fn a_thread_takes_the_default_model_of_its_own_directory() {
+    let dir = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let project = project.to_str().unwrap().to_string();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let tid = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "text": "first", "cwd": project }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    svc.on_harness_readable(&mut log);
+
+    let _ = svc.handle_request(2, true, false, &json!({ "op": "models" }), &mut log);
+    let _ = svc.handle_request(2, true, false, &json!({ "op": "models", "cwd": project }), &mut log);
+    handle.push_events([
+        HarnessEvent::Initialized,
+        HarnessEvent::ModelsProbed {
+            cwd: common::home_dir(),
+            result: Ok(one_model_catalog("home/model")),
+        },
+        HarnessEvent::ModelsProbed {
+            cwd: project.clone(),
+            result: Ok(one_model_catalog("project/model")),
+        },
+    ]);
+    svc.on_harness_readable(&mut log);
+    handle.take_calls();
+
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": tid, "text": "again" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let asked: Vec<String> = handle
+        .take_calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            RecordedCall::SetSessionModel { model, .. } => Some(model),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, vec!["project/model".to_string()]);
+}
+
+#[test]
+fn a_model_switch_that_lands_after_its_turn_was_stopped_is_taken_back() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let tid = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "text": "switch and stop", "model": "m/two" }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: tid.clone(),
+        session_id: "s-1".into(),
+        afresh: false,
+        catalog: None,
+        current_model: Some("m/one".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    assert!(handle.take_calls().iter().any(|c| matches!(
+        c,
+        RecordedCall::SetSessionModel { turn: Some(1), model, .. } if model == "m/two"
+    )));
+
+    let stopped = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "stop", "thread": tid, "turn": 1 }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(stopped["reply"], "ok");
+
+    handle.push_event(HarnessEvent::ModelSet {
+        thread_id: tid.clone(),
+        turn: Some(1),
+        model: "m/two".into(),
+        catalog: None,
+    });
+    svc.on_harness_readable(&mut log);
+    let back: Vec<String> = handle
+        .take_calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            RecordedCall::SetSessionModel { model, .. } => Some(model),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        back,
+        vec!["m/one".to_string()],
+        "the session goes back to the Model the thread had"
+    );
+    let busy = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": tid, "text": "too soon" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(busy["code"], "working", "the thread waits until the session is back");
+
+    handle.push_event(HarnessEvent::ModelSet {
+        thread_id: tid.clone(),
+        turn: Some(1),
+        model: "m/one".into(),
+        catalog: None,
+    });
+    svc.on_harness_readable(&mut log);
+    assert!(
+        !handle
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SetSessionModel { .. })),
+        "the session, back on its Model, is asked nothing more"
+    );
+    let resumed = svc
+        .handle_request(1, true, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    assert!(
+        resumed.get("model").is_none(),
+        "the stopped switch is not saved: {resumed}"
+    );
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": tid, "text": "after" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{sent}");
+}
+
+#[test]
+fn a_model_switch_taken_back_once_is_not_taken_back_again() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let tid = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "text": "switch and stop", "model": "m/two" }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: tid.clone(),
+        session_id: "s-1".into(),
+        afresh: false,
+        catalog: None,
+        current_model: Some("m/one".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let _ = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({ "op": "stop", "thread": tid, "turn": 1 }),
+        &mut log,
+    );
+    handle.push_event(HarnessEvent::ModelSet {
+        thread_id: tid.clone(),
+        turn: Some(1),
+        model: "m/two".into(),
+        catalog: None,
+    });
+    svc.on_harness_readable(&mut log);
+    handle.take_calls();
+
+    handle.push_event(HarnessEvent::ModelSet {
+        thread_id: tid.clone(),
+        turn: Some(1),
+        model: "m/three".into(),
+        catalog: None,
+    });
+    svc.on_harness_readable(&mut log);
+    assert!(
+        !handle
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SetSessionModel { .. })),
+        "a revert the harness answered with another Model is not tried again"
+    );
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": tid, "text": "after" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "the thread is released: {sent}");
+}
+
+#[test]
+fn a_no_model_answer_after_the_first_turn_was_stopped_leaves_the_thread() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let tid = svc
+        .handle_request(1, true, false, &json!({ "op": "send", "text": "hello" }), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    let stopped = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "stop", "thread": tid, "turn": 1 }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(stopped["reply"], "ok");
+
+    handle.push_event(HarnessEvent::SessionFailed {
+        thread_id: tid.clone(),
+        turn: 1,
+        message: "No models are available".into(),
+        no_models: true,
+    });
+    let effects = svc.on_harness_readable(&mut log);
+    assert!(
+        effects.broadcasts.iter().all(|b| b.message["event"] != "deleted"),
+        "a stopped thread is not deleted"
+    );
+    let list = svc
+        .handle_request(1, true, false, &json!({ "op": "list" }), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(list["threads"].as_array().unwrap().len(), 1, "{list}");
+}
+
+#[test]
+fn a_directory_whose_models_could_not_be_read_leaves_the_others_waiters_answered() {
+    let dir = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let project = project.to_str().unwrap().to_string();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let _ = svc.handle_request(1, true, false, &json!({ "op": "models" }), &mut log);
+    let _ = svc.handle_request(2, true, false, &json!({ "op": "models", "cwd": project }), &mut log);
+    handle.push_events([
+        HarnessEvent::Initialized,
+        HarnessEvent::ModelsProbed {
+            cwd: project.clone(),
+            result: Err("The project's provider is broken.".into()),
+        },
+        HarnessEvent::ModelsProbed {
+            cwd: common::home_dir(),
+            result: Ok(one_model_catalog("home/model")),
+        },
+    ]);
+    let effects = svc.on_harness_readable(&mut log);
+    let home = effects.replies.iter().find(|r| r.peer_id == 1).unwrap();
+    assert_eq!(home.message["reply"], "models", "{}", home.message);
+    assert_eq!(home.message["default"], "home/model");
+    let project_reply = effects.replies.iter().find(|r| r.peer_id == 2).unwrap();
+    assert_eq!(
+        project_reply.message["code"], "harness-error",
+        "{}",
+        project_reply.message
+    );
+}
+
+#[test]
+fn models_read_again_after_a_sign_in_forget_every_directory() {
+    let dir = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let project = project.to_str().unwrap().to_string();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let tid = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "text": "keep a harness" }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    svc.on_harness_readable(&mut log);
+
+    let _ = svc.handle_request(1, true, false, &json!({ "op": "models", "cwd": project }), &mut log);
+    handle.push_events([
+        HarnessEvent::Initialized,
+        HarnessEvent::ModelsProbed {
+            cwd: project.clone(),
+            result: Ok(one_model_catalog("project/model")),
+        },
+    ]);
+    svc.on_harness_readable(&mut log);
+
+    let _ = svc.handle_request(1, true, false, &json!({ "op": "models" }), &mut log);
+    let _ = svc.handle_request(2, true, false, &json!({ "op": "models", "refresh": true }), &mut log);
+    handle.push_event(HarnessEvent::ModelsProbed {
+        cwd: common::home_dir(),
+        result: Ok(one_model_catalog("home/model")),
+    });
+    svc.on_harness_readable(&mut log);
+
+    let models = svc.handle_request(3, true, false, &json!({ "op": "models", "cwd": project }), &mut log);
+    assert!(
+        models.reply.is_none(),
+        "the project's Models are read again after the sign-in: {:?}",
+        models.reply
+    );
+}
+
+#[test]
+fn a_projects_own_model_does_not_count_as_models_seen() {
+    let dir = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let project = project.to_str().unwrap().to_string();
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+
+    let tid = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "text": "hello", "cwd": project }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: tid.clone(),
+        session_id: "s-1".into(),
+        afresh: false,
+        catalog: None,
+        current_model: Some("project/model".into()),
+    });
+    svc.on_harness_readable(&mut log);
+
+    let store = Store::open(&db_path, unix_now()).unwrap();
+    assert!(!store.instance_provider_models_seen("fake").unwrap());
+}
+
+fn stopped_switch_reverting(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log) -> String {
+    let tid = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "text": "switch and stop", "model": "m/two" }),
+            log,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(log);
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: tid.clone(),
+        session_id: "s-1".into(),
+        afresh: false,
+        catalog: None,
+        current_model: Some("m/one".into()),
+    });
+    svc.on_harness_readable(log);
+    let _ = svc.handle_request(1, true, false, &json!({ "op": "stop", "thread": tid, "turn": 1 }), log);
+    handle.take_calls();
+    handle.push_event(HarnessEvent::ModelSet {
+        thread_id: tid.clone(),
+        turn: Some(1),
+        model: "m/two".into(),
+        catalog: None,
+    });
+    svc.on_harness_readable(log);
+    tid
+}
+
+fn models_asked(handle: &FakeHarnessHandle) -> Vec<String> {
+    handle
+        .take_calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            RecordedCall::SetSessionModel { model, .. } => Some(model),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_refused_switch_back_is_not_tried_again_and_frees_the_thread() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let tid = stopped_switch_reverting(&mut svc, &handle, &mut log);
+    assert_eq!(models_asked(&handle), vec!["m/one".to_string()]);
+
+    handle.push_event(HarnessEvent::ModelSetFailed {
+        thread_id: tid.clone(),
+        turn: Some(1),
+        message: "unknown model".into(),
+    });
+    svc.on_harness_readable(&mut log);
+    assert!(
+        models_asked(&handle).is_empty(),
+        "a refused switch-back is not tried again"
+    );
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": tid, "text": "after" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{sent}");
+}
+
+#[test]
+fn a_switch_the_harness_reports_before_answering_is_still_taken_back() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let tid = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "text": "switch and stop", "model": "m/two" }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: tid.clone(),
+        session_id: "s-1".into(),
+        afresh: false,
+        catalog: None,
+        current_model: Some("m/one".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::CatalogUpdated {
+        thread_id: tid.clone(),
+        catalog: None,
+        current_model: Some("m/two".into()),
+        current_mode: None,
+        effort_changed: false,
+    });
+    svc.on_harness_readable(&mut log);
+    handle.take_calls();
+
+    let _ = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({ "op": "stop", "thread": tid, "turn": 1 }),
+        &mut log,
+    );
+    handle.push_event(HarnessEvent::ModelSet {
+        thread_id: tid.clone(),
+        turn: Some(1),
+        model: "m/two".into(),
+        catalog: None,
+    });
+    svc.on_harness_readable(&mut log);
+    assert_eq!(models_asked(&handle), vec!["m/one".to_string()]);
+}
+
+#[test]
+fn a_set_model_while_a_new_threads_session_opens_is_answered_and_holds_nothing() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let tid = svc
+        .handle_request(1, true, false, &json!({ "op": "send", "text": "hello" }), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    let set = svc.handle_request(
+        2,
+        true,
+        false,
+        &json!({ "op": "set-model", "thread": tid, "model": "m/two" }),
+        &mut log,
+    );
+    assert_eq!(set.reply.unwrap()["code"], "working");
+
+    handle.push_event(HarnessEvent::SessionFailed {
+        thread_id: tid.clone(),
+        turn: 1,
+        message: "No models are available".into(),
+        no_models: true,
+    });
+    let effects = svc.on_harness_readable(&mut log);
+    assert!(
+        effects.replies.iter().all(|r| r.peer_id != 2),
+        "nothing more is owed to the set-model"
+    );
+    assert!(effects.broadcasts.iter().any(|b| b.message["event"] == "deleted"));
+    let list = svc
+        .handle_request(1, true, false, &json!({ "op": "list" }), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(list["threads"], json!([]), "{list}");
+}
+
+#[test]
+fn an_empty_directorys_models_are_read_again_and_the_homes_are_kept() {
+    let dir = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let project = project.to_str().unwrap().to_string();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let _ = svc.handle_request(1, true, false, &json!({ "op": "models" }), &mut log);
+    let _ = svc.handle_request(2, true, false, &json!({ "op": "models", "cwd": project }), &mut log);
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_events([
+        HarnessEvent::ModelsProbed {
+            cwd: common::home_dir(),
+            result: Ok(one_model_catalog("home/model")),
+        },
+        HarnessEvent::ModelsProbed {
+            cwd: project.clone(),
+            result: Ok(ModelCatalog {
+                supported: true,
+                models: Vec::new(),
+                default_model: None,
+                modes: Vec::new(),
+            }),
+        },
+    ]);
+    svc.on_harness_readable(&mut log);
+    handle.take_calls();
+
+    let again = svc.handle_request(3, true, false, &json!({ "op": "models", "cwd": project }), &mut log);
+    assert!(again.reply.is_none());
+    let calls = handle.take_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, RecordedCall::ProbeModels { cwd } if *cwd == project)),
+        "{calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|c| matches!(c, RecordedCall::Stopped)),
+        "the probe harness is not restarted: {calls:?}"
+    );
+    let home = svc
+        .handle_request(4, true, false, &json!({ "op": "models" }), &mut log)
+        .reply
+        .expect("the home's Models are still known");
+    assert_eq!(home["default"], "home/model");
+}
+
+#[test]
+fn a_model_picked_at_home_gives_way_to_a_projects_own_default() {
+    let dir = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let project = project.to_str().unwrap().to_string();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let picked = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "set-last-pick", "last_pick": { "instance": "fake", "model": "home/a" } }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(picked["reply"], "last-pick", "{picked}");
+    let _ = svc.handle_request(2, true, false, &json!({ "op": "models", "cwd": project }), &mut log);
+    handle.push_events([
+        HarnessEvent::Initialized,
+        HarnessEvent::ModelsProbed {
+            cwd: project.clone(),
+            result: Ok(one_model_catalog("project/b")),
+        },
+    ]);
+    svc.on_harness_readable(&mut log);
+    handle.take_calls();
+
+    let tid = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "text": "hello", "cwd": project }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: tid.clone(),
+        session_id: "s-1".into(),
+        afresh: false,
+        catalog: None,
+        current_model: Some("project/b".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    assert!(
+        models_asked(&handle).is_empty(),
+        "the thread runs on the project's Model"
+    );
+    let resumed = svc
+        .handle_request(1, true, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(resumed["model"], "project/b", "{resumed}");
+}
+
+#[test]
+fn a_threads_own_model_is_kept_though_its_directory_does_not_list_it() {
+    let dir = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let project = project.to_str().unwrap().to_string();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let tid = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "text": "first", "cwd": project, "model": "old/model" }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: tid.clone(),
+        session_id: "s-1".into(),
+        afresh: false,
+        catalog: None,
+        current_model: Some("old/model".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    svc.on_harness_readable(&mut log);
+
+    let _ = svc.handle_request(2, true, false, &json!({ "op": "models", "cwd": project }), &mut log);
+    handle.push_events([
+        HarnessEvent::Initialized,
+        HarnessEvent::ModelsProbed {
+            cwd: project.clone(),
+            result: Ok(one_model_catalog("project/b")),
+        },
+    ]);
+    svc.on_harness_readable(&mut log);
+    handle.take_calls();
+
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": tid, "text": "again" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert!(
+        models_asked(&handle).is_empty(),
+        "the thread is not moved to another Model"
+    );
+    let resumed = svc
+        .handle_request(1, true, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(resumed["model"], "old/model", "{resumed}");
+}
+
+#[test]
+fn a_new_thread_in_an_unread_directory_takes_its_default_over_a_home_pick() {
+    let dir = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    let project = project.to_str().unwrap().to_string();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let _ = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({ "op": "set-last-pick", "last_pick": { "instance": "fake", "model": "home/a" } }),
+        &mut log,
+    );
+    let tid = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "text": "hello", "cwd": project }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.take_calls();
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: tid.clone(),
+        session_id: "s-1".into(),
+        afresh: false,
+        catalog: Some(one_model_catalog("project/b")),
+        current_model: Some("project/b".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    let calls = handle.take_calls();
+    assert!(
+        !calls.iter().any(|c| matches!(c, RecordedCall::SetSessionModel { .. })),
+        "{calls:?}"
+    );
+    let resumed = svc
+        .handle_request(1, true, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(resumed["model"], "project/b", "{resumed}");
+}
+
+#[test]
+fn an_empty_list_with_no_other_directorys_models_restarts_the_probe_harness() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let _ = svc.handle_request(1, true, false, &json!({ "op": "models" }), &mut log);
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::ModelsProbed {
+        cwd: common::home_dir(),
+        result: Ok(ModelCatalog {
+            supported: true,
+            models: Vec::new(),
+            default_model: None,
+            modes: Vec::new(),
+        }),
+    });
+    svc.on_harness_readable(&mut log);
+    handle.take_calls();
+
+    let again = svc.handle_request(2, true, false, &json!({ "op": "models" }), &mut log);
+    assert!(again.reply.is_none());
+    let calls = handle.take_calls();
+    assert!(
+        calls.iter().any(|c| matches!(c, RecordedCall::Stopped)),
+        "the idle probe harness is started again: {calls:?}"
+    );
+}
+
+#[test]
+fn a_switch_that_lands_on_the_saved_model_after_a_stop_is_kept() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+    let tid = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "text": "first", "model": "m/b" }),
+            &mut log,
+        )
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::SessionReady {
+        thread_id: tid.clone(),
+        session_id: "s-1".into(),
+        afresh: false,
+        catalog: None,
+        current_model: Some("m/b".into()),
+    });
+    svc.on_harness_readable(&mut log);
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    svc.on_harness_readable(&mut log);
+    handle.set_session_model("s-1", "m/a");
+    svc.on_harness_readable(&mut log);
+    handle.take_calls();
+
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": tid, "text": "again" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_eq!(models_asked(&handle), vec!["m/b".to_string()]);
+    let _ = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({ "op": "stop", "thread": tid, "turn": 2 }),
+        &mut log,
+    );
+    handle.push_event(HarnessEvent::ModelSet {
+        thread_id: tid.clone(),
+        turn: Some(2),
+        model: "m/b".into(),
+        catalog: None,
+    });
+    svc.on_harness_readable(&mut log);
+    assert!(
+        models_asked(&handle).is_empty(),
+        "the session is on the thread's saved Model, so it is not switched back"
+    );
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": tid, "text": "after" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{sent}");
+}
+
+#[test]
+fn a_model_a_new_thread_gave_way_from_is_still_the_persons_pick() {
+    for (warm, named) in [(true, false), (false, false), (true, true), (false, true)] {
+        let dir = TempDir::new();
+        let project = dir.0.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let project = project.to_str().unwrap().to_string();
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+        let _ = svc.handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "set-last-pick", "last_pick": { "instance": "fake", "model": "home/a", "effort": "high" } }),
+            &mut log,
+        );
+        if warm {
+            let _ = svc.handle_request(2, true, false, &json!({ "op": "models", "cwd": project }), &mut log);
+            handle.push_event(HarnessEvent::Initialized);
+            svc.on_harness_readable(&mut log);
+            handle.push_event(HarnessEvent::ModelsProbed {
+                cwd: project.clone(),
+                result: Ok(one_model_catalog("project/b")),
+            });
+            svc.on_harness_readable(&mut log);
+        }
+        let tid = svc
+            .handle_request(
+                1,
+                true,
+                false,
+                &if named {
+                    json!({ "op": "send", "text": "hello", "cwd": project, "instance": "fake" })
+                } else {
+                    json!({ "op": "send", "text": "hello", "cwd": project })
+                },
+                &mut log,
+            )
+            .reply
+            .unwrap()["thread"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        handle.push_event(HarnessEvent::Initialized);
+        svc.on_harness_readable(&mut log);
+        handle.push_event(HarnessEvent::SessionReady {
+            thread_id: tid.clone(),
+            session_id: "s-1".into(),
+            afresh: false,
+            catalog: Some(one_model_catalog("project/b")),
+            current_model: Some("project/b".into()),
+        });
+        svc.on_harness_readable(&mut log);
+
+        let resumed = svc
+            .handle_request(1, true, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+            .reply
+            .unwrap();
+        assert_eq!(resumed["model"], "project/b", "warm {warm}, named {named}: {resumed}");
+        let instances = svc
+            .handle_request(1, true, false, &json!({ "op": "instances" }), &mut log)
+            .reply
+            .unwrap();
+        assert_eq!(
+            instances["last_pick"]["model"], "home/a",
+            "warm {warm}, named {named}: {instances}"
+        );
+        assert_eq!(
+            instances["last_pick"]["effort"], "high",
+            "warm {warm}, named {named}: {instances}"
+        );
+    }
 }

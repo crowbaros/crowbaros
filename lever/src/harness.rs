@@ -283,7 +283,12 @@ pub enum HarnessEvent {
     InitializeFailed {
         message: String,
     },
-    ModelsProbed(Result<ModelCatalog, String>),
+    /// The Models a session opened in `cwd` was offered, read for that
+    /// working directory alone.
+    ModelsProbed {
+        cwd: String,
+        result: Result<ModelCatalog, String>,
+    },
     SessionReady {
         thread_id: String,
         session_id: String,
@@ -669,7 +674,8 @@ pub trait Harness {
 
     /// Whether a Model catalog probe is currently in flight.
     fn probing_models(&self) -> bool;
-    /// Opens a short-lived probe session to read available Models, modes, and commands.
+    /// Opens a short-lived probe session in `cwd` to read the Models, modes,
+    /// and commands offered there.
     fn probe_models(&mut self, cwd: &str);
     /// Opens a short-lived probe session to read effort levels for `model`.
     fn probe_efforts(&mut self, cwd: &str, model: &str);
@@ -886,6 +892,9 @@ pub struct HarnessKindSpec {
     pub continuation_key: ContinuationKeyResolver,
     /// Canonical Lever modes this harness kind is known to offer before live probing.
     pub known_modes: &'static [&'static str],
+    /// Whether the Models this kind offers, and its default, depend on the
+    /// working directory a session opens in.
+    pub models_follow_cwd: bool,
 }
 
 impl HarnessKindSpec {

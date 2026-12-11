@@ -101,6 +101,9 @@ refused_err=$(su -s /bin/sh "$u" -c '/usr/local/bin/crowbar-agent "hello" >/dev/
 rc=$?
 echo "refused-rc $rc"
 echo "refused-err $(printf '%s' "$refused_err" | tr '\n' ' ')"
+refused_list=$(su -s /bin/sh "$u" -c '/usr/local/bin/crowbar-agent --list' 2>/dev/null)
+list_rc=$?
+echo "refused-threads $list_rc $(printf '%s' "$refused_list" | grep -c .)"
 
 cat > "$tmp/script.json" <<'SCRIPT'
 {
@@ -186,6 +189,8 @@ until grep -q 'Answer with:' "$tmp/cmd.err"; do
     sleep 0.2
 done
 echo "request-asked $(grep '^\[request\] Run:' "$tmp/cmd.err" | head -1)"
+oc_rss=$(ps -C opencode -o rss= 2>/dev/null | awk '{s+=$1; n+=1} END{printf "%d %d", n+0, s+0}')
+echo "opencode-working $oc_rss"
 rid=$(grep 'Answer with:' "$tmp/cmd.err" | head -1 | awk '{for (i = 1; i < NF; i++) if ($i == "--answer") print $(i + 1)}')
 su -s /bin/sh "$u" -c "/usr/local/bin/crowbar-agent --resume '$tid' --answer '$rid' once" >/dev/null 2>&1
 echo "answer-rc $?"
@@ -197,8 +202,6 @@ echo "cmd-rc $rc"
 printf '%s\n' "$cmd_out" | sed 's/^/cmd-out /'
 [ "$rc" -ne 0 ] && printf '%s\n' "$(cat "$tmp/cmd.err")" | sed 's/^/cmd-err /'
 
-oc_rss=$(ps -C opencode -o rss= 2>/dev/null | awk '{s+=$1; n+=1} END{printf "%d %d", n+0, s+0}')
-echo "opencode-working $oc_rss"
 thread_cg=no
 if [ -n "$tid" ] && [ -r "/sys/fs/cgroup/crowbar-lever/threads/$tid/cgroup.procs" ]; then
     for p in $(cat "/sys/fs/cgroup/crowbar-lever/threads/$tid/cgroup.procs" 2>/dev/null); do

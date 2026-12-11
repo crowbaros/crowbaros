@@ -207,7 +207,10 @@ Harness instances are never passed on Lever's command line.
     instance when runnable, or refuse with `needs-history` when it is off or
     removed.
   - A new thread starts on the configured `new_thread` start, or else on the
-    person's `last_pick` persisted by Lever in SQLite across restarts.
+    person's `last_pick` persisted by Lever in SQLite across restarts. A Model
+    it takes that way, rather than one asked for with `model`, gives way to
+    the default of the thread's directory when that directory does not offer
+    it. A thread that already has a Model keeps it.
 - **Titles.** `titles` names the harness instance and Model that write a
   thread's title, as `{instance, model}`. It is left out of the file while
   nothing is set, and is cleared when its instance is removed. See
@@ -1431,7 +1434,12 @@ starting a short-lived probe harness on demand if needed. Pass `"instance": "<id
 to query a specific instance (defaults to the starting instance), `"refresh": true`
 to restart an idle probe harness first (for instance after signing in to a
 provider), and `"include_hidden": true` to include Models hidden in the
-instance's `models.hidden` list.
+instance's `models.hidden` list. Pass `"cwd": "/absolute/path"` for the Models
+offered in that working directory: OpenCode and ACP harnesses read their
+Models and default per directory, so a project with its own provider offers
+Models the person's home may not. Without `cwd`, or for Claude Code, the Models
+are those of the person's home. A thread's Model and its checks follow the
+Models of the thread's own `cwd`.
 
 Request:
 
@@ -1661,8 +1669,11 @@ Replies and events:
 ```
 
 ```json
-{"event":"deleted","thread":"t-example"}
+{"event":"deleted","thread":"t-example","warning":"Could not delete an earlier session on the harness; its copy may remain."}
 ```
+
+The `deleted` event carries the reply's `warning` when there is one, and
+leaves it out otherwise.
 
 Archive hides the thread from ordinary lists, replies `archived`, and when
 archiving (`archived: true`), ends that thread's harness and every process in
@@ -1820,7 +1831,11 @@ Request:
 - `images`: optional array of up to 6 attached PNG images (`{"mime_type":"image/png","data_base64":"...","label":"..."}`, each ≤ 2 MiB raw PNG). Lever validates, downscales to ≤ 1920 px, persists full PNGs under `<store_dir>/attachments/<thread>/<id>.png` (`0700`/`0600`, removed on unqueue or thread deletion), stores compact ≤ 240 px PNG thumbnails in SQLite and broadcasts them on `message`/`steered`/`queued` and `resume`, and forwards images to vision harnesses (or file paths to non-vision harnesses).
 - `{"op":"read-attachment","thread":"...","id":"..."}` reads a persisted attachment back as `{"reply":"attachment","id":"...","mime_type":"image/png","width":...,"height":...,"data_base64":"..."}`.
 - `cwd`: optional absolute path for a new thread's working directory (defaults
-  to `$HOME`).
+  to `$HOME`). Once Lever knows the harness offers no Model there, `send` is
+  refused with `no-model` and starts no thread. Before it knows, a new
+  thread's first turn that finds no Model fails with that message, and the
+  thread, which never began, is deleted with a `deleted` event whose
+  `warning` is that message.
 - `model`: optional Model ID to select for the thread before sending the turn.
 - `effort`: optional effort for the thread from this turn on, one of the
   levels `efforts` gives for its Model.
@@ -2403,8 +2418,9 @@ which the examples below leave out:
   ```
 
 - **`models`** — to connections that sent `watch`, when the harness's offered
-  Models or modes change (for example after `models` with `refresh: true`
-  following a sign-in), with the same fields as the `models` reply:
+  Models or modes in the person's home change (for example after `models`
+  with `refresh: true` following a sign-in), with the same fields as the
+  `models` reply:
 
   ```json
   {"event":"models","instance":"opencode","supported":true,"models":[{"id":"stub/stub-1","name":"Stub One","provider":"stub","provider_name":"stub"}],"default":"stub/stub-1","free_hosted_models":false,"modes":[{"id":"ask-first","name":"Ask first"}],"steering":true}

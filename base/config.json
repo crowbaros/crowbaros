@@ -6,6 +6,8 @@
   "opencode_version": "2.4.1",
   "opencode_url": "https://github.com/anomalyco/opencode/releases/download/v2.4.1/opencode-linux-x64.tar.gz",
   "opencode_sha256": "9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47",
+  "opencode_license_url": "https://raw.githubusercontent.com/anomalyco/opencode/v2.4.1/LICENSE",
+  "opencode_license_sha256": "625f0f619133f89bbbb2abe37369613dfa1885eba1e50d02170deb62bb42cb6b",
   "appimage_runtime_url": "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64",
   "appimage_runtime_sha256": "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d",
   "rust_url": "https://static.rust-lang.org/dist/2026-11-27/rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz",

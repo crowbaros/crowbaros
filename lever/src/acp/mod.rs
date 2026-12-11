@@ -106,6 +106,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     skills_dir: acp_skills_dir,
     continuation_key: acp_continuation_key,
     known_modes: &[],
+    models_follow_cwd: true,
 };
 
 const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::Acp.has_small_title_model());
@@ -158,7 +159,9 @@ pub(super) enum PendingRpc {
         session_id: String,
     },
     Initialize,
-    ProbeModels,
+    ProbeModels {
+        cwd: String,
+    },
     CloseProbe,
     NewSession {
         thread_id: String,
@@ -257,7 +260,8 @@ pub(crate) struct AcpHarness {
     /// Tool calls classified as Share reads (`(thread_id, session_id, call_id)`),
     /// kept scoped to their session so root and subagent call IDs cannot collide.
     share_tool_calls: HashSet<(String, String, String)>,
-    probing_models: bool,
+    /// The working directories whose Models a probe session is being read for.
+    probing_models: HashSet<String>,
     listing_sessions: bool,
     live_sessions_acc: Vec<ExternalSession>,
     live_sessions_seen: HashSet<String>,
@@ -388,7 +392,7 @@ impl AcpHarness {
             initialized: false,
             caps: AcpCapabilities::default(),
             share_tool_calls: HashSet::new(),
-            probing_models: false,
+            probing_models: HashSet::new(),
             listing_sessions: false,
             live_sessions_acc: Vec::new(),
             live_sessions_seen: HashSet::new(),
@@ -852,17 +856,17 @@ impl Harness for AcpHarness {
     }
 
     fn probing_models(&self) -> bool {
-        self.probing_models
+        !self.probing_models.is_empty()
     }
 
     fn probe_models(&mut self, cwd: &str) {
-        if self.probing_models {
+        if !self.probing_models.insert(cwd.to_string()) {
             return;
         }
-        self.probing_models = true;
         let req = NewSessionRequest::new(PathBuf::from(cwd));
         let id = self.transport.send_request(AGENT_METHOD_NAMES.session_new, &req);
-        self.pending.insert(id, PendingRpc::ProbeModels);
+        self.pending
+            .insert(id, PendingRpc::ProbeModels { cwd: cwd.to_string() });
         let _ = self.transport.process.on_writable();
     }
 

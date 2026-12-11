@@ -682,6 +682,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
         thread: "t-1".into(),
         deleted: true,
         warning: None,
+        announced: false,
     });
     assert!(ctrl.state().list_view());
     assert!(effects.contains(&AgentEffect::Focus(FocusTarget::Surface)));
@@ -1296,6 +1297,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
         thread: "t-real".into(),
         deleted: false,
         warning: None,
+        announced: false,
     });
     assert!(archive_effects.iter().any(|e| matches!(
         e,
@@ -5724,6 +5726,7 @@ fn a_rows_menu_archives_and_deletes_its_own_thread_and_leaves_the_one_in_front()
         thread: "t-2".into(),
         deleted: true,
         warning: None,
+        announced: false,
     });
     assert_eq!(
         ctrl.state().thread(),
@@ -5821,6 +5824,7 @@ fn a_thread_lever_ends_keeps_no_draft_and_no_share() {
         thread: "t-1".into(),
         deleted: false,
         warning: None,
+        announced: false,
     });
     assert_eq!(ctrl.draft_for("t-1"), None);
     assert!(revokes_all_of(&effects, "t-1"), "{effects:?}");
@@ -5831,6 +5835,7 @@ fn a_thread_lever_ends_keeps_no_draft_and_no_share() {
         thread: "t-1".into(),
         deleted: true,
         warning: None,
+        announced: false,
     });
     assert_eq!(ctrl.draft_for("t-1"), None);
     assert!(revokes_all_of(&effects, "t-1"), "{effects:?}");
@@ -7161,6 +7166,7 @@ fn pending_intake_from_sent_draft_lands_on_resulting_thread() {
         thread: "t-3".into(),
         deleted: true,
         warning: None,
+        announced: false,
     });
     let _ = ctrl.handle_intent(AgentIntent::StageAttachments {
         target_key: draft_key,

@@ -112,6 +112,13 @@ impl SendPlan {
         }
     }
 
+    fn cwd(&self) -> &str {
+        match self {
+            Self::New(target) => &target.cwd,
+            Self::Existing(plan) => &plan.meta.cwd,
+        }
+    }
+
     fn desired_model(&self) -> Option<&str> {
         match self {
             Self::New(target) => target.desired_model.as_deref(),
@@ -143,6 +150,9 @@ struct SendTarget {
     move_commit: Option<PendingMoveCommit>,
     pre_turn_broadcasts: Vec<Broadcast>,
     woken: Option<u64>,
+    /// The Model the thread took without asking gave way to its directory's
+    /// default, which is no pick of the person's.
+    model_gave_way: bool,
 }
 
 impl Service {
@@ -402,7 +412,8 @@ impl Service {
         if let Some(cat) = catalog
             && let Some(instance_id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
         {
-            self.apply_model_catalog(&instance_id, cat, false, log, &mut effects);
+            let dir = self.thread_models_dir(thread_id, &instance_id);
+            self.apply_model_catalog(&instance_id, &dir, cat, false, log, &mut effects);
         }
         let fallback_title = history
             .turns
@@ -879,15 +890,24 @@ impl Service {
             let nt = self.new_thread_start().clone();
             let lp = self.last_pick().clone();
             let nt_matches_instance = nt.instance.is_none() || nt.instance.as_deref() == Some(&instance_id);
-            let desired_model = parsed
-                .requested_model
-                .map(str::to_string)
-                .or_else(|| nt_matches_instance.then(|| nt.model.clone()).flatten())
-                .or_else(|| {
-                    (lp.instance.as_deref() == Some(&instance_id))
-                        .then(|| lp.model.clone())
-                        .flatten()
-                });
+            let cwd = parsed.requested_cwd.map_or_else(default_cwd, str::to_string);
+            let inherited = nt_matches_instance.then(|| nt.model.clone()).flatten().or_else(|| {
+                (lp.instance.as_deref() == Some(&instance_id))
+                    .then(|| lp.model.clone())
+                    .flatten()
+            });
+            let model_gave_way;
+            let desired_model = match parsed.requested_model {
+                Some(model) => {
+                    model_gave_way = false;
+                    Some(model.to_string())
+                }
+                None => {
+                    let taken = self.inherited_model(&instance_id, &cwd, inherited.clone());
+                    model_gave_way = inherited.is_some() && taken != inherited;
+                    taken
+                }
+            };
             let desired_effort = parsed
                 .requested_effort
                 .map(str::to_string)
@@ -902,7 +922,6 @@ impl Service {
                         .flatten()
                 });
             let tid = pre_thread_id.unwrap_or_else(|| format!("t-{}", sys::random_hex(6)));
-            let cwd = parsed.requested_cwd.map_or_else(default_cwd, str::to_string);
             let mode = parsed
                 .requested_mode
                 .map_or_else(|| self.default_mode(), str::to_string);
@@ -925,6 +944,7 @@ impl Service {
                 move_commit: None,
                 pre_turn_broadcasts: Vec::new(),
                 woken: None,
+                model_gave_way,
             })));
         };
 
@@ -1050,11 +1070,11 @@ impl Service {
                         "Lever is restarting the harness after its settings changed; try again when active turns finish.",
                     ));
                 }
-                if self.offers_no_model(&instance_id) {
+                if self.offers_no_model(&instance_id, &meta.cwd) {
                     return Err(error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE));
                 }
                 if let Some(model) = parsed.requested_model
-                    && let Err(outcome) = self.check_cached_model(&instance_id, model)
+                    && let Err(outcome) = self.check_cached_model(&instance_id, &meta.cwd, model)
                 {
                     return Err(outcome);
                 }
@@ -1064,9 +1084,9 @@ impl Service {
                             .requested_model
                             .map(str::to_string)
                             .or_else(|| meta.pending_move.as_ref().and_then(|p| p.model.clone()))
-                            .or_else(|| self.model_for_message(&instance_id, None, None))
+                            .or_else(|| self.model_for_message(&instance_id, &meta.cwd, None, None))
                     } else {
-                        self.model_for_message(&instance_id, parsed.requested_model, None)
+                        self.model_for_message(&instance_id, &meta.cwd, parsed.requested_model, None)
                     };
                 if let Some(effort) = parsed.requested_effort
                     && let Err(outcome) = self.check_effort(Some(&instance_id), desired_model.as_deref(), effort)
@@ -1258,12 +1278,12 @@ impl Service {
                     .requested_model
                     .map(str::to_string)
                     .or_else(|| meta.pending_move.as_ref().and_then(|p| p.model.clone()))
-                    .or_else(|| self.model_for_message(&instance_id, None, None))
+                    .or_else(|| self.model_for_message(&instance_id, &meta.cwd, None, None))
             } else {
-                self.model_for_message(&instance_id, parsed.requested_model, None)
+                self.model_for_message(&instance_id, &meta.cwd, parsed.requested_model, None)
             }
         } else {
-            self.model_for_message(&instance_id, parsed.requested_model, meta.model.clone())
+            self.model_for_message(&instance_id, &meta.cwd, parsed.requested_model, meta.model.clone())
         };
 
         Ok(SendPlan::Existing(Box::new(ExistingSendPlan {
@@ -1327,7 +1347,7 @@ impl Service {
         let effort_changed = parsed
             .requested_effort
             .is_some_and(|e| meta.effort.as_deref() != Some(e));
-        let model = self.model_for_message(&instance_id, parsed.requested_model, meta.model.clone());
+        let model = self.model_for_message(&instance_id, &meta.cwd, parsed.requested_model, meta.model.clone());
         let effort = parsed.requested_effort.map(str::to_string).or(meta.effort.clone());
         let mode = parsed.requested_mode.map(str::to_string).unwrap_or(meta.mode.clone());
 
@@ -1394,6 +1414,7 @@ impl Service {
             move_commit,
             pre_turn_broadcasts,
             woken,
+            model_gave_way: false,
         })
     }
 
@@ -1469,13 +1490,13 @@ impl Service {
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
-        if self.offers_no_model(plan.instance_id()) {
+        if self.offers_no_model(plan.instance_id(), plan.cwd()) {
             return error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE);
         }
         if !plan.new_thread()
             && parsed.requested_instance.is_some()
             && let Some(model) = parsed.requested_model
-            && let Err(outcome) = self.check_cached_model(plan.instance_id(), model)
+            && let Err(outcome) = self.check_cached_model(plan.instance_id(), plan.cwd(), model)
         {
             return outcome;
         }
@@ -1698,7 +1719,7 @@ impl Service {
         if target.effort_changed {
             broadcasts.extend(self.save_effort(&target.thread_id, target.desired_effort.as_deref(), log));
         }
-        if target.new_thread {
+        if target.new_thread && !target.model_gave_way {
             self.update_last_pick(
                 Some(&target.instance_id),
                 target.desired_model.as_deref(),
@@ -1709,12 +1730,12 @@ impl Service {
             || parsed.requested_model.is_some()
             || parsed.requested_effort.is_some()
         {
-            let pick_model = if parsed.requested_instance.is_some() {
+            let pick_model = if parsed.requested_instance.is_some() && !target.model_gave_way {
                 target.desired_model.as_deref()
             } else {
                 parsed.requested_model
             };
-            let pick_effort = if parsed.requested_instance.is_some() {
+            let pick_effort = if parsed.requested_instance.is_some() && !target.model_gave_way {
                 Some(target.desired_effort.as_deref())
             } else {
                 parsed.requested_effort.map(Some)
@@ -1799,7 +1820,9 @@ impl Service {
                 user_documents: turn_documents,
                 cwd: target.cwd,
                 existing_session_id: target.existing_session_id,
+                model_inherited: target.new_thread && parsed.requested_model.is_none(),
                 desired_model: target.desired_model,
+                model_before_switch: None,
                 desired_effort: target.desired_effort,
                 mode: target.mode,
                 dispatch: TurnDispatch::WaitingForInit,

@@ -2344,6 +2344,64 @@ fn a_harness_started_again_has_the_ids_of_earlier_acts_taken_out_of_what_it_says
 }
 
 #[test]
+fn a_first_message_before_any_model_is_known_fails_and_leaves_no_thread() {
+    let dir = TempDir::new();
+    let uid = my_uid();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "no_models_when_free_disabled": true,
+            "models": [{ "id": "stub/stub-1", "name": "Stub One" }],
+            "default_model": "stub/stub-1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "on {model}" }] }]
+        }),
+    );
+    let extra = vec![
+        "--harness".into(),
+        stub_bin().into(),
+        "--harness-name".into(),
+        "OpenCode".into(),
+        "--harness-arg".into(),
+        "--script".into(),
+        "--harness-arg".into(),
+        script.to_str().unwrap().into(),
+    ];
+    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut peer = handshake(&lever.person);
+
+    let (tid, turn) = send(&mut peer, None, "hello");
+    let ended = turn_events(&mut peer, &tid, turn);
+    let failed = ended.last().unwrap();
+    assert_eq!(failed["event"], "failed", "{failed}");
+    assert!(
+        failed["message"].as_str().unwrap().contains("No Model is available"),
+        "{failed}"
+    );
+    let deleted = read_until(&mut peer, |f| f["event"] == "deleted");
+    assert_eq!(deleted["thread"], tid);
+    assert!(
+        deleted["warning"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("No Model is available"),
+        "{deleted}"
+    );
+
+    let list = ask_lever(&mut peer, json!({ "op": "list" }));
+    assert_eq!(list["threads"], json!([]), "{list}");
+
+    let models = ask_lever(&mut peer, json!({ "op": "models" }));
+    assert_eq!(models["models"], json!([]), "{models}");
+    let refused = ask_lever(&mut peer, json!({ "op": "send", "text": "hello" }));
+    assert_eq!(refused["code"], "no-model", "{refused}");
+    let list = ask_lever(&mut peer, json!({ "op": "list" }));
+    assert_eq!(list["threads"], json!([]), "{list}");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn harness_env_disables_autoupdate_and_free_models_until_chosen_and_selects_models() {
     let dir = TempDir::new();
     let uid = my_uid();

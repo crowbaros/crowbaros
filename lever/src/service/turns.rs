@@ -110,6 +110,12 @@ pub(super) struct WorkingTurn {
     pub(super) cwd: String,
     pub(super) existing_session_id: Option<String>,
     pub(super) desired_model: Option<String>,
+    /// `desired_model` is the one a new thread took without asking for it,
+    /// which gives way to the default of the thread's directory.
+    pub(super) model_inherited: bool,
+    /// The Model the session was on when Lever asked it to change to
+    /// `desired_model`.
+    pub(super) model_before_switch: Option<String>,
     /// The thread's effort, which the session is set to before the prompt
     /// when its Model offers it.
     pub(super) desired_effort: Option<String>,
@@ -1293,6 +1299,7 @@ impl Service {
                     TurnDispatch::WaitingForInit | TurnDispatch::WaitingForSession
                 ) && active.move_commit.as_ref().is_some_and(|mc| !mc.committed);
                 let desired_model = active.desired_model.clone().unwrap_or_default();
+                let before_switch = active.model_before_switch.clone();
                 let turn = active.turn;
                 self.turns.take_working_turn(thread_id);
                 if stop_uncommitted_move {
@@ -1304,7 +1311,9 @@ impl Service {
                     let instance_id = self
                         .slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
                         .unwrap_or_default();
-                    self.catalog.hold_for_set_model(instance_id, thread_id, desired_model);
+                    let revert_to = self.model_to_go_back_to(thread_id, &desired_model, before_switch);
+                    self.catalog
+                        .hold_for_set_model(instance_id, thread_id, desired_model, revert_to);
                 }
                 let mut ended = self.end_turn(thread_id, turn, TurnState::Stopped, None, log);
                 self.refresh_idle_timers();
@@ -1317,6 +1326,28 @@ impl Service {
         };
         broadcasts.extend(ended);
         broadcasts
+    }
+
+    /// The Model a thread's session goes back to if a change to
+    /// `switching_to` lands after the turn that asked for it stopped: none
+    /// when the thread's saved Model is `switching_to`, else the saved Model,
+    /// or else the one its session was on when the change was asked.
+    fn model_to_go_back_to(
+        &self,
+        thread_id: &str,
+        switching_to: &str,
+        before_switch: Option<String>,
+    ) -> Option<String> {
+        let saved = self
+            .recorded()
+            .meta(thread_id)
+            .ok()
+            .flatten()
+            .and_then(|meta| meta.model);
+        if saved.as_deref() == Some(switching_to) {
+            return None;
+        }
+        saved.or(before_switch).filter(|model| model != switching_to)
     }
 
     pub(super) fn dispatch_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
@@ -1364,6 +1395,7 @@ impl Service {
                 }
                 if let Some(active) = self.turns.working_turn_mut(thread_id) {
                     active.dispatch = TurnDispatch::WaitingForModel;
+                    active.model_before_switch = current_model;
                 }
                 Vec::new()
             } else {
@@ -1780,11 +1812,11 @@ impl Service {
                     let instance_id = self
                         .slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
                         .unwrap_or_default();
-                    self.catalog.hold_for_set_model(
-                        instance_id,
-                        thread_id,
-                        active.desired_model.clone().unwrap_or_default(),
-                    );
+                    let desired_model = active.desired_model.clone().unwrap_or_default();
+                    let revert_to =
+                        self.model_to_go_back_to(thread_id, &desired_model, active.model_before_switch.clone());
+                    self.catalog
+                        .hold_for_set_model(instance_id, thread_id, desired_model, revert_to);
                 }
                 _ => {}
             }
@@ -1882,6 +1914,8 @@ impl Service {
                 cwd: meta.cwd,
                 existing_session_id: meta.harness_session_id,
                 desired_model: None,
+                model_inherited: false,
+                model_before_switch: None,
                 desired_effort: None,
                 mode: meta.mode,
                 dispatch: TurnDispatch::HarnessStarted {

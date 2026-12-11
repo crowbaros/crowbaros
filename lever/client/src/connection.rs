@@ -428,6 +428,13 @@ pub(crate) fn mock_lever(
     (Connection::over(ours, quiet.as_raw_fd()), handle, [quiet, kept])
 }
 
+pub(crate) fn current_cwd() -> Option<String> {
+    std::env::current_dir()
+        .ok()
+        .filter(|p| p.is_absolute())
+        .and_then(|p| p.to_str().map(str::to_string))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

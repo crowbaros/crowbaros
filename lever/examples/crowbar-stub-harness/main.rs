@@ -516,7 +516,11 @@ fn run(options: Options) -> Result<(), String> {
             }
         } else if req.method.as_ref() == AGENT_METHOD_NAMES.session_new {
             thread::sleep(Duration::from_millis(script.new_session_delay_ms));
-            if script.no_models_when_free_disabled && free_disabled {
+            let elsewhere = script
+                .models_only_in
+                .as_deref()
+                .is_some_and(|only| params.get("cwd").and_then(Value::as_str) != Some(only));
+            if (script.no_models_when_free_disabled && free_disabled) || elsewhere {
                 writer.send_error(
                     id,
                     AcpError::new(-32603, "Internal error: No models are available")

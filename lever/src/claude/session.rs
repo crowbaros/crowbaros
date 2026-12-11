@@ -155,7 +155,10 @@ impl ClaudeHarness {
         let Some(catalog) = self.cached_catalog.clone() else {
             return;
         };
-        self.pending_events.push_back(HarnessEvent::ModelsProbed(Ok(catalog)));
+        self.pending_events.push_back(HarnessEvent::ModelsProbed {
+            cwd: self.probe_cwd.clone(),
+            result: Ok(catalog),
+        });
         if let Some(commands) = self.cached_commands.clone() {
             self.pending_events.push_back(HarnessEvent::Commands {
                 thread_id: None,

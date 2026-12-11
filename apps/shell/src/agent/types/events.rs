@@ -60,6 +60,8 @@ pub(crate) enum AgentEvent {
         thread: String,
         deleted: bool,
         warning: Option<String>,
+        /// Lever told every watcher, rather than answering this drawer.
+        announced: bool,
     },
     Connected {
         status: StatusInfo,

@@ -15,13 +15,6 @@ use crowbar_protocol::lever::{
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Error, ErrorKind, IsTerminal, Result, Write, stderr};
 
-fn current_cwd() -> Option<String> {
-    std::env::current_dir()
-        .ok()
-        .filter(|p| p.is_absolute())
-        .and_then(|p| p.to_str().map(str::to_string))
-}
-
 enum Asking {
     Choice {
         request: String,
@@ -149,7 +142,14 @@ fn turn(
     message: &str,
     subagents: &mut Subagents,
 ) -> Result<TurnOutcome> {
-    let req = build_send_request(thread.as_deref(), current_cwd(), instance, model, mode, message);
+    let req = build_send_request(
+        thread.as_deref(),
+        crate::connection::current_cwd(),
+        instance,
+        model,
+        mode,
+        message,
+    );
     let reply = lever.request(&req).inspect_err(|error| {
         if error.kind() == ErrorKind::Interrupted {
             eprintln!(
@@ -262,7 +262,7 @@ fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str) -> Result<O
             continue;
         };
         match event {
-            Event::Deleted { thread: tid } if tid == thread => {
+            Event::Deleted { thread: tid, .. } if tid == thread => {
                 eprintln!("Not sent: the thread was deleted.");
                 return Ok(None);
             }
@@ -296,7 +296,7 @@ struct WatchStart {
 fn event_thread(event: &Event) -> Option<&str> {
     match event {
         Event::Archived { thread, .. }
-        | Event::Deleted { thread }
+        | Event::Deleted { thread, .. }
         | Event::ThreadUpdated { thread, .. }
         | Event::ThreadMoved { thread, .. }
         | Event::TitleFailed { thread, .. }
@@ -1089,6 +1089,21 @@ pub(crate) fn repl(
                             }
                             Event::ThreadMoved { thread: tid, moved } if thread.as_deref() == Some(tid.as_str()) => {
                                 show_move(&mut answer, &moved)?;
+                            }
+                            Event::Deleted { thread: tid, warning } if thread.as_deref() == Some(tid.as_str()) => {
+                                thread = None;
+                                match warning {
+                                    Some(why) => eprintln!(
+                                        "\ncrowbar-agent: The thread was deleted: {} Your next message starts a new thread.",
+                                        plain(&why)
+                                    ),
+                                    None => eprintln!(
+                                        "\ncrowbar-agent: The thread was deleted. Your next message starts a new thread."
+                                    ),
+                                }
+                                if prompted {
+                                    eprint!("> ");
+                                }
                             }
                             Event::Request {
                                 thread: asked,

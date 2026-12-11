@@ -200,7 +200,7 @@ impl Inner {
                     self.session_models.insert(sid, m.clone());
                 }
             }
-            HarnessEvent::ModelsProbed(_) => self.probing_models = false,
+            HarnessEvent::ModelsProbed { .. } => self.probing_models = false,
             HarnessEvent::SessionsListed(_) => self.listing_sessions = false,
             HarnessEvent::PermissionRequested { handle, .. } => {
                 self.active_permissions.insert(*handle);
@@ -248,6 +248,14 @@ impl FakeHarnessHandle {
             .unwrap()
             .session_modes
             .insert(session_id.to_string(), mode.to_string());
+    }
+
+    pub(crate) fn set_session_model(&self, session_id: &str, model: &str) {
+        self.inner
+            .lock()
+            .unwrap()
+            .session_models
+            .insert(session_id.to_string(), model.to_string());
     }
 
     pub(crate) fn set_session_effort(&self, session_id: &str, selector: EffortSelector) {
@@ -398,7 +406,7 @@ impl FakeHarness {
     fn event_belongs_to_self(&self, ev: &HarnessEvent) -> bool {
         match ev {
             HarnessEvent::Initialized | HarnessEvent::InitializeFailed { .. } => !self.initialized,
-            HarnessEvent::ModelsProbed(_) | HarnessEvent::EffortsProbed { .. } => self.owner.is_none(),
+            HarnessEvent::ModelsProbed { .. } | HarnessEvent::EffortsProbed { .. } => self.owner.is_none(),
             HarnessEvent::Commands { thread_id: None, .. } => self.owner.is_none(),
             HarnessEvent::Commands {
                 thread_id: Some(tid), ..
@@ -466,7 +474,7 @@ impl Harness for FakeHarness {
                 if self.event_belongs_to_self(&ev) {
                     match &ev {
                         HarnessEvent::Initialized => self.initialized = true,
-                        HarnessEvent::ModelsProbed(_) => self.probing_models = false,
+                        HarnessEvent::ModelsProbed { .. } => self.probing_models = false,
                         HarnessEvent::SessionsListed(_) => self.listing_sessions = false,
                         HarnessEvent::PermissionRequested { handle, .. } => {
                             self.active_permissions.insert(*handle);

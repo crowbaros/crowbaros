@@ -281,6 +281,7 @@ pub(crate) fn default_mode(lever: &mut Connection, mode: Option<&str>) -> Result
 pub(crate) fn models(lever: &mut Connection, instance: Option<&str>) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Models {
         instance: instance.map(str::to_string),
+        cwd: crate::connection::current_cwd(),
         refresh: false,
         include_hidden: false,
     })?;

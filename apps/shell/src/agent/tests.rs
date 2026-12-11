@@ -3069,6 +3069,33 @@ fn list_is_one_list_newest_first_and_hides_archived_work_without_losing_the_mark
     assert!(!s.list_view());
 }
 
+fn announced_deletion(thread: &str, warning: &str) -> AgentEvent {
+    super::wire::agent_event_of_event(crowbar_protocol::lever::Event::Deleted {
+        thread: thread.into(),
+        warning: Some(warning.into()),
+    })
+    .expect("a deleted event reaches the drawer")
+}
+
+#[test]
+fn another_threads_deletion_warning_is_not_shown_in_the_drawer() {
+    let mut state = connected_state(false);
+    state.set_thread_for_test(Some("open".into()));
+    state.apply(announced_deletion("elsewhere", "No Model is available."), false);
+    assert_eq!(state.error(), None);
+    assert_eq!(state.thread(), Some("open"));
+}
+
+#[test]
+fn the_open_threads_deletion_warning_is_shown_and_the_list_comes_back() {
+    let mut state = connected_state(false);
+    state.set_thread_for_test(Some("open".into()));
+    state.apply(announced_deletion("open", "No Model is available."), false);
+    assert_eq!(state.error(), Some("No Model is available."));
+    assert_eq!(state.thread(), None);
+    assert!(state.list_view());
+}
+
 #[test]
 fn a_background_archive_does_not_unlock_a_pending_history_read() {
     let mut s = AgentState::new(true);
@@ -3079,6 +3106,7 @@ fn a_background_archive_does_not_unlock_a_pending_history_read() {
             thread: "background".into(),
             deleted: false,
             warning: None,
+            announced: false,
         },
         true,
     );

@@ -290,6 +290,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::FetchInstances => ClientRequest::Instances,
                 AgentCommand::FetchModes { instance, refresh } => ClientRequest::Models {
                     instance,
+                    cwd: None,
                     refresh,
                     include_hidden: false,
                 },

@@ -100,11 +100,13 @@ impl AgentState {
                 thread,
                 deleted,
                 warning,
+                announced,
             } => {
-                if self.thread.as_deref() == Some(thread.as_str()) {
+                let open = self.thread.as_deref() == Some(thread.as_str());
+                if open {
                     self.loading = false;
                 }
-                if warning.is_some() {
+                if warning.is_some() && (open || !announced) {
                     self.error = warning;
                 }
                 if deleted {
