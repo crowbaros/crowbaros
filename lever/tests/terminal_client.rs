@@ -801,6 +801,8 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let reply_list = find_reply("list");
     let reply_sent = find_reply("sent");
     let reply_resumed = find_reply("resumed");
+    let reply_turns = find_reply("turns");
+    let reply_text = find_reply("text");
     let reply_ok = find_reply("ok");
     let reply_error = find_reply("error");
     let ev_message = find_event("message");
@@ -848,7 +850,32 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     write_framed(&mut stream, &reply_activity);
                 }
                 (1, "list") => write_framed(&mut stream, &reply_list),
-                (2, "resume") => write_framed(&mut stream, &reply_resumed),
+                (2, "resume") => {
+                    let mut newest = reply_resumed.clone();
+                    newest["turns"][0]["turn"] = json!(41);
+                    newest["more"] = json!(true);
+                    write_framed(&mut stream, &newest);
+                    let read_turns = read_framed(&mut stream);
+                    assert_eq!(
+                        read_turns,
+                        json!({ "op": "read-turns", "thread": "t-01a2b3c4d5e6", "before": 41 })
+                    );
+                    ops_ref.lock().unwrap().insert("read-turns".to_string());
+                    let mut older = reply_turns.clone();
+                    older["turns"][0]["answer"] = json!("They");
+                    older["turns"][0]["cut"] = json!([{ "text": "answer", "bytes": 10 }]);
+                    write_framed(&mut stream, &older);
+                    let read_text = read_framed(&mut stream);
+                    assert_eq!(
+                        read_text,
+                        json!({ "op": "read-text", "thread": "t-01a2b3c4d5e6", "turn": 40, "text": "answer", "offset": 4 })
+                    );
+                    ops_ref.lock().unwrap().insert("read-text".to_string());
+                    let mut rest = reply_text.clone();
+                    rest["offset"] = json!(4);
+                    rest["slice"] = json!(" pass.");
+                    write_framed(&mut stream, &rest);
+                }
                 (3, "stop") => write_framed(&mut stream, &reply_ok),
                 (4, "send") => {
                     write_framed(&mut stream, &reply_sent);
@@ -938,6 +965,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let resumed = lab.run(&["--resume", "t-01a2b3c4d5e6"], "");
     assert_eq!(resumed.status, 0, "{resumed:?}");
     assert!(resumed.out.contains("Here are the files."), "{resumed:?}");
+    assert!(resumed.out.contains("They pass."), "{resumed:?}");
+    assert!(
+        resumed.out.find("They pass.") < resumed.out.find("Here are the files."),
+        "the older part, whole, comes first: {resumed:?}"
+    );
     assert!(resumed.err.contains("[act] Run ls (done): Cargo.toml"), "{resumed:?}");
     assert!(resumed.err.contains("[request] answered: once"), "{resumed:?}");
     assert!(resumed.err.contains("[update] Cache warm"), "{resumed:?}");
@@ -2829,4 +2861,27 @@ fn resume_with_harness_and_model_moves_thread_and_shows_divider() {
         "expected move divider on stderr: {}",
         moved_turn.err
     );
+}
+
+#[test]
+fn resuming_a_thread_read_in_parts_with_long_texts_shows_all_of_it_oldest_first() {
+    const TURNS: usize = 24;
+    let long = format!("{}end", "a".repeat(100 * 1024));
+    let lab = Lab::with_script(json!({
+        "turns": [{ "match": "Turn", "steps": [{ "kind": "text", "text": long }] }]
+    }));
+    let first = lab.run(&["Turn 1"], "");
+    assert_eq!(first.status, 0, "{first:?}");
+    let thread = only_thread(&lab);
+    for n in 2..=TURNS {
+        let ran = lab.run(&["--resume", &thread, &format!("Turn {n}")], "");
+        assert_eq!(ran.status, 0, "{ran:?}");
+    }
+
+    let resumed = lab.run(&["--resume", &thread], "");
+    assert_eq!(resumed.status, 0, "{resumed:?}");
+    let shown: Vec<&str> = resumed.out.lines().filter(|line| line.starts_with("> Turn ")).collect();
+    let asked: Vec<String> = (1..=TURNS).map(|n| format!("> Turn {n}")).collect();
+    assert_eq!(shown, asked, "every turn, oldest first");
+    assert_eq!(resumed.out.matches(long.as_str()).count(), TURNS, "every answer whole");
 }

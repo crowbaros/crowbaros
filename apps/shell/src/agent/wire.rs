@@ -239,6 +239,8 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         | WireReply::Instance { .. }
         | WireReply::NewThread { .. }
         | WireReply::LastPick { .. }
+        | WireReply::Turns(_)
+        | WireReply::Text(_)
         | WireReply::Unknown => None,
     }
 }
@@ -516,7 +518,12 @@ fn subagent_from_event_wire(s: SubagentEventWire) -> Subagent {
     }
 }
 
-fn turn_from_wire(t: TurnWire) -> Turn {
+fn turn_from_wire(mut t: TurnWire) -> Turn {
+    for cut in std::mem::take(&mut t.cut) {
+        if let Some(text) = t.text_mut(cut.name()) {
+            text.push('…');
+        }
+    }
     let answer_len = t.answer.len();
     let state = match t.state {
         WireTurnState::Working => TurnState::Working,
@@ -569,6 +576,17 @@ pub(super) fn frame_error_to_anyhow(err: FrameError) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_lever_sent_cut_short_ends_with_an_ellipsis() {
+        let resumed = br#"{"reply":"resumed","thread":"t-1","turns":[{"turn":1,"message":"Run it","answer":"The first part","state":"done","acts":[{"act":"act-1","detail":"Whole"}],"cut":[{"text":"answer","bytes":90000}]}],"seq":3,"more":true}"#;
+        let Some(AgentEvent::Resumed(thread)) = decode_agent_event(resumed).unwrap() else {
+            panic!("a resumed thread");
+        };
+        assert_eq!(thread.turns[0].answer, "The first part…");
+        assert_eq!(thread.turns[0].message, "Run it");
+        assert_eq!(thread.turns[0].acts[0].detail.as_deref(), Some("Whole"));
+    }
 
     #[test]
     fn decode_agent_event_rejects_invalid_utf8_in_json_strings() {

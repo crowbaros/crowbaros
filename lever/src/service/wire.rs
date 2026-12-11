@@ -408,6 +408,7 @@ pub(super) fn resumed_reply(
     r: &ThreadRecord,
     harness_name: Option<String>,
     pending_move: Option<PendingMoveWire>,
+    part: RecordPart,
 ) -> ReplyFrame {
     wire::Reply::Resumed(ResumedWire {
         thread: r.id.clone(),
@@ -424,16 +425,26 @@ pub(super) fn resumed_reply(
         effort: r.effort.clone(),
         pending_move,
         moves: r.moves.iter().map(ThreadMoveRecord::to_wire).collect(),
-        turns: r.turns.iter().map(turn_wire).collect(),
+        turns: part.turns,
+        seq: part.seq,
+        more: part.more,
     })
     .into()
+}
+
+/// The turns of a part of a thread's record, the `seq` it was read at, and
+/// whether turns older than its first are left to read.
+pub(super) struct RecordPart {
+    pub(super) turns: Vec<TurnWire>,
+    pub(super) seq: u64,
+    pub(super) more: bool,
 }
 
 fn context_from_value(value: Option<&Value>) -> Option<DesktopContext> {
     value.and_then(|v| serde_json::from_value::<DesktopContext>(v.clone()).ok())
 }
 
-fn turn_wire(t: &TurnRecord) -> TurnWire {
+pub(super) fn turn_wire(t: &TurnRecord) -> TurnWire {
     TurnWire {
         turn: t.turn,
         message: t.message.clone(),
@@ -455,6 +466,7 @@ fn turn_wire(t: &TurnRecord) -> TurnWire {
         subagents: t.subagents.iter().map(subagent_wire).collect(),
         steered: t.steered.iter().map(steer_wire).collect(),
         queued: t.queued.iter().map(queued_wire).collect(),
+        cut: Vec::new(),
     }
 }
 

@@ -10,7 +10,7 @@ use crowbar_lever::service::{
 use crowbar_lever::store::Store;
 use crowbar_protocol::lever::{
     ClientRequest, HarnessInstanceConfig, HarnessKind, InstanceModelsConfig, LastPick, NewThreadStart, SecretValue,
-    TitleModel,
+    TitleModel, TurnText,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,6 +38,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Watch
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
+        | ClientRequest::ReadTurns { .. }
+        | ClientRequest::ReadText { .. }
         | ClientRequest::Send { .. }
         | ClientRequest::ReadAttachment { .. }
         | ClientRequest::Stop { .. }
@@ -109,6 +111,19 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             archived: false,
         },
         ClientRequest::Resume { thread: thread() },
+        ClientRequest::ReadTurns {
+            thread: thread(),
+            before: 2,
+        },
+        ClientRequest::ReadText {
+            thread: thread(),
+            turn: 1,
+            text: TurnText::Answer,
+            act: None,
+            subagent: None,
+            index: None,
+            offset: 0,
+        },
         ClientRequest::Send {
             thread: Some(thread()),
             text: "hello".into(),

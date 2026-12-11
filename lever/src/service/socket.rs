@@ -6,7 +6,7 @@ use super::instances::sanitize_snapshot_for_surface;
 use super::{HarnessKey, Service};
 use crate::channel::{self, Channel, DispatchResult, EventFrame, PeerProcess, RequestDispatcher};
 use crate::log::Log;
-use crowbar_protocol::lever::{Event, InstancesSnapshot};
+use crowbar_protocol::lever::{Event, InstancesSnapshot, Reply};
 use serde_json::Value;
 
 impl RequestDispatcher for Service {
@@ -36,6 +36,24 @@ impl Service {
     /// metadata-only subscription; it never starts the harness.
     pub fn thread_list_event(&self) -> Option<EventFrame> {
         self.thread_list_frame()
+    }
+
+    /// Whether `reply` answers a `resume` that waited on its thread's
+    /// history, and subscribes its peer to the thread.
+    pub fn is_held_resume(reply: &channel::PeerReply) -> bool {
+        reply.subscribe.is_some() && matches!(reply.message.as_reply(), Some(Reply::Resumed(_)))
+    }
+
+    /// The reply to a `resume` that waited on its thread's history, read
+    /// again as the record stands now.
+    pub fn resume_again(&self, reply: &channel::PeerReply) -> channel::PeerReply {
+        let thread_id = reply.subscribe.as_deref().unwrap_or_default();
+        let outcome = self.resume_from_store(thread_id);
+        channel::PeerReply {
+            peer_id: reply.peer_id,
+            message: outcome.reply.unwrap_or_else(|| reply.message.clone()),
+            subscribe: outcome.subscribe,
+        }
     }
 
     /// An `instances` event as a peer on the surface socket is sent it:

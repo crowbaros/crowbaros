@@ -1892,6 +1892,27 @@ impl Store {
     }
 
     pub fn get_thread(&self, thread_id: &str) -> Result<Option<ThreadRecord>, String> {
+        self.get_thread_turns(thread_id, 0, u64::MAX)
+    }
+
+    /// The number of a thread's newest turn before turn `before`, if it has
+    /// one.
+    pub fn turn_before(&self, thread_id: &str, before: u64) -> Result<Option<u64>, String> {
+        let before = i64::try_from(before).unwrap_or(i64::MAX);
+        self.conn
+            .query_row(
+                "SELECT MAX(turn_number) FROM turns WHERE thread_id = ?1 AND turn_number < ?2",
+                params![thread_id, before],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .map(|turn| turn.and_then(|turn| u64::try_from(turn).ok()))
+            .map_err(|e| format!("could not query turns: {e}"))
+    }
+
+    /// A thread's record with only its turns numbered `first` to `last`.
+    pub fn get_thread_turns(&self, thread_id: &str, first: u64, last: u64) -> Result<Option<ThreadRecord>, String> {
+        let first = i64::try_from(first).unwrap_or(i64::MAX);
+        let last = i64::try_from(last).unwrap_or(i64::MAX);
         struct ThreadHeaderRow {
             id: String,
             title: String,
@@ -1950,11 +1971,11 @@ impl Store {
             .conn
             .prepare(
                 "SELECT turn_number, message, context, shares, answer, state, error, mode, created_at, ended_at, origin, images, documents \
-                 FROM turns WHERE thread_id = ?1 ORDER BY turn_number ASC",
+                 FROM turns WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY turn_number ASC",
             )
             .map_err(|e| format!("could not prepare turns query: {e}"))?;
         let turn_rows = turn_stmt
-            .query_map(params![thread_id], |r| {
+            .query_map(params![thread_id, first, last], |r| {
                 let raw_context: Option<String> = r.get(2)?;
                 let context = raw_context.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
                 let raw_shares: Option<String> = r.get(3)?;
@@ -2002,11 +2023,11 @@ impl Store {
             .conn
             .prepare(
                 "SELECT turn_number, id, kind, title, state, detail, at \
-                 FROM acts WHERE thread_id = ?1 ORDER BY seq ASC",
+                 FROM acts WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare acts query: {e}"))?;
         let act_rows = act_stmt
-            .query_map(params![thread_id], |r| {
+            .query_map(params![thread_id, first, last], |r| {
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     ActRecord {
@@ -2037,11 +2058,11 @@ impl Store {
             .conn
             .prepare(
                 "SELECT turn_number, id, plain_text \
-                 FROM notes WHERE thread_id = ?1 ORDER BY seq ASC",
+                 FROM notes WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare notes query: {e}"))?;
         let note_rows = note_stmt
-            .query_map(params![thread_id], |r| {
+            .query_map(params![thread_id, first, last], |r| {
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     NoteRecord {
@@ -2062,11 +2083,11 @@ impl Store {
             .conn
             .prepare(
                 "SELECT turn_number, id, title, state, error, created_at, ended_at \
-                 FROM subagents WHERE thread_id = ?1 ORDER BY seq ASC",
+                 FROM subagents WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare subagents query: {e}"))?;
         let sub_rows = sub_stmt
-            .query_map(params![thread_id], |r| {
+            .query_map(params![thread_id, first, last], |r| {
                 Ok((
                     r.get::<_, i64>(0)? as u64,
                     SubagentRecord {
@@ -2093,10 +2114,10 @@ impl Store {
 
         let mut steer_stmt = self
             .conn
-            .prepare("SELECT turn_number, text, context, shares, at, images, documents FROM steers WHERE thread_id = ?1 ORDER BY id ASC")
+            .prepare("SELECT turn_number, text, context, shares, at, images, documents FROM steers WHERE thread_id = ?1 AND turn_number BETWEEN ?2 AND ?3 ORDER BY id ASC")
             .map_err(|e| format!("could not prepare steers query: {e}"))?;
         let steer_rows = steer_stmt
-            .query_map(params![thread_id], |r| {
+            .query_map(params![thread_id, first, last], |r| {
                 let raw_context: Option<String> = r.get(2)?;
                 let raw_shares: Option<String> = r.get(3)?;
                 let raw_images: Option<String> = r.get(5)?;

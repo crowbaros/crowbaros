@@ -183,7 +183,10 @@ Fulcrum's own channels (the control channel, the unlock authority's, and the
 root helper's ask channel), the root helper's socket, the notification link,
 the quote intake socket,
 and Lever's sockets speak one framing: a length in four bytes, then JSON, with
-the version stated first. `crowbar_ipc::frames` holds it for the root
+the version stated first. On Lever's sockets alone, a message longer than
+4 MiB goes in parts, each a frame that begins with the byte `0x1e`, which
+`crowbar_ipc::frames` joins, and a reader's limit is the length of the whole
+message. `crowbar_ipc::frames` holds the framing for the root
 workspace, and Fulcrum holds its own in
 [`compositor/src/frames.rs`](../compositor/src/frames.rs). The launcher's
 sockets and the unlock helper's take one line of JSON and answer with one

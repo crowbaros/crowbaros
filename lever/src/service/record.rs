@@ -313,6 +313,12 @@ impl<'a> Recorded<'a> {
         self.store.thread_meta(thread_id)
     }
 
+    /// The number of a thread's newest turn before turn `before`, if it has
+    /// one.
+    pub(super) fn turn_before(&self, thread_id: &str, before: u64) -> Result<Option<u64>, String> {
+        self.store.turn_before(thread_id, before)
+    }
+
     /// Whether a thread is archived.
     pub(super) fn archived(&self, thread_id: &str) -> Result<bool, String> {
         self.store.is_thread_archived(thread_id)
@@ -400,7 +406,12 @@ impl<'a> Recorded<'a> {
 
     /// A thread's whole record, with the ends the store has yet to take.
     pub(super) fn thread(&self, thread_id: &str) -> Result<Option<ThreadRecord>, String> {
-        let mut record = self.store.get_thread(thread_id)?;
+        self.thread_turns(thread_id, 0, u64::MAX)
+    }
+
+    /// A thread's record with only its turns numbered `first` to `last`.
+    pub(super) fn thread_turns(&self, thread_id: &str, first: u64, last: u64) -> Result<Option<ThreadRecord>, String> {
+        let mut record = self.store.get_thread_turns(thread_id, first, last)?;
         if let Some(record) = record.as_mut() {
             self.journal.overlay_thread_record(thread_id, record);
         }
