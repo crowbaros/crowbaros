@@ -283,14 +283,22 @@ impl Tty {
         }
         let planes = self.device.planes().unwrap_or_default();
         for connector in connected {
-            if let Some(index) = self
+            let identity = self.identity(&connector);
+            let lit = self
                 .monitors
                 .iter()
-                .position(|monitor| monitor.connector == connector.id)
-            {
-                self.follow_modes(state, index, &connector);
-                continue;
-            }
+                .position(|monitor| monitor.connector == connector.id);
+            let shown = lit.map(|index| (self.monitors[index].modes.as_slice(), self.monitors[index].mode));
+            let mode = match hotplug(shown, &connector.modes, state.saved_mode(&identity)) {
+                Hotplug::Keep => continue,
+                Hotplug::Retake(switch_to) => {
+                    if let Some(index) = lit {
+                        self.retake_modes(state, index, &connector, switch_to);
+                    }
+                    continue;
+                }
+                Hotplug::Light(mode) => mode,
+            };
             let used: Vec<u32> = self.monitors.iter().map(|monitor| monitor.crtc).collect();
             let possible = connector
                 .encoders
@@ -333,10 +341,6 @@ impl Tty {
                             .is_ok_and(|props| props.iter().any(|(name, _, value)| name == "type" && *value == 2))
                 })
                 .map(|plane| plane.id);
-            let identity = self.identity(&connector);
-            let Some(mode) = pick_mode(&connector.modes, state.saved_mode(&identity)) else {
-                continue;
-            };
             match self.light(state, &connector, crtc, (plane.id, cursor), mode, &identity) {
                 Ok(monitor) => self.monitors.push(monitor),
                 Err(error) => log::warning!("could not light {}: {error}", connector.name()),
@@ -351,22 +355,20 @@ impl Tty {
             .unwrap_or_else(|| connector.name())
     }
 
-    /// Takes the modes a lit monitor offers now. Where they changed, as when
-    /// the window a virtual machine shows its display in is resized, the
-    /// monitor shows the mode `pick_mode` picks from them.
-    fn follow_modes(&mut self, state: &mut State, index: usize, connector: &fulcrum_sys::drm::Connector) {
-        if self.monitors[index].modes == connector.modes {
-            return;
-        }
-        let identity = self.identity(connector);
+    /// Takes the modes a lit monitor offers now, and shows it in
+    /// `switch_to` where that is given.
+    fn retake_modes(
+        &mut self,
+        state: &mut State,
+        index: usize,
+        connector: &fulcrum_sys::drm::Connector,
+        switch_to: Option<ModeInfo>,
+    ) {
         let monitor = &mut self.monitors[index];
         monitor.modes.clone_from(&connector.modes);
-        let (output, current) = (monitor.output, monitor.mode);
+        let output = monitor.output;
         state.set_output_modes(output, connector.modes.iter().map(mode_triple).collect());
-        let Some(mode) = pick_mode(&connector.modes, state.saved_mode(&identity)) else {
-            return;
-        };
-        if mode != current
+        if let Some(mode) = switch_to
             && let Err(error) = crate::state::Backend::set_mode(self, state, output, mode_triple(&mode))
         {
             log::warning!("could not show {} in its new mode: {error}", connector.name());
@@ -529,6 +531,31 @@ fn pick_mode(modes: &[ModeInfo], saved: Option<(i32, i32, i32)>) -> Option<ModeI
         .copied()
 }
 
+/// What a hotplug does to a connected monitor.
+#[derive(Debug, PartialEq, Eq)]
+enum Hotplug {
+    /// Light it, in this mode.
+    Light(ModeInfo),
+    /// Leave it as it is.
+    Keep,
+    /// Take the modes it offers now, as when the window a virtual machine
+    /// shows its display in is resized, and show it in this one where given.
+    Retake(Option<ModeInfo>),
+}
+
+/// What a hotplug does to a monitor that offers `offered`, where `shown`
+/// is the modes it offered and the mode it shows if it is lit, and `saved`
+/// is the mode the layout keeps for it.
+fn hotplug(shown: Option<(&[ModeInfo], ModeInfo)>, offered: &[ModeInfo], saved: Option<(i32, i32, i32)>) -> Hotplug {
+    let picked = pick_mode(offered, saved);
+    match (shown, picked) {
+        (None, Some(mode)) => Hotplug::Light(mode),
+        (None, None) => Hotplug::Keep,
+        (Some((modes, _)), _) if modes == offered => Hotplug::Keep,
+        (Some((_, current)), picked) => Hotplug::Retake(picked.filter(|mode| *mode != current)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -558,5 +585,37 @@ mod tests {
         assert_eq!(pick_mode(&modes, None), Some(modes[1]));
         assert_eq!(pick_mode(&modes[..1], None), Some(modes[0]));
         assert_eq!(pick_mode(&[], None), None);
+    }
+
+    #[test]
+    fn a_monitor_not_yet_lit_is_lit_in_its_picked_mode() {
+        let modes = [mode(1280, 720, 60, false), mode(1920, 1080, 60, true)];
+        assert_eq!(hotplug(None, &modes, None), Hotplug::Light(modes[1]));
+    }
+
+    #[test]
+    fn a_lit_monitor_that_offers_the_same_modes_is_left_alone() {
+        let modes = [mode(1920, 1080, 60, true), mode(1280, 720, 60, false)];
+        assert_eq!(hotplug(Some((&modes, modes[1])), &modes, None), Hotplug::Keep);
+    }
+
+    #[test]
+    fn a_lit_monitor_that_offers_other_modes_switches_to_the_one_it_prefers_now() {
+        let before = [mode(1852, 1089, 120, true), mode(1280, 960, 60, false)];
+        let after = [mode(2304, 1920, 120, true), mode(1280, 960, 60, false)];
+        assert_eq!(
+            hotplug(Some((&before, before[0])), &after, None),
+            Hotplug::Retake(Some(after[0]))
+        );
+    }
+
+    #[test]
+    fn a_lit_monitor_that_offers_other_modes_keeps_its_saved_mode() {
+        let before = [mode(1852, 1089, 120, true), mode(1280, 960, 60, false)];
+        let after = [mode(2304, 1920, 120, true), mode(1280, 960, 60, false)];
+        assert_eq!(
+            hotplug(Some((&before, before[1])), &after, Some((1280, 960, 0))),
+            Hotplug::Retake(None)
+        );
     }
 }
