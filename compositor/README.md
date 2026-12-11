@@ -246,8 +246,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   first takes the place kept under the identity. A monitor the layout does
   not name takes its preferred mode, the place to the right of the others,
   and a scale picked from its density: its pixels over the physical size
-  its EDID reports. A scale of 1 suits about 110 pixels an inch on a monitor, and about 135 on
-  a panel under 20 inches, which is looked at from closer. The scale is the
+  its EDID reports. A scale of 1 suits about 110 pixels an inch on a
+  monitor, and about 135 on a panel under 20 inches, which is looked at
+  from closer. The scale is the
   density over that, to the nearest quarter, from 1 to 3, so a 27-inch 4K
   monitor starts at 1.5 and a 1080p one at 1. A display that reports no
   size, or one that cannot be its own, starts at 1. The picked scale is not
