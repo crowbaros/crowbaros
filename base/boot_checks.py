@@ -138,6 +138,41 @@ def compositor_restarted(out):
         and after[0] not in lines["before"].split() and lines["later"].split() == after
 
 
+def fulcrum_runs_realtime(out):
+    """Whether `chrt -a -p` output shows Fulcrum's main thread running under
+    `SCHED_RR|SCHED_RESET_ON_FORK` at priority 10, and every other thread
+    running under `SCHED_OTHER` or `SCHED_BATCH` at priority 0."""
+    lines = labelled(out)
+    main = only(lines, "process")
+    if not main or not re.fullmatch(r"[0-9]+", main):
+        return False
+    policies = {}
+    priorities = {}
+    extra_tids = set()
+    for line in out.splitlines():
+        if line.startswith("process "):
+            continue
+        if match := re.fullmatch(r"pid ([0-9]+)'s current scheduling (policy|priority): (\S+)", line):
+            tid, field, value = match.groups()
+            target = policies if field == "policy" else priorities
+            if tid in target:
+                return False
+            target[tid] = value
+        elif match := re.fullmatch(r"pid ([0-9]+)'s current (?!scheduling (?:policy|priority):).+", line):
+            extra_tids.add(match.group(1))
+        else:
+            return False
+    if (policies.keys() != priorities.keys() or not (extra_tids <= policies.keys())
+            or main not in policies or len(policies) < 2):
+        return False
+    if policies[main] != "SCHED_RR|SCHED_RESET_ON_FORK" or priorities[main] != "10":
+        return False
+    return all(
+        policies[tid] in ("SCHED_OTHER", "SCHED_BATCH") and priorities[tid] == "0"
+        for tid in policies if tid != main
+    )
+
+
 # Require >= STAYED_UP seconds uptime because crash-looping runit services briefly report 'run' every second.
 DESKTOP_SERVICES = ("seatd", "crowbar-compositor", "crowbar-shell", "crowbar-launcher",
                     "crowbar-unlock", "crowbar-root-helper", "crowbar-lever", "crowbar-pipewire",
@@ -1723,6 +1758,10 @@ CHECKS = [
      f"([{STAYED_UP}-9]|[0-9]{{2,}})s' || [ \"$e\" != {SHELL_PROGRAM} ] || break; "
      "sleep 0.2; done; echo \"$o\"; echo \"shell $e\"",
      lambda out: desktop_services_stay_up(out)),
+    ("Fulcrum's main thread runs realtime, and its other threads do not",
+     "p=$(pgrep -u crowbar-compositor | xargs); echo \"process $p\"; "
+     "case \"$p\" in ''|*[!0-9]*) ;; *) LC_ALL=C chrt -a -p \"$p\" ;; esac",
+     lambda out: fulcrum_runs_realtime(out)),
     # Live IPC check between unlock helper and compositor; safe because the desktop starts locked.
     ("the compositor answers the unlock helper's lock",
      "/usr/local/bin/crowbar-unlock lock; echo \"exit $?\"",

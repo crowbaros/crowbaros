@@ -2052,6 +2052,141 @@ class PipeWireRealtime(unittest.TestCase):
         self.assertEqual(subprocess.run(['sh', '-n', '-c', command]).returncode, 0)
 
 
+class FulcrumRealtime(unittest.TestCase):
+    """Fulcrum's main thread starts under SCHED_RR|SCHED_RESET_ON_FORK at
+    priority 10, while its other threads stay on the ordinary or batch policy."""
+    NAME = "Fulcrum's main thread runs realtime, and its other threads do not"
+
+    def started(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bin_dir = tmp / 'bin'
+        bin_dir.mkdir()
+        record = tmp / 'argv'
+        stubs = {
+            'getent': 'echo "alex:x:1003:1003::/home/alex:/bin/bash"',
+            'install': 'true',
+            'chown': 'true',
+            'openvt': f'printf "%s\\n" openvt "$@" > {shlex.quote(str(record))}',
+            'chrt': f'printf "%s\\n" chrt "$@" > {shlex.quote(str(record))}',
+            'chpst': f'printf "%s\\n" chpst "$@" > {shlex.quote(str(record))}',
+        }
+        for name, body in stubs.items():
+            stub = bin_dir / name
+            stub.write_text(f'#!/bin/sh\n{body}\n')
+            stub.chmod(0o755)
+        wrapper = (
+            'test() { if [ "$1" = -S ] && [ "$2" = /run/seatd.sock ]; then return 0; fi; '
+            'command test "$@"; }; . "$1"'
+        )
+        run = subprocess.run(['/bin/sh', '-c', wrapper, 'sh', str(rootfs.HERE / 'desktop/compositor-run')],
+                             env={'PATH': f'{bin_dir}:/usr/bin:/bin'}, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        return record.read_text().splitlines()
+
+    def test_fulcrum_starts_under_chrt_after_openvt_and_before_chpst(self):
+        argv = self.started()
+        self.assertEqual(argv[:7], ['openvt', '-c', '2', '-s', '-f', '-w', '--'])
+        self.assertEqual(argv[7:11], ['chrt', '--reset-on-fork', '--rr', '10'])
+        self.assertEqual(argv[11:14], ['chpst', '-u', 'crowbar-compositor:crowbar-compositor:_seatd'])
+
+    def test_chrt_takes_the_options_the_run_script_gives_it(self):
+        if not shutil.which('chrt'):
+            self.skipTest('chrt is not installed')
+        run = subprocess.run(['chrt', '--reset-on-fork', '--other', '0', 'sh', '-c', 'echo "$@"', 'sh',
+                              '-u', 'crowbar-compositor'], text=True, capture_output=True)
+        self.assertEqual((run.returncode, run.stdout), (0, '-u crowbar-compositor\n'), run.stderr)
+
+    GOOD = (
+        "process 1669\n"
+        "pid 1669's current scheduling policy: SCHED_RR|SCHED_RESET_ON_FORK\n"
+        "pid 1669's current scheduling priority: 10\n"
+        "pid 1670's current scheduling policy: SCHED_OTHER\n"
+        "pid 1670's current scheduling priority: 0\n"
+        "pid 1671's current scheduling policy: SCHED_BATCH\n"
+        "pid 1671's current scheduling priority: 0\n"
+    )
+
+    GOOD_WITH_RUNTIME = (
+        "process 1669\n"
+        "pid 1669's current scheduling policy: SCHED_RR|SCHED_RESET_ON_FORK\n"
+        "pid 1669's current scheduling priority: 10\n"
+        "pid 1670's current scheduling policy: SCHED_OTHER\n"
+        "pid 1670's current scheduling priority: 0\n"
+        "pid 1670's current runtime parameter: 2000000\n"
+        "pid 1671's current scheduling policy: SCHED_BATCH\n"
+        "pid 1671's current scheduling priority: 0\n"
+        "pid 1671's current runtime parameter: 2000000\n"
+    )
+
+    def test_the_check_passes_when_only_the_main_thread_is_realtime_with_reset_on_fork(self):
+        self.assertTrue(boot_checks.fulcrum_runs_realtime(self.GOOD))
+        self.assertTrue(boot_checks.fulcrum_runs_realtime(self.GOOD_WITH_RUNTIME))
+
+    def test_the_check_fails_otherwise(self):
+        main_only = "\n".join(self.GOOD.splitlines()[:3]) + "\n"
+        for out in (
+            self.GOOD.replace('SCHED_RR|SCHED_RESET_ON_FORK', 'SCHED_OTHER')
+                     .replace('priority: 10', 'priority: 0'),
+            self.GOOD.replace('SCHED_RR|SCHED_RESET_ON_FORK', 'SCHED_RR'),
+            self.GOOD.replace('SCHED_RR|SCHED_RESET_ON_FORK', 'SCHED_FIFO|SCHED_RESET_ON_FORK'),
+            self.GOOD.replace('priority: 10', 'priority: 20'),
+            self.GOOD.replace("pid 1670's current scheduling policy: SCHED_OTHER\n"
+                              "pid 1670's current scheduling priority: 0",
+                              "pid 1670's current scheduling policy: SCHED_RR\n"
+                              "pid 1670's current scheduling priority: 10"),
+            self.GOOD.replace("pid 1670's current scheduling policy: SCHED_OTHER",
+                              "pid 1670's current scheduling policy: SCHED_IDLE"),
+            self.GOOD.replace("pid 1670's current scheduling priority: 0",
+                              "pid 1670's current scheduling priority: 1"),
+            main_only,
+            self.GOOD.replace('process 1669', 'process 1668'),
+            self.GOOD.replace('process 1669', 'process '),
+            self.GOOD.replace('process 1669', 'process 1669 1700'),
+            self.GOOD.removeprefix('process 1669\n'),
+            self.GOOD + "pid 1670's current scheduling policy: SCHED_OTHER\n",
+            self.GOOD.replace("pid 1671's current scheduling priority: 0\n", ''),
+            self.GOOD + "chrt: failed to get pid 1672's policy: No such process\n",
+            '',
+        ):
+            with self.subTest(out=out):
+                self.assertFalse(boot_checks.fulcrum_runs_realtime(out))
+
+    def test_the_check_runs_after_compositor_restart_and_checks_threads_via_chrt(self):
+        names = [name for name, *_ in boot_checks.CHECKS]
+        pos = names.index(self.NAME)
+        self.assertGreater(pos, names.index("the compositor's service restarts"))
+        self.assertGreater(pos, names.index("the desktop's services stay up"))
+        command = dict((name, command) for name, command, *_ in boot_checks.CHECKS)[self.NAME]
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bin_dir = tmp / 'bin'
+        bin_dir.mkdir()
+        pgrep_args = tmp / 'pgrep_args'
+        chrt_args = tmp / 'chrt_args'
+        (bin_dir / 'pgrep').write_text(
+            f'#!/bin/sh\nprintf "%s\\n" "$@" > {shlex.quote(str(pgrep_args))}\nprintf "%s" "$STUB_PIDS"\n'
+        )
+        (bin_dir / 'pgrep').chmod(0o755)
+        chrt_body = "\n".join(self.GOOD.splitlines()[1:])
+        (bin_dir / 'chrt').write_text(
+            f'#!/bin/sh\nprintf "%s\\n" "$@" > {shlex.quote(str(chrt_args))}\ncat <<\'EOF\'\n{chrt_body}\nEOF\n'
+        )
+        (bin_dir / 'chrt').chmod(0o755)
+        env = {'PATH': f'{bin_dir}:/usr/bin:/bin', 'STUB_PIDS': '1669\n'}
+        run = subprocess.run(['/bin/sh', '-c', command], env=env, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(pgrep_args.read_text().splitlines(), ['-u', 'crowbar-compositor'])
+        self.assertEqual(chrt_args.read_text().splitlines(), ['-a', '-p', '1669'])
+        self.assertTrue(boot_checks.fulcrum_runs_realtime(run.stdout))
+        for bad_pids in ('', '1669\n1700\n'):
+            with self.subTest(bad_pids=bad_pids):
+                chrt_args.unlink(missing_ok=True)
+                bad = subprocess.run(['/bin/sh', '-c', command],
+                                     env={**env, 'STUB_PIDS': bad_pids}, text=True, capture_output=True)
+                self.assertEqual(bad.returncode, 0, bad.stderr)
+                self.assertFalse(chrt_args.exists())
+                self.assertFalse(boot_checks.fulcrum_runs_realtime(bad.stdout))
+
+
 class PersonEntriesCheck(unittest.TestCase):
     """The launcher gives the shell the person's own launcher entries and
     their icons."""
