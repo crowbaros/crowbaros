@@ -1,9 +1,10 @@
 //! Base's desktop helpers, one binary for the unlock helper, the root helper,
-//! snapshots, the shell's connection to the compositor, and Ctrl+Alt+Del. See
-//! README.md.
+//! snapshots, the boot menu's kernel, the shell's connection to the
+//! compositor, and Ctrl+Alt+Del. See README.md.
 //!
 //! `unsafe` code lives in `sys` and in `crypt`, libcrypt's binding, alone.
 
+mod boot_kernel;
 #[expect(unsafe_code, reason = "libcrypt FFI bindings and crypt_rn calls")]
 mod crypt;
 mod ctrl_alt_del;
@@ -26,14 +27,16 @@ enum Helper {
     CtrlAltDel,
     Snapshots,
     Root,
+    BootKernel,
 }
 
-const HELPERS: [(&str, Helper); 5] = [
+const HELPERS: [(&str, Helper); 6] = [
     ("snapshots", Helper::Snapshots),
     ("unlock", Helper::Unlock),
     ("shell-connect", Helper::ShellConnect),
     ("ctrl-alt-del", Helper::CtrlAltDel),
     ("root-helper", Helper::Root),
+    ("boot-kernel", Helper::BootKernel),
 ];
 
 fn named(name: &str) -> Option<Helper> {
@@ -54,7 +57,9 @@ fn helper(args: &[String]) -> Option<(Helper, &[String])> {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let Some((helper, rest)) = helper(&args) else {
-        eprintln!("usage: crowbar-helpers {{unlock | shell-connect | ctrl-alt-del | snapshots | root-helper}} [ARGS]");
+        eprintln!(
+            "usage: crowbar-helpers {{unlock | shell-connect | ctrl-alt-del | snapshots | root-helper | boot-kernel}} [ARGS]"
+        );
         return ExitCode::from(2);
     };
     let result = match helper {
@@ -63,6 +68,7 @@ fn main() -> ExitCode {
         Helper::ShellConnect => shell_connect::main(rest),
         Helper::CtrlAltDel => ctrl_alt_del::main(rest),
         Helper::Root => root_helper::main(rest),
+        Helper::BootKernel => boot_kernel::main(rest),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -100,6 +106,8 @@ mod tests {
             helper(&root_helper_named),
             Some((Helper::Root, &root_helper_named[2..]))
         );
+        let hook = strings(&["usr/local/bin/crowbar-boot-kernel", "."]);
+        assert_eq!(helper(&hook), Some((Helper::BootKernel, &hook[1..])));
     }
 
     #[test]

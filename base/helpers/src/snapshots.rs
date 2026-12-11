@@ -216,7 +216,7 @@ fn confirm(op: Change, name: &str) -> Result<()> {
 }
 
 // An update may have removed the kernel or matching initramfs from the per-root menu.
-fn boot_version(menu: &str) -> Result<&str> {
+pub(crate) fn boot_version(menu: &str) -> Result<&str> {
     let version = menu
         .lines()
         .map(str::trim)
@@ -225,18 +225,18 @@ fn boot_version(menu: &str) -> Result<&str> {
                 .split_whitespace()
                 .next()
         })
-        .ok_or("Snapshot has no Base kernel entry")?;
+        .ok_or("Boot menu has no Base kernel entry")?;
     if version.is_empty()
         || version.len() > 128
         || !version
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c))
     {
-        return Err("Invalid kernel version in snapshot".into());
+        return Err("Invalid kernel version in boot menu".into());
     }
     let initrd = format!("initrd $crowbar_path/boot/initramfs-{version}.img");
     if !menu.lines().any(|line| line.trim() == initrd) {
-        return Err("Snapshot has no matching initramfs entry".into());
+        return Err("Boot menu has no matching initramfs entry".into());
     }
     Ok(version)
 }

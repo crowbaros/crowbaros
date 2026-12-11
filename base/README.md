@@ -118,9 +118,33 @@ to keep one image.
   leave NVIDIA's manifests out, when no PCI device is NVIDIA's display
   controller ([`person/`](person/README.md)). Fulcrum and a login over SSH
   are not given them, and a setuid program ignores them.
+- **A kernel update boots only once its module is built.** A Void kernel
+  update leaves the kernel it replaces in `/boot`, and DKMS builds the module
+  for the new one. Base's boot menu names one kernel, and
+  `crowbar-boot-kernel` moves it to the newest kernel that is ready: its
+  initramfs and NVIDIA's four modules are there. It runs as Void's last
+  kernel hook and again after every `software` act the root helper runs
+  ([`helpers/`](helpers/README.md)).
+  - When a newer kernel lacks its module, the machine boots the newest
+    kernel that has it. The act's output says so and points at DKMS's
+    `make.log`, and `software update` fails with the same words.
+  - When the kernel the machine boots lacks its module, as after a driver
+    update whose build failed, the act fails and says what is missing.
+  - The kernel hook runs before an update's new driver is built. It moves
+    the menu when a kernel is already ready, and otherwise only notes it. So
+    after an update of the kernel or the driver from a terminal, run `sudo
+    crowbar-boot-kernel` before restarting; a `software` act does this
+    itself.
+  - The module is asked for only while NVIDIA's driver is installed: DKMS
+    holds it, its source is in `/usr/src`, or the kernel the machine boots
+    has it.
 - **The compiler stays in the image.** DKMS, the kernel headers, and GCC are
   installed with the driver, so the image is larger by them. They are what a
-  later kernel update would need to build the module again.
+  kernel update needs to build the module again.
+- **An installed system will carry the driver only where it is used.** The
+  Milestone 5 installer adds NVIDIA's driver, and with it DKMS, the headers,
+  and GCC, only on a machine with an NVIDIA GPU, Turing or later. The image a
+  person boots to install keeps it, so it draws on every machine.
 
 ## How it runs without root
 
@@ -643,8 +667,10 @@ from the firmware's boot menu, and join Wi-Fi from a terminal.
 
 - The image has not booted a real machine. Nor has NVIDIA's driver drawn from
   it on an NVIDIA machine.
-- Kernel updates in the guest. Void's kernel hook would rewrite
-  `/boot/grub/grub.cfg` with `update-grub`, and that path is untested.
+- Kernel updates in the guest. The boot menu's move to a new kernel is
+  tested on a stand-in root, not by booting one. Void's GRUB hook also
+  rewrites `/boot/grub/grub.cfg`, which the boot does not read: the GRUB
+  image carries its own.
 - The initramfs is dracut's generic one, about 200 MB.
 - No time zone, and no installer.
 

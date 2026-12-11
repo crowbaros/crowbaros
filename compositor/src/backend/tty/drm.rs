@@ -289,7 +289,8 @@ impl Tty {
                 .iter()
                 .position(|monitor| monitor.connector == connector.id);
             let shown = lit.map(|index| (self.monitors[index].modes.as_slice(), self.monitors[index].mode));
-            let mode = match hotplug(shown, &connector.modes, state.saved_mode(&identity)) {
+            let key = state.layout_key(&identity, &connector.name());
+            let mode = match hotplug(shown, &connector.modes, state.saved_mode(&key)) {
                 Hotplug::Keep => continue,
                 Hotplug::Retake(switch_to) => {
                     if let Some(index) = lit {

@@ -70,8 +70,13 @@ class CompositorOnBase(unittest.TestCase):
         compositor_check.stop_desktop_services(ev)
         joined = '\n'.join(vm.commands)
         for service in ('crowbar-shell', 'crowbar-compositor', 'crowbar-launcher',
-                        'crowbar-unlock', 'crowbar-ctrl-alt-del'):
+                        'crowbar-unlock', 'crowbar-ctrl-alt-del', 'crowbar-lever'):
             self.assertIn(service, joined)
+        [down] = [command for command in vm.commands if command.startswith('sv down ')]
+        self.assertIn('crowbar-lever', down.split())
+        [cleared] = [command for command in vm.commands if command.startswith('rm -rf ')]
+        self.assertLess(vm.commands.index(down), vm.commands.index(cleared))
+        self.assertIn(f'/run/user/{compositor_check.PERSON_UID}', cleared.split())
         self.assertGreater(len('crowbar-compositor'), 15)
         self.assertIn('pidof crowbar-compositor', joined)
         self.assertNotIn('pkill -x', joined)

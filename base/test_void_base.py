@@ -786,7 +786,7 @@ class Desktop(BuildFixture):
         self.assertEqual(image.binaries()['crowbar-launcher'].name, 'crowbar-launcher')
         image_sh = (rootfs.HERE / 'host/image.sh').read_text()
         links = re.search(r'for helper in ([^;]+); do\n  ln -sfn crowbar-helpers ', image_sh)
-        self.assertEqual(links[1].split(), ['unlock', 'shell-connect', 'ctrl-alt-del', 'snapshots', 'root-helper'])
+        self.assertEqual(links[1].split(), ['unlock', 'shell-connect', 'ctrl-alt-del', 'snapshots', 'root-helper', 'boot-kernel'])
         self.assertIn('exec /usr/local/bin/crowbar-launcher\n', (rootfs.HERE / 'desktop/launcher-run').read_text())
 
     def test_check_tools_are_only_in_an_image_built_for_the_lab_checks(self):
@@ -1343,7 +1343,7 @@ class RootHelperChecks(unittest.TestCase):
         self.assertIn('--root-helper-socket /run/crowbar-trusted/root-helper/compositor --root-helper-uid 0', compositor_run)
 
         image_sh = (rootfs.HERE / 'host/image.sh').read_text()
-        self.assertIn('for helper in unlock shell-connect ctrl-alt-del snapshots root-helper; do', image_sh)
+        self.assertIn('for helper in unlock shell-connect ctrl-alt-del snapshots root-helper boot-kernel; do', image_sh)
 
         sudoers = (rootfs.HERE / 'desktop/sudoers').read_text()
         self.assertIn('%wheel ALL=(ALL:ALL) ALL', sudoers)
@@ -3995,6 +3995,37 @@ class CrowbarActionsChecks(unittest.TestCase):
         self.assertIsNotNone(helper_match)
         self.assertIsNotNone(ask_match)
         self.assertEqual(helper_match.group(1).strip(), ask_match.group(1).strip())
+
+
+class KernelBootMenu(unittest.TestCase):
+    HOOK = Path(__file__).parent / 'system/kernel-boot-menu'
+
+    def run_hook(self, root):
+        return subprocess.run([str(self.HOOK), 'linux6.18', '6.18.10_1'], cwd=root,
+                              capture_output=True, text=True, check=False)
+
+    def test_the_hook_runs_after_dkms_and_dracut_and_settles_the_root_it_runs_in(self):
+        image_sh = (Path(__file__).parent / 'host/image.sh').read_text()
+        self.assertIn('"$R/etc/kernel.d/post-install/90-crowbar-boot-menu"', image_sh)
+        with tempfile.TemporaryDirectory() as root:
+            helper = Path(root) / 'usr/local/bin/crowbar-boot-kernel'
+            helper.parent.mkdir(parents=True)
+            helper.write_text('#!/bin/sh\necho "$@"; pwd\n')
+            helper.chmod(0o755)
+            done = self.run_hook(root)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(done.stdout.split(), ['--hook', '.', str(Path(root).resolve())])
+
+    def test_the_boot_menu_asks_for_the_nvidia_modules_the_build_checks(self):
+        source = (Path(__file__).parent / 'helpers/src/boot_kernel.rs').read_text()
+        stated = re.search(r'const NVIDIA_MODULES: \[&str; \d+\] = \[([^\]]+)\];', source)
+        self.assertIsNotNone(stated)
+        self.assertEqual(tuple(re.findall(r'"([^"]+)"', stated.group(1))), rootfs.NVIDIA_MODULES)
+
+    def test_the_hook_does_nothing_in_a_root_without_base_helpers(self):
+        with tempfile.TemporaryDirectory() as root:
+            done = self.run_hook(root)
+            self.assertEqual((done.returncode, done.stdout), (0, ''))
 
 
 class StatedInSeveralPlaces(unittest.TestCase):
