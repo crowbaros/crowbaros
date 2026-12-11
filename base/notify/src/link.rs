@@ -3,16 +3,18 @@
 //! version 1, and sends each notification as a frame. The shell answers when
 //! a card goes away. When the shell is not there, the service tries again,
 //! from 200 ms up to every 5 s, and what apps send meanwhile is dropped: there
-//! is no history.
+//! is no history. A card the app closes is closed on the shell only if the
+//! service passed it on and it has not gone, and only once.
 
 use crowbar_ipc::frames::{FramedStream, VERSION_1};
 use crowbar_protocol::notifications::{CloseReason, MAX_FRAME, ToService, ToShell};
+use std::collections::VecDeque;
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The most notifications waiting to be written to the shell.
@@ -22,16 +24,47 @@ const DEADLINE: Duration = Duration::from_secs(2);
 /// The first and the longest pause between tries to reach the shell.
 const FIRST_RETRY: Duration = Duration::from_millis(200);
 const LAST_RETRY: Duration = Duration::from_secs(5);
+/// The most cards kept as open. The shell shows a few, and says when each
+/// goes, so more are only cards it went away with.
+const MAX_OPEN: usize = 64;
 
 /// Called when a notification goes away: the shell said so, or it never
 /// reached the shell.
 pub(crate) type OnClosed = Arc<dyn Fn(u32, CloseReason) + Send + Sync>;
+
+/// The cards passed to the shell that have not gone, oldest first. A close
+/// reaches the shell only for one of these, so closes never outnumber the
+/// notifications the flood limits let through.
+#[derive(Debug, Default)]
+struct Open(VecDeque<u32>);
+
+impl Open {
+    fn shown(&mut self, id: u32) {
+        if self.0.contains(&id) {
+            return;
+        }
+        if self.0.len() >= MAX_OPEN {
+            self.0.pop_front();
+        }
+        self.0.push_back(id);
+    }
+
+    /// Whether `id` was open. It is not any more.
+    fn take(&mut self, id: u32) -> bool {
+        let Some(at) = self.0.iter().position(|open| *open == id) else {
+            return false;
+        };
+        self.0.remove(at);
+        true
+    }
+}
 
 /// The service's end of the link.
 #[derive(Clone)]
 pub(crate) struct Link {
     queue: SyncSender<ToShell>,
     connected: Arc<AtomicBool>,
+    open: Arc<Mutex<Open>>,
     on_closed: OnClosed,
 }
 
@@ -39,16 +72,27 @@ impl Link {
     /// Starts the link to the shell's socket at `path` on a thread of its own.
     pub(crate) fn start(path: PathBuf, on_closed: OnClosed) -> io::Result<Self> {
         let (queue, waiting) = sync_channel(QUEUE);
-        let connected = Arc::new(AtomicBool::new(false));
-        let link = Self {
-            queue,
-            connected: connected.clone(),
-            on_closed: on_closed.clone(),
-        };
+        let link = Self::new(queue, on_closed);
+        let connected = link.connected.clone();
+        let on_closed = link.on_closed.clone();
         std::thread::Builder::new()
             .name("shell-link".into())
             .spawn(move || run(&path, &waiting, &connected, &on_closed))?;
         Ok(link)
+    }
+
+    fn new(queue: SyncSender<ToShell>, on_closed: OnClosed) -> Self {
+        let open = Arc::new(Mutex::new(Open::default()));
+        let gone = open.clone();
+        Self {
+            queue,
+            connected: Arc::new(AtomicBool::new(false)),
+            open,
+            on_closed: Arc::new(move |id, reason| {
+                gone.lock().unwrap_or_else(PoisonError::into_inner).take(id);
+                on_closed(id, reason);
+            }),
+        }
     }
 
     /// Waits until the shell is connected, for at most `limit`, and returns
@@ -67,8 +111,20 @@ impl Link {
     }
 
     /// Passes a message to the shell. A notification that cannot go, as the
-    /// shell is not connected or too many wait, is closed at once.
+    /// shell is not connected or too many wait, is closed at once. A close
+    /// for a card that is not open goes nowhere.
     pub(crate) fn send(&self, message: ToShell) {
+        {
+            let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+            match message {
+                ToShell::Show { id, .. } => open.shown(id),
+                ToShell::Close { id } => {
+                    if !open.take(id) {
+                        return;
+                    }
+                }
+            }
+        }
         if !self.connected.load(Ordering::Acquire) {
             closed_unsent(&message, &self.on_closed);
             return;
@@ -350,15 +406,53 @@ mod tests {
     fn a_full_queue_drops_and_closes_what_is_over() {
         let (queue, _waiting) = sync_channel(QUEUE);
         let (on_closed, seen) = recorder();
-        let link = Link {
-            queue,
-            connected: Arc::new(AtomicBool::new(true)),
-            on_closed,
-        };
+        let link = Link::new(queue, on_closed);
+        link.connected.store(true, Ordering::Release);
         for id in 0..(QUEUE as u32 + 5) {
             link.send(show(id));
         }
         let dropped: Vec<u32> = seen.lock().unwrap().iter().map(|(id, _)| *id).collect();
         assert_eq!(dropped, (QUEUE as u32..QUEUE as u32 + 5).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn only_an_open_card_is_closed_and_only_once() {
+        let (queue, waiting) = sync_channel(QUEUE);
+        let (on_closed, _) = recorder();
+        let link = Link::new(queue, on_closed);
+        link.connected.store(true, Ordering::Release);
+        for _ in 0..1000 {
+            link.send(ToShell::Close { id: 7 });
+        }
+        link.send(show(1));
+        link.send(show(2));
+        (link.on_closed)(2, CloseReason::Expired);
+        for _ in 0..1000 {
+            link.send(ToShell::Close { id: 1 });
+            link.send(ToShell::Close { id: 2 });
+        }
+        let sent: Vec<ToShell> = waiting.try_iter().collect();
+        assert_eq!(sent, [show(1), show(2), ToShell::Close { id: 1 }]);
+    }
+
+    #[test]
+    fn a_card_never_sent_cannot_be_closed() {
+        let (on_closed, _) = recorder();
+        let link = Link::start(temp_sock("unsent"), on_closed).unwrap();
+        link.send(show(4));
+        assert!(!link.open.lock().unwrap().take(4));
+    }
+
+    #[test]
+    fn the_open_cards_kept_are_bounded_and_the_oldest_go_first() {
+        let mut open = Open::default();
+        for id in 0..(MAX_OPEN as u32 + 10) {
+            open.shown(id);
+        }
+        open.shown(MAX_OPEN as u32);
+        assert_eq!(open.0.len(), MAX_OPEN);
+        assert!(!open.take(9));
+        assert!(open.take(10));
+        assert!(open.take(MAX_OPEN as u32 + 9));
     }
 }

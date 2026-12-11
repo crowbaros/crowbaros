@@ -12,7 +12,10 @@ It then stays.
 ## What it offers apps
 
 - `Notify` returns an ID, and takes `replaces_id` for an ID it gave.
-- `CloseNotification` asks the shell to take the card down.
+- `CloseNotification` asks the shell to take the card down. It reaches the
+  shell only for a card the service passed on that has not gone, and only
+  once, so an app's closes never outnumber the notifications the flood
+  bounds let through.
 - `GetCapabilities` says `body`, and nothing more: no markup, no links, no
   icons, no actions.
 - `GetServerInformation` says `CrowbarOS`, `CrowbarOS`, its version, and
