@@ -160,6 +160,15 @@ impl Composer {
         true
     }
 
+    /// Stops offering to put removed quotes back once another thread or
+    /// draft is in front.
+    pub(super) fn keep_removed_quotes_in_front(&mut self, state: &AgentState) {
+        let front = self.active_key(state);
+        if self.removed_quotes.as_ref().is_some_and(|(key, _)| *key != front) {
+            self.removed_quotes = None;
+        }
+    }
+
     pub(super) fn forget_removed_quotes(&mut self) -> bool {
         self.removed_quotes.take().is_some()
     }

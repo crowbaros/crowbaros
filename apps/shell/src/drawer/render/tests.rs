@@ -1424,3 +1424,45 @@ fn an_open_quotes_picture_keeps_its_shape_and_the_tray_stops_growing_under_half_
     assert_eq!(scroll_thumb(300., 300., -300.), Some((150., 150.)));
     assert_eq!(scroll_thumb(300., 9000., -4500.), Some((142., 16.)));
 }
+
+const TRAY_ROWS_DRAWN: [&str; 6] = ["row-0", "row-1", "row-2", "row-3", "row-4", "row-5"];
+
+struct ShortTray(gpui::ScrollHandle);
+
+impl gpui::Render for ShortTray {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        use super::{tray_row_frame, tray_stack};
+        use gpui::{div, prelude::*, px};
+
+        div()
+            .w(px(320.))
+            .child(tray_stack(100., &self.0).children(TRAY_ROWS_DRAWN.map(|row| {
+                tray_row_frame(div().id(row).overflow_hidden())
+                    .child(div().h(px(60.)))
+                    .debug_selector(|| row.to_string())
+            })))
+    }
+}
+
+#[gpui::test]
+fn staged_quote_rows_keep_their_height_in_a_tray_too_short_for_them(cx: &mut gpui::TestAppContext) {
+    use gpui::px;
+
+    let (_, cx) = cx.add_window_view(|_, _| ShortTray(gpui::ScrollHandle::new()));
+    cx.run_until_parked();
+    for row in TRAY_ROWS_DRAWN {
+        let bounds = cx.debug_bounds(row).unwrap();
+        assert_eq!(bounds.size.height, px(60.), "{row}");
+        assert_eq!(bounds.size.width, px(320.), "{row}");
+    }
+}
+
+#[test]
+fn a_picture_shown_full_size_takes_the_keys_from_the_quote_being_written() {
+    use super::quote_writing_takes_keys;
+
+    assert!(quote_writing_takes_keys(true, false));
+    assert!(!quote_writing_takes_keys(true, true));
+    assert!(!quote_writing_takes_keys(false, false));
+    assert!(!quote_writing_takes_keys(false, true));
+}

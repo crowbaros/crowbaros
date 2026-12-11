@@ -28,6 +28,7 @@ impl AgentController {
 
     /// Handles an event arriving from Lever's surface socket.
     pub(crate) fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
+        self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();
         // Reclassify `EndRefused` as an open-thread `Error` or `RowRefused` before handling.
         let event = self.state.placed(event);
@@ -252,6 +253,7 @@ impl AgentController {
 
     /// Handles an intent from the person or shell.
     pub(crate) fn handle_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
+        self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();
         match intent {
             AgentIntent::DrawerOpened => {

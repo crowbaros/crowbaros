@@ -145,6 +145,31 @@ pub(crate) fn scroll_thumb(shown: f32, hidden: f32, offset: f32) -> Option<(f32,
     Some(((shown - height) * along, height))
 }
 
+/// The list of staged quotes: it stops growing at `tallest` and scrolls.
+pub(crate) fn tray_stack(tallest: f32, scroll: &ScrollHandle) -> Stateful<Div> {
+    div()
+        .id("staged-quotes-stack")
+        .w_full()
+        .max_h(px(tallest))
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+}
+
+/// What every entry of the tray's list is: as wide as the list, a row tall
+/// at least, and as tall as what it holds however little room the list has.
+pub(crate) fn tray_row_frame(entry: Stateful<Div>) -> Stateful<Div> {
+    entry.flex_none().w_full().min_h(px(ROW_HEIGHT))
+}
+
+/// Whether the keys go to the quote being written: not while a picture is
+/// shown full size over it.
+pub(crate) fn quote_writing_takes_keys(writing: bool, lightbox: bool) -> bool {
+    writing && !lightbox
+}
+
 /// A hairline drawn over a picture's edge, so a picture the colour of the
 /// tray still has one.
 fn picture_edge(p: Palette, radius: f32) -> Div {
@@ -512,15 +537,7 @@ impl AgentSurface {
         let scrolls_on = scroll.max_offset().y + scrolled;
         let ground = field_fill(p);
 
-        let mut stack = div()
-            .id("staged-quotes-stack")
-            .w_full()
-            .max_h(px(tallest))
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .flex()
-            .flex_col()
-            .gap(px(2.));
+        let mut stack = tray_stack(tallest, &scroll);
         for (place, quote) in staged[shown].iter().enumerate() {
             stack = stack.child(if editing == Some(quote.id) {
                 self.open_quote_card(quote, width - 2. * (TRAY_INSET + OPEN_MARGIN), p, cx)
@@ -798,9 +815,7 @@ impl AgentSurface {
         };
         div()
             .id(SharedString::from(format!("staged-quote-{q_id}")))
-            .flex_none()
-            .w_full()
-            .min_h(px(ROW_HEIGHT))
+            .map(tray_row_frame)
             .p(px(4.))
             .rounded(px(style::RADIUS_M))
             .flex()
@@ -1022,7 +1037,7 @@ impl AgentSurface {
 
         div()
             .id(SharedString::from(format!("staged-quote-open-{q_id}")))
-            .flex_none()
+            .map(tray_row_frame)
             .mx(px(OPEN_MARGIN))
             .p(px(OPEN_INSET))
             .rounded(px(style::RADIUS_M))

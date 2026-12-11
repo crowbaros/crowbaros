@@ -227,7 +227,6 @@ impl QuoteSelection {
         self.copied = false;
         self.popover = None;
         self.tray_unfolded = false;
-        self.undo_lapse = None;
         self.lightbox = None;
     }
 }

@@ -7836,3 +7836,48 @@ fn a_removed_quote_goes_back_where_it_was_until_the_person_sends_or_moves_on() {
     assert!(ctrl.handle_intent(AgentIntent::RestoreQuotes).is_empty());
     assert!(staged(&ctrl).is_empty());
 }
+
+#[test]
+fn a_removed_quote_is_no_longer_offered_back_once_another_thread_has_been_in_front() {
+    use super::types::ResumedThread;
+
+    let mut ctrl = controller_with_two_threads();
+    let resumed = |thread: &str| {
+        AgentEvent::Resumed(ResumedThread {
+            thread: thread.into(),
+            title: thread.into(),
+            cwd: String::new(),
+            instance: None,
+            harness_name: None,
+            model: None,
+            effort: None,
+            mode: None,
+            working: false,
+            session_instance: None,
+            pending_move: None,
+            moves: Vec::new(),
+            turns: Vec::new(),
+        })
+    };
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "first".into(),
+        markdown: "first".into(),
+        is_code: false,
+        code_language: None,
+        comment: String::new(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::ClearQuotes);
+    assert_eq!(ctrl.render_snapshot().removed_quotes, 1);
+
+    let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    let _ = ctrl.handle_event(resumed("t-2"));
+    assert_eq!(ctrl.state().thread(), Some("t-2"));
+    assert_eq!(ctrl.render_snapshot().removed_quotes, 0);
+
+    let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
+    let _ = ctrl.handle_event(resumed("t-1"));
+    assert_eq!(ctrl.state().thread(), Some("t-1"));
+    assert_eq!(ctrl.render_snapshot().removed_quotes, 0);
+    assert!(ctrl.handle_intent(AgentIntent::RestoreQuotes).is_empty());
+    assert!(ctrl.render_snapshot().staged_quotes.is_empty());
+}
