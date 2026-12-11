@@ -603,7 +603,7 @@ impl FulcrumWaylandManager {
     pub(crate) fn cached_snapshot(&self) -> Option<DesktopContext> {
         self.conn
             .as_ref()
-            .filter(|c| c.context_id.is_some())
+            .filter(|c| c.context_id.is_some() && !c.raw.is_peer_closed())
             .and_then(|c| c.context.settled.clone())
     }
 

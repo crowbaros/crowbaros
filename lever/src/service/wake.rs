@@ -11,15 +11,22 @@ impl Service {
     /// events on Lever's persistent Fulcrum Wayland connection and resolves
     /// any in-turn waits woken by desktop window events.
     pub(super) fn fulcrum_wayland_readable(&mut self) -> wire::Effects {
-        self.drain_fulcrum_events();
-        self.pump_tree_bridge();
-        let desktop_locked = self.desktop_locked();
-        let desktop_unlocked = self.note_desktop_locked(desktop_locked);
+        let desktop_unlocked = self.take_fulcrum_input();
         let effects = self.process_waits();
         if desktop_unlocked && self.any_keyring_locked() {
             self.request_keyring_probe();
         }
         self.settle(effects)
+    }
+
+    /// Takes what Fulcrum sent on Lever's own connection, both from the socket
+    /// and what a call that waited on Fulcrum read past its answer, which
+    /// `poll(2)` cannot see, and says whether the desktop was unlocked.
+    fn take_fulcrum_input(&mut self) -> bool {
+        self.drain_fulcrum_events();
+        self.pump_tree_bridge();
+        let desktop_locked = self.desktop_locked();
+        self.note_desktop_locked(desktop_locked)
     }
 
     /// Timeout in milliseconds for `poll(2)`, or `-1` when Lever waits for
@@ -70,6 +77,9 @@ impl Service {
         effects.broadcasts.extend(self.process_titles(log));
         self.harvest_reaped_orphans();
         self.maybe_reconnect_fulcrum(false);
+        if self.take_fulcrum_input() && self.any_keyring_locked() {
+            self.request_keyring_probe();
+        }
         self.give_up_unanswered_live_list(log);
         self.trigger_due_discovery(log);
         self.record().save_endings();

@@ -1427,7 +1427,7 @@ fn emit_fake_context_snapshot(
     let active_window = snap["active"].as_str().map(str::to_string);
     let locked = u32::from(snap["locked"].as_bool().unwrap_or(false));
     let pointer_display = snap["pointer_display"].as_str().map(str::to_string);
-    fake_wl_send(
+    fake_wl_queue(
         conn,
         context_id,
         crowbar_agent_context_v1::Event::State {
@@ -1446,7 +1446,7 @@ fn emit_fake_context_snapshot(
                 continue;
             }
             next_displays.insert(name.clone());
-            fake_wl_send(
+            fake_wl_queue(
                 conn,
                 context_id,
                 crowbar_agent_context_v1::Event::Display {
@@ -1461,7 +1461,7 @@ fn emit_fake_context_snapshot(
         }
     }
     for gone in prev_displays.difference(&next_displays) {
-        fake_wl_send(
+        fake_wl_queue(
             conn,
             context_id,
             crowbar_agent_context_v1::Event::DisplayRemoved { name: gone.clone() },
@@ -1484,7 +1484,7 @@ fn emit_fake_context_snapshot(
                 _ => crowbar_agent_context_v1::window_mode::FLOATING,
             };
             let rect = w.get("rect");
-            fake_wl_send(
+            fake_wl_queue(
                 conn,
                 context_id,
                 crowbar_agent_context_v1::Event::Window {
@@ -1505,7 +1505,7 @@ fn emit_fake_context_snapshot(
         }
     }
     for gone in prev_windows.difference(&next_windows) {
-        fake_wl_send(
+        fake_wl_queue(
             conn,
             context_id,
             crowbar_agent_context_v1::Event::WindowClosed { id: gone.clone() },
@@ -1513,7 +1513,8 @@ fn emit_fake_context_snapshot(
     }
     *prev_windows = next_windows;
 
-    fake_wl_send(conn, context_id, crowbar_agent_context_v1::Event::Done);
+    fake_wl_queue(conn, context_id, crowbar_agent_context_v1::Event::Done);
+    fake_wl_flush(conn);
 }
 
 struct FakeFulcrum {
@@ -1522,6 +1523,7 @@ struct FakeFulcrum {
     version: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pushed: std::sync::Arc<std::sync::atomic::AtomicU64>,
     watched: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    after_sync: std::sync::Arc<std::sync::Mutex<Option<serde_json::Value>>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -1552,11 +1554,13 @@ impl FakeFulcrum {
         let version = Arc::new(AtomicU64::new(0));
         let pushed = Arc::new(AtomicU64::new(0));
         let watched = Arc::new(AtomicBool::new(false));
+        let after_sync = Arc::new(Mutex::new(None::<serde_json::Value>));
         let stop = Arc::new(AtomicBool::new(false));
         let snap_ref = Arc::clone(&snapshot);
         let version_ref = Arc::clone(&version);
         let pushed_ref = Arc::clone(&pushed);
         let watched_ref = Arc::clone(&watched);
+        let after_sync_ref = Arc::clone(&after_sync);
         let stop_ref = Arc::clone(&stop);
         let thread = std::thread::spawn(move || {
             let mut next_sock = 0u32;
@@ -1620,11 +1624,29 @@ impl FakeFulcrum {
                                             );
                                         }
                                         wl_display::Request::Sync { callback } => {
-                                            fake_wl_send(
-                                                &mut conn,
-                                                callback.0,
-                                                wl_callback::Event::Done { callback_data: 0 },
-                                            );
+                                            let follow = after_sync_ref.lock().unwrap().take();
+                                            match follow {
+                                                Some(next) if context_id != 0 => {
+                                                    next.clone_into(&mut snap_ref.lock().unwrap());
+                                                    fake_wl_queue(
+                                                        &mut conn,
+                                                        callback.0,
+                                                        wl_callback::Event::Done { callback_data: 0 },
+                                                    );
+                                                    emit_fake_context_snapshot(
+                                                        &mut conn,
+                                                        context_id,
+                                                        &next,
+                                                        &mut prev_displays,
+                                                        &mut prev_windows,
+                                                    );
+                                                }
+                                                _ => fake_wl_send(
+                                                    &mut conn,
+                                                    callback.0,
+                                                    wl_callback::Event::Done { callback_data: 0 },
+                                                ),
+                                            }
                                         }
                                     }
                                 }
@@ -1696,9 +1718,17 @@ impl FakeFulcrum {
             version,
             pushed,
             watched,
+            after_sync,
             stop,
             thread: Some(thread),
         }
+    }
+
+    /// Changes the desktop to `next` in the same write as Fulcrum's answer to
+    /// Lever's next `wl_display.sync`, so Lever reads the change into its own
+    /// buffer while it reads the answer.
+    fn push_after_next_sync(&self, next: serde_json::Value) {
+        *self.after_sync.lock().unwrap() = Some(next);
     }
 
     /// Changes the desktop and, while Lever watches it, waits until the
@@ -2396,6 +2426,74 @@ fn desktop_context_mcp_tool_returns_full_enriched_state_and_updates_session_base
     let check_store = Store::open(&db_path, unix_now()).unwrap();
     let term_rec = check_store.get_thread(&term_tid).unwrap().unwrap();
     assert!(term_rec.turns[0].context.is_none());
+}
+
+#[test]
+fn a_change_read_with_fulcrums_answer_reaches_the_next_drawer_turn() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let (mut svc, handle, mut log, _db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+
+    let out1 = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "look" }), &mut log);
+    let tid = out1.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
+    handle.take_calls();
+    let servers = handle.mcp_servers_for(&tid);
+    let env = |key: &str| servers[0].env.iter().find(|(k, _)| k == key).unwrap().1.clone();
+    let (auth, session_tok) = (
+        env(crowbar_lever::mcp::ENV_MCP_AUTH),
+        env(crowbar_lever::mcp::ENV_MCP_SESSION),
+    );
+
+    let mut with_notes = enriched_snapshot_a();
+    with_notes["windows"].as_array_mut().unwrap().push(json!({
+        "id": "0x9",
+        "app_id": "org.gnome.TextEditor",
+        "title": "notes",
+        "workspace": 1,
+        "display": "DP-1",
+        "mode": "floating",
+        "rect": { "x": 0, "y": 0, "width": 640, "height": 480 },
+        "attention": false
+    }));
+    fulcrum.push_after_next_sync(with_notes);
+    let mcp_out = svc.handle_request(
+        99,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call",
+            "auth": auth,
+            "session": session_tok,
+            "tool": "desktop_context",
+            "arguments": {}
+        }),
+        &mut log,
+    );
+    assert_eq!(mcp_out.reply.unwrap()["ok"], true);
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+
+    let _ = svc.frames_on_wake(&mut log);
+    let _ = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "and now?" }),
+        &mut log,
+    );
+    let prompt2 = handle
+        .take_calls()
+        .into_iter()
+        .find_map(|c| match c {
+            RecordedCall::SendPrompt { context, .. } => Some(context),
+            _ => None,
+        })
+        .expect("turn 2 prompt");
+    assert!(
+        prompt2.as_deref().is_some_and(|ctx| ctx.contains("notes")),
+        "the window Fulcrum pushed with its answer must reach the next turn: {prompt2:?}"
+    );
 }
 
 #[test]
@@ -3368,13 +3466,20 @@ struct FakeShareFulcrum {
 }
 
 fn fake_wl_send(conn: &mut fulcrum_wire::Connection, object: u32, msg: impl fulcrum_wire::Encode) {
+    if fake_wl_queue(conn, object, msg) {
+        fake_wl_flush(conn);
+    }
+}
+
+fn fake_wl_queue(conn: &mut fulcrum_wire::Connection, object: u32, msg: impl fulcrum_wire::Encode) -> bool {
     let mut writer = fulcrum_wire::ArgWriter::default();
     let opcode = msg.opcode();
     msg.encode(&mut writer);
     let (bytes, fds) = writer.finish(object, opcode).unwrap();
-    if conn.queue(bytes, fds).is_err() {
-        return;
-    }
+    conn.queue(bytes, fds).is_ok()
+}
+
+fn fake_wl_flush(conn: &mut fulcrum_wire::Connection) {
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while let Ok(false) = conn.flush() {
         if std::time::Instant::now() >= deadline {

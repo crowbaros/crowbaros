@@ -508,6 +508,7 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                 };
                 emit_context_batch(&mut conn, obj, &mut sent_windows, &wins);
                 last_ver = ver;
+                state.lock().unwrap().manager_told_version = ver;
             }
         }
         if let Some(ctx_id) = context_id {
