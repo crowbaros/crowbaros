@@ -3,6 +3,7 @@ workspace: `.github/workflows/classify.py` (which decides which jobs and
 packages a change needs), `ci.yml` / `compositor.yml` structure, and the boot
 job's step that gives the files its cached build was made from an old time."""
 import importlib.util
+import json
 import os
 import re
 from pathlib import Path
@@ -622,10 +623,45 @@ class Changes(unittest.TestCase):
         self.assertIn("key: base-packages-${{ steps.name.outputs.week }}-${{ hashFiles('base/config.json') }}\n",
                       text)
         self.assertIn('restore-keys: base-packages-${{ steps.name.outputs.week }}-\n', text)
-        self.assertEqual(text.count('base-packages-${{'), 2)
-        prune = step_script("Delete main's builds that newer ones replace")
-        self.assertIn('for kind in base-packages- base-root-; do', prune)
-        self.assertIn("--jq '.[1:][].id'", prune)
+        self.assertEqual(text.count('base-packages-'), 3)
+
+    def test_the_prune_keeps_only_this_weeks_void_roots_and_packages(self):
+        week = time.strftime('%G-W%V', time.gmtime())
+        caches = [
+            {'id': 1, 'key': f'base-packages-{week}-aaa', 'created_at': '2'},
+            {'id': 2, 'key': 'base-packages-2020-W01-aaa', 'created_at': '3'},
+            {'id': 3, 'key': 'base-packages-bbb', 'created_at': '1'},
+            {'id': 4, 'key': f'base-root-ccc-{week}', 'created_at': '1'},
+            {'id': 5, 'key': f'base-root-ddd-{week}', 'created_at': '5'},
+            {'id': 6, 'key': 'base-root-ccc-2020-W01', 'created_at': '9'},
+            {'id': 7, 'key': 'base-build-x-1', 'created_at': '1'},
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            bin_dir = Path(temporary) / 'bin'
+            bin_dir.mkdir()
+            (Path(temporary) / 'caches.json').write_text(json.dumps(caches))
+            fake = bin_dir / 'gh'
+            fake.write_text(
+                '#!/usr/bin/env python3\n'
+                'import json, subprocess, sys\n'
+                'here = sys.argv[0].rsplit("/bin/", 1)[0]\n'
+                'args = sys.argv[1:]\n'
+                'if args[:2] == ["cache", "delete"]:\n'
+                '    open(here + "/deleted", "a").write(args[2] + "\\n")\n'
+                '    sys.exit(0)\n'
+                'key = args[args.index("--key") + 1]\n'
+                'rows = [c for c in json.load(open(here + "/caches.json")) if c["key"].startswith(key)]\n'
+                'if "--sort" in args:\n'
+                '    rows.sort(key=lambda c: c["created_at"], reverse=True)\n'
+                'out = subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], input=json.dumps(rows),\n'
+                '                     capture_output=True, text=True, check=True).stdout\n'
+                'sys.stdout.write(out)\n')
+            fake.chmod(0o755)
+            subprocess.run(['bash', '-eo', 'pipefail', '-c', step_script("Delete main's builds that newer ones replace")],
+                           check=True, capture_output=True, text=True,
+                           env={'PATH': f'{bin_dir}:{os.environ["PATH"]}'})
+            deleted = sorted(int(line) for line in (Path(temporary) / 'deleted').read_text().split())
+        self.assertEqual(deleted, [2, 3, 6])
 
     def test_compositor_nested_test_runs_nested_module_only_and_caches(self):
         text = COMPOSITOR_WORKFLOW.read_text()

@@ -577,7 +577,7 @@ jobs:
             .lab/base/target
           key: ${{ steps.build.outputs.cache-primary-key }}
 
-  # Prune main's build caches to newest 2-3 to stay under GitHub's 10 GB cap in a separate write-scoped job.
+  # Prune main's build caches to newest 2-3, and its Void roots and packages to this week's, to stay under GitHub's 10 GB cap in a separate write-scoped job.
   prune:
     name: Old builds
     needs: boot
@@ -592,6 +592,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          week=$(date -u +%G-W%V)
+          for kind in base-packages- base-root-; do
+            old=$(gh cache list --ref refs/heads/main --key "$kind" --limit 100 --json id,key \
+              --jq ".[] | select(.key | contains(\"-$week\") | not) | .id")
+            for id in $old; do
+              gh cache delete "$id" || echo "$kind cache $id was not deleted."
+            done
+          done
           old=$(gh cache list --ref refs/heads/main --key base-build- --sort created_at \
             --order desc --limit 100 --json id --jq '.[2:][].id')
           for id in $old; do
@@ -600,13 +608,6 @@ jobs:
           left=$(gh cache list --ref refs/heads/main --key base-build- --limit 100 --json id --jq length)
           echo "Builds main keeps: $left"
           [ "$left" -le 3 ]
-          for kind in base-packages- base-root-; do
-            old=$(gh cache list --ref refs/heads/main --key "$kind" --sort created_at \
-              --order desc --limit 100 --json id --jq '.[1:][].id')
-            for id in $old; do
-              gh cache delete "$id" || echo "$kind cache $id was not deleted."
-            done
-          done
 
   gate:
     name: CI passed
