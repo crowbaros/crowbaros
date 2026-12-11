@@ -12,8 +12,9 @@ and checks. This file adds what holds only for the compositor.
   work pauses.
 - CrowbarOS decides what the compositor must do: who its clients are, what each
   is offered, what it draws, and how a person confirms. A change to any of those
-  needs a decision record in [`docs/adr/`](../docs/adr/) first, in the same
-  pull request as the code or before it.
+  amends the [vision](../docs/VISION.md) or the
+  [architecture guide](../docs/architecture.md), in the same pull request as
+  the code or before it.
 - Write with the terms in the [glossary](../GLOSSARY.md).
 - Dated records in [`docs/`](docs/) stay as written. New results get a new
   record.
@@ -28,7 +29,8 @@ These hold for every change ([the plan](docs/PLAN.md)):
   crates, `drm`, `gbm`, `input`, `calloop`, or `libseat`. A test fails if one
   appears in `Cargo.lock`.
 - **The only C libraries are Mesa's EGL, GLES, and GBM, libinput, and
-  libxkbcommon.** Adding another needs a CrowbarOS decision record.
+  libxkbcommon.** Adding another amends the
+  [architecture guide](../docs/architecture.md).
 - **`unsafe` code lives in `sys/` alone.** Every other crate forbids it.
 - **Study Smithay for design ideas and write the implementation here.** Otto
   is MIT and its code may be adapted with attribution. Use niri, COSMIC,

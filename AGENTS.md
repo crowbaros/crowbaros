@@ -19,8 +19,9 @@ sides hold.
   vision".
 - [`docs/archive/`](docs/archive/) is history. Where it disagrees with the
   vision, the vision is right.
-- A decision that is hard to reverse gets a record in [`docs/adr/`](docs/adr/),
-  with the next number.
+- A decision that is hard to reverse amends the vision, which says what
+  CrowbarOS does, or the architecture guide, which says how it is built, in the
+  pull request that makes the change. Its reasoning goes in that pull request.
 - Dated validation records and evidence logs stay as written. New results get a
   new record.
 
@@ -40,7 +41,7 @@ sides hold.
   write it as a conventional commit that states the outcome in plain language:
   `fix(base): a build that stopped partway no longer leaves a root the next build trusts`.
   The scope is the area: `base`, `compositor`, `shell`, `agent`, `lever`, `apps`,
-  `studio`, `lab`, `design`, `vision`, `adr`, `ci`.
+  `studio`, `lab`, `design`, `vision`, `ci`.
 - Fill in the [pull request template](.github/pull_request_template.md). Under
   Verification, say what you ran and what you saw, and name what you could not
   run. End with the model and harness that did the work.
@@ -69,7 +70,7 @@ sides hold.
   only the jobs a change can affect: `Lab scripts`, `Rust` (Lever, Base's
   services, and non-GPUI libraries), `Interface` (the GPUI apps and
   `crowbar-ui`), and `Compositor` (Fulcrum, which keeps its own Cargo project
-  and lockfile under ADR 0028 and ADR 0031). Every Rust job runs `cargo fmt
+  and lockfile). Every Rust job runs `cargo fmt
   --all --check`, `cargo clippy --locked --all-targets --all-features -- -D
   warnings`, and `cargo test --locked --all-features` with Cargo dependencies
   cached from `main`. A crate added to the workspace must pass all three.
@@ -101,8 +102,7 @@ sides hold.
   yourself, show its `.lab/base/boot-<time>.log`, and open an issue.
 - A bug fix comes with a test that fails without the fix.
 - CI cannot draw a window or run the graphical guest, so the lab checks are
-  the person's to ask for, never a gate on a pull request
-  ([ADR 0067](docs/adr/0067-the-lab-checks-run-when-the-person-asks-and-gate-no-pull-request.md)). An agent runs
+  the person's to ask for, never a gate on a pull request. An agent runs
   `lab/void/compositor_check.py`, `lab/void/desktop_check.py`, or captures of
   an app only when the person it works for asks. If you run one, show what it
   wrote (the compositor check's evidence log, the desktop check's
@@ -117,7 +117,7 @@ sides hold.
 
 - Do not add code comments unless explicitly asked.
 - Never leak our conversation, prompt, or iteration history into code comments or PR descriptions ("added this", "changed from", "previously", "as requested", "now uses X instead of Y"). Write for readers who have not seen our conversation.
-- Do not add comments that restate the code, explain a change, or justify a decision. If the reasoning matters, put it in the commit message or an ADR.
+- Do not add comments that restate the code, explain a change, or justify a decision. If the reasoning matters, put it in the pull request, which becomes the commit message.
 - If code needs a comment to be understood, rewrite the code instead.
 - Allowed: doc comments on public API, license headers, and tool directives (noqa, @ts-expect-error) with a short reason or issue link.
 - If lint fails on comments, fix the code. If you can't, stop and ask.
@@ -151,11 +151,11 @@ no test which fails without it. A fix to docs alone needs no test.
 
 ### Decisions
 
-The [vision](docs/VISION.md) and the accepted ADRs in `docs/adr/` are the plan
-of record, so the next person builds on them. Flag a change to what CrowbarOS
-does that departs from one of them unless the same pull request adds an ADR or
-amends the vision. A refactor or a fix that keeps what CrowbarOS does needs
-neither.
+The [vision](docs/VISION.md) and the [architecture guide](docs/architecture.md)
+are the plan of record, so the next person builds on them. Flag a change to
+what CrowbarOS does, or to how it is built, that departs from one of them
+unless the same pull request amends it. A refactor or a fix that keeps both
+needs no amendment.
 
 ### Guardrail exceptions
 
@@ -170,7 +170,7 @@ entry removed, or a table that shrinks, needs neither.
 ## Releases
 
 Nothing is released or deployed yet, so there is no CD. Record the release
-process in an ADR before the first installable image is published.
+process in this section before the first installable image is published.
 
 ## Agent skills
 
@@ -187,5 +187,6 @@ The five default roles, each label named after its role: `needs-triage`,
 
 ### Domain docs
 
-Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See
+Single-context: `GLOSSARY.md` at the repo root. Decisions live in the vision
+and the architecture guide. See
 `docs/agents/domain.md`.

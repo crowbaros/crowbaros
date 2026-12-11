@@ -71,7 +71,7 @@ task view and stop switch, and the recovery screen.
 
 ## Evidence on hand
 
-- `docs/VISION.md`, `docs/adr/`, `GLOSSARY.md`: product decisions and terms.
+- `docs/VISION.md`, `GLOSSARY.md`: product decisions and terms.
 - `docs/architecture/capability-model.md`: declarative UI, point and say, the
   powerbox, and what a "yes" requires.
 - `docs/branding/crowbaros-brand-kit/`: approved assets, tokens and visual studies.

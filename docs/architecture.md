@@ -700,10 +700,11 @@ it. Where no check does, a reviewer holds it.
     `#[expect(..., reason = "...")]`, never `#[allow]`. Outside tests, return
     an error where `unwrap` or `expect` would panic.
     - Held by: the workspace lints.
-15. **A decision that is hard to reverse gets an ADR.** A change to what
-    CrowbarOS does that departs from the vision or an accepted ADR comes with
-    a record in [`docs/adr/`](adr/), with the next number, in the same pull
-    request. A refactor or a fix that keeps what CrowbarOS does needs none.
+15. **A decision that is hard to reverse amends the plan of record.** A
+    change to what CrowbarOS does that departs from the vision, or to how it is
+    built that departs from this guide, amends that document in the same pull
+    request and gives its reasoning there. A refactor or a fix that keeps both
+    needs none.
     - Held by: review ([`AGENTS.md`](../AGENTS.md)).
 
 ## Trade-offs
