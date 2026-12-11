@@ -45,6 +45,12 @@ pub(crate) enum DisplayError {
     Failed(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PartialApply {
+    pub(crate) applied: Vec<String>,
+    pub(crate) error: DisplayError,
+}
+
 impl DisplayError {
     pub(crate) fn message(&self) -> &str {
         match self {
@@ -175,7 +181,7 @@ pub(crate) fn apply_changes_at(
     path: &Path,
     live: &[OutputInfo],
     drafts: &[OutputDraft],
-) -> Result<Vec<String>, DisplayError> {
+) -> Result<Vec<String>, PartialApply> {
     SocketFulcrumControl::at(path).apply_outputs(live, drafts)
 }
 

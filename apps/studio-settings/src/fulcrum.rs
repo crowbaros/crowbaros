@@ -4,11 +4,18 @@
 //!
 //! The requests and replies themselves are `crowbar_actions::displays`.
 
-use crate::displays::DisplayError;
-use crowbar_actions::displays::{self, OutputDraft, OutputInfo};
+use crate::displays::{DisplayError, PartialApply};
+use crowbar_actions::displays::{self, ApplyStopped, OutputDraft, OutputInfo};
 use crowbar_actions::fulcrum::{FulcrumError, SOCKET_ENV};
 use std::env;
 use std::path::PathBuf;
+
+fn into_partial_apply(stopped: ApplyStopped) -> PartialApply {
+    PartialApply {
+        applied: stopped.applied,
+        error: into_display_error(stopped.error),
+    }
+}
 
 fn into_display_error(err: FulcrumError) -> DisplayError {
     match err {
@@ -20,7 +27,7 @@ fn into_display_error(err: FulcrumError) -> DisplayError {
 /// Port abstracting Fulcrum's live settings bridge for displays.
 pub(crate) trait FulcrumControl: Send + Sync {
     fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError>;
-    fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, DisplayError>;
+    fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, PartialApply>;
 }
 
 /// Bounded Unix-socket client for Fulcrum's display settings bridge.
@@ -58,8 +65,13 @@ impl FulcrumControl for SocketFulcrumControl {
         displays::fetch_outputs(&path).map_err(into_display_error)
     }
 
-    fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, DisplayError> {
-        let path = self.resolve_path("Display controls are available on the CrowbarOS Fulcrum desktop.")?;
-        displays::apply_outputs(&path, live, drafts).map_err(into_display_error)
+    fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, PartialApply> {
+        let path = self
+            .resolve_path("Display controls are available on the CrowbarOS Fulcrum desktop.")
+            .map_err(|error| PartialApply {
+                applied: Vec::new(),
+                error,
+            })?;
+        displays::apply_outputs(&path, live, drafts).map_err(into_partial_apply)
     }
 }
