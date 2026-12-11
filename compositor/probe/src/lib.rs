@@ -11,6 +11,7 @@
 
 pub mod agent_driver;
 pub mod apps;
+pub mod latency;
 pub mod stream_watch;
 
 use std::{
@@ -173,6 +174,11 @@ impl Client {
         self.session.new_id(interface)
     }
 
+    /// Queues a request on an object without flushing the socket.
+    pub fn queue(&mut self, object: u32, request: impl Encode) -> Result<(), Error> {
+        self.session.queue(object, request).map_err(unsent)
+    }
+
     /// Sends a request on an object.
     pub fn request(&mut self, object: u32, request: impl Encode) -> Result<(), Error> {
         self.session.queue(object, request).map_err(unsent)?;
@@ -185,7 +191,8 @@ impl Client {
         self.flush()
     }
 
-    fn flush(&mut self) -> Result<(), Error> {
+    /// Flushes all queued requests to the compositor.
+    pub fn flush(&mut self) -> Result<(), Error> {
         let deadline = Instant::now() + PATIENCE;
         loop {
             match self.session.flush() {

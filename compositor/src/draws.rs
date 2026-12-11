@@ -40,6 +40,7 @@ impl State {
         {
             return;
         }
+        let draw_start = crate::timing::start();
         let drawn = match self.backend.take() {
             Some(mut backend) => {
                 let drawn = backend.draw(self, number);
@@ -48,6 +49,9 @@ impl State {
             }
             None => Drawn::Nothing,
         };
+        if drawn != Drawn::Nothing {
+            crate::timing::record_draw(draw_start);
+        }
         self.redraws.pass_ran();
         if drawn != Drawn::Nothing {
             self.redraws.frame_drawn();
@@ -109,6 +113,9 @@ impl State {
 
     /// A backend says the display showed the frame it was sent, and when.
     pub(crate) fn frame_shown_at(&mut self, number: u64, shown: crate::presentation::Shown) {
+        if shown.flags != 0 {
+            crate::timing::record_flip(number, shown.seconds, shown.nanoseconds);
+        }
         if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
             && let Some(draw) = output.flipping.take()
         {

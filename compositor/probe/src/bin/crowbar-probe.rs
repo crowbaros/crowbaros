@@ -27,6 +27,8 @@ by a name in XDG_RUNTIME_DIR.
   agent-driver WAYLAND_SOCK CTL_SOCK
                      Connect to Fulcrum's Agent Wayland socket and serve test ops on CTL_SOCK.
   animate [TITLE]    Open a window that animates on every frame callback.
+  latency frames|input [--count N] [--size WxH] [--damage WxH] [--work-ms MS]
+                     Time frame-callback animation or key-press presentation via wp_presentation.
   stream-watch TARGET [--seconds SECS] [--mode auto|dmabuf|shm] [--hold-ms MS] [--quiet-ms MS]
                      Watch a display or 0x... window over ext-image-copy-capture-v1 on a thread socket.
   guess INTERFACE... Ask for each interface by guessing its global number,
@@ -61,6 +63,7 @@ fn main() -> std::process::ExitCode {
         Some("animate") => {
             probe::stream_watch::run_animate(args.get(1).map_or("crowbar-probe animate", String::as_str))
         }
+        Some("latency") => run_latency(&args[1..]),
         Some("stream-watch") if args.len() >= 2 => run_stream_watch_cli(&args[1..]),
         Some("guess") if args.len() > 1 => guess(&args[1..]),
         Some("copy") if args.len() == 2 => app(Role::Copy(args[1].clone())),
@@ -232,6 +235,27 @@ fn app(role: Role) -> Result<(), Error> {
         let _ = writeln!(out, "{line}");
         let _ = out.flush();
     })
+}
+
+fn run_latency(args: &[String]) -> Result<(), Error> {
+    let (mode, config) = probe::latency::parse_cli(args)?;
+    let mut client = client()?;
+    let mut out = std::io::stdout().lock();
+    match mode {
+        probe::latency::LatencyMode::Frames => {
+            probe::latency::run_frames_streaming(&mut client, &config, &mut out, |_| {})
+        }
+        probe::latency::LatencyMode::Input => probe::latency::run_input_streaming(
+            &mut client,
+            &config,
+            &mut out,
+            || {
+                let _ = writeln!(std::io::stderr(), "ready");
+                let _ = std::io::stderr().flush();
+            },
+            |_| {},
+        ),
+    }
 }
 
 fn run_stream_watch_cli(args: &[String]) -> Result<(), Error> {

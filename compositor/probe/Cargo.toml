@@ -16,7 +16,7 @@ path = "src/bin/crowbar-probe.rs"
 [dependencies]
 fulcrum-sys = { path = "../sys" }
 fulcrum-wire = { path = "../wire" }
-rustix = { workspace = true, features = ["event", "fs"] }
+rustix = { workspace = true, features = ["event", "fs", "time"] }
 
 [lints]
 workspace = true

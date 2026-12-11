@@ -251,6 +251,7 @@ impl State {
                 }));
             }
         };
+        let copy_start = crate::timing::start();
         let mut image = Image::new(width, height);
         file.read_pixels(offset, stride as usize, width as usize, &mut image.pixels)
             .map_err(|error| ProtocolError {
@@ -262,6 +263,7 @@ impl State {
         for pixel in &mut image.pixels {
             *pixel = u32::from_le(*pixel) | alpha;
         }
+        crate::timing::record_shm_copy(copy_start);
         if let Some(client) = self.client_mut(client_id) {
             client.send(object, wl_buffer::Event::Release);
         }

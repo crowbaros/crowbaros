@@ -354,8 +354,10 @@ impl Backend for Tty {
         if changes.is_empty() {
             return Drawn::Nothing;
         }
+        let commit_start = crate::timing::start();
         match self.device.commit(&changes, monitor.needs_modeset, false) {
             Ok(()) => {
+                crate::timing::record_kms_commit(commit_start, framebuffer.is_some());
                 if framebuffer.is_some() {
                     monitor.front = back;
                 }
