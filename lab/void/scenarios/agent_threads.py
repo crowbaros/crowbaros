@@ -2082,7 +2082,9 @@ def _restart_recovery(stub):
     s.key('esc')
     s.unlock()
     s.wait('desktop unlocks for recovery', lambda: not s.snapshot()['locked'])
-    s.displays({'op': 'configure_output', 'name': 'Virtual-2', 'x': 1280, 'y': 0})
+    places = {o['name']: (o['x'], o['y']) for o in s.displays({'op': 'outputs'})['outputs']}
+    s.check('after Fulcrum restarts, each display is back in its own place',
+            places == {'Virtual-1': (0, 0), 'Virtual-2': (1280, 0)}, str(places))
     s.wait('work finishes across Fulcrum restart', lambda: finished(thread, 3), timeout=45)
     open_drawer()
     s.capture('34-recovery-compositor-restored')

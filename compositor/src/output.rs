@@ -152,10 +152,9 @@ impl State {
     /// Names the monitor an output shows on, the modes it can show, and its
     /// physical size in millimetres, where (0, 0) is none reported. It gives
     /// the output the scale and place the layout keeps for the monitor (see
-    /// [`State::layout_key`]), and
-    /// where the layout keeps no scale, one picked from its density (see
-    /// `default_scale.rs`). That one is not kept: only what the person sets
-    /// is.
+    /// [`State::layout_key`]), and where the layout keeps no scale, one
+    /// picked from its density (see `default_scale.rs`). That one is not
+    /// kept: only what the person sets is.
     pub fn identify_output(
         &mut self,
         number: u64,

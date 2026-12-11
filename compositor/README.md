@@ -238,12 +238,12 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
 - **The layout of displays**: each monitor's mode, place, and
   scale, kept by its identity from its EDID in the file `--layout` names,
   and set only through the shell's control channel (`outputs` and
-  `configure_output`). Of two monitors connected at once that report one
-  identity, the first keeps it and the second is kept by the identity and
-  its connector's name, so each keeps a place of its own. A monitor the
-  layout does not name takes its
-  preferred mode, the place to the right of the others, and a scale picked
-  from its density: its pixels over the physical size its EDID reports. A
+  `configure_output`). Of monitors connected at once that report one
+  identity, the first keeps it and each further one is kept by the
+  identity and its connector's name, so each keeps a place of its own. A
+  monitor the layout does not name takes its preferred mode, the place to
+  the right of the others, and a scale picked from its density: its pixels
+  over the physical size its EDID reports. A
   scale of 1 suits about 110 pixels an inch on a monitor, and about 135 on
   a panel under 20 inches, which is looked at from closer. The scale is the
   density over that, to the nearest quarter, from 1 to 3, so a 27-inch 4K
