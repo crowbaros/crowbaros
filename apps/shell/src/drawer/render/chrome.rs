@@ -1263,12 +1263,10 @@ impl AgentSurface {
                     btn.bg(rgb(style::mix(field_fill(p), p.line, 0.5)))
                         .child(div().opacity(0.45).child(icon("arrow-up", p.muted, 16.)))
                 })
-                .when(self.quote_editing_id().is_some(), |btn| btn.opacity(0.45))
                 .child(tracked(&self.frame, "send".into(), false))
                 .on_click(cx.listener(|this, _, w, cx| {
                     if this.quote_editing_id().is_some() {
                         this.confirm_quote_popover(w, cx);
-                        return;
                     }
                     this.dispatch_intent(AgentIntent::Enter, w, cx);
                     w.focus(&this.input.focus_handle(cx), cx);

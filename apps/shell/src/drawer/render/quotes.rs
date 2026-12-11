@@ -503,12 +503,13 @@ impl AgentSurface {
         let count = staged.len();
         let editing = self.quote_editing_id();
         let editing_place = editing.and_then(|id| staged.iter().position(|quote| quote.id == id));
-        let shown = tray_window(count, self.quotes.tray_unfolded, editing_place);
+        let shown = tray_window(count, self.quote_tray_unfolded(), editing_place);
         let earlier = shown.start;
         let folds = count > TRAY_ROWS && editing_place.is_none_or(|place| place >= count - TRAY_ROWS);
         let tallest = tray_height(window.viewport_size().height.into(), editing.is_some());
-        let scrolled = self.quotes.tray_scroll.offset().y;
-        let scrolls_on = self.quotes.tray_scroll.max_offset().y + scrolled;
+        let scroll = self.quote_tray_scroll();
+        let scrolled = scroll.offset().y;
+        let scrolls_on = scroll.max_offset().y + scrolled;
         let ground = field_fill(p);
 
         let mut stack = div()
@@ -516,7 +517,7 @@ impl AgentSurface {
             .w_full()
             .max_h(px(tallest))
             .overflow_y_scroll()
-            .track_scroll(&self.quotes.tray_scroll)
+            .track_scroll(&scroll)
             .flex()
             .flex_col()
             .gap(px(2.));
@@ -557,8 +558,8 @@ impl AgentSurface {
             .when(scrolls_on > px(1.), |list| list.child(fade(false)))
             .when_some(
                 scroll_thumb(
-                    self.quotes.tray_scroll.bounds().size.height.into(),
-                    self.quotes.tray_scroll.max_offset().y.into(),
+                    scroll.bounds().size.height.into(),
+                    scroll.max_offset().y.into(),
                     scrolled.into(),
                 ),
                 |list, (top, height)| {
@@ -642,7 +643,7 @@ impl AgentSurface {
                 )
         });
 
-        let removals = self.quotes.removals;
+        let removals = self.quote_removals();
         let undo = (removed > 0).then(|| {
             div()
                 .relative()
@@ -810,7 +811,7 @@ impl AgentSurface {
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.close_thread_menu(cx);
                 this.edit_staged_quote(&q_edit, w, cx);
-                this.quotes.tray_scroll.scroll_to_item(place);
+                this.quote_tray_scroll().scroll_to_item(place);
             }))
             .child(self.staged_quote_tile(quote, p, cx))
             .child(

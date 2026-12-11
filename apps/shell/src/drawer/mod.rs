@@ -1217,6 +1217,21 @@ impl AgentSurface {
         }
     }
 
+    /// Whether the person asked to see every staged quote.
+    pub(crate) fn quote_tray_unfolded(&self) -> bool {
+        self.quotes.tray_unfolded
+    }
+
+    pub(crate) fn quote_tray_scroll(&self) -> ScrollHandle {
+        self.quotes.tray_scroll.clone()
+    }
+
+    /// How many times the person has removed staged quotes, which tells one
+    /// offer to put them back from the next.
+    pub(crate) fn quote_removals(&self) -> u64 {
+        self.quotes.removals
+    }
+
     pub(crate) fn toggle_quote_tray(&mut self, cx: &mut Context<Self>) {
         self.quotes.tray_unfolded = !self.quotes.tray_unfolded;
         cx.notify();
