@@ -231,6 +231,15 @@ impl Current {
     }
 }
 
+/// Whether a frame holding this surface has reached a display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ShownState {
+    #[default]
+    Never,
+    Shown,
+    ReshowPending,
+}
+
 pub(crate) struct Surface {
     pub client: ClientId,
     pub object: u32,
@@ -262,7 +271,7 @@ pub(crate) struct Surface {
     /// Its `wp_linux_drm_syncobj_surface_v1`, if it has one.
     pub syncobj: Option<u32>,
     /// Whether a frame holding this surface has reached a display.
-    pub first_frame_shown: bool,
+    pub shown: ShownState,
     /// When this surface's first counted commit was applied.
     pub first_counted_commit: Option<Instant>,
 }

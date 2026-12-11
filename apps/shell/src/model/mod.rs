@@ -130,6 +130,8 @@ pub(crate) struct Model {
     pub(crate) quote_landing: Option<AnyWindowHandle>,
     pub(crate) pending_screenshot: Option<Task<()>>,
     pub(crate) active_popover: Option<ActivePopover>,
+    /// The launcher's layer window, kept across closes so opening it again maps it without making a new one.
+    pub(crate) launcher_window: Option<AnyWindowHandle>,
     pub(crate) osd: Option<AnyWindowHandle>,
     pub(crate) quick_status: quick_status::QuickStatus,
     pub(crate) osd_state: Option<quick_status::OsdState>,
@@ -210,6 +212,7 @@ impl Model {
             quote_landing: None,
             pending_screenshot: None,
             active_popover: None,
+            launcher_window: None,
             osd: None,
             quick_status: quick_status::QuickStatus::default(),
             osd_state: None,

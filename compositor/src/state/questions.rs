@@ -406,8 +406,9 @@ impl State {
             .map(|layer| layer.rect)
     }
 
-    /// The topmost exclusive layer above the windows. Later layers of the
-    /// same kind are drawn above earlier ones and also take precedence here.
+    /// The topmost exclusive layer above the windows. More recently mapped
+    /// layers of the same kind are drawn above earlier ones and also take
+    /// precedence here.
     pub(crate) fn exclusive_layer_keyboard_focus(&self) -> Option<SurfaceId> {
         self.mapped_layers()
             .filter(|layer| {

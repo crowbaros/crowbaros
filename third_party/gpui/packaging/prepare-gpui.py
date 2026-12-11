@@ -40,6 +40,7 @@ PATCHES = [
     "gpui-pre-0.3.15-a11y-tree.patch",
     "gpui-pre-0.3.15-a11y-scroll-clip.patch",
     "gpui-pre-0.3.15-pointer-leave.patch",
+    "gpui-pre-0.3.15-layer-shell-map.patch",
 ]
 MARKER = ".crowbaros-generated"
 

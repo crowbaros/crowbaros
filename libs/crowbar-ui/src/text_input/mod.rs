@@ -218,6 +218,7 @@ impl TextInput {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         let was_empty = self.state.is_empty();
         self.state.clear();
+        self.is_selecting = false;
         self.drop_cached_layout();
         self.scroll_x = px(0.);
         if !was_empty {

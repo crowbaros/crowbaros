@@ -85,6 +85,13 @@ impl Evidence {
         self.pending_first_draws.remove(&output);
     }
 
+    pub(crate) fn forget_surface(&mut self, surface: SurfaceId) {
+        self.pending_first_draws.retain(|_, queued| {
+            queued.retain(|&id| id != surface);
+            !queued.is_empty()
+        });
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn record_first_frame_shown(&mut self, line: String) {
         self.first_frames_shown.push(line);

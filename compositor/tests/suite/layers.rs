@@ -619,3 +619,109 @@ fn a_pointer_asked_for_with_a_surface_that_covers_it_enters_only_that_surface() 
         .collect();
     assert_eq!(entered, [("enter", covering)]);
 }
+
+#[test]
+fn a_remapped_kept_overlay_draws_above_and_wins_pointer_over_a_newer_overlay() {
+    use fulcrum_wire::{
+        ObjectId,
+        codec::Arg,
+        protocol::{wayland::wl_surface, wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1},
+    };
+
+    const LAUNCHER_COLOR: u32 = 0xff22_44aa;
+    const NEWER_OVERLAY_COLOR: u32 = 0xffaa_4422;
+
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    shell.listen_to_pointer().unwrap();
+
+    let launcher = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-launcher",
+                layer: OVERLAY,
+                anchor: TOP | LEFT,
+                size: (200, 200),
+                exclusive_zone: -1,
+                keyboard: EXCLUSIVE,
+            },
+            LAUNCHER_COLOR,
+        )
+        .unwrap();
+    compositor.wait_until_still();
+
+    shell
+        .request(
+            launcher.layer_surface,
+            zwlr_layer_surface_v1::Request::SetKeyboardInteractivity {
+                keyboard_interactivity: 0,
+            },
+        )
+        .unwrap();
+    shell.show(launcher.surface, None).unwrap();
+    shell.roundtrip().unwrap();
+    compositor.wait_until_still();
+
+    let newer_overlay = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-osd",
+                layer: OVERLAY,
+                anchor: TOP | LEFT,
+                size: (200, 200),
+                exclusive_zone: -1,
+                keyboard: 0,
+            },
+            NEWER_OVERLAY_COLOR,
+        )
+        .unwrap();
+    compositor.wait_until_still();
+    assert_eq!(compositor.screen(0).pixel(50, 50), Some(NEWER_OVERLAY_COLOR));
+
+    compositor.pointer(50, 50);
+    let _ = shell.take_pointer_events().unwrap();
+
+    shell.layer_sizes.remove(&launcher.layer_surface);
+    shell
+        .request(
+            launcher.layer_surface,
+            zwlr_layer_surface_v1::Request::SetKeyboardInteractivity {
+                keyboard_interactivity: EXCLUSIVE,
+            },
+        )
+        .unwrap();
+    shell.request(launcher.surface, wl_surface::Request::Commit).unwrap();
+    shell
+        .wait_until(|client| client.layer_sizes.contains_key(&launcher.layer_surface))
+        .unwrap();
+    let size = shell.layer_sizes[&launcher.layer_surface];
+    let remapped_buffer = shell
+        .shm_buffer((size.0 as i32, size.1 as i32), LAUNCHER_COLOR)
+        .unwrap();
+    shell.show(launcher.surface, Some(&remapped_buffer)).unwrap();
+    shell.roundtrip().unwrap();
+    compositor.wait_until_still();
+
+    assert_eq!(
+        compositor.screen(0).pixel(50, 50),
+        Some(LAUNCHER_COLOR),
+        "remapping a kept overlay must stack and draw it above a newer overlay"
+    );
+
+    compositor.pointer(60, 60);
+    let entered_surface = shell
+        .take_pointer_events()
+        .unwrap()
+        .into_iter()
+        .rev()
+        .find_map(|event| match (event.name, event.args.get(1)) {
+            ("enter", Some(Arg::Object(Some(ObjectId(surface))))) => Some(*surface),
+            _ => None,
+        });
+    assert_eq!(
+        entered_surface,
+        Some(launcher.surface),
+        "remapped kept overlay must win pointer hit-testing over the newer overlay (other surface={})",
+        newer_overlay.surface
+    );
+}

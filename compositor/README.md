@@ -215,8 +215,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
 - **Layer shell** for the shell's bar, dock, launcher, and wallpaper: layers
   placed by anchors and margins, exclusive zones that make the usable area
   where windows open, background and bottom layers below the windows and top
-  and overlay layers above, popups of layers, and a layer closed when its
-  output goes.
+  and overlay layers above, a layer that maps again moved to the top of its
+  band, popups of layers, and a layer closed when its output goes.
 - **The pointer's image**: a client's cursor surface, or a shape it names
   with cursor shape, set while the pointer is on one of its surfaces, or
   else the compositor's own. A shape, and the compositor's own pointer, are
