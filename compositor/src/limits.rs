@@ -37,8 +37,9 @@
 //!   not take the descriptor back.
 //! - **A descriptor the compositor makes for the app**: a keyboard's keymap
 //!   and linux-dmabuf's format table, which wait in the app's connection
-//!   until the app reads them, and the eventfd a commit waits on for its
-//!   acquire point. Each is made only while more than the reserve is left.
+//!   until the app reads them, and the eventfd or sync file a commit waits on
+//!   for its acquire point or implicit dma-buf fence. Each is made only while
+//!   more than the reserve is left.
 //!   An app that asks for a keymap or a table past it is refused. A commit
 //!   whose wait would take the reserve is applied at once, and one in a
 //!   held commit's place takes its eventfd's place.
@@ -101,8 +102,8 @@ impl State {
     /// The descriptors the compositor holds now: its event loop's, its
     /// listeners, its per-thread listeners, its connections, the descriptors
     /// waiting in connections to be read as requests or to be sent, its pools,
-    /// the dma-bufs it reads, the eventfds of held commits, and the keymaps
-    /// of a thread's virtual keyboards.
+    /// the dma-bufs it holds, the wait descriptors of held commits, and the
+    /// keymaps of a thread's virtual keyboards.
     pub fn descriptors_held(&self) -> usize {
         // The event loop's epoll and its waker.
         let own = 2;
@@ -196,7 +197,7 @@ impl State {
         let buffers = self
             .buffers
             .values()
-            .filter(|buffer| buffer.client == client_id)
+            .filter(|buffer| buffer.client == client_id && buffer.object_alive)
             .count();
         if buffers >= CLIENT_BUFFERS {
             return Err(OverBudget::Buffers);

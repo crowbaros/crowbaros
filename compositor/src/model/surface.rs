@@ -67,13 +67,13 @@ pub(crate) enum Content {
     Gpu(Rc<GpuContent>),
 }
 
-/// A dma-buf a surface shows uncopied, which the compositor holds until
-/// other content replaces it.
+/// A dma-buf a surface shows uncopied, shared with any in-flight GPU frame
+/// that sampled it until both the surface and every sampling frame have let go.
 pub(crate) struct GpuContent {
     pub texture: Rc<Texture>,
     pub size: (i32, i32),
     pub buffer: BufferId,
-    /// Explicit sync's release point, signalled when it is let go.
+    /// Explicit sync's release point, signalled when the last holder lets go.
     pub release: Option<crate::model::timeline::Point>,
 }
 

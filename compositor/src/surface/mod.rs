@@ -69,6 +69,8 @@ impl Pending {
             || (has_any_damage && mapping_changed);
         if self.buffer.is_some() {
             older.buffer = self.buffer;
+            crate::explicit_sync::signal_release(older.release.take());
+            older.acquire = None;
         }
         if let Some((dx, dy)) = self.offset {
             let (x, y) = older.offset.unwrap_or_default();
@@ -89,7 +91,7 @@ impl Pending {
         older.presentation.extend(self.presentation);
         // Signal the unshown older commit's release point immediately when a newer release replaces it.
         if self.release.is_some() {
-            State::signal_release(older.release.take());
+            crate::explicit_sync::signal_release(older.release.take());
         }
         older.acquire = self.acquire.or(older.acquire);
         older.release = self.release.or(older.release);

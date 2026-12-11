@@ -118,13 +118,17 @@ struct SyncMergeData {
 /// Exports a `sync_file` waiting on any pending writes to a dma-buf
 /// (`DMA_BUF_IOCTL_EXPORT_SYNC_FILE` with `DMA_BUF_SYNC_READ`).
 pub fn export_read_sync_file(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+    if !is_dmabuf(fd) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a DMA-BUF"));
+    }
     let mut export = ExportSyncFile {
         flags: SYNC_READ as u32,
         fd: -1,
     };
     loop {
-        // SAFETY: the opcode is `_IOWR('b', 2, struct dma_buf_export_sync_file)`,
-        // which reads `flags` and writes the new sync_file descriptor into `fd`.
+        // SAFETY: `fd` is verified to be a DMA-BUF, and the opcode is
+        // `_IOWR('b', 2, struct dma_buf_export_sync_file)`, which reads `flags`
+        // and writes the new sync_file descriptor into `export.fd`.
         let result = unsafe {
             ioctl(
                 fd,
@@ -132,7 +136,7 @@ pub fn export_read_sync_file(fd: BorrowedFd<'_>) -> io::Result<OwnedFd> {
             )
         };
         match result {
-            Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => {}
+            Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(error.into()),
             Ok(()) => break,
         }
@@ -169,7 +173,7 @@ pub fn merge_sync_files(first: BorrowedFd<'_>, second: BorrowedFd<'_>) -> io::Re
             )
         };
         match result {
-            Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => {}
+            Err(rustix::io::Errno::INTR) => {}
             Err(error) => return Err(error.into()),
             Ok(()) => break,
         }
@@ -186,12 +190,18 @@ pub fn merge_sync_files(first: BorrowedFd<'_>, second: BorrowedFd<'_>) -> io::Re
 /// Returns whether a `sync_file` (or eventfd) is already signalled without blocking.
 pub fn sync_file_ready(fd: BorrowedFd<'_>) -> bool {
     let zero = Timespec { tv_sec: 0, tv_nsec: 0 };
-    let mut fds = [PollFd::new(&fd, PollFlags::IN)];
-    match poll(&mut fds, Some(&zero)) {
-        Ok(ready) if ready > 0 => fds[0]
-            .revents()
-            .intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP),
-        _ => false,
+    loop {
+        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+        match poll(&mut fds, Some(&zero)) {
+            Ok(ready) if ready > 0 => {
+                return fds[0]
+                    .revents()
+                    .intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP);
+            }
+            Ok(_) => return false,
+            Err(rustix::io::Errno::INTR) => {}
+            Err(_) => return false,
+        }
     }
 }
 

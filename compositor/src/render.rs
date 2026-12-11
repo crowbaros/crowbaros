@@ -2,9 +2,11 @@
 //! until its content changes, and a scene drawn into a target. A dma-buf the
 //! GPU imported is its own texture, drawn where it is.
 //!
-//! Each draw waits until the GPU is done, so no buffer a client gets back
-//! is still being read. A draw touches only the damage it is given (see
-//! `damage.rs`): the rest of the target keeps the frame it held.
+//! Primary display frames flush with an EGL native fence so the event loop
+//! does not block in `glFinish`, falling back to `glFinish` only when native
+//! fences are unavailable; readback and capture draws finish synchronously.
+//! Each draw touches only the damage it is given (see `damage.rs`): the rest
+//! of the target keeps the frame it held.
 //!
 //! What to draw, and in what order, is the scene's (see `scene.rs`), the
 //! same scene the CPU renderer draws. The GPU calls are `fulcrum-sys`'s.
@@ -301,6 +303,9 @@ impl Renderer {
             let fence = frame.flush_fence();
             if fence.is_none() {
                 crate::timing::record_gl_finish(finish_start);
+                for gpu in &sampled {
+                    debug_assert!(Rc::strong_count(gpu) > 1);
+                }
                 sampled.clear();
             }
             crate::timing::record_gpu_draw(draw_start);

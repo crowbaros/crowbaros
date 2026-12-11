@@ -41,6 +41,7 @@ use std::{
     os::fd::{AsFd, AsRawFd, OwnedFd},
     path::{Path, PathBuf},
     rc::Rc,
+    time::Instant,
 };
 
 use fulcrum_sys::{
@@ -93,8 +94,11 @@ impl Opener for SeatOpener {
 pub(super) struct PendingCommit {
     output: u64,
     fence: OwnedFd,
+    draw_started: Instant,
+    fence_created: Option<Instant>,
     changes: Vec<Change>,
     modeset: bool,
+    refused_in_fence: bool,
     back: usize,
     wrote_cursor: bool,
     wanted_cursor: Option<CursorShown>,
@@ -103,7 +107,10 @@ pub(super) struct PendingCommit {
 
 pub(super) enum FenceWait {
     Release {
+        output: Option<u64>,
         fence: OwnedFd,
+        draw_started: Instant,
+        fence_created: Option<Instant>,
         sampled: Vec<Rc<GpuContent>>,
     },
     Commit(PendingCommit),
@@ -117,7 +124,10 @@ pub(super) fn cancel_pending_commit(fences: &mut HashMap<u64, FenceWait>, state:
         fences.insert(
             source,
             FenceWait::Release {
+                output: None,
                 fence: pending.fence,
+                draw_started: pending.draw_started,
+                fence_created: pending.fence_created,
                 sampled: pending.sampled,
             },
         );
@@ -278,17 +288,41 @@ impl Tty {
         }
     }
 
-    fn watch_release_fence(&mut self, state: &State, fence: OwnedFd, sampled: Vec<Rc<GpuContent>>) {
-        if sampled.is_empty() || sync_file_ready(fence.as_fd()) {
+    fn watch_release_fence(
+        &mut self,
+        state: &State,
+        output: Option<u64>,
+        fence: OwnedFd,
+        draw_started: Instant,
+        fence_created: Option<Instant>,
+        sampled: Vec<Rc<GpuContent>>,
+    ) {
+        let track_completion = output.is_some_and(|id| state.output_is_paced(id)) || crate::timing::is_active();
+        if (sampled.is_empty() && !track_completion) || sync_file_ready(fence.as_fd()) {
+            for gpu in &sampled {
+                debug_assert!(Rc::strong_count(gpu) > 1);
+            }
             return;
         }
         let source = self.alloc_fence_source();
         if let Err(error) = state.watch(fence.as_fd(), source) {
             log::warning!("could not watch GPU release fence: {error}");
             let _ = wait_sync_file(fence.as_fd());
+            for gpu in &sampled {
+                debug_assert!(Rc::strong_count(gpu) > 1);
+            }
             return;
         }
-        self.fences.insert(source, FenceWait::Release { fence, sampled });
+        self.fences.insert(
+            source,
+            FenceWait::Release {
+                output,
+                fence,
+                draw_started,
+                fence_created,
+                sampled,
+            },
+        );
     }
 
     fn apply_commit_success(
@@ -320,14 +354,22 @@ impl Tty {
             return;
         };
         match wait {
-            FenceWait::Release { fence, sampled } => {
+            FenceWait::Release {
+                output,
+                fence,
+                draw_started,
+                fence_created,
+                sampled,
+            } => {
                 state.unwatch(fence.as_fd());
                 drop(fence);
+                state.record_gpu_frame_finished(output, draw_started, fence_created);
                 state.release_gpu_content(sampled);
             }
             FenceWait::Commit(pending) => {
                 state.unwatch(pending.fence.as_fd());
                 drop(pending.fence);
+                state.record_gpu_frame_finished(Some(pending.output), pending.draw_started, pending.fence_created);
                 state.release_gpu_content(pending.sampled);
                 let Some(index) = self
                     .monitors
@@ -338,7 +380,9 @@ impl Tty {
                 };
                 self.monitors[index].pending_fence = None;
                 if !self.session.borrow().active {
-                    self.monitors[index].flip_pending = false;
+                    let monitor = &mut self.monitors[index];
+                    invalidate_gpu_damage(monitor);
+                    monitor.flip_pending = false;
                     state.frame_cancelled(pending.output);
                     return;
                 }
@@ -346,9 +390,17 @@ impl Tty {
                 match self.device.commit(&pending.changes, pending.modeset, false) {
                     Ok(()) => {
                         crate::timing::record_kms_commit(commit_start, true);
+                        let monitor = &mut self.monitors[index];
+                        if pending.refused_in_fence && monitor.in_fence_supported {
+                            monitor.in_fence_supported = false;
+                            log::info!(
+                                "{} refused IN_FENCE_FD; waiting on GPU fences in the event loop",
+                                monitor.name
+                            );
+                        }
                         Self::apply_commit_success(
                             &self.device,
-                            &mut self.monitors[index],
+                            monitor,
                             pending.back,
                             true,
                             pending.wrote_cursor,
@@ -361,8 +413,10 @@ impl Tty {
                         if error.kind() != io::ErrorKind::PermissionDenied && monitor.cursor.take().is_some() {
                             log::warning!("the pointer is drawn with the frame on {}", monitor.name);
                         }
+                        invalidate_gpu_damage(monitor);
                         monitor.flip_pending = false;
                         state.frame_cancelled(pending.output);
+                        state.queue_redraw(pending.output);
                     }
                 }
             }
@@ -463,7 +517,8 @@ impl Backend for Tty {
                 _ => None,
             }
         };
-        let (framebuffer, mut fence, mut sampled) = {
+        let draw_started = Instant::now();
+        let (framebuffer, mut fence, fence_created, mut sampled) = {
             let monitor = &mut self.monitors[index];
             match &mut monitor.buffers {
                 Buffers::Dumb(buffers) => {
@@ -477,7 +532,7 @@ impl Backend for Tty {
                         return Drawn::Nothing;
                     };
                     buffers[back].write(&image.pixels, image.width as u32);
-                    (Some(buffers[back].framebuffer), None, Vec::new())
+                    (Some(buffers[back].framebuffer), None, None, Vec::new())
                 }
                 Buffers::Gpu(buffers) => {
                     let scene = if on_plane.is_some() {
@@ -496,15 +551,19 @@ impl Backend for Tty {
                         };
                         let damage = monitor.damage.damage(state, &scene, age);
                         let (mut fence, mut sampled) = gpu.renderer.draw_frame(state, &scene, &buffer.target, &damage);
+                        let fence_created = fence.as_ref().and_then(|_| crate::timing::start());
                         if fence.as_ref().is_some_and(|fd| sync_file_ready(fd.as_fd())) {
                             fence = None;
+                            for gpu in &sampled {
+                                debug_assert!(Rc::strong_count(gpu) > 1);
+                            }
                             sampled.clear();
                         }
                         monitor.frames += 1;
                         buffer.holds = Some(monitor.frames);
-                        (Some(buffer.framebuffer), fence, sampled)
+                        (Some(buffer.framebuffer), fence, fence_created, sampled)
                     } else {
-                        (None, None, Vec::new())
+                        (None, None, None, Vec::new())
                     }
                 }
             }
@@ -539,6 +598,7 @@ impl Backend for Tty {
             return Drawn::Nothing;
         }
         if let Some(fence_fd) = fence.take() {
+            let mut refused_in_fence = false;
             if in_fence_supported && let Some(prop) = in_fence_prop {
                 changes.push((plane, prop, fence_fd.as_raw_fd() as u64));
                 let commit_start = crate::timing::start();
@@ -546,18 +606,12 @@ impl Backend for Tty {
                     Ok(()) => {
                         crate::timing::record_kms_commit(commit_start, true);
                         Self::apply_commit_success(&self.device, &mut self.monitors[index], back, true, wrote, wanted);
-                        self.watch_release_fence(state, fence_fd, sampled);
+                        self.watch_release_fence(state, Some(output), fence_fd, draw_started, fence_created, sampled);
                         return Drawn::Flip;
                     }
                     Err(error) if is_in_fence_refusal(&error) => {
                         changes.pop();
-                        if !needs_modeset {
-                            self.monitors[index].in_fence_supported = false;
-                            log::info!(
-                                "{} refused IN_FENCE_FD ({error}); waiting on GPU fences in the event loop",
-                                self.monitors[index].name
-                            );
-                        }
+                        refused_in_fence = !needs_modeset;
                     }
                     Err(error) => {
                         let monitor = &mut self.monitors[index];
@@ -565,7 +619,7 @@ impl Backend for Tty {
                         if error.kind() != io::ErrorKind::PermissionDenied && monitor.cursor.take().is_some() {
                             log::warning!("the pointer is drawn with the frame on {}", monitor.name);
                         }
-                        self.watch_release_fence(state, fence_fd, sampled);
+                        self.watch_release_fence(state, None, fence_fd, draw_started, fence_created, sampled);
                         return Drawn::Nothing;
                     }
                 }
@@ -581,8 +635,11 @@ impl Backend for Tty {
                         FenceWait::Commit(PendingCommit {
                             output,
                             fence: fence_fd,
+                            draw_started,
+                            fence_created,
                             changes,
                             modeset: needs_modeset,
+                            refused_in_fence,
                             back,
                             wrote_cursor: wrote,
                             wanted_cursor: wanted,
@@ -595,6 +652,9 @@ impl Backend for Tty {
                     log::warning!("could not watch GPU fence on {}: {error}", self.monitors[index].name);
                     let _ = wait_sync_file(fence_fd.as_fd());
                     drop(fence_fd);
+                    for gpu in &sampled {
+                        debug_assert!(Rc::strong_count(gpu) > 1);
+                    }
                     sampled.clear();
                 }
             }
@@ -731,6 +791,9 @@ impl Backend for Tty {
                 let flips = self.device.read_flips().unwrap_or_default();
                 for flip in flips {
                     if let Some(monitor) = self.monitors.iter_mut().find(|monitor| monitor.crtc == flip.crtc) {
+                        if monitor.pending_fence.is_some() {
+                            continue;
+                        }
                         monitor.flip_pending = false;
                         let shown = crate::presentation::Shown::flip(flip.seconds, flip.microseconds, flip.sequence);
                         let pace = matches!(monitor.buffers, Buffers::Gpu(_));
@@ -779,6 +842,15 @@ impl Backend for Tty {
     }
 }
 
+fn invalidate_gpu_damage(monitor: &mut Monitor) {
+    monitor.damage = DamageTracker::default();
+    if let Buffers::Gpu(buffers) = &mut monitor.buffers {
+        for buffer in buffers {
+            buffer.holds = None;
+        }
+    }
+}
+
 fn is_in_fence_refusal(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported)
         || error.raw_os_error() == Some(rustix::io::Errno::RANGE.raw_os_error())
@@ -786,7 +858,19 @@ fn is_in_fence_refusal(error: &io::Error) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixStream;
+
+    use rustix::event::{EventfdFlags, eventfd};
+
     use super::*;
+    use crate::{
+        client::Client,
+        identity::Identity,
+        model::{
+            shm::{Buffer, Source},
+            surface::Content,
+        },
+    };
 
     #[test]
     fn is_in_fence_refusal_classifies_driver_errors() {
@@ -805,5 +889,96 @@ mod tests {
         assert!(!is_in_fence_refusal(&io::Error::from_raw_os_error(
             rustix::io::Errno::BUSY.raw_os_error()
         )));
+    }
+
+    #[test]
+    fn cancel_pending_commit_preserves_unsignalled_sampled_buffers_and_releases_signalled_ones() {
+        let Some(gles) = fulcrum_sys::skip::surfaceless_gles() else {
+            return;
+        };
+        let texture = Rc::new(gles.upload(4, 4, &[0xff20_4080; 16]).unwrap());
+        let mut state = State::new().unwrap();
+        let (server, _peer) = UnixStream::pair().unwrap();
+        state.clients.insert(1, Client::new(1, server, Identity::App).unwrap());
+        let buf_id = state.next_resource();
+        state.buffers.insert(
+            buf_id,
+            Buffer::new(
+                1,
+                88,
+                Source::Gpu {
+                    texture,
+                    fourcc: fulcrum_sys::drm::FORMAT_XRGB8888,
+                    modifier: 0,
+                    capture_target: None,
+                    dmabuf_fds: Vec::new(),
+                },
+                0,
+                (4, 4),
+                16,
+                crate::image::format::XRGB8888,
+            ),
+        );
+        let Content::Gpu(gpu) = state.take_content(buf_id, None).unwrap() else {
+            panic!("expected GPU content");
+        };
+
+        let mut fences: HashMap<u64, FenceWait> = HashMap::new();
+        cancel_pending_commit(&mut fences, &mut state, SOURCE_FENCE_BASE + 99);
+        assert!(fences.is_empty());
+
+        let fence = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).unwrap();
+        let trigger = fence.try_clone().unwrap();
+        let source = SOURCE_FENCE_BASE;
+        state.watch(fence.as_fd(), source).unwrap();
+        fences.insert(
+            source,
+            FenceWait::Commit(PendingCommit {
+                output: 1,
+                fence,
+                draw_started: Instant::now(),
+                fence_created: None,
+                changes: Vec::new(),
+                modeset: false,
+                refused_in_fence: false,
+                back: 0,
+                wrote_cursor: false,
+                wanted_cursor: None,
+                sampled: vec![gpu.clone()],
+            }),
+        );
+        state.let_go(Some(Content::Gpu(gpu)));
+        assert_eq!(state.buffers[&buf_id].held, 1);
+
+        cancel_pending_commit(&mut fences, &mut state, source);
+        assert!(matches!(
+            fences.get(&source),
+            Some(FenceWait::Release { output: None, .. })
+        ));
+        assert_eq!(state.buffers[&buf_id].held, 1);
+
+        let Some(FenceWait::Release { fence, sampled, .. }) = fences.remove(&source) else {
+            panic!("expected Release wait");
+        };
+        rustix::io::write(&trigger, &1u64.to_ne_bytes()).unwrap();
+        fences.insert(
+            source,
+            FenceWait::Commit(PendingCommit {
+                output: 1,
+                fence,
+                draw_started: Instant::now(),
+                fence_created: None,
+                changes: Vec::new(),
+                modeset: false,
+                refused_in_fence: false,
+                back: 0,
+                wrote_cursor: false,
+                wanted_cursor: None,
+                sampled,
+            }),
+        );
+        cancel_pending_commit(&mut fences, &mut state, source);
+        assert!(fences.is_empty());
+        assert_eq!(state.buffers[&buf_id].held, 0);
     }
 }

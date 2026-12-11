@@ -139,6 +139,17 @@ impl OutputPacing {
         });
     }
 
+    fn update_gpu_draw_duration(&mut self, draw_ns: u64) {
+        if let Some(last) = self.draw_samples.back_mut() {
+            *last = (*last).max(draw_ns);
+        }
+        if let Some(in_flight) = &mut self.in_flight
+            && in_flight.rendered_frame
+        {
+            in_flight.draw_ns = in_flight.draw_ns.max(draw_ns);
+        }
+    }
+
     fn record_flip_completed(&mut self, flip_ns: u64, period_ns: u64, has_sequence: bool) -> FlipPacingOutcome {
         let submitted_ns = self.pending_flip_submitted_ns.take();
         let prev_flip_ns = self.prev_flip_ns.replace(flip_ns);
@@ -412,6 +423,18 @@ impl Redraws {
     #[cfg(test)]
     pub(crate) fn set_pending_flip_submitted_for_test(&mut self, output: u64, submitted_ns: u64) {
         self.pacing.entry(output).or_default().pending_flip_submitted_ns = Some(submitted_ns);
+    }
+
+    pub(crate) fn output_is_paced(&self, output: u64) -> bool {
+        self.pacing
+            .get(&output)
+            .is_some_and(|entry| entry.pacing_confirmed || entry.last_flip_ns.is_some())
+    }
+
+    pub(crate) fn update_gpu_draw_duration(&mut self, output: u64, draw_ns: u64) {
+        if let Some(entry) = self.pacing.get_mut(&output) {
+            entry.update_gpu_draw_duration(draw_ns);
+        }
     }
 
     pub(crate) fn record_flip_completed(
@@ -1072,5 +1095,30 @@ mod tests {
             FlipPacingOutcome::Kept
         );
         assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t0 + 500_000).is_some());
+    }
+
+    #[test]
+    fn gpu_completion_duration_updates_adaptive_margin_beyond_cpu_submit_time() {
+        let mut pacing = OutputPacing::default();
+        let t0 = 10_000_000_000u64;
+        pacing.record_flip_completed(t0, PERIOD_60HZ_NS, true);
+
+        for i in 1..=10u64 {
+            let target = t0 + i * PERIOD_60HZ_NS;
+            let margin_ns = pacing.margin_ns(PERIOD_60HZ_NS).unwrap();
+            pacing.record_flip_submitted(
+                200_000,
+                target - margin_ns,
+                Some(ScheduledDraw {
+                    target_blank_ns: target,
+                    margin_ns,
+                }),
+                true,
+            );
+            pacing.update_gpu_draw_duration(4_000_000);
+            pacing.record_flip_completed(target, PERIOD_60HZ_NS, true);
+        }
+
+        assert_eq!(pacing.margin_ns(PERIOD_60HZ_NS), Some(4_000_000 + SAFETY_ALLOWANCE_NS));
     }
 }

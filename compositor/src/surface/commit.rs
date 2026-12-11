@@ -255,8 +255,12 @@ impl State {
             return Ok(true);
         }
         match self.hold_commit(id, state)? {
-            Some(state) => {
-                self.apply(id, state)?;
+            Some((state, held_buffer)) => {
+                let result = self.apply(id, state);
+                if let Some(buffer) = held_buffer {
+                    self.finish_held_buffer(buffer);
+                }
+                result?;
                 Ok(true)
             }
             None => Ok(false),
@@ -481,7 +485,7 @@ impl State {
                 }
             }
         }
-        State::signal_release(release);
+        crate::explicit_sync::signal_release(release);
         if !superseded.is_empty() {
             self.discard_feedback(feedback_client, superseded);
         }
@@ -525,16 +529,27 @@ impl State {
         Ok(())
     }
 
-    /// A held commit's acquire point was signalled: it is applied now.
+    /// A held commit's acquire point or implicit dma-buf fence was signalled:
+    /// it is applied now, ignoring stale readiness events for a replaced wait.
     pub(crate) fn release_held(&mut self, id: SurfaceId) {
+        if !self.held_commit_ready(id) {
+            return;
+        }
         let Some(held) = self.explicit_sync.held.remove(&id) else {
             return;
         };
         self.unwatch(held.event.as_fd());
         let Some(client) = self.surface(id).map(|surface| surface.client) else {
+            if let Some(buffer) = held.held_buffer {
+                self.finish_held_buffer(buffer);
+            }
             return;
         };
-        if let Err(error) = self.apply_commit(id, held.state)
+        let result = self.apply_commit(id, held.state);
+        if let Some(buffer) = held.held_buffer {
+            self.finish_held_buffer(buffer);
+        }
+        if let Err(error) = result
             && let Some(client) = self.client_mut(client)
         {
             client.post_error(error);

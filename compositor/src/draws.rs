@@ -161,6 +161,23 @@ impl State {
         }
     }
 
+    pub(crate) fn output_is_paced(&self, number: u64) -> bool {
+        self.redraws.output_is_paced(number)
+    }
+
+    pub(crate) fn record_gpu_frame_finished(
+        &mut self,
+        output: Option<u64>,
+        draw_started: Instant,
+        fence_created: Option<Instant>,
+    ) {
+        crate::timing::record_gpu_fence_wait(fence_created);
+        if let Some(output) = output {
+            let total_ns = u64::try_from(draw_started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            self.redraws.update_gpu_draw_duration(output, total_ns);
+        }
+    }
+
     fn cancel_pacing_timer_and_promote_scheduled(&mut self, number: u64, timer: Option<TimerId>) {
         if let Some(timer) = timer {
             self.cancel_timer(timer);

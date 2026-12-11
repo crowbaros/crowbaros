@@ -7,7 +7,8 @@
 //! gets a protocol error, and the compositor goes on.
 //!
 //! A dma-buf the GPU imported is not copied: the surface shows it where it
-//! is, and the compositor releases it once other content replaces it.
+//! is, and the compositor releases it once neither any surface nor any
+//! in-flight GPU frame still holds it.
 
 use std::{borrow::Cow, rc::Rc};
 
@@ -185,8 +186,21 @@ impl State {
         }
     }
 
-    /// The client destroyed a buffer, or the client is gone.
+    /// The client destroyed a buffer, or the client is gone. A buffer still
+    /// referenced by a held commit stays alive until that commit is applied
+    /// or discarded, while its protocol object is marked dead so no release
+    /// event is sent on the destroyed ID.
     pub(crate) fn forget_buffer(&mut self, buffer: BufferId) {
+        if let Some(state) = self.buffers.get_mut(&buffer) {
+            state.object_alive = false;
+            if state.pending_holds > 0 {
+                return;
+            }
+        }
+        self.remove_buffer_entry(buffer);
+    }
+
+    fn remove_buffer_entry(&mut self, buffer: BufferId) {
         if let Some(buffer) = self.buffers.remove(&buffer)
             && let Source::Pool(pool) = buffer.source
         {
@@ -194,6 +208,45 @@ impl State {
                 pool_state.buffers -= 1;
             }
             self.drop_pool_if_unused(pool);
+        }
+    }
+
+    pub(crate) fn retain_held_buffer(&mut self, buffer: BufferId) {
+        if let Some(state) = self.buffers.get_mut(&buffer) {
+            state.pending_holds += 1;
+        }
+    }
+
+    pub(crate) fn finish_held_buffer(&mut self, buffer: BufferId) {
+        let should_remove = if let Some(state) = self.buffers.get_mut(&buffer) {
+            state.pending_holds = state.pending_holds.saturating_sub(1);
+            !state.object_alive && state.pending_holds == 0
+        } else {
+            false
+        };
+        if should_remove {
+            self.remove_buffer_entry(buffer);
+        }
+    }
+
+    pub(crate) fn discard_held_buffer(&mut self, buffer: BufferId, release_if_unused: bool) {
+        let (should_remove, release_target) = if let Some(state) = self.buffers.get_mut(&buffer) {
+            state.pending_holds = state.pending_holds.saturating_sub(1);
+            let remove = !state.object_alive && state.pending_holds == 0;
+            let release = (release_if_unused && state.object_alive && state.held == 0 && state.pending_holds == 0)
+                .then_some((state.client, state.object));
+            (remove, release)
+        } else {
+            (false, None)
+        };
+        if let Some((client_id, object)) = release_target
+            && !self.any_surface_caches_buffer(buffer)
+            && let Some(client) = self.client_mut(client_id)
+        {
+            client.send(object, wl_buffer::Event::Release);
+        }
+        if should_remove {
+            self.remove_buffer_entry(buffer);
         }
     }
 
@@ -236,7 +289,7 @@ impl State {
                 message: "committed buffer does not exist".into(),
             });
         };
-        let (client_id, object) = (buffer.client, buffer.object);
+        let (client_id, object, object_alive) = (buffer.client, buffer.object, buffer.object_alive);
         let (offset, width, height, stride, format) =
             (buffer.offset, buffer.width, buffer.height, buffer.stride, buffer.format);
         let file = match &mut buffer.source {
@@ -317,7 +370,7 @@ impl State {
             }
         };
         crate::timing::record_shm_copy(copy_start);
-        if let Some(client) = self.client_mut(client_id) {
+        if object_alive && let Some(client) = self.client_mut(client_id) {
             client.send(object, wl_buffer::Event::Release);
         }
         Ok(Content::Copied(image, format))
@@ -334,13 +387,14 @@ impl State {
         let Ok(gpu) = Rc::try_unwrap(gpu) else {
             return;
         };
-        State::signal_release(gpu.release);
+        crate::explicit_sync::signal_release(gpu.release);
         let Some(buffer) = self.buffers.get_mut(&gpu.buffer) else {
             return;
         };
         buffer.held = buffer.held.saturating_sub(1);
-        let (held, client_id, object) = (buffer.held, buffer.client, buffer.object);
+        let (held, object_alive, client_id, object) = (buffer.held, buffer.object_alive, buffer.client, buffer.object);
         if held == 0
+            && object_alive
             && let Some(client) = self.client_mut(client_id)
         {
             client.send(object, wl_buffer::Event::Release);
