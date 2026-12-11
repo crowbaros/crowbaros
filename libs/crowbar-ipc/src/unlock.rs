@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! The socket between the shell's lock screen and Base's unlock helper
-//! (ADR 0032): one line of JSON in and one line out ([`crate::line`]).
+//! The socket between the shell's lock screen and Base's unlock helper: one line of JSON in and one
+//! line out ([`crate::line`]).
 //!
 //! The shell writes an [`UnlockRequest`], the password the person typed and
 //! nothing else. The helper answers with an [`UnlockReply`]. Every message

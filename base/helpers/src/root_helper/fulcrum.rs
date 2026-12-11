@@ -102,7 +102,7 @@ pub(super) fn ask_fulcrum_on_socket(
 /// or goes away. A thread's ask waits through it: while the thread's caller
 /// stays connected, the helper connects again every
 /// [`FULCRUM_RETRY_INTERVAL`] and sends the ask again, which Fulcrum shows
-/// afresh, with its half-second wait from the start (ADR 0054).
+/// afresh, with its half-second wait from the start.
 pub(super) fn ask_fulcrum_waiting_for_thread(
     ask_once: &dyn Fn() -> AskOutcome,
     caller_closed: &dyn Fn() -> bool,

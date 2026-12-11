@@ -128,7 +128,7 @@ impl AgentWorkspaces {
 }
 
 /// The size of an Agent's workspace, in logical units. It is its own and not
-/// a display's (ADR 0053).
+/// a display's.
 pub(crate) const AGENT_WORKSPACE_SIZE: (i32, i32) = (1280, 800);
 
 /// Whether a workspace number inside Fulcrum is an Agent's workspace.

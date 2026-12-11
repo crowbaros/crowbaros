@@ -67,7 +67,7 @@ The [desktop check](../../lab/void/README.md#the-desktop-check) builds Base's
 image and runs the shell as Base runs it, on a copy of that image. On Base the
 shell runs as its own service account, `crowbar-shell`, and connects to the
 compositor's shell socket and control channel, which take the shell's user ID
-alone ([ADR 0032](../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)).
+alone.
 The [development guide](../../docs/development/local-vms.md) also describes a
 nested, same-user rendering experiment, which runs no launcher service and has
 no separate accounts. The shell needs Base's launcher service, so that
@@ -129,10 +129,10 @@ historical behavior evidence, not a current Fedora workflow.
 - Applications search supports keyboard navigation; closing the launcher returns focus.
 - The launcher lists the system's launcher entries and the person's own, in
   `~/.local/share/applications`, which Base's launcher service reads for the
-  shell ([ADR 0040](../../docs/adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md)).
+  shell.
   Desktop-entry discovery, parsing, merging, and `launch` requests to Base's
   launcher service go through [`crowbar-actions`](../../libs/crowbar-actions/README.md)
-  (`crowbar_actions::apps`, [ADR 0049](../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md))
+  (`crowbar_actions::apps`)
   so the shell's launcher and `crowbar apps list|start` share one catalog and
   one launch path (the shell passes each entry's resolved path rather than
   re-reading the person's home directly, since `crowbar-shell` cannot read
@@ -189,9 +189,8 @@ historical behavior evidence, not a current Fedora workflow.
   chosen is gone. The shell cannot read the person's settings, so it asks the
   launcher service (`open_terminal`), which picks the entry and starts it.
   Locked, the chord does nothing. The Agent reads a terminal's text only in
-  foot (ADR 0046); in another terminal it sees pictures.
-- Super+Space, the summon gesture, brings up the Agent's surface
-  ([ADR 0035](../../docs/adr/0035-fulcrum-draws-every-ask-and-holds-what-the-agent-may-take.md)):
+  foot; in another terminal it sees pictures.
+- Super+Space, the summon gesture, brings up the Agent's surface:
   a drawer on the right of the display the pointer is on, that display's
   full height and a third of its width, above every window, a fullscreen one
   included, and taking no room from any. The person drags the drawer's left
@@ -281,9 +280,7 @@ historical behavior evidence, not a current Fedora workflow.
   change shows as Lever cut it, what it takes out and what it puts in.
 - The composer also includes quiet **Clipboard**, **Window/Display**, and
   **Use** (`share-use`) Share icon buttons in its bottom toolbar on both new and
-  open threads
-  ([ADR 0044](../../docs/adr/0044-lever-sends-desktop-context-as-deltas-and-fulcrum-enforces-shares.md),
-  [ADR 0046](../../docs/adr/0046-the-agent-uses-a-shared-window-with-a-pointer-of-its-own.md)):
+  open threads:
   **Share once** attaches the clipboard (and primary selection) or a window/display
   to the next message only (or, for Use, grants a turn-scoped use share that ends
   when that turn finishes), while **Allow in thread** grants a memory-only
@@ -354,8 +351,7 @@ historical behavior evidence, not a current Fedora workflow.
   with its first message, and a new thread starts with Lever's configured start
   or else the Model and effort last picked, which Lever keeps in SQLite across
   restarts (`set-last-pick`). Which harnesses, providers, and Models are offered
-  comes from Lever's harness settings
-  ([ADR 0062](../../docs/adr/0062-the-person-sets-up-their-harnesses-in-lever-settings-and-may-have-several-of-one.md)).
+  comes from Lever's harness settings.
 - The commands the thread's harness offers follow the drawer's own in the
   list, each marked with the harness's name and described in the harness's
   words (`commands`). Taking one puts `/` and its name in the message box, for
@@ -475,8 +471,7 @@ historical behavior evidence, not a current Fedora workflow.
   message is not sent, it stays in the message box with the shares picked for
   it, and the drawer says so.
   The drawer never comes up on its own, not even for a request.
-- **YOLO mode and a thread's root allowance** ([ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md),
-  [ADR 0073](../../docs/adr/0073-yolo-mode-grants-passwordless-sudo-for-a-time-or-until-turned-off.md)).
+- **YOLO mode and a thread's root allowance.**
   YOLO mode's switch is a shield in the bar, just left of the clock, so it
   reads as the whole machine's: muted while YOLO mode is off, amber while it
   is on. While YOLO mode is on, nothing asks and `sudo` takes no password.
@@ -556,8 +551,7 @@ historical behavior evidence, not a current Fedora workflow.
   row, turns the title into a field with all of it selected: Enter, or
   leaving the field, takes what was typed, and Escape leaves the title as it
   was. An empty title is refused. **Regenerate title** has Lever ask a Model
-  for the title again
-  ([ADR 0065](../../docs/adr/0065-a-model-writes-a-threads-title-in-a-run-of-levers-own.md)):
+  for the title again:
   the title dims while it is written, and the surface says why when none is.
   **Mark unread** shows the thread as not looked at since its last turn. The
   thread the drawer is showing is looked at, and Lever is told so, but for
@@ -577,9 +571,7 @@ historical behavior evidence, not a current Fedora workflow.
   Opening a record reads Lever's history without starting its harness. Tab and
   Shift+Tab move among controls; Enter activates the focused control.
 - A thread's waits that outlast their turn, and its schedules, are listed
-  just above the message box, under **Waiting for**
-  ([ADR 0052](../../docs/adr/0052-a-thread-waits-on-what-happens-on-the-machine.md),
-  [ADR 0058](../../docs/adr/0058-a-stop-holds-every-wait-until-the-persons-next-message-and-the-waits-are-kept.md)).
+  just above the message box, under **Waiting for**.
   Each says what it waits on (a time for once in the person's own time), and
   how it stands: when a schedule next comes, once or each time, how many
   turns it has started, that it came and its turn starts when the thread is
@@ -650,8 +642,7 @@ historical behavior evidence, not a current Fedora workflow.
   launcher and restores them through the same validation. This runs at every
   shell start, including after a compositor restart or reboot; it never
   gives apps general shell or compositor control.
-- The shell draws an app's notifications
-  ([ADR 0041](../../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)).
+- The shell draws an app's notifications.
   The person's notification service, `crowbar-notify` in
   [`base/notify/`](../../base/notify/README.md), connects to a socket of the
   shell's (`CROWBAR_NOTIFY_SOCKET`) that takes only the person's user ID
@@ -676,8 +667,7 @@ historical behavior evidence, not a current Fedora workflow.
   timeout, and takes at most 8 notifications waiting to be drawn; what is over
   is dropped and answered. The log says `SHELL notification show`, `hide`,
   and `dropped`, with the card's ID and reason, never its words.
-- A thread may wait on a notification
-  ([ADR 0052](../../docs/adr/0052-a-thread-waits-on-what-happens-on-the-machine.md)).
+- A thread may wait on a notification.
   For each one the service sends, drawn or not, as while the desktop is
   locked, the shell tells Lever which app sent it (`notified` on the surface
   socket): the app's name, bounded and cleaned as a card shows it, and never
@@ -687,10 +677,7 @@ historical behavior evidence, not a current Fedora workflow.
   restart keeps the person's windows open; a compositor restart comes back
   locked.
 
-These messages, the lock screen's namespace, and the unlock helper's socket
-are accepted in ADR 0032. The summon gesture's messages and the Agent's
-surface's namespace, `crowbaros-agent`, follow ADR 0035, which is proposed. The compositor's README lists the messages and
-their framing, under
+The compositor's README lists the messages and their framing, under
 [the control channel](../../compositor/README.md#the-control-channel). Desktop shortcuts and window-layout behavior come
 from the compositor.
 
@@ -763,8 +750,7 @@ itself. Base supplies Noto Color Emoji for emoji coverage. The picker uses
 `crowbar_ui::TextInput`, including its IME path; Enter during composition does not
 copy a result. It follows the active desktop palette.
 
-Fulcrum captures text without blocking the shell's UI or moving focus,
-under [ADR 0039](../../docs/adr/0039-the-shell-keeps-a-bounded-clipboard-history.md).
+Fulcrum captures text without blocking the shell's UI or moving focus.
 Its shell-only channel never exposes history to the Agent. Contents do not
 enter snapshots, logs, or preferences. The shell holds display text only
 while the overlay is open.

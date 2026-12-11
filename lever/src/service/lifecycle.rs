@@ -64,7 +64,7 @@ impl Service {
                 self.reply_later_all(cancelled_actions);
                 self.cancel_thread_captures(thread, "This thread was archived.");
                 self.cleanup_thread_shares(thread);
-                // End the harness and every process in the thread's cgroup/process group (ADR 0050).
+                // End the harness and every process in the thread's cgroup/process group.
                 let ended = self.end_thread_processes(thread, "on thread archive", log);
                 broadcasts.extend(ended.broadcasts);
                 self.reply_later_all(ended.replies);
@@ -197,7 +197,7 @@ impl Service {
         if let Some(h) = self.thread_harness_mut(thread) {
             h.forget_session(thread);
         }
-        // End the harness and every process in the thread's cgroup/process group (ADR 0050).
+        // End the harness and every process in the thread's cgroup/process group.
         let ended = self.end_thread_processes(thread, "on thread delete", log);
         self.reply_later_all(ended.replies);
         self.remove_thread_files(thread, log);
@@ -273,8 +273,8 @@ impl Service {
         }
     }
 
-    /// Removes a deleted thread's own files, such as its Chromium's profile
-    /// (ADR 0061), once its processes have ended. A thread ID that is not a
+    /// Removes a deleted thread's own files, such as its Chromium's profile, once its processes
+    /// have ended. A thread ID that is not a
     /// plain name is never joined to the path.
     fn remove_thread_files(&mut self, thread: &str, log: &mut Log) {
         let Some(dir) = self.thread_files.as_ref() else {

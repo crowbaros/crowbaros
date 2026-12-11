@@ -1,5 +1,5 @@
 //! Wayland ops, descriptor clipboard reads, and thread events for the Agent
-//! (`crowbar_agent_v1`, ADR 0047). The desktop context is in
+//! (`crowbar_agent_v1`). The desktop context is in
 //! `agent_context.rs`, an op's answer and the `stop` event in
 //! `agent_answers.rs`, and the `hold` events in `human_holds.rs`.
 //!

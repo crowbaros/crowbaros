@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! CrowbarOS OS actions library (ADR 0049).
+//! CrowbarOS OS actions library.
 //!
 //! Every act the OS offers has a two-word name (`<thing> <act>`), typed
 //! arguments, a typed answer, and mutation/privilege metadata. Apps link this

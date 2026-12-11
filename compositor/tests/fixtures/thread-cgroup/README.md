@@ -1,7 +1,6 @@
 # The thread control groups' contract
 
-Lever puts each thread's processes in a control group of the thread's own
-([ADR 0050](../../../../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md)):
+Lever puts each thread's processes in a control group of the thread's own:
 `threads/<thread ID>`, under Lever's own control group, `/crowbar-lever`.
 Fulcrum and the root helper each learn which thread a process belongs to by
 reading `/proc/<pid>/cgroup`, each with code of its own. These files are what

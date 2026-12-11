@@ -1,6 +1,6 @@
 name: Compositor
 
-# Isolated compositor Cargo project triggered by ci.yml on compositor/ code changes (ADR 0028, ADR 0031, ADR 0033).
+# Isolated compositor Cargo project triggered by ci.yml on compositor/ code changes.
 on:
   workflow_call:
 
@@ -34,14 +34,14 @@ jobs:
           rustup default stable
           echo "key=$(rustc -Vv | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
-      # Linked C deps (ADR 0028) plus Mesa/llvmpipe runtime libs for headless GLES tests.
+      # Linked C deps plus Mesa/llvmpipe runtime libs for headless GLES tests.
       - name: Install libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libxkbcommon-dev xkb-data libinput-dev \
             libegl1 libegl-mesa0 libgles2 libgbm1 libgl1-mesa-dri fonts-dejavu-core
 
-      # Fulcrum rejects fonts in world/group-writable dirs (ADR 0055), which Ubuntu runners leave writable.
+      # Fulcrum rejects fonts in world/group-writable dirs, which Ubuntu runners leave writable.
       - name: Make the system fonts root's alone
         run: |
           sudo chmod go-w / /usr /usr/share

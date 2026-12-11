@@ -1,4 +1,4 @@
-//! What an ask shows, in fixed slots (ADR 0074): the root helper's act as it
+//! What an ask shows, in fixed slots: the root helper's act as it
 //! words it, which Fulcrum reads strictly and echoes with its answer, and
 //! the words of Fulcrum's own two asks, for YOLO mode and a root allowance.
 //!

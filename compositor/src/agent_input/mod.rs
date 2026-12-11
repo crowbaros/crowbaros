@@ -1,4 +1,4 @@
-//! The Agent's pointer, keyboard, and clipboard (ADR 0046).
+//! The Agent's pointer, keyboard, and clipboard.
 //!
 //! Each thread gets a pointer, keyboard state, and clipboard/primary selection
 //! of its own, separate from the person's seat. Input reaches an app through

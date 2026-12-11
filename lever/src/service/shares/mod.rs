@@ -1,6 +1,5 @@
 //! Fulcrum-enforced Shares, turn-attached clipboard delivery, paused MCP inline
-//! Share requests, volatile capture fallback, and SQLite privacy enforcement
-//! (ADR 0044).
+//! Share requests, volatile capture fallback, and SQLite privacy enforcement.
 
 mod attach;
 mod input;

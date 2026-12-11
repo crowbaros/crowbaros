@@ -125,7 +125,7 @@ wire_word! {
         /// The harness began the turn itself, as when a subagent's report
         /// wakes its thread.
         Harness => "harness",
-        /// A wait the thread set came (ADR 0052).
+        /// A wait the thread set came.
         Wait => "wait",
     }
 }

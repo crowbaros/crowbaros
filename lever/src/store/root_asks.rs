@@ -1,5 +1,5 @@
-//! A thread's acts as root that wait on the person's answer to an ask
-//! (ADR 0054). Lever keeps each until it is answered, stopped, or its thread
+//! A thread's acts as root that wait on the person's answer to an ask. Lever keeps each until it is
+//! answered, stopped, or its thread
 //! goes, so an ask waits through Lever's restart: Lever sends it again then.
 
 use super::Store;

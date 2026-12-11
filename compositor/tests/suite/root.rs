@@ -1,4 +1,4 @@
-//! YOLO mode and a thread's root allowance (ADR 0054, #569): each turns on
+//! YOLO mode and a thread's root allowance (#569): each turns on
 //! only through an ask of Fulcrum's own and a real yes, turns off with one
 //! act, and survives a lock. A root allowance lives in Fulcrum's memory
 //! alone; YOLO mode's record is in `yolo.rs`.

@@ -2,11 +2,11 @@
 //! Desktop-file discovery and ranking. Execution belongs to GIO, never a shell.
 //!
 //! Desktop-entry parsing, discovery, and merging live in `crowbar-actions`
-//! (`crowbar_actions::apps`, ADR 0049) so the shell's launcher and `crowbar
+//! (`crowbar_actions::apps`) so the shell's launcher and `crowbar
 //! apps list|start` agree on every entry. The system's entries are read here;
 //! the person's, in a home the shell's account cannot read, come from Base's
-//! launcher service with the icons entries name, already drawn into pixels
-//! (ADR 0040), and take the place of a system entry of the same ID.
+//! launcher service with the icons entries name, already drawn into pixels, and take the place of a
+//! system entry of the same ID.
 use crowbar_actions::apps as actions_apps;
 use serde::Serialize;
 use std::{

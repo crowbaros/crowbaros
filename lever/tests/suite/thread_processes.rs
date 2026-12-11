@@ -1,4 +1,4 @@
-//! Per-thread harness process and control group tests (ADR 0050, #547, #427).
+//! Per-thread harness process and control group tests (#547, #427).
 
 use crate::common;
 

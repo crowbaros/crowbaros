@@ -67,8 +67,7 @@ in `PROGRAMS`.
 ([`base/helpers/`](../base/helpers/README.md)). The launcher service is a
 program of its own ([`base/launcher/`](../base/launcher/README.md)).
 `crowbar-probe` and `crowbar-tree-driver` are the lab's programs
-(`LAB_PROGRAMS`), installed only in an image built with the lab account
-([ADR 0072][adr-0072]).
+(`LAB_PROGRAMS`), installed only in an image built with the lab account.
 
 ```mermaid
 flowchart TD
@@ -173,7 +172,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-lever/surface` | Lever, for the shell's account | The shell | `crowbar_protocol::lever` |
 | `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | The Agent's clients: `crowbar-agent` and Lever Settings | `crowbar_protocol::lever` |
 | A tool socket in Lever's state folder | Lever, for the person's account | Lever's tool bridge, which a harness starts | `crowbar_protocol::lever`, with the tools' names in `crowbar_protocol::lever::tools` |
-| `/run/user/<uid>/bus` | The person's session bus | Apps, the notification service, the portal backend, and Lever | D-Bus ([ADR 0041][adr-0041]) |
+| `/run/user/<uid>/bus` | The person's session bus | Apps, the notification service, the portal backend, and Lever | D-Bus |
 
 One contract is a file and no socket: Base's service report, which root
 writes at `/run/crowbar-monitor/services` and `crowbar-actions` and Lever
@@ -201,8 +200,7 @@ that takes no other program's word for who is asking.
   `crowbar-shell`, and the root helper, the unlock helper, and
   `crowbar-ctrl-alt-del` as root. Everything else runs as the person's
   account: the launcher service, every app, Lever, every harness, and the
-  `crowbar` command ([ADR 0032][adr-0032],
-  [Base's accounts](../base/README.md#the-desktops-accounts)).
+  `crowbar` command ([Base's accounts](../base/README.md#the-desktops-accounts)).
 - **A peer is who the kernel says it is.** Every listener reads its peer's
   user ID from the kernel and serves the account it is for, in a
   directory closed to the other accounts. In Fulcrum, a client's identity is
@@ -213,7 +211,7 @@ that takes no other program's word for who is asking.
   identity is offered which global.
 - **The shell is apart from the person.** It cannot read or write the
   person's home, so the launcher service, which runs as the person, saves and
-  reads the person's settings for it ([ADR 0071][adr-0071]), opens files in
+  reads the person's settings for it, opens files in
   their default app, runs the file chooser portal, and inspects private
   attachment paths (metadata only for documents, magic-verified bytes for real
   images). The root helper
@@ -223,15 +221,15 @@ that takes no other program's word for who is asking.
 
 ### An act as root
 
-- **The root helper acts only on Fulcrum's word** ([ADR 0054][adr-0054]). It
+- **The root helper acts only on Fulcrum's word.** It
   takes callers of the person's account alone. For an act that changes the
   system it sends Fulcrum the exact act it will carry out, in the words its
-  ask shows: a title, a sentence, and rows ([ADR 0074][adr-0074]). It runs
+  ask shows: a title, a sentence, and rows. It runs
   the act only when Fulcrum answers yes with the same act, every word byte
   for byte. A no, a dropped
   connection, or a mismatch runs nothing. Lever's word is never enough.
 - **Fulcrum draws every ask itself**, with text it shapes from system fonts
-  root owns ([ADR 0055][adr-0055]), and answers no at once when it has none.
+  root owns, and answers no at once when it has none.
   A yes counts only from the person's own keyboard or pointer, after the ask
   has shown for half a second. Input an app or the Agent's pointer made
   answers no ask ([`compositor/src/ask/`](../compositor/src/ask/)).
@@ -255,14 +253,13 @@ that takes no other program's word for who is asking.
   and none of the desktop's contracts in `crowbar-protocol`.
 - **Nothing a vendor ships is installed as root.** The vendor-app installer
   runs as the person, and a recipe's root acts go to the root helper behind
-  one ask. Only the programs that install link the installer
-  ([ADR 0069][adr-0069], [ADR 0070][adr-0070]).
+  one ask. Only the programs that install link the installer.
 
 ### Which thread is asking
 
 - **Each thread's processes are in a control group of the thread's own**,
   `threads/<thread ID>` under the subtree Base hands Lever
-  ([ADR 0050][adr-0050], [`lever/src/cgroup.rs`](../lever/src/cgroup.rs)).
+  ([`lever/src/cgroup.rs`](../lever/src/cgroup.rs)).
 - **The root helper and Fulcrum read a caller's control group** to learn which
   thread it belongs to: the root helper to mark an ask as that thread's, and
   Fulcrum to hold a caller on the person's actions socket to that thread's
@@ -277,19 +274,18 @@ that takes no other program's word for who is asking.
 ### What the Agent may see and use
 
 - **Each thread has a Wayland socket of its own**, which Fulcrum makes at
-  Lever's request ([ADR 0047][adr-0047]). A client there is checked against
+  Lever's request. A client there is checked against
   the person's account and tied to that thread. It is offered what an app is,
   less ordinary screencopy, and what no app is: capture under the thread's
   shares, the list of the windows it may see, the desktop context, the
-  Agent's ops, the virtual keyboard and pointer, and the actions on windows
-  ([ADR 0046][adr-0046], [ADR 0057][adr-0057], [ADR 0059][adr-0059]). It is
+  Agent's ops, the virtual keyboard and pointer, and the actions on windows. It is
   refused layer shell, session lock, security contexts, and Lever's own
   globals.
 - **A window a thread opens is the thread's.** The thread lists, captures, and
   uses it with no share. Another thread needs a share to reach it, as every
   thread does to reach one of the person's windows.
 - **Fulcrum holds every share and allowance and enforces them**
-  ([ADR 0044][adr-0044], [`compositor/src/shares/`](../compositor/src/shares/)).
+  ([`compositor/src/shares/`](../compositor/src/shares/)).
   The shell asks for one over its control channel, and Fulcrum takes the
   request only while the desktop is unlocked, the Agent's surface is showing,
   and it has just seen the person's own input there. Shares are kept in
@@ -311,7 +307,7 @@ that takes no other program's word for who is asking.
 - **Only the unlock authority unlocks.** The unlock helper takes the
   password from the shell's account alone, checks it against `/etc/shadow`,
   and only then tells Fulcrum to unlock, at a socket only root may use. The
-  shell's word does not unlock the desktop ([ADR 0032][adr-0032]).
+  shell's word does not unlock the desktop.
 - **Nothing of the person's is taken or used while the desktop is locked.**
   A thread goes on working in its own windows.
 
@@ -328,8 +324,7 @@ compartments are not part of the plan. See [the trade-offs](#trade-offs).
 
 ## The action layer
 
-`crowbar-actions` is where an act on the machine is written
-([ADR 0049][adr-0049]). An action has a two-word name (`<thing> <act>`, as
+`crowbar-actions` is where an act on the machine is written. An action has a two-word name (`<thing> <act>`, as
 `power set` or `software install`), typed arguments, a typed answer, and two
 facts about it: whether it changes anything, and whether it needs root.
 
@@ -357,7 +352,7 @@ settings bridge (`FulcrumBridge`), Fulcrum's actions on windows
 (`WindowsPort`), and the vendor-app installer (`VendorAppsPort`). The
 installer's engine is `crowbar-vendor-apps`, a crate above the actions
 library, so a program that links the actions and installs nothing links no
-HTTP client and no archive reader ([ADR 0069][adr-0069]).
+HTTP client and no archive reader.
 
 The catalog's types are `crowbar_protocol::describe`, which `crowbar-actions`
 writes and Lever reads. [The actions' README](../libs/crowbar-actions/README.md)
@@ -374,7 +369,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
    Fulcrum (`crowbar-compositor`), its protocol code generator (`fulcrum-codegen`),
    its low-level crates (`fulcrum-sys`, `fulcrum-wire`), and its test probe
    (`crowbar-probe`). Excluded from the root workspace with its own `Cargo.lock`
-   and CI workflow per [ADR 0028][adr-0028] and [ADR 0031][adr-0031].
+   and CI workflow.
 
 ### Root workspace layers
 
@@ -406,12 +401,12 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 | Layer | Crates | Allowed dependencies | Forbidden dependencies |
 | --- | --- | --- | --- |
 | **Foundation** | `crowbar-calc`, `crowbar-fs`, `crowbar-ipc`, `crowbar-protocol` | External crates only (`crowbar-calc` has zero dependencies). `crowbar-protocol`, the desktop's wire contracts, may also use `crowbar-ipc`, the transport they travel over | Any other workspace crate, `crowbar-ipc -> crowbar-protocol`, `fulcrum-*`, GPUI/UI crates |
-| **Domain** | `crowbar-theme`, `crowbar-actions`, `crowbar-vendor-apps` | Foundation crates; `crowbar-actions` may also use `crowbar-theme` and `fulcrum-wire` ([ADR 0057][adr-0057]); `crowbar-vendor-apps`, the vendor-app installer's engine, may also use `crowbar-actions`, whose vendor-apps port it implements | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `crowbar-compositor`, `fulcrum-sys`; `crowbar-actions -> crowbar-vendor-apps`, so a program that links the actions and installs nothing links no HTTP client and no archive reader |
+| **Domain** | `crowbar-theme`, `crowbar-actions`, `crowbar-vendor-apps` | Foundation crates; `crowbar-actions` may also use `crowbar-theme` and `fulcrum-wire`; `crowbar-vendor-apps`, the vendor-app installer's engine, may also use `crowbar-actions`, whose vendor-apps port it implements | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `crowbar-compositor`, `fulcrum-sys`; `crowbar-actions -> crowbar-vendor-apps`, so a program that links the actions and installs nothing links no HTTP client and no archive reader |
 | **UI toolkit** | `crowbar-ui` | `crowbar-theme`, Foundation crates, `gpui-pre` / `gpui-component` | `crowbar-actions`, `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Apps** | `apps/*` (10 workspace crates) | `libs/*` but for the `crowbar` command, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Command** | `crowbar-cli`, the `crowbar` command (`libs/crowbar-actions/cli`) | Foundation and Domain crates: it hands `crowbar-vendor-apps`'s engine to `crowbar-actions`'s dispatch. Its tests alone use `fulcrum-wire`, to stand in for Fulcrum | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `compositor/*`; no crate may depend on it |
-| **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, and the library `crowbar-person` | Foundation crates. `crowbar-helpers` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, desktop entries, and applying a theme per [ADR 0049][adr-0049] and [ADR 0054][adr-0054] | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate and never `crowbar-protocol`; nothing outside `crowbar-helpers` and `crowbar-launcher` may depend on `crowbar-person` |
-| **Lever** | `crowbar-lever`, `crowbar-agent` | Foundation crates; `crowbar-lever` also uses `fulcrum-wire` ([ADR 0047][adr-0047]). `crowbar-lever`'s tests alone use `crowbar-agent`'s library, to build the terminal client they start against Lever | `crowbar-actions` ([ADR 0049][adr-0049]: discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `crowbar-agent -> crowbar-lever`, `crowbar-lever -> crowbar-agent` outside tests, `crowbar-compositor`, `fulcrum-sys` |
+| **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, and the library `crowbar-person` | Foundation crates. `crowbar-helpers` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, desktop entries, and applying a theme | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate and never `crowbar-protocol`; nothing outside `crowbar-helpers` and `crowbar-launcher` may depend on `crowbar-person` |
+| **Lever** | `crowbar-lever`, `crowbar-agent` | Foundation crates; `crowbar-lever` also uses `fulcrum-wire`. `crowbar-lever`'s tests alone use `crowbar-agent`'s library, to build the terminal client they start against Lever | `crowbar-actions` (it discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `crowbar-agent -> crowbar-lever`, `crowbar-lever -> crowbar-agent` outside tests, `crowbar-compositor`, `fulcrum-sys` |
 | **Tooling** | `xtask` | Standard library and workspace metadata parsers | No crate may depend on `xtask`, and Base never builds it |
 
 ### Compositor workspace layers
@@ -419,8 +414,8 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 | Layer | Crates | Allowed dependencies | Forbidden dependencies |
 | --- | --- | --- | --- |
 | **C0 — Codegen** | `fulcrum-codegen` | Standard library only | All external and workspace crates |
-| **C1 — Low-level** | `fulcrum-sys`, `fulcrum-wire` | `fulcrum-sys`: `rustix`, `libc`; `fulcrum-wire`: `rustix` | Mutual deps between `sys` and `wire`, UI/GPUI crates, root-workspace crates, Smithay-org crates ([ADR 0028][adr-0028]) |
-| **C2 — Compositor & Probe** | `crowbar-compositor`, `crowbar-probe` | C1 crates (`fulcrum-sys`, `fulcrum-wire`); `crowbar-compositor` uses `cosmic-text` without `fontconfig` ([ADR 0055][adr-0055]) and `crowbar-probe` in `dev-dependencies` | Smithay-org crates, PNG/image crates ([ADR 0047][adr-0047]), `fontconfig`/`freetype`, UI/GPUI crates, root-workspace crates |
+| **C1 — Low-level** | `fulcrum-sys`, `fulcrum-wire` | `fulcrum-sys`: `rustix`, `libc`; `fulcrum-wire`: `rustix` | Mutual deps between `sys` and `wire`, UI/GPUI crates, root-workspace crates, Smithay-org crates |
+| **C2 — Compositor & Probe** | `crowbar-compositor`, `crowbar-probe` | C1 crates (`fulcrum-sys`, `fulcrum-wire`); `crowbar-compositor` uses `cosmic-text` without `fontconfig` and `crowbar-probe` in `dev-dependencies` | Smithay-org crates, PNG/image crates, `fontconfig`/`freetype`, UI/GPUI crates, root-workspace crates |
 
 ### Cross-workspace boundary
 
@@ -430,8 +425,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 
 ### `unsafe` isolation
 
-- Inside `compositor/`, `unsafe` code is permitted **only** in `fulcrum-sys`
-  ([ADR 0028][adr-0028]). Every other compositor crate sets
+- Inside `compositor/`, `unsafe` code is permitted **only** in `fulcrum-sys`. Every other compositor crate sets
   `#![forbid(unsafe_code)]`.
 - Outside `compositor/`, `unsafe` is quarantined in low-level syscall and FFI
   modules (such as `crowbar-ipc::{peer, secret, frames::connect_sys}`,
@@ -522,13 +516,12 @@ state kept inside its part.
   [`backend/tty`](../compositor/src/backend/) draws on a virtual terminal,
   `nested.rs` in a window on a host session, in a build with the `nested`
   feature, and `headless.rs` for the tests.
-- **Lever's harness adapters** ([ADR 0036][adr-0036]). `Harness`,
+- **Lever's harness adapters.** `Harness`,
   `HarnessFactory`, and `HarnessKindSpec` in
   [`harness.rs`](../lever/src/harness.rs) are the one interface. Each adapter
   — [`acp/`](../lever/src/acp/) for the Agent Client Protocol,
   [`opencode/`](../lever/src/opencode/) for OpenCode's dialect and store on
-  top of it, and [`claude/`](../lever/src/claude/) for Claude Code's JSON
-  ([ADR 0064][adr-0064]) — owns a `HARNESS_SPEC` describing its defaults,
+  top of it, and [`claude/`](../lever/src/claude/) for Claude Code's JSON — owns a `HARNESS_SPEC` describing its defaults,
   sign-in and version probes, title timing, startup sweep, and spawner.
   [`factory.rs`](../lever/src/factory.rs) maps a `HarnessKind` (carried on
   `HarnessConfig`) to its description and discoverer in one `match`
@@ -712,7 +705,7 @@ it. Where no check does, a reviewer holds it.
 Each of these is a choice with a cost. A change that would undo one needs a
 record.
 
-- **The compositor is written from the ground up** ([ADR 0028][adr-0028]).
+- **The compositor is written from the ground up.**
   Fulcrum writes the wire protocol, the event loop, mode setting, input, and
   the renderers itself, and takes no crate from the Smithay organization. The
   cost: every layer is ours to write and to prove, and the code must earn the
@@ -720,7 +713,7 @@ record.
   it limits what each client may make it hold and decides for each client
   what it is offered, and its `unsafe` code is one crate of bindings.
 - **Fulcrum shares no code with the rest, so its contracts are written on
-  both sides** ([ADR 0031][adr-0031]). The compositor workspace takes no
+  both sides**. The compositor workspace takes no
   root-workspace crate. Each message of a channel that crosses is read and
   written twice, by Fulcrum's own code and by the other end's, and held
   together by fixtures. The cost: a fixture and a test at each end for every
@@ -733,12 +726,11 @@ record.
   and the locked desktop, and nothing else. The [vision](VISION.md) leaves
   the rest: if the Agent's reach makes a real risk, a new record decides
   what to do about it.
-- **CrowbarOS builds no harness** ([ADR 0036][adr-0036]). Lever drives the
+- **CrowbarOS builds no harness.** Lever drives the
   harnesses a person has, each through its own protocol. The cost: an adapter
   for each protocol, and a harness that changes what it speaks can break its
   adapter. Lever offers the person what a harness can do and no more.
-- **Lever reaches the actions through the `crowbar` command**
-  ([ADR 0049][adr-0049]). It may not link `crowbar-actions`. The cost: a
+- **Lever reaches the actions through the `crowbar` command.** It may not link `crowbar-actions`. The cost: a
   process for each call, and a catalog read at run time. What it buys: Lever
   writes no tool for an action by hand.
 - **Some outside programs are driven by reading what they print.** XBPS's
@@ -762,8 +754,7 @@ record.
   them prints breaks its reader, and the reader's tests know only the text
   they were written against. The check that gives each program an owner
   reads names, so it cannot tell when a program changes what it prints.
-- **The shell cannot reach the person's files** ([ADR 0032][adr-0032],
-  [ADR 0071][adr-0071]). It runs as an account of its own. The cost: every
+- **The shell cannot reach the person's files.** It runs as an account of its own. The cost: every
   act of the shell's on the person's settings, a screenshot, or the wallpaper
   is a request to the launcher service.
 - **The helpers are one binary.** The root helper shares the snapshot and
@@ -787,8 +778,7 @@ record.
   The person's user ID and each socket's path are written in the service
   scripts, in `base/image.py`, and in the Rust defaults. The cost: a change
   is made in each place, and [a test](#bases-tests) fails until they agree.
-- **No pull request waits on a drawn desktop** ([ADR 0056][adr-0056],
-  [ADR 0067][adr-0067]). CI boots Base on `main` alone, and the lab's checks
+- **No pull request waits on a drawn desktop.** CI boots Base on `main` alone, and the lab's checks
   run when the person asks. The cost: a change that breaks what the desktop
   draws can merge, and is found after.
 
@@ -822,7 +812,7 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   `std::process::ExitCode` from `main`), `std::process::abort`,
   `fontdb::Database::load_system_fonts` and the two constructors of
   `cosmic_text::FontSystem` that load every system font, `new` and
-  `new_with_fonts` ([ADR 0055][adr-0055]), `std::collections::LinkedList`,
+  `new_with_fonts`, `std::collections::LinkedList`,
   and `std::sync::Once` are disallowed, and so are the inotify calls of
   `libc` and `rustix` outside `crowbar_fs::inotify`, the one wrapper.
   `compositor/clippy.toml` is held byte for byte to the root's.
@@ -839,7 +829,7 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   loop are private to `crowbar-fs`, so no other crate can build another.
 - **Formatting**: a single [`rustfmt.toml`](../rustfmt.toml) at the repository
   root governs both workspaces (note: if `compositor/` is ever split out via
-  `git subtree split` per [ADR 0031][adr-0031], restore a local `rustfmt.toml`
+  `git subtree split`, restore a local `rustfmt.toml`
   at that point).
 - **Dependency bans, licenses, and advisories**: [`deny.toml`](../deny.toml) and
   [`compositor/deny.toml`](../compositor/deny.toml) enforce `cargo deny check`.
@@ -879,9 +869,9 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   `crowbar` command, Packages, and Lever Settings. The test refuses that
   dependency from every other app, from `crowbar-actions`, Base, and Lever, so
   the shell, the launcher, the root helper, and Lever cannot link the
-  installer ([ADR 0069][adr-0069]). The installer is a library alone:
+  installer. The installer is a library alone:
   `crowbar vendor-apps` is the one command that installs a vendor app at a
-  terminal ([ADR 0070][adr-0070]). Over Cargo's resolved graph, the test also
+  terminal. Over Cargo's resolved graph, the test also
   fails when any other workspace crate reaches one of the installer's four
   crates by any chain of dependencies. The `crowbar` command names the
   installer's archive crates for its tests alone.
@@ -1261,26 +1251,3 @@ the code still gives.
 CI is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). Its jobs are
 `Lab scripts`, `Guardrails`, `Rust`, `Interface`, `Compositor`, and, on `main`
 alone, `Base boots`. `CI passed` passes when the jobs a change needs do.
-
-[adr-0028]: adr/0028-the-compositor-is-written-from-the-ground-up.md
-[adr-0031]: adr/0031-the-compositor-is-built-in-this-repository-again.md
-[adr-0032]: adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md
-[adr-0036]: adr/0036-lever-drives-the-harnesses-a-person-has-and-crowbaros-builds-none.md
-[adr-0041]: adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md
-[adr-0044]: adr/0044-lever-sends-desktop-context-as-deltas-and-fulcrum-enforces-shares.md
-[adr-0046]: adr/0046-the-agent-uses-a-shared-window-with-a-pointer-of-its-own.md
-[adr-0047]: adr/0047-fulcrum-holds-each-windows-tree-and-the-agents-ops-and-frames-share-one-wayland-wire.md
-[adr-0049]: adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md
-[adr-0050]: adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md
-[adr-0054]: adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md
-[adr-0055]: adr/0055-fulcrum-shapes-ask-text-with-cosmic-text-and-root-owned-system-fonts.md
-[adr-0056]: adr/0056-base-boots-in-ci-on-main-alone.md
-[adr-0057]: adr/0057-arranging-the-persons-windows-needs-no-share-and-never-moves-the-keyboard-while-they-type.md
-[adr-0059]: adr/0059-a-threads-standard-virtual-input-types-in-its-own-keymap-into-the-window-with-its-agents-keyboard.md
-[adr-0064]: adr/0064-lever-drives-claude-code-through-the-json-it-speaks.md
-[adr-0067]: adr/0067-the-lab-checks-run-when-the-person-asks-and-gate-no-pull-request.md
-[adr-0069]: adr/0069-the-vendor-app-installer-is-a-crate-of-its-own-above-the-actions-library.md
-[adr-0070]: adr/0070-the-crowbar-command-is-the-one-way-to-install-a-vendor-app-from-a-terminal.md
-[adr-0071]: adr/0071-bases-launcher-is-the-one-way-the-shell-and-lever-settings-reach-the-persons-settings.md
-[adr-0072]: adr/0072-the-labs-programs-are-installed-in-a-lab-image-alone.md
-[adr-0074]: adr/0074-the-root-helper-sends-an-act-in-its-own-words-and-every-ask-says-what-it-is.md

@@ -1,5 +1,4 @@
-//! The person's keyring seam for sensitive harness environment variables
-//! (ADR 0041, ADR 0062).
+//! The person's keyring seam for sensitive harness environment variables.
 //!
 //! Sensitive variable values live in `gnome-keyring` behind the Freedesktop
 //! Secret Service (`org.freedesktop.secrets`) on the person's session bus,

@@ -4,7 +4,7 @@
 //! A backend adds an output for each display it lights, and a test adds its
 //! own. Outputs sit side by side, left to right.
 //!
-//! Each has a scale from 1 to 3 in steps of a quarter (ADR 0020), kept in
+//! Each has a scale from 1 to 3 in steps of a quarter, kept in
 //! 120ths as fractional scale counts. The desktop is in logical units: an
 //! output covers its pixels over its scale, and the scene is drawn at its
 //! pixels (see `scene.rs`). A client hears the scale rounded up as
@@ -226,8 +226,8 @@ impl State {
         self.queue_redraw_all();
     }
 
-    /// Sets an output's scale, in 120ths: from 120 to 360 in steps of 30,
-    /// as ADR 0020 allows. The desktop it covers changes as a resize's does.
+    /// Sets an output's scale, in 120ths: from 120 to 360 in steps of 30.
+    /// The desktop it covers changes as a resize's does.
     pub fn set_output_scale(&mut self, number: u64, scale_120: u32) -> Result<(), String> {
         if !(SCALE_ONE..=3 * SCALE_ONE).contains(&scale_120) || !scale_120.is_multiple_of(30) {
             return Err(format!(

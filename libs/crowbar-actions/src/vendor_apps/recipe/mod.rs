@@ -1,4 +1,4 @@
-//! A recipe: one TOML file that describes one vendor app (ADR 0040, ADR 0065),
+//! A recipe: one TOML file that describes one vendor app,
 //! and where the command looks for it. `recipes/README.md` lists every key.
 
 mod discovery;

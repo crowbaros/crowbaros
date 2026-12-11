@@ -10,7 +10,7 @@
 //!
 //! The cursor is drawn at the pointer less its hotspot. The drag icon follows
 //! the hotspot plus the icon's committed offset. Frames are drawn above any
-//! client pixels that overlap them (ADR 0020).
+//! client pixels that overlap them.
 
 use crate::{State, geometry::Rect, model::cursor::Cursor, windows::intersects};
 

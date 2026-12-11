@@ -18,7 +18,8 @@ KEY = rootfs.WORK / "id_ed25519"
 # Account name and password hash kept outside git; see base/README.md ("The person's account").
 ACCOUNT_FILE = rootfs.HERE / "account.json"
 
-# Fulcrum keeps its own Cargo project, lockfile, and target dir; every other program is built from the root Cargo workspace (ADR 0028, ADR 0031).
+# Fulcrum keeps its own Cargo project, lockfile, and target dir; every other program is built from
+# the root Cargo workspace.
 COMPOSITOR_PROJECT = "compositor"
 PROGRAMS = {
     "crowbar-compositor": "compositor", "crowbar-probe": "compositor/probe",
@@ -78,7 +79,7 @@ def preflight(vm=False, build=False):
 
 
 def opencode():
-    """Where the pinned OpenCode binary is unpacked (ADR 0036)."""
+    """Where the pinned OpenCode binary is unpacked."""
     return rootfs.pinned("opencode", rootfs.CFG["opencode_url"], rootfs.CFG["opencode_sha256"],
                          "opencode") / "opencode"
 

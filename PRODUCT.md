@@ -25,13 +25,12 @@ system, and the reference for its components.
 
 Foundations from the vision: a Void Linux Base, Rust for owned code, Wayland and
 portals, and GPUI as the candidate toolkit for the shell that draws Tool
-interfaces. The compositor is our own, built on Smithay
-([ADR 0015](docs/adr/0015-our-own-compositor-on-smithay.md)). The format of a Tool's
+interfaces. The compositor is our own, built on Smithay. The format of a Tool's
 interface description is an open question: a new vocabulary drawn by GPUI, or a constrained web
 subset drawn by a trusted engine.
 
 The GPUI apps run on [Base](base/README.md), with
-separate compositor, shell, and app users under the temporary rules of ADR 0016.
+separate compositor, shell, and app users.
 The desktop check boots a copy of Base's image and preserves development VMs.
 Fedora workflow tooling is archived; use the [Void guide](docs/development/local-vms.md).
 Hardware graphics evidence and broader device qualification are recorded separately.

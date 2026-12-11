@@ -1,6 +1,6 @@
 //! Drawing only when something changed.
 //!
-//! A still desktop draws no frames and wakes on no timer (ADR 0020). Whatever
+//! A still desktop draws no frames and wakes on no timer. Whatever
 //! changes what an output shows calls [`State::queue_redraw`]. Nothing else
 //! starts a draw.
 //!
@@ -10,7 +10,7 @@ use crate::{State, model::ids::SurfaceId, state::Backend};
 
 /// Frame-callback pacing rate for active off-screen workspaces, in millihertz.
 /// Independent of any physical display so hidden workspaces (and monitorless
-/// Agent workspaces, ADR 0053) progress without spinning.
+/// Agent workspaces) progress without spinning.
 pub(crate) const OFFSCREEN_REFRESH_MHZ: i32 = 60_000;
 
 impl State {
@@ -76,7 +76,7 @@ impl State {
 
     /// Whether a workspace's windows may progress off screen: a hidden one
     /// while the desktop is unlocked, and while it is locked, any that holds
-    /// a thread's own window, whose work goes on (ADR 0046).
+    /// a thread's own window, whose work goes on.
     pub(crate) fn offscreen_allowed(&self, workspace: u32) -> bool {
         if self.locked() {
             return self

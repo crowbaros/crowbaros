@@ -1,4 +1,4 @@
-//! Output scale (ADR 0020): from 1 to 3 in steps of a quarter, for each
+//! Output scale: from 1 to 3 in steps of a quarter, for each
 //! display. The desktop is in logical units, an output covers its pixels
 //! over its scale, and what it shows is drawn at its pixels.
 

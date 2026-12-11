@@ -1,4 +1,4 @@
-//! Lock (ADR 0032): a state of the compositor, in which it shows the shell's
+//! Lock: a state of the compositor, in which it shows the shell's
 //! lock screen and nothing else.
 //!
 //! The shell's request, the idle timer, and Super+L each lock the session.
@@ -25,8 +25,7 @@
 //! person's password and says `unlock`. Once there is one, the shell's word
 //! is not enough, and the compositor can start locked (`--start-locked`).
 //! Without one, the shell's request ends it, and the compositor starts
-//! unlocked. ADR 0032 accepts these, the lock screen's namespace, and the
-//! `lock` and `unlock` messages (see `control/requests.rs`).
+//! unlocked. The `lock` and `unlock` messages are in `control/requests.rs`.
 
 use std::time::Duration;
 

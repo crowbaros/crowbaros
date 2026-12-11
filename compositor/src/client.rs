@@ -86,7 +86,7 @@ pub(crate) enum ObjectKind {
     /// A `wp_linux_drm_syncobj_surface_v1`, for its surface.
     SyncobjSurface(crate::model::ids::SurfaceId),
     SyncobjTimeline(crate::model::ids::TimelineId),
-    /// Lever's manager global for creating per-thread Wayland sockets (ADR 0047).
+    /// Lever's manager global for creating per-thread Wayland sockets.
     AgentManager,
     /// A per-thread Wayland socket handle on Lever's manager connection.
     ThreadSocket(Option<u64>),
@@ -104,7 +104,7 @@ pub(crate) enum ObjectKind {
     AgentTreeUpdate,
     /// One live read of a window's tree on a thread's socket (`crowbar_agent_tree_v1`).
     AgentTree,
-    /// The actions on windows and workspaces (`crowbar_windows_v1`, ADR 0057).
+    /// The actions on windows and workspaces (`crowbar_windows_v1`).
     Windows,
     /// The answer to one list of windows (`crowbar_windows_list_v1`).
     WindowsList,
@@ -166,7 +166,7 @@ pub(crate) struct Client {
     /// Peer process ID reported by `SO_PEERCRED` on connect, when known.
     pub pid: Option<u32>,
     /// On the person's actions socket, the thread whose control group the
-    /// peer is in, if any (ADR 0057).
+    /// peer is in, if any.
     pub acting_thread: Option<String>,
     pub objects: HashMap<u32, Object>,
     /// The client broke the protocol, or its connection failed. It is

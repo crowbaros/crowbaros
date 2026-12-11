@@ -1,5 +1,4 @@
-//! The guard on what is linked into the compositor's binary (ADR 0020,
-//! ADR 0028 in CrowbarOS). It reads the binary itself, not the list of
+//! The guard on what is linked into the compositor's binary. It reads the binary itself, not the list of
 //! crates, so code that is built but not linked does not count, and code
 //! that is linked cannot hide.
 
@@ -41,7 +40,7 @@ fn symbols() -> Vec<String> {
         .collect()
 }
 
-/// The C runtime, and the libraries ADR 0028 allows. Mesa's EGL, GLES, and
+/// The C runtime, and the libraries Fulcrum may link. Mesa's EGL, GLES, and
 /// GBM, libinput, and libxkbcommon join as the code that needs them lands.
 const ALLOWED: &[&str] = &[
     "libc.so.6",
@@ -71,7 +70,7 @@ fn the_binary_links_only_the_libraries_adr_0028_allows() {
 }
 
 /// The virtual keyboard and pointer on a thread's socket are Fulcrum's own
-/// code; libei waits for a record that brings it in (ADR 0046, ADR 0059).
+/// code; libei waits for a decision that brings it in.
 #[test]
 fn the_binary_links_no_libei() {
     let needed = needed();
@@ -107,7 +106,7 @@ fn the_binary_holds_no_smithay_or_wayland_rs_code() {
     }
 }
 
-/// The compositor looks for no socket of its own (ADR 0032): it is given
+/// The compositor looks for no socket of its own: it is given
 /// the path of each, and Base links the apps' socket where apps look for it.
 /// A compositor that chose its own would look for where to put it. The nested backend, which Base never
 /// builds, looks for its host's socket the same way.

@@ -42,7 +42,7 @@ pub struct Recipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop: Option<Desktop>,
     /// Privileged system acts run through Base's root helper behind one Fulcrum
-    /// ask (ADR 0054). When omitted, the recipe runs solely as the person with
+    /// ask. When omitted, the recipe runs solely as the person with
     /// no root and no ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<RootSteps>,
@@ -187,7 +187,7 @@ fn default_root_cwd() -> String {
 }
 
 /// One explicit root command (`argv` and working directory, never a shell
-/// string) executed by Base's root helper behind Fulcrum's ask (ADR 0054).
+/// string) executed by Base's root helper behind Fulcrum's ask.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RootCommand {

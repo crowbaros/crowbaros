@@ -11,7 +11,7 @@ pub(crate) struct Drag {
 
 /// Active `wl_data_device` drag owned by an Agent thread, completely separate
 /// from the person's seat drag (`self.data.drag`) and scoped to one authorized
-/// target window (ADR 0046).
+/// target window.
 #[derive(Debug)]
 pub(crate) struct AgentDrag {
     pub(crate) client: ClientId,

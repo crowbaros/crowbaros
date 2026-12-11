@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Client for Base's unlock helper (`CROWBAR_UNLOCK_SOCKET`, ADR 0032).
+//! Client for Base's unlock helper (`CROWBAR_UNLOCK_SOCKET`).
 
 use anyhow::{Context, Result, bail};
 use crowbar_ipc::line::{LineError, read_bounded_line, write_json_line};

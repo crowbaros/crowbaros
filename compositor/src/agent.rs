@@ -1,4 +1,4 @@
-//! The Agent's surface and the summon gesture (ADR 0035).
+//! The Agent's surface and the summon gesture.
 //!
 //! The Agent's surface is the shell's drawer: its layer surface whose
 //! namespace is [`AGENT_NAMESPACE`]. The person can pop it out of the drawer,
@@ -17,7 +17,7 @@ use crate::{State, json::quote, log, model::ids::SurfaceId};
 pub const MARK_NAMESPACE: &str = "crowbaros-mark";
 
 /// The namespace (and prefix) of any ask-card layer surface omitted from visual
-/// captures alongside the Agent's surface and mark overlay (ADR 0044).
+/// captures alongside the Agent's surface and mark overlay.
 pub const ASK_NAMESPACE: &str = "crowbaros-ask";
 pub const ASK_NAMESPACE_PREFIX: &str = "crowbaros-ask-";
 

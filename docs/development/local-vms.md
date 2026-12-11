@@ -14,8 +14,7 @@ scripts, RPM recipes, and session hooks are no longer active entry points.
 
 The [desktop acceptance record](void-desktop-smoke-2026-11-15.md) covers the
 integrated desktop services and saved appearance as they were on that date.
-Today three accounts run the desktop, and every app runs as the person
-([ADR 0032](../adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)).
+Today three accounts run the desktop, and every app runs as the person.
 
 From the repository root, inspect Base's commands or an already-running Base
 guest without rebuilding its disk:

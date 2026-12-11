@@ -4,8 +4,8 @@
 //! The unlock authority's socket is served here too.
 //!
 //! Each is a path socket of its own, checked against one user ID as the
-//! shell's Wayland socket is (ADR 0032). Both speak the framing in
-//! `frames.rs` (ADR 0035): each message a length and then JSON, and the
+//! shell's Wayland socket is. Both speak the framing in
+//! `frames.rs`: each message a length and then JSON, and the
 //! version stated in the first frame. The set of requests is fixed, and none
 //! runs a command or loads code. The README lists every message, under "The
 //! control channel".
@@ -69,7 +69,7 @@ impl State {
 
     /// Listens for the unlock authority at `socket`, from the user ID `uid`
     /// alone. Once it does, only the authority unlocks the session: the
-    /// shell's word is not enough (ADR 0020, see `lock.rs`).
+    /// shell's word is not enough (see `lock.rs`).
     pub fn listen_for_unlock_authority(&mut self, socket: &Path, uid: u32) -> io::Result<()> {
         let listener = control_listener(socket)?;
         self.event_loop.add(listener.as_fd(), Token::AuthorityListener, false)?;

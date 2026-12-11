@@ -1,4 +1,4 @@
-//! Harness instance readiness probing (ADR 0062).
+//! Harness instance readiness probing.
 //!
 //! Determines each configured instance's state (`off`, `not-installed`,
 //! `not-signed-in`, `signed-in`, `ready`, `unsupported-version`), its program

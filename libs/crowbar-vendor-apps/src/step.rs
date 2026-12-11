@@ -1,6 +1,6 @@
 //! The vendor's own install step: after the download is checked, the
 //! program it became runs, as the person, and places itself where its own
-//! updater expects (ADR 0040). The recipe lists what the step makes, so
+//! updater expects. The recipe lists what the step makes, so
 //! removing the app undoes it, and so does a step that fails.
 //!
 //! Each path the step makes is taken into the install's journal before it
@@ -22,7 +22,7 @@ const TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// The XDG variables that move where a program keeps its files. The step
 /// runs without them, so that what it makes is under the home, where the
-/// recipe lists it, as every path the installer writes is (ADR 0040).
+/// recipe lists it, as every path the installer writes is.
 const XDG: &[&str] = &["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"];
 
 /// Refuses a step that would take over what is in the home already. What

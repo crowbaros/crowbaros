@@ -22,9 +22,9 @@ use crate::{
 pub const NEW_WINDOW_OFFSET: (i32, i32) = (48, 48);
 
 /// The app ID of Lever Settings, which Fulcrum opens centred on the display
-/// the pointer is on (ADR 0062), in the room the Agent's drawer leaves
+/// the pointer is on, in the room the Agent's drawer leaves
 /// beside it. Where it does not fit there, Fulcrum asks the shell to put the
-/// drawer away, so the window is never under it (ADR 0066).
+/// drawer away, so the window is never under it.
 pub const LEVER_SETTINGS_APP_ID: &str = "com.crowbaros.LeverSettings";
 
 impl State {
@@ -469,7 +469,7 @@ impl State {
     /// waited on by the Agent, so Fulcrum keeps its output membership and
     /// progresses its frames off screen.
     pub(crate) fn is_window_offscreen_active(&self, surface: SurfaceId) -> bool {
-        // Keep thread windows active off-screen or while locked so long jobs finish (ADR 0046).
+        // Keep thread windows active off-screen or while locked so long jobs finish.
         if self.window_thread(surface).is_some() {
             return self.locked() || self.outputs_showing(surface).is_empty();
         }

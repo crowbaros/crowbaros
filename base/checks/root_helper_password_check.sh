@@ -1,5 +1,5 @@
 #!/bin/sh
-# Uses snapshots create as the test act because it works offline and alters no system files (ADR 0054).
+# Uses snapshots create as the test act because it works offline and alters no system files.
 
 echo "loginuid $(cat /proc/self/loginuid)"
 echo "uid $(id -u)"

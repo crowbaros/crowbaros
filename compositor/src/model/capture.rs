@@ -148,7 +148,7 @@ impl CaptureSession {
 
 impl Captures {
     /// Targets that currently have a live, non-stopped capture stream open
-    /// (ADR 0047: a watched window or display keeps its outline while the
+    /// (a watched window or display keeps its outline while the
     /// stream is open).
     pub(crate) fn open_stream_targets(&self, outputs: &[Output]) -> Vec<CaptureOutlineTarget> {
         let mut targets = Vec::new();

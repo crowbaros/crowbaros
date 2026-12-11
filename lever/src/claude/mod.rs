@@ -1,5 +1,5 @@
 //! Direct adapter driving Claude Code over its bidirectional `stream-json`
-//! NDJSON stdio protocol behind Lever's [`Harness`] port (ADR 0064).
+//! NDJSON stdio protocol behind Lever's [`Harness`] port.
 
 mod events;
 pub(crate) mod format;

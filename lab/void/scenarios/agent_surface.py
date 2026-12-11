@@ -156,7 +156,7 @@ def agent_surface(session):
 
 
 def agent_reached_lever_idle(session):
-    """With Lever running from boot (ADR 0036) configured with OpenCode,
+    """With Lever running from boot configured with OpenCode,
     summoning the Agent's drawer shows that the shell reached Lever and
     that an idle Lever has started no OpenCode."""
     session.key('meta_l', 'spc')

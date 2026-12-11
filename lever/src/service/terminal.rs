@@ -1,4 +1,4 @@
-//! Reading shared `foot` terminal windows as plain UTF-8 text (ADR 0046, #529).
+//! Reading shared `foot` terminal windows as plain UTF-8 text (#529).
 //!
 //! `foot`'s `pipe-visible` and `pipe-scrollback` bindings run `crowbar-foot-pipe`
 //! without telling it which window triggered the binding. Lever therefore keeps

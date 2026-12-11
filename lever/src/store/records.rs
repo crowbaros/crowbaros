@@ -35,7 +35,7 @@ pub struct ThreadSummary {
 pub enum TitleBy {
     /// The thread's harness titled its own session.
     Harness,
-    /// A Model wrote it when Lever asked (ADR 0065).
+    /// A Model wrote it when Lever asked.
     Model,
     /// The person named the thread.
     Person,

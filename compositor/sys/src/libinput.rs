@@ -3,8 +3,8 @@
 //! Fulcrum uses libinput's path backend. It names each device itself, and
 //! libinput opens it by calling back into Fulcrum, which asks the seat for
 //! the descriptor. So every input device the compositor reads is one the
-//! seat handed it. ADR 0028 allows this library; this binds what Fulcrum
-//! uses of it.
+//! seat handed it. The guard on what Fulcrum links allows this library; this binds what
+//! Fulcrum uses of it.
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},

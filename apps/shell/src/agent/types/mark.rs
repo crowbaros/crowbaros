@@ -18,8 +18,8 @@ pub(crate) enum Mark {
     Done,
 }
 
-/// What the mark shows of root beside its state, for as long as it holds
-/// (ADR 0054): YOLO mode, which one click on it turns off, or that a thread
+/// What the mark shows of root beside its state, for as long as it holds: YOLO mode, which one
+/// click on it turns off, or that a thread
 /// holds a root allowance, which its thread's header turns off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RootSign {

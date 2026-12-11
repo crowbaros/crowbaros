@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Shared wire contract between CrowbarOS clients (`crowbar-actions`, `crowbar`,
-//! default apps, and Lever) and Base's root helper service (`crowbar-root-helper`,
-//! ADR 0054).
+//! default apps, and Lever) and Base's root helper service (`crowbar-root-helper`).
 //!
 //! Framing is [`crate::frames`]: 4-byte big-endian length-prefixed UTF-8 JSON
 //! starting with the exact version-1 handshake `{"version":1}` in both
@@ -15,8 +14,8 @@
 //! waiting on an ask; the root helper treats peer hangup as caller disconnect
 //! and cancels the ask.
 //!
-//! Off the desktop, the person's own act takes their password instead
-//! (ADR 0054): the root helper sends [`RootReply::Password`], and the caller
+//! Off the desktop, the person's own act takes their password instead: the root helper sends
+//! [`RootReply::Password`], and the caller
 //! answers with one password frame ([`password_frame`]), which carries the
 //! password as hex so that no JSON escaping, and no parser's scratch copy,
 //! ever holds it.
@@ -67,14 +66,14 @@ pub const ENV_THREAD_ID: &str = "CROWBAR_THREAD_ID";
 /// A reader of the mounted volumes leaves it out.
 pub const STORAGE_TOP: &str = "/run/crowbar-storage/top";
 
-/// Default Unix socket path where Fulcrum listens for root helper asks (ADR 0054).
+/// Default Unix socket path where Fulcrum listens for root helper asks.
 pub const DEFAULT_FULCRUM_ASK_SOCKET: &str = "/run/crowbar-trusted/root-helper/compositor";
 
 /// Wire protocol version spoken on the root helper's socket.
 pub const PROTOCOL_VERSION: u32 = frames::VERSION_1;
 
 /// Wire protocol version spoken on Fulcrum's ask socket, where an act is an
-/// [`AskAct`] (ADR 0074).
+/// [`AskAct`].
 pub const FULCRUM_ASK_VERSION: u32 = 2;
 
 /// Maximum request frame accepted by the root helper (256 KiB).
@@ -232,7 +231,7 @@ fn default_empty_object() -> Value {
 }
 
 /// Who asked the root helper to act, as attributed by control group (first) and
-/// Lever's fallback thread tag (ADR 0050, ADR 0054).
+/// Lever's fallback thread tag.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CallerIdentity {
@@ -252,7 +251,7 @@ impl CallerIdentity {
     }
 }
 
-/// One privileged act requested of the root helper (ADR 0054).
+/// One privileged act requested of the root helper.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RootAct {
@@ -282,7 +281,7 @@ pub enum RootRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread_id: Option<String>,
     },
-    /// Carry out an ordered list of acts behind one ask (ADR 0054).
+    /// Carry out an ordered list of acts behind one ask.
     Batch {
         acts: Vec<RootAct>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -365,7 +364,7 @@ pub enum RootReply {
         message: String,
     },
     /// The person's own act, off the desktop or with Fulcrum away, takes the
-    /// person's password at the caller's terminal before it runs (ADR 0054).
+    /// person's password at the caller's terminal before it runs.
     /// `act` is the exact act in the words an ask would show, as lines of
     /// text ([`AskAct::text`]), and `account` the person's account. `wrong`
     /// says the last password was wrong. The caller answers with one
@@ -435,7 +434,7 @@ pub fn password_from_frame(frame: &[u8]) -> Option<Secret> {
     Some(password)
 }
 
-/// Decision returned by Fulcrum on its root-only ask socket (ADR 0054).
+/// Decision returned by Fulcrum on its root-only ask socket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FulcrumAskDecision {
@@ -449,7 +448,7 @@ pub const FULCRUM_CALLER_PERSON: &str = "person";
 
 /// `caller` of a [`FulcrumAskRequest::Ask`] for a Lever thread, named in
 /// `thread`: its ask draws only over the Agent's surface, never brings the
-/// surface up, and shows in the mark (ADR 0054).
+/// surface up, and shows in the mark.
 pub const FULCRUM_CALLER_THREAD: &str = "thread";
 
 /// Request sent by `crowbar-root-helper` to Fulcrum over `--root-helper-socket`.
@@ -469,7 +468,7 @@ pub enum FulcrumAskRequest {
     Cancel {
         id: String,
     },
-    /// What YOLO mode's record says (ADR 0073). Sent when the root helper
+    /// What YOLO mode's record says. Sent when the root helper
     /// connects, and once in answer to each [`FulcrumEvent::Yolo`].
     Yolo {
         state: YoloState,
@@ -488,7 +487,7 @@ pub enum YoloState {
     Off,
 }
 
-/// YOLO mode as its record holds it (ADR 0073): off, on until a deadline,
+/// YOLO mode as its record holds it: off, on until a deadline,
 /// or on until the person turns it off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum YoloMode {
@@ -527,8 +526,7 @@ impl YoloMode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FulcrumEvent {
-    /// YOLO mode went on or off by the person's word or its deadline
-    /// (ADR 0073). The root helper
+    /// YOLO mode went on or off by the person's word or its deadline. The root helper
     /// records it, then sends a [`FulcrumAskRequest::Yolo`] with what the
     /// record now says.
     Yolo {

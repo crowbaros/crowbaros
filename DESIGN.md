@@ -234,7 +234,7 @@ The Rookslash vector masters, engraved crow, palette and font commitments remain
 
 ### The ask card
 
-Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts ([ADR 0054](docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md), [ADR 0055](docs/adr/0055-fulcrum-shapes-ask-text-with-cosmic-text-and-root-owned-system-fonts.md)). Its words are fixed ([ADR 0074](docs/adr/0074-the-root-helper-sends-an-act-in-its-own-words-and-every-ask-says-what-it-is.md)); [#707](https://github.com/crowbaros/crowbaros/issues/707) is its spec. Every colour, type role and measure is named once, in [`compositor/src/ask/look.rs`](compositor/src/ask/look.rs), whose tests hold every text to 4.5 to 1 on its ground, the title and values to 7 to 1, and no text under 12 logical pixels. The values below are in logical pixels.
+Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its words are fixed; [#707](https://github.com/crowbaros/crowbaros/issues/707) is its spec. Every colour, type role and measure is named once, in [`compositor/src/ask/look.rs`](compositor/src/ask/look.rs), whose tests hold every text to 4.5 to 1 on its ground, the title and values to 7 to 1, and no text under 12 logical pixels. The values below are in logical pixels.
 
 **Palette.** One fixed dark palette that no theme, Studio Mode or appearance choice changes: a near-black card (#10161C) with a 1px slate edge, text from #F4F8FA (title) through #DCE5EB (sentences) to #A3B4C1 (labels and keys), and a darker well (#0A0F14) under an act's rows. Amber (#E8A838) is the system's own mark. Green (#1A7350) is Yes on a one-off act. The scrim behind the card is black at 77%.
 
@@ -243,13 +243,13 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts ([AD
 **Structure.**
 
 - The authority mark: an amber line (3px) across the card's top, and an 18px amber tile with a keyhole cut from it at the title's right. A Tool must never draw either.
-- The head: the title names the act; the line beneath says who asked, naming a thread by its title in quotes and its ID in mono ([ADR 0076](docs/adr/0076-an-ask-names-a-thread-by-its-title-beside-its-id.md)), the ID on a smaller line of its own where it would wrap; "2 more waiting" on a chip left of the mark.
+- The head: the title names the act; the line beneath says who asked, naming a thread by its title in quotes and its ID in mono, the ID on a smaller line of its own where it would wrap; "2 more waiting" on a chip left of the mark.
 - The body: the act's sentence, then its rows in the well, with one label column for the whole card so values line up from act to act. A batch numbers its acts. A run of machine text that fits a line is kept whole; a longer one wraps at a `/`.
 - The foot: No (Esc) and Yes (Ctrl+Alt+Enter) at the right, each key inside its button; on a thread's ask, "Let this thread act as root…" as a quiet underlined link at the left.
 
 **Two weights.** A one-off act has the amber line, a slate edge and a green Yes. An ask that turns asks off (YOLO mode, a root allowance) adds a 5px amber band, a warm head (#332D20), an amber edge and an amber Yes with dark words.
 
-**States.** Yes always reads "Yes". Through the half-second wait it is a faint wash of its own colour in a faint outline, its words still readable, with a bar along its foot that fills over a rail. A long act scrolls whatever is asked, and a yes needs no scrolling ([ADR 0075](docs/adr/0075-a-yes-needs-no-scrolling.md)): a 24px fade at each scrolling edge, a line under the head once scrolled, and a 6px thumb in a track.
+**States.** Yes always reads "Yes". Through the half-second wait it is a faint wash of its own colour in a faint outline, its words still readable, with a bar along its foot that fills over a rail. A long act scrolls whatever is asked, and a yes needs no scrolling: a 24px fade at each scrolling edge, a line under the head once scrolled, and a 6px thumb in a track.
 
 **Placement and size.** At most 520 wide and 640 tall, 24 from what it dims for the person's own ask, which dims every display, and 12 for a thread's, which dims the Agent's surface alone. Below 360 wide the card is narrow: 12px padding, labels stacked above values, keys under their words, and "Let this thread act as root…" left out wherever it would make the act scroll. The narrowest region, 240 by 300, holds a two-row act with no scrolling at 1x and 2x.
 

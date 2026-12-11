@@ -1,4 +1,4 @@
-//! The person's session bus (ADR 0041). The launcher starts it as the
+//! The person's session bus. The launcher starts it as the
 //! person, at the standard place in their runtime directory, before it serves
 //! the shell, and starts it again whenever it exits or stops answering.
 //!

@@ -35,13 +35,13 @@ required:
   --agent-wayland-socket PATH
                          Where Lever's own Wayland connection connects, from
                          the person's user ID (--apps-uid), for desktop
-                         context and per-thread Wayland sockets (ADR 0047).
+                         context and per-thread Wayland sockets.
                          Without it there is none.
 
   --person-actions-socket PATH
                          Where the person's `crowbar` command connects, from
                          the person's user ID (--apps-uid), for the actions
-                         on windows and workspaces (ADR 0057). Without it
+                         on windows and workspaces. Without it
                          there is none.
 
   --thread-cgroups PATH  The control group of Lever's threads, as
@@ -60,8 +60,8 @@ required:
                          enough. Without it, the shell's request unlocks.
 
   --root-helper-socket PATH
-  --root-helper-uid UID  Where Base's root helper connects for asks
-                         (ADR 0054), from --root-helper-uid alone (0 in Base).
+  --root-helper-uid UID  Where Base's root helper connects for asks, from
+                         --root-helper-uid alone (0 in Base).
                          The two come together, and neither has a default.
                          Without them there is no root helper ask socket.
 

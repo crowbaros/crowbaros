@@ -1,5 +1,5 @@
 //! Lever's harness-instance settings file (`~/.config/crowbaros/lever.json`)
-//! and live `inotify` watcher (ADR 0062).
+//! and live `inotify` watcher.
 //!
 //! Holds the configured harness instances and the start for new threads, and
 //! nothing secret. With no file on disk Lever behaves as on a fresh install:
@@ -156,7 +156,7 @@ pub struct LeverSettings {
     pub instances: Vec<HarnessInstanceConfig>,
     #[serde(default)]
     pub new_thread: NewThreadStart,
-    /// Which harness instance and Model write a thread's title (ADR 0065).
+    /// Which harness instance and Model write a thread's title.
     #[serde(default, skip_serializing_if = "TitleModel::is_empty")]
     pub titles: TitleModel,
 }

@@ -5,13 +5,13 @@ use std::path::PathBuf;
 
 /// Applies the theme `id` of `store` with one of its backgrounds or, with none
 /// named, the one it already shows or its first, through the appearance
-/// actions' library (ADR 0049).
+/// actions' library.
 pub fn apply_theme(store: &ThemeStore, id: &str, background: Option<&str>) -> Result<ActiveTheme, String> {
     crowbar_actions::appearance::apply_theme(&AppearancePaths::from(store), id, background)
 }
 
 /// Moves the active theme of `store` on to its next background, through the
-/// appearance actions' library (ADR 0049).
+/// appearance actions' library.
 pub fn cycle_background(store: &ThemeStore) -> Result<ActiveTheme, String> {
     crowbar_actions::appearance::cycle_background(&AppearancePaths::from(store))
 }

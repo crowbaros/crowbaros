@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Application catalog and launching OS actions (`apps list`, `apps start`,
-//! ADR 0049, ADR 0050).
+//! Application catalog and launching OS actions (`apps list`, `apps start`).
 //!
 //! Reads startable `.desktop` entries from the person's own applications
 //! directory (`~/.local/share/applications`, where Base's launcher service
@@ -13,7 +12,7 @@
 //! - **Called by a thread**, it starts the app as the thread's own: `gio
 //!   launch` on the thread's Wayland socket, in the thread's control group,
 //!   so its windows open in the thread's Agent's workspace and never take the
-//!   person's keyboard (ADR 0053).
+//!   person's keyboard.
 //! - **Called by a thread with `for: "person"`**, or **called by the person**,
 //!   it starts the person's app through Base's launcher service
 //!   (`crowbar-launcher`), on the person's workspace and outside any thread's
@@ -21,7 +20,7 @@
 //!
 //! Before a thread starts any app, it tells Fulcrum on its own socket
 //! (`starting_app`), so that a window of the person's apps that opens while
-//! the person types never takes their keyboard (ADR 0057). That covers a
+//! the person types never takes their keyboard. That covers a
 //! person's app the thread started for them, and an app that hands a
 //! thread's start to a copy of it the person already runs.
 

@@ -1,5 +1,5 @@
 //! End-to-end integration tests for in-turn event waits against
-//! `crowbar-stub-harness` (ADR 0052, #590).
+//! `crowbar-stub-harness` (#590).
 
 use crate::common;
 

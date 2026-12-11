@@ -1,9 +1,8 @@
 //! What each client is offered.
 //!
-//! This is the one place that decides it, from CrowbarOS's ADR 0032 and
-//! ADR 0047: the shell, the person's apps, Lever's manager connection,
+//! This is the one place that decides it: the shell, the person's apps, Lever's manager connection,
 //! clients of a thread's Wayland socket, and the person's `crowbar` command
-//! on the person's actions socket (ADR 0057). The registry advertises a global to a
+//! on the person's actions socket. The registry advertises a global to a
 //! client, and lets the client bind it, only if [`offers`] says so.
 //!
 //! The shell, the person's apps, and a thread's clients are each offered every
@@ -18,7 +17,7 @@
 use crate::identity::Identity;
 
 /// The standard virtual input globals and the wlr list of windows, offered on
-/// a thread's Wayland socket alone (ADR 0046, ADR 0059). An app the person
+/// a thread's Wayland socket alone. An app the person
 /// starts, and the shell, get no virtual input.
 #[cfg(any(test, feature = "test-support"))]
 pub const THREAD_ONLY_INPUT: [&str; 3] = [
@@ -32,10 +31,10 @@ pub const THREAD_ONLY_INPUT: [&str; 3] = [
 /// lock, so that no app can lock the desktop or draw its lock screen;
 /// security contexts, with which a client could make another way in; the
 /// share-gated capture and foreign toplevel list globals, which are offered only on a
-/// thread's Wayland socket (ADR 0047); every `crowbar_agent_v1` global; and
+/// thread's Wayland socket; every `crowbar_agent_v1` global; and
 /// the actions on windows and workspaces, which an app reaches only through
-/// the `crowbar` command (ADR 0057); and the virtual keyboard, the virtual
-/// pointer, and the wlr list of windows, which are a thread's alone (ADR 0059).
+/// the `crowbar` command; and the virtual keyboard, the virtual
+/// pointer, and the wlr list of windows, which are a thread's alone.
 pub const APPS_REFUSED: &[&str] = &[
     "zwlr_layer_shell_v1",
     "ext_session_lock_manager_v1",
@@ -56,9 +55,8 @@ pub const APPS_REFUSED: &[&str] = &[
 
 /// What the shell is refused: security contexts, the thread-only capture and
 /// foreign toplevel list globals, all Agent globals, the actions on windows
-/// and workspaces (the shell arranges windows over its own control channel,
-/// ADR 0057), and the thread-only virtual input and wlr list of windows
-/// (ADR 0059).
+/// and workspaces (the shell arranges windows over its own control channel), and the thread-only
+/// virtual input and wlr list of windows.
 pub const SHELL_REFUSED: &[&str] = &[
     "wp_security_context_manager_v1",
     "ext_foreign_toplevel_list_v1",
@@ -96,7 +94,7 @@ pub const LEVER_OFFERED: &[&str] = &[
     "crowbar_agent_tree_bridge_v1",
 ];
 
-/// The globals offered on the person's actions socket (ADR 0057).
+/// The globals offered on the person's actions socket.
 pub const PERSON_OFFERED: &[&str] = &["crowbar_windows_v1"];
 
 /// Whether a client with this identity is offered the global with this

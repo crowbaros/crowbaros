@@ -14,7 +14,7 @@ impl State {
     /// went down, and the time in milliseconds.
     ///
     /// Every chord with Super belongs to the compositor and is never sent to
-    /// a client (ADR 0020): a key pressed while Super is held is taken here,
+    /// a client: a key pressed while Super is held is taken here,
     /// with its release. Super is the physical key, whatever the keymap
     /// says.
     pub fn handle_key(&mut self, key: u32, pressed: bool, time: u32) {
@@ -22,7 +22,7 @@ impl State {
     }
 
     /// Like [`State::handle_key`], tagging whether the event came from a real
-    /// human input device or synthetic Agent input (ADR 0044).
+    /// human input device or synthetic Agent input.
     pub fn handle_key_from(&mut self, source: InputSource, key: u32, pressed: bool, time: u32) {
         if source == InputSource::Human {
             self.input_seen();
@@ -45,7 +45,7 @@ impl State {
         if !pressed && self.seat.release_withheld_key(key) {
             return;
         }
-        // Trusted asks capture all real human keyboard input exclusively without leaking keys underneath (ADR 0054).
+        // Trusted asks capture all real human keyboard input exclusively without leaking keys underneath.
         let held = |keys: &[u32; 2]| self.seat.any_key_held(keys);
         // Let Super chords through over a thread ask so the human can dismiss or switch away from the Agent surface.
         let thread_ask_lets_super = self.ask_is_threads() && held(&SUPER) && !MODIFIERS.contains(&key);
@@ -128,7 +128,7 @@ impl State {
         if source == InputSource::Human {
             if pressed && !SUPER.contains(&key) && !super_held {
                 self.note_human_window_press(focus, Some(HumanInput::Key(key)));
-                // Record keys delivered to a window or shell layer as typing (ADR 0057).
+                // Record keys delivered to a window or shell layer as typing.
                 self.note_person_typed(key);
             }
             self.ensure_human_keyboard_focus(focus);

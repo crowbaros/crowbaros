@@ -1,7 +1,7 @@
 use crate::{geometry::Rect, model::ids::SurfaceId};
 
 /// The width of the frame the compositor draws around every window, in
-/// pixels (ADR 0020).
+/// pixels.
 pub const FRAME_WIDTH: i32 = 2;
 
 /// The frame of the window that holds the keyboard: CrowbarOS Nullkeel Ice (`#49D7E8`).
@@ -21,12 +21,11 @@ pub enum Element {
     /// The cursor theme's image of a shape, drawn into `rect` (see
     /// `xcursor.rs`).
     Cursor { shape: u32, rect: Rect },
-    /// The compositor-drawn Agent's pointer sprite, tinted with `accent`
-    /// (ADR 0046).
+    /// The compositor-drawn Agent's pointer sprite, tinted with `accent`.
     AgentPointer { rect: Rect, accent: u32 },
     /// A semi-transparent premultiplied backdrop scrim (for trusted asks).
     Scrim { rect: Rect, colour: u32 },
-    /// Fulcrum's self-rendered, unthemed ask card (ADR 0054).
+    /// Fulcrum's self-rendered, unthemed ask card.
     Ask { rect: Rect, serial: u64 },
 }
 

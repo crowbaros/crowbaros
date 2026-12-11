@@ -3,7 +3,7 @@
 //!
 //! A surface's preferred scale is the largest of the scales of the outputs
 //! it is on, or 1 where it is on none, and it hears it again whenever that
-//! changes. The table offers it to every client (ADR 0032).
+//! changes. The table offers it to every client.
 
 use std::borrow::Cow;
 

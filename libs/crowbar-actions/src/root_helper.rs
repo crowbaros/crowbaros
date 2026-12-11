@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Client for Base's root helper service (`crowbar-root-helper`, ADR 0054).
+//! Client for Base's root helper service (`crowbar-root-helper`).
 //!
 //! Off the desktop, or with Fulcrum away, the root helper takes the person's
 //! own act only with their password. A front end that may ask the person for it

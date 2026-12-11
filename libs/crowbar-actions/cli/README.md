@@ -2,8 +2,7 @@
 
 The `crowbar` command (package `crowbar-cli`), which Base installs at
 `/usr/local/bin/crowbar`: the face of CrowbarOS's OS actions at a terminal,
-at a console, over SSH, and to Lever's tool server
-([ADR 0049](../../../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md)).
+at a console, over SSH, and to Lever's tool server.
 
 It holds no action of its own. [`crowbar-actions`](../README.md) defines every
 action, describes it for `crowbar describe`, and dispatches it. This crate

@@ -1,4 +1,4 @@
-//! Steering and ADR 0037 queued-message FIFO drain, unqueue, stop, and interrupt.
+//! Steering and queued-message FIFO drain, unqueue, stop, and interrupt.
 
 use crate::common;
 

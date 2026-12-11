@@ -1,4 +1,4 @@
-//! Moving and resizing windows with the pointer (ADR 0020).
+//! Moving and resizing windows with the pointer.
 
 use crate::common;
 

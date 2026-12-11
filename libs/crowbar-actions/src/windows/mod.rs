@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Actions on windows and workspaces (ADR 0049, ADR 0057): `windows list`,
+//! Actions on windows and workspaces: `windows list`,
 //! `workspaces show`, `windows move`, `windows focus`, and `windows close`.
 //!
 //! Each action is one request on Fulcrum's `crowbar_windows_v1` Wayland

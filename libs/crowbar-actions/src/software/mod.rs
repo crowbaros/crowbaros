@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Void package OS actions (`software search`, `software show`,
-//! `software install`, `software remove`, `software update`, ADR 0049 & ADR 0054).
+//! `software install`, `software remove`, `software update`).
 
 mod inventory;
 mod preview;

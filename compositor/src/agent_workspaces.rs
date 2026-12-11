@@ -1,5 +1,4 @@
-//! The Agent's workspaces: where the windows a thread opens live (ADR 0046,
-//! ADR 0053).
+//! The Agent's workspaces: where the windows a thread opens live.
 //!
 //! A window that a client of a thread's Wayland socket maps is that thread's.
 //! It opens in the thread's Agent's workspace, not on the person's, and never

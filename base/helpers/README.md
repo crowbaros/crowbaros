@@ -16,9 +16,9 @@ service, `crowbar-launcher`, is a program of its own, in
 
 | Command | Runs as | What it does |
 | --- | --- | --- |
-| `crowbar-root-helper` | root | Base's root helper ([ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)). Listens on `/run/crowbar-root-helper/socket` in a `0750` `root:<person_group>` directory, checks every caller's user ID with `SO_PEERCRED` against the person's account (`1003`) alone (refusing `crowbar-shell`, root, and every other account before reading a byte), attributes each caller to a Lever thread or the person's own program via its control group (`crowbar_ipc::cgroup`), runs read-only root queries (`snapshots list`, `status`) with no ask, and for `software install`, `software remove`, `software update`, `power restart`, `power off`, `power sleep`, `snapshots create`, `snapshots restore`, `services start`, `services stop`, `services restart`, and `diagnostics core` acts, an explicit root command (`argv` and a working directory), and ordered lists of them, from the person or a thread, sends the exact act in its own words, a title, a sentence, and rows ([ADR 0074](../../docs/adr/0074-the-root-helper-sends-an-act-in-its-own-words-and-every-ask-says-what-it-is.md)), to Fulcrum's root-only ask socket (`--fulcrum-socket /run/crowbar-trusted/root-helper/compositor`) marked as the person's or that thread's, carries it out only on Fulcrum's matching `yes` (XBPS, or Void's `reboot`, `poweroff`, or `zzz`, `sv` on a service in `/var/service`, the snapshot change itself, or a copy of a core in `/var/log/crowbar-cores` that the person's own account writes to `~/.cache/crowbaros/cores`). It refuses to stop or restart [a service Base keeps up](#the-services-base-keeps-up), with the reason, before any ask, and streams any output straight back to the caller. One confirmed act or batch runs at a time, so the machine never restarts partway through a package transaction. A thread's ask waits through Fulcrum's restart. The person's own act from a text console or over SSH, or with Fulcrum away, takes their password at the caller's terminal instead, checked against `/etc/shadow`, or no password while YOLO mode is on; a thread's never does. It keeps YOLO mode's record, the sudoers rule `--yolo-rule /etc/sudoers.d/90-crowbaros-yolo`, and holds a link to Fulcrum's ask socket so Fulcrum follows it ([ADR 0073](../../docs/adr/0073-yolo-mode-grants-passwordless-sudo-for-a-time-or-until-turned-off.md)). |
+| `crowbar-root-helper` | root | Base's root helper. Listens on `/run/crowbar-root-helper/socket` in a `0750` `root:<person_group>` directory, checks every caller's user ID with `SO_PEERCRED` against the person's account (`1003`) alone (refusing `crowbar-shell`, root, and every other account before reading a byte), attributes each caller to a Lever thread or the person's own program via its control group (`crowbar_ipc::cgroup`), runs read-only root queries (`snapshots list`, `status`) with no ask, and for `software install`, `software remove`, `software update`, `power restart`, `power off`, `power sleep`, `snapshots create`, `snapshots restore`, `services start`, `services stop`, `services restart`, and `diagnostics core` acts, an explicit root command (`argv` and a working directory), and ordered lists of them, from the person or a thread, sends the exact act in its own words, a title, a sentence, and rows, to Fulcrum's root-only ask socket (`--fulcrum-socket /run/crowbar-trusted/root-helper/compositor`) marked as the person's or that thread's, carries it out only on Fulcrum's matching `yes` (XBPS, or Void's `reboot`, `poweroff`, or `zzz`, `sv` on a service in `/var/service`, the snapshot change itself, or a copy of a core in `/var/log/crowbar-cores` that the person's own account writes to `~/.cache/crowbaros/cores`). It refuses to stop or restart [a service Base keeps up](#the-services-base-keeps-up), with the reason, before any ask, and streams any output straight back to the caller. One confirmed act or batch runs at a time, so the machine never restarts partway through a package transaction. A thread's ask waits through Fulcrum's restart. The person's own act from a text console or over SSH, or with Fulcrum away, takes their password at the caller's terminal instead, checked against `/etc/shadow`, or no password while YOLO mode is on; a thread's never does. It keeps YOLO mode's record, the sudoers rule `--yolo-rule /etc/sudoers.d/90-crowbaros-yolo`, and holds a link to Fulcrum's ask socket so Fulcrum follows it. |
 | `crowbar-snapshots` | root | Verifies the permanent home and reads or stages snapshots in Base's private Btrfs store. On the desktop, `crowbar-root-helper` lists, makes, and restores system snapshots with this same code, behind Fulcrum's ask for a change. At a console, `sudo crowbar-snapshots create LABEL` or `rollback LABEL` asks the person to type `yes` at the terminal first. |
-| `crowbar-unlock` | root | The compositor's unlock authority ([ADR 0032](../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)). It takes the person's password from the shell's user ID alone, checks it against `/etc/shadow` through libcrypt, and only then tells the compositor to unlock. A wrong password costs a pause, and it hears one attempt at a time. Once it has answered, the password that matched unlocks the person's keyring ([ADR 0041](../../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)): `gnome-keyring-daemon --replace --unlock`, run as the person in the apps' environment, gets it on its standard input alone, and the helper logs whether the keyring unlocked, never the password. That runs on a thread of its own, one at a time, so the next unlock is answered at once; one that comes while the keyring is still being unlocked skips it. Locking leaves the keyring as it is. `crowbar-unlock lock` locks, as zzz's suspend hook does; `crowbar-unlock hash PASSWORD` prints a hash for `/etc/shadow`, as the image build sets the lab's password |
+| `crowbar-unlock` | root | The compositor's unlock authority. It takes the person's password from the shell's user ID alone, checks it against `/etc/shadow` through libcrypt, and only then tells the compositor to unlock. A wrong password costs a pause, and it hears one attempt at a time. Once it has answered, the password that matched unlocks the person's keyring: `gnome-keyring-daemon --replace --unlock`, run as the person in the apps' environment, gets it on its standard input alone, and the helper logs whether the keyring unlocked, never the password. That runs on a thread of its own, one at a time, so the next unlock is answered at once; one that comes while the keyring is still being unlocked skips it. Locking leaves the keyring as it is. `crowbar-unlock lock` locks, as zzz's suspend hook does; `crowbar-unlock hash PASSWORD` prints a hash for `/etc/shadow`, as the image build sets the lab's password |
 | `crowbar-shell-connect` | the shell's account | Connects the shell to the compositor's sockets, checks the compositor's account serves them, and becomes the shell with both connections, and, on a machine with no NVIDIA display device, with what keeps NVIDIA's driver out of it (`crowbar_person::graphics_drivers`) |
 | `crowbar-ctrl-alt-del` | root | Takes `ctrl-alt-del` from the compositor's account alone, and sends init the SIGINT the kernel would |
 
@@ -36,8 +36,7 @@ a length and then JSON, with the version stated first, as
 
 ## The root helper (`crowbar-root-helper`)
 
-Two decisions left by [ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)
-are settled here:
+The decisions settled here:
 
 1. **Packaging: part of `crowbar-helpers`.** `crowbar-root-helper` lives inside
    `crowbar-helpers` (linked at `/usr/local/bin/crowbar-root-helper`, supervised
@@ -103,13 +102,13 @@ are settled here:
        `{"op":"password","hex":"<the password's bytes as lowercase hex>"}`,
        or hangs up to cancel. Hex keeps JSON escaping, and any parser's
        scratch copy, away from the password.
-   - **Fulcrum ask check (`--fulcrum-socket`, ADR 0054):** for a system-changing
+   - **Fulcrum ask check (`--fulcrum-socket`):** for a system-changing
      act (`software install`, `software remove`, `software update`,
      `power restart`, `power off`, `power sleep`, `snapshots create`,
      `snapshots restore`, `services start`, `services stop`,
      `services restart`, `diagnostics core`, an explicit command, or a batch
      of them), the
-     helper words the exact act (ADR 0074): a title that names it, the
+     helper words the exact act: a title that names it, the
      sentence that says what it does, and rows of label and value, such as
      the exact argv it will run, with no shell, a snapshot's label, or a
      core, its program, its size, and where the person's copy goes; a batch
@@ -180,10 +179,9 @@ are settled here:
      hangs. A process `check` began in a group of its own may run on. The answer is
      `{"action":"stop","service":"<service>","exit_code":0}`.
 
-3. **Off the desktop: the person's password.** [ADR 0054](../../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md)
-   has the person's own act at a text console or over SSH, or with Fulcrum
-   away, take their password on the controlling terminal, as `sudo` does. It
-   left three things to this slice, settled so:
+3. **Off the desktop: the person's password.** The person's own act at a
+   text console or over SSH, or with Fulcrum away, takes their password on the
+   controlling terminal, as `sudo` does. Three things about it are settled so:
    - **How the password is checked: libcrypt against `/etc/shadow`.** The
      root helper checks it as `crowbar-unlock` checks the lock screen's
      (`crypt.rs`: `crypt::shadow_hash`, `crypt::password_matches`), against
@@ -227,8 +225,7 @@ are settled here:
        group, such as a group a thread made beside its own, or one whose
        name is not UTF-8, nor any caller whose control group cannot be read
        as outside the subtree: it is attributed as the person's for routing,
-       but it is the Agent's side. This rests on thread control groups
-       ([ADR 0050](../../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md)),
+       but it is the Agent's side. This rests on thread control groups,
        as attribution does: where `<cgroup-dir>/threads` does not exist,
        only Lever's tag tells a thread, and a process of a thread that drops
        the tag is taken for the person's own.
@@ -290,9 +287,8 @@ are settled here:
      password says so too, as in `error:io-error:password:wrong=1`. The person has five minutes
      to type it; past that the helper says so, and the prompt ends.
 
-4. **YOLO mode's record.** [ADR 0073](../../docs/adr/0073-yolo-mode-grants-passwordless-sudo-for-a-time-or-until-turned-off.md)
-   makes a sudoers rule YOLO mode's record, which the root helper alone
-   writes (`root_helper/yolo.rs`):
+4. **YOLO mode's record.** A sudoers rule is YOLO mode's record, which the
+   root helper alone writes (`root_helper/yolo.rs`):
    - **The rule:** `--yolo-rule`, `/etc/sudoers.d/90-crowbaros-yolo`, root's
      and `0440`, holds one line, `<account> ALL=(ALL:ALL) NOPASSWD: ALL`
      until the person turns it off, or

@@ -1,4 +1,4 @@
-//! A thread's project folder, watched for the waits on a file (ADR 0052).
+//! A thread's project folder, watched for the waits on a file.
 //!
 //! One `inotify` instance holds every scope Lever watches. A scope is one
 //! folder, alone or with every folder under it, and belongs to one wait.

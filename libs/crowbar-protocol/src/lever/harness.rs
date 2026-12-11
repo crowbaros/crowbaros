@@ -47,9 +47,9 @@ pub fn steer_offset(whole: &str, from: usize, at: usize) -> usize {
 /// harness instances and what a new thread starts with.
 pub const SETTINGS_FILE_NAME: &str = "lever.json";
 
-/// Fixed instance ID for the built-in OpenCode harness (ADR 0062).
+/// Fixed instance ID for the built-in OpenCode harness.
 pub const OPENCODE_INSTANCE_ID: &str = "opencode";
-/// Fixed instance ID for the built-in Claude Code harness (ADR 0062).
+/// Fixed instance ID for the built-in Claude Code harness.
 pub const CLAUDE_CODE_INSTANCE_ID: &str = "claude-code";
 
 /// The program an OpenCode instance starts unless the person names another:
@@ -68,7 +68,7 @@ pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 /// another: where the `claude-code` recipe links it, under the person's home.
 pub const DEFAULT_CLAUDE_CODE_PROGRAM: &str = "~/.local/bin/claude";
 
-/// Built-in and custom harness kinds Lever recognizes (ADR 0062).
+/// Built-in and custom harness kinds Lever recognizes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HarnessKind {
@@ -202,7 +202,7 @@ impl HarnessKind {
     }
 }
 
-/// Readiness state of a configured harness instance (ADR 0062).
+/// Readiness state of a configured harness instance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum InstanceState {
@@ -275,7 +275,7 @@ impl InstanceModelsConfig {
 }
 
 /// One configured harness instance as stored in `~/.config/crowbaros/lever.json`
-/// and exchanged over Lever's wire protocol (ADR 0062).
+/// and exchanged over Lever's wire protocol.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessInstanceConfig {
     pub id: String,
@@ -293,7 +293,7 @@ pub struct HarnessInstanceConfig {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
     /// Names of environment variables whose values live in the keyring rather
-    /// than the settings file (ADR 0062).
+    /// than the settings file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sensitive_env: Vec<String>,
     /// Whether OpenCode's free hosted Models are enabled for this instance.
@@ -493,7 +493,7 @@ impl NewThreadStart {
 }
 
 /// Last harness instance, Model, and effort picked by the person, persisted by
-/// Lever across restarts (ADR 0062).
+/// Lever across restarts.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastPick {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -510,7 +510,7 @@ impl LastPick {
     }
 }
 
-/// The harness instance and Model that write a thread's title (ADR 0065).
+/// The harness instance and Model that write a thread's title.
 /// With no instance, the thread's own harness writes it; with no Model, that
 /// harness's small Model where Lever knows one, and the thread's otherwise.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

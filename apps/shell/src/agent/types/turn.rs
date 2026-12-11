@@ -394,8 +394,7 @@ pub(crate) struct Turn {
     /// as OpenCode does when a subagent reports back.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) from_harness: bool,
-    /// A wait the thread set started this turn, with a message Lever wrote
-    /// (ADR 0052): it is not the person's.
+    /// A wait the thread set started this turn, with a message Lever wrote: it is not the person's.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) from_wait: bool,
     /// Messages the person sent while the turn worked, which the harness

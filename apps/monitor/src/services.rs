@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Base's services for Monitor's Services & Storage view, through the OS
-//! actions (ADR 0049): Monitor reads them with `services list`, and starts,
+//! actions: Monitor reads them with `services list`, and starts,
 //! stops, and restarts one with the same actions the person runs at a
 //! terminal and the Agent calls. A change goes to Base's root helper and
 //! waits for the person's yes at Fulcrum's ask; Monitor opens no terminal and

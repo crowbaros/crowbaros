@@ -1,7 +1,6 @@
 # The unlock authority's channel's contract
 
-Where an unlock authority listens, only its word unlocks the desktop
-([ADR 0032](../../../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)).
+Where an unlock authority listens, only its word unlocks the desktop.
 The unlock helper, `crowbar-unlock`, connects to the socket `--unlock-socket`
 names, both ends state the version ([`frames/`](../frames/README.md)), and
 then each message is one frame. These files are every message of that

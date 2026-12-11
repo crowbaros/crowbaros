@@ -1,7 +1,7 @@
 //! The data device: `wl_data_device_manager`, its sources, each seat's data
 //! device, and the offers it makes.
 //!
-//! Every client is offered it (ADR 0032). Copy, paste, and drag and drop
+//! Every client is offered it. Copy, paste, and drag and drop
 //! work between the shell and every app, as on any desktop: there is one
 //! selection, offered to the client that holds the keyboard, as it gains it
 //! and when the selection changes. A drag can drop on any client. The

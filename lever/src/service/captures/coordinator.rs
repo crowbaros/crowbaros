@@ -49,7 +49,7 @@ pub(super) enum PendingCaptureKind {
         pre_attached: AttachedSharePayload,
         visual_shares: Vec<SendShare>,
         /// The person sent it, not a thread: once it goes with its capture,
-        /// it lifts the hold a Stop put on the thread's waits (ADR 0058).
+        /// it lifts the hold a Stop put on the thread's waits.
         lifts_hold: bool,
     },
 }

@@ -166,7 +166,7 @@ impl ResolvedAct {
     }
 
     /// The act as its ask shows it: the title that names it, the sentence
-    /// that says what it does, and its rows, in the words of ADR 0074.
+    /// that says what it does, and its rows.
     pub(super) fn words(&self) -> ActWords {
         let command = || {
             let (program, args) = self.command_spec().unwrap_or_default();

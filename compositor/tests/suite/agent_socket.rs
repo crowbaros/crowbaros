@@ -1,4 +1,4 @@
-//! Lever's Wayland connection (`--agent-wayland-socket`, ADR 0047 / #540):
+//! Lever's Wayland connection (`--agent-wayland-socket`, #540):
 //! person's UID alone, a new connection replacing the old one, desktop context
 //! (`crowbar_agent_context_v1`), Share grants, descriptor clipboard reads,
 //! and native captures.

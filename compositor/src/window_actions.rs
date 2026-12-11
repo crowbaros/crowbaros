@@ -1,5 +1,4 @@
-//! The actions on windows and workspaces, for a caller that is not the shell
-//! (CrowbarOS ADR 0049, ADR 0057).
+//! The actions on windows and workspaces, for a caller that is not the shell.
 //!
 //! `crowbar_windows_v1` is offered on each thread's Wayland socket, where a
 //! call is that thread's, and on the person's actions socket, where a call is

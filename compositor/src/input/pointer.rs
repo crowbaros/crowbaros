@@ -51,7 +51,7 @@ impl State {
     }
 
     /// Like [`State::pointer_button`], tagging whether the button came from a
-    /// real human pointer or synthetic Agent input (ADR 0044).
+    /// real human pointer or synthetic Agent input.
     pub fn pointer_button_from(&mut self, source: InputSource, button: u32, pressed: bool, time: u32) {
         if source == InputSource::Human {
             self.input_seen();

@@ -642,7 +642,7 @@ pub(crate) struct ActiveWindowUse {
 }
 
 /// One window or display currently watched by an open capture stream in Fulcrum
-/// (`shares_changed` / `list_shares` `active_streams`, ADR 0047).
+/// (`shares_changed` / `list_shares` `active_streams`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ActiveCaptureStream {
     pub(crate) thread: String,
@@ -664,7 +664,7 @@ pub(crate) struct SharesSnapshot {
 }
 
 /// YOLO mode and the threads that hold a root allowance, as Fulcrum holds
-/// them (`root`, ADR 0054 and ADR 0073).
+/// them (`root`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RootState {
     pub(crate) yolo: bool,
@@ -676,8 +676,7 @@ pub(crate) struct RootState {
     pub(crate) allowances: Vec<String>,
 }
 
-/// How long YOLO mode stays on, as the person picks it when they turn it on
-/// (ADR 0073). Each is written on the control channel as
+/// How long YOLO mode stays on, as the person picks it when they turn it on. Each is written on the control channel as
 /// [`YoloDuration::as_str`] gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(crate) enum YoloDuration {
@@ -1038,8 +1037,8 @@ pub(super) fn deliver_compositor_event(events: Option<&Sender<Event>>, incoming:
 }
 
 /// What an event of the compositor's is to the shell: `launcher` opens or
-/// closes the launcher, as Super tapped alone asks (ADR 0032); `summon` is
-/// the summon gesture, for the Agent's surface (ADR 0035); and `snapshot`
+/// closes the launcher, as Super tapped alone asks; `summon` is
+/// the summon gesture, for the Agent's surface; and `snapshot`
 /// says what the windows and workspaces are now, so the bar shows a change
 /// at once. None for an event the shell does not know, or cannot read.
 #[cfg(test)]

@@ -73,7 +73,7 @@ fn format_window(window: &DesktopWindow) -> String {
 
 /// A window as the Agent sees it from `thread`: with a note when a thread's
 /// program opened it. A window `thread` opened is its own to see and use with
-/// no share, wherever it is (ADR 0046).
+/// no share, wherever it is.
 fn format_window_for(window: &DesktopWindow, thread: Option<&str>) -> String {
     let base = format_window(window);
     match window.thread.as_deref() {
@@ -656,7 +656,7 @@ pub(crate) fn format_capture_summary(meta: CaptureMeta<'_>) -> String {
 }
 
 /// Formats a plain statement that a shared window or display has not changed
-/// since this thread's last capture of it, so no image was sent (ADR 0047, #538).
+/// since this thread's last capture of it, so no image was sent (#538).
 pub(crate) fn format_unchanged_capture(kind: &str, target: &str, app_id: Option<&str>, title: Option<&str>) -> String {
     if share_kind_is_of_display(kind) {
         let name = escape_fence_label(target);

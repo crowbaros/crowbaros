@@ -1,6 +1,6 @@
 //! xdg-foreign: one client names its window to another, so that the other
 //! can make a dialog that window's child, as a portal's file picker does for
-//! the app that asked for it (CrowbarOS ADR 0041).
+//! the app that asked for it.
 //!
 //! A client exports one of its toplevels with `zxdg_exporter_v2` and is sent
 //! a handle: random bytes, written out, that no other client can guess. It
@@ -14,7 +14,7 @@
 //! nothing: its import is told it is destroyed, and the parent it gave is
 //! taken back. Nothing one client does here ends another. Each client may
 //! hold [`crate::limits::CLIENT_EXPORTS`] exports. The table offers both
-//! globals to every client (ADR 0032).
+//! globals to every client.
 
 use std::borrow::Cow;
 

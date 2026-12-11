@@ -296,8 +296,8 @@ impl Service {
     }
 
     /// Records a wait that Lever has parked as an act that works, so the
-    /// thread's record shows what it waits for until the wait ends
-    /// (ADR 0052). Returns the act's call ID for [`Self::record_wait_ended`].
+    /// thread's record shows what it waits for until the wait ends. Returns the act's call ID for
+    /// [`Self::record_wait_ended`].
     pub(super) fn record_wait_in_progress(
         &mut self,
         thread_id: &str,

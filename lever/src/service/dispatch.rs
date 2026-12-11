@@ -239,7 +239,7 @@ impl Service {
                     pre_saved_documents: Vec::new(),
                 };
                 let outcome = self.send_message(peer_id, is_person, &request, false, log);
-                // Only user-initiated sends lift a Stop wait hold; thread-originated sends do not (ADR 0058).
+                // Only user-initiated sends lift a Stop wait hold; thread-originated sends do not.
                 if self.request_from_thread() {
                     outcome
                 } else {

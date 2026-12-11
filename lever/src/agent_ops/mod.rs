@@ -1,6 +1,6 @@
 //! Thread-socket Wayland client for `crowbar_agent_ops_v1` (input ops and
 //! raw-descriptor clipboard / primary selection reads) and clipboard PNG
-//! validation/bounding inside Lever (CrowbarOS #540, ADR 0047).
+//! validation/bounding inside Lever (CrowbarOS #540).
 
 mod clipboard;
 mod input;

@@ -1,5 +1,5 @@
 //! Waits on a service, a notification, or a file in the thread's project,
-//! against `crowbar-stub-harness` (ADR 0052, #591).
+//! against `crowbar-stub-harness` (#591).
 //!
 //! None of these needs the session bus, the notification service, or a
 //! running service: Base's service report is a file the test writes, the

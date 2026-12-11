@@ -1,8 +1,7 @@
 # Lever
 
 Lever (`crowbar-lever`) is the CrowbarOS service that drives the person's
-harnesses and keeps the record of every thread
-([ADR 0036](../docs/adr/0036-lever-drives-the-harnesses-a-person-has-and-crowbaros-builds-none.md)).
+harnesses and keeps the record of every thread.
 One runs on each machine from boot as the person's account, in the launcher's
 environment for apps, supervised by runit (`crowbar-lever`).
 
@@ -11,8 +10,7 @@ Lever listens on its surface and person sockets, verifies peer identity with
 harness's standard input and output using its own JSON-RPC 2.0 loop and the
 pinned `agent-client-protocol-schema` crate (`=1.22.0`), keeps every thread in
 its private SQLite database, and runs each active thread on a harness process
-and Linux control group (`threads/<thread_id>`) of its own
-([ADR 0050](../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md)).
+and Linux control group (`threads/<thread_id>`) of its own.
 Lever starts a thread's harness on demand when that thread needs it and stops it
 after 2 minutes (`--idle-timeout-ms`, default `120000`) with no work running
 and no request waiting on that thread. A short-lived harness process answers
@@ -95,7 +93,7 @@ On Base:
 - `--surface-socket` is `/run/crowbar-lever/surface`, for `crowbar-shell`'s UID
 - `--person-socket` is `/run/user/1003/crowbar-lever/person`, for the person's UID
 - `--settings` defaults to `$HOME/.config/crowbaros/lever.json` (mode `0600`)
-- `--fulcrum-wayland-socket` is `/run/crowbar-trusted/agent/wayland`, Fulcrum's Wayland manager socket (`crowbar_agent_manager_v1` and `crowbar_agent_context_v1`, ADR 0047) where Lever receives live desktop context, creates one dedicated Wayland socket per active thread, sets `WAYLAND_DISPLAY` on that thread's harness process, sends per-thread input ops and descriptor-streamed clipboard/selection reads (`crowbar_agent_ops_v1`) and captures (`ext_image_copy_capture_manager_v1`), and cleans up thread sockets and Shares on turn end, archive, delete, or exit
+- `--fulcrum-wayland-socket` is `/run/crowbar-trusted/agent/wayland`, Fulcrum's Wayland manager socket (`crowbar_agent_manager_v1` and `crowbar_agent_context_v1`) where Lever receives live desktop context, creates one dedicated Wayland socket per active thread, sets `WAYLAND_DISPLAY` on that thread's harness process, sends per-thread input ops and descriptor-streamed clipboard/selection reads (`crowbar_agent_ops_v1`) and captures (`ext_image_copy_capture_manager_v1`), and cleans up thread sockets and Shares on turn end, archive, delete, or exit
 - `--cgroup-dir` is `/sys/fs/cgroup/crowbar-lever`, delegated to the person by `base/desktop/lever-run` (with Lever itself placed in `/sys/fs/cgroup/crowbar-lever/lever` and each thread's harness spawned in `/sys/fs/cgroup/crowbar-lever/threads/<thread_id>`)
 - `--services-report` is `/run/crowbar-monitor/services`, Base's service
   report, which `crowbar-monitor-status` writes from `sv status` every five
@@ -103,8 +101,7 @@ On Base:
   service. Without it, such a wait is refused.
 - `--thread-files` is `$HOME/.local/state/crowbaros/threads`, where a
   thread's own files are kept, one directory a thread named by its ID. Base's
-  Chromium wrapper keeps a thread's Chromium profile there
-  ([ADR 0061](../docs/adr/0061-a-threads-chromium-has-a-profile-of-its-own-kept-until-the-thread-is-deleted.md)).
+  Chromium wrapper keeps a thread's Chromium profile there.
   Deleting a thread removes `<thread-files>/<thread>`, after the thread's
   processes have ended; archiving keeps it. Without the option, Lever removes
   nothing there.
@@ -113,7 +110,7 @@ On Base:
 
 Lever reads its harness instances and new-thread start settings from
 `~/.config/crowbaros/lever.json` (or `--settings <path>`) and watches the file
-with `inotify` ([ADR 0062](../docs/adr/0062-the-person-sets-up-their-harnesses-in-lever-settings-and-may-have-several-of-one.md)).
+with `inotify`.
 Harness instances are never passed on Lever's command line.
 
 - **Fresh-install defaults.** When the settings file does not exist, Lever
@@ -125,8 +122,7 @@ Harness instances are never passed on Lever's command line.
 - **Kinds.** Lever runs `opencode` (OpenCode over ACP with its
   config/discovery extensions, in [`src/opencode/`](src/opencode/mod.rs)),
   `claude-code` (Claude Code over its native `stream-json` stdio protocol in
-  [`src/claude/`](src/claude/mod.rs),
-  [ADR 0064](../docs/adr/0064-lever-drives-claude-code-through-the-json-it-speaks.md)),
+  [`src/claude/`](src/claude/mod.rs)),
   and `acp` (any generic ACP v1 command, in [`src/acp/`](src/acp/mod.rs)).
   Each adapter owns a `HARNESS_SPEC` (`HarnessKindSpec` in
   [`src/harness.rs`](src/harness.rs)) describing its defaults, sign-in and
@@ -247,8 +243,7 @@ not move or end its processes.
 
 ### Thread control group contract
 
-Lever and the root helper ([ADR 0050](../docs/adr/0050-a-thread-has-a-harness-process-and-a-process-group-of-its-own.md),
-[ADR 0054](../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md))
+Lever and the root helper
 share one pinned control group layout in [`libs/crowbar-ipc`](../libs/crowbar-ipc/src/cgroup.rs):
 
 - **Delegated subtree on Base**: `/sys/fs/cgroup/crowbar-lever` (cgroup v2
@@ -318,7 +313,7 @@ has no desktop context; it does not reuse an old snapshot.
 ### The Agent's workspace
 
 A window that a program a thread runs opens on that thread's Wayland socket is
-the thread's (ADR 0046). Fulcrum opens it in the thread's Agent's workspace and
+the thread's. Fulcrum opens it in the thread's Agent's workspace and
 names the thread with it in the desktop context: `workspace` is 0 while it is
 there, and keeps its thread when the person moves it to one of their own
 workspaces. The thread captures, lists, and drives it with no share, and goes on
@@ -340,8 +335,7 @@ code of its own for this: the tool and its description come from
 ### Shipped OS skills
 
 Lever keeps symlinks from `/usr/share/crowbaros/skills/*` synchronized into the
-person's shared `~/.agents/skills/` directory (used until the Agent's home from
-[ADR 0036](../docs/adr/0036-lever-drives-the-harnesses-a-person-has-and-crowbaros-builds-none.md)
+person's shared `~/.agents/skills/` directory (used until the Agent's home
 exists) and into each active or existing OpenCode and Claude Code harness
 instance's `skills/` directory (following the same `OPENCODE_CONFIG_DIR` /
 `CLAUDE_CONFIG_DIR` / `config_dir` precedence as harness launch, and creating
@@ -535,7 +529,7 @@ ACP today:
   without disturbing other threads. When the harness changes a session's mode
   itself while a turn's prompt runs, or between turns, the thread takes the new
   mode (OpenCode leaving Plan goes to `build` / Full access).
-- **Claude Code (`claude-code` over `stream-json` stdio, ADR 0064).**
+- **Claude Code (`claude-code` over `stream-json` stdio).**
   Empirically checked against `claude` `2.1.337`, `anthropics/claude-agent-sdk-python`
   (`6a1d71ee3c28fb5d01bd4a8fe5e6fdcf41ba4981`), and `anthropics/claude-code`
   `CHANGELOG.md` on 2026-12-05 (`MIN_CLAUDE_CODE_VERSION = (2, 1, 285)` for
@@ -606,7 +600,7 @@ ACP today:
   (`OPENCODE_MCP_TIMEOUT_MS`, so paced input and share-card waits do not hit
   OpenCode's short default MCP timeout), omitting duplicate ACP `mcpServers`
   entries that would drop those settings; this keeps `CROWBAR_MCP_AUTH` within
-  the same user-account trust boundary described in ADR 0046. To work across both
+  the same user-account trust boundary. To work across both
   per-session ACP harnesses and harnesses that share one MCP server per working
   directory (OpenCode), Lever resolves the calling thread first from the harness's `_meta` session ID hint
   when present (refusing unknown sessions) and otherwise from
@@ -628,7 +622,7 @@ ACP today:
   the thread's Wayland socket via `ext-image-copy-capture-v1`,
   `ext-image-capture-source-v1`, and `ext-foreign-toplevel-list-v1` using
   `fulcrum-wire` on a dedicated capture worker thread off Lever's poll loop
-  (ADR 0047: cropping `zoom` at native resolution, scaling to at most 1920px on
+  (cropping `zoom` at native resolution, scaling to at most 1920px on
   the longest edge, excluding the Agent's surface, mark overlay, ask cards,
   capture outline, Agent's pointer, and—in display captures—the wallpaper in
   favour of the flat canvas colour; encoding lossless PNG with no alpha channel
@@ -660,9 +654,9 @@ ACP today:
   `scroll(id, x, y, dx?, dy?, wait_ms?, capture?)`,
   `type(id, text, wait_ms?, capture?)`,
   `key(id, key, wait_ms?, capture?)`, and
-  unified `wait(on?, id?, app_id?, title?, pid?, command?, service?, app?, path?, timeout_ms?, wait_ms?, capture?)` (ADR 0046, ADR 0052).
+  unified `wait(on?, id?, app_id?, title?, pid?, command?, service?, app?, path?, timeout_ms?, wait_ms?, capture?)`.
   **Why one `wait` tool does both:** waiting for a shared window to draw is one
-  of the events a thread waits on in ADR 0052, so keeping one in-turn `wait`
+  of the events a thread waits on, so keeping one in-turn `wait`
   tool avoids two overlapping wait verbs for Models to choose between and keeps
   every existing `wait(id, wait_ms?, capture?)` call working unchanged as a
   shorthand for `on: "window_drawn"`. For general in-turn waits, `on` names
@@ -683,7 +677,7 @@ ACP today:
     `crowbar_agent_ops_v1.wait` up to 5 s (cancelling immediately on Stop) and
     supports inline `capture: true`.
   - `process_exited` waits for a non-harness process in the calling thread's
-    own control group (ADR 0050 — authoritative when control groups are active,
+    own control group (authoritative when control groups are active,
     consulting POSIX process groups only for recorded fallback launches),
     optionally filtered by `pid` or `command`, using subreaper `waitpid`
     harvesting (for detached descendants) and non-blocking Linux `pidfd`s
@@ -809,7 +803,7 @@ ACP today:
   after the card was withdrawn gets `no-request`, and the shell revokes the
   share it gave Fulcrum for that answer. Main-thread `desktop_context()`
   calls update Lever's per-session last-seen desktop context so the next turn
-  does not repeat what the harness just read (ADR 0044); live subagent calls
+  does not repeat what the harness just read; live subagent calls
   succeed without altering the parent session's ambient baseline. In Ask first, the harness asks the person before calling
   `make_project` or `set_wait` (respecting any explicit rule for
   `crowbar_make_project` or `crowbar_set_wait` in the person's OpenCode
@@ -827,8 +821,7 @@ ACP today:
   all run without a harness permission prompt (while Fulcrum still enforces
   thread Shares). Alongside those built-in tools, Lever reads `crowbar describe`
   at startup and watches the `crowbar` binary with `inotify` for changes
-  ([ADR 0049](../docs/adr/0049-every-act-has-a-name-and-the-person-and-the-agent-call-the-same-one.md),
-  [`libs/crowbar-actions`](../libs/crowbar-actions/README.md)), exposing each OS
+  ([`libs/crowbar-actions`](../libs/crowbar-actions/README.md)), exposing each OS
   action `<thing> <act>` as `<thing>_<act>` on the same `crowbar` MCP server and
   running it via `crowbar <thing> <act> --json --input -` from Lever's service
   process (run synchronously with a 10 s timeout, for fast actions). An
@@ -837,7 +830,7 @@ ACP today:
   root, below. Because Lever's own service process runs
   in `<cgroup-dir>/lever` rather than inside a thread's control group, Lever
   passes the calling thread's ID to every `crowbar` tool invocation in two ways
-  so the root helper ([ADR 0054](../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md))
+  so the root helper
   always attributes the act to that thread (and never mistakes it for the
   person's own program): Lever sets `CROWBAR_THREAD_ID=<thread_id>` in the
   child's environment (for subagent calls, the owning thread's ID) and places
@@ -850,8 +843,7 @@ ACP today:
   thread's call, Lever also sets `WAYLAND_DISPLAY` to that thread's own
   Fulcrum Wayland socket (made then if the thread has none yet), so an action
   that reaches Fulcrum, such as `windows list`, `workspaces show`,
-  `windows move`, `windows focus`, `windows close`, and `apps start`
-  ([ADR 0057](../docs/adr/0057-arranging-the-persons-windows-needs-no-share-and-never-moves-the-keyboard-while-they-type.md)),
+  `windows move`, `windows focus`, `windows close`, and `apps start`,
   does so as that thread, with no code of its own in Lever. It removes Lever's
   own `WAYLAND_DISPLAY` from `crowbar describe` and from a call for which no
   socket could be made; `crowbar` then reports such an action `unavailable`
@@ -864,13 +856,12 @@ ACP today:
   `<cgroup-dir>/threads` is absent (see
   [`libs/crowbar-actions/README.md`](../libs/crowbar-actions/README.md)). Read-only actions (`mutates: false`) and
   root-gated actions (`needs_root: true`, both read-only and mutating — gated
-  by Fulcrum's ask via the root helper per ADR 0054 so the harness does not
+  by Fulcrum's ask via the root helper so the harness does not
   double-prompt) are allowed by default in Ask first (and its General subagent)
   unless the person's own OpenCode rules override them, while non-root
   mutating actions (`mutates: true`, `needs_root: false`) remain `ask` in Ask
   first.
-- **A thread's acts as root** ([ADR 0054](../docs/adr/0054-the-root-helper-acts-on-fulcrums-word-and-fulcrum-draws-every-ask.md),
-  `src/service/root_asks.rs`): an action that changes the system as root,
+- **A thread's acts as root** (`src/service/root_asks.rs`): an action that changes the system as root,
   `run_as_root` (`{"argv":[...],"cwd":"/"}`: one explicit command, never a
   shell string), and `run_as_root_in_order` (`{"acts":[...]}`: commands and
   actions such as `{"action":"software install","args":{...}}` behind one
@@ -945,9 +936,7 @@ ACP today:
   current turn (and any outliving subagents or waiting requests on that
   session) finishes on the old session and Lever detaches that session once all
   of its work settles so the next turn opens in the project folder.
-- **A wait that outlasts its turn, and a schedule**
-  ([ADR 0052](../docs/adr/0052-a-thread-waits-on-what-happens-on-the-machine.md),
-  [ADR 0058](../docs/adr/0058-a-stop-holds-every-wait-until-the-persons-next-message-and-the-waits-are-kept.md)).
+- **A wait that outlasts its turn, and a schedule.**
   The `set_wait` tool sets one. When its event comes, the thread's next turn
   starts with a message Lever writes: what the wait waited on, the event as
   the in-turn `wait` tool returns it, and whether the wait goes on. The turn
@@ -1152,7 +1141,7 @@ ACP today:
     terminal as well; either way Lever remembers its harness session ID and its
     subagents', so a listing taken before the delete does not bring it back.
   - **Same session in a terminal and in the Agent's surface.** What the person
-    sees in the Agent's surface is Lever's record (ADR 0036), read from the
+    sees in the Agent's surface is Lever's record, read from the
     harness once, when the thread is first opened. What follows from that:
     - A session opened while its first terminal turn still works is recorded
       as far as the harness had written it; the rest of that turn, and turns
@@ -1168,8 +1157,8 @@ ACP today:
 
 ### The tree of a window's controls
 
-ADR 0047 has Fulcrum hold a tree for each window the Agent may see, and has
-Lever bridge the trees of GTK, Qt, and Chromium windows in from the
+Fulcrum holds a tree for each window the Agent may see, and
+Lever bridges the trees of GTK, Qt, and Chromium windows in from the
 accessibility bus that Base keeps beside the session bus (#530).
 
 - **The bridge** (`src/tree/`). Lever binds `crowbar_agent_tree_bridge_v1` on
@@ -1215,8 +1204,7 @@ accessibility bus that Base keeps beside the session bus (#530).
   for every app. Chromium joins the bus with `ACCESSIBILITY_ENABLED`, which
   Base sets too, and gives its window and nothing inside it unless it is
   started with `--force-renderer-accessibility`, which then gives its own
-  controls and every page's. The person's own Chromium is not started with it
-  (ADR 0047), so the Agent uses captures there. GPUI wakes once Base's launcher
+  controls and every page's. The person's own Chromium is not started with it, so the Agent uses captures there. GPUI wakes once Base's launcher
   sets `org.a11y.Status.IsEnabled` on the session bus and publishes AccessKit
   nodes in device pixels, which the bridge unscales back into logical window
   coordinates.
@@ -1628,8 +1616,7 @@ take the refusal to be about the open one.
 #### `rename`, `regenerate-title`, `mark-unread`, `seen`, and `transcript`
 
 A thread's title is the first line of its first message until its harness, a
-Model, or the person gives it another
-([ADR 0065](../docs/adr/0065-a-model-writes-a-threads-title-in-a-run-of-levers-own.md)).
+Model, or the person gives it another.
 The harness's own title for its session never replaces one a Model or the
 person wrote.
 
@@ -1936,7 +1923,7 @@ Reply:
 
 Errors: `no-thread`, `invalid-request`.
 
-For global stop (from the mark's Stop control or `Super+Escape`, ADR 0046),
+For global stop (from the mark's Stop control or `Super+Escape`),
 `{"op":"stop-all"}` interrupts every thread currently working, waiting on a
 request or Share card, queued to drain, or with pending steers across the
 service, without revoking any active Fulcrum Shares or Allowances, holds every

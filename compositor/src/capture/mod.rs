@@ -1,5 +1,5 @@
 //! Share-filtered foreign toplevel listing and image copy capture on a
-//! thread's Wayland socket (ADR 0047).
+//! thread's Wayland socket.
 //!
 //! Offered only on a thread's socket (`Identity::Thread`), never on the
 //! shell's socket or the person's apps' socket:

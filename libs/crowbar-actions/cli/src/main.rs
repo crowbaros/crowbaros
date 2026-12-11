@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The `crowbar` command: thin CLI face on `crowbar-actions` (ADR 0049).
+//! The `crowbar` command: thin CLI face on `crowbar-actions`.
 
 mod cli_flags;
 mod cli_help;
@@ -289,7 +289,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    // Off the desktop, CLI acts as root prompt for the user's password on the terminal (ADR 0054).
+    // Off the desktop, CLI acts as root prompt for the user's password on the terminal.
     root_helper::set_password_source(Box::new(terminal::TerminalPasswordSource));
     let result = run(&args);
     // Re-raise any signal caught during the password prompt now that the terminal is restored.

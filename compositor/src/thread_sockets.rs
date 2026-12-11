@@ -1,4 +1,4 @@
-//! Per-thread Wayland sockets managed by Lever (`crowbar_agent_v1`, ADR 0047).
+//! Per-thread Wayland sockets managed by Lever (`crowbar_agent_v1`).
 //!
 //! Lever connects to Fulcrum's `--agent-wayland-socket` as [`Identity::Lever`]
 //! (checked against `--apps-uid`), binds `crowbar_agent_manager_v1`, and asks

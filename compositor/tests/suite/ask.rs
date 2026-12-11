@@ -1,4 +1,4 @@
-//! Fulcrum's self-rendered asks and root-helper socket (ADR 0054, ADR 0055).
+//! Fulcrum's self-rendered asks and root-helper socket.
 
 use crate::common;
 

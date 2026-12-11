@@ -3,9 +3,9 @@
 //! - [`event_loop`] waits on `epoll` on one thread.
 //! - [`identity`] says who a client is: the shell or an app. The compositor
 //!   decides it when the connection is made and never takes it from the
-//!   client (ADR 0032).
+//!   client.
 //! - [`policy`] is the one table that says which client is offered which
-//!   global (ADR 0032).
+//!   global.
 //! - [`connections`] is every way a client can connect: the shell's socket
 //!   and the apps' socket, each for one user ID.
 //!

@@ -1,4 +1,4 @@
-//! The layout of displays (ADR 0020): each monitor's mode, place, and
+//! The layout of displays: each monitor's mode, place, and
 //! scale, kept by the monitor's identity (see `edid.rs`), so that a monitor
 //! keeps them on any port and after a restart.
 //!

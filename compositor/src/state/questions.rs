@@ -98,7 +98,7 @@ impl State {
     }
 
     /// What the capture streams that are open watch, each of which keeps
-    /// its outline for as long as its stream is open (ADR 0047).
+    /// its outline for as long as its stream is open.
     pub(crate) fn open_capture_stream_targets(&self) -> Vec<CaptureOutlineTarget> {
         if self.locked() {
             return Vec::new();

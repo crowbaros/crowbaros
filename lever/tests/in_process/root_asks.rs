@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! A thread's acts as root (ADR 0054, #566): Lever sends them to the root
+//! A thread's acts as root (#566): Lever sends them to the root
 //! helper tagged with the thread, waits within the turn for the person's
 //! answer, parks them past that, sends them again after its restart, and
 //! withdraws them on a Stop.

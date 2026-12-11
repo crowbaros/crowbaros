@@ -1,4 +1,4 @@
-//! The person's secret store (ADR 0041): gnome-keyring's login keyring, on
+//! The person's secret store: gnome-keyring's login keyring, on
 //! their session bus, which the unlock helper unlocks with the password the
 //! person types at the lock screen, so they meet no second prompt.
 //!

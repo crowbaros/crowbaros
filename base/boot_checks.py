@@ -19,7 +19,7 @@ def root_fills_disk(out):
     return disk > image_sectors and disk - start - size <= 4096 and 0 <= size * 512 - filesystem < 4096
 
 
-# Commands formerly covered by NOPASSWD rules; verified to require a password (ADR 0054, #567).
+# Commands formerly covered by NOPASSWD rules; verified to require a password (#567).
 POWER_COMMANDS = ("/usr/bin/reboot", "/usr/bin/poweroff", "/usr/bin/zzz")
 
 
@@ -285,7 +285,7 @@ def lever_is_small(out):
 def lever_cgroup_ready(out):
     """Whether Lever runs in its delegated control group leaf and owns the
     control group root, interface files, leaf, and `threads/` directory with
-    `cpu`, `memory`, and `pids` delegated (ADR 0050)."""
+    `cpu`, `memory`, and `pids` delegated."""
     lines = labelled(out)
     required_controllers = {"cpu", "memory", "pids"}
     root_ctrls = set((only(lines, "root-controllers") or "").split())
@@ -779,7 +779,7 @@ def notification_service_follows_the_bus(out):
             and stopped.isdigit() and int(stopped) >= 1)
 
 
-# Retired Node.js/Harness artifacts (ADR 0036); /usr/local/bin/crowbar-agent is now Lever's Rust CLI.
+# Retired Node.js/Harness artifacts; /usr/local/bin/crowbar-agent is now Lever's Rust CLI.
 RETIRED_AGENT_PATHS = (
     "/usr/local/lib/crowbar-agent",
     "/usr/share/licenses/crowbar-agent",
@@ -1590,7 +1590,7 @@ CHECKS = [
      "sleep 0.2; done; "
      "grep -rhs \"$m-\" /var/log/socklog | sed 's/.*crowbar-check-[0-9]*-//' | sort -u",
      lambda out: {"service", "kernel"} <= set(out.split())),
-    # sudo -n -l tests whether a command would run without a password without executing power commands (ADR 0054).
+    # sudo -n -l tests whether a command would run without a password without executing power commands.
     ("the person's sudo takes their password, for power too",
      "echo \"groups $(id -nG)\"; echo \"reboot $(command -v reboot)\"; "
      "echo \"poweroff $(command -v poweroff)\"; sudo -k; "
@@ -1626,7 +1626,7 @@ CHECKS = [
      f"([{STAYED_UP}-9]|[0-9]{{2,}})s' || [ \"$e\" != {SHELL_PROGRAM} ] || break; "
      "sleep 0.2; done; echo \"$o\"; echo \"shell $e\"",
      lambda out: desktop_services_stay_up(out)),
-    # Live IPC check between unlock helper and compositor (ADR 0035); safe because the desktop starts locked.
+    # Live IPC check between unlock helper and compositor; safe because the desktop starts locked.
     ("the compositor answers the unlock helper's lock",
      "/usr/local/bin/crowbar-unlock lock; echo \"exit $?\"",
      lambda out: out.strip() == "exit 0"),
@@ -1747,7 +1747,7 @@ CHECKS = [
     ("crowbar is on PATH and describes its actions",
      "echo \"path $(command -v crowbar)\"; crowbar describe",
      lambda out: crowbar_describes_its_actions(out), "person"),
-    # Intentionally omits CROWBAR_THREAD_ID (ADR 0049, ADR 0050); thread-scoped launches route via Fulcrum and are tested there.
+    # Intentionally omits CROWBAR_THREAD_ID; thread-scoped launches route via Fulcrum and are tested there.
     ("crowbar apps list and start run an app through the launcher outside a thread's control group",
      PERSON_IN_GUEST + LAUNCHER_PERSON_IN_GUEST
      + wait_in_guest(f"[ -S {LAUNCHER_PERSON_SOCKET} ]")

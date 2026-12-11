@@ -55,25 +55,25 @@ pub const TOOL_ZOOM: &str = "zoom";
 pub const TOOL_READ_TERMINAL: &str = "read_terminal";
 /// The Fulcrum-guarded MCP tool that reads the tree of a shared window's controls (#530).
 pub const TOOL_READ_TREE: &str = "read_tree";
-/// The MCP tool that sets a wait that outlasts the turn, or a schedule (ADR 0052).
+/// The MCP tool that sets a wait that outlasts the turn, or a schedule.
 pub const TOOL_SET_WAIT: &str = "set_wait";
 /// The read-only MCP tool that lists the calling thread's waits that outlast their turn.
 pub const TOOL_LIST_WAITS: &str = "list_waits";
 /// The MCP tool that ends one of the calling thread's waits that outlast their turn.
 pub const TOOL_END_WAIT: &str = "end_wait";
 /// The MCP tool that runs one explicit command as root behind the person's
-/// ask over the Agent's surface (ADR 0054).
+/// ask over the Agent's surface.
 pub const TOOL_RUN_AS_ROOT: &str = "run_as_root";
 /// The MCP tool that runs an ordered list of acts as root behind one ask,
-/// stopping at the first that fails (ADR 0054).
+/// stopping at the first that fails.
 pub const TOOL_RUN_AS_ROOT_IN_ORDER: &str = "run_as_root_in_order";
 /// The read-only MCP tool that reads recorded turns of a thread in Lever.
 pub const TOOL_READ_THREAD: &str = "read_thread";
 /// The read-only MCP tool that lists recorded threads in Lever.
 pub const TOOL_LIST_THREADS: &str = "list_threads";
 
-/// The name of the tool Lever makes from the OS action `thing` `act`
-/// (ADR 0049): the two words joined by an underscore, with an underscore for
+/// The name of the tool Lever makes from the OS action `thing` `act`: the two words joined by an
+/// underscore, with an underscore for
 /// each hyphen, so `software` `search` is `software_search`.
 pub fn action_tool_name(thing: &str, act: &str) -> String {
     format!("{}_{}", thing.replace('-', "_"), act.replace('-', "_"))

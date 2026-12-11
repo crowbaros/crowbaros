@@ -1,6 +1,6 @@
 //! Harness instance management: settings file loading/watching, instance
 //! probing, last-pick persistence, and Lever's instance-management wire
-//! operations (ADR 0062).
+//! operations.
 
 mod ops;
 
@@ -254,7 +254,7 @@ pub(super) const SURFACE_SETTINGS_ERROR: &str =
 /// `sensitive_env`, `watch_paths`, `signed_in_as`, `state_detail`,
 /// `settings_path`, and path details in `settings_error`) from an
 /// `InstancesSnapshot` before sending it over the surface (`crowbar-shell`)
-/// socket (ADR 0032 / ADR 0062).
+/// socket.
 pub(crate) fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> InstancesSnapshot {
     snapshot.settings_path = None;
     if snapshot.settings_error.is_some() {
@@ -705,7 +705,7 @@ impl Service {
             self.instances.settings_probe_gen = generation;
         }
 
-        // Mark changed slots stale (stopping idle ones) so in-flight turns are never interrupted (ADR 0062).
+        // Mark changed slots stale (stopping idle ones) so in-flight turns are never interrupted.
         for id in &stale_ids {
             self.mark_instance_slots_stale(id, log);
         }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Shared window-tree audit helpers for CrowbarOS GPUI apps (ADR 0047, #542).
+//! Shared window-tree audit helpers for CrowbarOS GPUI apps (#542).
 //!
 //! Every first-party GPUI app can call [`assert_window_tree`] in a `#[gpui::test]`
 //! to ensure its window publishes an AccessKit tree and every control in that

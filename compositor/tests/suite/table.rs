@@ -1,5 +1,5 @@
 //! The Wayland sockets as a client sees them: which of the compositor's
-//! globals each kind of client is offered (ADR 0032). An app is offered
+//! globals each kind of client is offered. An app is offered
 //! every one but layer shell; the shell is offered them all.
 
 use crate::common;

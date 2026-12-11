@@ -10,8 +10,8 @@ use crowbar_protocol::lever::{
 /// Picks the initial highlighted row when opening the Window/Display Share
 /// popover:
 /// 1. First pending `Requested` target not yet allowed,
-/// 2. `controller.visual_picker_target` (the active window behind the drawer
-///    per ADR 0044, or last selected target),
+/// 2. `controller.visual_picker_target` (the active window behind the drawer,
+///    or last selected target),
 /// 3. First unshared capturable target,
 /// 4. Row `0`.
 pub(crate) fn initial_visual_share_row(controller: &AgentRenderSnapshot, targets: &[VisualShareTarget]) -> usize {

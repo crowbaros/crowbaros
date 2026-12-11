@@ -896,7 +896,7 @@ def _ask_first_and_requests(stub):
 
 def _thread_act_as_root(stub):
     """A thread installs a package behind an ask over the Agent's surface
-    (ADR 0054, #566): the ask never brings the drawer up, the mark shows it
+    (#566): the ask never brings the drawer up, the mark shows it
     waiting, and the person's confirm chord, through QEMU, lets it run."""
     s = stub.session
     s.run('xbps-remove -y tree >/dev/null 2>&1 || true', timeout=60)
@@ -2449,7 +2449,7 @@ def _agent_chromium_tree(stub):
     """8c. A Chromium a thread starts is the thread's, in its Agent's
     workspace, with each page's content in its tree; the person's own
     Chromium runs without the flag before and after; and the thread's
-    profile goes when the thread is deleted (ADR 0047, ADR 0061, #545)."""
+    profile goes when the thread is deleted (#545)."""
     s = stub.session
     flag = '--force-renderer-accessibility'
     profiles = f'{stub.home}/.local/state/crowbaros/threads'

@@ -1,5 +1,5 @@
 //! The pointer's image: the compositor's own, or a client's cursor surface,
-//! which covers no frame (ADR 0020).
+//! which covers no frame.
 
 use crate::common;
 

@@ -9,7 +9,7 @@ The [Fedora workflow](../archive/fedora-workflow/README.md) is archived.
 | [local-vms.md](local-vms.md) | Current Void environments, direct Cargo builds, and remaining integration tasks |
 | [gpu-vulkan.md](gpu-vulkan.md) | Graphics evidence and boundaries for Void qualification |
 | [Void desktop acceptance](void-desktop-smoke-2026-11-15.md) | 37 passing checks for the desktop and Settings, as they were on that date |
-| [Desktop services record](desktop-services-validation-2026-11-29.md) | An Electron desktop app from a vendor on Base, with each failure ADR 0041 recorded now passing: the session bus, the keyring, notifications, the portal's appearance, and an attached picker |
+| [Desktop services record](desktop-services-validation-2026-11-29.md) | An Electron desktop app from a vendor on Base, with each earlier failure now passing: the session bus, the keyring, notifications, the portal's appearance, and an attached picker |
 | [Vendor apps on Base](vendor-apps-on-base-2026-11-30.md) | The three shipped recipes, Codex, Claude Code, and T3 Code, installed, started, listed, and removed in the graphical guest with `crowbar-install`, the command `crowbar vendor-apps` has since replaced; a second run shows Codex starting once its recipe takes Codex's package |
 | [Google Chrome on Base](google-chrome-on-base-2026-11-30.md) | Google Chrome installed from Google's apt repository with `crowbar-install`, the command `crowbar vendor-apps` has since replaced, in the launcher with its icon, started with its user-namespace sandbox, listed, and checked for updates, on real hardware |
 | [Fedora retirement acceptance](fedora-retirement-completion-2026-11-15.md) | Post-retirement desktop/Base checks and preservation audit |
@@ -20,7 +20,7 @@ The [Fedora workflow](../archive/fedora-workflow/README.md) is archived.
 | [Still desktop on the RTX 5060](../research/rtx-5060-still-desktop-2026-11-21.md) | A still desktop, locked and unlocked, drawing one frame a minute on the RTX 5060 machine |
 | [Radeon 610M, after the fixes](../research/radeon-610m-rerun-2026-11-21.md) | The integrated Radeon again on `main` with the fixes: a still desktop, which GPU each app draws on, the monitor unplugged, and locked across suspend |
 | [Lever's footprint](../research/lever-footprint-2026-11-25.md) | Lever's idle memory (4.27 MiB) and start-to-answer time (9 ms warm, 20 ms cold) under runit in the VM, against 50 MiB and 1 second |
-| [The Harness's footprint](../research/harness-footprint-2026-11-22.md) | Historical record of the retired Pi Durable Harness's idle memory and start time under runit in the VM, against ADR 0034's limits (replaced by [ADR 0036](../adr/0036-lever-drives-the-harnesses-a-person-has-and-crowbaros-builds-none.md)) |
+| [The Harness's footprint](../research/harness-footprint-2026-11-22.md) | Historical record of the retired Pi Durable Harness's idle memory and start time under runit in the VM, against the limits set for it then |
 | [NVIDIA/DRM record](../research/compositor-nvidia-2026-11-15.md) | GPUI and compositor on Void hardware, resize, and suspend/resume |
 | [shell validation](shell-validation-2026-11-14.md) | Historical shell behavior checks and captures |
 | [Settings validation](studio-settings-validation-2026-11-14.md) | Historical persistence, input, and visual checks |

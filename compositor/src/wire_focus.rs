@@ -2,8 +2,8 @@
 //! the person, or a thread's Agent.
 //!
 //! A client hears `enter` and `leave` for one of them at a time. The seat
-//! gives a client the person's, and the Agent's input gives it a thread's
-//! (ADR 0046); each asks here, so neither sends a client an `enter` the
+//! gives a client the person's, and the Agent's input gives it a thread's; each asks here, so
+//! neither sends a client an `enter` the
 //! other has not left.
 
 use std::sync::Arc;

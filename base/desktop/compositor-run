@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 exec 2>&1
-# Socket dirs enforce group access alongside SO_PEERCRED (ADR 0032, ADR 0057); compositor forwards Ctrl+Alt+Del while holding the seat.
+# Socket dirs enforce group access alongside SO_PEERCRED; compositor forwards Ctrl+Alt+Del while holding the seat.
 install -d -m 0755 /run/crowbar-trusted
 install -d -o crowbar-compositor -g crowbar-shell -m 2750 /run/crowbar-trusted/compositor
 PERSON_UID=1003

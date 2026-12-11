@@ -43,11 +43,11 @@ pub enum Token {
     AuthorityListener,
     /// A bounded text selection read for the shell.
     Clipboard,
-    /// A per-thread Wayland socket listener (ADR 0047), by thread socket ID.
+    /// A per-thread Wayland socket listener, by thread socket ID.
     ThreadListener(u64),
-    /// The root helper's ask socket listener (ADR 0054).
+    /// The root helper's ask socket listener.
     RootHelperListener,
-    /// A connected root helper ask stream (ADR 0054).
+    /// A connected root helper ask stream.
     RootHelper(u64),
     /// A bounded primary-selection or clipboard read for a global Quote.
     Quote,
@@ -140,7 +140,7 @@ pub enum TimerKey {
     CaptureStreamIdle(u64),
     /// Earliest active human step-in hold deadline expired (notifies `crowbar_agent_ops_v1` watchers).
     HumanHoldCheck,
-    /// An active ask has been shown unchanged and uncovered for 500 ms (ADR 0054).
+    /// An active ask has been shown unchanged and uncovered for 500 ms.
     AskDwell(u64),
     /// Periodic repaint tick while an active ask's 500 ms wait fills its progress bar.
     AskProgress(u64),
@@ -151,7 +151,7 @@ pub enum TimerKey {
     TreeWait(u64),
     /// No thread has read a watched window's tree for a while.
     TreeIdle(u64),
-    /// A timed YOLO mode's deadline may have come (ADR 0073).
+    /// A timed YOLO mode's deadline may have come.
     YoloDeadline,
     /// A thread's queue of virtual keyboard and pointer events may run again
     /// (`virtual_input/queue.rs`).

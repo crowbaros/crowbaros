@@ -1,4 +1,4 @@
-//! AT-SPI's roles, states, and acts, in AccessKit's vocabulary (ADR 0047).
+//! AT-SPI's roles, states, and acts, in AccessKit's vocabulary.
 //!
 //! The accessibility bus names a role by number and its states as bits of
 //! two words, as `at-spi2-core` numbers them. A control's acts are names the

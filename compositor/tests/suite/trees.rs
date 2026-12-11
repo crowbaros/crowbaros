@@ -1,4 +1,4 @@
-//! The tree of a window's controls (ADR 0047, #530): what Lever's bridge is
+//! The tree of a window's controls (#530): what Lever's bridge is
 //! asked for and gives on Lever's own connection, and a thread's reads of it
 //! on its socket, held to the shares and the lock, and bounded.
 

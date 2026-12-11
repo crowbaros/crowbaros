@@ -1,4 +1,4 @@
-//! The framing of Fulcrum's own channels (ADR 0035): each message is a
+//! The framing of Fulcrum's own channels: each message is a
 //! frame, a length in four bytes with the most significant first, and then
 //! that many bytes of JSON.
 //!

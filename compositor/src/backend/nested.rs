@@ -4,7 +4,7 @@
 //!
 //! It is built only with `--features nested`. Base never is: a compositor in
 //! Base that became a client of another display, or looked for one, would
-//! open a way in that ADR 0016 closes.
+//! open a way in to the desktop.
 //!
 //! The compositor speaks to the host on the client side of its own wire
 //! code, as the probe does. Each frame is drawn by the CPU renderer and

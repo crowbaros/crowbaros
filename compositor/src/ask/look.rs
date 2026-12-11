@@ -1,5 +1,5 @@
 //! The ask card's look, named once: its fixed palette, which no theme
-//! changes, its type, and its measures in logical pixels (ADR 0074).
+//! changes, its type, and its measures in logical pixels.
 
 use cosmic_text::Weight;
 

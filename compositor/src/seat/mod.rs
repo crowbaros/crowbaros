@@ -1,4 +1,4 @@
-//! The seat: one keyboard and one pointer (ADR 0020).
+//! The seat: one keyboard and one pointer.
 //!
 //! - **The keyboard goes where the person clicks.** A click on a window gives
 //!   it the keyboard and raises it. A click on a layer surface that takes

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Taking the person's password at the controlling terminal, as `sudo` does,
-//! for the person's own act as root off the desktop (ADR 0054).
+//! for the person's own act as root off the desktop.
 //!
 //! The root helper decides when an act takes a password, and checks it. This
 //! module shows the person the exact act, reads what they type on

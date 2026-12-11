@@ -5,7 +5,7 @@
 //! - [`buses`]: the names on the person's buses that more than one program
 //!   spells.
 //! - [`describe`]: the action catalog `crowbar describe` prints and Lever
-//!   reads, and its schema version (ADR 0049).
+//!   reads, and its schema version.
 //! - [`launcher`]: the wire contract of Base's launcher service: its sockets,
 //!   the requests each reads, the replies it writes, and the limits both ends
 //!   hold to.

@@ -2,22 +2,21 @@
 
 Where the buildout paused, how to run everything, what trips people up, and how to start each next piece. [The plan](PLAN.md) has where each milestone stands. This page is how to get moving again. Keep it current when the work pauses.
 
-The shell can now apply frame and background colors through `set_theme`
-([ADR 0038](../../docs/adr/0038-the-shell-applies-the-desktops-theme.md)); its
+The shell can now apply frame and background colors through `set_theme`; its
 geometry and lock colors remain fixed. Theme Studio and the shell switcher
 use this alongside Base’s bounded wallpaper transfer.
 
 The shell also owns a bounded, volatile clipboard history through its
-control connection ([ADR 0039](../../docs/adr/0039-the-shell-keeps-a-bounded-clipboard-history.md)).
+control connection.
 Super+V and Super+. open its history and character overlays. Lock clears
 history and cancels pending capture; the Agent channel has no history API.
 
 ## Where it paused
 
-Fulcrum runs CrowbarOS's desktop on Base's image. It has two kinds of client, the shell and the person's apps ([ADR 0032](../../docs/adr/0032-fulcrum-serves-the-shell-and-the-persons-apps.md)), each at a socket of its own that takes one user ID. Copy and paste, the primary selection, and drag and drop work between the shell and every app, and a new window takes the keyboard, as on any desktop. The desktop starts locked, the person's password unlocks it through Base's helper, and a compositor restart comes back locked. CrowbarOS's desktop check shows each of these on a copy of Base's image, booted under UEFI.
+Fulcrum runs CrowbarOS's desktop on Base's image. It has two kinds of client, the shell and the person's apps, each at a socket of its own that takes one user ID. Copy and paste, the primary selection, and drag and drop work between the shell and every app, and a new window takes the keyboard, as on any desktop. The desktop starts locked, the person's password unlocks it through Base's helper, and a compositor restart comes back locked. CrowbarOS's desktop check shows each of these on a copy of Base's image, booted under UEFI.
 
 - **Built:** Milestones 1 to 6, 8, and 9, and Milestone 7 but for input devices' settings. Milestones 3, 7, and 8 have run on the test machine's RTX 5060 and its integrated Radeon, with one monitor ([the records](../../docs/development/README.md)).
-- **Waiting on CrowbarOS's records:** input devices' settings. What Fulcrum offers the Agent is [ADR 0035](../../docs/adr/0035-fulcrum-draws-every-ask-and-holds-what-the-agent-may-take.md), proposed. Of it, the summon gesture is built: Super+Space, and the keyboard's way to the Agent's surface and back.
+- **Waiting on a decision:** input devices' settings. Of what Fulcrum offers the Agent, the summon gesture is built: Super+Space, and the keyboard's way to the Agent's surface and back.
 - **Waiting on hardware:** the run on Jason Alexander's Mesa machine ([crowbaros#228](https://github.com/crowbaros/crowbaros/issues/228)), and on either machine the rows no record has yet: a second monitor, with mixed scale and locked across suspend, and a dense panel's scale.
 
 The shell and ordinary apps can take an output or region screenshot with
@@ -60,7 +59,7 @@ Base's image boots a real machine from a USB disk, and the desktop runs there as
 
 ## Things that trip people up
 
-- **The messages ADR 0032 accepted span the compositor, the shell, and Base:**
+- **The shell's messages span the compositor, the shell, and Base:**
   - in `compositor/`, the shell's messages are in `src/control.rs`, lock and the unlock authority in `src/lock.rs`, and the layout of displays in `src/layout.rs` and `src/output.rs`;
   - the shell's half is in `apps/shell/src/session.rs` and `main.rs` (`LockScreen`);
   - Base's half is the unlock helper, `base/helpers/src/unlock.rs`, and in `base/desktop/`: `unlock-run`, `zzz-lock`, `compositor-run`, and `shell-run`, with the account set up in `base/host/image.sh`.

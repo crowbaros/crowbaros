@@ -1,4 +1,4 @@
-//! The root helper, `crowbar-root-helper` (ADR 0054).
+//! The root helper, `crowbar-root-helper`.
 //!
 //! Runs as root under runit, listens on `/run/crowbar-root-helper/socket` in a
 //! directory owned by `root:<person_group>` (`0750`), and checks every peer's
@@ -16,7 +16,7 @@
 //! `snapshots create`, `snapshots restore`, `services start`, `services stop`,
 //! `services restart`, `diagnostics core`, an explicit root command of
 //! `argv` and a working directory, and ordered lists of them), the helper
-//! builds the exact act in the words its ask shows (ADR 0074), sends it to
+//! builds the exact act in the words its ask shows, sends it to
 //! Fulcrum's root-only ask socket marked as the person's or as a thread's,
 //! carries it out only on Fulcrum's matching `yes` (exact ID, and every word
 //! of the act byte for byte), and streams any output
@@ -35,7 +35,7 @@
 //! against `/etc/shadow`. No ask appears on the local display for it.
 //!
 //! YOLO mode's record is a sudoers rule the root helper alone writes
-//! (ADR 0073, [`yolo`]). A link thread holds a connection open to Fulcrum's
+//! ([`yolo`]). A link thread holds a connection open to Fulcrum's
 //! ask socket and keeps Fulcrum and the record agreed ([`yolo_link`]). While
 //! the record says YOLO mode is on, the person's own act that would take
 //! their password takes none.
@@ -83,7 +83,7 @@ const MAX_FULCRUM_ACT_BYTES: usize = 128 * 1024;
 /// The longest frame Fulcrum's ask socket takes: an ask, its act written as
 /// JSON, must fit.
 const MAX_FULCRUM_FRAME: usize = 256 * 1024;
-/// YOLO mode's record: the sudoers rule the root helper writes (ADR 0073).
+/// YOLO mode's record: the sudoers rule the root helper writes.
 const DEFAULT_YOLO_RULE: &str = "/etc/sudoers.d/90-crowbaros-yolo";
 const YOLO_LINK_RETRY: Duration = Duration::from_secs(1);
 
@@ -197,7 +197,7 @@ trait Backend: Send + Sync {
     fn person_password_matches(&self, password: &[u8]) -> bool;
     /// The wait after a wrong password.
     fn wrong_password_pause(&self);
-    /// Whether YOLO mode's record says it is on now (ADR 0073).
+    /// Whether YOLO mode's record says it is on now.
     fn yolo_on(&self) -> bool;
     /// Whether `<cgroup-dir>/threads` exists on disk (thread cgroups active).
     fn threads_dir_exists(&self) -> bool;

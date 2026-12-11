@@ -1,4 +1,4 @@
-//! The desktop context for the Agent (`crowbar_agent_v1`, ADR 0047).
+//! The desktop context for the Agent (`crowbar_agent_v1`).
 //!
 //! `crowbar_agent_context_v1` is offered on Lever's own Wayland connection
 //! and on each thread's Wayland socket: it delivers the initial desktop

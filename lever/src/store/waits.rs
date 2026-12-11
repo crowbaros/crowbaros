@@ -1,4 +1,4 @@
-//! Waits that outlast their turn (ADR 0052, ADR 0058): each is kept with its
+//! Waits that outlast their turn: each is kept with its
 //! thread, through a restart of Lever or the machine, until it ends.
 
 use super::Store;
@@ -245,7 +245,7 @@ impl Store {
     }
 
     /// Notes that the person stopped a thread, or every thread: no wait is
-    /// set on it until their next message, through a restart (ADR 0058).
+    /// set on it until their next message, through a restart.
     pub fn set_waits_stopped(&self, thread_id: Option<&str>, stopped: bool) -> Result<(), String> {
         match thread_id {
             Some(tid) => self.conn.execute(

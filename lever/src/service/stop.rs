@@ -14,7 +14,7 @@ impl Service {
         for tid in &threads {
             broadcasts.extend(self.stop_thread(tid, None, log));
         }
-        // The global Stop holds every thread's waits, working or not (ADR 0058).
+        // The global Stop holds every thread's waits, working or not.
         broadcasts.extend(self.hold_waits_for_stop(None, log));
         RequestOutcome {
             reply: Some(StoppedAll { stopped: threads }.into()),

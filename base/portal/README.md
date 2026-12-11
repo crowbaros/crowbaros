@@ -1,7 +1,6 @@
 # crowbar-portal
 
-Base's backend for the portal's Settings
-([ADR 0041](../../docs/adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)).
+Base's backend for the portal's Settings.
 It tells apps whether the desktop is dark or light. Base's
 [README](../README.md#the-portal) says how it fits with the portal and GTK's
 backend.

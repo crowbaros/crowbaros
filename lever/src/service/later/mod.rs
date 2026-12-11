@@ -1,4 +1,4 @@
-//! Waits that outlast their turn, and schedules (ADR 0052, ADR 0058, #592).
+//! Waits that outlast their turn, and schedules (#592).
 //!
 //! A thread sets one with the `set_wait` tool. When its event comes, the
 //! thread's next turn starts and is told which event it was. A schedule is a
@@ -158,8 +158,7 @@ impl Service {
         }
     }
 
-    /// A Stop holds the waits of the thread it stops, or of every thread
-    /// (ADR 0058).
+    /// A Stop holds the waits of the thread it stops, or of every thread.
     pub(super) fn hold_waits_for_stop(&mut self, thread_id: Option<&str>, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
         self.later.hold_for_stop(&self.store, thread_id, log)

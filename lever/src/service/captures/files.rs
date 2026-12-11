@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Time-to-live for volatile capture PNG files written for harnesses without
-/// native `prompt_capabilities.image` (ADR 0044).
+/// native `prompt_capabilities.image`.
 pub(super) const CAPTURE_TTL: Duration = Duration::from_secs(15 * 60);
 
 /// One volatile capture file tracked for TTL expiry, thread cleanup, and exit cleanup.

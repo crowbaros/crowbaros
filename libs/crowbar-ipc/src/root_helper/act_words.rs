@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! An act as its ask shows it: the words the root helper sends Fulcrum, and
-//! Fulcrum draws in fixed slots and echoes with its answer (ADR 0054,
-//! ADR 0074).
+//! Fulcrum draws in fixed slots and echoes with its answer.
 //!
 //! The root helper writes every word. Fulcrum knows nothing of packages or
 //! services: it draws the title, the sentence under it, and each row's label

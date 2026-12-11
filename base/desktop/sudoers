@@ -1,7 +1,7 @@
 # CrowbarOS: who may use sudo. Every member of wheel, with their password.
 # No rule here takes no password: restarting, powering off, sleeping, and
 # changing system snapshots go to the root helper, which waits for the
-# person's yes at Fulcrum's ask (ADR 0054). The only rule that takes no
+# person's yes at Fulcrum's ask. The only rule that takes no
 # password is YOLO mode's, 90-crowbaros-yolo, which the root helper writes
-# while the person has YOLO mode on and removes when it goes off (ADR 0073).
+# while the person has YOLO mode on and removes when it goes off.
 %wheel ALL=(ALL:ALL) ALL

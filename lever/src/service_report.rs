@@ -1,4 +1,4 @@
-//! Base's service report, read for the waits on a service (ADR 0052).
+//! Base's service report, read for the waits on a service.
 //!
 //! `crowbar-monitor-status` runs `sv status` as root every five seconds and
 //! puts what it prints, at most 64 KiB, in a file the person may read

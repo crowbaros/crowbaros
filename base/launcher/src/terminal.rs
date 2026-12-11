@@ -1,6 +1,6 @@
 //! The person's default terminal, for the shell's Super+Enter: the shell
-//! cannot read the person's `mimeapps.list` or their own launcher entries
-//! (ADR 0032), so the launcher service finds the entry to start.
+//! cannot read the person's `mimeapps.list` or their own launcher entries, so the launcher service
+//! finds the entry to start.
 
 use crate::sys::Account;
 use crowbar_actions::apps as actions_apps;

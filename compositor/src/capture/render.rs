@@ -38,7 +38,7 @@ impl State {
     }
 
     /// Draws a capture scene straight into an already-prepared GPU dma-buf
-    /// render `target` inside `draw_damage`, with zero CPU pixel readback (ADR 0047).
+    /// render `target` inside `draw_damage`, with zero CPU pixel readback.
     pub(crate) fn render_capture_to_dmabuf_target(
         &mut self,
         target: &fulcrum_sys::gles::Target,

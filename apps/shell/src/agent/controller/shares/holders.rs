@@ -223,7 +223,7 @@ impl Shares {
             && state.configured()
         {
             effects.push(AgentEffect::LogRequestAnswer(format!("share:{answer}")));
-            // Both `clipboard` and `selection` map to Fulcrum `clipboard` grants (ADR 0044, ADR 0046).
+            // Both `clipboard` and `selection` map to Fulcrum `clipboard` grants.
             let (fulcrum_kind, fulcrum_target) = match ShareKind::from_word(&req_kind) {
                 Some(kind) if kind != ShareKind::Clipboard => (kind, req_target),
                 _ => (ShareKind::Clipboard, None),

@@ -650,7 +650,7 @@ pub(crate) enum AgentIntent {
     /// the mark shows them as waiting for the person.
     AsksWaiting(Vec<String>),
     /// YOLO mode, when a timed YOLO mode ends, and the threads' root
-    /// allowances, from Fulcrum's `root` event (ADR 0054, ADR 0073).
+    /// allowances, from Fulcrum's `root` event.
     RootState {
         yolo: bool,
         until: Option<u64>,
@@ -734,7 +734,7 @@ pub(crate) enum AgentIntent {
 }
 
 /// What the shell asks of Fulcrum for YOLO mode and a thread's root
-/// allowance (ADR 0054), and what it tells Fulcrum of a thread its asks
+/// allowance, and what it tells Fulcrum of a thread its asks
 /// name. Each turns on only through Fulcrum's own ask, and off with one
 /// act.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -743,7 +743,7 @@ pub(crate) enum RootOp {
     YoloModeOff,
     AskRootAllowance(String),
     EndRootAllowance(String),
-    /// A thread's title, or an empty one where it has none (ADR 0076).
+    /// A thread's title, or an empty one where it has none.
     ThreadTitle(String, String),
 }
 

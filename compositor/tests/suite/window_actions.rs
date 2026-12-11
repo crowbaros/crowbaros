@@ -1,5 +1,4 @@
-//! The actions on windows and workspaces, `crowbar_windows_v1` (CrowbarOS
-//! ADR 0049, ADR 0057): who is offered them, each action, the refusal while
+//! The actions on windows and workspaces, `crowbar_windows_v1`: who is offered them, each action, the refusal while
 //! the person types, the shell's surfaces out of reach, a locked desktop, a
 //! window brought onto a used display, a thread's process on the person's
 //! actions socket, and what a close says became of its window.

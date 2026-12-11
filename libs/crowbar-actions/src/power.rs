@@ -6,7 +6,7 @@
 //! Owns reading and atomic writing of `$XDG_CONFIG_HOME/crowbaros/power.json`
 //! (schema 1) and live application through Fulcrum's settings bridge
 //! (`CROWBAR_DISPLAY_SOCKET`). The power acts go to Base's root helper, which
-//! carries one out only on the person's yes at Fulcrum's ask (ADR 0054).
+//! carries one out only on the person's yes at Fulcrum's ask.
 
 use crate::error::ActionError;
 use crate::fulcrum::{FulcrumBridge, FulcrumError, SocketFulcrumBridge};

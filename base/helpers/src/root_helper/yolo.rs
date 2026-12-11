@@ -1,4 +1,4 @@
-//! YOLO mode's record (ADR 0073): one sudoers rule, written and removed by
+//! YOLO mode's record: one sudoers rule, written and removed by
 //! the root helper alone.
 //!
 //! While YOLO mode is on, the rule file holds exactly one line,

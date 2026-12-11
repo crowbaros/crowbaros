@@ -176,7 +176,7 @@ impl State {
 
     /// Whether the lock holds `thread`'s input in `surface`: in every window
     /// but the ones the thread opened, whose work goes on while the desktop
-    /// is locked (ADR 0046).
+    /// is locked.
     pub(crate) fn locked_for(&self, thread: &str, surface: SurfaceId) -> bool {
         self.locked() && !self.thread_owns_window(thread, surface)
     }

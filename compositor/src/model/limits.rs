@@ -13,7 +13,7 @@ pub const CLIENT_PIXEL_BYTES: usize = 512 * 1024 * 1024;
 /// handle the compositor keeps: many more than an app that asks a portal
 /// for a dialog at a time needs.
 pub const CLIENT_EXPORTS: usize = 256;
-/// Per-thread Wayland sockets Lever may hold open at once (ADR 0047).
+/// Per-thread Wayland sockets Lever may hold open at once.
 pub const MAX_THREAD_SOCKETS: usize = 64;
 /// Outstanding desktop screencopy frame objects per connection.
 pub const CLIENT_SCREENCOPY_FRAMES: usize = 16;

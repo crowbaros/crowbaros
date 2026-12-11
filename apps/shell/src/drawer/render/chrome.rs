@@ -427,7 +427,7 @@ impl AgentSurface {
         )
     }
 
-    /// The thread's root allowance, in its header (ADR 0054). Off, a shield
+    /// The thread's root allowance, in its header. Off, a shield
     /// that asks Fulcrum for its ask; on, an amber `Root ✕` that turns it off
     /// at once.
     pub(super) fn root_allowance_control(
@@ -991,7 +991,7 @@ impl AgentSurface {
     }
 
     /// The thread's waits that outlast their turn, just above the message box:
-    /// what each waits on, how it stands, and End (ADR 0052, ADR 0058).
+    /// what each waits on, how it stands, and End.
     pub(super) fn waits_strip(
         &self,
         controller: &AgentRenderSnapshot,

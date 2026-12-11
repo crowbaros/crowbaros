@@ -1,4 +1,4 @@
-//! Thread-scoped Shares and Allowances enforced by Fulcrum (ADR 0044).
+//! Thread-scoped Shares and Allowances enforced by Fulcrum.
 //!
 //! The shell grants and revokes Shares over its trusted control channel. A
 //! grant is accepted only while the desktop is unlocked, the Agent's surface
@@ -15,7 +15,7 @@
 use std::time::Duration;
 
 /// Duration of the brief accent outline drawn around a captured window or
-/// display on every take (ADR 0044).
+/// display on every take.
 pub(crate) const CAPTURE_OUTLINE_DURATION: Duration = Duration::from_millis(1500);
 
 mod outlines;

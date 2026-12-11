@@ -1,5 +1,5 @@
 //! Who a client is. The compositor decides it from which socket the peer
-//! reached and from the user ID the kernel reports (ADR 0032).
+//! reached and from the user ID the kernel reports.
 
 use crate::common;
 

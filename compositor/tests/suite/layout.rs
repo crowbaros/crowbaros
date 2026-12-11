@@ -1,4 +1,4 @@
-//! The layout of displays (ADR 0020): each monitor's mode, place, and
+//! The layout of displays: each monitor's mode, place, and
 //! scale, which the shell sets over its control channel and the compositor
 //! keeps by the monitor's identity.
 

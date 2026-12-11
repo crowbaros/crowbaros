@@ -1,7 +1,6 @@
 //! Every way a client can connect.
 //!
-//! There are two path sockets, one for each kind of client, and nothing else
-//! (ADR 0032):
+//! There are two path sockets, one for each kind of client, and nothing else:
 //!
 //! - **The shell's socket.** Base puts it in a directory that only the
 //!   compositor and the shell can enter.
@@ -74,7 +73,7 @@ impl State {
 
     /// Starts listening on Lever's own Wayland socket, checked against `uid`
     /// (`--apps-uid`), and prepares `<socket_dir>/threads/` for per-thread
-    /// Wayland sockets (ADR 0047).
+    /// Wayland sockets.
     pub fn listen_for_agent_wayland(&mut self, socket: &Path, uid: u32) -> io::Result<()> {
         let threads_dir = socket
             .parent()
@@ -93,7 +92,7 @@ impl State {
 
     /// Starts listening on the person's actions socket, checked against
     /// `uid` (`--apps-uid`), where the person's `crowbar` command reaches the
-    /// actions on windows and workspaces (ADR 0057).
+    /// actions on windows and workspaces.
     pub fn listen_for_person_actions(&mut self, socket: &Path, uid: u32) -> io::Result<()> {
         self.listen_for(
             &TrustedPart {
@@ -217,7 +216,7 @@ impl State {
             if identity == crate::identity::Identity::Lever {
                 self.close_thread_sockets_for_owner(id);
                 if self.shares_lever_wayland_disconnected() {
-                    // A root allowance ends when Lever restarts (ADR 0054).
+                    // A root allowance ends when Lever restarts.
                     self.root_allowances_lever_gone();
                     self.agent_input_all_disconnected();
                     self.reconcile_capture_state();

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The vendor-app installer engine (ADR 0040, ADR 0042, ADR 0054): it finds a
+//! The vendor-app installer engine: it finds a
 //! recipe's release, downloads and checks it, unpacks it into the person's
 //! home, and keeps the record that lets it update or remove the app.
 //!

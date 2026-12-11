@@ -1,8 +1,8 @@
 //! The person's own launcher entries, and the icon every launcher entry names,
-//! for the shell (ADR 0040).
+//! for the shell.
 //!
-//! The shell runs as its own account and never reads the person's home (ADR
-//! 0032), so the launcher service, which runs as the person, reads the entries in
+//! The shell runs as its own account and never reads the person's home, so the launcher service,
+//! which runs as the person, reads the entries in
 //! `~/.local/share/applications` for it. It also looks up the icon each entry
 //! names, the person's and the system's, and draws it into a small square of
 //! pixels, so no image decoder runs in the shell's account. The request takes

@@ -1,5 +1,5 @@
 //! Person-owned state served to the shell: fixed preference files, bounded
-//! wallpaper transfer, and ADR 0038 theme catalog operations.
+//! wallpaper transfer, and theme catalog operations.
 
 use crate::sys::Account;
 use base64::Engine;
@@ -172,8 +172,7 @@ fn appearance_paths(person: &Account) -> AppearancePaths {
     )
 }
 
-/// Lists the person's active theme and theme catalog with filesystem paths stripped
-/// (ADR 0038).
+/// Lists the person's active theme and theme catalog with filesystem paths stripped.
 pub(super) fn list_themes(person: &Account) -> Value {
     let store = appearance_paths(person).theme_store();
     let mut active = store.load_active();
@@ -190,8 +189,8 @@ pub(super) fn list_themes(person: &Account) -> Value {
     Reply::Accepted(Themes { active, themes }).to_value()
 }
 
-/// Applies a theme the shell names (ADR 0038), through the appearance
-/// actions' library (ADR 0049). The shell's `id` must be a theme ID and its
+/// Applies a theme the shell names, through the appearance
+/// actions' library. The shell's `id` must be a theme ID and its
 /// `background` a plain file name: either in another form is refused here,
 /// the ID first, before the library reads anything.
 pub(super) fn apply_theme(person: &Account, id: &str, background: Option<&str>) -> Result<Value, String> {

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Over SSH the person's password stands in for Fulcrum's ask (ADR 0054), so a terminal answers it here.
+# Over SSH the person's password stands in for Fulcrum's ask, so a terminal answers it here.
 
 CORE=$(ls -t /var/log/crowbar-cores | grep '^core\.sleep\.' | head -n 1)
 echo "core $CORE"

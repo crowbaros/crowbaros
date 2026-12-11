@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! System snapshot OS actions (`snapshots list`, `snapshots create`,
-//! `snapshots restore`, ADR 0049 & ADR 0054).
+//! `snapshots restore`).
 
 use crate::error::ActionError;
 use crate::root_helper;

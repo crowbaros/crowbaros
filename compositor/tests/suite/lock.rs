@@ -1,4 +1,4 @@
-//! Lock (ADR 0032): while the session is locked, the
+//! Lock: while the session is locked, the
 //! shell's lock screen is all that is drawn and all that gets input.
 
 use crate::common;

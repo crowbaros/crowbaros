@@ -1,4 +1,4 @@
-//! Nine workspaces, one showing at a time (ADR 0020), and the compositor's
+//! Nine workspaces, one showing at a time, and the compositor's
 //! Super chords that switch them.
 
 use crate::common;

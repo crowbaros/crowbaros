@@ -1,4 +1,4 @@
-"""Notifications (ADR 0041): `notify-send` as the person, drawn by the shell
+"""Notifications: `notify-send` as the person, drawn by the shell
 as plain-text cards at the top right, in a theme; a click dismisses one,
 locking takes them down, and what comes while locked is dropped."""
 import json

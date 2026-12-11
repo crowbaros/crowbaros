@@ -6,10 +6,10 @@ use std::{
 use crate::model::ids::ClientId;
 
 /// How long Agent input stays held in a window (and its app process) after the
-/// person's last key or pointer button there (ADR 0046).
+/// person's last key or pointer button there.
 pub const HUMAN_HOLD_DURATION: Duration = Duration::from_secs(2);
 
-/// Identifies an app process for the "person wins" human-input hold (ADR 0046).
+/// Identifies an app process for the "person wins" human-input hold.
 /// External processes group by kernel PID so multiple Wayland connections from
 /// one process share a hold; in-process test clients group by `ClientId`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

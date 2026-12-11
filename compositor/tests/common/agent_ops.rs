@@ -1,5 +1,5 @@
 //! Real Wayland test clients for `crowbar_agent_context_v1` and
-//! `crowbar_agent_ops_v1` (ADR 0047, #540).
+//! `crowbar_agent_ops_v1` (#540).
 #![allow(dead_code, reason = "not all integration binaries use every helper")]
 
 use std::{

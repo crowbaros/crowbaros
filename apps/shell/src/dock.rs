@@ -3,7 +3,7 @@
 //! that run and are not pinned, each in a slot it keeps while it stays.
 //! Which window a click brings forward. Where the pins are kept: with
 //! Base's launcher service, since the shell's account does not write the
-//! person's home (ADR 0032).
+//! person's home.
 
 use crowbar_protocol::launcher::{MAX_DOCK_PINS, MAX_SHELL_REQUEST_BYTES, Request, is_dock_pin_id};
 
