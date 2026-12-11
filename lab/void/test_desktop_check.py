@@ -400,6 +400,7 @@ class LockScreen(unittest.TestCase):
 
     LOCKED = 'INFO crowbar_compositor: session locked by=authority\n'
     SHOWN = 'INFO crowbar_compositor: lock screen shown\n'
+    UNLOCKED = 'INFO crowbar_compositor: session unlocked\n'
 
     def make_session(self, responder, pressed):
         temporary = tempfile.TemporaryDirectory()
@@ -422,10 +423,12 @@ class LockScreen(unittest.TestCase):
             session.unlock()
         self.assertEqual(typed_before_shown, [0, 0, 0])
         self.assertEqual(pressed, [*'crowbar', 'ret'])
-        self.assertIn("grep -e 'session locked by=' -e 'lock screen shown'", session.guest.calls[0][1])
+        self.assertIn("grep -e 'session locked by=' -e 'session unlocked' -e 'lock screen shown'",
+                      session.guest.calls[0][1])
 
     def test_only_a_lock_screen_shown_since_the_last_lock_counts(self):
         for log, shown in (('', False), (self.LOCKED, False), (self.SHOWN + self.LOCKED, False),
+                           (self.LOCKED + self.SHOWN + self.UNLOCKED, False),
                            (self.LOCKED + self.SHOWN, True), (self.SHOWN, True)):
             session = self.make_session(lambda user, command, log=log: (0 if log else 1, log, ''), [])
             self.assertEqual(session.lock_screen_shown(), shown, log)

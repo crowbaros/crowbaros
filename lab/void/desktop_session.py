@@ -366,8 +366,8 @@ class DesktopSession:
         """Whether Fulcrum has shown the shell's lock screen since the session
         last locked, and so given it the keyboard. Until then a locked
         session's keys reach nothing."""
-        lines = self.guest.ssh(f"{service_log('compositor')} | grep -e 'session locked by=' -e 'lock screen shown'",
-                               check=False).stdout.splitlines()
+        lines = self.guest.ssh(f"{service_log('compositor')} | grep -e 'session locked by=' "
+                               "-e 'session unlocked' -e 'lock screen shown'", check=False).stdout.splitlines()
         return bool(lines) and 'lock screen shown' in lines[-1]
 
     def unlock(self, password='crowbar'):
