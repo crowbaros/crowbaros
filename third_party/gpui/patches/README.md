@@ -133,15 +133,12 @@ receiver's pipe as the receiver handed it over, blocking or not, so a slow
 receiver of a long list could hold every window; the pipe is now made
 non-blocking first.
 
-### server-decorations: a window keeps the decorations it asked for
+### server-decorations
 
-Fulcrum offers no decoration protocol, and draws each window's frame itself.
-GPUI 0.2.2 left a window with the decorations it asked for, server-side by
-default. Upstream now moves a window to client-side decorations when the
-compositor has no decoration protocol. The component library then draws a
-20px shadow and rounded corners inside each window, and the window's content
-shrinks by 40px each way. With the patch a window keeps what it asked for, so
-our apps look and size as they did.
+Fulcrum negotiates server-side decorations with ordinary windows. On a
+desktop without that protocol, GPUI draws the window controls. Shell
+layers and popups never negotiate a frame. They keep their requested
+decoration mode so a client shadow cannot shrink the panel or popup.
 
 ### a11y-tree: Wayland root window bounds, disabled state, and test tree capture
 

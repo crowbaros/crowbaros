@@ -194,12 +194,8 @@ fn wayland_axis_frames_do_not_require_an_axis_source() {
     assert_eq!(frame.matches("PlatformInput::Scroll(").count(), 1);
 }
 
-/// `patches/gpui-pre-0.3.15-server-decorations.patch`: Fulcrum offers no
-/// decoration protocol and draws each window's frame itself. A window that
-/// asked for server-side decorations keeps them, so the component library
-/// draws no shadow of its own and the window keeps the size it asked for.
 #[test]
-fn a_window_keeps_the_decorations_it_asked_for_without_a_decoration_protocol() {
+fn only_a_toplevel_draws_its_own_frame_without_a_decoration_protocol() {
     let window = source("gpui_linux/src/linux/wayland/window.rs");
     let request = between(
         &window,
@@ -209,11 +205,8 @@ fn a_window_keeps_the_decorations_it_asked_for_without_a_decoration_protocol() {
     let (_, fallback) = request
         .split_once("            None => {")
         .expect("request_decorations handles a compositor with no decoration protocol");
-    assert!(fallback.contains("state.decorations = decorations;"));
-    assert!(
-        !fallback.contains("state.decorations = WindowDecorations::Client;"),
-        "a window is moved to client-side decorations it did not ask for"
-    );
+    assert!(fallback.contains("WaylandSurfaceState::Xdg(_) => WindowDecorations::Client"));
+    assert!(fallback.contains("_ => decorations,"));
 }
 
 /// `patches/gpui-pre-0.3.15-emoji-families.patch`: a color emoji face, which

@@ -2,7 +2,7 @@ diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayla
 index 75c969a..ecf34a5 100644
 --- a/gpui_linux/src/linux/wayland/window.rs
 +++ b/gpui_linux/src/linux/wayland/window.rs
-@@ -2238,12 +2238,11 @@ impl PlatformWindow for WaylandWindow {
+@@ -2238,12 +2238,10 @@ impl PlatformWindow for WaylandWindow {
                  update_window(state);
              }
              None => {
@@ -12,11 +12,10 @@ index 75c969a..ecf34a5 100644
 -                    );
 -                }
 -                state.decorations = WindowDecorations::Client;
-+                // CrowbarOS: with no decoration protocol, the window keeps what
-+                // it asked for. Fulcrum offers none and draws each window's
-+                // frame itself, so a window that asked for server-side
-+                // decorations draws no shadow or frame of its own.
-+                state.decorations = decorations;
++                state.decorations = match &state.surface_state {
++                    WaylandSurfaceState::Xdg(_) => WindowDecorations::Client,
++                    _ => decorations,
++                };
                  update_window(state);
              }
          }
