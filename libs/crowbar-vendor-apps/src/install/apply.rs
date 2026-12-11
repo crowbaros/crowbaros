@@ -314,6 +314,7 @@ pub(super) fn put_in_place(
         desktop: desktop_paths.clone(),
         deb_version: (recipe.format == Format::Deb).then(|| release.tag.clone()),
         root_remove: recipe.remove_root_commands(&release.tag)?,
+        removal: recipe.remove.clone(),
         install_id: String::new(),
     };
 

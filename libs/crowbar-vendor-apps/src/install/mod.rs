@@ -6,6 +6,8 @@ mod lifecycle;
 mod query;
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
 
 use crowbar_ipc::root_helper::RootAct;
 
@@ -103,14 +105,65 @@ pub(super) fn reported_version(cx: &Context, name: &str, record: &Record) -> Res
         .version
         .split_first()
         .ok_or("its record names no version command")?;
-    let path = match record.links.get(program) {
-        Some(target) => cx.home.app(name).join(target),
-        None if crowbar_actions::vendor_apps::recipe::makes_program(&record.creates, program) => {
-            cx.home.bin().join(program)
-        }
-        None => return Err(format!("its version command names {program}, which it does not link")),
-    };
+    let path = installed_program(cx, name, record, program)
+        .ok_or_else(|| format!("its version command names {program}, which it does not link"))?;
     version::reported(&path, args)
+}
+
+/// Where the installed app keeps the program a record's command names: a
+/// program it links, or one its install step made in `~/.local/bin`.
+fn installed_program(cx: &Context, name: &str, record: &Record, program: &str) -> Option<PathBuf> {
+    match record.links.get(program) {
+        Some(target) => Some(cx.home.app(name).join(target)),
+        None if crowbar_actions::vendor_apps::recipe::makes_program(&record.creates, program) => {
+            Some(cx.home.bin().join(program))
+        }
+        None => None,
+    }
+}
+
+/// How long the app's own step before removal may take.
+const BEFORE_REMOVAL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Runs the command the record says to run before the app is removed, as
+/// the person, with no input, and says how it went. A step that fails or
+/// runs out of time is said, and the removal goes on.
+pub(super) fn run_before_removal(cx: &Context, name: &str, record: &Record, out: &mut Output<'_>) {
+    let Some((program, args)) = record.removal.as_ref().and_then(|removal| removal.before.split_first()) else {
+        return;
+    };
+    let shown = record
+        .removal
+        .as_ref()
+        .map_or_default(|removal| removal.before.join(" "));
+    let Some(path) = installed_program(cx, name, record, program) else {
+        out.err_line(&format!(
+            "crowbar vendor-apps: {name}'s step before removal names {program}, which it does not link, so it is not run"
+        ));
+        return;
+    };
+    out.out_line(&format!("Running {name}'s own step before removal: {shown}"));
+    let ran = crate::exec::output_within(Command::new(&path).args(args), BEFORE_REMOVAL_TIMEOUT);
+    let failed = match ran {
+        Ok(Some(output)) if output.status.success() => return,
+        Ok(Some(output)) => {
+            let said = String::from_utf8_lossy(&output.stderr);
+            let said = said.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
+            if said.is_empty() {
+                format!("it failed ({})", output.status)
+            } else {
+                format!("it failed ({}): {said}", output.status)
+            }
+        }
+        Ok(None) => format!(
+            "it did not end in {} seconds, and was stopped",
+            BEFORE_REMOVAL_TIMEOUT.as_secs()
+        ),
+        Err(e) => format!("it cannot run: {e}"),
+    };
+    out.err_line(&format!(
+        "crowbar vendor-apps: {name}'s step before removal, {shown}: {failed}. {name} is removed all the same."
+    ));
 }
 
 pub(super) fn run_root_acts(

@@ -3,7 +3,9 @@
 # program in bin/, with what it needs beside it, which it looks for around
 # itself. Placed this way, Codex does not update itself, so `crowbar
 # vendor-apps update` does. Its settings and sign-in are in ~/.codex, which
-# removing it leaves.
+# removing it leaves. Once started, Codex copies itself into ~/.codex and
+# runs its background server from that copy, so removing it stops that
+# server first.
 description = "Codex, OpenAI's coding agent for the terminal"
 format = "tarball"
 updates_itself = false
@@ -21,3 +23,7 @@ source = "github-digest"
 
 [links]
 codex = "bin/codex"
+
+[remove]
+before = ["codex", "app-server", "daemon", "stop"]
+keeps = [".codex"]

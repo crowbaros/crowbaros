@@ -409,6 +409,9 @@ pub(crate) struct Record {
     /// Expanded root commands to run behind one ask when this app is removed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) root_remove: Vec<crowbar_actions::vendor_apps::recipe::RootCommand>,
+    /// What removing the app runs first, and what the app keeps of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) removal: Option<crowbar_actions::vendor_apps::recipe::Removal>,
 }
 
 impl Record {

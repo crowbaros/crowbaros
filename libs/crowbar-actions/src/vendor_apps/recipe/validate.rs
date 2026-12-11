@@ -229,6 +229,17 @@ impl Recipe {
                 check_creates(path)?;
             }
         }
+        if let Some(removal) = &self.remove {
+            if removal.before.is_empty() && removal.keeps.is_empty() {
+                return Err("`[remove]` names neither `before` nor `keeps`".into());
+            }
+            if let Some(program) = removal.before.first() {
+                check_name(program).map_err(|e| format!("`remove.before`: {e}"))?;
+            }
+            for path in &removal.keeps {
+                check_keeps(path)?;
+            }
+        }
         if let Some(root) = &self.root {
             check_root_steps(root)?;
         }
@@ -245,6 +256,14 @@ impl Recipe {
     /// left is named, so the person knows the recipe is not at fault.
     pub fn check_supported(&self) -> Result<(), String> {
         let not_yet = |what: String| Err(format!("{what} is not supported yet"));
+        if let Some(program) = self.remove.as_ref().and_then(|removal| removal.before.first()) {
+            let made = self.install.as_ref().is_some_and(|step| step.makes_program(program));
+            if !self.links.contains_key(program) && !made {
+                return Err(format!(
+                    "`remove.before` starts with `{program}`, which is neither one of the programs in `links` nor .local/bin/{program} in `install.creates`"
+                ));
+            }
+        }
         if self.format == Format::Appimage {
             if !self.links.is_empty() {
                 return Err("an AppImage's recipe links no program: the app starts from its launcher entry".into());
@@ -317,6 +336,32 @@ fn check_root_steps(root: &RootSteps) -> Result<(), String> {
 /// none `.` or `..`, and no `/` at either end. It is under `.local` or
 /// `.cache`, and is not a folder other apps share.
 pub fn check_creates(path: &str) -> Result<(), String> {
+    check_own_path("install.creates", path)?;
+    if !path.starts_with(".local/") && !path.starts_with(".cache/") {
+        return Err(format!(
+            "`install.creates` names {path}: a step's files must be under .local or .cache, \
+             where the home keeps programs, their data, their state, and their caches"
+        ));
+    }
+    Ok(())
+}
+
+/// A path an app keeps of its own, from the home, as `remove.keeps` and an
+/// install's record name it: written as `install.creates` is, a dot folder
+/// or file of the home or a path under one, and not a folder other apps
+/// share.
+pub fn check_keeps(path: &str) -> Result<(), String> {
+    check_own_path("remove.keeps", path)?;
+    if !path.starts_with('.') {
+        return Err(format!(
+            "`remove.keeps` names {path}: what an app keeps of its own is a dot folder or file of the home, \
+             or a path under one"
+        ));
+    }
+    Ok(())
+}
+
+fn check_own_path(key: &str, path: &str) -> Result<(), String> {
     let plain = !path.is_empty()
         && !path.chars().any(char::is_control)
         && path
@@ -324,21 +369,13 @@ pub fn check_creates(path: &str) -> Result<(), String> {
             .all(|part| !part.is_empty() && part != "." && part != "..");
     if !plain {
         return Err(format!(
-            "`install.creates` names {path:?}: a path from the home is written plainly, its parts joined \
+            "`{key}` names {path:?}: a path from the home is written plainly, its parts joined \
              by single `/`, with no `.` or `..` part and no `/` at either end"
         ));
     }
     let under = |folder: &str| path == folder || path.starts_with(&format!("{folder}/"));
     if SHARED.contains(&path) || under(".local/share/crowbaros") || under(crowbar_fs::PERSON_CONFIG_DIR) {
-        return Err(format!(
-            "`install.creates` names {path}, which holds more than this app's files"
-        ));
-    }
-    if !path.starts_with(".local/") && !path.starts_with(".cache/") {
-        return Err(format!(
-            "`install.creates` names {path}: a step's files must be under .local or .cache, \
-             where the home keeps programs, their data, their state, and their caches"
-        ));
+        return Err(format!("`{key}` names {path}, which holds more than this app's files"));
     }
     Ok(())
 }

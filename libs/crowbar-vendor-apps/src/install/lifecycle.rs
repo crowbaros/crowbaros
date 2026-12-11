@@ -2,13 +2,15 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::apply::{Preflight, classify_install_error, preflight_install, put_in_place};
-use super::{Context, check_home, refuse_systems_root, reported_version, run_root_acts};
+use super::{Context, check_home, refuse_systems_root, reported_version, run_before_removal, run_root_acts};
 use crate::output::Output;
 use crate::store::Record;
-use crate::{checksum, journal, launcher, origin, version};
+use crate::{checksum, journal, launcher, leftovers, origin, version};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::recipe::{Format, RootCommand};
-use crowbar_actions::vendor_apps::{VendorAppRemoveResult, VendorAppUpdateItem, VendorAppUpdateResult};
+use crowbar_actions::vendor_apps::{
+    VendorAppKept, VendorAppProcess, VendorAppRemoveResult, VendorAppUpdateItem, VendorAppUpdateResult,
+};
 
 /// Typed `vendor-apps update`.
 pub(crate) fn update_apps(
@@ -327,6 +329,7 @@ pub(crate) fn remove_app(
             "{name} was reinstalled while waiting to remove it, so the newer install is left in place"
         )));
     }
+    run_before_removal(cx, name, &record, out);
     let mut removed_links = Vec::new();
     for link in record.links.keys() {
         if cx.home.unlink(link, name).map_err(ActionError::io)? {
@@ -358,7 +361,7 @@ pub(crate) fn remove_app(
     let folder = cx.home.app(name);
     cx.home.remove_app(name).map_err(ActionError::io)?;
     out.out_line(&format!("Removed {}.", cx.home.show(&folder)));
-    out.out_line(&format!("{name}'s own settings and data in your home are kept."));
+    let (still_running, kept) = say_what_is_left(cx, name, &record, &folder, out);
     Ok(VendorAppRemoveResult {
         name: name.to_string(),
         removed_path: folder.display().to_string(),
@@ -366,5 +369,59 @@ pub(crate) fn remove_app(
         removed_creates,
         removed_desktop_files,
         root_acts_ran,
+        still_running,
+        kept,
     })
+}
+
+/// Says which of the app's own processes still run, from its folder or
+/// from what it keeps, and what it keeps, with each one's size and how to
+/// stop or delete it. Nothing is stopped or deleted.
+fn say_what_is_left(
+    cx: &Context,
+    name: &str,
+    record: &Record,
+    folder: &Path,
+    out: &mut Output<'_>,
+) -> (Vec<VendorAppProcess>, Vec<VendorAppKept>) {
+    let keeps: &[String] = record.removal.as_ref().map_or(&[], |removal| &removal.keeps);
+    let mut kept = Vec::new();
+    for path in keeps {
+        if let Err(e) = crowbar_actions::vendor_apps::recipe::check_keeps(path) {
+            out.err_line(&format!(
+                "crowbar vendor-apps: {name}'s record is not followed here, and the path is left: {e}"
+            ));
+            continue;
+        }
+        if let Some(bytes) = leftovers::size(&cx.home.root().join(path)) {
+            kept.push(VendorAppKept {
+                path: path.clone(),
+                bytes,
+            });
+        }
+    }
+    let mut folders = vec![folder.to_path_buf()];
+    folders.extend(kept.iter().map(|k| cx.home.root().join(&k.path)));
+    let still_running = leftovers::running_from(&folders);
+    if !still_running.is_empty() {
+        out.out_line(&format!("{name}'s own processes still run:"));
+        for process in &still_running {
+            out.out_line(&format!("  {}  {}", process.pid, process.command));
+        }
+        let pids: Vec<String> = still_running.iter().map(|p| p.pid.to_string()).collect();
+        out.out_line(&format!("To stop them: kill {}", pids.join(" ")));
+    }
+    if kept.is_empty() {
+        out.out_line(&format!("{name}'s own settings and data in your home are kept."));
+    } else {
+        for k in &kept {
+            out.out_line(&format!(
+                "{name} keeps its own settings and data in ~/{}, {}, which are kept. To delete them: rm -r ~/{}",
+                k.path,
+                leftovers::shown(k.bytes),
+                leftovers::quoted(&k.path)
+            ));
+        }
+    }
+    (still_running, kept)
 }

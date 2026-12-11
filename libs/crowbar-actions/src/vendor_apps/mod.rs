@@ -171,6 +171,29 @@ pub struct VendorAppRemoveResult {
     pub removed_creates: Vec<String>,
     pub removed_desktop_files: usize,
     pub root_acts_ran: usize,
+    /// The app's own processes still running once it is removed: each one
+    /// whose program is in the app's folder or in what the app keeps.
+    pub still_running: Vec<VendorAppProcess>,
+    /// What the app keeps of its own in the home, and left there.
+    pub kept: Vec<VendorAppKept>,
+}
+
+/// A process of the app's own, left running.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorAppProcess {
+    pub pid: u32,
+    /// Its command line, its arguments joined by spaces.
+    pub command: String,
+}
+
+/// A path the app keeps of its own, left in the home.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VendorAppKept {
+    pub path: String,
+    /// What its files hold, in bytes, links not followed.
+    pub bytes: u64,
 }
 
 /// Per-app outcome in `vendor-apps update`.

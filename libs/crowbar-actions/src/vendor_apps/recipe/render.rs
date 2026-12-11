@@ -99,6 +99,16 @@ impl Recipe {
             }
         }
 
+        if let Some(removal) = &self.remove {
+            out.push_str("\n[remove]\n");
+            if !removal.before.is_empty() {
+                let _ = writeln!(out, "before = {}", toml_str_array(&removal.before));
+            }
+            if !removal.keeps.is_empty() {
+                let _ = writeln!(out, "keeps = {}", toml_str_array(&removal.keeps));
+            }
+        }
+
         if let Some(root) = &self.root {
             if !root.packages.is_empty() {
                 out.push_str("\n[root]\n");

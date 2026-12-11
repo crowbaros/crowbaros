@@ -22,7 +22,7 @@ crowbar vendor-apps list                     # all known recipes, install state,
 crowbar vendor-apps show codex               # inspect a recipe, its origin, and any [root] acts
 crowbar vendor-apps install claude-code      # carry out a recipe (runs [root] behind one ask if declared)
 crowbar vendor-apps update [codex]           # update installed apps that do not update themselves
-crowbar vendor-apps remove codex             # remove the app (runs recorded [root].remove behind one ask if any)
+crowbar vendor-apps remove codex             # remove the app (runs its step before removal, and recorded [root].remove behind one ask if any)
 crowbar vendor-apps save --json --input -    # validate and write a custom recipe to ~/.config/crowbaros/recipes/
 ```
 
@@ -68,9 +68,18 @@ crowbar vendor-apps save --json --input -    # validate and write a custom recip
   removed, or installed again, by another run while its release was looked
   up is left as it then is.
 - **Remove.** The app's folder and its links go, with what its vendor's
-  install step made, and its launcher entry and icons. What the app keeps in
-  the home of its own, such as `~/.codex`, `~/.claude` and `~/.claude.json`,
-  or `~/.t3` and `~/.config/T3 Code`, stays.
+  install step made, and its launcher entry and icons. A recipe's
+  `remove.before` runs first, as the person, such as Codex's
+  `codex app-server daemon stop`, which stops the background server Codex
+  runs from its own copy of itself in `~/.codex`. A step that fails, or does
+  not end within 30 seconds, is said, and the app is removed all the same.
+  What the app keeps in the home of its own, such as `~/.codex`, `~/.claude`
+  and `~/.claude.json`, or `~/.t3` and `~/.config/T3 Code`, stays. Then the
+  command names each process still running whose program is in the app's
+  folder or in a path `remove.keeps` lists, with `kill` and the process ids
+  to stop them, and each of those paths with its size and `rm -r` to delete
+  it. It stops and deletes none of them itself, and `--json` gives them as
+  `still_running` and `kept`.
   So do the files an app writes for itself as it runs. T3 Code, when it
   first starts, registers itself for its `t3code:` links: it writes
   `~/.local/share/applications/com.t3tools.T3Code.desktop`, an entry with
@@ -125,6 +134,10 @@ source = "github-digest"
 
 [links]
 codex = "bin/codex"
+
+[remove]
+before = ["codex", "app-server", "daemon", "stop"]
+keeps = [".codex"]
 ```
 
 [`recipes/claude-code.toml`](claude-code.toml) takes one program,
@@ -204,6 +217,7 @@ Every key:
 | `links.<program>` | without `[install]`, but for an AppImage | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. An AppImage's recipe links none: it starts from its launcher entry. |
 | `[install]` | no, and never for a `.deb` | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
 | `[desktop]` | no | What the app's launcher entry and icons are made from, for an app with a window. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. `desktop.icons`: for a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. |
+| `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before anything is removed, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is and never a folder other apps share. Removing the app leaves them and says how large each is and how to delete it. |
 | `[signature]` | no | The place for a signature the release carries. It is read, and not checked yet: the install says so. |
 
 `{version}` stands for the release's version, its tag on GitHub, in the
@@ -494,8 +508,9 @@ pgp = "dists/stable/InRelease"
 `~/.local/share/crowbaros/apps/<name>/.crowbar-install.json` records the
 install: the recipe it came from, the origin, the file and its SHA-256 and
 SHA-512, the
-links, what the vendor's install step made, and the version command, so the
-app can be listed and removed with no recipe at hand. For an AppImage it
+links, what the vendor's install step made, the version command, and the
+recipe's `[remove]`, so the app can be listed and removed with no recipe at
+hand. For an AppImage it
 also records the AppImage's file and its launcher entry's name; for a
 `.deb` it records the installed Debian version; and for either with
 `[desktop]` it records each launcher file it wrote, relative to the home.

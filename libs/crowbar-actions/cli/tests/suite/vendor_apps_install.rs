@@ -124,8 +124,13 @@ impl StandIn {
     /// file's own; with `sums`, the release has a file of checksums, which
     /// says that if given.
     fn publish(&self, version: &str, digest: Option<&str>, sums: Option<Option<&str>>) {
-        let tag = format!("rust-v{version}");
         let script = format!("#!/bin/sh\necho 'codex-cli {version}'\n");
+        self.publish_package(version, &script, digest, sums);
+    }
+
+    /// Publishes a release of Codex's package whose `bin/codex` is `script`.
+    fn publish_package(&self, version: &str, script: &str, digest: Option<&str>, sums: Option<Option<&str>>) {
+        let tag = format!("rust-v{version}");
         let tarball = package(script.as_bytes());
         let sha = hex(&Sha256::digest(&tarball));
         let base = format!("{}/download/{tag}", self.api());
@@ -540,6 +545,144 @@ fn remove_deletes_the_files_and_the_link_and_keeps_the_app_s_own_data() {
             .contains("codex is not installed")
     );
     assert!(person.ok(&["vendor-apps", "list"]).contains("codex  available"));
+}
+
+/// A stand-in for the background server Codex starts from its own copy of
+/// itself in `~/.codex`: a program there that runs until it is stopped,
+/// reaped as soon as it ends, and its process id in `~/.codex/daemon.pid`.
+struct Daemon {
+    pid: u32,
+    ended: std::sync::mpsc::Receiver<()>,
+}
+
+impl Daemon {
+    fn start(person: &Person) -> Daemon {
+        let bin = person.home().join(".codex/packages/app-server-daemon/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let sleep = ["/usr/bin/sleep", "/bin/sleep"]
+            .into_iter()
+            .find(|path| Path::new(path).exists())
+            .unwrap();
+        std::fs::copy(sleep, bin.join("codex")).unwrap();
+        let mut child = (0..50)
+            .find_map(|_| match Command::new(bin.join("codex")).arg("300").spawn() {
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    None
+                }
+                started => Some(started.unwrap()),
+            })
+            .unwrap();
+        let pid = child.id();
+        std::fs::write(person.home().join(".codex/daemon.pid"), pid.to_string()).unwrap();
+        let (send, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+            let _ = send.send(());
+        });
+        Daemon { pid, ended }
+    }
+
+    fn has_ended(&self) -> bool {
+        self.ended.recv_timeout(std::time::Duration::from_secs(5)).is_ok()
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .arg(self.pid.to_string())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// A Codex whose `app-server daemon stop` does what `stop` says.
+fn codex_that_stops_its_daemon(version: &str) -> String {
+    format!(
+        "#!/bin/sh\n\
+         if [ \"$*\" = 'app-server daemon stop' ]; then\n\
+           pid=$(cat \"$HOME/.codex/daemon.pid\")\n\
+           kill \"$pid\"\n\
+           while kill -0 \"$pid\" 2>/dev/null; do sleep 0.05; done\n\
+           exit 0\n\
+         fi\n\
+         echo 'codex-cli {version}'\n"
+    )
+}
+
+#[test]
+fn removing_codex_stops_its_own_server_first_and_says_what_it_keeps_and_how_to_delete_it() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person
+        .stand_in
+        .publish_package("0.1.0", &codex_that_stops_its_daemon("0.1.0"), None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let daemon = Daemon::start(&person);
+    std::fs::write(person.home().join(".codex/auth.json"), [b'x'; 1200]).unwrap();
+    let out = person.ok(&["vendor-apps", "remove", "codex"]);
+    assert!(
+        out.contains("Running codex's own step before removal: codex app-server daemon stop"),
+        "{out}"
+    );
+    assert!(daemon.has_ended(), "{out}");
+    assert!(!out.contains("still run"), "{out}");
+    assert!(
+        out.contains("codex keeps its own settings and data in ~/.codex, ")
+            && out.contains("To delete them: rm -r ~/.codex"),
+        "{out}"
+    );
+    assert!(!out.contains("own settings and data in your home are kept"), "{out}");
+    assert!(person.home().join(".codex/auth.json").is_file());
+    assert_eq!(person.files_in_local(), Vec::<String>::new());
+}
+
+#[test]
+fn a_server_codex_does_not_stop_is_named_with_how_to_stop_it_and_codex_is_removed_all_the_same() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    let script = "#!/bin/sh\n\
+                  if [ \"$1\" = app-server ]; then echo 'no daemon is running' >&2; exit 1; fi\n\
+                  echo 'codex-cli 0.1.0'\n";
+    person.stand_in.publish_package("0.1.0", script, None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let daemon = Daemon::start(&person);
+    let out = person.ok(&["vendor-apps", "remove", "codex"]);
+    assert!(
+        out.contains("codex's step before removal, codex app-server daemon stop: it failed (exit status: 1): no daemon is running. codex is removed all the same."),
+        "{out}"
+    );
+    let program = person.home().join(".codex/packages/app-server-daemon/bin/codex");
+    assert!(out.contains("codex's own processes still run:"), "{out}");
+    assert!(
+        out.contains(&format!("  {}  {} 300", daemon.pid, program.display())),
+        "{out}"
+    );
+    assert!(out.contains(&format!("To stop them: kill {}", daemon.pid)), "{out}");
+    assert!(Path::new(&format!("/proc/{}", daemon.pid)).exists());
+    assert_eq!(person.files_in_local(), Vec::<String>::new());
+}
+
+#[test]
+fn the_result_of_removing_codex_names_what_still_runs_and_what_it_keeps() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let daemon = Daemon::start(&person);
+    let printed = person.ok(&["vendor-apps", "remove", "codex", "--json"]);
+    let result: serde_json::Value = serde_json::from_str(&printed).unwrap();
+    let program = person.home().join(".codex/packages/app-server-daemon/bin/codex");
+    assert_eq!(
+        result["still_running"],
+        serde_json::json!([{ "pid": daemon.pid, "command": format!("{} 300", program.display()) }])
+    );
+    let bytes = std::fs::metadata(&program).unwrap().len() + 7;
+    assert_eq!(
+        result["kept"],
+        serde_json::json!([{ "path": ".codex", "bytes": bytes }])
+    );
 }
 
 #[test]
@@ -1409,7 +1552,10 @@ fn a_put_back_that_cannot_finish_is_said_and_the_next_run_finishes_it() {
 #[test]
 fn a_command_of_the_person_s_own_where_a_dropped_link_was_stays_on_reinstall() {
     let person = Person::new();
-    let with_extra = format!("{}codex-extra = \"bin/codex\"\n", person.recipe());
+    let with_extra = person.recipe().replace(
+        "codex = \"bin/codex\"\n",
+        "codex = \"bin/codex\"\ncodex-extra = \"bin/codex\"\n",
+    );
     person.write_recipe(&person.person_recipes(), &with_extra);
     person.stand_in.publish("0.1.0", None, None);
     person.ok(&["vendor-apps", "install", "codex"]);

@@ -210,6 +210,24 @@ fn vendor_app_save_input_schema() -> Value {
                         },
                         "additionalProperties": false
                     },
+                    "remove": {
+                        "type": "object",
+                        "description": "Optional: what removing the app runs first, and what the app keeps of its own.",
+                        "properties": {
+                            "before": {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": { "type": "string" },
+                                "description": "Command run as the person before anything is removed, such as one that stops the app's own background server. Its first word is a program in links, or one install.creates makes in .local/bin."
+                            },
+                            "keeps": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "What the app keeps of its own, as dot paths from the home (e.g. '.codex'). Removing the app leaves them and says their size and how to delete them."
+                            }
+                        },
+                        "additionalProperties": false
+                    },
                     "root": {
                         "type": "object",
                         "description": "Optional privileged acts executed via Base's root helper behind one Fulcrum ask.",
@@ -393,7 +411,33 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "removed_links": { "type": "array", "items": { "type": "string" } },
                     "removed_creates": { "type": "array", "items": { "type": "string" } },
                     "removed_desktop_files": { "type": "integer", "minimum": 0 },
-                    "root_acts_ran": { "type": "integer", "minimum": 0 }
+                    "root_acts_ran": { "type": "integer", "minimum": 0 },
+                    "still_running": {
+                        "type": "array",
+                        "description": "The app's own processes still running, from its folder or what it keeps. Nothing stops them.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "pid": { "type": "integer", "minimum": 1 },
+                                "command": { "type": "string" }
+                            },
+                            "required": ["pid", "command"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "kept": {
+                        "type": "array",
+                        "description": "What the app keeps of its own in the home, left there, with its size.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string" },
+                                "bytes": { "type": "integer", "minimum": 0 }
+                            },
+                            "required": ["path", "bytes"],
+                            "additionalProperties": false
+                        }
+                    }
                 },
                 "required": [
                     "name",
@@ -401,7 +445,9 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "removed_links",
                     "removed_creates",
                     "removed_desktop_files",
-                    "root_acts_ran"
+                    "root_acts_ran",
+                    "still_running",
+                    "kept"
                 ],
                 "additionalProperties": false
             }),

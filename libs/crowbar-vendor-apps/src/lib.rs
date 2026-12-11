@@ -18,6 +18,7 @@ mod format;
 mod install;
 mod journal;
 mod launcher;
+mod leftovers;
 mod machine;
 mod origin;
 mod output;

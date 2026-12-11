@@ -41,6 +41,9 @@ pub struct Recipe {
     /// What the app's launcher entry and icons are made from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop: Option<Desktop>,
+    /// What removing the app runs first, and what the app keeps of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove: Option<Removal>,
     /// Privileged system acts run through Base's root helper behind one Fulcrum
     /// ask. When omitted, the recipe runs solely as the person with
     /// no root and no ask.
@@ -180,6 +183,23 @@ pub struct InstallStep {
     /// What the step creates, as paths from the person's home, so that
     /// removing the app can undo it.
     pub creates: Vec<String>,
+}
+
+/// What removing the app does besides deleting what was installed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Removal {
+    /// A command run as the person before anything is removed, such as one
+    /// that stops the app's own background server. Its first word is a
+    /// program the app links, or one its install step makes in
+    /// `~/.local/bin`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<String>,
+    /// What the app keeps of its own, as paths from the person's home.
+    /// Removing the app leaves each, and says how large it is and how to
+    /// delete it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keeps: Vec<String>,
 }
 
 fn default_root_cwd() -> String {
