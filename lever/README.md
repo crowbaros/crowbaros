@@ -301,9 +301,9 @@ gracefully for being idle is left to run until the thread is archived or
 deleted.
 
 Told to stop (`SIGTERM` or `SIGINT`), Lever closes its peer connections, stops
-any running harness child and waits for it to be gone, marks any turn still working `interrupted`, removes
-its sockets and `running` marker, closes its database cleanly, logs the stop,
-and exits with status `0`.
+any running harness child and waits for it to be gone, marks any turn still
+working `interrupted`, removes its sockets and `running` marker, closes its
+database cleanly, logs the stop, and exits with status `0`.
 
 After a crash, opening the database marks unfinished turns interrupted and
 withdraws their waiting requests. Reading those threads starts no harness and

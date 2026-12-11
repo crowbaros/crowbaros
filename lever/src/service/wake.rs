@@ -55,10 +55,10 @@ impl Service {
     }
 
     /// What Lever does each time it wakes: tears down any exited harness, sees
-    /// a stopped harness on towards its end, reaps ended orphans, saves the ends of turns the database did not take before,
-    /// carries out a Stop a harness did not, stops harnesses whose environment
-    /// changed once idle, and stops any harness that has been idle for its
-    /// timeout.
+    /// a stopped harness on towards its end, reaps ended orphans, saves the
+    /// ends of turns the database did not take before, carries out a Stop a
+    /// harness did not, stops harnesses whose environment changed once idle,
+    /// and stops any harness that has been idle for its timeout.
     pub(super) fn wake(&mut self, log: &mut Log) -> wire::Effects {
         let mut effects = wire::Effects {
             broadcasts: self.peers.take_broadcasts(),
@@ -112,6 +112,7 @@ impl Service {
         effects.broadcasts.extend(self.run_later_waits(log));
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
+        self.gather_departing();
         effects
     }
 

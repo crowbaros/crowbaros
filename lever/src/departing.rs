@@ -19,7 +19,7 @@ const DISCARD_BUDGET: usize = 256 * 1024;
 
 /// How a harness Lever stopped came to its end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ending {
+pub(crate) enum Ending {
     /// It ended once its input closed.
     Closed,
     /// It ended once sent `SIGTERM`.
@@ -32,7 +32,7 @@ pub enum Ending {
 
 impl Ending {
     /// How the harness ended, as Lever's log tells it.
-    pub fn describe(self) -> &'static str {
+    pub(crate) fn describe(self) -> &'static str {
         match self {
             Self::Closed => "ended once its input closed",
             Self::Terminated => "ended once sent SIGTERM",
@@ -47,8 +47,8 @@ impl Ending {
 /// kills it once its time is up, and reaps it once it has ended.
 pub struct Departing {
     child: Child,
-    /// Read and thrown away, so a harness that writes as it ends is not held
-    /// on a full pipe, and is not ended early by a closed one.
+    /// Read and thrown away each time Lever moves the harness on, so a
+    /// harness that writes as it ends is not ended early by a closed pipe.
     stdout: ChildStdout,
     stage: Stage,
     deadline: Instant,
@@ -203,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn a_harness_that_writes_as_it_ends_is_not_held_on_a_full_pipe() {
+    fn what_a_harness_writes_as_it_ends_is_read_and_thrown_away() {
         let (ending, _) = run_out(stopped("cat >/dev/null; head -c 1000000 /dev/zero"));
         assert_eq!(ending, Ending::Closed);
     }

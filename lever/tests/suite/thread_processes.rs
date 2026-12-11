@@ -1075,3 +1075,22 @@ fn lever_told_to_stop_leaves_only_once_its_lingering_harness_is_gone() {
     assert!(!alive(harness), "Lever left its harness running");
     assert!(logged_ending(&lever.log_text(), harness, "ended once sent SIGTERM"));
 }
+
+#[test]
+fn deleting_a_thread_kills_its_stopped_harness_that_lingers() {
+    let dir = TempDir::new();
+    let uid = my_uid();
+    let (extra, pid_file) = lingering_harness(&dir.0);
+    let lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let mut peer = handshake(&lever.person);
+
+    let (thread, _) = send(&mut peer, None, "hello");
+    read_until(&mut peer, |f| f["event"] == "done");
+    let harness = harness_pid(&pid_file);
+    wait_until("the idle harness is stopped", || {
+        ask_lever(&mut peer, json!({ "op": "status" }))["harness_started"] == false
+    });
+    ask_lever(&mut peer, json!({ "op": "delete", "thread": thread }));
+    assert!(!alive(harness), "the deleted thread's harness still runs");
+    assert!(logged_ending(&lever.log_text(), harness, "was killed with its slot"));
+}
