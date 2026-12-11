@@ -577,26 +577,26 @@ mod tests {
     }
 
     #[test]
-    fn zero_sequence_at_60hz_engages_render_late_after_confirmation() {
+    fn zero_sequence_paced_intervals_engage_render_late_after_confirmation() {
         let mut state = State::new().unwrap();
-        let output = state.add_output("TEST-1", (800, 600), 60_000);
+        let output = state.add_output("TEST-1", (800, 600), 10_000);
         state.set_backend(FixedBackend(Drawn::Flip));
-        let period = output_period_ns(60_000);
+        let period = output_period_ns(10_000);
         let mut t = monotonic_ns().saturating_sub(3 * period);
 
-        complete_flip(&mut state, output, t - 15_000_000, t, 0);
+        complete_flip(&mut state, output, t - 80_000_000, t, 0);
         state.queue_redraw(output);
         assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
 
         for _ in 0..2 {
             t += period;
-            complete_flip(&mut state, output, t - 15_000_000, t, 0);
+            complete_flip(&mut state, output, t - 80_000_000, t, 0);
             state.queue_redraw(output);
             assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
         }
 
         t += period;
-        complete_flip(&mut state, output, t - 15_000_000, t, 0);
+        complete_flip(&mut state, output, t - 80_000_000, t, 0);
         state.queue_redraw(output);
         assert_eq!(state.outputs()[0].redraw, Redraw::Scheduled);
     }
@@ -604,10 +604,10 @@ mod tests {
     #[test]
     fn zero_sequence_unpaced_virtio_intervals_stay_immediate_even_after_idle_gaps() {
         let mut state = State::new().unwrap();
-        let output = state.add_output("TEST-1", (800, 600), 60_000);
+        let output = state.add_output("TEST-1", (800, 600), 10_000);
         state.set_backend(FixedBackend(Drawn::Flip));
-        let period = output_period_ns(60_000);
-        let mut t = monotonic_ns().saturating_sub(1_200_000_000);
+        let period = output_period_ns(10_000);
+        let mut t = monotonic_ns().saturating_sub(1_600_000_000);
 
         complete_flip(&mut state, output, t - 2_400_000, t, 0);
         state.queue_redraw(output);
@@ -641,16 +641,16 @@ mod tests {
     #[test]
     fn zero_sequence_fast_unpaced_flip_disarms_pacing_and_promotes_scheduled() {
         let mut state = State::new().unwrap();
-        let output = state.add_output("TEST-1", (800, 600), 60_000);
+        let output = state.add_output("TEST-1", (800, 600), 10_000);
         state.set_backend(FixedBackend(Drawn::Flip));
-        let period = output_period_ns(60_000);
+        let period = output_period_ns(10_000);
         let mut t = monotonic_ns().saturating_sub(3 * period);
 
-        complete_flip(&mut state, output, t - 15_000_000, t, 0);
+        complete_flip(&mut state, output, t - 80_000_000, t, 0);
         for _ in 0..3 {
             state.queue_redraw(output);
             t += period;
-            complete_flip(&mut state, output, t - 15_000_000, t, 0);
+            complete_flip(&mut state, output, t - 80_000_000, t, 0);
         }
 
         state.queue_redraw(output);
@@ -664,7 +664,7 @@ mod tests {
         assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
 
         t += period;
-        complete_flip(&mut state, output, t - 15_000_000, t, 0);
+        complete_flip(&mut state, output, t - 80_000_000, t, 0);
         state.queue_redraw(output);
         assert_eq!(state.outputs()[0].redraw, Redraw::Queued);
     }

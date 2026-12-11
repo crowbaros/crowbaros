@@ -11,6 +11,7 @@ const DECAY_STEP_NS: u64 = 250_000;
 const DECAY_EVERY_GOOD_FLIPS: u32 = 30;
 const MAX_PHASE_AGE_NS: u64 = 2_000_000_000;
 const ZERO_SEQ_CONFIRM_FLIPS: u32 = 3;
+const MIN_PACED_TOLERANCE_NS: u64 = 500_000;
 
 /// Where an output is in drawing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -156,23 +157,31 @@ impl OutputPacing {
             }
             return FlipPacingOutcome::Kept;
         };
-        if flip_ns <= prev || flip_ns - prev < half_period {
+        if flip_ns <= prev {
+            self.prev_flip_ns = None;
             return self.disarm_pacing();
         }
         let dt = flip_ns - prev;
+        if dt < half_period {
+            return self.disarm_pacing();
+        }
         if self.pacing_confirmed {
             self.apply_confirmed_flip(flip_ns, period_ns);
             return FlipPacingOutcome::Kept;
         }
-        let min_paced_dt = period_ns.saturating_sub(period_ns / 4);
-        let max_paced_dt = period_ns.saturating_add(period_ns / 4);
-        let waited_for_blank =
-            submitted_ns.is_some_and(|submitted| flip_ns > submitted && flip_ns - submitted >= half_period);
-        if (min_paced_dt..=max_paced_dt).contains(&dt) && waited_for_blank {
-            self.zero_seq_paced_flips = self.zero_seq_paced_flips.saturating_add(1);
-            if self.zero_seq_paced_flips >= ZERO_SEQ_CONFIRM_FLIPS {
-                self.pacing_confirmed = true;
-                self.apply_confirmed_flip(flip_ns, period_ns);
+        let tolerance = (period_ns / 16).max(MIN_PACED_TOLERANCE_NS).min(period_ns / 4);
+        let min_paced_dt = period_ns.saturating_sub(tolerance);
+        let max_paced_dt = period_ns.saturating_add(tolerance);
+        if (min_paced_dt..=max_paced_dt).contains(&dt) {
+            let min_wait = period_ns / 4;
+            let waited_for_blank =
+                submitted_ns.is_some_and(|submitted| flip_ns > submitted && flip_ns - submitted >= min_wait);
+            if waited_for_blank {
+                self.zero_seq_paced_flips = self.zero_seq_paced_flips.saturating_add(1);
+                if self.zero_seq_paced_flips >= ZERO_SEQ_CONFIRM_FLIPS {
+                    self.pacing_confirmed = true;
+                    self.apply_confirmed_flip(flip_ns, period_ns);
+                }
             }
         } else {
             self.zero_seq_paced_flips = 0;
@@ -593,6 +602,7 @@ mod tests {
     use super::*;
 
     const PERIOD_60HZ_NS: u64 = 16_666_666;
+    const PERIOD_120HZ_NS: u64 = 8_333_333;
     const PERIOD_240HZ_NS: u64 = 4_166_666;
 
     #[test]
@@ -943,7 +953,73 @@ mod tests {
             pacing.record_flip_completed(t, PERIOD_60HZ_NS, false),
             FlipPacingOutcome::Disarmed(None)
         );
+        assert!(pacing.prev_flip_ns.is_none());
         assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_none());
+
+        t += 1_000_000;
+        pacing.record_flip_submitted(1_000_000, t - 15_000_000, None, true);
+        assert_eq!(
+            pacing.record_flip_completed(t, PERIOD_60HZ_NS, false),
+            FlipPacingOutcome::Kept
+        );
+        assert_eq!(pacing.prev_flip_ns, Some(t));
+    }
+
+    #[test]
+    fn zero_sequence_confirms_realistic_submissions_and_rejects_jittery_unpaced_flips() {
+        let mut pacing = OutputPacing::default();
+        let mut t = 1_000_000_000u64;
+
+        pacing.record_flip_submitted(1_000_000, t - 14_000_000, None, true);
+        pacing.record_flip_completed(t, PERIOD_60HZ_NS, false);
+
+        let prev = t;
+        t += PERIOD_60HZ_NS;
+        pacing.record_flip_submitted(1_000_000, prev + 2_500_000, None, true);
+        pacing.record_flip_completed(t, PERIOD_60HZ_NS, false);
+        assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_none());
+
+        t += PERIOD_60HZ_NS;
+        pacing.record_flip_submitted(1_000_000, t - 5_500_000, None, true);
+        pacing.record_flip_completed(t, PERIOD_60HZ_NS, false);
+        assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_none());
+
+        t += PERIOD_60HZ_NS;
+        pacing.record_flip_submitted(1_000_000, t - 2_000_000, None, true);
+        pacing.record_flip_completed(t, PERIOD_60HZ_NS, false);
+        assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_none());
+
+        t += PERIOD_60HZ_NS;
+        pacing.record_flip_submitted(1_000_000, t - 5_000_000, None, true);
+        pacing.record_flip_completed(t, PERIOD_60HZ_NS, false);
+        assert!(pacing.plan_deadline(PERIOD_60HZ_NS, t + 500_000).is_some());
+
+        let mut pacing_120hz = OutputPacing::default();
+        let mut t120 = 2_000_000_000u64;
+        pacing_120hz.record_flip_submitted(500_000, t120 - 5_000_000, None, true);
+        pacing_120hz.record_flip_completed(t120, PERIOD_120HZ_NS, false);
+        for _ in 0..ZERO_SEQ_CONFIRM_FLIPS {
+            let prev = t120;
+            t120 += PERIOD_120HZ_NS;
+            pacing_120hz.record_flip_submitted(500_000, prev + 2_500_000, None, true);
+            pacing_120hz.record_flip_completed(t120, PERIOD_120HZ_NS, false);
+        }
+        assert!(pacing_120hz.plan_deadline(PERIOD_120HZ_NS, t120 + 200_000).is_some());
+
+        let mut jittery = OutputPacing::default();
+        let mut tj = 3_000_000_000u64;
+        jittery.record_flip_submitted(1_000_000, tj - 12_000_000, None, true);
+        jittery.record_flip_completed(tj, PERIOD_60HZ_NS, false);
+        for interval in [13_000_000u64, 19_000_000, 14_000_000, 13_500_000, 18_500_000] {
+            let prev = tj;
+            tj += interval;
+            jittery.record_flip_submitted(1_000_000, prev + 1_000_000, None, true);
+            assert_eq!(
+                jittery.record_flip_completed(tj, PERIOD_60HZ_NS, false),
+                FlipPacingOutcome::Kept
+            );
+            assert!(jittery.plan_deadline(PERIOD_60HZ_NS, tj + 500_000).is_none());
+        }
     }
 
     #[test]
