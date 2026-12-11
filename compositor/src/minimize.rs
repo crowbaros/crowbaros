@@ -141,10 +141,10 @@ impl State {
             .map_or(((0, 0), (0, 0)), |xdg| (xdg.toplevel.min_size, xdg.toplevel.max_size));
         let base_size = restore.unwrap_or((size.width, size.height));
         let current_rect = Rect::new(location.0, location.1, base_size.0.max(1), base_size.1.max(1));
-        let on_any_output = self
-            .outputs()
+        let output_rects: Vec<_> = self.outputs().iter().map(crate::model::output::Output::rect).collect();
+        let on_any_output = output_rects
             .iter()
-            .any(|o| !o.rect().intersection(&current_rect).is_empty());
+            .any(|rect| !rect.intersection(&current_rect).is_empty());
         let fitted_size = (
             fit_axis(base_size.0, bounds.width, min.0, max.0),
             fit_axis(base_size.1, bounds.height, min.1, max.1),
@@ -157,10 +157,17 @@ impl State {
                 window.location = (rect.x, rect.y);
                 window.fitted = Some(rect);
                 if let Some(floating) = window.floating.as_mut() {
+                    let old_size = (floating.width, floating.height);
+                    let floating_on_any = output_rects
+                        .iter()
+                        .any(|output_rect| !output_rect.intersection(floating).is_empty());
                     floating.width = floating.width.min(bounds.width).max(1);
                     floating.height = floating.height.min(bounds.height).max(1);
-                    let (x, y) = clamp_location((floating.x, floating.y), (floating.width, floating.height), bounds);
-                    (floating.x, floating.y) = (x, y);
+                    if !floating_on_any || (floating.width, floating.height) != old_size {
+                        let (x, y) =
+                            clamp_location((floating.x, floating.y), (floating.width, floating.height), bounds);
+                        (floating.x, floating.y) = (x, y);
+                    }
                 }
             }
             None => {

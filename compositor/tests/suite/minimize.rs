@@ -1169,6 +1169,25 @@ fn partly_offscreen_floating_window_preserves_position_on_restore_when_display_r
     );
     let after = compositor.with(|s| s.window_rects()[0]);
     assert_eq!((after.x, after.y), (before.x, before.y));
+
+    compositor.key(KEY_SUPER, true);
+    compositor.key(KEY_UP, true);
+    compositor.key(KEY_UP, false);
+    compositor.key(KEY_SUPER, false);
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"minimize_window","id":"{id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"focus_window","id":"{id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    compositor.key(KEY_SUPER, true);
+    compositor.key(KEY_DOWN, true);
+    compositor.key(KEY_DOWN, false);
+    compositor.key(KEY_SUPER, false);
+    let after_unmaximize = compositor.with(|s| s.window_rects()[0]);
+    assert_eq!((after_unmaximize.x, after_unmaximize.y), (before.x, before.y));
 }
 
 #[test]
