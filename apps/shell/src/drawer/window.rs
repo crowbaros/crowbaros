@@ -259,10 +259,6 @@ pub(crate) fn spawn_sync_external_drawer_place(model: &Entity<Model>, cx: &mut A
     .detach();
 }
 
-/// The summon gesture: closes any active exclusive shell popover (so it cannot
-/// retain keyboard focus over the Agent's surface), reconciles any external
-/// compositor close of the drawer window, then brings the surface up, takes the
-/// keyboard back, or puts it away.
 /// Puts the Agent's surface away whether it is docked or popped out as a window.
 pub(crate) fn put_agent_surface_away(model: &Entity<Model>, cx: &mut App) {
     if reconcile_drawer_window(model, cx) {
@@ -297,6 +293,10 @@ pub(crate) fn put_drawer_away(model: &Entity<Model>, cx: &mut App) {
     let _ = w.update(cx, super::AgentSurface::put_away);
 }
 
+/// The summon gesture: closes any active exclusive shell popover (so it cannot
+/// retain keyboard focus over the Agent's surface), reconciles any external
+/// compositor close of the drawer window, then brings the surface up, takes the
+/// keyboard back, or puts it away.
 pub(crate) fn summoned(model: &Entity<Model>, summon: compositor::Summon, cx: &mut App) {
     close_active_popover(model, cx);
     if reconcile_drawer_window(model, cx) {

@@ -42,6 +42,7 @@ impl State {
 
     pub(crate) fn withhold_button(&mut self, button: u32) {
         self.seat.withhold_button(button);
+        self.seat.withhold_held_buttons();
     }
 
     /// An ask took the desktop's input: a move, resize or drag in progress

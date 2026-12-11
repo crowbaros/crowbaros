@@ -167,7 +167,7 @@ impl State {
                 if fitted_size != base_size {
                     window.restore = Some(fitted_size);
                 }
-                if !on_any_output {
+                if !on_any_output || fitted_size != base_size {
                     window.location = clamp_location(location, fitted_size, bounds);
                 }
             }
