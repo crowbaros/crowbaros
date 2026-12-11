@@ -3158,6 +3158,67 @@ class BtrfsNoatimeCheck(unittest.TestCase):
         self.assertFalse(self.passes('/\n'))
 
 
+class BootMenuCheck(unittest.TestCase):
+    NAME = 'the boot menu stays hidden unless asked for'
+
+    def setUp(self):
+        checks = {name: (command, ok) for name, command, ok, *_ in boot_checks.CHECKS}
+        self.command, self.passes = checks[self.NAME]
+
+    def _render_grub_config(self, tmp):
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        match = re.search(
+            r'cat > "\$R/boot/grub/crowbar-system\.cfg" <<GRUB\n.*?\nGRUB',
+            script,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match)
+        root = Path(tmp)
+        (root / 'boot/grub').mkdir(parents=True)
+        env = {
+            **os.environ,
+            'R': str(root),
+            'KVER': '6.18.64_1',
+            'ROOT_LABEL': 'crowbaros-root',
+            'KERNEL_ARGS': 'nvidia-drm.modeset=1',
+        }
+        subprocess.run(['sh', '-eu', '-c', match.group(0)], env=env, check=True)
+        return root / 'boot/grub/crowbar-system.cfg'
+
+    def test_generated_config_hides_single_entry_menu_with_one_second_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._render_grub_config(tmp)
+            text = cfg.read_text()
+            lines = text.splitlines()
+            self.assertIn('set timeout_style=hidden', lines)
+            self.assertIn('set timeout=1', lines)
+            self.assertEqual(sum(line.startswith('menuentry ') for line in lines), 1)
+            self.assertIn('/boot/grub/crowbar-system.cfg', self.command)
+            check_cmd = self.command.replace('/boot/grub/crowbar-system.cfg', shlex.quote(str(cfg)))
+            result = subprocess.run(['sh', '-c', check_cmd], text=True, capture_output=True, check=True)
+            self.assertTrue(self.passes(result.stdout))
+
+    def test_hidden_one_second_timeout_passes_in_either_order(self):
+        self.assertTrue(self.passes('set timeout_style=hidden\nset timeout=1\n'))
+        self.assertTrue(self.passes('set timeout=1\nset timeout_style=hidden\n'))
+
+    def test_visible_zero_wrong_or_overridden_timeout_fails(self):
+        for bad in (
+            'set timeout=2\n',
+            'set timeout_style=hidden\nset timeout=0\n',
+            'set timeout_style=menu\nset timeout=1\n',
+            'set timeout_style=countdown\nset timeout=1\n',
+            'set timeout_style=hidden\nset timeout=10\n',
+            'set timeout_style=hidden\nset timeout=1\nset timeout=2\n',
+            'set timeout_style=hidden\nset timeout_style=menu\nset timeout=1\n',
+            'set timeout_style=hidden\n',
+            'set timeout=1\n',
+            '',
+        ):
+            with self.subTest(bad=bad):
+                self.assertFalse(self.passes(bad))
+
+
 class SshCheck(unittest.TestCase):
     def setUp(self):
         self.passes = dict((name, ok) for name, _, ok, *_ in boot_checks.CHECKS)['SSH takes keys and no passwords']
