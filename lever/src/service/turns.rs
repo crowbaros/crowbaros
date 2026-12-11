@@ -1422,8 +1422,8 @@ impl Service {
                 }
                 other => other,
             };
-            if effective_existing.is_some_and(|sid| !sid.is_empty()) {
-                self.finish_departures(Some(&HarnessKey::Thread(thread_id.to_string())), log);
+            if effective_existing.is_some_and(|sid| !sid.is_empty()) && self.hold_resume_while_departing(thread_id) {
+                return Vec::new();
             }
             let (tool_ids, sub_ids) = self.recorded().harness_ids(thread_id);
             let Some(harness) = self.thread_harness_mut(thread_id) else {

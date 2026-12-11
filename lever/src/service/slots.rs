@@ -54,6 +54,17 @@ struct Departure {
     process: Departing,
 }
 
+/// What a thread waits to do with a new harness until its last one has ended.
+pub(super) enum Held {
+    /// Start a harness of the instance in the thread's slot.
+    Start {
+        instance_id: String,
+        config: Option<HarnessConfig>,
+    },
+    /// Resume the thread's session for its turn, on the harness in its slot.
+    Resume,
+}
+
 /// A stopped harness that has ended, and how.
 pub(super) struct Departed {
     pub(super) key: HarnessKey,
@@ -83,11 +94,13 @@ fn advance(departures: &mut Vec<Departure>, now: Instant) -> Vec<Departed> {
 
 /// The harness processes Lever has running, each in the slot of the thread
 /// or the instance's probe it serves, those it stopped that have yet to end,
-/// and the sessions no harness may load for now.
+/// what threads hold until their stopped harness has ended, and the sessions
+/// no harness may load for now.
 #[derive(Default)]
 pub(super) struct HarnessSlots {
     slots: BTreeMap<HarnessKey, ManagedHarness>,
     departures: Vec<Departure>,
+    held: BTreeMap<String, Held>,
     disputed_sessions: HashSet<(String, String)>,
 }
 
@@ -310,13 +323,27 @@ impl HarnessSlots {
         advance(&mut self.departures, now)
     }
 
-    /// Waits for the stopped harnesses of `key`, or of every slot, to end,
-    /// each on its own deadlines.
-    pub(super) fn finish_departures(&mut self, key: Option<&HarnessKey>) -> Vec<Departed> {
-        let mut waiting = match key {
-            Some(key) => self.take_departures_of(key),
-            None => std::mem::take(&mut self.departures),
-        };
+    /// Whether a stopped harness of `key`, the one in its slot's own stopped
+    /// processes among them, has yet to end.
+    fn departing(&mut self, key: &HarnessKey) -> bool {
+        self.gather_departing();
+        self.departures.iter().any(|d| d.key == *key)
+    }
+
+    /// Takes out what threads held for a new harness whose stopped
+    /// harnesses have all ended.
+    fn take_released(&mut self) -> Vec<(String, Held)> {
+        let (released, still): (BTreeMap<_, _>, _) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|(tid, _)| !self.departures.iter().any(|d| d.key.thread_id() == Some(tid.as_str())));
+        self.held = still;
+        released.into_iter().collect()
+    }
+
+    /// Waits for the stopped harness of every slot to end, each on its own
+    /// deadlines.
+    pub(super) fn finish_departures(&mut self) -> Vec<Departed> {
+        let mut waiting = std::mem::take(&mut self.departures);
         let mut departed = Vec::new();
         loop {
             let now = Instant::now();
@@ -628,8 +655,17 @@ impl Service {
                 return Ok(());
             }
         }
-        if key.thread_id().is_some() {
-            self.finish_departures(Some(&key), log);
+        if let Some(tid) = key.thread_id()
+            && self.harnesses.departing(&key)
+        {
+            self.harnesses.held.insert(
+                tid.to_string(),
+                Held::Start {
+                    instance_id: instance_id.to_string(),
+                    config: pre_resolved,
+                },
+            );
+            return Ok(());
         }
         let cfg = match pre_resolved {
             Some(cfg) => cfg,
@@ -804,11 +840,28 @@ impl Service {
         self.note_departed(departed, log);
     }
 
-    /// Waits for the stopped harnesses of `key`, or of every slot, to end.
-    pub(super) fn finish_departures(&mut self, key: Option<&HarnessKey>, log: &mut Log) {
+    /// Waits for the stopped harness of every slot to end.
+    pub(super) fn finish_departures(&mut self, log: &mut Log) {
         self.harnesses.gather_departing();
-        let departed = self.harnesses.finish_departures(key);
+        let departed = self.harnesses.finish_departures();
         self.note_departed(departed, log);
+    }
+
+    /// Holds a thread's turn from resuming its session while a stopped
+    /// harness of the thread has yet to end, and says whether it did.
+    pub(super) fn hold_resume_while_departing(&mut self, thread_id: &str) -> bool {
+        let key = HarnessKey::Thread(thread_id.to_string());
+        if !self.harnesses.departing(&key) {
+            return false;
+        }
+        self.harnesses.held.entry(thread_id.to_string()).or_insert(Held::Resume);
+        true
+    }
+
+    /// Takes out what threads held for a new harness whose stopped
+    /// harnesses have all ended.
+    pub(super) fn take_released_holds(&mut self) -> Vec<(String, Held)> {
+        self.harnesses.take_released()
     }
 
     fn note_departed(&mut self, departed: Vec<Departed>, log: &mut Log) {
