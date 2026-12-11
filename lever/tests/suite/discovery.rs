@@ -1558,6 +1558,175 @@ fn a_session_that_could_not_be_written_waits_through_a_failed_listing() {
     assert_eq!(lever.wait().code(), Some(0));
 }
 
+fn errors_logged(lever: &RunningLever) -> usize {
+    lever.log_text().matches(" error: storage: ").count()
+}
+
+#[test]
+fn a_listed_session_whose_thread_cannot_be_updated_is_listed_again_later_each_time() {
+    let dir = TempDir::new();
+    let starts = dir.0.join("starts.log");
+    let (mut lever, tid, _) = one_discovered_thread(
+        &dir.0,
+        json!({ "touch_on_start": starts.to_str().unwrap() }),
+        json!([{ "kind": "user_text", "text": "hi" }, { "kind": "text", "text": "hello" }]),
+    );
+    let db_path = lever.state.join("lever.sqlite");
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refused BEFORE UPDATE OF title ON threads \
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+    let before = count_lines(&starts);
+    write_sessions_file(
+        &dir.0.join("harness-store").join("sessions.json"),
+        &json!([{
+            "session_id": "ses_hand_1",
+            "cwd": "/tmp",
+            "title": "Renamed by hand",
+            "updated_at": "2026-04-10T12:00:05Z",
+            "history": [{ "kind": "user_text", "text": "hi" }, { "kind": "text", "text": "hello" }]
+        }]),
+    );
+    std::thread::sleep(Duration::from_millis(6500));
+    let tried = count_lines(&starts) - before;
+    assert!((2..=4).contains(&tried), "listed {tried} times in 6.5 s");
+
+    let mut watcher = handshake(&lever.surface);
+    watcher.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
+    assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute_batch("DROP TRIGGER refused")
+        .unwrap();
+    read_until(&mut watcher, |f| {
+        f["event"] == "threads"
+            && f["threads"].as_array().is_some_and(|ts| {
+                ts.iter()
+                    .any(|t| t["thread"] == tid.as_str() && t["title"] == "Renamed by hand")
+            })
+    });
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn discovery_that_cannot_read_levers_database_tries_again_later_each_time() {
+    let dir = TempDir::new();
+    let store_dir = dir.0.join("harness-store");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    let sessions_file = store_dir.join("sessions.json");
+    let script = write_script(
+        &dir.0,
+        &json!({ "list_sessions": true, "sessions_file": sessions_file.to_str().unwrap() }),
+    );
+    let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
+    let mut watcher = handshake(&lever.surface);
+    watcher.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
+    assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
+    let db_path = lever.state.join("lever.sqlite");
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute_batch("ALTER TABLE quiet_sessions RENAME TO quiet_sessions_away")
+        .unwrap();
+    let before = errors_logged(&lever);
+    write_sessions_file(
+        &sessions_file,
+        &json!([{
+            "session_id": "ses_hand",
+            "cwd": "/tmp",
+            "title": "By hand",
+            "history": [{ "kind": "user_text", "text": "hi" }, { "kind": "text", "text": "hello" }]
+        }]),
+    );
+    std::thread::sleep(Duration::from_millis(6500));
+    let tried = errors_logged(&lever) - before;
+    assert!(
+        (2..=4).contains(&tried),
+        "read {tried} times in 6.5 s: {}",
+        lever.log_text()
+    );
+
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute_batch("ALTER TABLE quiet_sessions_away RENAME TO quiet_sessions")
+        .unwrap();
+    read_until(&mut watcher, |f| {
+        f["event"] == "threads"
+            && f["threads"]
+                .as_array()
+                .is_some_and(|ts| ts.iter().any(|t| t["title"] == "By hand"))
+    });
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn a_running_harness_whose_listing_cannot_be_read_against_levers_database_lists_again_later_each_time() {
+    let dir = TempDir::new();
+    let store_dir = dir.0.join("harness-store");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    let sessions_file = store_dir.join("sessions.json");
+    let listings = store_dir.join("listings.log");
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "list_sessions": true,
+            "sessions_file": sessions_file.to_str().unwrap(),
+            "touch_on_list": listings.to_str().unwrap(),
+            "turns": [{ "match": "hello", "steps": [{ "kind": "text", "text": "Hi." }] }]
+        }),
+    );
+    let mut lever = start_lever_with_discovery(&dir.0, &script, None, &store_dir);
+    let mut peer = handshake(&lever.person);
+    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let (thread, turn) = send(&mut peer, None, "hello");
+    assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "done");
+    let mut watcher = handshake(&lever.surface);
+    watcher.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
+    assert_eq!(read_frame(&mut watcher).unwrap()["reply"], "list");
+    let db_path = lever.state.join("lever.sqlite");
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute_batch("ALTER TABLE quiet_sessions RENAME TO quiet_sessions_away")
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let before = count_lines(&listings);
+    write_sessions_file(
+        &sessions_file,
+        &json!([{
+            "session_id": "ses_hand",
+            "cwd": "/tmp",
+            "title": "By hand",
+            "history": [{ "kind": "user_text", "text": "hi" }, { "kind": "text", "text": "hello" }]
+        }]),
+    );
+    std::thread::sleep(Duration::from_millis(6500));
+    let tried = count_lines(&listings) - before;
+    assert!((2..=4).contains(&tried), "listed {tried} times in 6.5 s");
+
+    rusqlite::Connection::open(&db_path)
+        .unwrap()
+        .execute_batch("ALTER TABLE quiet_sessions_away RENAME TO quiet_sessions")
+        .unwrap();
+    read_until(&mut watcher, |f| {
+        f["event"] == "threads"
+            && f["threads"]
+                .as_array()
+                .is_some_and(|ts| ts.iter().any(|t| t["title"] == "By hand"))
+    });
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
 /// Runs Lever's OpenCode path against the stub with `export` as the
 /// session's export and `refuse` creating a trigger in Lever's database,
 /// and returns how often the session was exported in 6.5 s.

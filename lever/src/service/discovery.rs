@@ -588,12 +588,14 @@ impl Service {
             }
         }
         let applied = self.apply_discovered_sessions(instance_id, found.sessions, log);
-        let write_failed = applied.write_failed || quiet_failed;
-        if !applied.read_failed {
-            self.discovery_writes_done(instance_id, write_failed);
+        if applied.read_failed {
+            self.discovery.pass_finished(instance_id, false, PassEnd::Failed);
+            return applied.effects;
         }
-        let settled = !applied.read_failed && (applied.settled || (!found.quiet.is_empty() && !quiet_failed));
-        let more = found.more && !write_failed && !applied.read_failed;
+        let write_failed = applied.write_failed || quiet_failed;
+        self.discovery_writes_done(instance_id, write_failed);
+        let settled = applied.settled || (!found.quiet.is_empty() && !quiet_failed);
+        let more = found.more && !write_failed;
         self.discovery.pass_finished(
             instance_id,
             rescan || more,
@@ -738,7 +740,7 @@ impl Service {
             .is_some_and(DiscoveryRunner::needs_classification);
         if needs_classify {
             let Some(known) = self.known_sessions_for_discovery(&instance_id, log) else {
-                self.discovery.pass_finished(&instance_id, rescan, PassEnd::Failed);
+                self.discovery.pass_finished(&instance_id, false, PassEnd::Failed);
                 return Effects::default();
             };
             let has_unseen = sessions.iter().any(|s| known.unseen(s));
@@ -761,9 +763,11 @@ impl Service {
             d.export_retry_pending = false;
         }
         let applied = self.apply_discovered_sessions(&instance_id, sessions, log);
-        if !applied.read_failed {
-            self.discovery_writes_done(&instance_id, applied.write_failed);
+        if applied.read_failed {
+            self.discovery.pass_finished(&instance_id, false, PassEnd::Failed);
+            return applied.effects;
         }
+        self.discovery_writes_done(&instance_id, applied.write_failed);
         self.discovery.pass_finished(
             &instance_id,
             rescan,
@@ -829,7 +833,7 @@ impl Service {
     fn discovery_read_failed(&mut self, instance_id: &str, err: &str, log: &mut Log) {
         store_failed(log, err);
         if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
-            d.schedule.request(Instant::now() + d.read_retry);
+            d.schedule.request_followup(Instant::now() + d.read_retry);
             d.read_retry = (d.read_retry * 2).min(DISCOVERY_READ_RETRY_MAX);
         }
     }
@@ -916,7 +920,10 @@ impl Service {
                                 ));
                             }
                             Ok(false) => {}
-                            Err(err) => store_failed(log, &err),
+                            Err(err) => {
+                                store_failed(log, &err);
+                                create_failed = true;
+                            }
                         }
                     }
                 }
