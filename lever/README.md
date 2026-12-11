@@ -316,9 +316,11 @@ including earlier act output reaching the Model after each restart.
 
 Restarting the shell or Fulcrum leaves Lever and the harness running. The shell
 redraws the record on reconnect. A surface message's desktop context is the
-one Fulcrum last pushed on Lever's own connection, so Lever never waits on
-Fulcrum for desktop context, and a slow Fulcrum holds no other thread or peer
-while a surface message is sent or its turn ends. With
+one Fulcrum last pushed on Lever's own connection, so Lever does not wait on
+Fulcrum to attach it. On a thread that already has its Wayland socket, a slow
+Fulcrum holds no other thread or peer while a surface message is sent or its
+turn ends; a thread's first message still waits while Fulcrum makes the
+thread's socket. With
 Fulcrum unavailable, or before Fulcrum sends its first snapshot, a new surface
 message has no desktop context; it does not reuse a snapshot from an earlier
 connection.

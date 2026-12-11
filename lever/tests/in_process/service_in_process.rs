@@ -1716,7 +1716,7 @@ impl FakeFulcrum {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
-        svc.frames_on_fulcrum_wayland_readable();
+        let _ = svc.frames_on_fulcrum_wayland_readable();
     }
 }
 
