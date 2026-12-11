@@ -168,6 +168,9 @@ struct Script {
     /// title, which its prompt says by naming the title the thread has.
     #[serde(default)]
     regenerate_delay_ms: u64,
+    /// Keep running after standard input closes, through `SIGTERM`.
+    #[serde(default)]
+    linger_after_close: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -1420,5 +1423,12 @@ fn main() -> ExitCode {
         }
     }
 
+    if shared.0.lock().is_ok_and(|state| state.script.linger_after_close)
+        && let Ok(_held) = crowbar_lever::sys::SignalPipe::install()
+    {
+        loop {
+            std::thread::park();
+        }
+    }
     ExitCode::SUCCESS
 }
