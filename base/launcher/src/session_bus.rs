@@ -35,8 +35,7 @@ pub(super) fn daemon_command(socket: &Path, person: &Account, locale: &str) -> C
     command
 }
 
-/// A connection to `socket`, given up on at `deadline`, so a bus that
-/// stopped accepting connections and whose backlog is full holds no one up.
+/// A connection to `socket`, given up on at `deadline`.
 fn connect_before(socket: &Path, deadline: Instant) -> Result<UnixStream, FrameError> {
     FramedStream::connect_before(socket, DEFAULT_MAX_FRAME, deadline).map(FramedStream::into_inner)
 }
@@ -51,6 +50,10 @@ fn answers(socket: &Path, pid: u32, deadline: Instant) -> bool {
         .is_some_and(|cred| cred.pid == pid)
 }
 
+/// How long one look at the socket lasts before the launcher looks again at
+/// whether the bus still runs.
+const PROBE: Duration = Duration::from_millis(100);
+
 /// Waits until `child` answers at `socket`, while it still runs.
 fn wait_until_it_answers(child: &mut Child, socket: &Path, timeout: Duration) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
@@ -59,7 +62,7 @@ fn wait_until_it_answers(child: &mut Child, socket: &Path, timeout: Duration) ->
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             return Err(format!("The session bus exited before it answered: {status}"));
         }
-        if answers(socket, pid, deadline) {
+        if answers(socket, pid, deadline.min(Instant::now() + PROBE)) {
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -78,10 +81,10 @@ fn wait_until_it_answers(child: &mut Child, socket: &Path, timeout: Duration) ->
 /// old bus shuts down, has gone and taken its socket with it. On its way out
 /// it deletes its socket, so a new bus that bound there first would lose its
 /// own. A socket nothing answers at is a gone bus's, and a new one replaces
-/// it at once. One that takes no connection by the deadline still listens.
+/// it at once.
 fn wait_for_an_older_bus_to_go(socket: &Path, timeout: Duration) {
     let deadline = Instant::now() + timeout;
-    if matches!(connect_before(socket, deadline), Err(FrameError::Io(_))) {
+    if connect_before(socket, deadline).is_err() {
         return;
     }
     while socket.exists() && Instant::now() < deadline {
@@ -429,9 +432,9 @@ mod tests {
         let mut queued = Vec::new();
         for _ in 0..64 {
             let deadline = Instant::now() + Duration::from_millis(30);
-            match FramedStream::connect_before(path, DEFAULT_MAX_FRAME, deadline) {
-                Ok(stream) => queued.push(stream.into_inner()),
-                Err(FrameError::TimedOut) => return (listener, queued),
+            match connect_before(path, deadline) {
+                Ok(stream) => queued.push(stream),
+                Err(FrameError::TimedOut) if !queued.is_empty() => return (listener, queued),
                 Err(other) => panic!("{other:?}"),
             }
         }
@@ -443,9 +446,13 @@ mod tests {
         std::thread::spawn(move || {
             let _ = done.send(work());
         });
-        result
-            .recv_timeout(limit)
-            .unwrap_or_else(|_| panic!("blocked past {limit:?} on a bus that accepts no connection"))
+        match result.recv_timeout(limit) {
+            Ok(value) => value,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                panic!("blocked past {limit:?} on a bus that accepts no connection")
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("the work panicked"),
+        }
     }
 
     #[test]
@@ -474,6 +481,18 @@ mod tests {
         assert!(spawned.load(std::sync::atomic::Ordering::SeqCst));
         let error = result.unwrap_err();
         assert!(error.contains("did not answer"), "{error}");
+    }
+
+    #[test]
+    fn a_bus_that_exits_while_a_wedged_older_one_keeps_its_socket_is_reported_as_exited() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bus");
+        let _wedged = a_wedged_bus(&path);
+        let mut child = Command::new("/bin/sleep").arg("0.3").spawn().unwrap();
+        let started = Instant::now();
+        let error = wait_until_it_answers(&mut child, &path, Duration::from_secs(5)).unwrap_err();
+        assert!(error.contains("exited before it answered"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
     }
 
     #[test]
