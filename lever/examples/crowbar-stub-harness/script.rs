@@ -307,6 +307,9 @@ pub(super) struct TurnScript {
     /// If true, exits the stub process abruptly mid-turn (after running `steps`).
     #[serde(default)]
     pub(super) crash: bool,
+    /// Written on standard error before a `crash`.
+    #[serde(default)]
+    pub(super) stderr: Option<String>,
     /// If true, takes no notice of `session/cancel`: the turn goes on, and a
     /// `stall` holds it open for ever.
     #[serde(default)]
@@ -636,6 +639,7 @@ impl ScriptPicker {
             cancel_with_error: false,
             after: Vec::new(),
             crash: false,
+            stderr: None,
             ignore_cancel: false,
             exit_on_cancel: false,
         }

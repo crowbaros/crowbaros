@@ -2442,3 +2442,86 @@ fn list_threads_page_filters_archived_and_paginates() {
         vec!["t-4", "t-3", "t-2", "t-1"]
     );
 }
+
+#[test]
+fn a_database_from_a_newer_lever_is_not_opened_or_changed() {
+    let dir = std::env::temp_dir().join(format!(
+        "crowbar-lever-store-newer-{}-{}",
+        std::process::id(),
+        crate::sys::random_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("lever.db");
+    let newer = schema::SCHEMA_VERSION + 1;
+    let writer = Connection::open(&db).unwrap();
+    {
+        let conn = &writer;
+        conn.execute_batch(&format!(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta (key, value) VALUES ('schema_version', '{newer}');
+             CREATE TABLE turns (id INTEGER PRIMARY KEY, state TEXT NOT NULL);
+             INSERT INTO turns (id, state) VALUES (1, 'working');"
+        ))
+        .unwrap();
+    }
+
+    std::fs::set_permissions(&db, std::os::unix::fs::PermissionsExt::from_mode(0o640)).unwrap();
+    let wal = dir.join("lever.db-wal");
+    let wal_before = std::fs::metadata(&wal).unwrap().len();
+    assert!(wal_before > 0);
+
+    let err = Store::open(&db, 200).err().expect("a newer database is refused");
+    assert!(err.contains(&format!("schema version {newer}")), "{err}");
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&db).unwrap().permissions()) & 0o777,
+        0o640
+    );
+    assert_eq!(std::fs::metadata(&wal).unwrap().len(), wal_before);
+    drop(writer);
+
+    let conn = Connection::open(&db).unwrap();
+    let version: String = conn
+        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, newer.to_string());
+    let state: String = conn
+        .query_row("SELECT state FROM turns WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(state, "working");
+    let tables: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(tables, 2);
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_database_whose_schema_version_cannot_be_read_is_not_opened() {
+    let dir = std::env::temp_dir().join(format!(
+        "crowbar-lever-store-unreadable-{}-{}",
+        std::process::id(),
+        crate::sys::random_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("lever.db");
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta (key, value) VALUES ('schema_version', 'fifteen');",
+        )
+        .unwrap();
+
+    let err = Store::open(&db, 200).err().expect("an unreadable version is refused");
+    assert!(err.contains("cannot read"), "{err}");
+    let version: String = Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, "fifteen");
+    let _ = std::fs::remove_dir_all(&dir);
+}

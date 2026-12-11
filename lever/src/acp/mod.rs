@@ -508,6 +508,10 @@ impl Harness for AcpHarness {
         self.transport.process.fault()
     }
 
+    fn off_protocol(&self) -> Option<crate::harness::OffProtocolTail> {
+        Some(self.transport.process.off_protocol())
+    }
+
     fn has_exited(&mut self) -> bool {
         self.transport.process.has_exited()
     }

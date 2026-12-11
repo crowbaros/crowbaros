@@ -395,7 +395,15 @@ ACP today:
   to the harness. When a harness that was started again
   gives a thread an ID the record has for an older thread, the ID is the newer
   thread's from then on, and the older thread is given a new session, with the
-  note, at its next turn.
+  note, at its next turn. When the database does not take that ID as the newer
+  thread's, no thread loads it until a later write gives it an owner, so the
+  older thread is still given a new session, with the note. Lever holds the ID
+  back across the harness's restarts, until Lever itself stops.
+- **What a harness writes outside its protocol.** Lever keeps the last 4 KiB
+  of what a harness writes on standard error, and of the lines on its standard
+  output that are not a message. When a thread's harness exits on its own, or
+  Lever stops it for breaking its protocol, that is shown in the thread as a
+  note. Lever's log has only how many bytes it wrote.
 - **How a turn ends.** `end_turn` is `done`. `cancelled`, or the JSON-RPC
   error for a cancelled request (`-32800`), is `stopped`. Any other stop
   reason, and any other error, is `failed`, whether or not a stop was asked
@@ -2300,7 +2308,7 @@ which the examples below leave out:
 - **`note`** — an update Lever shows as neither text nor an act, kept as JSON
   in SQLite and shown plainly (also taken if it arrives after a turn ended).
   A note can also be Lever's own, as when a thread's harness began a new
-  session for it:
+  session for it, or ended having written something outside its protocol:
 
   ```json
   {"event":"note","thread":"t-01a2b3c4d5e6","turn":1,"note":"note-01a2b3c4d5e6","text":"Cache warm"}
@@ -2486,7 +2494,9 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   `subagents`, `subagent_messages`, and `subagent_acts`, the `waits` that
   outlast their turn (each with its hold, its next time, and when it last
   started turns), `root_asks` (a thread's acts as root that wait on the
-  person's answer), and the starting mode.
+  person's answer), and the starting mode. Its `meta` table keeps the schema's
+  version; Lever does not open a database whose version is newer than its own,
+  or that it cannot read, and leaves it as it is.
   A request that waits when Lever starts is withdrawn, as any turn or subagent
   that was still working is interrupted. A write the database does not take is
   logged as an `error` that names what could not be done and nothing a thread

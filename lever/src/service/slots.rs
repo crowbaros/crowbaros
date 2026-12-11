@@ -3,9 +3,13 @@
 use super::wire::PeerReply;
 use super::{HarnessKey, HarnessPollFd, Service};
 use crate::departing::Ending;
-use crate::harness::{Departing, Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions, HarnessSpawnError};
+use crate::harness::{
+    Departing, Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions, HarnessSpawnError, OffProtocol,
+    OffProtocolTail,
+};
 use crate::log::{Event, Log};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 /// Maximum idle time for the short-lived probe harness used for non-thread
@@ -78,12 +82,13 @@ fn advance(departures: &mut Vec<Departure>, now: Instant) -> Vec<Departed> {
 }
 
 /// The harness processes Lever has running, each in the slot of the thread
-/// or the instance's probe it serves, and those it stopped that have yet to
-/// end.
+/// or the instance's probe it serves, those it stopped that have yet to end,
+/// and the sessions no harness may load for now.
 #[derive(Default)]
 pub(super) struct HarnessSlots {
     slots: BTreeMap<HarnessKey, ManagedHarness>,
     departures: Vec<Departure>,
+    disputed_sessions: HashSet<(String, String)>,
 }
 
 impl HarnessSlots {
@@ -450,6 +455,40 @@ impl Service {
         let (peers, _) = self.continuation_peers(instance_id);
         self.harnesses
             .session_owned_or_loading_elsewhere(&peers, thread_id, session_id)
+    }
+
+    /// Whether `session_id` was given to a thread in `instance_id`'s
+    /// continuation-key peer group without the database taking its ownership.
+    pub(super) fn session_disputed(&self, instance_id: &str, session_id: &str) -> bool {
+        let (peers, _) = self.continuation_peers(instance_id);
+        self.harnesses
+            .disputed_sessions
+            .iter()
+            .any(|(inst, sid)| sid == session_id && peers.contains(inst))
+    }
+
+    /// Holds `session_id` back from every thread when the database did not
+    /// take it as `thread_id`'s, unless the record already has it as that
+    /// thread's.
+    pub(super) fn dispute_session(&mut self, thread_id: &str, instance_id: &str, session_id: &str) {
+        let own = self
+            .recorded()
+            .meta(thread_id)
+            .ok()
+            .flatten()
+            .is_some_and(|meta| meta.harness_session_id.as_deref() == Some(session_id));
+        if !own {
+            self.harnesses
+                .disputed_sessions
+                .insert((instance_id.to_string(), session_id.to_string()));
+        }
+    }
+
+    pub(super) fn settle_session(&mut self, instance_id: &str, session_id: &str) {
+        let (peers, _) = self.continuation_peers(instance_id);
+        self.harnesses
+            .disputed_sessions
+            .retain(|(inst, sid)| sid != session_id || !peers.contains(inst));
     }
 
     /// Whether `session_id` is currently owned by any running harness in
@@ -886,30 +925,40 @@ impl Service {
 
     /// Takes a harness that exited out of its slot and ends what is left
     /// under it. The harness instance it ran is returned, when the slot held
-    /// one.
-    pub(super) fn reap_exited_slot(&mut self, key: &HarnessKey, log: &mut Log) -> Option<String> {
+    /// one, with what the harness wrote outside its protocol.
+    pub(super) fn reap_exited_slot(
+        &mut self,
+        key: &HarnessKey,
+        log: &mut Log,
+    ) -> (Option<String>, Option<OffProtocol>) {
         self.kill_departures_of(key, log);
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
+        let mut off_protocol = None;
         if let Some(slot) = self.harnesses.slots.remove(key) {
             let pid = slot.harness.pid();
             let fault = slot.harness.fault();
+            let tail = slot.harness.off_protocol();
             let inst_id = slot.instance_id;
             slot.harness.kill_tree(&keep);
             if let Some(tid) = key.thread_id() {
                 self.cgroups.kill_thread_group(tid, &keep);
             }
+            off_protocol = tail.and_then(OffProtocolTail::collect);
             let who = self.harness_label(key, Some(&inst_id), pid);
-            let what = match fault {
+            let mut what = match fault {
                 Some(fault) => format!("{who} was stopped: it {fault}"),
                 None => format!("{who} exited unexpectedly"),
             };
+            if let Some(said) = &off_protocol {
+                let _ = write!(what, ", having written {} bytes outside its protocol", said.bytes);
+            }
             let _ = log.write(Event::Harness, &what);
             stopped_instance = Some(inst_id);
         } else if let Some(tid) = key.thread_id() {
             self.cgroups.kill_thread_group(tid, &keep);
         }
-        stopped_instance
+        (stopped_instance, off_protocol)
     }
 
     fn cleanup_slot_ephemeral(&mut self, key: &HarnessKey, instance_id: Option<&str>) {

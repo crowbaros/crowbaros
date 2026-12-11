@@ -1073,7 +1073,9 @@ impl Service {
             .is_some_and(crate::harness::Harness::is_initialized)
             && !self.discovery.dispatched_history.contains(thread_id)
         {
-            if self.session_owned_or_loading_elsewhere(instance_id, thread_id, session_id) {
+            if self.session_owned_or_loading_elsewhere(instance_id, thread_id, session_id)
+                || self.session_disputed(instance_id, session_id)
+            {
                 self.discovery.loading_history.remove(thread_id);
                 return Err((
                     ErrorCode::HarnessError,
@@ -1106,7 +1108,9 @@ impl Service {
         let instance_id = self
             .slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
             .unwrap_or_else(|| crate::settings::OPENCODE_INSTANCE_ID.to_string());
-        if self.session_owned_or_loading_elsewhere(&instance_id, thread_id, &session_id) {
+        if self.session_owned_or_loading_elsewhere(&instance_id, thread_id, &session_id)
+            || self.session_disputed(&instance_id, &session_id)
+        {
             return self.fail_history_load(thread_id, "The harness does not support loading session history.");
         }
         let mcp_servers = self.mcp_servers_for_thread(thread_id);

@@ -478,6 +478,7 @@ impl Service {
             };
             match self.record().commit_thread_move(thread_id, &commit_payload) {
                 Ok(move_record) => {
+                    self.settle_session(&mc.to_instance, session_id);
                     if let Some(active) = self.turns.working_turn_mut(thread_id)
                         && let Some(commit) = active.move_commit.as_mut()
                     {
@@ -499,6 +500,7 @@ impl Service {
                 }
                 Err(err) => {
                     store_failed(log, &err);
+                    self.dispute_session(thread_id, &mc.to_instance, session_id);
                     if let Some(harness) = self.thread_harness_mut(thread_id) {
                         harness.forget_session(thread_id);
                     }
@@ -537,6 +539,7 @@ impl Service {
                 .harness_session_for_peers(thread_id, session_id, &peer_refs, ck_opt)
             {
                 store_failed(log, &err);
+                self.dispute_session(thread_id, scope_instance, session_id);
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.forget_session(thread_id);
                 }
@@ -548,6 +551,7 @@ impl Service {
                 }
                 return effects;
             }
+            self.settle_session(scope_instance, session_id);
             if afresh {
                 let after_turn = !self.turns.has_working_turn(thread_id);
                 effects.broadcasts.extend(self.record_note(

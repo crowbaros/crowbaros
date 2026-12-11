@@ -1244,6 +1244,9 @@ fn run(options: Options) -> Result<(), String> {
                     }
                 }
                 if turn_script.crash {
+                    if let Some(text) = &turn_script.stderr {
+                        let _ = std::io::Write::write_all(&mut std::io::stderr(), text.as_bytes());
+                    }
                     #[expect(clippy::disallowed_methods, reason = "test stub simulates immediate harness exit")]
                     std::process::exit(1);
                 }

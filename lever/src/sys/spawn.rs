@@ -115,7 +115,7 @@ fn spawn_command_with_cgroup(mut cmd: Command, cgroup: Option<PreparedCgroup>) -
     }
 }
 
-/// Spawns a harness child with piped stdin/stdout and null stderr, in its own
+/// Spawns a harness child with piped stdin, stdout, and stderr, in its own
 /// POSIX process group, optionally placed before `exec` in the control group
 /// whose opened `cgroup.procs` is `cgroup_procs`, and arranged so the kernel
 /// sends `SIGTERM` to the child if Lever dies unexpectedly.
@@ -141,13 +141,14 @@ pub fn spawn_harness_in_cgroup_cwd(
 ) -> Result<Child, SpawnHarnessError> {
     let cgroup = prepare_cgroup_exec(cgroup_procs)?;
     let mut cmd = harness_command(program, args, env_set, env_remove);
+    cmd.stderr(Stdio::piped());
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
     spawn_command_with_cgroup(cmd, cgroup)
 }
 
-/// Spawns a harness child with piped stdin/stdout and null stderr, arranged
+/// Spawns a harness child with piped stdin, stdout, and stderr, arranged
 /// so the kernel sends `SIGTERM` to the child if Lever dies unexpectedly.
 #[cfg(test)]
 pub(crate) fn spawn_harness(

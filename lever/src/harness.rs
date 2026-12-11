@@ -9,8 +9,9 @@ use crate::mcp::McpServerSpec;
 use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState, TurnOrigin};
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::os::fd::RawFd;
+use std::os::fd::{OwnedFd, RawFd};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 pub use crate::departing::Departing;
@@ -456,6 +457,67 @@ pub enum HarnessEvent {
     Exited,
 }
 
+/// What a harness process wrote outside its protocol: how many bytes in all,
+/// and the last of them.
+pub struct OffProtocol {
+    pub bytes: u64,
+    pub tail: String,
+}
+
+/// Where a harness process's writes outside its protocol are kept, to be read
+/// once the process has ended.
+pub struct OffProtocolTail {
+    pub(crate) said: Arc<Mutex<Said>>,
+    pub(crate) stderr: Option<OwnedFd>,
+}
+
+pub(crate) const SAID_TAIL: usize = 4 * 1024;
+
+#[derive(Default)]
+pub(crate) struct Said {
+    tail: VecDeque<u8>,
+    bytes: u64,
+    pub(crate) stop: bool,
+}
+
+impl Said {
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        self.bytes += bytes.len() as u64;
+        let keep = &bytes[bytes.len().saturating_sub(SAID_TAIL)..];
+        let over = (self.tail.len() + keep.len()).saturating_sub(SAID_TAIL);
+        self.tail.drain(..over);
+        self.tail.extend(keep);
+    }
+}
+
+impl OffProtocolTail {
+    /// What the harness wrote outside its protocol, with what is still in its
+    /// standard error read at once and without waiting, or nothing when it
+    /// wrote none. The thread that reads its standard error stops.
+    pub(crate) fn collect(self) -> Option<OffProtocol> {
+        let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(fd) = self.stderr {
+            let mut stderr = std::fs::File::from(fd);
+            let mut buf = [0u8; 4096];
+            loop {
+                match std::io::Read::read(&mut stderr, &mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => said.push(&buf[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        }
+        said.stop = true;
+        let (front, back) = said.tail.as_slices();
+        let tail = String::from_utf8_lossy(&[front, back].concat()).trim().to_string();
+        (said.bytes > 0).then_some(OffProtocol {
+            bytes: said.bytes,
+            tail,
+        })
+    }
+}
+
 /// Narrow, protocol-agnostic port for a live harness connection driven by
 /// Lever's single-threaded `poll(2)` loop.
 pub trait Harness {
@@ -478,6 +540,11 @@ pub trait Harness {
     fn on_readable(&mut self) -> Vec<HarnessEvent>;
     /// Non-empty when Lever itself is ending this harness due to a protocol fault.
     fn fault(&self) -> Option<&'static str>;
+    /// What the harness process wrote outside its protocol, when it wrote
+    /// anything.
+    fn off_protocol(&self) -> Option<OffProtocolTail> {
+        None
+    }
     /// Non-blocking check for whether the underlying harness process itself has
     /// exited (even when a surviving descendant still holds its stdout pipe open).
     fn has_exited(&mut self) -> bool {
