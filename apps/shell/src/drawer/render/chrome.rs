@@ -52,6 +52,15 @@ fn wait_when(next: i64, today: chrono::NaiveDate) -> String {
     }
 }
 
+/// Why one of the header's further actions cannot be taken now.
+pub(super) fn header_action_off(connected: bool) -> &'static str {
+    if connected {
+        "Not while a turn is working"
+    } else {
+        "Lever is out of reach"
+    }
+}
+
 /// What a wait waits on, as the strip says it: a time for once in the
 /// person's own time, and anything else as Lever says it.
 pub(super) fn wait_title(wait: &agent::types::WaitWire, today: chrono::NaiveDate) -> String {
@@ -380,6 +389,7 @@ impl AgentSurface {
         }
         if in_thread && split {
             let can_root = state.connected();
+            let why_not = header_action_off(state.connected());
             let labelled = move |id: &'static str, glyph: &'static str, label: &'static str, enabled: bool| {
                 div()
                     .id(id)
@@ -402,7 +412,10 @@ impl AgentSurface {
                         b.cursor_pointer()
                             .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
                     })
-                    .when(!enabled, |b| b.opacity(0.4))
+                    .when(!enabled, |b| {
+                        b.opacity(0.55)
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(why_not, p)).into())
+                    })
                     .child(icon(glyph, p.muted, 15.))
                     .child(label)
             };
@@ -418,7 +431,7 @@ impl AgentSurface {
                 );
             }
             bar = bar.child(
-                labelled("agent-make-project", "folder-plus", "Make project", can_project)
+                labelled("agent-make-project", "folder-plus", "Make a project", can_project)
                     .child(tracked(&self.frame, "make-project".into(), false))
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if can_project {
@@ -487,11 +500,7 @@ impl AgentSurface {
         }
         let can_root = state.connected();
         let can_project = state.connected() && !state.mode_locked();
-        let why_not = if !state.connected() {
-            "Lever is out of reach"
-        } else {
-            "Not while a turn is working"
-        };
+        let why_not = header_action_off(state.connected());
         let item = move |id: &'static str, glyph: &'static str, label: &'static str, enabled: bool| {
             div()
                 .id(id)
@@ -547,23 +556,18 @@ impl AgentSurface {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if !state.thread_has_root_allowance() {
             menu = menu.child(
-                item(
-                    "agent-root-allowance",
-                    "shield-root",
-                    "Let this thread act as root",
-                    can_root,
-                )
-                .child(tracked(&self.frame, "root-allowance".into(), false))
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    if can_root {
-                        this.action(ThreadAction::HeaderMenu, w, cx);
-                        this.dispatch_intent(AgentIntent::SwitchRootAllowance(true), w, cx);
-                    }
-                })),
+                item("agent-root-allowance", "shield-root", "Act as root", can_root)
+                    .child(tracked(&self.frame, "root-allowance".into(), false))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if can_root {
+                            this.action(ThreadAction::HeaderMenu, w, cx);
+                            this.dispatch_intent(AgentIntent::SwitchRootAllowance(true), w, cx);
+                        }
+                    })),
             );
         }
         menu = menu.child(
-            item("agent-make-project", "folder-plus", "Make this a project", can_project)
+            item("agent-make-project", "folder-plus", "Make a project", can_project)
                 .child(tracked(&self.frame, "make-project".into(), false))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if can_project {
