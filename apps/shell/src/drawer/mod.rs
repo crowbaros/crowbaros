@@ -18,6 +18,8 @@ mod window;
 pub(crate) use effects::MarkOverlay;
 pub(crate) use effects::{agent_window, apply_effects_from_app, stop_all_from_mark, sync_mark_overlay};
 pub(crate) use mark::{bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign};
+#[cfg(all(test, feature = "gallery"))]
+pub(crate) use render::TRAY_ROWS;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
     handle_agent_event, open_to_target, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place,
@@ -1162,13 +1164,17 @@ impl AgentSurface {
         true
     }
 
-    /// Opens the Quote comment popover to edit the comment on an already-staged quote card.
-    pub(crate) fn open_quote_popover_for_edit(
+    /// Opens a staged quote where it sits in the tray, to change its comment.
+    /// A comment being written on another staged quote is kept first.
+    pub(crate) fn edit_staged_quote(
         &mut self,
         quote: &agent::StagedQuote,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.quote_editing_id().is_some() {
+            self.confirm_quote_popover(window, cx);
+        }
         self.close_picker(false, window, cx);
         self.quotes.popover = Some(selection::QuotePopoverState {
             editing_id: Some(quote.id),
@@ -1183,6 +1189,28 @@ impl AgentSurface {
             .comment_input
             .update(cx, |input, cx| input.set_text(comment, cx));
         window.focus(&self.quotes.comment_input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// The staged quote whose comment is being changed in the tray.
+    pub(crate) fn quote_editing_id(&self) -> Option<u64> {
+        self.quotes.popover.as_ref().and_then(|popover| popover.editing_id)
+    }
+
+    /// Drops what the tray holds open for quotes that are no longer staged.
+    pub(crate) fn settle_quote_tray(&mut self, staged: &[agent::StagedQuote], cx: &mut Context<Self>) {
+        let ids: Vec<u64> = staged.iter().map(|quote| quote.id).collect();
+        if !render::edit_stands(self.quote_editing_id(), &ids) {
+            self.quotes.popover = None;
+            self.quotes.comment_input.update(cx, |input, cx| input.set_text("", cx));
+        }
+        if staged.len() <= render::TRAY_ROWS {
+            self.quotes.tray_unfolded = false;
+        }
+    }
+
+    pub(crate) fn toggle_quote_tray(&mut self, cx: &mut Context<Self>) {
+        self.quotes.tray_unfolded = !self.quotes.tray_unfolded;
         cx.notify();
     }
 

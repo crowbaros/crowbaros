@@ -50,6 +50,7 @@ impl AssetSource for Assets {
             "paperclip" => include_bytes!("../assets/paperclip.svg"),
             "file" => include_bytes!("../assets/file.svg"),
             "image" => include_bytes!("../assets/image.svg"),
+            "quote" => include_bytes!("../assets/quote.svg"),
             "check" => include_bytes!("../assets/check.svg"),
             "wrap" => include_bytes!("../assets/wrap.svg"),
             "shield" => include_bytes!("../assets/shield.svg"),

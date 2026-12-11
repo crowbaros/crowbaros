@@ -145,6 +145,9 @@ pub(crate) struct QuoteSelection {
     pub(crate) copied: bool,
     pub(crate) popover: Option<QuotePopoverState>,
     pub(crate) comment_input: Entity<Composer>,
+    /// The person asked to see every staged quote, not the newest few.
+    pub(crate) tray_unfolded: bool,
+    pub(crate) tray_scroll: ScrollHandle,
     pub(crate) thumb_cache: RefCell<HashMap<String, Arc<RenderImage>>>,
     pub(crate) lightbox: Option<LightboxState>,
     pub(crate) file_picker_open: bool,
@@ -170,6 +173,8 @@ impl QuoteSelection {
             copied: false,
             popover: None,
             comment_input,
+            tray_unfolded: false,
+            tray_scroll: ScrollHandle::new(),
             thumb_cache: RefCell::new(HashMap::new()),
             lightbox: None,
             file_picker_open: false,
@@ -184,6 +189,7 @@ impl QuoteSelection {
         self.pending_link = None;
         self.copied = false;
         self.popover = None;
+        self.tray_unfolded = false;
         self.lightbox = None;
     }
 }

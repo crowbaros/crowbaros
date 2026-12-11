@@ -58,8 +58,14 @@ pub(crate) use bar::run_bar;
 #[cfg(test)]
 use bar::{BAR_SCENES, bar_options, bar_snapshot, bar_theme_catalog};
 
-pub(crate) const SCENES: [&str; 42] = [
+pub(crate) const SCENES: [&str; 48] = [
     "thread",
+    "quotes-one",
+    "quotes-mixed",
+    "quotes-many",
+    "quotes-all",
+    "quote-edit",
+    "quote-edit-pictures",
     "request",
     "request-act",
     "request-question",
@@ -124,6 +130,10 @@ pub(super) enum Then {
     /// Take one of the project popup's ways.
     ProjectSource(&'static str),
     ProjectName(&'static str),
+    /// Open one of the staged quotes, by its place in the tray, to edit it.
+    EditQuote(usize),
+    /// Show every staged quote, not the newest few.
+    UnfoldQuotes,
 }
 
 pub(super) struct Scene {
@@ -378,6 +388,17 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                         view.project_name_input.update(cx, |input, cx| input.set_text(text, cx));
                     });
                 }
+                Then::EditQuote(place) => {
+                    let staged = model.read(cx).agent.render_snapshot().staged_quotes;
+                    if let Some(quote) = staged.get(place) {
+                        let _ = window.update(cx, |view, window, cx| {
+                            view.edit_staged_quote(quote, window, cx);
+                        });
+                    }
+                }
+                Then::UnfoldQuotes => {
+                    let _ = window.update(cx, |view, _, cx| view.toggle_quote_tray(cx));
+                }
             }
         }
         cx.refresh_windows();
@@ -442,6 +463,20 @@ mod tests {
                         assert!(
                             controller.state().threads().iter().any(|t| t.thread == thread),
                             "{name}: {thread} is listed"
+                        );
+                        continue;
+                    }
+                    Then::UnfoldQuotes => {
+                        assert!(
+                            controller.render_snapshot().staged_quotes.len() > crate::drawer::TRAY_ROWS,
+                            "{name}: more quotes are staged than the tray shows"
+                        );
+                        continue;
+                    }
+                    Then::EditQuote(place) => {
+                        assert!(
+                            controller.render_snapshot().staged_quotes.len() > place,
+                            "{name}: quote {place} is staged"
                         );
                         continue;
                     }
@@ -555,6 +590,13 @@ mod tests {
                     assert!(controller.project_form_open(), "{name}");
                 }
                 "delete" => assert!(controller.confirm_delete(), "{name}"),
+                "quotes-one" => assert_eq!(controller.render_snapshot().staged_quotes.len(), 1, "{name}"),
+                "quotes-mixed" | "quote-edit" => {
+                    assert_eq!(controller.render_snapshot().staged_quotes.len(), 3, "{name}");
+                }
+                "quotes-many" | "quotes-all" | "quote-edit-pictures" => {
+                    assert_eq!(controller.render_snapshot().staged_quotes.len(), 6, "{name}");
+                }
                 _ => assert!(!state.turns().is_empty(), "{name}"),
             }
         }

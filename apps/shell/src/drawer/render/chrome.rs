@@ -1265,6 +1265,9 @@ impl AgentSurface {
                 })
                 .child(tracked(&self.frame, "send".into(), false))
                 .on_click(cx.listener(|this, _, w, cx| {
+                    if this.quote_editing_id().is_some() {
+                        this.confirm_quote_popover(w, cx);
+                    }
                     this.dispatch_intent(AgentIntent::Enter, w, cx);
                     w.focus(&this.input.focus_handle(cx), cx);
                 }));
@@ -1343,7 +1346,7 @@ impl AgentSurface {
                         .when_some(self.active_shares_strip(controller, p, cx), |box_div, strip| {
                             box_div.child(strip)
                         })
-                        .when_some(self.staged_quotes_strip(controller, p, cx), |box_div, strip| {
+                        .when_some(self.staged_quotes_strip(controller, p, window, cx), |box_div, strip| {
                             box_div.child(strip)
                         })
                         .when_some(self.staged_attachments_strip(controller, p, cx), |box_div, strip| {
