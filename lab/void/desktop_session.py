@@ -31,6 +31,9 @@ CANVAS = {'dark': (0x08, 0x0d, 0x12), 'light': (0xf4, 0xf7, 0xf9), 'warm-paper':
 # Unobscured drawer-background pixel on 1280x960 (right third, below text, above footer).
 DRAWER_POINT = (1250, 700)
 AGENT_TERMINAL_SETUP = r"printf '\033]11;#302040\007'"
+LOCK_FIELD = (0x08, 0x0d, 0x12)
+LOCK_FIELD_INSIDE = ((300, 540), (400, 515), (460, 515))
+LOCK_FIELD_OUTSIDE = ((300, 492), (300, 565))
 
 # GPUI keeps presenting for ~1 s after input, so wait 3 s to settle before watching 12 s.
 STILL_SETTLE = 3
@@ -362,9 +365,24 @@ class DesktopSession:
             parse_json=False,
         )
 
+    def lock_screen_shown(self):
+        """Whether the shell's lock screen is drawn on a 1280x960 display: its
+        password field, and not the blank ground a locked display shows until
+        the lock screen maps and Fulcrum gives it the keyboard."""
+        self.capture('lock-screen')
+        _, _, rows = guest.png_pixels(self.work / 'lock-screen.png')
+
+        def field(points):
+            return [tuple(rows[y][3 * x:3 * x + 3]) == LOCK_FIELD for x, y in points]
+
+        return all(field(LOCK_FIELD_INSIDE)) and not any(field(LOCK_FIELD_OUTSIDE))
+
     def unlock(self, password='crowbar'):
         """The person's password, typed with nothing first, as the lock screen
-        sends it to the unlock helper."""
+        sends it to the unlock helper. Keys reach nothing while the session is
+        locked and the lock screen is not yet drawn, so it waits for the lock
+        screen first."""
+        self.wait('the lock screen is drawn', self.lock_screen_shown)
         self.type(password)
         self.key('ret')
 

@@ -393,6 +393,51 @@ class AgentSurface(unittest.TestCase):
                          + " | grep -c -e 'op=act:software.install outcome=ok'")
 
 
+class LockScreen(unittest.TestCase):
+    """The password is typed only once the lock screen is drawn: keys sent
+    while the session is locked and it is not yet up reach nothing."""
+
+    @staticmethod
+    def screen(ground, field=None):
+        rows = [bytearray(bytes(ground) * 1280) for _ in range(960)]
+        for x, y in desktop_session.LOCK_FIELD_INSIDE if field else ():
+            rows[y][3 * x:3 * x + 3] = bytes(field)
+        return 1280, 960, rows
+
+    def make_session(self, pressed):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        session = desktop_session.DesktopSession(
+            FakeGuest(temporary.name, lambda user, command: (1, '', '')), qmp=FakeQmp(pressed.append))
+        self.addCleanup(session.close)
+        return session
+
+    def test_the_password_waits_for_the_lock_screen_and_not_the_blank_ground_before_it(self):
+        pressed = []
+        session = self.make_session(pressed)
+        blank = self.screen((0x03, 0x0b, 0x13))
+        drawn = self.screen((0x03, 0x0b, 0x13), desktop_session.LOCK_FIELD)
+        typed_while_blank = []
+
+        def screens(path):
+            typed_while_blank.append(len(pressed))
+            return blank if len(typed_while_blank) < 3 else drawn
+
+        with patch.object(session, 'capture'), patch.object(guest, 'png_pixels', side_effect=screens), \
+                patch.object(desktop_session.time, 'sleep'):
+            session.unlock()
+        self.assertEqual(typed_while_blank, [0, 0, 0])
+        self.assertEqual(pressed, [*'crowbar', 'ret'])
+
+    def test_a_window_the_colour_of_the_field_is_not_the_lock_screen(self):
+        session = self.make_session([])
+        with patch.object(session, 'capture'), patch.object(guest, 'png_pixels') as pixels:
+            pixels.return_value = self.screen(desktop_session.LOCK_FIELD)
+            self.assertFalse(session.lock_screen_shown())
+            pixels.return_value = self.screen((0x03, 0x0b, 0x13), desktop_session.LOCK_FIELD)
+            self.assertTrue(session.lock_screen_shown())
+
+
 class EvidenceAndStubSession(unittest.TestCase):
     def test_evidence_log_records_results_and_writes_json(self):
         with tempfile.TemporaryDirectory() as directory:
