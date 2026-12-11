@@ -1000,3 +1000,31 @@ fn a_title_a_harness_wrote_as_it_went_is_read_before_the_harness_is_taken_for_go
     assert_eq!(rig.listed(&thread)["title"], "Notes in three files");
     assert!(rig.harness.calls().contains(&RecordedCall::KilledTree));
 }
+
+#[test]
+fn a_thread_that_never_began_ends_the_run_writing_its_title() {
+    let mut rig = rig(HarnessKind::ClaudeCode);
+    let (reply, said) = rig.ask(json!({ "op": "send", "text": "why does the drawer flicker?" }));
+    let thread = reply["thread"].as_str().unwrap().to_string();
+    assert!(
+        updates_of(&said, &thread).iter().any(|m| m["titling"] == true),
+        "{said:?}"
+    );
+
+    rig.harness.push_event(HarnessEvent::SessionFailed {
+        thread_id: thread.clone(),
+        turn: 1,
+        message: "No models are available".into(),
+        no_models: true,
+    });
+    let said = rig.read();
+    assert!(
+        said.iter()
+            .any(|m| m["event"] == "deleted" && m["thread"] == thread.as_str()),
+        "{said:?}"
+    );
+    assert!(
+        updates_of(&said, &thread).iter().any(|m| m["titling"] == false),
+        "the title run of a thread that never began ends with it: {said:?}"
+    );
+}

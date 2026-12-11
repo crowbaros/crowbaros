@@ -150,6 +150,9 @@ struct SendTarget {
     move_commit: Option<PendingMoveCommit>,
     pre_turn_broadcasts: Vec<Broadcast>,
     woken: Option<u64>,
+    /// The Model the thread took without asking gave way to its directory's
+    /// default, which is no pick of the person's.
+    model_gave_way: bool,
 }
 
 impl Service {
@@ -893,10 +896,18 @@ impl Service {
                     .then(|| lp.model.clone())
                     .flatten()
             });
-            let desired_model = parsed
-                .requested_model
-                .map(str::to_string)
-                .or_else(|| self.inherited_model(&instance_id, &cwd, inherited));
+            let model_gave_way;
+            let desired_model = match parsed.requested_model {
+                Some(model) => {
+                    model_gave_way = false;
+                    Some(model.to_string())
+                }
+                None => {
+                    let taken = self.inherited_model(&instance_id, &cwd, inherited.clone());
+                    model_gave_way = inherited.is_some() && taken != inherited;
+                    taken
+                }
+            };
             let desired_effort = parsed
                 .requested_effort
                 .map(str::to_string)
@@ -933,6 +944,7 @@ impl Service {
                 move_commit: None,
                 pre_turn_broadcasts: Vec::new(),
                 woken: None,
+                model_gave_way,
             })));
         };
 
@@ -1402,6 +1414,7 @@ impl Service {
             move_commit,
             pre_turn_broadcasts,
             woken,
+            model_gave_way: false,
         })
     }
 
@@ -1706,7 +1719,7 @@ impl Service {
         if target.effort_changed {
             broadcasts.extend(self.save_effort(&target.thread_id, target.desired_effort.as_deref(), log));
         }
-        if target.new_thread {
+        if target.new_thread && !target.model_gave_way {
             self.update_last_pick(
                 Some(&target.instance_id),
                 target.desired_model.as_deref(),

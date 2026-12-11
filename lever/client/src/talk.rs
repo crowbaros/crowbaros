@@ -1090,6 +1090,21 @@ pub(crate) fn repl(
                             Event::ThreadMoved { thread: tid, moved } if thread.as_deref() == Some(tid.as_str()) => {
                                 show_move(&mut answer, &moved)?;
                             }
+                            Event::Deleted { thread: tid, warning } if thread.as_deref() == Some(tid.as_str()) => {
+                                thread = None;
+                                match warning {
+                                    Some(why) => eprintln!(
+                                        "\ncrowbar-agent: The thread was deleted: {} Your next message starts a new thread.",
+                                        plain(&why)
+                                    ),
+                                    None => eprintln!(
+                                        "\ncrowbar-agent: The thread was deleted. Your next message starts a new thread."
+                                    ),
+                                }
+                                if prompted {
+                                    eprint!("> ");
+                                }
+                            }
                             Event::Request {
                                 thread: asked,
                                 turn: req_turn,

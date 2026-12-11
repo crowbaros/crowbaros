@@ -1128,6 +1128,41 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 }
 
 #[test]
+fn a_message_after_the_thread_was_deleted_starts_a_new_thread() {
+    let lab = Lab::with_script(json!({
+        "models": [{ "id": "stub/stub-1", "name": "Stub One" }],
+        "default_model": "stub/stub-1",
+        "turns": [
+            { "match": "hello", "steps": [{ "kind": "text", "text": "first reply" }] },
+            { "match": "again", "steps": [{ "kind": "text", "text": "second reply" }] }
+        ]
+    }));
+
+    let (mut keys, screen) = terminal();
+    let mut cmd = lab.agent(&[]);
+    cmd.stdin(Stdio::from(screen));
+    let mut running = Running::start(cmd);
+    running.wait_for_err("> ");
+    keys.write_all(b"hello\n").unwrap();
+    keys.flush().unwrap();
+    running.wait_for_out("first reply");
+
+    let first = only_thread(&lab);
+    let deleted = lab.run(&["--delete", &first], "");
+    assert_eq!(deleted.status, 0, "{deleted:?}");
+    running.wait_for_err("Your next message starts a new thread.");
+
+    keys.write_all(b"again\n").unwrap();
+    keys.flush().unwrap();
+    running.wait_for_out("second reply");
+    keys.write_all(&[0x04]).unwrap();
+    keys.flush().unwrap();
+    assert_eq!(running.ended(), 0);
+    let second = only_thread(&lab);
+    assert_ne!(second, first);
+}
+
+#[test]
 fn a_directory_with_its_own_models_is_not_sent_through_the_choice_of_models() {
     let mut lab = Lab::empty();
     let here = lab.directory.to_str().unwrap().to_string();

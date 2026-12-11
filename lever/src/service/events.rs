@@ -714,6 +714,7 @@ impl Service {
             .broadcasts
             .extend(self.fail_turn(thread_id, turn, &display, log));
         if never_began {
+            effects.broadcasts.extend(self.end_title_runs_for(thread_id, log));
             effects
                 .broadcasts
                 .extend(self.delete_record(thread_id, Some(NO_MODEL_MESSAGE), log).broadcasts);

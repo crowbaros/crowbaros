@@ -1329,9 +1329,9 @@ impl Service {
     }
 
     /// The Model a thread's session goes back to if a change to
-    /// `switching_to` lands after the turn that asked for it stopped: the
-    /// thread's saved Model, or else the one its session was on when the
-    /// change was asked.
+    /// `switching_to` lands after the turn that asked for it stopped: none
+    /// when the thread's saved Model is `switching_to`, else the saved Model,
+    /// or else the one its session was on when the change was asked.
     fn model_to_go_back_to(
         &self,
         thread_id: &str,
@@ -1344,9 +1344,10 @@ impl Service {
             .ok()
             .flatten()
             .and_then(|meta| meta.model);
-        saved
-            .filter(|model| model != switching_to)
-            .or_else(|| before_switch.filter(|model| model != switching_to))
+        if saved.as_deref() == Some(switching_to) {
+            return None;
+        }
+        saved.or(before_switch).filter(|model| model != switching_to)
     }
 
     pub(super) fn dispatch_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {

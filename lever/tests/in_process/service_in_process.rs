@@ -14402,7 +14402,7 @@ fn an_empty_list_with_no_other_directorys_models_restarts_the_probe_harness() {
 }
 
 #[test]
-fn a_saved_model_equal_to_the_switch_does_not_hide_the_one_to_go_back_to() {
+fn a_switch_that_lands_on_the_saved_model_after_a_stop_is_kept() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
 
@@ -14465,5 +14465,82 @@ fn a_saved_model_equal_to_the_switch_does_not_hide_the_one_to_go_back_to() {
         catalog: None,
     });
     svc.on_harness_readable(&mut log);
-    assert_eq!(models_asked(&handle), vec!["m/a".to_string()]);
+    assert!(
+        models_asked(&handle).is_empty(),
+        "the session is on the thread's saved Model, so it is not switched back"
+    );
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "send", "thread": tid, "text": "after" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(sent["reply"], "sent", "{sent}");
+}
+
+#[test]
+fn a_model_a_new_thread_gave_way_from_is_still_the_persons_pick() {
+    for warm in [true, false] {
+        let dir = TempDir::new();
+        let project = dir.0.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let project = project.to_str().unwrap().to_string();
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+
+        let _ = svc.handle_request(
+            1,
+            true,
+            false,
+            &json!({ "op": "set-last-pick", "last_pick": { "instance": "fake", "model": "home/a" } }),
+            &mut log,
+        );
+        if warm {
+            let _ = svc.handle_request(2, true, false, &json!({ "op": "models", "cwd": project }), &mut log);
+            handle.push_event(HarnessEvent::Initialized);
+            svc.on_harness_readable(&mut log);
+            handle.push_event(HarnessEvent::ModelsProbed {
+                cwd: project.clone(),
+                result: Ok(one_model_catalog("project/b")),
+            });
+            svc.on_harness_readable(&mut log);
+        }
+        let tid = svc
+            .handle_request(
+                1,
+                true,
+                false,
+                &json!({ "op": "send", "text": "hello", "cwd": project }),
+                &mut log,
+            )
+            .reply
+            .unwrap()["thread"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        handle.push_event(HarnessEvent::Initialized);
+        svc.on_harness_readable(&mut log);
+        handle.push_event(HarnessEvent::SessionReady {
+            thread_id: tid.clone(),
+            session_id: "s-1".into(),
+            afresh: false,
+            catalog: Some(one_model_catalog("project/b")),
+            current_model: Some("project/b".into()),
+        });
+        svc.on_harness_readable(&mut log);
+
+        let resumed = svc
+            .handle_request(1, true, false, &json!({ "op": "resume", "thread": tid }), &mut log)
+            .reply
+            .unwrap();
+        assert_eq!(resumed["model"], "project/b", "warm {warm}: {resumed}");
+        let instances = svc
+            .handle_request(1, true, false, &json!({ "op": "instances" }), &mut log)
+            .reply
+            .unwrap();
+        assert_eq!(instances["last_pick"]["model"], "home/a", "warm {warm}: {instances}");
+    }
 }
