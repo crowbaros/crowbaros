@@ -3,6 +3,7 @@
 //! once the time for the step before has passed.
 
 use crate::sys;
+use std::any::Any;
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, ChildStdout, ExitStatus};
@@ -53,6 +54,7 @@ pub struct Departing {
     stdout: ChildStdout,
     stage: Stage,
     deadline: Instant,
+    held: Option<Box<dyn Any>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,7 +72,15 @@ impl Departing {
             stdout,
             stage: Stage::Closed,
             deadline: Instant::now() + CLOSE_PATIENCE,
+            held: None,
         }
+    }
+
+    /// Keeps `held` until this harness is seen to its end, as the reader of
+    /// its standard error.
+    pub(crate) fn holding(mut self, held: Box<dyn Any>) -> Self {
+        self.held = Some(held);
+        self
     }
 
     pub(crate) fn pid(&self) -> u32 {

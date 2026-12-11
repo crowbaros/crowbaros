@@ -7,8 +7,9 @@ use crate::departing::Departing;
 use crate::harness::{HarnessSpawnError, OffProtocolTail, Said};
 use crate::sys;
 use serde_json::Value;
+use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -29,16 +30,50 @@ fn keep_said(said: &Arc<Mutex<Said>>, bytes: &[u8]) {
     said.lock().unwrap_or_else(PoisonError::into_inner).push(bytes);
 }
 
-fn read_stderr(mut stderr: ChildStderr, said: &Arc<Mutex<Said>>) {
+const STDERR_POLL_MS: libc::c_int = 100;
+
+fn read_stderr(mut stderr: File, said: &Arc<Mutex<Said>>) {
     let mut buf = [0u8; 4096];
     loop {
-        match stderr.read(&mut buf) {
-            Ok(0) => return,
-            Ok(n) => keep_said(said, &buf[..n]),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return,
+        if said.lock().unwrap_or_else(PoisonError::into_inner).stop {
+            return;
+        }
+        let mut pfd = [libc::pollfd {
+            fd: stderr.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        let _ = sys::poll(&mut pfd, STDERR_POLL_MS);
+        loop {
+            match stderr.read(&mut buf) {
+                Ok(0) => return,
+                Ok(n) => keep_said(said, &buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => return,
+            }
         }
     }
+}
+
+/// Stops the thread that reads a harness's standard error when dropped.
+pub(crate) struct StopReading(Arc<Mutex<Said>>);
+
+impl Drop for StopReading {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).stop = true;
+    }
+}
+
+fn start_stderr_reader(stderr: ChildStderr, said: &Arc<Mutex<Said>>) -> io::Result<OwnedFd> {
+    let stderr = OwnedFd::from(stderr);
+    sys::set_nonblocking(stderr.as_raw_fd())?;
+    let kept = stderr.try_clone()?;
+    let reader_said = Arc::clone(said);
+    std::thread::Builder::new()
+        .name("harness-stderr".to_string())
+        .spawn(move || read_stderr(File::from(stderr), &reader_said))?;
+    Ok(kept)
 }
 
 pub(crate) struct HarnessProcess {
@@ -58,6 +93,8 @@ pub(crate) struct HarnessProcess {
     /// Whether `child` has already been reaped via `try_wait`.
     exited: bool,
     said: Arc<Mutex<Said>>,
+    stderr: Option<OwnedFd>,
+    stop_reading: StopReading,
 }
 
 impl HarnessProcess {
@@ -81,28 +118,18 @@ impl HarnessProcess {
             )));
         }
         let said = Arc::new(Mutex::new(Said::default()));
-        match child.stderr.take() {
-            Some(stderr) => {
-                let reader_said = Arc::clone(&said);
-                let reader = std::thread::Builder::new()
-                    .name("harness-stderr".to_string())
-                    .spawn(move || {
-                        read_stderr(stderr, &reader_said);
-                        reader_said
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .stderr_closed();
-                    });
-                if let Err(e) = reader {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(HarnessSpawnError::Harness(format!(
-                        "could not read the standard error of harness {name}: {e}"
-                    )));
-                }
+        let stderr = match child.stderr.take().map(|stderr| start_stderr_reader(stderr, &said)) {
+            Some(Ok(kept)) => Some(kept),
+            Some(Err(e)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(HarnessSpawnError::Harness(format!(
+                    "could not read the standard error of harness {name}: {e}"
+                )));
             }
-            None => said.lock().unwrap_or_else(PoisonError::into_inner).stderr_closed(),
-        }
+            None => None,
+        };
+        let stop_reading = StopReading(Arc::clone(&said));
         let started = sys::start_time(child.id()).unwrap_or(0);
         Ok(Self {
             child,
@@ -115,6 +142,8 @@ impl HarnessProcess {
             fault: None,
             exited: false,
             said,
+            stderr,
+            stop_reading,
         })
     }
 
@@ -160,6 +189,7 @@ impl HarnessProcess {
     pub(crate) fn off_protocol(&self) -> OffProtocolTail {
         OffProtocolTail {
             said: Arc::clone(&self.said),
+            stderr: self.stderr.as_ref().and_then(|fd| fd.try_clone().ok()),
         }
     }
 
@@ -282,7 +312,7 @@ impl HarnessProcess {
         if self.exited {
             return None;
         }
-        Some(Departing::new(self.child, self.stdout))
+        Some(Departing::new(self.child, self.stdout).holding(Box::new(self.stop_reading)))
     }
 }
 
@@ -355,6 +385,22 @@ mod tests {
         let tail = process.off_protocol();
         process.kill_tree(&[]);
         assert_eq!(tail.collect().unwrap().tail, "half a line");
+    }
+
+    #[test]
+    fn what_a_child_holds_open_is_read_without_waiting() {
+        let mut process = harness("echo 'bye' >&2; sleep 30 >/dev/null & exit 0");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !process.has_exited() {
+            assert!(Instant::now() < deadline, "the harness never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let tail = process.off_protocol();
+        let started = Instant::now();
+        let said = tail.collect().expect("the harness wrote on standard error");
+        assert!(started.elapsed() < Duration::from_millis(50), "{:?}", started.elapsed());
+        assert_eq!(said.tail, "bye");
+        process.kill_tree(&[]);
     }
 
     #[test]
