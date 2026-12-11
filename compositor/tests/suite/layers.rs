@@ -546,3 +546,23 @@ fn a_layer_that_unmaps_under_a_still_pointer_gives_the_pointer_to_what_is_below(
         "the pointer stayed on a layer that unmapped"
     );
 }
+
+#[test]
+fn a_client_that_asks_for_its_pointer_after_mapping_under_it_is_entered_before_its_click() {
+    const BTN_LEFT: u32 = 0x110;
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    compositor.pointer(600, 20);
+    shell.open_layer(bar("test-card"), 0xff20_4060).unwrap();
+    compositor.wait_until_still();
+    shell.listen_to_pointer().unwrap();
+
+    compositor.with(|state| state.pointer_button(BTN_LEFT, true, 1));
+    let names: Vec<_> = shell
+        .take_pointer_events()
+        .unwrap()
+        .into_iter()
+        .map(|event| event.name)
+        .collect();
+    assert_eq!(names, ["enter", "button"], "the click came with no enter");
+}

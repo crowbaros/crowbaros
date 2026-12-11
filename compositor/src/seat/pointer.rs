@@ -287,12 +287,17 @@ impl State {
                     );
                 }
                 let (sx, sy) = (Fixed::from_f64(x - origin.0), Fixed::from_f64(y - origin.1));
-                self.send_pointer(surface, |serial, surface| wl_pointer::Event::Enter {
+                let entered = self.send_pointer(surface, |serial, surface| wl_pointer::Event::Enter {
                     serial,
                     surface,
                     surface_x: sx,
                     surface_y: sy,
                 });
+                if entered.is_none()
+                    && let Some(client_id) = self.surface(surface).map(|s| s.client)
+                {
+                    self.agent_input.take_pointer_focus(client_id);
+                }
             }
         } else if let Some((surface, origin)) = under {
             self.seat.set_pointer_focus(under);

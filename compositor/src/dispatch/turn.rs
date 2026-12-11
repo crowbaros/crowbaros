@@ -87,11 +87,11 @@ impl State {
         self.agent_input_reconcile_owners();
         self.reconcile_capture_state();
         self.reconcile_trees();
-        self.pointer_follows_scene();
         self.tell_shell_of_changes();
         self.tell_agent_of_changes();
         self.run_due_draws();
         self.run_due_offscreen_draws();
+        self.pointer_follows_scene();
         // Reconcile shares, captures, and draws before sleeping if flushing disconnected any client.
         let disconnected = self.flush_clients();
         if disconnected {
