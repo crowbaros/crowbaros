@@ -33,122 +33,25 @@ impl State {
         if let Some(xdg) = self.find_xdg_mut(surface) {
             xdg.mapped = true;
         }
-        if let XdgRole::Toplevel { .. } = role {
-            if let Some(parent) = self.xdg[&surface].toplevel.parent {
-                self.auto_restore_for_prompt(parent);
-                self.closing_window_opened(parent, surface);
-            }
-            let thread = self.thread_of_surface_client(surface);
-            let over = self.place_over_parent(surface);
-            // Ensure every thread with a window has an agent workspace even if its first window opens as a dialog.
-            let made = thread.as_deref().map(|thread| self.ensure_agent_workspace(thread));
-            let agent = if over.is_none() { made } else { None };
-            let output = over
-                .map(|(output, _, _)| output)
-                .or_else(|| self.output_for_new_window());
-            if output.is_none() && agent.is_none() {
-                return;
-            }
-            let workspace = agent.unwrap_or_else(|| over.map_or(self.workspace(), |(_, _, workspace)| workspace));
-            let (area, bounds) = match (agent, output) {
-                (Some(id), _) => {
-                    let (Some(area), Some(bounds)) = (self.agent_workspace_rect(id), self.agent_placement_bounds(id))
-                    else {
-                        return;
-                    };
-                    (area, bounds)
-                }
-                (None, Some(output)) => (self.usable_area(output), self.placement_bounds(output)),
-                (None, None) => return,
-            };
-            let size = self.window_geometry(surface);
-            let client = self.live_surface(surface).client;
-            let centred = agent.is_none()
-                && self.client(client).is_some_and(|c| c.identity == Identity::App)
-                && self.xdg[&surface].toplevel.app_id == LEVER_SETTINGS_APP_ID;
-            let location = match over {
-                Some((_, location, _)) => location,
-                None if centred => {
-                    let Some(output) = output else {
-                        return;
-                    };
-                    let (room, bounds) = match self.room_beside_drawer(output, size.width) {
-                        Some(room) => room,
-                        None => {
-                            // Dismiss the drawer when settings does not fit beside it.
-                            if self.drawer_on(output).is_some() {
-                                crate::log::info!("lever settings wants the drawer's room");
-                                self.control_event("put_agent_away");
-                            }
-                            (area, bounds)
-                        }
-                    };
-                    let desired = (
-                        room.x + (room.width - size.width) / 2,
-                        room.y + (room.height - size.height) / 2,
-                    );
-                    clamp_location(desired, (size.width, size.height), bounds)
-                }
-                None => {
-                    let showing = self
-                        .windows
-                        .iter()
-                        .filter(|window| window.workspace == workspace)
-                        .count();
-                    let step = 32 * (showing as i32 % 8);
-                    let desired = (area.x + NEW_WINDOW_OFFSET.0 + step, area.y + NEW_WINDOW_OFFSET.1 + step);
-                    clamp_location(desired, (size.width, size.height), bounds)
-                }
-            };
-            let requests = &self.xdg[&surface].toplevel;
-            let mode = if requests.fullscreen {
-                crate::model::modes::Mode::Fullscreen
-            } else if requests.maximized {
-                crate::model::modes::Mode::Maximized
-            } else {
-                crate::model::modes::Mode::Floating
-            };
-            let restore = if mode == crate::model::modes::Mode::Floating {
-                self.fit_new_window_size(surface, bounds)
-            } else {
-                None
-            };
-            self.windows.push(Window {
-                surface,
-                location,
-                workspace,
-                mode: crate::model::modes::Mode::Floating,
-                minimized: false,
-                floating: None,
-                restore,
-                fitted: None,
-                requested: None,
-                attention: false,
-                thread,
-            });
-            if let Some(rect) = self.toplevel_mode_rect(surface, mode)
-                && let Some(window) = self.window_mut(surface)
-            {
-                window.floating = Some(Rect::new(location.0, location.1, rect.width, rect.height));
-                window.mode = mode;
-                window.location = (rect.x, rect.y);
-                window.fitted = Some(rect);
-            }
-            let client = self.live_surface(surface).client;
-            crate::log::debug!(
-                "window mapped client={client} app_id={} at={},{}",
-                self.xdg[&surface].toplevel.app_id,
-                location.0,
-                location.1
-            );
+        if let XdgRole::Toplevel { .. } = role
+            && !self.place_new_toplevel(surface)
+        {
+            self.reconcile_toplevel_activated(surface);
+            return;
         }
         self.update_outputs_of(surface);
         self.queue_redraw_for(surface);
         self.focus_new_window(surface);
-        let needs_size_configure = self
-            .windows
-            .iter()
-            .any(|window| window.surface == surface && window.restore.is_some());
+        let needs_size_configure = self.windows.iter().any(|window| {
+            window.surface == surface
+                && (window.restore.is_some()
+                    || self.xdg_surface(surface).is_some_and(|xdg| {
+                        xdg.sent_mode != Some(window.mode)
+                            || window
+                                .fitted
+                                .is_some_and(|rect| xdg.sent_size != Some((rect.width, rect.height)))
+                    }))
+        });
         let needs_focus_configure = self.xdg_surface(surface).is_some_and(|xdg| {
             matches!(xdg.role, XdgRole::Toplevel { .. })
                 && xdg.sent_activated != Some(self.keyboard_focus_surface() == Some(surface))
@@ -161,6 +64,124 @@ impl State {
         let focused = self.keyboard_focus_surface().map(|focus| self.root_of(focus)) == Some(surface);
         if let Some(window) = self.window_mut(surface) {
             window.attention = !focused && window.thread.is_none();
+        }
+    }
+
+    fn place_new_toplevel(&mut self, surface: SurfaceId) -> bool {
+        if let Some(parent) = self.xdg[&surface].toplevel.parent {
+            self.auto_restore_for_prompt(parent);
+            self.closing_window_opened(parent, surface);
+        }
+        let thread = self.thread_of_surface_client(surface);
+        let over = self.place_over_parent(surface);
+        let made = thread.as_deref().map(|thread| self.ensure_agent_workspace(thread));
+        let agent = if over.is_none() { made } else { None };
+        let output = over
+            .map(|(output, _, _)| output)
+            .or_else(|| self.output_for_new_window());
+        if output.is_none() && agent.is_none() {
+            return false;
+        }
+        let workspace = agent.unwrap_or_else(|| over.map_or(self.workspace(), |(_, _, workspace)| workspace));
+        let (area, bounds) = match (agent, output) {
+            (Some(id), _) => {
+                let (Some(area), Some(bounds)) = (self.agent_workspace_rect(id), self.agent_placement_bounds(id))
+                else {
+                    return false;
+                };
+                (area, bounds)
+            }
+            (None, Some(output)) => (self.usable_area(output), self.placement_bounds(output)),
+            (None, None) => return false,
+        };
+        let size = self.window_geometry(surface);
+        let client = self.live_surface(surface).client;
+        let centred = agent.is_none()
+            && self.client(client).is_some_and(|c| c.identity == Identity::App)
+            && self.xdg[&surface].toplevel.app_id == LEVER_SETTINGS_APP_ID;
+        let location = match over {
+            Some((_, location, _)) => location,
+            None if centred => {
+                let Some(output) = output else {
+                    return false;
+                };
+                let (room, bounds) = match self.room_beside_drawer(output, size.width) {
+                    Some(room) => room,
+                    None => {
+                        if self.drawer_on(output).is_some() {
+                            crate::log::info!("lever settings wants the drawer's room");
+                            self.control_event("put_agent_away");
+                        }
+                        (area, bounds)
+                    }
+                };
+                let desired = (
+                    room.x + (room.width - size.width) / 2,
+                    room.y + (room.height - size.height) / 2,
+                );
+                clamp_location(desired, (size.width, size.height), bounds)
+            }
+            None => {
+                let showing = self
+                    .windows
+                    .iter()
+                    .filter(|window| window.workspace == workspace)
+                    .count();
+                let step = 32 * (showing as i32 % 8);
+                let desired = (area.x + NEW_WINDOW_OFFSET.0 + step, area.y + NEW_WINDOW_OFFSET.1 + step);
+                clamp_location(desired, (size.width, size.height), bounds)
+            }
+        };
+        let requests = &self.xdg[&surface].toplevel;
+        let mode = if requests.fullscreen {
+            crate::model::modes::Mode::Fullscreen
+        } else if requests.maximized {
+            crate::model::modes::Mode::Maximized
+        } else {
+            crate::model::modes::Mode::Floating
+        };
+        let restore = if mode == crate::model::modes::Mode::Floating {
+            self.fit_new_window_size(surface, bounds)
+        } else {
+            None
+        };
+        self.windows.push(Window {
+            surface,
+            location,
+            workspace,
+            mode: crate::model::modes::Mode::Floating,
+            minimized: false,
+            floating: None,
+            restore,
+            fitted: None,
+            requested: None,
+            attention: false,
+            thread,
+        });
+        if let Some(rect) = self.toplevel_mode_rect(surface, mode)
+            && let Some(window) = self.window_mut(surface)
+        {
+            window.floating = Some(Rect::new(location.0, location.1, rect.width, rect.height));
+            window.mode = mode;
+            window.location = (rect.x, rect.y);
+            window.fitted = Some(rect);
+        }
+        let client = self.live_surface(surface).client;
+        crate::log::debug!(
+            "window mapped client={client} app_id={} at={},{}",
+            self.xdg[&surface].toplevel.app_id,
+            location.0,
+            location.1
+        );
+        true
+    }
+
+    fn reconcile_toplevel_activated(&mut self, surface: SurfaceId) {
+        if self.xdg_surface(surface).is_some_and(|xdg| {
+            matches!(xdg.role, XdgRole::Toplevel { .. })
+                && xdg.sent_activated != Some(self.keyboard_focus_surface() == Some(surface))
+        }) {
+            self.configure(surface);
         }
     }
 
@@ -265,7 +286,7 @@ impl State {
                     self.raise(typed_in);
                 }
             }
-            NewWindowFocus::None => {}
+            NewWindowFocus::Leave => {}
         }
     }
 
@@ -281,7 +302,7 @@ impl State {
         let outputs = self.outputs_showing(surface);
         if let Some(xdg) = self.find_xdg_mut(surface) {
             xdg.mapped = false;
-            xdg.sent_activated = None;
+            xdg.clear_sent_configure();
         }
         let thread = self.window_thread(surface).map(str::to_string);
         let workspace = self.workspace_of(surface);

@@ -235,6 +235,8 @@ mod tests {
                 configured: true,
                 initial_commit: true,
                 sent_activated: None,
+                sent_mode: None,
+                sent_size: None,
                 mapped: true,
             },
         );

@@ -32,7 +32,7 @@ pub(crate) enum NewWindowFocus {
     TakeKeyboard,
     RaiseOnly,
     YieldToTyping,
-    None,
+    Leave,
 }
 
 impl State {
@@ -298,37 +298,37 @@ impl State {
 
     pub(crate) fn new_window_focus(&self, surface: SurfaceId) -> NewWindowFocus {
         if self.locked() {
-            return NewWindowFocus::None;
+            return NewWindowFocus::Leave;
         }
         let Some(xdg) = self.xdg_surface(surface) else {
-            return NewWindowFocus::None;
+            return NewWindowFocus::Leave;
         };
         if !matches!(xdg.role, XdgRole::Toplevel { .. }) {
-            return NewWindowFocus::None;
+            return NewWindowFocus::Leave;
         }
         let parent = xdg.toplevel.parent;
         let is_thread = self.window_thread(surface).is_some() || self.thread_of_surface_client(surface).is_some();
         if xdg.mapped {
             if !self.windows.iter().any(|window| window.surface == surface) || !self.window_is_shown(surface) {
-                return NewWindowFocus::None;
+                return NewWindowFocus::Leave;
             }
         } else if let Some(parent) = parent {
             let Some(parent_workspace) = self.workspace_of(parent) else {
-                return NewWindowFocus::None;
+                return NewWindowFocus::Leave;
             };
             if !self.workspace_is_showing(parent_workspace)
                 || !self
                     .parent_output(surface)
                     .is_some_and(|output| self.workspace_on_output(output) == parent_workspace)
             {
-                return NewWindowFocus::None;
+                return NewWindowFocus::Leave;
             }
         } else if !is_thread
             && !self
                 .output_for_new_window()
                 .is_some_and(|output| self.workspace_on_output(output) == self.workspace())
         {
-            return NewWindowFocus::None;
+            return NewWindowFocus::Leave;
         }
         match parent {
             None if is_thread => NewWindowFocus::RaiseOnly,
@@ -342,7 +342,7 @@ impl State {
                 if parent_has_keyboard {
                     NewWindowFocus::TakeKeyboard
                 } else {
-                    NewWindowFocus::None
+                    NewWindowFocus::Leave
                 }
             }
         }
@@ -400,7 +400,7 @@ impl State {
         xdg.sent.push(serial);
         let (client, object, role) = (xdg.client, xdg.object, xdg.role);
         if matches!(role, XdgRole::Toplevel { .. }) {
-            xdg.sent_activated = Some(activated);
+            xdg.record_sent_configure(activated, pending_mode, size);
         }
         let Some(client) = self.client_mut(client) else {
             return;

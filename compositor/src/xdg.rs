@@ -107,6 +107,8 @@ impl State {
                         configured: false,
                         initial_commit: false,
                         sent_activated: None,
+                        sent_mode: None,
+                        sent_size: None,
                         mapped: false,
                     },
                 );
@@ -309,7 +311,7 @@ impl State {
                 self.forget_foreign_toplevel(surface);
                 if let Some(xdg) = self.find_xdg_mut(surface) {
                     xdg.role = XdgRole::None;
-                    xdg.sent_activated = None;
+                    xdg.clear_sent_configure();
                 }
             }
             xdg_toplevel::Request::SetParent { parent } => {
