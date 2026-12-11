@@ -3,9 +3,9 @@
 //! keeps them on any port and after a restart. Two monitors connected at
 //! once can report one identity, as a pair of one model without serials
 //! does: the first keeps the identity, and each further one is kept by the
-//! identity and its connector's name, which it keeps on that connector from
-//! then on, alone or not and whichever connects first (see
-//! `State::layout_key`).
+//! identity and its connector's name. Once the person sets its place, it
+//! keeps that on that connector, alone or not and whichever connects first
+//! (see `State::layout_key`).
 //!
 //! The layout is machine state. The compositor holds it, in a file of its
 //! own that the binary names with `--layout`, and changes it only when the
