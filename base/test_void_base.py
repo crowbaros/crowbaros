@@ -792,7 +792,7 @@ class Desktop(BuildFixture):
     def test_check_tools_are_only_in_an_image_built_for_the_lab_checks(self):
         self.assertIn('python3', rootfs.CFG['packages'])
         self.assertNotIn('python3', rootfs.CFG['lab_packages'])
-        self.assertNotIn('wl-clipboard', rootfs.CFG['packages'])
+        self.assertNotIn('wl-clipboard', rootfs.CFG['lab_packages'])
         self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
         image.build()
         _, person = self.image_step()
@@ -805,7 +805,7 @@ class Desktop(BuildFixture):
         image.build(lab_account=True)
         _, lab = self.image_step()
         self.assertEqual(lab['LAB_PACKAGES'].split(),
-                         ['wl-clipboard', 'libadwaita-demo', 'squashfs-tools',
+                         ['libadwaita-demo', 'squashfs-tools',
                       'python3-gobject', 'gtk4', 'python3-pyqt6-gui', 'python3-pyqt6-widgets', 'qt6-wayland-client'])
         self.assertEqual(lab['APPIMAGE_RUNTIME'], '/appimage-runtime')
         self.assertEqual(lab['XBPS'], '/xbps-static/usr/bin')

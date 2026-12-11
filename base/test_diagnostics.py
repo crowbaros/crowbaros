@@ -147,6 +147,10 @@ class KeepCore(unittest.TestCase):
         self.assertEqual(settings['kernel.panic'], '10')
         self.assertNotIn('kernel.core_pipe_limit', settings)
 
+    def test_every_group_may_open_an_icmp_echo_socket(self):
+        settings = dict(line.split(' = ', 1) for line in (HERE / 'system/sysctl.conf').read_text().splitlines())
+        self.assertEqual(settings['net.ipv4.ping_group_range'], '0 2147483647')
+
 
 class KeepPanicRecords(unittest.TestCase):
     def setUp(self):
@@ -438,6 +442,19 @@ class Checks(unittest.TestCase):
         every = ''.join(f'found {c}\n' for c in boot_checks.DEBUGGING_TOOLS)
         self.assertTrue(ok(every))
         self.assertFalse(ok(every.replace('found perf\n', '')))
+
+    def test_common_commands(self):
+        ok = self.checks['Base has the commands people expect on Linux']
+        every = ''.join(f'found {c} /usr/bin/{c}\n' for c in boot_checks.COMMON_COMMANDS)
+        self.assertTrue(ok(every))
+        self.assertFalse(ok(every.replace('found clear /usr/bin/clear\n', '')))
+        self.assertFalse(ok(every.replace('found time /usr/bin/time', 'found time time')))
+
+    def test_the_person_pings(self):
+        ok = self.checks['the person pings without root']
+        self.assertTrue(ok('ping-rc 0\n'))
+        self.assertFalse(ok('ping-rc 2\n'))
+        self.assertFalse(ok(''))
 
     LOGS = (''.join(f'reads {s}\nsvlogd {s}\n' for s in boot_checks.LOGGED_SERVICES if s != 'root-helper')
             + 'denied root-helper\nsvlogd root-helper\nconfig s4194304 n10 N1\n'
