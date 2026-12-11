@@ -232,6 +232,30 @@ class LaunchTimingParseTests(unittest.TestCase):
             )
         )
 
+    def test_parse_first_frame_line_for_kept_layer_shown_again(self):
+        again = (
+            '2026-12-10_18:41:49.25000 INFO crowbar_compositor: '
+            'layer crowbaros-launcher shown again pid=29425 '
+            '4.2 ms after its first commit'
+        )
+        parsed = launch_timing.parse_first_frame_line(again)
+        self.assertEqual(parsed['kind'], 'layer')
+        self.assertEqual(parsed['namespace'], 'crowbaros-launcher')
+        self.assertIsNone(parsed['window_id'])
+        self.assertEqual(parsed['pid'], 29425)
+        self.assertIsNone(parsed['after_connect_ms'])
+        self.assertEqual(parsed['after_first_commit_ms'], 4.2)
+        self.assertIsNone(parsed['after_launching_ms'])
+        self.assertIsNotNone(parsed['svlogd_epoch'])
+
+        without_commit = (
+            '2026-12-10_18:41:50.00000 INFO crowbar_compositor: '
+            'layer crowbaros-launcher shown again pid=29425'
+        )
+        parsed_no_commit = launch_timing.parse_first_frame_line(without_commit)
+        self.assertEqual(parsed_no_commit['namespace'], 'crowbaros-launcher')
+        self.assertIsNone(parsed_no_commit['after_first_commit_ms'])
+
     def test_resolve_app_names_modes_password_and_summarize_runs(self):
         self.assertEqual(
             launch_timing.resolve_app_names('chromium, calc, calculator, terminal'),
@@ -579,6 +603,64 @@ class LaunchTimingSessionTests(unittest.TestCase):
             self.assertEqual(data['apps']['calculator']['launcher']['median_ms'], 610.0)
             self.assertEqual(data['launcher_open']['idle']['median_ms'], 265.0)
             self.assertEqual(data['launcher_open']['stalled']['median_ms'], 2150.0)
+
+    def test_guest_wait_first_frame_matches_layer_shown_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            current = Path(tmp) / 'current'
+            current.write_text('2026-12-10_18:41:47.00000 INFO crowbar_compositor: ready\n', encoding='utf-8')
+            st = current.stat()
+            expected = (
+                '2026-12-10_18:41:48.12000 INFO crowbar_compositor: '
+                'layer crowbaros-launcher shown again pid=29425 4.2 ms after its first commit'
+            )
+            with current.open('a', encoding='utf-8') as handle:
+                handle.write(expected + '\n')
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    '-c',
+                    launch_timing.GUEST_WAIT_FIRST_FRAME,
+                    tmp,
+                    str(st.st_ino),
+                    str(st.st_size),
+                    'layer',
+                    launch_timing.LAUNCHER_LAYER_NAMESPACE,
+                    '0',
+                    '2.0',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), expected)
+
+    def test_run_launcher_open_accepts_shown_again_log_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = FakeGuest(tmp)
+            original_append = fake._append_layer_frame
+
+            def append_shown_again(namespace, _after_connect, after_commit, offset_s=0.25):
+                ts = fake._format_stamp(fake.base_epoch + offset_s)
+                fake.compositor_lines.append(
+                    f'{ts} INFO crowbar_compositor: layer {namespace} shown again '
+                    f'pid=29425 {after_commit:.1f} ms after its first commit'
+                )
+
+            fake._append_layer_frame = append_shown_again
+            session = desktop_session.DesktopSession(fake)
+            try:
+                result = launch_timing.run_launcher_open(session, stalled=False)
+            finally:
+                fake._append_layer_frame = original_append
+                session.close()
+
+            self.assertEqual(result['namespace'], launch_timing.LAUNCHER_LAYER_NAMESPACE)
+            self.assertIsNone(result['after_connect_ms'])
+            self.assertEqual(result['after_first_commit_ms'], 110.0)
+            self.assertEqual(result['ms'], 265.0)
 
 
 if __name__ == '__main__':

@@ -121,6 +121,10 @@ FIRST_FRAME_LAYER_RE = re.compile(
     r'first frame shown: layer (?P<namespace>\S+) '
     r'pid=(?P<pid>\d+) (?P<rest>.+)$'
 )
+LAYER_SHOWN_AGAIN_RE = re.compile(
+    r'layer (?P<namespace>\S+) shown again '
+    r'pid=(?P<pid>\d+)(?: (?P<rest>.+))?$'
+)
 AFTER_CONNECT_RE = re.compile(r'(?P<ms>\d+(?:\.\d+)?) ms after its client connected')
 AFTER_COMMIT_RE = re.compile(r'(?P<ms>\d+(?:\.\d+)?) ms after its first commit')
 AFTER_LAUNCHING_RE = re.compile(r'(?P<ms>\d+(?:\.\d+)?) ms after the shell said it is launching')
@@ -156,19 +160,28 @@ layer_re = re.compile(
     r'first frame shown: layer (?P<namespace>\S+) '
     r'pid=(?P<pid>\d+) (?P<rest>.+)$'
 )
+layer_again_re = re.compile(
+    r'layer (?P<namespace>\S+) shown again '
+    r'pid=(?P<pid>\d+)(?: (?P<rest>.+))?$'
+)
 
 def matches(line):
-    if 'first frame shown:' not in line:
-        return False
     if kind == 'window':
+        if 'first frame shown:' not in line:
+            return False
         m = window_re.search(line)
         if not m or (m.group('app_id') or '').lower() != target:
             return False
         if require_launching and 'after the shell said it is launching' not in m.group('rest'):
             return False
         return True
-    m = layer_re.search(line)
-    return bool(m and m.group('namespace').lower() == target)
+    if 'first frame shown:' in line:
+        m = layer_re.search(line)
+        return bool(m and m.group('namespace').lower() == target)
+    if 'shown again' in line:
+        m = layer_again_re.search(line)
+        return bool(m and m.group('namespace').lower() == target)
+    return False
 
 def read_range(path, offset):
     with open(path, 'rb') as handle:
@@ -512,44 +525,62 @@ def parse_svlogd_timestamp(line):
 
 
 def parse_first_frame_line(line):
-    """Parse one Fulcrum `first frame shown:` log line, or return None."""
+    """Parse one Fulcrum `first frame shown:` or `layer ... shown again` log line, or return None."""
     stripped = line.strip()
-    if 'first frame shown:' not in stripped:
-        return None
     stamp = parse_svlogd_timestamp(stripped)
-    window_match = FIRST_FRAME_WINDOW_RE.search(stripped)
-    layer_match = None if window_match else FIRST_FRAME_LAYER_RE.search(stripped)
-    if window_match:
-        rest = window_match.group('rest')
-        record = {
-            'kind': 'window',
-            'window_id': window_match.group('window_id'),
-            'app_id': window_match.group('app_id') or '',
-            'namespace': None,
-            'pid': int(window_match.group('pid')),
-        }
-    elif layer_match:
-        rest = layer_match.group('rest')
-        record = {
+    if 'first frame shown:' in stripped:
+        window_match = FIRST_FRAME_WINDOW_RE.search(stripped)
+        layer_match = None if window_match else FIRST_FRAME_LAYER_RE.search(stripped)
+        if window_match:
+            rest = window_match.group('rest')
+            record = {
+                'kind': 'window',
+                'window_id': window_match.group('window_id'),
+                'app_id': window_match.group('app_id') or '',
+                'namespace': None,
+                'pid': int(window_match.group('pid')),
+            }
+        elif layer_match:
+            rest = layer_match.group('rest')
+            record = {
+                'kind': 'layer',
+                'window_id': None,
+                'app_id': None,
+                'namespace': layer_match.group('namespace'),
+                'pid': int(layer_match.group('pid')),
+            }
+        else:
+            return None
+        connect_match = AFTER_CONNECT_RE.search(rest)
+        if not connect_match:
+            return None
+        commit_match = AFTER_COMMIT_RE.search(rest)
+        launching_match = AFTER_LAUNCHING_RE.search(rest)
+        record['after_connect_ms'] = float(connect_match.group('ms'))
+        record['after_first_commit_ms'] = float(commit_match.group('ms')) if commit_match else None
+        record['after_launching_ms'] = float(launching_match.group('ms')) if launching_match else None
+        record['svlogd_epoch'] = stamp
+        record['line'] = stripped
+        return record
+    if 'shown again' in stripped:
+        again_match = LAYER_SHOWN_AGAIN_RE.search(stripped)
+        if not again_match:
+            return None
+        rest = again_match.group('rest') or ''
+        commit_match = AFTER_COMMIT_RE.search(rest)
+        return {
             'kind': 'layer',
             'window_id': None,
             'app_id': None,
-            'namespace': layer_match.group('namespace'),
-            'pid': int(layer_match.group('pid')),
+            'namespace': again_match.group('namespace'),
+            'pid': int(again_match.group('pid')),
+            'after_connect_ms': None,
+            'after_first_commit_ms': float(commit_match.group('ms')) if commit_match else None,
+            'after_launching_ms': None,
+            'svlogd_epoch': stamp,
+            'line': stripped,
         }
-    else:
-        return None
-    connect_match = AFTER_CONNECT_RE.search(rest)
-    if not connect_match:
-        return None
-    commit_match = AFTER_COMMIT_RE.search(rest)
-    launching_match = AFTER_LAUNCHING_RE.search(rest)
-    record['after_connect_ms'] = float(connect_match.group('ms'))
-    record['after_first_commit_ms'] = float(commit_match.group('ms')) if commit_match else None
-    record['after_launching_ms'] = float(launching_match.group('ms')) if launching_match else None
-    record['svlogd_epoch'] = stamp
-    record['line'] = stripped
-    return record
+    return None
 
 
 def resolve_app_names(raw):

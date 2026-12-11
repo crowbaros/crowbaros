@@ -607,6 +607,8 @@ fn run() -> anyhow::Result<()> {
         )
         .expect("Dock layer");
 
+        launcher::preload(model.clone(), cx);
+
         // The person's entries, which only Base's launcher service can read.
         catalog::refresh(model.read(cx).launcher_client.clone(), model.read(cx).tx.carrying());
 

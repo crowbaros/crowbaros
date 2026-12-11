@@ -60,7 +60,7 @@ impl State {
                         fractional_scale: None,
                         fractional_sent: 0,
                         syncobj: None,
-                        first_frame_shown: false,
+                        shown: crate::model::surface::ShownState::Never,
                         first_counted_commit: None,
                     },
                 );

@@ -316,3 +316,39 @@ fn nothing_is_hovered_once_the_pointer_leaves_the_window() {
     let prepaint = between(&div, "let check_is_hovered_during_prepaint = Rc::new({", "});");
     assert!(prepaint.contains("&& !window.pointer_left()"));
 }
+
+/// `patches/gpui-pre-0.3.15-layer-shell-map.patch`: a Wayland layer-shell
+/// window can unmap its surface (null buffer, no keyboard interactivity) and
+/// map it again without recreating its surface or GPU swapchain (#759).
+#[test]
+fn a_layer_window_can_unmap_and_remap_without_recreating_its_surface() {
+    let platform = source("gpui/src/platform.rs");
+    assert!(platform.contains("fn set_layer_mapped(&self, _mapped: bool)"));
+    assert!(platform.contains("fn is_layer_mapped(&self) -> bool"));
+
+    let window = source("gpui/src/window.rs");
+    assert!(window.contains("pub fn set_layer_mapped(&self, mapped: bool)"));
+    assert!(window.contains("pub fn is_layer_mapped(&self) -> bool"));
+
+    let test_window = source("gpui/src/platform/test/window.rs");
+    assert!(test_window.contains("fn set_layer_mapped(&self, mapped: bool)"));
+    assert!(test_window.contains("fn is_layer_mapped(&self) -> bool"));
+
+    let wayland = source("gpui_linux/src/linux/wayland/window.rs");
+    let frame = between(&wayland, "pub fn frame(", "fn complete_frame(");
+    assert!(frame.contains("!self.state.borrow().surface_state.is_mapped()"));
+    let complete = between(&wayland, "fn complete_frame(", "pub fn frame_callback_fired(");
+    assert!(complete.contains("!state.surface_state.is_mapped()"));
+    let schedule = between(&wayland, "pub fn schedule_frame(", "fn request_redraw(");
+    assert!(schedule.contains("!self.state.borrow().surface_state.is_mapped()"));
+    let draw = between(&wayland, "fn draw(&self, scene: &Scene) {", "fn schedule_frame(&self)");
+    assert!(draw.contains("!state.surface_state.is_mapped()"));
+    let set_mapped = between(
+        &wayland,
+        "fn set_layer_mapped(&self, mapped: bool) {",
+        "fn is_layer_mapped(",
+    );
+    assert!(set_mapped.contains("state.surface.attach(None, 0, 0);"));
+    assert!(set_mapped.contains("KeyboardInteractivity::None"));
+    assert!(set_mapped.contains("state.surface.commit();"));
+}

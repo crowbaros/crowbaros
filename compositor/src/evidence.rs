@@ -27,6 +27,13 @@
 //! ```text
 //! first frame shown: window 0x95 chromium pid=29627 415.7 ms after its client connected, 45.7 ms after its first commit, 591.3 ms after the shell said it is launching
 //! ```
+//!
+//! When a kept layer surface is unmapped and mapped again, the first frame
+//! holding it after the remap logs:
+//!
+//! ```text
+//! layer crowbaros-launcher shown again pid=29425 4.2 ms after its first commit
+//! ```
 
 use std::{
     fmt::Write as _,
@@ -35,7 +42,10 @@ use std::{
 
 use crate::{
     State, log,
-    model::ids::{SurfaceId, window_id},
+    model::{
+        ids::{SurfaceId, window_id},
+        surface::ShownState,
+    },
 };
 
 /// The least time between two reports.
@@ -105,7 +115,7 @@ impl State {
             if self
                 .surfaces
                 .get(&surface)
-                .is_some_and(|state| !state.first_frame_shown)
+                .is_some_and(|state| state.shown != ShownState::Shown)
             {
                 self.evidence.queue_first_draw(output, surface);
             }
@@ -124,9 +134,10 @@ impl State {
             let Some(state) = self.surfaces.get(&surface) else {
                 continue;
             };
-            if state.first_frame_shown {
+            if state.shown == ShownState::Shown {
                 continue;
             }
+            let shown_state = state.shown;
             let client_id = state.client;
             let first_commit = state.first_counted_commit;
             let (label, is_window) = if let Some(layer) = self.layer_of(surface).filter(|layer| layer.mapped) {
@@ -148,32 +159,46 @@ impl State {
             let pid = client.pid.unwrap_or(0);
             let after_connect = now.saturating_duration_since(client.connected_at);
             let after_commit = first_commit.map(|at| now.saturating_duration_since(at));
+            let reshow = shown_state == ShownState::ReshowPending && !is_window;
             let after_launching = if is_window {
                 self.evidence.take_launching(now)
             } else {
                 None
             };
             if let Some(state) = self.surfaces.get_mut(&surface) {
-                state.first_frame_shown = true;
+                state.shown = ShownState::Shown;
             }
-            let mut line = format!(
-                "first frame shown: {label} pid={pid} {:.1} ms after its client connected",
-                after_connect.as_secs_f64() * 1000.0
-            );
-            if let Some(after_commit) = after_commit {
-                let _ = write!(
-                    line,
-                    ", {:.1} ms after its first commit",
-                    after_commit.as_secs_f64() * 1000.0
+            let line = if reshow {
+                let mut line = format!("{label} shown again pid={pid}");
+                if let Some(after_commit) = after_commit {
+                    let _ = write!(
+                        line,
+                        " {:.1} ms after its first commit",
+                        after_commit.as_secs_f64() * 1000.0
+                    );
+                }
+                line
+            } else {
+                let mut line = format!(
+                    "first frame shown: {label} pid={pid} {:.1} ms after its client connected",
+                    after_connect.as_secs_f64() * 1000.0
                 );
-            }
-            if let Some(after_launching) = after_launching {
-                let _ = write!(
-                    line,
-                    ", {:.1} ms after the shell said it is launching",
-                    after_launching.as_secs_f64() * 1000.0
-                );
-            }
+                if let Some(after_commit) = after_commit {
+                    let _ = write!(
+                        line,
+                        ", {:.1} ms after its first commit",
+                        after_commit.as_secs_f64() * 1000.0
+                    );
+                }
+                if let Some(after_launching) = after_launching {
+                    let _ = write!(
+                        line,
+                        ", {:.1} ms after the shell said it is launching",
+                        after_launching.as_secs_f64() * 1000.0
+                    );
+                }
+                line
+            };
             log::info!("{line}");
             #[cfg(any(test, feature = "test-support"))]
             self.evidence.record_first_frame_shown(line);
@@ -193,7 +218,8 @@ impl State {
         self.evidence.drawn_since_workspaces_changed()
     }
 
-    /// Every `first frame shown:` line logged since the compositor started.
+    /// Every `first frame shown:` and `layer ... shown again` line logged since
+    /// the compositor started.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn first_frames_shown(&self) -> Vec<String> {

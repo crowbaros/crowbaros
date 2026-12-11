@@ -258,15 +258,21 @@ impl State {
                 message: "a buffer was committed before a configure was acknowledged".into(),
             });
         }
-        let shown = has_buffer && !layer.mapped;
+        let was_mapped = layer.mapped;
+        let shown = has_buffer && !was_mapped;
         layer.mapped = has_buffer;
         if !has_buffer {
-            // An unmapped layer surface starts again from its first commit.
             layer.initial_commit = false;
             layer.configured = false;
         }
         let output = layer.output;
         let takes_keys = layer.takes_keys();
+        if !has_buffer && let Some(state) = self.find_surface_mut(surface) {
+            state.first_counted_commit = None;
+            if was_mapped && state.shown == crate::model::surface::ShownState::Shown {
+                state.shown = crate::model::surface::ShownState::ReshowPending;
+            }
+        }
         let before = self.layer_rects(output);
         self.arrange(output);
         if self.layer_rects(output) != before {

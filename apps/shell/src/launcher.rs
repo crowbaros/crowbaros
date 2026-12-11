@@ -40,11 +40,27 @@ fn with_screenshot(mut apps: Vec<AppEntry>) -> Vec<AppEntry> {
 impl Popover for Launcher {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
-        window.remove_window();
+        self.menu = None;
+        self.busy = false;
+        self.error = None;
+        window.set_layer_mapped(false);
     }
 }
 
 impl Launcher {
+    fn prepare_open(&mut self, apps: Vec<AppEntry>, window: &mut Window, cx: &mut Context<Self>) {
+        self.apps = with_screenshot(apps);
+        self.query.clear();
+        self.selected = 0;
+        self.error = None;
+        self.busy = false;
+        self.menu = None;
+        self.input.update(cx, TextInput::clear);
+        window.focus(&self.input.focus_handle(cx), cx);
+        window.set_layer_mapped(true);
+        cx.notify();
+    }
+
     fn results(&self) -> Vec<AppEntry> {
         if crowbar_calc::launcher_expression(&self.query) {
             return Vec::new();
@@ -538,22 +554,10 @@ impl Launcher {
     }
 }
 
-pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
-    if model.read(cx).popover::<Launcher>().is_some() {
-        log::info!("SHELL launcher open=false");
-        close_active_popover(&model, cx);
-        return;
-    }
-    close_active_popover(&model, cx);
-    log::info!("SHELL launcher open=true");
-    // Open immediately with cached entries while refreshing asynchronously.
-    let (apps, client, tx) = {
-        let m = model.read(cx);
-        (m.apps.clone(), m.launcher_client.clone(), m.tx.carrying())
-    };
-    catalog::refresh(client, tx);
-    let model2 = model.clone();
-    let result = cx.open_window(
+fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow::Result<WindowHandle<Launcher>> {
+    let apps = model.read(cx).apps.clone();
+    let model_for_view = model.clone();
+    let window = cx.open_window(
         layer(
             "launcher",
             Layer::Overlay,
@@ -575,6 +579,9 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
                     .with_submit_cancel_keys(false)
             });
             w.focus(&input.focus_handle(cx), cx);
+            if !mapped {
+                w.set_layer_mapped(false);
+            }
             cx.new(|cx| {
                 let subscription = cx.observe(&input, |this: &mut Launcher, input, cx| {
                     let query = input.read(cx).text().to_string();
@@ -586,7 +593,7 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
                     }
                 });
                 Launcher {
-                    model: model2,
+                    model: model_for_view,
                     input,
                     apps: with_screenshot(apps),
                     query: String::new(),
@@ -598,11 +605,210 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
                 }
             })
         },
-    );
-    match result {
+    )?;
+    model.update(cx, |m, _| {
+        m.launcher_window = Some(window.into());
+    });
+    Ok(window)
+}
+
+/// Creates the launcher's layer window at startup, unmapped, so opening it maps
+/// the kept surface instead of creating a new window and GPU swapchain.
+pub(crate) fn preload(model: Entity<Model>, cx: &mut App) {
+    if let Err(e) = open_kept_window(model, false, cx) {
+        log::error!("Preloading launcher: {e}");
+    }
+}
+
+pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
+    if model.read(cx).popover::<Launcher>().is_some() {
+        log::info!("SHELL launcher open=false");
+        close_active_popover(&model, cx);
+        return;
+    }
+    close_active_popover(&model, cx);
+    log::info!("SHELL launcher open=true");
+    let (apps, client, tx, kept) = {
+        let m = model.read(cx);
+        (
+            m.apps.clone(),
+            m.launcher_client.clone(),
+            m.tx.carrying(),
+            m.launcher_window.and_then(|w| w.downcast::<Launcher>()),
+        )
+    };
+    catalog::refresh(client, tx);
+    if let Some(window) = kept
+        && window.update(cx, |view, w, cx| view.prepare_open(apps, w, cx)).is_ok()
+    {
+        model.update(cx, |m, _| {
+            m.active_popover = Some(ActivePopover::new(window));
+        });
+        return;
+    }
+    match open_kept_window(model.clone(), true, cx) {
         Ok(w) => model.update(cx, |m, _| {
             m.active_popover = Some(ActivePopover::new(w));
         }),
         Err(e) => log::error!("Opening launcher: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use gpui::{AppContext, Entity, WindowHandle};
+
+    use super::{Launcher, preload, toggle};
+    use crate::{
+        agent::{AgentController, AgentViewSnapshot},
+        catalog::AppEntry,
+        compositor::CompositorClient,
+        events,
+        launcher_client::LauncherClient,
+        model::{Model, ModelInit},
+        theme,
+        unlock::UnlockClient,
+    };
+
+    fn test_model(apps: Vec<AppEntry>, cx: &mut gpui::TestAppContext) -> Entity<Model> {
+        let (tx, _rx) = events::channel();
+        let controller = AgentController::new(false);
+        let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
+            state: controller.state().clone(),
+            ..Default::default()
+        }));
+        cx.new(|_| {
+            let mut model = Model::new(ModelInit {
+                preferences: theme::before_any_is_read(),
+                agent: controller,
+                agent_tx: None,
+                agent_view,
+                tx,
+                compositor: CompositorClient::disconnected(),
+                launcher_client: LauncherClient::default(),
+                unlock_client: UnlockClient::default(),
+                notify_link: None,
+                agent_surface_moved: |_, _| {},
+                person: "crowbar".into(),
+            });
+            model.apps = apps;
+            model
+        })
+    }
+
+    fn app_entry(id: &str, name: &str) -> AppEntry {
+        AppEntry {
+            id: id.into(),
+            name: name.into(),
+            description: String::new(),
+            keywords: String::new(),
+            path: Default::default(),
+            wm_class: String::new(),
+            icon_name: String::new(),
+        }
+    }
+
+    fn kept_handle(model: &Entity<Model>, cx: &mut gpui::TestAppContext) -> WindowHandle<Launcher> {
+        model
+            .read_with(cx, |m, _| m.launcher_window.and_then(|w| w.downcast::<Launcher>()))
+            .expect("kept launcher window")
+    }
+
+    #[gpui::test]
+    fn preload_creates_an_unmapped_kept_launcher_window(cx: &mut gpui::TestAppContext) {
+        let model = test_model(vec![app_entry("foot.desktop", "Foot")], cx);
+
+        cx.update(|cx| preload(model.clone(), cx));
+
+        let handle = kept_handle(&model, cx);
+        assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_none()));
+        let mapped = cx.update(|cx| handle.update(cx, |_, w, _| w.is_layer_mapped()).unwrap());
+        assert!(!mapped);
+    }
+
+    #[gpui::test]
+    fn toggle_reuses_the_kept_window_resets_state_and_unmaps_on_close(cx: &mut gpui::TestAppContext) {
+        let model = test_model(
+            vec![app_entry("foot.desktop", "Foot"), app_entry("editor.desktop", "Editor")],
+            cx,
+        );
+        cx.update(|cx| preload(model.clone(), cx));
+        let first_handle = kept_handle(&model, cx);
+
+        cx.update(|cx| toggle(model.clone(), cx));
+        assert_eq!(model.read_with(cx, |m, _| m.popover::<Launcher>()), Some(first_handle));
+        let mapped_after_open = cx.update(|cx| {
+            first_handle
+                .update(cx, |view, w, cx| {
+                    view.input.update(cx, |input, cx| input.set_text("ed", cx));
+                    view.selected = 1;
+                    view.busy = true;
+                    view.error = Some("launch failed".into());
+                    view.menu = Some(("foot.desktop".into(), gpui::point(gpui::px(10.), gpui::px(10.))));
+                    w.is_layer_mapped()
+                })
+                .unwrap()
+        });
+        assert!(mapped_after_open);
+
+        cx.update(|cx| toggle(model.clone(), cx));
+        assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_none()));
+        assert_eq!(kept_handle(&model, cx), first_handle);
+        let (mapped_after_close, busy, error, menu_open) = cx.update(|cx| {
+            first_handle
+                .update(cx, |view, w, _| {
+                    (w.is_layer_mapped(), view.busy, view.error.clone(), view.menu.is_some())
+                })
+                .unwrap()
+        });
+        assert!(!mapped_after_close);
+        assert!(!busy);
+        assert_eq!(error, None);
+        assert!(!menu_open);
+
+        model.update(cx, |m, _| {
+            m.apps.push(app_entry("files.desktop", "Files"));
+        });
+        cx.update(|cx| toggle(model.clone(), cx));
+        assert_eq!(kept_handle(&model, cx), first_handle);
+        assert_eq!(model.read_with(cx, |m, _| m.popover::<Launcher>()), Some(first_handle));
+        let (mapped_again, query, input_text, selected, app_count) = cx.update(|cx| {
+            first_handle
+                .update(cx, |view, w, cx| {
+                    (
+                        w.is_layer_mapped(),
+                        view.query.clone(),
+                        view.input.read(cx).text().to_string(),
+                        view.selected,
+                        view.apps.len(),
+                    )
+                })
+                .unwrap()
+        });
+        assert!(mapped_again);
+        assert_eq!(query, "");
+        assert_eq!(input_text, "");
+        assert_eq!(selected, 0);
+        assert_eq!(app_count, 4);
+    }
+
+    #[gpui::test]
+    fn toggle_recreates_the_kept_window_if_the_compositor_closed_it(cx: &mut gpui::TestAppContext) {
+        let model = test_model(vec![app_entry("foot.desktop", "Foot")], cx);
+        cx.update(|cx| preload(model.clone(), cx));
+        let first_handle = kept_handle(&model, cx);
+
+        cx.update(|cx| {
+            first_handle.update(cx, |_, w, _| w.remove_window()).unwrap();
+        });
+
+        cx.update(|cx| toggle(model.clone(), cx));
+        let second_handle = kept_handle(&model, cx);
+        assert_ne!(second_handle, first_handle);
+        assert_eq!(model.read_with(cx, |m, _| m.popover::<Launcher>()), Some(second_handle));
+        let mapped = cx.update(|cx| second_handle.update(cx, |_, w, _| w.is_layer_mapped()).unwrap());
+        assert!(mapped);
     }
 }

@@ -193,3 +193,18 @@ leaves the window counts as the pointer leaving; one that ends, or a change
 of pressure, places nothing. The window draws again, so hover styles go, and
 a tooltip goes, or is not shown if it was waiting to show.
 `libs/crowbar-ui/tests/pointer_leave.rs` drives it through GPUI's test window.
+
+### layer-shell-map: a layer window can unmap and map again without recreating its surface
+
+GPUI's Wayland layer-shell windows had no hide operation, so closing and
+reopening the shell's launcher destroyed and recreated the Wayland surface,
+the GPU swapchain, and the window's glyph and icon atlases on every open (#759).
+
+With the patch `Window::set_layer_mapped(bool)` and `Window::is_layer_mapped()`
+unmap a layer-shell window by setting keyboard interactivity to `None`,
+attaching a null buffer, resetting the frame loop to `Unconfigured`, and
+committing (preventing any draw or frame scheduling while unmapped), and map it
+again by restoring its configured keyboard interactivity and sending an initial
+commit so the compositor configures it anew before drawing on the kept
+renderer and swapchain. `TestWindow` tracks `layer_mapped` so shell tests can
+assert the mapped state directly.

@@ -1,0 +1,215 @@
+diff --git a/gpui/src/platform.rs b/gpui/src/platform.rs
+--- a/gpui/src/platform.rs
++++ b/gpui/src/platform.rs
+@@ -1495,6 +1495,10 @@
+     #[cfg(all(target_os = "linux", feature = "wayland"))]
+     fn set_exclusive_edge(&self, _edge: layer_shell::Anchor) {}
+     fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
++    fn set_layer_mapped(&self, _mapped: bool) {}
++    fn is_layer_mapped(&self) -> bool {
++        true
++    }
+     fn window_decorations(&self) -> Decorations {
+         Decorations::Server
+     }
+diff --git a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
+--- a/gpui/src/platform/test/window.rs
++++ b/gpui/src/platform/test/window.rs
+@@ -67,6 +67,7 @@
+     start_external_drag_result: bool,
+     a11y_callbacks: Option<crate::A11yCallbacks>,
+     last_a11y_tree_update: Option<accesskit::TreeUpdate>,
++    layer_mapped: bool,
+ }
+ 
+ #[derive(Clone)]
+@@ -151,6 +152,7 @@
+             start_external_drag_result: false,
+             a11y_callbacks: None,
+             last_a11y_tree_update: None,
++            layer_mapped: true,
+         })))
+     }
+     pub fn simulate_close(&self) {
+@@ -778,4 +780,12 @@
+     fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
+         self.0.lock().last_a11y_tree_update = Some(tree_update);
+     }
++
++    fn set_layer_mapped(&self, mapped: bool) {
++        self.0.lock().layer_mapped = mapped;
++    }
++
++    fn is_layer_mapped(&self) -> bool {
++        self.0.lock().layer_mapped
++    }
+ }
+diff --git a/gpui/src/window.rs b/gpui/src/window.rs
+--- a/gpui/src/window.rs
++++ b/gpui/src/window.rs
+@@ -2891,6 +2891,20 @@
+         self.platform_window.set_input_region(region);
+     }
+ 
++    /// Show or hide a Wayland layer-shell window without destroying its
++    /// surface or GPU renderer. Unmapping attaches no buffer and drops
++    /// keyboard interactivity; mapping again restores keyboard interactivity
++    /// and asks the compositor for a fresh configure before drawing.
++    /// (Wayland layer-shell windows only)
++    pub fn set_layer_mapped(&self, mapped: bool) {
++        self.platform_window.set_layer_mapped(mapped);
++    }
++
++    /// Whether a Wayland layer-shell window is currently mapped.
++    pub fn is_layer_mapped(&self) -> bool {
++        self.platform_window.is_layer_mapped()
++    }
++
+     /// Return the `WindowBounds` to indicate that how a window should be opened
+     /// after it has been closed
+     pub fn window_bounds(&self) -> WindowBounds {
+diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayland/window.rs
+--- a/gpui_linux/src/linux/wayland/window.rs
++++ b/gpui_linux/src/linux/wayland/window.rs
+@@ -41,7 +41,7 @@
+     PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
+     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls, WindowDecorations,
+     WindowKind, WindowParams, WindowVisibility,
+-    layer_shell::{Anchor, LayerShellNotSupportedError},
++    layer_shell::{Anchor, KeyboardInteractivity, LayerShellNotSupportedError},
+     popup::PopupOptions,
+     px, size,
+ };
+@@ -204,8 +204,10 @@
+             return Ok(WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState {
+                 layer_surface,
+                 anchor: options.anchor,
++                keyboard_interactivity: options.keyboard_interactivity,
+                 stretch_width: width == 0.0,
+                 stretch_height: height == 0.0,
++                mapped: true,
+             }));
+         }
+ 
+@@ -316,10 +318,12 @@
+ pub struct WaylandLayerSurfaceState {
+     layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+     anchor: Anchor,
++    keyboard_interactivity: KeyboardInteractivity,
+     // CrowbarOS: an axis asked for at zero is stretched by the compositor,
+     // and stays zero in every later request.
+     stretch_width: bool,
+     stretch_height: bool,
++    mapped: bool,
+ }
+ 
+ pub struct WaylandPopupSurfaceState {
+@@ -434,6 +438,13 @@
+         }
+     }
+ 
++    fn is_mapped(&self) -> bool {
++        match self {
++            WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState { mapped, .. }) => *mapped,
++            _ => true,
++        }
++    }
++
+     fn set_geometry(&self, x: i32, y: i32, width: i32, height: i32) {
+         match self {
+             WaylandSurfaceState::Xdg(WaylandXdgSurfaceState { xdg_surface, .. }) => {
+@@ -961,6 +972,10 @@
+     }
+ 
+     pub fn frame(&self, signal_at: Option<Instant>, signal_source: FrameRequestSource) {
++        if !self.state.borrow().surface_state.is_mapped() {
++            self.frame_loop.set(FrameLoop::Unconfigured);
++            return;
++        }
+         self.frame_loop.set(FrameLoop::Ticking);
+         let mut state = self.state.borrow_mut();
+         state.resize_throttle = false;
+@@ -989,6 +1004,10 @@
+ 
+     fn complete_frame(&self) {
+         let mut state = self.state.borrow_mut();
++        if !state.surface_state.is_mapped() {
++            self.frame_loop.set(FrameLoop::Unconfigured);
++            return;
++        }
+ 
+         let frame_loop = self.frame_loop.get();
+         if frame_loop == FrameLoop::AwaitingCallback {
+@@ -1067,6 +1086,9 @@
+     }
+ 
+     pub fn schedule_frame(&self) {
++        if !self.state.borrow().surface_state.is_mapped() {
++            return;
++        }
+         match self.frame_loop.get() {
+             FrameLoop::Parked => {
+                 self.frame_loop.set(FrameLoop::Scheduled);
+@@ -1185,6 +1207,9 @@
+                 }
+             }
+             let state = self.state.borrow_mut();
++            if !state.surface_state.is_mapped() {
++                return;
++            }
+             state.surface_state.ack_configure(serial);
+ 
+             let window_geometry = inset_by_tiling(
+@@ -2068,6 +2093,9 @@
+     fn draw(&self, scene: &Scene) {
+         let mut state = self.borrow_mut();
+         let state = &mut *state;
++        if !state.surface_state.is_mapped() {
++            return;
++        }
+         let Some(renderer) = &mut state.renderer else {
+             return;
+         };
+@@ -2220,6 +2248,42 @@
+         state.surface.commit();
+     }
+ 
++    fn set_layer_mapped(&self, mapped: bool) {
++        let mut state = self.borrow_mut();
++        let WaylandSurfaceState::LayerShell(layer) = &mut state.surface_state else {
++            return;
++        };
++        if layer.mapped == mapped {
++            return;
++        }
++        layer.mapped = mapped;
++        if mapped {
++            let interactivity =
++                super::layer_shell::wayland_keyboard_interactivity(layer.keyboard_interactivity);
++            layer.layer_surface.set_keyboard_interactivity(interactivity);
++            self.0.frame_loop.set(FrameLoop::Unconfigured);
++            state.redraw_requested = true;
++            state.surface.commit();
++        } else {
++            layer
++                .layer_surface
++                .set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
++            state.pending_frame_callback = None;
++            state.redraw_requested = false;
++            state.presentation = PresentationState::Unpresented;
++            self.0.frame_loop.set(FrameLoop::Unconfigured);
++            state.surface.attach(None, 0, 0);
++            state.surface.commit();
++        }
++        if let Some(backend) = state.surface.backend().upgrade() {
++            let _ = backend.flush();
++        }
++    }
++
++    fn is_layer_mapped(&self) -> bool {
++        self.borrow().surface_state.is_mapped()
++    }
++
+     fn window_decorations(&self) -> Decorations {
+         let state = self.borrow();
+         match state.decorations {

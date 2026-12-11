@@ -487,3 +487,164 @@ fn launching_mark_older_than_sixty_seconds_is_dropped_by_state() {
         lines[0]
     );
 }
+
+#[test]
+fn kept_layer_logs_shown_again_on_remap_and_clears_buffer_on_unmap() {
+    use crowbar_probe::KeyEvent;
+    use fulcrum_wire::protocol::{wayland::wl_surface, wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1};
+
+    const KEY_A: u32 = 30;
+    let backend = FlipBackend::default();
+    let installed = backend.clone();
+    let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
+        state.add_output("TEST-1", OUTPUT_SIZE, 60_000);
+        state.set_backend(installed);
+    });
+    compositor.with(|_| {});
+    assert_eq!(backend.flip_all(&compositor), 1);
+
+    let mut shell = compositor.shell();
+    shell.listen_to_keyboard().unwrap();
+    let layer = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-launcher",
+                layer: 3,
+                anchor: TOP | LEFT | RIGHT,
+                size: (0, 200),
+                exclusive_zone: 0,
+                keyboard: 1,
+            },
+            0xff10_2030,
+        )
+        .unwrap();
+    assert!(
+        compositor.with(|state| state.first_frames_shown()).is_empty(),
+        "no first-frame line before the display shows the frame"
+    );
+    assert_eq!(backend.flip_all(&compositor), 1);
+
+    let lines = compositor.with(|state| state.first_frames_shown());
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("first frame shown: layer crowbaros-launcher pid="),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[0].contains(" ms after its first commit"), "{}", lines[0]);
+    assert!(
+        compositor
+            .with(|state| state.layer_rects_by_namespace())
+            .iter()
+            .any(|(ns, _)| ns == "crowbaros-launcher")
+    );
+    let _ = shell.take_keys().unwrap();
+
+    shell
+        .request(
+            layer.layer_surface,
+            zwlr_layer_surface_v1::Request::SetKeyboardInteractivity {
+                keyboard_interactivity: 0,
+            },
+        )
+        .unwrap();
+    shell.show(layer.surface, None).unwrap();
+    shell.roundtrip().unwrap();
+    assert_eq!(backend.flip_all(&compositor), 1);
+    assert!(
+        !compositor
+            .with(|state| state.layer_rects_by_namespace())
+            .iter()
+            .any(|(ns, _)| ns == "crowbaros-launcher"),
+        "closing a kept layer must leave its surface unmapped"
+    );
+    compositor.key(KEY_A, true);
+    compositor.key(KEY_A, false);
+    assert!(
+        !shell.take_keys().unwrap().contains(&KeyEvent::Key {
+            key: KEY_A,
+            pressed: true
+        }),
+        "an unmapped kept layer must not receive keyboard input"
+    );
+    assert_eq!(compositor.with(|state| state.first_frames_shown()).len(), 1);
+
+    let remap = |shell: &mut crowbar_probe::Client, argb: u32| {
+        shell.layer_sizes.remove(&layer.layer_surface);
+        shell
+            .request(
+                layer.layer_surface,
+                zwlr_layer_surface_v1::Request::SetKeyboardInteractivity {
+                    keyboard_interactivity: 1,
+                },
+            )
+            .unwrap();
+        shell.request(layer.surface, wl_surface::Request::Commit).unwrap();
+        shell
+            .wait_until(|client| client.layer_sizes.contains_key(&layer.layer_surface))
+            .unwrap();
+        let size = shell.layer_sizes[&layer.layer_surface];
+        let buffer = shell.shm_buffer((size.0 as i32, size.1 as i32), argb).unwrap();
+        shell.show(layer.surface, Some(&buffer)).unwrap();
+        shell.roundtrip().unwrap();
+    };
+
+    remap(&mut shell, 0xff20_3040);
+    assert_eq!(
+        compositor.with(|state| state.first_frames_shown()).len(),
+        1,
+        "shown again must wait for the display flip"
+    );
+    assert_eq!(backend.flip_all(&compositor), 1);
+    let lines = compositor.with(|state| state.first_frames_shown());
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[1].starts_with("layer crowbaros-launcher shown again pid="),
+        "{}",
+        lines[1]
+    );
+    assert!(lines[1].contains(" ms after its first commit"), "{}", lines[1]);
+    compositor.key(KEY_A, true);
+    compositor.key(KEY_A, false);
+    assert!(
+        shell.take_keys().unwrap().contains(&KeyEvent::Key {
+            key: KEY_A,
+            pressed: true
+        }),
+        "remapping a kept layer must restore keyboard focus"
+    );
+
+    let redraw_buffer = shell
+        .shm_buffer((layer.size.0 as i32, layer.size.1 as i32), 0xff30_4050)
+        .unwrap();
+    shell.show(layer.surface, Some(&redraw_buffer)).unwrap();
+    shell.roundtrip().unwrap();
+    assert_eq!(backend.flip_all(&compositor), 1);
+    assert_eq!(
+        compositor.with(|state| state.first_frames_shown()).len(),
+        2,
+        "subsequent frames while mapped must not log shown again"
+    );
+
+    shell
+        .request(
+            layer.layer_surface,
+            zwlr_layer_surface_v1::Request::SetKeyboardInteractivity {
+                keyboard_interactivity: 0,
+            },
+        )
+        .unwrap();
+    shell.show(layer.surface, None).unwrap();
+    shell.roundtrip().unwrap();
+    assert_eq!(backend.flip_all(&compositor), 1);
+
+    remap(&mut shell, 0xff40_5060);
+    assert_eq!(backend.flip_all(&compositor), 1);
+    let lines = compositor.with(|state| state.first_frames_shown());
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(
+        lines[2].starts_with("layer crowbaros-launcher shown again pid="),
+        "{}",
+        lines[2]
+    );
+}
