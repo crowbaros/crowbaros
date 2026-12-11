@@ -18,6 +18,8 @@ mod window;
 pub(crate) use effects::MarkOverlay;
 pub(crate) use effects::{agent_window, apply_effects_from_app, stop_all_from_mark, sync_mark_overlay};
 pub(crate) use mark::{bar_mark_asset, render_mark_pill, render_mark_stop, render_root_sign};
+#[cfg(all(test, feature = "gallery"))]
+pub(crate) use render::TRAY_ROWS;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
     handle_agent_event, open_to_target, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place,
@@ -1162,13 +1164,17 @@ impl AgentSurface {
         true
     }
 
-    /// Opens the Quote comment popover to edit the comment on an already-staged quote card.
-    pub(crate) fn open_quote_popover_for_edit(
+    /// Opens a staged quote where it sits in the tray, to change its comment.
+    /// A comment being written on another staged quote is kept first.
+    pub(crate) fn edit_staged_quote(
         &mut self,
         quote: &agent::StagedQuote,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.quote_editing_id().is_some() {
+            self.confirm_quote_popover(window, cx);
+        }
         self.close_picker(false, window, cx);
         self.quotes.popover = Some(selection::QuotePopoverState {
             editing_id: Some(quote.id),
@@ -1182,12 +1188,78 @@ impl AgentSurface {
         self.quotes
             .comment_input
             .update(cx, |input, cx| input.set_text(comment, cx));
-        window.focus(&self.quotes.comment_input.focus_handle(cx), cx);
+        let field = self.quotes.comment_input.focus_handle(cx);
+        if self.quotes.comment_blur.is_none() {
+            self.quotes.comment_blur = Some(cx.on_blur(&field, window, |this, window, cx| {
+                if this.quote_editing_id().is_some() && !this.has_lightbox() {
+                    this.finish_quote_popover(false, window, cx);
+                }
+            }));
+        }
+        window.focus(&field, cx);
         cx.notify();
+    }
+
+    /// The staged quote whose comment is being changed in the tray.
+    pub(crate) fn quote_editing_id(&self) -> Option<u64> {
+        self.quotes.popover.as_ref().and_then(|popover| popover.editing_id)
+    }
+
+    /// Drops what the tray holds open for quotes that are no longer staged.
+    pub(crate) fn settle_quote_tray(&mut self, staged: &[agent::StagedQuote], cx: &mut Context<Self>) {
+        let ids: Vec<u64> = staged.iter().map(|quote| quote.id).collect();
+        if !render::edit_stands(self.quote_editing_id(), &ids) {
+            self.quotes.popover = None;
+            self.quotes.comment_input.update(cx, |input, cx| input.set_text("", cx));
+        }
+        if staged.len() <= render::TRAY_ROWS {
+            self.quotes.tray_unfolded = false;
+        }
+    }
+
+    /// Whether the person asked to see every staged quote.
+    pub(crate) fn quote_tray_unfolded(&self) -> bool {
+        self.quotes.tray_unfolded
+    }
+
+    pub(crate) fn quote_tray_scroll(&self) -> ScrollHandle {
+        self.quotes.tray_scroll.clone()
+    }
+
+    /// How many times the person has removed staged quotes, which tells one
+    /// offer to put them back from the next.
+    pub(crate) fn quote_removals(&self) -> u64 {
+        self.quotes.removals
+    }
+
+    pub(crate) fn toggle_quote_tray(&mut self, cx: &mut Context<Self>) {
+        self.quotes.tray_unfolded = !self.quotes.tray_unfolded;
+        cx.notify();
+    }
+
+    /// Removes staged quotes, and offers for a few seconds to put them back.
+    pub(crate) fn remove_staged_quotes(&mut self, removal: AgentIntent, window: &mut Window, cx: &mut Context<Self>) {
+        self.dispatch_intent(removal, window, cx);
+        self.quotes.removals += 1;
+        self.quotes.undo_lapse = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(render::UNDO_OFFER).await;
+            let _ = this.update(cx, |this, cx| {
+                let effects = this
+                    .model
+                    .update(cx, |m, _| m.agent.handle_intent(AgentIntent::ForgetRemovedQuotes));
+                this.apply_effects(effects, None, cx);
+            });
+        }));
     }
 
     /// Confirms the Quote popover, staging or updating the quote card and returning focus.
     pub(crate) fn confirm_quote_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_quote_popover(true, window, cx);
+    }
+
+    /// Stages or updates the quote being written, moving the keys on from
+    /// its comment unless the person has already put them elsewhere.
+    fn finish_quote_popover(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(popover) = self.quotes.popover.take() else {
             return;
         };
@@ -1208,21 +1280,28 @@ impl AgentSurface {
         self.quotes.selecting = false;
         self.quotes.copied = false;
         self.dispatch_intent(intent, window, cx);
-        if was_editing {
-            window.focus(&self.input.focus_handle(cx), cx);
-        } else {
-            window.focus(&self.focus, cx);
+        if refocus {
+            let next = if was_editing {
+                self.input.focus_handle(cx)
+            } else {
+                self.focus.clone()
+            };
+            window.focus(&next, cx);
         }
         cx.notify();
     }
 
     /// Cancels the Quote popover without modifying staged quotes.
     pub(crate) fn cancel_quote_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.quotes.popover.take().is_none() {
+        let Some(popover) = self.quotes.popover.take() else {
             return;
-        }
+        };
         self.quotes.comment_input.update(cx, |input, cx| input.set_text("", cx));
-        window.focus(&self.focus, cx);
+        if popover.editing_id.is_some() {
+            window.focus(&self.input.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 
@@ -1251,6 +1330,28 @@ impl AgentSurface {
             }
         }
         cache.insert(cache_key.to_string(), render.clone());
+        Some(render)
+    }
+
+    /// A staged picture's thumbnail, cut to fill a frame `width` by `height`.
+    pub(crate) fn cached_thumbnail_shaped(
+        &self,
+        image: &agent::StagedImage,
+        (width, height): (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> Option<std::sync::Arc<RenderImage>> {
+        let key = format!("staged-{}-{}x{}", image.id, width.round(), height.round());
+        if let Some(img) = self.quotes.thumb_cache.borrow().get(&key) {
+            return Some(img.clone());
+        }
+        let render = selection::decode_png_thumbnail_shaped(&image.data_base64, width / height)?;
+        let mut cache = self.quotes.thumb_cache.borrow_mut();
+        if cache.len() >= 128 {
+            for (_, old) in cache.drain() {
+                cx.drop_image(old, None);
+            }
+        }
+        cache.insert(key, render.clone());
         Some(render)
     }
 
@@ -1701,7 +1802,9 @@ impl AgentSurface {
     pub(crate) fn close_lightbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.quotes.lightbox.is_some() {
             self.drop_lightbox_image(Some(window), cx);
-            if !self.model.read(cx).agent.state().list_view() {
+            if self.quote_editing_id().is_some() {
+                window.focus(&self.quotes.comment_input.focus_handle(cx), cx);
+            } else if !self.model.read(cx).agent.state().list_view() {
                 window.focus(&self.input.focus_handle(cx), cx);
             }
             cx.notify();

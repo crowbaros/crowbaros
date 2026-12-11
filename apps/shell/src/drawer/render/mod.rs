@@ -56,8 +56,13 @@ use picker::{ActSays, act_says, folder_rows, shown_list, stepped_row};
 use picker::{
     SettingsLine, instance_trouble, model_matches, picker_list_room, picker_lists_room, settings_line, typed_path,
 };
+use quotes::quote_writing_takes_keys;
 #[cfg(test)]
-use quotes::{anchor_visible_in_area, place_in_rect, preview_snippet};
+use quotes::{
+    QuoteLine, anchor_visible_in_area, picture_column, picture_removable, picture_size, place_in_rect, preview_snippet,
+    quote_lines, scroll_thumb, tray_height, tray_row_frame, tray_stack, tray_window,
+};
+pub(crate) use quotes::{TRAY_ROWS, UNDO_OFFER, edit_stands};
 use shares::{initial_visual_share_row, visual_share_scroll_child_index};
 use turn::{TurnView, act_outcomes, title_adds_to_path};
 #[cfg(test)]
@@ -88,6 +93,7 @@ impl Render for AgentSurface {
             )
         };
         let mark = || ImageSource::Resource(Resource::Embedded(mark_asset.into()));
+        self.settle_quote_tray(&controller.staged_quotes, cx);
         let state = &controller.state;
         self.reachable = state.configured() && state.connected();
         self.home.clone_from(&controller.project.browse_home);
@@ -747,7 +753,7 @@ impl Render for AgentSurface {
             }))
             // GPUI dispatches bound actions (SendMessage) before on_key_down, so intercept menu/rename first.
             .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
-                if this.has_quote_popover() {
+                if quote_writing_takes_keys(this.has_quote_popover(), this.has_lightbox()) {
                     this.confirm_quote_popover(w, cx);
                 } else if this.thread_menu.is_some() {
                     this.thread_menu_key("enter", w, cx);
@@ -795,7 +801,7 @@ impl Render for AgentSurface {
                         .update(cx, crate::composer::Composer::close_context_menu);
                     return;
                 }
-                if this.has_quote_popover() {
+                if quote_writing_takes_keys(this.has_quote_popover(), this.has_lightbox()) {
                     if key == "escape" {
                         cx.stop_propagation();
                         this.cancel_quote_popover(w, cx);

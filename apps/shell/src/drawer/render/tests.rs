@@ -1314,3 +1314,155 @@ fn move_divider_helpers_format_tips_aria_labels_and_removed_instance_marks() {
     assert_eq!(removed_acp.accent, Some(0x4285F4));
     assert!(removed_acp.asset().is_none());
 }
+
+fn staged_quote(preview: &str, comment: &str, pictures: usize) -> agent::StagedQuote {
+    agent::StagedQuote {
+        id: 1,
+        preview: preview.into(),
+        markdown: preview.into(),
+        is_code: false,
+        code_language: None,
+        comment: comment.into(),
+        source: None,
+        images: (0..pictures)
+            .map(|place| agent::StagedImage {
+                id: place as u64,
+                mime_type: "image/png".into(),
+                width: 4,
+                height: 3,
+                label: None,
+                data_base64: String::new(),
+                source_path: None,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn the_tray_shows_the_newest_quotes_whole_and_folds_the_earlier_ones() {
+    use super::{TRAY_ROWS, edit_stands, tray_window};
+
+    assert_eq!(tray_window(1, false, None), 0..1);
+    assert_eq!(tray_window(TRAY_ROWS, false, None), 0..TRAY_ROWS);
+    assert_eq!(tray_window(6, false, None), 2..6);
+    assert_eq!(tray_window(6, true, None), 0..6);
+    assert_eq!(tray_window(6, false, Some(4)), 2..6);
+    assert_eq!(tray_window(6, false, Some(1)), 1..6);
+
+    assert!(edit_stands(None, &[]));
+    assert!(edit_stands(Some(7), &[3, 7]));
+    assert!(!edit_stands(Some(7), &[3]));
+}
+
+#[test]
+fn a_staged_quotes_row_says_what_it_quotes_then_the_comment_and_names_a_picture_by_where_it_came_from() {
+    use super::{QuoteLine, picture_removable, quote_lines};
+
+    let mut picture = staged_quote("", "Interesting", 1);
+    picture.source = Some(agent::QuoteSource {
+        app_id: Some("google-chrome".into()),
+        title: Some("images - Google Search - Google Chrome".into()),
+        ..Default::default()
+    });
+    let from = QuoteLine::Source("Chrome · images - Google Search".into());
+    assert_eq!(quote_lines(&picture), (from.clone(), Some("Interesting".into())));
+    assert!(!picture_removable(&picture));
+    picture.comment.clear();
+    assert_eq!(quote_lines(&picture), (from, None));
+    let mut several = staged_quote("", "", 3);
+    several.source.clone_from(&picture.source);
+    assert_eq!(
+        quote_lines(&several).0,
+        QuoteLine::Source("Chrome · images - Google Search · 3 images".into())
+    );
+
+    let mut words = staged_quote("Chrome registers\n itself", "Does this need a restart?", 0);
+    let excerpt = QuoteLine::Excerpt("\u{201c}Chrome registers itself\u{201d}".into());
+    assert_eq!(
+        quote_lines(&words),
+        (excerpt.clone(), Some("Does this need a restart?".into()))
+    );
+    words.comment = "  ".into();
+    words.source.clone_from(&picture.source);
+    assert_eq!(quote_lines(&words), (excerpt, None));
+
+    let mut code = staged_quote("xdg-settings get default-web-browser", "", 0);
+    code.is_code = true;
+    assert_eq!(
+        quote_lines(&code),
+        (QuoteLine::Code("xdg-settings get default-web-browser".into()), None)
+    );
+
+    assert!(picture_removable(&staged_quote("", "", 2)));
+    assert!(picture_removable(&staged_quote("Quoted words", "", 1)));
+}
+
+#[test]
+fn an_open_quotes_picture_keeps_its_shape_and_the_tray_stops_growing_under_half_of_the_surface() {
+    use super::{picture_column, picture_size, scroll_thumb, tray_height};
+    use crate::drawer::selection::crop_to_shape;
+
+    assert_eq!(picture_column(339., 3), 109.);
+    assert_eq!(picture_column(339., 1), 339.);
+    assert_eq!(picture_column(339., 9), picture_column(339., 4));
+    assert_eq!(crop_to_shape(320, 240, 1.), (40, 0, 240, 240));
+    assert_eq!(crop_to_shape(320, 240, 2.), (0, 40, 320, 160));
+    assert_eq!(crop_to_shape(320, 240, 4. / 3.), (0, 0, 320, 240));
+    assert_eq!(crop_to_shape(0, 240, 1.), (0, 0, 0, 240));
+
+    assert_eq!(picture_size(400, 300, 120.), (160., 120.));
+    assert_eq!(picture_size(4000, 100, 120.), (288., 120.));
+    assert_eq!(picture_size(100, 4000, 120.), (72., 120.));
+    assert_eq!(picture_size(100, 0, 120.), (120., 120.));
+
+    assert_eq!(tray_height(1000., false), 450.);
+    assert_eq!(tray_height(1000., true), 550.);
+    assert_eq!(tray_height(400., false), 200.);
+
+    assert_eq!(scroll_thumb(300., 0., 0.), None);
+    assert_eq!(scroll_thumb(300., 300., 0.), Some((0., 150.)));
+    assert_eq!(scroll_thumb(300., 300., -300.), Some((150., 150.)));
+    assert_eq!(scroll_thumb(300., 9000., -4500.), Some((142., 16.)));
+}
+
+const TRAY_ROWS_DRAWN: [&str; 6] = ["row-0", "row-1", "row-2", "row-3", "row-4", "row-5"];
+
+struct ShortTray(gpui::ScrollHandle);
+
+impl gpui::Render for ShortTray {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        use super::{tray_row_frame, tray_stack};
+        use gpui::{div, prelude::*, px};
+
+        div()
+            .w(px(320.))
+            .child(tray_stack(100., &self.0).children(TRAY_ROWS_DRAWN.map(|row| {
+                tray_row_frame(div().id(row).overflow_hidden())
+                    .child(div().h(px(60.)))
+                    .debug_selector(|| row.to_string())
+            })))
+    }
+}
+
+#[gpui::test]
+fn staged_quote_rows_keep_their_height_in_a_tray_too_short_for_them(cx: &mut gpui::TestAppContext) {
+    use gpui::px;
+
+    let (_, cx) = cx.add_window_view(|_, _| ShortTray(gpui::ScrollHandle::new()));
+    cx.run_until_parked();
+    for row in TRAY_ROWS_DRAWN {
+        let bounds = cx.debug_bounds(row).unwrap();
+        assert_eq!(bounds.size.height, px(60.), "{row}");
+        assert_eq!(bounds.size.width, px(320.), "{row}");
+    }
+}
+
+#[test]
+fn a_picture_shown_full_size_takes_the_keys_from_the_quote_being_written() {
+    use super::quote_writing_takes_keys;
+
+    assert!(quote_writing_takes_keys(true, false));
+    assert!(!quote_writing_takes_keys(true, true));
+    assert!(!quote_writing_takes_keys(false, false));
+    assert!(!quote_writing_takes_keys(false, true));
+}

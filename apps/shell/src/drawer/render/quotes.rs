@@ -45,6 +45,151 @@ pub(crate) fn place_in_rect(anchor: Bounds<Pixels>, overlay: (f32, f32), area: B
     (left, top)
 }
 
+/// The most staged quotes the tray shows before it folds the earlier ones away.
+pub(crate) const TRAY_ROWS: usize = 4;
+const ROW_HEIGHT: f32 = 48.;
+const TILE: f32 = 40.;
+const TRAY_INSET: f32 = 8.;
+const OPEN_MARGIN: f32 = 4.;
+const OPEN_INSET: f32 = 8.;
+const PICTURE_GAP: f32 = 6.;
+/// How long removed quotes can be put back.
+pub(crate) const UNDO_OFFER: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// The staged quotes the tray shows, by their place: all of them when there
+/// are few or the person unfolded it, and otherwise the newest, reaching back
+/// to the one being edited.
+pub(crate) fn tray_window(count: usize, unfolded: bool, editing: Option<usize>) -> std::ops::Range<usize> {
+    if unfolded || count <= TRAY_ROWS {
+        return 0..count;
+    }
+    let newest = count - TRAY_ROWS;
+    editing.map_or(newest, |place| place.min(newest))..count
+}
+
+/// Whether the comment being changed still belongs to a staged quote.
+pub(crate) fn edit_stands(editing: Option<u64>, staged: &[u64]) -> bool {
+    editing.is_none_or(|id| staged.contains(&id))
+}
+
+/// What a staged quote's row says it quotes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum QuoteLine {
+    /// The quoted words, in quotation marks.
+    Excerpt(String),
+    Code(String),
+    /// Where a quote of pictures alone came from, and how many when the row
+    /// shows only the first.
+    Source(String),
+}
+
+/// The two lines of a staged quote's row: what it quotes, and the person's
+/// comment on it, if they made one.
+pub(crate) fn quote_lines(quote: &agent::StagedQuote) -> (QuoteLine, Option<String>) {
+    let words = preview_snippet(&quote.preview, 160);
+    let quoted = if words.is_empty() {
+        let from = quote.source.clone().unwrap_or_default().card_label();
+        QuoteLine::Source(match quote.images.len() {
+            0 | 1 => from,
+            pictures => format!("{from} · {pictures} images"),
+        })
+    } else if quote.is_code {
+        QuoteLine::Code(words)
+    } else {
+        QuoteLine::Excerpt(format!("\u{201c}{words}\u{201d}"))
+    };
+    let comment = preview_snippet(&quote.comment, 240);
+    (quoted, (!comment.is_empty()).then_some(comment))
+}
+
+/// Whether a picture in an open quote can be removed by itself: not when it
+/// is all the quote holds, where removing the quote says the same.
+pub(crate) fn picture_removable(quote: &agent::StagedQuote) -> bool {
+    quote.images.len() > 1 || !quote.preview.trim().is_empty()
+}
+
+/// The size a picture shows at in an open quote: its own shape at `height`,
+/// kept between a sliver and a banner.
+pub(crate) fn picture_size(width: u32, height: u32, shown_height: f32) -> (f32, f32) {
+    let shape = if height == 0 { 1. } else { width as f32 / height as f32 };
+    (
+        (shown_height * shape).clamp(shown_height * 0.6, shown_height * 2.4),
+        shown_height,
+    )
+}
+
+/// The width of each of an open quote's pictures, set side by side across
+/// `width`, four to a line at most.
+pub(crate) fn picture_column(width: f32, pictures: usize) -> f32 {
+    let across = pictures.clamp(1, 4) as f32;
+    ((width - PICTURE_GAP * (across - 1.)) / across).floor().max(1.)
+}
+
+/// The tallest the list of staged quotes grows, of a surface `height` tall,
+/// before it scrolls: under half of it, and a little over while a quote is
+/// open.
+pub(crate) fn tray_height(height: f32, editing: bool) -> f32 {
+    let folded = TRAY_ROWS as f32 * (ROW_HEIGHT + 2.);
+    (height * if editing { 0.55 } else { 0.45 }).max(folded)
+}
+
+/// Where the tray's scroll thumb sits and how tall it is, for a list `shown`
+/// tall with `hidden` more to scroll and `offset` scrolled: none when it all
+/// fits.
+pub(crate) fn scroll_thumb(shown: f32, hidden: f32, offset: f32) -> Option<(f32, f32)> {
+    if shown <= 0. || hidden <= 1. {
+        return None;
+    }
+    let height = (shown * shown / (shown + hidden)).max(16.).min(shown);
+    let along = (-offset / hidden).clamp(0., 1.);
+    Some(((shown - height) * along, height))
+}
+
+/// The list of staged quotes: it stops growing at `tallest` and scrolls.
+pub(crate) fn tray_stack(tallest: f32, scroll: &ScrollHandle) -> Stateful<Div> {
+    div()
+        .id("staged-quotes-stack")
+        .w_full()
+        .max_h(px(tallest))
+        .overflow_y_scroll()
+        .track_scroll(scroll)
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+}
+
+/// What every entry of the tray's list is: as wide as the list, a row tall
+/// at least, and as tall as what it holds however little room the list has.
+pub(crate) fn tray_row_frame(entry: Stateful<Div>) -> Stateful<Div> {
+    entry.flex_none().w_full().min_h(px(ROW_HEIGHT))
+}
+
+/// Whether the keys go to the quote being written: not while a picture is
+/// shown full size over it.
+pub(crate) fn quote_writing_takes_keys(writing: bool, lightbox: bool) -> bool {
+    writing && !lightbox
+}
+
+/// A hairline drawn over a picture's edge, so a picture the colour of the
+/// tray still has one.
+fn picture_edge(p: Palette, radius: f32) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(radius))
+        .border_1()
+        .border_color(if p.is_dark() {
+            rgba(0xffff_ff24)
+        } else {
+            rgba(0x0000_0038)
+        })
+}
+
+/// A fill over the message box's own, towards the theme's line colour.
+fn tray_fill(p: Palette, strength: f32) -> u32 {
+    style::mix(field_fill(p), p.line, (strength * 3.5).min(1.))
+}
+
 impl AgentSurface {
     /// Floating pill anchored above an active non-empty thread text selection:
     /// Copy, Copy Markdown (when formatting is present), and Quote (`Super+Q`).
@@ -159,7 +304,9 @@ impl AgentSurface {
 
     /// Floating popover for adding or editing a comment on a quoted excerpt.
     pub(super) fn quote_popover_layer(&self, p: Palette, window: &Window, cx: &mut Context<Self>) -> Option<Deferred> {
-        let popover = self.quote_popover_snapshot()?;
+        let popover = self
+            .quote_popover_snapshot()
+            .filter(|popover| popover.editing_id.is_none())?;
         let viewport = window.viewport_size();
         let within: (f32, f32) = (viewport.width.into(), viewport.height.into());
         let area = self.selection_thread_area().unwrap_or_else(|| {
@@ -178,7 +325,6 @@ impl AgentSurface {
             let top = (within.1 - POPOVER_EST_HEIGHT - 120.).max(AGENT_HEADER_HEIGHT + PILL_MARGIN);
             (left, top)
         };
-        let editing = popover.editing_id.is_some();
         let preview = preview_snippet(&popover.preview, 220);
         let lang = popover.code_language.clone();
 
@@ -216,7 +362,7 @@ impl AgentSurface {
                                     .text_size(px(style::UI))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.text))
-                                    .child(if editing { "Edit quote" } else { "Quote" }),
+                                    .child("Quote"),
                             )
                             .when_some(lang, |d, l| {
                                 d.child(
@@ -327,7 +473,7 @@ impl AgentSurface {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.on_accent))
                                     .hover(|s| s.opacity(0.9))
-                                    .child(if editing { "Save" } else { "Add" })
+                                    .child("Add")
                                     .on_click(cx.listener(|this, _, w, cx| {
                                         this.confirm_quote_popover(w, cx);
                                     })),
@@ -363,248 +509,637 @@ impl AgentSurface {
         )
     }
 
-    /// Compact vertical tray of staged quote+comment cards rendered inside the
-    /// top of the composer box, above the text input.
+    /// The staged quotes, at the top of the message box: one row each, the
+    /// newest few when there are many, and the one being edited opened where
+    /// it sits.
     pub(super) fn staged_quotes_strip(
         &self,
         controller: &AgentRenderSnapshot,
+        width: f32,
         p: Palette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if controller.staged_quotes.is_empty() {
+        let staged = &controller.staged_quotes;
+        let removed = controller.removed_quotes;
+        if staged.is_empty() && removed == 0 {
             return None;
         }
-        let ink = style::accent_ink(p);
-        let count = controller.staged_quotes.len();
-        let count_label = if count == 1 {
-            "1 quote".to_string()
-        } else {
-            format!("{count} quotes")
+        let count = staged.len();
+        let editing = self.quote_editing_id();
+        let editing_place = editing.and_then(|id| staged.iter().position(|quote| quote.id == id));
+        let shown = tray_window(count, self.quote_tray_unfolded(), editing_place);
+        let earlier = shown.start;
+        let folds = count > TRAY_ROWS && editing_place.is_none_or(|place| place >= count - TRAY_ROWS);
+        let tallest = tray_height(window.viewport_size().height.into(), editing.is_some());
+        let scroll = self.quote_tray_scroll();
+        let scrolled = scroll.offset().y;
+        let scrolls_on = scroll.max_offset().y + scrolled;
+        let ground = field_fill(p);
+
+        let mut stack = tray_stack(tallest, &scroll);
+        for (place, quote) in staged[shown].iter().enumerate() {
+            stack = stack.child(if editing == Some(quote.id) {
+                self.open_quote_card(quote, width - 2. * (TRAY_INSET + OPEN_MARGIN), p, cx)
+                    .into_any_element()
+            } else {
+                self.staged_quote_row(quote, place, p, cx).into_any_element()
+            });
+        }
+        let fade = |from_top: bool| {
+            div()
+                .absolute()
+                .left_0()
+                .w_full()
+                .h(px(16.))
+                .when(from_top, |d| {
+                    d.top_0().bg(linear_gradient(
+                        180.,
+                        linear_color_stop(rgb(ground), 0.),
+                        linear_color_stop(rgba(ground << 8), 1.),
+                    ))
+                })
+                .when(!from_top, |d| {
+                    d.bottom_0().bg(linear_gradient(
+                        180.,
+                        linear_color_stop(rgba(ground << 8), 0.),
+                        linear_color_stop(rgb(ground), 1.),
+                    ))
+                })
         };
-        let row_bg = style::mix(field_fill(p), p.canvas, if p.is_dark() { 0.42 } else { 0.36 });
-
-        let mut stack = div()
-            .id("staged-quotes-stack")
+        let list = div()
+            .relative()
             .w_full()
-            .max_h(px(148.))
-            .overflow_y_scroll()
+            .child(stack)
+            .when(scrolled < px(-1.), |list| list.child(fade(true)))
+            .when(scrolls_on > px(1.), |list| list.child(fade(false)))
+            .when_some(
+                scroll_thumb(
+                    scroll.bounds().size.height.into(),
+                    scroll.max_offset().y.into(),
+                    scrolled.into(),
+                ),
+                |list, (top, height)| {
+                    list.child(
+                        div()
+                            .absolute()
+                            .right(px(-5.))
+                            .top(px(top))
+                            .w(px(3.))
+                            .h(px(height))
+                            .rounded_full()
+                            .bg(rgb(tray_fill(p, 0.28))),
+                    )
+                },
+            );
+
+        let header = (count > 1).then(|| {
+            div()
+                .w_full()
+                .h(px(20.))
+                .pl(px(4.))
+                .pr(px(6.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(style::META))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.muted))
+                                .child(format!("{count} quotes")),
+                        )
+                        .when(folds, |row| {
+                            row.child(
+                                div()
+                                    .id("staged-quotes-fold")
+                                    .h(px(20.))
+                                    .px(px(8.))
+                                    .rounded_full()
+                                    .bg(rgb(tray_fill(p, 0.09)))
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .text_size(px(style::META))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.text))
+                                    .hover(move |s| s.bg(rgb(tray_fill(p, 0.14))))
+                                    .child(if earlier > 0 {
+                                        format!("Show {earlier} earlier")
+                                    } else {
+                                        "Show fewer".to_string()
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_quote_tray(cx);
+                                    })),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .id("staged-quotes-clear")
+                        .h(px(20.))
+                        .px(px(6.))
+                        .rounded(px(4.))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(style::META))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.muted))
+                        .hover(move |s| s.text_color(rgb(p.danger)).bg(rgb(tray_fill(p, 0.09))))
+                        .child("Clear all")
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.remove_staged_quotes(AgentIntent::ClearQuotes, w, cx);
+                        })),
+                )
+        });
+
+        let removals = self.quote_removals();
+        let undo = (removed > 0).then(|| {
+            div()
+                .relative()
+                .w_full()
+                .h(px(style::CONTROL))
+                .pl(px(8.))
+                .pr(px(4.))
+                .rounded(px(style::RADIUS_S))
+                .bg(rgb(tray_fill(p, 0.07)))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_between()
+                .text_size(px(style::SMALL))
+                .text_color(rgb(p.muted))
+                .child(if removed == 1 {
+                    "Quote removed".to_string()
+                } else {
+                    format!("{removed} quotes removed")
+                })
+                .child(
+                    div()
+                        .id("staged-quotes-undo")
+                        .h(px(22.))
+                        .px(px(8.))
+                        .rounded(px(4.))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.text))
+                        .hover(move |s| s.bg(rgb(tray_fill(p, 0.16))))
+                        .child("Undo")
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.dispatch_intent(AgentIntent::RestoreQuotes, w, cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .bottom_0()
+                        .h(px(2.))
+                        .bg(rgb(tray_fill(p, 0.28)))
+                        .with_animation(
+                            SharedString::from(format!("staged-quotes-undo-lapse-{removals}")),
+                            Animation::new(UNDO_OFFER),
+                            |line, spent| line.w(relative(1. - spent)),
+                        ),
+                )
+        });
+
+        Some(
+            div()
+                .w_full()
+                .px(px(TRAY_INSET))
+                .pt(px(8.))
+                .pb(px(6.))
+                .border_b_1()
+                .border_color(rgb(style::hairline(p)))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .children(header)
+                .when(count > 0, |tray| tray.child(list))
+                .children(undo),
+        )
+    }
+
+    /// The square at the head of a staged quote's row: its first picture, or
+    /// a mark for quoted words or code.
+    fn staged_quote_tile(&self, quote: &agent::StagedQuote, p: Palette, cx: &mut Context<Self>) -> Div {
+        let tile = div().flex_none().relative().size(px(TILE)).rounded(px(4.));
+        let Some(image) = quote.images.first() else {
+            let mark = match (&quote.code_language, quote.is_code) {
+                (Some(language), _) => div()
+                    .font_family("IBM Plex Mono")
+                    .text_size(px(style::META))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.muted))
+                    .child(preview_snippet(language, 5))
+                    .into_any_element(),
+                (None, true) => icon("terminal", p.muted, 18.).into_any_element(),
+                (None, false) => icon("quote", p.muted, 18.).into_any_element(),
+            };
+            return tile
+                .bg(rgb(tray_fill(p, 0.09)))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(mark);
+        };
+        let render = self.cached_thumbnail_shaped(image, (TILE, TILE), cx);
+        let pictures = quote.images.len();
+        tile.bg(rgb(p.canvas))
+            .when_some(render, |tile, r| {
+                tile.child(img(r).size_full().rounded(px(4.)).object_fit(ObjectFit::Fill))
+            })
+            .child(picture_edge(p, 4.))
+            .when(pictures > 1, |tile| {
+                tile.child(
+                    div()
+                        .absolute()
+                        .right(px(2.))
+                        .bottom(px(2.))
+                        .min_w(px(14.))
+                        .h(px(14.))
+                        .px(px(3.))
+                        .rounded(px(4.))
+                        .bg(rgba(0x0000_00c7))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(9.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(0x00ff_ffff))
+                        .child(pictures.to_string()),
+                )
+            })
+    }
+
+    fn staged_quote_row(
+        &self,
+        quote: &agent::StagedQuote,
+        place: usize,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let q_id = quote.id;
+        let q_edit = quote.clone();
+        let (quoted, comment) = quote_lines(quote);
+        let wraps = !matches!(quoted, QuoteLine::Source(_));
+        let (words, mono) = match quoted {
+            QuoteLine::Excerpt(words) | QuoteLine::Source(words) => (words, false),
+            QuoteLine::Code(words) => (words, true),
+        };
+        let row_icon = move |id: String, glyph: &'static str, tip: &'static str, lit: u32| {
+            let id = SharedString::from(id);
+            div()
+                .id(id.clone())
+                .group(id.clone())
+                .flex_none()
+                .size(px(24.))
+                .rounded(px(style::RADIUS_S))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(tray_fill(p, 0.14))))
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
+                .child(icon(glyph, p.muted, 14.).group_hover(id, move |s| s.text_color(rgb(lit))))
+        };
+        div()
+            .id(SharedString::from(format!("staged-quote-{q_id}")))
+            .map(tray_row_frame)
+            .p(px(4.))
+            .rounded(px(style::RADIUS_M))
             .flex()
-            .flex_col()
-            .gap(px(4.));
+            .items_center()
+            .gap(px(10.))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(tray_fill(p, 0.06))))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                this.close_thread_menu(cx);
+                this.edit_staged_quote(&q_edit, w, cx);
+                this.quote_tray_scroll().scroll_to_item(place);
+            }))
+            .child(self.staged_quote_tile(quote, p, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .w_full()
+                            .text_ellipsis()
+                            .when(wraps, |d| d.line_clamp(2))
+                            .when(mono, |d| d.font_family("IBM Plex Mono"))
+                            .text_size(px(if mono { style::META } else { style::SMALL }))
+                            .line_height(px(16.))
+                            .text_color(rgb(p.muted))
+                            .child(words),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(px(style::UI))
+                            .line_height(px(18.))
+                            .line_clamp(2)
+                            .text_ellipsis()
+                            .when(comment.is_some(), |d| {
+                                d.font_weight(FontWeight::MEDIUM).text_color(rgb(p.text))
+                            })
+                            .when(comment.is_none(), |d| {
+                                d.text_color(rgb(crowbar_theme::ensure_contrast(
+                                    style::mix(p.muted, field_fill(p), 0.2),
+                                    field_fill(p),
+                                    4.5,
+                                )))
+                            })
+                            .child(comment.unwrap_or_else(|| "Add a comment".to_string())),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .mr(px(2.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(row_icon(
+                        format!("staged-quote-edit-{q_id}"),
+                        "pencil",
+                        "Edit comment",
+                        p.text,
+                    ))
+                    .child(
+                        row_icon(format!("staged-quote-remove-{q_id}"), "close", "Remove quote", p.danger).on_click(
+                            cx.listener(move |this, _, w, cx| {
+                                cx.stop_propagation();
+                                this.remove_staged_quotes(AgentIntent::RemoveQuote(q_id), w, cx);
+                            }),
+                        ),
+                    ),
+            )
+    }
 
-        for quote in &controller.staged_quotes {
-            let q_edit = quote.clone();
-            let q_id = quote.id;
-            let snippet = preview_snippet(&quote.preview, 110);
-            let comment = quote.comment.trim().to_string();
-            let lang = quote.code_language.clone();
-            let source_label = quote.source.as_ref().map(crate::agent::QuoteSource::card_label);
-            let has_images = !quote.images.is_empty();
+    /// A staged quote opened where it sits: where it came from, what it
+    /// quotes in full, and its comment to change.
+    fn open_quote_card(
+        &self,
+        quote: &agent::StagedQuote,
+        width: f32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let q_id = quote.id;
+        let from = quote
+            .source
+            .as_ref()
+            .map_or_else(|| "This thread".to_string(), agent::QuoteSource::card_label);
+        let words = preview_snippet(&quote.preview, 420);
+        let beside = quote.images.len() == 1 && words.is_empty();
+        let removable = picture_removable(quote);
+        let frame = |image: &agent::StagedImage| {
+            if beside {
+                picture_size(image.width, image.height, 96.)
+            } else {
+                (picture_column(width - 2. * OPEN_INSET, quote.images.len()), 72.)
+            }
+        };
 
-            let mut thumbs = div().flex().flex_wrap().items_center().gap(px(5.)).pt(px(2.));
-            let quote_images = quote.images.clone();
-            for (img_ix, image) in quote.images.iter().enumerate() {
-                let imgs_for_lb = quote_images.clone();
-                let img_id = image.id;
-                let render = self.cached_thumbnail(&format!("staged-{img_id}"), &image.data_base64, cx);
-                let thumb = div()
+        let mut pictures = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(PICTURE_GAP))
+            .when(!beside, gpui::Styled::w_full);
+        for (place, image) in quote.images.iter().enumerate() {
+            let img_id = image.id;
+            let all = quote.images.clone();
+            let size = frame(image);
+            let render = self.cached_thumbnail_shaped(image, size, cx);
+            pictures = pictures.child(
+                div()
                     .relative()
-                    .w(px(52.))
-                    .h(px(38.))
+                    .flex_none()
+                    .w(px(size.0))
+                    .h(px(size.1))
                     .rounded(px(style::RADIUS_S))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(rgb(style::hairline(p)))
                     .bg(rgb(p.canvas))
                     .child(
                         div()
                             .id(SharedString::from(format!("staged-img-{q_id}-{img_id}")))
                             .size_full()
                             .cursor_pointer()
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new("View full size", p)).into())
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 cx.stop_propagation();
-                                this.open_lightbox_staged_list(&imgs_for_lb, img_ix, w, cx);
+                                this.open_lightbox_staged_list(&all, place, w, cx);
                             }))
                             .when_some(render, |el, r| {
-                                el.child(img(r).size_full().object_fit(ObjectFit::Cover))
+                                el.child(
+                                    img(r)
+                                        .size_full()
+                                        .rounded(px(style::RADIUS_S))
+                                        .object_fit(ObjectFit::Fill),
+                                )
                             }),
+                    )
+                    .child(picture_edge(p, style::RADIUS_S))
+                    .when(removable, |picture| {
+                        picture.child(
+                            div()
+                                .id(SharedString::from(format!("staged-img-rm-{q_id}-{img_id}")))
+                                .absolute()
+                                .top(px(4.))
+                                .right(px(4.))
+                                .size(px(20.))
+                                .rounded_full()
+                                .when(p.is_dark(), |badge| {
+                                    badge.bg(rgba(0x0000_00b3)).border_color(rgba(0xffff_ff99))
+                                })
+                                .when(!p.is_dark(), |badge| {
+                                    badge.bg(rgba(0xffff_ffeb)).border_color(rgba(0x0000_0038))
+                                })
+                                .border_1()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| {
+                                    s.bg(if p.is_dark() {
+                                        rgba(0x0000_00e6)
+                                    } else {
+                                        rgba(0xffff_ffff)
+                                    })
+                                })
+                                .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Remove image", p)).into())
+                                .child(icon("close", if p.is_dark() { 0x00ff_ffff } else { p.text }, 10.))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    this.dispatch_intent(
+                                        AgentIntent::RemoveQuoteImage {
+                                            quote_id: q_id,
+                                            image_id: img_id,
+                                        },
+                                        w,
+                                        cx,
+                                    );
+                                })),
+                        )
+                    }),
+            );
+        }
+
+        let field = div()
+            .px(px(10.))
+            .py(px(7.))
+            .min_h(px(36.))
+            .rounded(px(style::RADIUS_S))
+            .bg(rgb(field_fill(p)))
+            .border_1()
+            .border_color(rgb(p.focus))
+            .child(self.quote_comment_entity());
+
+        let button = move |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .h(px(style::CONTROL))
+                .px(px(10.))
+                .rounded(px(style::RADIUS_S))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .text_size(px(style::SMALL))
+                .font_weight(FontWeight::MEDIUM)
+                .child(label)
+        };
+        let (media, field) = if beside {
+            let row = div()
+                .w_full()
+                .flex()
+                .items_start()
+                .gap(px(8.))
+                .child(pictures)
+                .child(field.flex_1().min_w_0().min_h(px(96.)));
+            (Some(row), None)
+        } else {
+            ((!quote.images.is_empty()).then_some(pictures), Some(field.w_full()))
+        };
+
+        div()
+            .id(SharedString::from(format!("staged-quote-open-{q_id}")))
+            .map(tray_row_frame)
+            .mx(px(OPEN_MARGIN))
+            .p(px(OPEN_INSET))
+            .rounded(px(style::RADIUS_M))
+            .bg(rgb(tray_fill(p, 0.07)))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div().w_full().h(px(18.)).flex().items_center().child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_ellipsis()
+                                .text_size(px(style::SMALL))
+                                .text_color(rgb(p.muted))
+                                .child(from),
+                        )
+                        .when_some(quote.code_language.clone(), |row, language| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(5.))
+                                    .rounded(px(4.))
+                                    .bg(rgb(tray_fill(p, 0.14)))
+                                    .font_family("IBM Plex Mono")
+                                    .text_size(px(style::META))
+                                    .text_color(rgb(p.muted))
+                                    .child(language),
+                            )
+                        }),
+                ),
+            )
+            .children(media)
+            .when(!words.is_empty(), |card| {
+                card.child(
+                    div()
+                        .w_full()
+                        .pl(px(10.))
+                        .border_l_2()
+                        .border_color(rgb(p.line))
+                        .when(quote.is_code, |d| d.font_family("IBM Plex Mono"))
+                        .text_size(px(style::SMALL))
+                        .line_height(px(18.))
+                        .text_color(rgb(p.text))
+                        .line_clamp(4)
+                        .text_ellipsis()
+                        .child(words),
+                )
+            })
+            .children(field)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        button("staged-quote-open-remove", "Remove quote")
+                            .ml(px(-8.))
+                            .text_color(rgb(p.muted))
+                            .hover(move |s| s.text_color(rgb(p.danger)).bg(rgb(tray_fill(p, 0.16))))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.cancel_quote_popover(w, cx);
+                                this.remove_staged_quotes(AgentIntent::RemoveQuote(q_id), w, cx);
+                            })),
                     )
                     .child(
                         div()
-                            .id(SharedString::from(format!("staged-img-rm-{q_id}-{img_id}")))
-                            .absolute()
-                            .top(px(2.))
-                            .right(px(2.))
-                            .size(px(14.))
-                            .rounded_full()
-                            .bg(rgba(0x0000_00aa))
+                            .flex_none()
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .child(icon("close", 0xffff_ffff, 9.))
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                cx.stop_propagation();
-                                this.dispatch_intent(
-                                    AgentIntent::RemoveQuoteImage {
-                                        quote_id: q_id,
-                                        image_id: img_id,
-                                    },
-                                    w,
-                                    cx,
-                                );
-                            })),
-                    );
-                thumbs = thumbs.child(thumb);
-            }
-
-            let card = div()
-                .w_full()
-                .rounded(px(style::RADIUS_S))
-                .bg(rgb(row_bg))
-                .border_1()
-                .border_color(rgb(style::hairline(p)))
-                .flex()
-                .items_stretch()
-                .overflow_hidden()
-                .child(div().flex_none().w(px(3.)).bg(rgb(ink)))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("staged-quote-{q_id}")))
-                        .flex_1()
-                        .min_w_0()
-                        .px(px(9.))
-                        .py(px(5.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Edit comment", p)).into())
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.close_thread_menu(cx);
-                            this.open_quote_popover_for_edit(&q_edit, w, cx);
-                        }))
-                        .when_some(source_label, |col, src| {
-                            col.child(
-                                div()
-                                    .w_full()
-                                    .text_ellipsis()
-                                    .text_size(px(style::META))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(ink))
-                                    .child(src),
-                            )
-                        })
-                        .when(!snippet.is_empty() || lang.is_some(), |col| {
-                            col.child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .when_some(lang, |row, l| {
-                                        row.child(
-                                            div()
-                                                .flex_none()
-                                                .font_family("IBM Plex Mono")
-                                                .text_size(px(style::META))
-                                                .text_color(rgb(ink))
-                                                .child(l),
-                                        )
-                                    })
-                                    .when(!snippet.is_empty(), |row| {
-                                        row.child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_ellipsis()
-                                                .text_size(px(style::SMALL))
-                                                .text_color(rgb(p.muted))
-                                                .child(snippet),
-                                        )
-                                    }),
-                            )
-                        })
-                        .when(has_images, |col| col.child(thumbs))
-                        .when(!comment.is_empty(), |col| {
-                            col.child(
-                                div()
-                                    .w_full()
-                                    .text_ellipsis()
-                                    .text_size(px(style::SMALL))
-                                    .font_weight(FontWeight::MEDIUM)
+                            .gap(px(6.))
+                            .child(
+                                button("staged-quote-open-cancel", "Cancel")
+                                    .bg(rgb(tray_fill(p, 0.16)))
                                     .text_color(rgb(p.text))
-                                    .child(comment),
+                                    .hover(move |s| s.bg(rgb(tray_fill(p, 0.24))))
+                                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Esc", p)).into())
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.cancel_quote_popover(w, cx);
+                                    })),
                             )
-                        }),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("staged-quote-remove-{q_id}")))
-                        .flex_none()
-                        .w(px(26.))
-                        .border_l_1()
-                        .border_color(rgb(style::hairline(p)))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Remove quote", p)).into())
-                        .child(icon("close", p.muted, 12.))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            cx.stop_propagation();
-                            this.dispatch_intent(AgentIntent::RemoveQuote(q_id), w, cx);
-                        })),
-                );
-
-            stack = stack.child(card);
-        }
-
-        Some(
-            div()
-                .w_full()
-                .px(px(10.))
-                .pt(px(8.))
-                .pb(px(8.))
-                .border_b_1()
-                .border_color(rgb(style::hairline(p)))
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .w_full()
-                        .px(px(2.))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(style::META))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.muted))
-                                .child(count_label),
-                        )
-                        .child(
-                            div()
-                                .id("staged-quotes-clear")
-                                .px(px(4.))
-                                .py(px(1.))
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .text_size(px(style::META))
-                                .text_color(rgb(p.muted))
-                                .hover(move |s| s.text_color(rgb(p.text)).bg(rgb(style::hover_fill(p))))
-                                .child("Clear")
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.dispatch_intent(AgentIntent::ClearQuotes, w, cx);
-                                })),
-                        ),
-                )
-                .child(stack),
-        )
+                            .child(
+                                button("staged-quote-open-save", "Save")
+                                    .px(px(14.))
+                                    .bg(rgb(p.text))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(field_fill(p)))
+                                    .hover(|s| s.opacity(0.9))
+                                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Enter", p)).into())
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.confirm_quote_popover(w, cx);
+                                    })),
+                            ),
+                    ),
+            )
     }
 
     /// Full-size in-shell image lightbox when clicking a thumbnail in the tray or thread.

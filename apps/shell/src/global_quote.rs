@@ -87,16 +87,9 @@ impl GlobalQuotePopover {
             self.close(window, cx);
             return;
         }
-        let preview = if !self.text.trim().is_empty() {
-            self.text.clone()
-        } else if staged_images.len() == 1 {
-            "Image".to_string()
-        } else {
-            format!("{} images", staged_images.len())
-        };
         let intent = AgentIntent::AddGlobalQuote(Box::new(crate::agent::controller::GlobalQuoteInput {
             target: self.target.clone(),
-            preview,
+            preview: self.text.clone(),
             markdown: self.text.clone(),
             is_code: false,
             code_language: None,

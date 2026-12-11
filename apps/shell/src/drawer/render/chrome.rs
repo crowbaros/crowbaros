@@ -1235,7 +1235,7 @@ impl AgentSurface {
         } else {
             let quote_count = controller.staged_quotes.len();
             let sends_quotes = matches!(agent::slash::typed(controller.draft.trim()), agent::slash::Typed::Words);
-            let show_quote_pill = can_send && quote_count > 0 && sends_quotes;
+            let show_quote_pill = can_send && quote_count > 0 && sends_quotes && column >= 520.;
             let send_btn = div()
                 .id("send-agent-message")
                 .relative()
@@ -1265,6 +1265,9 @@ impl AgentSurface {
                 })
                 .child(tracked(&self.frame, "send".into(), false))
                 .on_click(cx.listener(|this, _, w, cx| {
+                    if this.quote_editing_id().is_some() {
+                        this.confirm_quote_popover(w, cx);
+                    }
                     this.dispatch_intent(AgentIntent::Enter, w, cx);
                     w.focus(&this.input.focus_handle(cx), cx);
                 }));
@@ -1343,9 +1346,10 @@ impl AgentSurface {
                         .when_some(self.active_shares_strip(controller, p, cx), |box_div, strip| {
                             box_div.child(strip)
                         })
-                        .when_some(self.staged_quotes_strip(controller, p, cx), |box_div, strip| {
-                            box_div.child(strip)
-                        })
+                        .when_some(
+                            self.staged_quotes_strip(controller, column - 2. * style::GUTTER - 2., p, window, cx),
+                            gpui::ParentElement::child,
+                        )
                         .when_some(self.staged_attachments_strip(controller, p, cx), |box_div, strip| {
                             box_div.child(strip)
                         })

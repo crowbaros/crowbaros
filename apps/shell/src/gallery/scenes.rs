@@ -46,6 +46,68 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(request_act_thread()),
             then: Vec::new(),
         },
+        "quotes-one"
+        | "quotes-mixed"
+        | "quotes-many"
+        | "quotes-all"
+        | "quotes-undo"
+        | "quotes-clear"
+        | "quote-edit"
+        | "quote-edit-words"
+        | "quote-edit-pictures" => {
+            let thread = settled();
+            let id = thread.thread.clone();
+            let chrome = || from_window("google-chrome", "images - Google Search - Google Chrome");
+            let mut then = vec![Then::Intent(quote(&id, "", "Interesting", chrome(), &["dusk"]))];
+            if name != "quotes-one" {
+                then.push(Then::Intent(quote_of_thread(
+                    "Chrome registers itself as a handler for web links, but xdg-settings still names Chromium.",
+                    "Does this need a restart to take effect?",
+                    None,
+                )));
+                then.push(Then::Intent(quote_of_thread(
+                    "xdg-settings set default-web-browser google-chrome.desktop",
+                    "",
+                    Some("sh"),
+                )));
+            }
+            if matches!(name, "quotes-many" | "quotes-all" | "quote-edit-pictures") {
+                then.push(Then::Intent(quote(
+                    &id,
+                    "",
+                    "Use these three as the reference for the dashboard: same bar spacing, the cyan for the newest month, and the sidebar from the last one",
+                    from_window("org.gnome.Loupe", "Quarterly review"),
+                    &["chart", "window", "dusk"],
+                )));
+                then.push(Then::Intent(quote(
+                    &id,
+                    "The default browser is the one that opens links from other apps, such as a link in a terminal or a chat.",
+                    "Shorter",
+                    from_window("chromium", "Default browser - Help - Chromium"),
+                    &[],
+                )));
+                then.push(Then::Intent(quote(
+                    &id,
+                    "",
+                    "",
+                    from_window("foot", "~/Code/site"),
+                    &["window"],
+                )));
+            }
+            match name {
+                "quote-edit" => then.push(Then::EditQuote(0)),
+                "quote-edit-words" => then.push(Then::EditQuote(1)),
+                "quotes-clear" => then.push(Then::Intent(AgentIntent::ClearQuotes)),
+                "quotes-undo" => then.push(Then::RemoveQuoteAt(1)),
+                "quote-edit-pictures" => then.push(Then::EditQuote(3)),
+                "quotes-all" => then.push(Then::UnfoldQuotes),
+                _ => {}
+            }
+            Scene {
+                events: with(thread),
+                then,
+            }
+        }
         "share" | "share-menu" | "share-both" => {
             let now = unix_now();
             let mut first = turn(

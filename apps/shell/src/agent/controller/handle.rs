@@ -28,6 +28,7 @@ impl AgentController {
 
     /// Handles an event arriving from Lever's surface socket.
     pub(crate) fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
+        self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();
         // Reclassify `EndRefused` as an open-thread `Error` or `RowRefused` before handling.
         let event = self.state.placed(event);
@@ -252,6 +253,7 @@ impl AgentController {
 
     /// Handles an intent from the person or shell.
     pub(crate) fn handle_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
+        self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();
         match intent {
             AgentIntent::DrawerOpened => {
@@ -669,6 +671,20 @@ impl AgentController {
                     self.asks.sync_composer_placeholder(&self.state, false, &mut effects);
                     effects.push(AgentEffect::SyncAgentView);
                     effects.push(AgentEffect::RefreshWindows);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
+            AgentIntent::RestoreQuotes => {
+                if self.composer.restore_removed_quotes(&self.state) {
+                    self.state.clear_error();
+                    self.asks.sync_composer_placeholder(&self.state, true, &mut effects);
+                    effects.push(AgentEffect::SyncAgentView);
+                    effects.push(AgentEffect::RefreshWindows);
+                    effects.push(AgentEffect::NotifyDrawer);
+                }
+            }
+            AgentIntent::ForgetRemovedQuotes => {
+                if self.composer.forget_removed_quotes() {
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }

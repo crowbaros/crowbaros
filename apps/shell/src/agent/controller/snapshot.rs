@@ -12,6 +12,8 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) state: AgentState,
     pub(crate) draft: String,
     pub(crate) staged_quotes: Vec<StagedQuote>,
+    /// How many staged quotes the person just removed and can put back.
+    pub(crate) removed_quotes: usize,
     pub(crate) staged_images: Vec<StagedImage>,
     pub(crate) staged_documents: Vec<StagedDocument>,
     pub(crate) attachment_notice: Option<String>,
@@ -73,6 +75,7 @@ impl AgentController {
             state: self.state.clone(),
             draft: self.composer.current_draft.clone(),
             staged_quotes: self.composer.current_quotes(&self.state),
+            removed_quotes: self.composer.removed_quotes(&self.state),
             staged_images: self.composer.current_images(&self.state),
             staged_documents: self.composer.current_documents(&self.state),
             attachment_notice: self.composer.attachment_notice.clone(),

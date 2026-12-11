@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crate::agent::{
-    AgentEvent,
+    AgentEvent, AgentIntent, QuoteSource, QuoteTarget, StagedImage,
+    controller::GlobalQuoteInput,
     types::{
         Act, ActState, CommandInfo, DesktopContext, DesktopWindow, DirEntry, DirListing, EffortInfo, ModeInfo,
         ModelInfo, Note, Offer, Queued, Request, RequestAnswer, RequestState, ResumedThread, StatusInfo, Steer,
@@ -940,5 +941,118 @@ pub(super) fn moved_thread() -> ResumedThread {
             error: None,
         }],
         turns: vec![first, second],
+    }
+}
+
+/// A picture drawn from arithmetic, so the gallery ships no image files.
+pub(super) fn picture(kind: &str) -> StagedImage {
+    use base64::Engine as _;
+    const W: u32 = 320;
+    const H: u32 = 240;
+    const BARS: [u32; 6] = [62, 94, 80, 128, 108, 155];
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| {
+        let t = t.clamp(0., 1.);
+        [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+        ]
+    };
+    let frame = image::RgbaImage::from_fn(W, H, |x, y| {
+        let (u, v) = (x as f32 / W as f32, y as f32 / H as f32);
+        let rgb = match kind {
+            "dusk" => {
+                let sky = mix([250., 176., 92.], [92., 62., 138.], 1. - v * 1.25);
+                let sun = ((u - 0.68).powi(2) + ((v - 0.58) * 0.75).powi(2)).sqrt();
+                let lit = mix([255., 236., 190.], sky, (sun - 0.09) * 40.);
+                let ridge = 0.72 + 0.07 * (u * 9.).sin() + 0.03 * (u * 23.).cos();
+                if v > ridge { [38., 34., 58.] } else { lit }
+            }
+            "chart" => {
+                let bar = x
+                    .checked_sub(34)
+                    .filter(|left| left % 44 < 27)
+                    .and_then(|left| Some((left / 44, *BARS.get((left / 44) as usize)?)));
+                match bar {
+                    Some((slot, height)) if (216 - height..216).contains(&y) => {
+                        mix([64., 150., 214.], [73., 215., 232.], slot as f32 / 5.)
+                    }
+                    _ if (215..217).contains(&y) => [176., 184., 194.],
+                    _ => [246., 247., 249.],
+                }
+            }
+            _ => {
+                let row = y / 20;
+                let in_row = y % 20 < 8 && y > 38;
+                let reach = 102 + (row * 37) % 150;
+                if y < 24 {
+                    [34., 40., 50.]
+                } else if x < 83 {
+                    if in_row && (13..64).contains(&x) {
+                        [58., 68., 82.]
+                    } else {
+                        [24., 29., 37.]
+                    }
+                } else if in_row && (102..reach + 40).contains(&x) {
+                    if row == 5 { [73., 215., 232.] } else { [92., 108., 128.] }
+                } else {
+                    [17., 21., 28.]
+                }
+            }
+        };
+        image::Rgba([rgb[0] as u8, rgb[1] as u8, rgb[2] as u8, 255])
+    });
+    let mut png = Vec::new();
+    if image::DynamicImage::ImageRgba8(frame)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .is_err()
+    {
+        png.clear();
+    }
+    StagedImage {
+        id: 0,
+        mime_type: "image/png".into(),
+        width: W,
+        height: H,
+        label: None,
+        data_base64: base64::engine::general_purpose::STANDARD.encode(png),
+        source_path: None,
+    }
+}
+
+pub(super) fn from_window(app_id: &str, title: &str) -> QuoteSource {
+    QuoteSource {
+        app_id: Some(app_id.into()),
+        title: Some(title.into()),
+        workspace: Some(1),
+        ..QuoteSource::default()
+    }
+}
+
+/// A quote staged on a thread from outside the drawer, with its pictures.
+pub(super) fn quote(thread: &str, text: &str, comment: &str, source: QuoteSource, pictures: &[&str]) -> AgentIntent {
+    AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
+        target: QuoteTarget::Thread(thread.into()),
+        preview: text.into(),
+        markdown: text.into(),
+        is_code: false,
+        code_language: None,
+        comment: comment.into(),
+        source: Some(source),
+        images: pictures.iter().map(|kind| picture(kind)).collect(),
+    }))
+}
+
+/// A quote of the thread's own words, as the drawer's selection stages it.
+pub(super) fn quote_of_thread(text: &str, comment: &str, code_language: Option<&str>) -> AgentIntent {
+    AgentIntent::AddQuote {
+        preview: text.into(),
+        markdown: match code_language {
+            Some(language) => format!("```{language}\n{text}\n```"),
+            None => text.into(),
+        },
+        is_code: code_language.is_some(),
+        code_language: code_language.map(str::to_string),
+        comment: comment.into(),
     }
 }

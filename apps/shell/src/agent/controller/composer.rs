@@ -26,6 +26,9 @@ pub(super) struct Composer {
     pub(super) unsent_threads: Vec<UnsentThreadDraft>,
     pub(super) active_unsent: Option<String>,
     pub(super) sticky_quote_target: Option<String>,
+    /// The staged quotes the person removed last, with the thread or draft
+    /// they were staged on and the place each held, so they can be put back.
+    removed_quotes: Option<(String, Vec<(usize, StagedQuote)>)>,
     next_quote_id: u64,
     next_image_id: u64,
     next_document_id: u64,
@@ -51,6 +54,7 @@ impl Composer {
             unsent_threads: Vec::new(),
             active_unsent: None,
             sticky_quote_target: None,
+            removed_quotes: None,
             next_quote_id: 1,
             next_image_id: 1,
             next_document_id: 1,
@@ -114,11 +118,59 @@ impl Composer {
 
     pub(super) fn clear_quotes(&mut self, state: &AgentState) -> bool {
         let key = self.active_key(state);
-        let removed = self.quotes.remove(&key).is_some_and(|list| !list.is_empty());
-        if removed {
-            self.prune_unsent_if_empty(&key);
+        let Some(list) = self.quotes.remove(&key).filter(|list| !list.is_empty()) else {
+            return false;
+        };
+        self.prune_unsent_if_empty(&key);
+        self.removed_quotes = Some((key, list.into_iter().enumerate().collect()));
+        true
+    }
+
+    /// How many staged quotes of the thread or draft in front can be put back.
+    pub(super) fn removed_quotes(&self, state: &AgentState) -> usize {
+        match &self.removed_quotes {
+            Some((key, removed)) if *key == self.active_key(state) => removed.len(),
+            _ => 0,
         }
-        removed
+    }
+
+    /// Puts back the staged quotes removed last, each where it was.
+    pub(super) fn restore_removed_quotes(&mut self, state: &AgentState) -> bool {
+        if self.removed_quotes(state) == 0 {
+            return false;
+        }
+        let Some((key, removed)) = self.removed_quotes.take() else {
+            return false;
+        };
+        let title = removed.first().and_then(|(_, quote)| {
+            quote_fallback_title(
+                &quote.comment,
+                quote.source.as_ref(),
+                &quote.preview,
+                !quote.images.is_empty(),
+            )
+        });
+        let list = self.quotes.entry(key.clone()).or_default();
+        for (place, quote) in removed {
+            list.insert(place.min(list.len()), quote);
+        }
+        if key.starts_with(UNSENT_DRAFT_PREFIX) {
+            self.ensure_unsent_row(state, &key, title);
+        }
+        true
+    }
+
+    /// Stops offering to put removed quotes back once another thread or
+    /// draft is in front.
+    pub(super) fn keep_removed_quotes_in_front(&mut self, state: &AgentState) {
+        let front = self.active_key(state);
+        if self.removed_quotes.as_ref().is_some_and(|(key, _)| *key != front) {
+            self.removed_quotes = None;
+        }
+    }
+
+    pub(super) fn forget_removed_quotes(&mut self) -> bool {
+        self.removed_quotes.take().is_some()
     }
 
     pub(super) fn stage_attachments(
@@ -505,14 +557,16 @@ impl Composer {
         let Some(list) = self.quotes.get_mut(&key) else {
             return false;
         };
-        let before = list.len();
-        list.retain(|q| q.id != id);
-        let removed = list.len() != before;
+        let Some(place) = list.iter().position(|q| q.id == id) else {
+            return false;
+        };
+        let quote = list.remove(place);
         if list.is_empty() {
             self.quotes.remove(&key);
             self.prune_unsent_if_empty(&key);
         }
-        removed
+        self.removed_quotes = Some((key, vec![(place, quote)]));
+        true
     }
 
     pub(super) fn total_staged_quotes(&self) -> usize {

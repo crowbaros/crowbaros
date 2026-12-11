@@ -83,7 +83,27 @@ const MAX_PNG_DECODE_ALLOC: u64 = 128 * 1024 * 1024;
 const LIGHTBOX_MAX_EDGE: u32 = 1920;
 const THUMB_MAX_EDGE: u32 = 240;
 
-fn decode_png_base64_bounded(data_base64: &str, max_edge: u32) -> Option<(u32, u32, Arc<RenderImage>)> {
+/// The part of a picture `width` by `height` that fills a frame of `shape`
+/// (its width over its height) about the picture's centre, as `(left, top,
+/// width, height)`.
+pub(crate) fn crop_to_shape(width: u32, height: u32, shape: f32) -> (u32, u32, u32, u32) {
+    if width == 0 || height == 0 || shape <= 0. {
+        return (0, 0, width, height);
+    }
+    if width as f32 / height as f32 > shape {
+        let kept = ((height as f32 * shape).round() as u32).clamp(1, width);
+        ((width - kept) / 2, 0, kept, height)
+    } else {
+        let kept = ((width as f32 / shape).round() as u32).clamp(1, height);
+        (0, (height - kept) / 2, width, kept)
+    }
+}
+
+fn decode_png_base64_bounded(
+    data_base64: &str,
+    max_edge: u32,
+    shape: Option<f32>,
+) -> Option<(u32, u32, Arc<RenderImage>)> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_base64.trim())
         .ok()?;
@@ -103,19 +123,22 @@ fn decode_png_base64_bounded(data_base64: &str, max_edge: u32) -> Option<(u32, u
     limits.max_image_height = Some(MAX_PNG_DECODE_EDGE);
     limits.max_alloc = Some(MAX_PNG_DECODE_ALLOC);
     reader.limits(limits);
-    let decoded = reader.decode().ok()?;
-    let rgba = if orig_w > max_edge || orig_h > max_edge {
-        let scale = f64::from(max_edge) / f64::from(orig_w.max(orig_h));
-        let dst_w = ((f64::from(orig_w) * scale).round() as u32).max(1);
-        let dst_h = ((f64::from(orig_h) * scale).round() as u32).max(1);
-        image::imageops::resize(
-            &decoded.into_rgba8(),
-            dst_w,
-            dst_h,
-            image::imageops::FilterType::Triangle,
-        )
+    let decoded = reader.decode().ok()?.into_rgba8();
+    let decoded = match shape {
+        Some(shape) => {
+            let (left, top, width, height) = crop_to_shape(orig_w, orig_h, shape);
+            image::imageops::crop_imm(&decoded, left, top, width, height).to_image()
+        }
+        None => decoded,
+    };
+    let (full_w, full_h) = decoded.dimensions();
+    let rgba = if full_w > max_edge || full_h > max_edge {
+        let scale = f64::from(max_edge) / f64::from(full_w.max(full_h));
+        let dst_w = ((f64::from(full_w) * scale).round() as u32).max(1);
+        let dst_h = ((f64::from(full_h) * scale).round() as u32).max(1);
+        image::imageops::resize(&decoded, dst_w, dst_h, image::imageops::FilterType::Triangle)
     } else {
-        decoded.into_rgba8()
+        decoded
     };
     let (width, height) = rgba.dimensions();
     let render = crowbar_ui::render_image_from_rgba(width, height, rgba.into_raw())?;
@@ -124,12 +147,18 @@ fn decode_png_base64_bounded(data_base64: &str, max_edge: u32) -> Option<(u32, u
 
 /// Decodes a base64-encoded PNG image with strict bounds for full-size lightbox display.
 pub(crate) fn decode_png_base64(data_base64: &str) -> Option<(u32, u32, Arc<RenderImage>)> {
-    decode_png_base64_bounded(data_base64, LIGHTBOX_MAX_EDGE)
+    decode_png_base64_bounded(data_base64, LIGHTBOX_MAX_EDGE, None)
 }
 
 /// Decodes a base64-encoded PNG image with strict bounds, downscaled for compact tray/popover thumbnails.
 pub(crate) fn decode_png_thumbnail_base64(data_base64: &str) -> Option<(u32, u32, Arc<RenderImage>)> {
-    decode_png_base64_bounded(data_base64, THUMB_MAX_EDGE)
+    decode_png_base64_bounded(data_base64, THUMB_MAX_EDGE, None)
+}
+
+/// Decodes a base64-encoded PNG image as a thumbnail cut to fill a frame of
+/// `shape`, so it can be drawn in that frame with rounded corners.
+pub(crate) fn decode_png_thumbnail_shaped(data_base64: &str, shape: f32) -> Option<Arc<RenderImage>> {
+    decode_png_base64_bounded(data_base64, THUMB_MAX_EDGE, Some(shape)).map(|(_, _, render)| render)
 }
 
 /// View-local state for thread text selection, the floating Quote comment popover,
@@ -145,6 +174,14 @@ pub(crate) struct QuoteSelection {
     pub(crate) copied: bool,
     pub(crate) popover: Option<QuotePopoverState>,
     pub(crate) comment_input: Entity<Composer>,
+    /// The person asked to see every staged quote, not the newest few.
+    pub(crate) tray_unfolded: bool,
+    pub(crate) tray_scroll: ScrollHandle,
+    pub(crate) comment_blur: Option<Subscription>,
+    /// Ends the offer to put removed quotes back.
+    pub(crate) undo_lapse: Option<Task<()>>,
+    /// Counts removals, so each one's offer runs its own time.
+    pub(crate) removals: u64,
     pub(crate) thumb_cache: RefCell<HashMap<String, Arc<RenderImage>>>,
     pub(crate) lightbox: Option<LightboxState>,
     pub(crate) file_picker_open: bool,
@@ -170,6 +207,11 @@ impl QuoteSelection {
             copied: false,
             popover: None,
             comment_input,
+            tray_unfolded: false,
+            tray_scroll: ScrollHandle::new(),
+            comment_blur: None,
+            undo_lapse: None,
+            removals: 0,
             thumb_cache: RefCell::new(HashMap::new()),
             lightbox: None,
             file_picker_open: false,
@@ -184,6 +226,7 @@ impl QuoteSelection {
         self.pending_link = None;
         self.copied = false;
         self.popover = None;
+        self.tray_unfolded = false;
         self.lightbox = None;
     }
 }

@@ -7,7 +7,7 @@ use crate::agent::state::AgentState;
 use crate::agent::types::{Request, RequestQuestion, RequestView, ShareRequest, request_view, share_request_view};
 
 const DEFAULT_COMPOSER_PLACEHOLDER: &str = "Ask the Agent. / for commands";
-const QUOTES_COMPOSER_PLACEHOLDER: &str = "Add an optional note, or hit Send…";
+const QUOTES_COMPOSER_PLACEHOLDER: &str = "Add a message, or send what you quoted…";
 
 #[derive(Debug)]
 pub(super) struct Asks {

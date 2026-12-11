@@ -6139,7 +6139,7 @@ fn staged_quotes_compose_markdown_send_without_composer_text_and_survive_thread_
     let snap = ctrl.render_snapshot();
     assert_eq!(snap.staged_quotes.len(), 2);
     assert!(snap.draft_threads.contains("t-1"));
-    assert_eq!(ctrl.composer_placeholder(), "Add an optional note, or hit Send…");
+    assert_eq!(ctrl.composer_placeholder(), "Add a message, or send what you quoted…");
 
     let q1_id = snap.staged_quotes[0].id;
     let _ = ctrl.handle_intent(AgentIntent::UpdateQuote {
@@ -7792,4 +7792,92 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
         Some("claude-code"),
         "an older ThreadMoved turn update must not overwrite the newer session_instance"
     );
+}
+
+#[test]
+fn a_removed_quote_goes_back_where_it_was_until_the_person_sends_or_moves_on() {
+    let mut ctrl = controller_with_two_threads();
+    for words in ["first", "second", "third"] {
+        let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+            preview: words.into(),
+            markdown: words.into(),
+            is_code: false,
+            code_language: None,
+            comment: String::new(),
+        });
+    }
+    let staged = |ctrl: &AgentController| -> Vec<String> {
+        ctrl.render_snapshot()
+            .staged_quotes
+            .iter()
+            .map(|quote| quote.preview.clone())
+            .collect()
+    };
+    let second = ctrl.render_snapshot().staged_quotes[1].id;
+
+    let _ = ctrl.handle_intent(AgentIntent::RemoveQuote(second));
+    assert_eq!(staged(&ctrl), ["first", "third"]);
+    assert_eq!(ctrl.render_snapshot().removed_quotes, 1);
+    let effects = ctrl.handle_intent(AgentIntent::RestoreQuotes);
+    assert!(effects.iter().any(|e| matches!(e, AgentEffect::NotifyDrawer)));
+    assert_eq!(staged(&ctrl), ["first", "second", "third"]);
+    assert_eq!(ctrl.render_snapshot().removed_quotes, 0);
+    assert!(ctrl.handle_intent(AgentIntent::RestoreQuotes).is_empty());
+
+    let _ = ctrl.handle_intent(AgentIntent::ClearQuotes);
+    assert!(staged(&ctrl).is_empty());
+    assert_eq!(ctrl.render_snapshot().removed_quotes, 3);
+    let _ = ctrl.handle_intent(AgentIntent::RestoreQuotes);
+    assert_eq!(staged(&ctrl), ["first", "second", "third"]);
+
+    let _ = ctrl.handle_intent(AgentIntent::ClearQuotes);
+    let _ = ctrl.handle_intent(AgentIntent::ForgetRemovedQuotes);
+    assert_eq!(ctrl.render_snapshot().removed_quotes, 0);
+    assert!(ctrl.handle_intent(AgentIntent::RestoreQuotes).is_empty());
+    assert!(staged(&ctrl).is_empty());
+}
+
+#[test]
+fn a_removed_quote_is_no_longer_offered_back_once_another_thread_has_been_in_front() {
+    use super::types::ResumedThread;
+
+    let mut ctrl = controller_with_two_threads();
+    let resumed = |thread: &str| {
+        AgentEvent::Resumed(ResumedThread {
+            thread: thread.into(),
+            title: thread.into(),
+            cwd: String::new(),
+            instance: None,
+            harness_name: None,
+            model: None,
+            effort: None,
+            mode: None,
+            working: false,
+            session_instance: None,
+            pending_move: None,
+            moves: Vec::new(),
+            turns: Vec::new(),
+        })
+    };
+    let _ = ctrl.handle_intent(AgentIntent::AddQuote {
+        preview: "first".into(),
+        markdown: "first".into(),
+        is_code: false,
+        code_language: None,
+        comment: String::new(),
+    });
+    let _ = ctrl.handle_intent(AgentIntent::ClearQuotes);
+    assert_eq!(ctrl.render_snapshot().removed_quotes, 1);
+
+    let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
+    let _ = ctrl.handle_event(resumed("t-2"));
+    assert_eq!(ctrl.state().thread(), Some("t-2"));
+    assert_eq!(ctrl.render_snapshot().removed_quotes, 0);
+
+    let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
+    let _ = ctrl.handle_event(resumed("t-1"));
+    assert_eq!(ctrl.state().thread(), Some("t-1"));
+    assert_eq!(ctrl.render_snapshot().removed_quotes, 0);
+    assert!(ctrl.handle_intent(AgentIntent::RestoreQuotes).is_empty());
+    assert!(ctrl.render_snapshot().staged_quotes.is_empty());
 }
