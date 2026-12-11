@@ -3,8 +3,9 @@
 //! version 1, and sends each notification as a frame. The shell answers when
 //! a card goes away. When the shell is not there, the service tries again,
 //! from 200 ms up to every 5 s, and what apps send meanwhile is dropped: there
-//! is no history. A card the app closes is closed on the shell only if the
-//! service passed it on and it has not gone, and only once.
+//! is no history. A close for a card the service passed on and has not heard
+//! go always reaches the shell, once; any other close goes only while a small
+//! bucket of its own has tokens.
 
 use crate::limits::Bucket;
 use crowbar_ipc::frames::{FramedStream, VERSION_1};
@@ -149,11 +150,15 @@ impl Link {
     /// update that cannot go leaves its card as it was. A close for a card
     /// not known to be open goes only while the bucket for those has tokens.
     pub(crate) fn send(&self, message: ToShell) {
+        self.send_at(message, Instant::now());
+    }
+
+    fn send_at(&self, message: ToShell, now: Instant) {
         let (ToShell::Show { id, .. } | ToShell::Close { id }) = message;
         let show = matches!(message, ToShell::Show { .. });
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let was_open = open.contains(id);
-        if !show && !was_open && !open.allow_stray(Instant::now()) {
+        if !show && !was_open && !open.allow_stray(now) {
             return;
         }
         let sent = self.connected.load(Ordering::Acquire) && self.queue.try_send(message).is_ok();
@@ -459,15 +464,16 @@ mod tests {
         let (on_closed, _) = recorder();
         let link = Link::new(queue, on_closed);
         link.connected.store(true, Ordering::Release);
+        let now = Instant::now();
         for _ in 0..1000 {
-            link.send(ToShell::Close { id: 7 });
+            link.send_at(ToShell::Close { id: 7 }, now);
         }
-        link.send(show(1));
-        link.send(show(2));
+        link.send_at(show(1), now);
+        link.send_at(show(2), now);
         (link.on_closed)(2, CloseReason::Expired);
         for _ in 0..1000 {
-            link.send(ToShell::Close { id: 1 });
-            link.send(ToShell::Close { id: 2 });
+            link.send_at(ToShell::Close { id: 1 }, now);
+            link.send_at(ToShell::Close { id: 2 }, now);
         }
         let sent: Vec<ToShell> = waiting.try_iter().collect();
         let mut expected = vec![ToShell::Close { id: 7 }; STRAY_BURST as usize];
@@ -476,7 +482,7 @@ mod tests {
     }
 
     #[test]
-    fn a_card_never_sent_cannot_be_closed() {
+    fn a_card_never_sent_is_not_kept_as_open() {
         let (on_closed, _) = recorder();
         let link = Link::start(temp_sock("unsent"), on_closed).unwrap();
         link.send(show(4));
