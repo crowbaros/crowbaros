@@ -70,6 +70,7 @@ install -D -m 755 "$REPO_ROOT/base/system/snapshot-mounts" "$R/usr/local/sbin/cr
 install -D -m 755 "$REPO_ROOT/base/system/log-mounts" "$R/usr/local/sbin/crowbar-log-mounts"
 install -m 644 "$REPO_ROOT/base/system/04-crowbar-store-logs.sh" "$R/etc/runit/core-services/04-crowbar-store-logs.sh"
 install -m 644 "$REPO_ROOT/base/system/04-crowbar-snapshots.sh" "$R/etc/runit/core-services/04-crowbar-snapshots.sh"
+install -m 644 "$REPO_ROOT/base/system/04-crowbar-zram.sh" "$R/etc/runit/core-services/04-crowbar-zram.sh"
 install -m 644 "$REPO_ROOT/base/system/05-crowbar-yolo.sh" "$R/etc/runit/core-services/05-crowbar-yolo.sh"
 install -m 644 "$REPO_ROOT/base/system/05-crowbar-machine-id.sh" "$R/etc/runit/core-services/05-crowbar-machine-id.sh"
 install -D -m 755 "$REPO_ROOT/base/system/keep-panic-records" "$R/usr/local/sbin/crowbar-keep-panic-records"

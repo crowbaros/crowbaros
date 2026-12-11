@@ -174,7 +174,8 @@ volume and writable, that it booted under UEFI, the hostname, that runit is
 PID 1, that `sshd`, `dhcpcd`, and the serial getty run, that SSH takes keys and
 no passwords, that `dbus`, `iwd`, and `bluetoothd` run, that a service's message and a
 kernel message both reach the system's log, that the root has grown to fill a
-disk larger than the image, that the initramfs carries Intel's and AMD's
+disk larger than the image, that swap is one zram device of the smaller of
+half of RAM and 8 GiB at priority 100, that the initramfs carries Intel's and AMD's
 microcode, that the person's account is in `netdev` and may use `iwctl`, that
 the person's account has a home it owns and a login shell and takes the build's key
 over SSH, that a login as the person has the locale `/etc/locale.conf` sets
@@ -621,6 +622,12 @@ from the firmware's boot menu, and join Wi-Fi from a terminal.
   what the root holds and can grow the filesystem past that, so the build
   stops, naming both sizes, when the root filesystem is larger than its
   partition ([`host/root-fits.sh`](host/root-fits.sh)).
+- **Swap is compressed memory.** On every boot, before services start, a
+  runit core service ([`system/04-crowbar-zram.sh`](system/04-crowbar-zram.sh))
+  makes one zram device the smaller of half of RAM and 8 GiB, compressed with
+  `lzo-rle` where the kernel offers it, and turns it on as swap at priority
+  100 with `discard=pages`. There is no swap on disk. When it cannot, the
+  boot warns and goes on without swap.
 - **Wi-Fi** is `iwd`, which joins a network, while `dhcpcd` gets the address
   as it does for Ethernet. `iwctl` answers to root and the `netdev` group; the
   person's account is in `netdev`.
