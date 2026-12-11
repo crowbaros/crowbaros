@@ -15,8 +15,8 @@ pub(super) struct CatalogFetches {
     asked_instance_offers: HashSet<String>,
     /// The picker of Model, effort, and mode is up.
     picker_open: bool,
-    asked_efforts: HashSet<String>,
-    asked_commands: Option<Option<String>>,
+    asked_efforts: HashSet<(Option<String>, String)>,
+    asked_commands: Option<(Option<String>, Option<String>)>,
     /// Lever was asked where the person's home is, on this connection.
     asked_home: bool,
 }
@@ -58,7 +58,8 @@ impl CatalogFetches {
             self.asked_instances = false;
         }
         self.asked_instance_offers.retain(|id| state.has_instance_offer(id));
-        self.asked_efforts.retain(|m| state.has_efforts_for(m));
+        self.asked_efforts
+            .retain(|(inst, model)| state.has_efforts_for_instance(inst.as_deref(), model));
     }
 
     pub(super) fn picker_put_away(&mut self) {
@@ -76,7 +77,8 @@ impl CatalogFetches {
             self.asked_instances = true;
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchInstances));
         }
-        if !self.asked_offer && !state.offer_known() {
+        let active_enabled = state.active_instance_enabled();
+        if active_enabled && !self.asked_offer && !state.offer_known() {
             self.asked_offer = true;
             if state.ask_offer() {
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
@@ -85,13 +87,36 @@ impl CatalogFetches {
                 }));
             }
         }
-        let active = state.active_instance().map(str::to_string);
+        let active = active_enabled
+            .then(|| state.active_instance().map(str::to_string))
+            .flatten();
+        self.ask_extra_instance_offers(state, active.as_deref(), effects);
+        if active_enabled
+            && let Some(model) = state.shown_model()
+            && !state.has_efforts_for(&model)
+        {
+            let inst = state.active_instance().map(str::to_string);
+            if self.asked_efforts.insert((inst.clone(), model.clone())) {
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
+                    instance: inst,
+                    model,
+                }));
+            }
+        }
+    }
+
+    fn ask_extra_instance_offers(
+        &mut self,
+        state: &AgentState,
+        skip_instance: Option<&str>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
         let extra_instances: Vec<String> = state
             .enabled_instances()
             .into_iter()
             .map(|i| i.config.id.clone())
             .filter(|id| {
-                Some(id.as_str()) != active.as_deref()
+                skip_instance != Some(id.as_str())
                     && !state.has_instance_offer(id)
                     && !self.asked_instance_offers.contains(id)
             })
@@ -101,15 +126,6 @@ impl CatalogFetches {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
                 instance: Some(inst_id),
                 refresh: false,
-            }));
-        }
-        if let Some(model) = state.shown_model()
-            && !state.has_efforts_for(&model)
-            && self.asked_efforts.insert(model.clone())
-        {
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
-                instance: state.active_instance().map(str::to_string),
-                model,
             }));
         }
     }
@@ -144,9 +160,13 @@ impl CatalogFetches {
     pub(super) fn menu_closed(&mut self, closed: Option<MenuKind>, state: &AgentState) {
         if should_reset_offer_on_menu_close(closed, state) {
             self.asked_offer = false;
+            if closed == Some(MenuKind::Models) {
+                self.asked_instance_offers.retain(|id| state.has_instance_offer(id));
+            }
         }
         if closed == Some(MenuKind::Efforts) {
-            self.asked_efforts.retain(|m| state.has_efforts_for(m));
+            self.asked_efforts
+                .retain(|(inst, model)| state.has_efforts_for_instance(inst.as_deref(), model));
         }
         if closed == Some(MenuKind::Commands) && state.harness_commands().is_empty() {
             self.asked_commands = None;
@@ -154,11 +174,11 @@ impl CatalogFetches {
     }
 
     pub(super) fn prefetch_offer(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
-        // Prefetch models only when a harness is already running so human model names load without cold-starting it.
         if state.configured()
             && !self.asked_offer
             && state.connected()
             && state.harness_started()
+            && state.active_instance_enabled()
             && !state.offer_known()
         {
             self.asked_offer = true;
@@ -172,7 +192,6 @@ impl CatalogFetches {
     }
 
     pub(super) fn ask_for_open_picker(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
-        // Re-check picker fetches while open as offers and models arrive asynchronously.
         if self.picker_open {
             self.ask_for_picker(state, effects);
         }
@@ -183,29 +202,51 @@ impl CatalogFetches {
             && state.configured()
         {
             match &menu.wants {
-                Some(Wants::Offer) if !self.asked_offer => {
-                    self.asked_offer = true;
-                    if state.ask_offer() {
-                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
-                            instance: state.active_instance().map(str::to_string),
-                            refresh: false,
+                Some(Wants::Offer) => {
+                    let active_enabled = state.active_instance_enabled();
+                    if active_enabled && !self.asked_offer {
+                        self.asked_offer = true;
+                        if state.ask_offer() {
+                            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchModes {
+                                instance: state.active_instance().map(str::to_string),
+                                refresh: false,
+                            }));
+                        }
+                    }
+                }
+                Some(Wants::Efforts(model)) => {
+                    let inst = state.active_instance().map(str::to_string);
+                    if self.asked_efforts.insert((inst.clone(), model.clone())) {
+                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
+                            instance: inst,
+                            model: model.clone(),
                         }));
                     }
                 }
-                Some(Wants::Efforts(model)) if self.asked_efforts.insert(model.clone()) => {
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
-                        instance: state.active_instance().map(str::to_string),
-                        model: model.clone(),
-                    }));
-                }
                 _ => {}
             }
+            if menu.kind == MenuKind::Models && state.connected() && !state.no_harness() {
+                if !self.asked_instances && state.instances().is_empty() {
+                    self.asked_instances = true;
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchInstances));
+                }
+                let active_enabled = state.active_instance_enabled();
+                let active = active_enabled
+                    .then(|| state.active_instance().map(str::to_string))
+                    .flatten();
+                self.ask_extra_instance_offers(state, active.as_deref(), effects);
+            }
+            let commands_key = (
+                state.thread().map(str::to_string),
+                state.active_instance().map(str::to_string),
+            );
             if menu.kind == MenuKind::Commands
                 && state.connected()
                 && !state.no_harness()
-                && self.asked_commands.as_ref().map(Option::as_deref) != Some(state.thread())
+                && state.active_instance_enabled()
+                && self.asked_commands.as_ref() != Some(&commands_key)
             {
-                self.asked_commands = Some(state.thread().map(str::to_string));
+                self.asked_commands = Some(commands_key);
                 effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchCommands {
                     thread: state.thread().map(str::to_string),
                     instance: state
@@ -218,8 +259,8 @@ impl CatalogFetches {
         }
     }
 
-    pub(super) fn ask_efforts_once(&mut self, model: String) -> bool {
-        self.asked_efforts.insert(model)
+    pub(super) fn ask_efforts_once(&mut self, instance: Option<String>, model: String) -> bool {
+        self.asked_efforts.insert((instance, model))
     }
 
     pub(super) fn forget_commands(&mut self) {

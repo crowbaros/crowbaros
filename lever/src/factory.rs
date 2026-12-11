@@ -129,8 +129,53 @@ fn discoverer_for_harness_inner(
 mod tests {
     use super::*;
     use crate::mcp::{self, McpServerSpec};
+    use crowbar_protocol::lever::{CLAUDE_CONFIG_DIR_ENV, InstanceModelsConfig};
     use serde_json::Value;
+    use std::collections::BTreeMap;
+    use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "crowbar-lever-factory-{label}-{}-{}",
+                std::process::id(),
+                crate::sys::random_hex(6)
+            ));
+            std::fs::create_dir_all(&path).expect("create test dir");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_instance(id: &str, kind: HarnessKind) -> HarnessInstanceConfig {
+        HarnessInstanceConfig {
+            id: id.to_string(),
+            kind,
+            name: id.to_string(),
+            accent: kind.default_accent().to_string(),
+            enabled: true,
+            program: "/usr/bin/true".to_string(),
+            config_dir: None,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            sensitive_env: Vec::new(),
+            free_hosted_models: false,
+            models: InstanceModelsConfig::default(),
+            watch_paths: Vec::new(),
+        }
+    }
 
     #[test]
     fn generic_acp_dialect_injects_no_opencode_env_or_extensions() {
@@ -252,5 +297,232 @@ mod tests {
             .expect("spawn via production factory");
         assert!(harness.capabilities().holds_prompt_during_subagent_request);
         harness.kill_tree(&[]);
+    }
+
+    #[test]
+    fn claude_continuation_key_handles_defaults_symlinks_overrides_and_home() {
+        let dir = TestDir::new("claude-ck");
+        let home = std::fs::canonicalize(dir.path()).expect("canonical home");
+        let spec = describe(HarnessKind::ClaudeCode);
+
+        let a = test_instance("claude-a", HarnessKind::ClaudeCode);
+        let b = test_instance("claude-b", HarnessKind::ClaudeCode);
+        let expected_default = format!("claude:home:{}", home.join(".claude").display());
+        assert_eq!(spec.continuation_key(&a, &home), expected_default);
+        assert_eq!(spec.continuation_key(&b, &home), expected_default);
+
+        std::fs::create_dir_all(home.join(".claude")).expect("create .claude");
+        assert_eq!(spec.continuation_key(&a, &home), expected_default);
+
+        let real_cfg = home.join("claude-work");
+        let link_cfg = home.join("claude-work-link");
+        symlink(&real_cfg, &link_cfg).expect("dangling claude dir symlink");
+
+        let mut via_real = test_instance("claude-real", HarnessKind::ClaudeCode);
+        via_real
+            .env
+            .insert(CLAUDE_CONFIG_DIR_ENV.into(), real_cfg.to_string_lossy().into_owned());
+        let mut via_link = test_instance("claude-link", HarnessKind::ClaudeCode);
+        via_link
+            .env
+            .insert(CLAUDE_CONFIG_DIR_ENV.into(), link_cfg.to_string_lossy().into_owned());
+        assert_eq!(
+            spec.continuation_key(&via_real, &home),
+            spec.continuation_key(&via_link, &home)
+        );
+        assert_ne!(spec.continuation_key(&via_real, &home), expected_default);
+
+        std::fs::create_dir_all(&real_cfg).expect("create real claude dir");
+        assert_eq!(
+            spec.continuation_key(&via_real, &home),
+            spec.continuation_key(&via_link, &home)
+        );
+
+        let mut env_beats_config_dir = test_instance("claude-precedence", HarnessKind::ClaudeCode);
+        env_beats_config_dir.config_dir = Some(home.join("ignored-dir").to_string_lossy().into_owned());
+        env_beats_config_dir
+            .env
+            .insert(CLAUDE_CONFIG_DIR_ENV.into(), "~/claude-work".into());
+        assert_eq!(
+            spec.continuation_key(&env_beats_config_dir, &home),
+            spec.continuation_key(&via_real, &home)
+        );
+
+        let mut empty_env_clears_config_dir = test_instance("claude-empty-env", HarnessKind::ClaudeCode);
+        empty_env_clears_config_dir.config_dir = Some(real_cfg.to_string_lossy().into_owned());
+        empty_env_clears_config_dir
+            .env
+            .insert(CLAUDE_CONFIG_DIR_ENV.into(), String::new());
+        assert_eq!(
+            spec.continuation_key(&empty_env_clears_config_dir, &home),
+            expected_default
+        );
+
+        let alt_home = home.join("alt-home");
+        std::fs::create_dir_all(&alt_home).expect("create alt home");
+        let mut custom_home = test_instance("claude-home", HarnessKind::ClaudeCode);
+        custom_home
+            .env
+            .insert("HOME".into(), alt_home.to_string_lossy().into_owned());
+        assert_eq!(
+            spec.continuation_key(&custom_home, &home),
+            format!("claude:home:{}", alt_home.join(".claude").display())
+        );
+
+        let mut relative_cfg = test_instance("claude-rel", HarnessKind::ClaudeCode);
+        relative_cfg
+            .env
+            .insert("HOME".into(), alt_home.to_string_lossy().into_owned());
+        relative_cfg
+            .env
+            .insert(CLAUDE_CONFIG_DIR_ENV.into(), "profiles/team".into());
+        assert_eq!(
+            spec.continuation_key(&relative_cfg, &home),
+            format!("claude:home:{}", alt_home.join("profiles/team").display())
+        );
+    }
+
+    #[test]
+    fn opencode_continuation_key_handles_defaults_symlinks_config_dir_memory_and_home() {
+        let dir = TestDir::new("opencode-ck");
+        let home = std::fs::canonicalize(dir.path()).expect("canonical home");
+        let spec = describe(HarnessKind::OpenCode);
+
+        let a = test_instance("opencode", HarnessKind::OpenCode);
+        let mut b = test_instance("opencode-default-cfg", HarnessKind::OpenCode);
+        b.config_dir = Some("~/.config/opencode".into());
+        let expected_default = format!(
+            "opencode:db:{}",
+            home.join(".local/share/opencode/opencode.db").display()
+        );
+        assert_eq!(spec.continuation_key(&a, &home), expected_default);
+        assert_eq!(spec.continuation_key(&b, &home), expected_default);
+
+        let default_db = home.join(".local/share/opencode/opencode.db");
+        std::fs::create_dir_all(default_db.parent().unwrap()).expect("create default db parent");
+        std::fs::write(&default_db, b"").expect("create default db");
+        assert_eq!(spec.continuation_key(&a, &home), expected_default);
+
+        let isolated_dir = home.join("isolated-oc");
+        let mut isolated = test_instance("opencode-work", HarnessKind::OpenCode);
+        isolated.config_dir = Some(isolated_dir.to_string_lossy().into_owned());
+        let expected_isolated = format!(
+            "opencode:db:{}",
+            isolated_dir.join("data/opencode/opencode.db").display()
+        );
+        assert_eq!(spec.continuation_key(&isolated, &home), expected_isolated);
+        assert_ne!(spec.continuation_key(&isolated, &home), expected_default);
+
+        let mut via_xdg = test_instance("opencode-xdg", HarnessKind::OpenCode);
+        via_xdg.env.insert(
+            "XDG_DATA_HOME".into(),
+            isolated_dir.join("data").to_string_lossy().into_owned(),
+        );
+        assert_eq!(spec.continuation_key(&via_xdg, &home), expected_isolated);
+
+        let real_data = home.join("real-data");
+        std::fs::create_dir_all(&real_data).expect("create real data");
+        let link_data = home.join("link-data");
+        symlink(&real_data, &link_data).expect("symlink xdg data");
+        let mut xdg_real = test_instance("oc-xdg-real", HarnessKind::OpenCode);
+        xdg_real
+            .env
+            .insert("XDG_DATA_HOME".into(), real_data.to_string_lossy().into_owned());
+        let mut xdg_link = test_instance("oc-xdg-link", HarnessKind::OpenCode);
+        xdg_link
+            .env
+            .insert("XDG_DATA_HOME".into(), link_data.to_string_lossy().into_owned());
+        assert_eq!(
+            spec.continuation_key(&xdg_real, &home),
+            spec.continuation_key(&xdg_link, &home)
+        );
+
+        let real_db = home.join("dbs/shared.db");
+        let link_db = home.join("shared-link.db");
+        symlink(&real_db, &link_db).expect("dangling db symlink");
+        let mut db_real = test_instance("oc-db-real", HarnessKind::OpenCode);
+        db_real
+            .env
+            .insert("OPENCODE_DB".into(), real_db.to_string_lossy().into_owned());
+        let mut db_link = test_instance("oc-db-link", HarnessKind::OpenCode);
+        db_link
+            .env
+            .insert("OPENCODE_DB".into(), link_db.to_string_lossy().into_owned());
+        assert_eq!(
+            spec.continuation_key(&db_real, &home),
+            spec.continuation_key(&db_link, &home)
+        );
+        assert_ne!(spec.continuation_key(&db_real, &home), expected_default);
+
+        let mut rel_db = test_instance("oc-rel-db", HarnessKind::OpenCode);
+        rel_db
+            .env
+            .insert("XDG_DATA_HOME".into(), real_data.to_string_lossy().into_owned());
+        rel_db.env.insert("OPENCODE_DB".into(), "sub/../profile.db".into());
+        assert_eq!(
+            spec.continuation_key(&rel_db, &home),
+            format!("opencode:db:{}", real_data.join("opencode/profile.db").display())
+        );
+
+        let mut mem_a = test_instance("oc-mem-a", HarnessKind::OpenCode);
+        mem_a.env.insert("OPENCODE_DB".into(), ":memory:".into());
+        let mut mem_b = test_instance("oc-mem-b", HarnessKind::OpenCode);
+        mem_b.env.insert("OPENCODE_DB".into(), ":memory:".into());
+        assert_eq!(spec.continuation_key(&mem_a, &home), "opencode:memory:oc-mem-a");
+        assert_eq!(spec.continuation_key(&mem_b, &home), "opencode:memory:oc-mem-b");
+        assert_ne!(
+            spec.continuation_key(&mem_a, &home),
+            spec.continuation_key(&mem_b, &home)
+        );
+
+        let alt_home = home.join("alt-home");
+        std::fs::create_dir_all(&alt_home).expect("create alt home");
+        let mut custom_home = test_instance("oc-home", HarnessKind::OpenCode);
+        custom_home
+            .env
+            .insert("HOME".into(), alt_home.to_string_lossy().into_owned());
+        assert_eq!(
+            spec.continuation_key(&custom_home, &home),
+            format!(
+                "opencode:db:{}",
+                alt_home.join(".local/share/opencode/opencode.db").display()
+            )
+        );
+
+        let mut cleared_xdg = test_instance("oc-cleared-xdg", HarnessKind::OpenCode);
+        cleared_xdg.config_dir = Some(isolated_dir.to_string_lossy().into_owned());
+        cleared_xdg.env.insert("XDG_DATA_HOME".into(), String::new());
+        assert_eq!(spec.continuation_key(&cleared_xdg, &home), expected_default);
+    }
+
+    #[test]
+    fn acp_continuation_key_is_always_per_instance_and_known_modes_match_adapters() {
+        let dir = TestDir::new("acp-ck");
+        let home = std::fs::canonicalize(dir.path()).expect("canonical home");
+        let spec = describe(HarnessKind::Acp);
+
+        let mut first = test_instance("acp-one", HarnessKind::Acp);
+        first.program = "/usr/bin/custom-acp".into();
+        first.args = vec!["--acp".into()];
+        first.env.insert("SHARED_VAR".into(), "same".into());
+        let mut second = first.clone();
+        second.id = "acp-two".into();
+
+        assert_eq!(spec.continuation_key(&first, &home), "acp:instance:acp-one");
+        assert_eq!(spec.continuation_key(&second, &home), "acp:instance:acp-two");
+        assert_ne!(
+            spec.continuation_key(&first, &home),
+            spec.continuation_key(&second, &home)
+        );
+
+        assert_eq!(
+            describe(HarnessKind::ClaudeCode).known_modes,
+            &["ask-first", "accept-edits", "auto", "plan", "full-access"]
+        );
+        assert_eq!(
+            describe(HarnessKind::OpenCode).known_modes,
+            &["ask-first", "plan", "full-access"]
+        );
+        assert!(describe(HarnessKind::Acp).known_modes.is_empty());
     }
 }

@@ -1,8 +1,8 @@
 //! Record and patch DTOs persisted in Lever's SQLite store.
 
 use crowbar_protocol::lever::{
-    ActState, DocumentAttachmentWire, ImageAttachmentWire, QueuedState, RequestQuestion, RequestState, ShareAudit,
-    ShareRequestWire, SubagentState, ThreadState, TurnOrigin, TurnState,
+    ActState, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, PendingMoveWire, QueuedState, RequestQuestion,
+    RequestState, ShareAudit, ShareRequestWire, SubagentState, ThreadMoveWire, ThreadState, TurnOrigin, TurnState,
 };
 
 #[derive(Debug, Clone)]
@@ -60,12 +60,224 @@ impl TitleBy {
     }
 }
 
+/// Why a thread's next fresh harness session must receive a `<thread-history>` handoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandoffKind {
+    Project,
+    Harness,
+    ProjectAndHarness,
+}
+
+impl HandoffKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Harness => "harness",
+            Self::ProjectAndHarness => "project-and-harness",
+        }
+    }
+
+    pub fn from_column(value: Option<&str>) -> Option<Self> {
+        match value {
+            Some("project") => Some(Self::Project),
+            Some("harness") => Some(Self::Harness),
+            Some("project-and-harness") => Some(Self::ProjectAndHarness),
+            _ => None,
+        }
+    }
+
+    pub const fn combine(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Project, Self::Project) => Self::Project,
+            (Self::Harness, Self::Harness) => Self::Harness,
+            _ => Self::ProjectAndHarness,
+        }
+    }
+}
+
+/// Target instance metadata paired with a [`PendingMoveSnapshot`] when deriving [`PendingMoveWire`].
+#[derive(Debug, Clone, Copy)]
+pub struct PendingMoveTarget<'a> {
+    pub instance: &'a str,
+    pub harness_name: &'a str,
+    pub kind: Option<HarnessKind>,
+    pub accent: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub mode: &'a str,
+}
+
+/// Persisted snapshot of a thread's source harness before an uncommitted cross-harness move.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingMoveSnapshot {
+    pub from_instance: String,
+    pub harness_name: Option<String>,
+    pub kind: Option<HarnessKind>,
+    pub accent: Option<String>,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub effort: Option<String>,
+    pub mode_tightened: bool,
+}
+
+impl PendingMoveSnapshot {
+    pub fn to_wire(&self, target: PendingMoveTarget<'_>) -> PendingMoveWire {
+        let from_harness_name = self
+            .harness_name
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.from_instance.clone());
+        PendingMoveWire {
+            from_instance: self.from_instance.clone(),
+            from_harness_name,
+            from_kind: self.kind,
+            from_accent: self.accent.clone(),
+            from_model: self.model.clone(),
+            to_instance: target.instance.to_string(),
+            to_harness_name: target.harness_name.to_string(),
+            to_kind: target.kind,
+            to_accent: target.accent.map(str::to_string),
+            to_model: target.model.map(str::to_string),
+            mode_changed_to: self.mode_tightened.then(|| target.mode.to_string()),
+            pre_pending_mode: self.mode.clone(),
+        }
+    }
+}
+
+/// One recorded move of a thread from one harness instance to another, anchored to a turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadMoveRecord {
+    pub id: String,
+    pub turn: u64,
+    pub from_instance: String,
+    pub from_harness_name: String,
+    pub from_kind: Option<HarnessKind>,
+    pub from_accent: Option<String>,
+    pub from_model: Option<String>,
+    pub to_instance: String,
+    pub to_harness_name: String,
+    pub to_kind: Option<HarnessKind>,
+    pub to_accent: Option<String>,
+    pub to_model: Option<String>,
+    pub mode_changed_to: Option<String>,
+    pub continued_session: bool,
+    pub failed: bool,
+    pub error: Option<String>,
+    pub created_at: i64,
+}
+
+impl ThreadMoveRecord {
+    pub fn to_wire(&self) -> ThreadMoveWire {
+        ThreadMoveWire {
+            turn: self.turn,
+            from_instance: self.from_instance.clone(),
+            from_harness_name: self.from_harness_name.clone(),
+            from_kind: self.from_kind,
+            from_accent: self.from_accent.clone(),
+            from_model: self.from_model.clone(),
+            to_instance: self.to_instance.clone(),
+            to_harness_name: self.to_harness_name.clone(),
+            to_kind: self.to_kind,
+            to_accent: self.to_accent.clone(),
+            to_model: self.to_model.clone(),
+            mode_changed_to: self.mode_changed_to.clone(),
+            failed: self.failed,
+            error: self.error.clone(),
+        }
+    }
+}
+
+/// Input payload for recording or updating a `thread_moves` row.
+#[derive(Debug, Clone)]
+pub struct NewThreadMove<'a> {
+    pub turn_number: u64,
+    pub from_instance: &'a str,
+    pub from_harness_name: &'a str,
+    pub from_kind: Option<HarnessKind>,
+    pub from_accent: Option<&'a str>,
+    pub from_model: Option<&'a str>,
+    pub to_instance: &'a str,
+    pub to_harness_name: &'a str,
+    pub to_kind: Option<HarnessKind>,
+    pub to_accent: Option<&'a str>,
+    pub to_model: Option<&'a str>,
+    pub mode_changed_to: Option<&'a str>,
+    pub continued_session: bool,
+    pub failed: bool,
+    pub error: Option<&'a str>,
+}
+
+/// Target and initial pre-move snapshot parameters for entering or retargeting a pending move.
+#[derive(Debug, Clone)]
+pub struct PendingMoveUpdate<'a> {
+    pub target_instance: &'a str,
+    pub target_harness_name: &'a str,
+    pub target_model: Option<&'a str>,
+    pub target_mode: &'a str,
+    pub target_effort: Option<&'a str>,
+    pub mode_tightened: bool,
+    pub pre_move_harness_name: Option<&'a str>,
+    pub pre_move_kind: Option<HarnessKind>,
+    pub pre_move_accent: Option<&'a str>,
+    pub pre_move_model: Option<&'a str>,
+    pub pre_move_mode: Option<&'a str>,
+    pub pre_move_effort: Option<&'a str>,
+}
+
+/// Target parameters for updating a thread that has no pending cross-harness move.
+#[derive(Debug, Clone)]
+pub struct SameSessionTarget<'a> {
+    pub harness_instance: Option<&'a str>,
+    pub harness_name: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub mode: Option<&'a str>,
+    pub effort: Option<&'a str>,
+}
+
+/// Retired native session metadata captured during an atomic move commit.
+#[derive(Debug, Clone, Copy)]
+pub struct RetiredSession<'a> {
+    pub instance_id: &'a str,
+    pub session_id: &'a str,
+    pub continuation_key: Option<&'a str>,
+}
+
+/// All state transitions applied atomically when a cross-harness move commits on turn start.
+#[derive(Debug, Clone)]
+pub struct CommitThreadMove<'a> {
+    pub new_instance: &'a str,
+    pub new_harness_name: &'a str,
+    pub new_continuation_key: Option<&'a str>,
+    pub new_session_id: &'a str,
+    pub retire_old_session: Option<RetiredSession<'a>>,
+    pub handoff: Option<(HandoffKind, Option<&'a str>)>,
+    pub move_record: NewThreadMove<'a>,
+}
+
+/// Metadata for recording a newly discovered external harness session.
+#[derive(Debug, Clone)]
+pub struct NewDiscoveredThread<'a> {
+    pub id: &'a str,
+    pub title: &'a str,
+    pub cwd: &'a str,
+    pub harness_instance: Option<&'a str>,
+    pub session_continuation_key: Option<&'a str>,
+    pub harness_name: Option<&'a str>,
+    pub harness_session_id: &'a str,
+    pub mode: &'a str,
+    pub created: i64,
+    pub updated: i64,
+}
+
 #[derive(Debug, Clone)]
 pub struct ThreadMeta {
     pub cwd: String,
-    /// Harness instance ID this thread belongs to (ADR 0062).
+    /// Target harness instance ID this thread is configured to run on next.
     pub harness_instance: Option<String>,
-    /// Display name recorded for this thread's harness instance.
+    /// Harness instance ID owning `harness_session_id` (last turn or discovered instance).
+    pub session_instance: Option<String>,
+    /// Last known continuation key for `session_instance`.
+    pub session_continuation_key: Option<String>,
+    /// Display name recorded for this thread's target harness instance.
     pub harness_name: Option<String>,
     /// The harness's ID for this thread's session. None when the thread has
     /// had no session, and empty when it had one whose ID the harness has
@@ -81,9 +293,26 @@ pub struct ThreadMeta {
     /// True when this thread was discovered from a harness's own store and its
     /// history has not yet been read into Lever's record.
     pub needs_history: bool,
-    /// True when this thread moved to a new project folder and its next fresh
-    /// harness session must be handed the thread's prior turns.
+    /// True when this thread's next fresh harness session must be handed the
+    /// thread's prior turns.
     pub needs_handoff: bool,
+    /// Reason for the pending handoff, if any.
+    pub handoff_kind: Option<HandoffKind>,
+    /// Display name of the source harness for harness-move handoff wording.
+    pub handoff_from_harness: Option<String>,
+    /// Snapshot of the source harness while a cross-harness move is pending.
+    pub pending_move: Option<PendingMoveSnapshot>,
+}
+
+impl ThreadMeta {
+    pub fn has_pending_move(&self) -> bool {
+        self.pending_move.is_some()
+    }
+
+    pub fn effective_handoff_kind(&self) -> Option<HandoffKind> {
+        self.needs_handoff
+            .then(|| self.handoff_kind.unwrap_or(HandoffKind::Project))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +321,7 @@ pub struct ThreadRecord {
     pub title: String,
     pub cwd: String,
     pub harness_instance: Option<String>,
+    pub session_instance: Option<String>,
     pub harness_name: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -99,6 +329,8 @@ pub struct ThreadRecord {
     pub started: i64,
     pub updated: i64,
     pub working: bool,
+    pub pending_move: Option<PendingMoveSnapshot>,
+    pub moves: Vec<ThreadMoveRecord>,
     pub turns: Vec<TurnRecord>,
 }
 

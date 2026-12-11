@@ -9,9 +9,12 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent --list                   list the threads
        crowbar-agent --archive ID             hide a thread, keeping its record
        crowbar-agent --delete ID              delete a stopped thread and its session
-       crowbar-agent --resume ID              go on with a thread
-       crowbar-agent --resume ID \"<request>\"  one more turn of it, and out
-       crowbar-agent --resume ID --model M    set a thread's Model
+       crowbar-agent --resume ID [--harness H]
+                                              go on with a thread, optionally moving it to harness H
+       crowbar-agent --resume ID [--harness H] [--model M] \"<request>\"
+                                              one more turn of it, and out
+       crowbar-agent --resume ID [--harness H] --model M
+                                              set a thread's Model, or move it to harness H
        crowbar-agent --model M \"<request>\"    start a thread with Model M
        crowbar-agent --resume ID --effort E   set a thread's effort
        crowbar-agent --resume ID --mode MODE  set a thread's mode
@@ -65,6 +68,7 @@ pub(crate) enum Command {
     },
     SetModel {
         thread: String,
+        instance: Option<String>,
         model: String,
     },
     SetMode {
@@ -554,9 +558,6 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                             .to_string(),
                     );
                 }
-                if instance.is_some() && resumed.is_some() {
-                    return Err("--harness cannot be combined with --resume".to_string());
-                }
                 words.extend(rest.by_ref().cloned());
                 if words.iter().all(|word| word.trim().is_empty()) {
                     return Err("-- needs a request after it".to_string());
@@ -630,7 +631,8 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             if project.is_none() && path.is_none() {
                 return Err("--place needs --project NAME".to_string());
             }
-            if model.is_some()
+            if instance.is_some()
+                || model.is_some()
                 || mode.is_some()
                 || effort.is_some()
                 || answer.is_some()
@@ -650,7 +652,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             let Some(thread) = resumed else {
                 return Err("--effort needs --resume ID, the thread to set".to_string());
             };
-            return if model.is_none() && mode.is_none() && answer.is_none() && words.is_empty() {
+            return if instance.is_none() && model.is_none() && mode.is_none() && answer.is_none() && words.is_empty() {
                 Ok(Command::SetEffort { thread, effort: level })
             } else {
                 Err("--effort takes nothing but --resume".to_string())
@@ -660,7 +662,13 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             let Some(thread) = resumed else {
                 return Err("--unqueue needs --resume ID, the message's thread".to_string());
             };
-            return if model.is_none() && mode.is_none() && effort.is_none() && answer.is_none() && words.is_empty() {
+            return if instance.is_none()
+                && model.is_none()
+                && mode.is_none()
+                && effort.is_none()
+                && answer.is_none()
+                && words.is_empty()
+            {
                 Ok(Command::Unqueue { thread, queued })
             } else {
                 Err("--unqueue takes nothing but --resume".to_string())
@@ -670,7 +678,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             let Some(thread) = resumed else {
                 return Err("--answer needs --resume ID, the request's thread".to_string());
             };
-            return if model.is_none() && mode.is_none() && words.is_empty() {
+            return if instance.is_none() && model.is_none() && mode.is_none() && words.is_empty() {
                 Ok(Command::Answer {
                     thread,
                     request,
@@ -680,9 +688,6 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 Err("--answer takes nothing but --resume".to_string())
             };
         }
-        if instance.is_some() && resumed.is_some() {
-            return Err("--harness cannot be combined with --resume".to_string());
-        }
         if let Some(thread) = &resumed
             && words.is_empty()
         {
@@ -691,10 +696,14 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 (Some(chosen), None) => {
                     return Ok(Command::SetModel {
                         thread: thread.clone(),
+                        instance,
                         model: chosen.clone(),
                     });
                 }
                 (None, Some(chosen)) => {
+                    if instance.is_some() {
+                        return Err("--harness with --resume needs --model or a request".to_string());
+                    }
                     return Ok(Command::SetMode {
                         thread: thread.clone(),
                         mode: chosen.clone(),
@@ -848,7 +857,70 @@ mod tests {
             read(&["--resume", "t-k3f9q2xz", "--model", "stub/stub-2"]),
             Ok(Command::SetModel {
                 thread: "t-k3f9q2xz".into(),
+                instance: None,
                 model: "stub/stub-2".into(),
+            })
+        );
+        assert_eq!(
+            read(&[
+                "--resume",
+                "t-k3f9q2xz",
+                "--harness",
+                "claude-code",
+                "--model",
+                "sonnet"
+            ]),
+            Ok(Command::SetModel {
+                thread: "t-k3f9q2xz".into(),
+                instance: Some("claude-code".into()),
+                model: "sonnet".into(),
+            })
+        );
+        assert_eq!(
+            read(&["--resume", "t-k3f9q2xz", "--harness", "claude-code"]),
+            Ok(Command::Talk {
+                resumed: id(),
+                instance: Some("claude-code".into()),
+                model: None,
+                mode: None,
+            })
+        );
+        assert_eq!(
+            read(&["--resume", "t-k3f9q2xz", "--harness", "claude-code", "continue here"]),
+            Ok(Command::Once {
+                resumed: id(),
+                instance: Some("claude-code".into()),
+                model: None,
+                mode: None,
+                message: "continue here".into(),
+            })
+        );
+        assert_eq!(
+            read(&[
+                "--resume",
+                "t-k3f9q2xz",
+                "--harness",
+                "claude-code",
+                "--model",
+                "sonnet",
+                "continue here",
+            ]),
+            Ok(Command::Once {
+                resumed: id(),
+                instance: Some("claude-code".into()),
+                model: Some("sonnet".into()),
+                mode: None,
+                message: "continue here".into(),
+            })
+        );
+        assert_eq!(
+            read(&["--resume", "t-k3f9q2xz", "--harness", "claude-code", "--", "--list"]),
+            Ok(Command::Once {
+                resumed: id(),
+                instance: Some("claude-code".into()),
+                model: None,
+                mode: None,
+                message: "--list".into(),
             })
         );
         assert_eq!(
@@ -1142,7 +1214,21 @@ mod tests {
             &["--harness"][..],
             &["--harness", " "][..],
             &["--harness", "a", "--harness", "b"][..],
-            &["--harness", "a", "--resume", "t-k3f9q2xz"][..],
+            &["--resume", "t-k3f9q2xz", "--harness", "a", "--mode", "plan"][..],
+            &[
+                "--resume",
+                "t-k3f9q2xz",
+                "--harness",
+                "a",
+                "--model",
+                "m",
+                "--mode",
+                "plan",
+            ][..],
+            &["--resume", "t-k3f9q2xz", "--harness", "a", "--effort", "high"][..],
+            &["--resume", "t-k3f9q2xz", "--harness", "a", "--project", "alpha"][..],
+            &["--resume", "t-k3f9q2xz", "--harness", "a", "--unqueue", "q-1"][..],
+            &["--resume", "t-k3f9q2xz", "--harness", "a", "--answer", "r-1", "once"][..],
             &["--model"][..],
             &["--model", " "][..],
             &["--stop"][..],

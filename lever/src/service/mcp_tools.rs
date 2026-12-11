@@ -393,6 +393,38 @@ impl Service {
                     Err((_, msg)) => mcp_error(&msg),
                 }
             }
+            mcp::TOOL_READ_THREAD => {
+                if let Err(msg) =
+                    self.recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                {
+                    return mcp_error(&msg);
+                }
+                match self.recorded().read_thread_mcp(&thread_id, arguments) {
+                    Ok(text) => RequestOutcome {
+                        reply: Some(mcp_result(true, text, None)),
+                        subscribe: None,
+                        broadcasts: Vec::new(),
+                    },
+                    Err(msg) => mcp_error(&msg),
+                }
+            }
+            mcp::TOOL_LIST_THREADS => {
+                if let Err(msg) =
+                    self.recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                {
+                    return mcp_error(&msg);
+                }
+                match self.recorded().list_threads_mcp(arguments) {
+                    Ok(text) => RequestOutcome {
+                        reply: Some(mcp_result(true, text, None)),
+                        subscribe: None,
+                        broadcasts: Vec::new(),
+                    },
+                    Err(msg) => mcp_error(&msg),
+                }
+            }
             mcp::TOOL_DESKTOP_CONTEXT => {
                 if let Err(msg) =
                     self.recorded()

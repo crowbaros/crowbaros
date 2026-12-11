@@ -1024,6 +1024,320 @@ pub(super) fn scene(name: &str) -> Scene {
             },
             then: Vec::new(),
         },
+        "picker-move" => Scene {
+            events: {
+                use crowbar_protocol::lever::{
+                    DEFAULT_OPENCODE_PROGRAM, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
+                    InstanceModelsConfig, InstanceState, InstancesSnapshot,
+                };
+                let mut thread = settled();
+                thread.thread = "t-picker-move".into();
+                thread.instance = Some("claude-code".into());
+                thread.session_instance = Some("claude-code".into());
+                thread.harness_name = Some("Claude Code".into());
+                thread.model = Some("claude-sonnet-4-6".into());
+                thread.mode = Some("accept-edits".into());
+                vec![
+                    connected(Some(thread)),
+                    home(),
+                    threads("done"),
+                    AgentEvent::Instances(InstancesSnapshot {
+                        instances: vec![
+                            HarnessInstanceStatus {
+                                config: HarnessInstanceConfig {
+                                    id: "claude-code".into(),
+                                    kind: HarnessKind::ClaudeCode,
+                                    name: "Claude Code".into(),
+                                    accent: "#D97757".into(),
+                                    enabled: true,
+                                    program: "/usr/local/bin/claude".into(),
+                                    config_dir: None,
+                                    args: Vec::new(),
+                                    env: Default::default(),
+                                    sensitive_env: Vec::new(),
+                                    free_hosted_models: false,
+                                    models: InstanceModelsConfig::default(),
+                                    watch_paths: Vec::new(),
+                                },
+                                builtin: true,
+                                installed: true,
+                                state: InstanceState::SignedIn,
+                                version: Some("2.1.337".into()),
+                                signed_in_as: Some("alex@example.com".into()),
+                                state_detail: None,
+                                sensitive_env_set: Vec::new(),
+                                keyring_locked: false,
+                            },
+                            HarnessInstanceStatus {
+                                config: HarnessInstanceConfig {
+                                    id: "opencode".into(),
+                                    kind: HarnessKind::OpenCode,
+                                    name: "OpenCode".into(),
+                                    accent: "#49D7E8".into(),
+                                    enabled: true,
+                                    program: DEFAULT_OPENCODE_PROGRAM.into(),
+                                    config_dir: None,
+                                    args: vec!["acp".into()],
+                                    env: Default::default(),
+                                    sensitive_env: Vec::new(),
+                                    free_hosted_models: true,
+                                    models: InstanceModelsConfig::default(),
+                                    watch_paths: Vec::new(),
+                                },
+                                builtin: true,
+                                installed: true,
+                                state: InstanceState::SignedIn,
+                                version: Some("1.4.2".into()),
+                                signed_in_as: Some("Zen".into()),
+                                state_detail: None,
+                                sensitive_env_set: Vec::new(),
+                                keyring_locked: false,
+                            },
+                        ],
+                        new_thread: Default::default(),
+                        last_pick: Default::default(),
+                        titles: Default::default(),
+                        settings_path: None,
+                        settings_error: None,
+                    }),
+                    AgentEvent::Offer(Offer {
+                        instance: Some("claude-code".into()),
+                        supported: true,
+                        models: vec![
+                            model("claude-sonnet-4-6", "Claude Sonnet 4.6", "anthropic", "Anthropic"),
+                            model("claude-opus-4-7", "Claude Opus 4.7", "anthropic", "Anthropic"),
+                        ],
+                        default_model: Some("claude-sonnet-4-6".into()),
+                        free_hosted_models: false,
+                        modes: ["ask-first", "accept-edits", "auto", "plan", "full-access"]
+                            .into_iter()
+                            .map(|id| ModeInfo {
+                                id: id.into(),
+                                name: String::new(),
+                            })
+                            .collect(),
+                        steering: true,
+                    }),
+                    AgentEvent::Offer(Offer {
+                        instance: Some("opencode".into()),
+                        supported: true,
+                        models: vec![
+                            model("zen/big-pickle", "Big Pickle", "zen", "OpenCode Zen"),
+                            model("anthropic/claude-opus-5-5", "Claude Opus 5.5", "anthropic", "Anthropic"),
+                            model(
+                                "anthropic/claude-sonnet-5-5",
+                                "Claude Sonnet 5.5",
+                                "anthropic",
+                                "Anthropic",
+                            ),
+                        ],
+                        default_model: Some("zen/big-pickle".into()),
+                        free_hosted_models: true,
+                        modes: ["ask-first", "full-access", "plan"]
+                            .into_iter()
+                            .map(|id| ModeInfo {
+                                id: id.into(),
+                                name: String::new(),
+                            })
+                            .collect(),
+                        steering: true,
+                    }),
+                ]
+            },
+            then: vec![Then::Picker, Then::PickHarness("opencode")],
+        },
+        "thread-moved" => Scene {
+            events: {
+                use crowbar_protocol::lever::{
+                    HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+                    InstancesSnapshot,
+                };
+                let inst = |id: &str, kind, name: &str, accent: &str| HarnessInstanceStatus {
+                    config: HarnessInstanceConfig {
+                        id: id.into(),
+                        kind,
+                        name: name.into(),
+                        accent: accent.into(),
+                        enabled: true,
+                        program: id.into(),
+                        config_dir: None,
+                        args: Vec::new(),
+                        env: Default::default(),
+                        sensitive_env: Vec::new(),
+                        free_hosted_models: false,
+                        models: InstanceModelsConfig::default(),
+                        watch_paths: Vec::new(),
+                    },
+                    builtin: id != "claude-work",
+                    installed: true,
+                    state: InstanceState::SignedIn,
+                    version: None,
+                    signed_in_as: None,
+                    state_detail: None,
+                    sensitive_env_set: Vec::new(),
+                    keyring_locked: false,
+                };
+                vec![
+                    connected(Some(moved_thread())),
+                    home(),
+                    threads("done"),
+                    AgentEvent::Instances(InstancesSnapshot {
+                        instances: vec![
+                            inst("opencode", HarnessKind::OpenCode, "OpenCode", "#49D7E8"),
+                            inst("claude-code", HarnessKind::ClaudeCode, "Claude Code", "#D97757"),
+                            inst("claude-work", HarnessKind::ClaudeCode, "Claude Work", "#8B7CF6"),
+                        ],
+                        new_thread: Default::default(),
+                        last_pick: Default::default(),
+                        titles: Default::default(),
+                        settings_path: None,
+                        settings_error: None,
+                    }),
+                    AgentEvent::Offer(Offer {
+                        instance: Some("claude-code".into()),
+                        supported: true,
+                        models: vec![model(
+                            "claude-sonnet-4-6",
+                            "Claude Sonnet 4.6",
+                            "anthropic",
+                            "Anthropic",
+                        )],
+                        default_model: Some("claude-sonnet-4-6".into()),
+                        free_hosted_models: false,
+                        modes: ["ask-first", "accept-edits", "auto", "plan", "full-access"]
+                            .into_iter()
+                            .map(|id| ModeInfo {
+                                id: id.into(),
+                                name: String::new(),
+                            })
+                            .collect(),
+                        steering: true,
+                    }),
+                    AgentEvent::Offer(Offer {
+                        instance: Some("opencode".into()),
+                        supported: true,
+                        models: vec![model(
+                            "anthropic/claude-opus-5-5",
+                            "Claude Opus 5.5",
+                            "anthropic",
+                            "Anthropic",
+                        )],
+                        default_model: Some("anthropic/claude-opus-5-5".into()),
+                        free_hosted_models: true,
+                        modes: ["ask-first", "full-access", "plan"]
+                            .into_iter()
+                            .map(|id| ModeInfo {
+                                id: id.into(),
+                                name: String::new(),
+                            })
+                            .collect(),
+                        steering: true,
+                    }),
+                    AgentEvent::Offer(Offer {
+                        instance: Some("claude-work".into()),
+                        supported: true,
+                        models: vec![model("claude-opus-4-7", "Claude Opus 4.7", "anthropic", "Anthropic")],
+                        default_model: Some("claude-opus-4-7".into()),
+                        free_hosted_models: false,
+                        modes: ["ask-first", "accept-edits", "auto", "plan", "full-access"]
+                            .into_iter()
+                            .map(|id| ModeInfo {
+                                id: id.into(),
+                                name: String::new(),
+                            })
+                            .collect(),
+                        steering: true,
+                    }),
+                ]
+            },
+            then: Vec::new(),
+        },
+        "thread-instance-off" => Scene {
+            events: {
+                let mut thread = settled();
+                thread.thread = "t-off".into();
+                thread.title = "Audit the nested compositor build".into();
+                thread.instance = Some("claude-work".into());
+                thread.session_instance = Some("claude-work".into());
+                thread.harness_name = Some("Claude Work".into());
+                thread.model = Some("claude-opus-5-5".into());
+                with(thread)
+            },
+            then: Vec::new(),
+        },
+        "thread-instance-removed" => Scene {
+            events: {
+                let mut thread = settled();
+                thread.thread = "t-trip".into();
+                thread.title = "Plan the October trip".into();
+                thread.cwd = "/home/crowbar/Projects/trip-planner".into();
+                thread.instance = Some("gemini".into());
+                thread.session_instance = Some("gemini".into());
+                thread.harness_name = Some("Gemini CLI".into());
+                thread.model = Some("gemini-4-neon".into());
+                with(thread)
+            },
+            then: Vec::new(),
+        },
+        "thread-no-harness" => Scene {
+            events: {
+                use crowbar_protocol::lever::{
+                    HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+                    InstancesSnapshot,
+                };
+                let thread = settled();
+                vec![
+                    AgentEvent::Connected {
+                        status: StatusInfo {
+                            harness_started: false,
+                            harnesses: Vec::new(),
+                            harness_ids: Vec::new(),
+                            free_hosted_models: false,
+                            models_chosen: false,
+                            ..status(false)
+                        },
+                        resumed: Some(Box::new(thread)),
+                        preserved_thread: None,
+                        resume_error: None,
+                    },
+                    home(),
+                    threads("done"),
+                    AgentEvent::Instances(InstancesSnapshot {
+                        instances: vec![HarnessInstanceStatus {
+                            config: HarnessInstanceConfig {
+                                id: "opencode".into(),
+                                kind: HarnessKind::OpenCode,
+                                name: "OpenCode".into(),
+                                accent: "#49D7E8".into(),
+                                enabled: false,
+                                program: "opencode".into(),
+                                config_dir: None,
+                                args: Vec::new(),
+                                env: Default::default(),
+                                sensitive_env: Vec::new(),
+                                free_hosted_models: false,
+                                models: InstanceModelsConfig::default(),
+                                watch_paths: Vec::new(),
+                            },
+                            builtin: true,
+                            installed: true,
+                            state: InstanceState::Off,
+                            version: None,
+                            signed_in_as: None,
+                            state_detail: None,
+                            sensitive_env_set: Vec::new(),
+                            keyring_locked: false,
+                        }],
+                        new_thread: Default::default(),
+                        last_pick: Default::default(),
+                        titles: Default::default(),
+                        settings_path: None,
+                        settings_error: None,
+                    }),
+                ]
+            },
+            then: Vec::new(),
+        },
         "trouble" => Scene {
             events: with(trouble_thread()),
             then: vec![action(ThreadAction::Subagent("sub-1".into()))],

@@ -548,7 +548,7 @@ fn retired_sessions_respect_deletion_and_reassignment() {
         .unwrap();
     assert_eq!(
         store.retired_sessions_for_thread("t-move").unwrap(),
-        vec!["ses-old-1".to_string()]
+        vec![("stub-1".to_string(), "ses-old-1".to_string())]
     );
 
     store.set_harness_session_id("t-move", "ses-old-2").unwrap();
@@ -557,13 +557,16 @@ fn retired_sessions_respect_deletion_and_reassignment() {
         .unwrap();
     assert_eq!(
         store.retired_sessions_for_thread("t-move").unwrap(),
-        vec!["ses-old-1".to_string(), "ses-old-2".to_string()]
+        vec![
+            ("stub-1".to_string(), "ses-old-1".to_string()),
+            ("stub-1".to_string(), "ses-old-2".to_string()),
+        ]
     );
 
     store.mark_session_deleted("t-move", "ses-old-1", 40).unwrap();
     assert_eq!(
         store.retired_sessions_for_thread("t-move").unwrap(),
-        vec!["ses-old-2".to_string()]
+        vec![("stub-1".to_string(), "ses-old-2".to_string())]
     );
 
     let other_thread = NewThread {
@@ -1534,5 +1537,908 @@ fn an_imported_act_is_placed_in_the_answer_as_kept_with_its_images_taken_out() {
             Some(turn.answer.len() as u64),
         ],
         "each act falls in the kept answer where it fell in the harness's"
+    );
+}
+
+#[test]
+fn v13_migrates_to_v14_with_session_instance_handoff_kind_subagents_and_thread_moves() {
+    let dir = std::env::temp_dir().join(format!(
+        "crowbar-lever-store-v13-v14-{}-{}",
+        std::process::id(),
+        crate::sys::random_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("lever.sqlite");
+
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta (key, value) VALUES ('schema_version', '13');
+             CREATE TABLE threads (
+                 id TEXT PRIMARY KEY,
+                 title TEXT NOT NULL,
+                 cwd TEXT NOT NULL,
+                 harness_instance TEXT,
+                 harness_name TEXT,
+                 harness_session_id TEXT,
+                 model TEXT,
+                 mode TEXT,
+                 effort TEXT,
+                 needs_history INTEGER NOT NULL DEFAULT 0,
+                 needs_handoff INTEGER NOT NULL DEFAULT 0,
+                 title_by TEXT,
+                 unread INTEGER NOT NULL DEFAULT 0,
+                 created_at INTEGER NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE turns (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                 turn_number INTEGER NOT NULL,
+                 message TEXT NOT NULL,
+                 context TEXT,
+                 shares TEXT,
+                 answer TEXT NOT NULL DEFAULT '',
+                 state TEXT NOT NULL,
+                 error TEXT,
+                 mode TEXT,
+                 origin TEXT,
+                 created_at INTEGER NOT NULL,
+                 ended_at INTEGER,
+                 UNIQUE(thread_id, turn_number)
+             );
+             CREATE TABLE ignored_sessions (
+                 harness_instance TEXT NOT NULL DEFAULT 'opencode',
+                 harness_session_id TEXT NOT NULL,
+                 reason TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 thread_id TEXT,
+                 PRIMARY KEY (harness_instance, harness_session_id)
+             );
+             CREATE TABLE subagents (
+                 id TEXT PRIMARY KEY,
+                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                 turn_number INTEGER NOT NULL,
+                 harness_session_id TEXT NOT NULL,
+                 title TEXT NOT NULL,
+                 state TEXT NOT NULL,
+                 error TEXT,
+                 created_at INTEGER NOT NULL,
+                 ended_at INTEGER,
+                 seq INTEGER NOT NULL,
+                 UNIQUE(thread_id, harness_session_id)
+             );
+             INSERT INTO threads (id, title, cwd, harness_instance, harness_name, harness_session_id, needs_handoff, created_at, updated_at)
+             VALUES ('t-active', 'Active', '/tmp/p', 'claude-code', 'Claude Code', 'ses-1', 1, 10, 20);
+             INSERT INTO turns (thread_id, turn_number, message, answer, state, created_at, ended_at)
+             VALUES ('t-active', 1, 'hi', 'hello', 'done', 10, 20);
+             INSERT INTO threads (id, title, cwd, harness_instance, harness_name, harness_session_id, needs_history, created_at, updated_at)
+             VALUES ('t-disc', 'Discovered', '/tmp/d', 'opencode', 'OpenCode', 'ses-disc', 1, 11, 21);
+             INSERT INTO threads (id, title, cwd, harness_instance, harness_name, harness_session_id, needs_history, created_at, updated_at)
+             VALUES ('t-empty', 'Empty', '/tmp/e', 'opencode', 'OpenCode', NULL, 0, 12, 22);
+             INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id)
+             VALUES ('claude-code', 'ses-prev', 'moved', 15, 't-active');
+             INSERT INTO subagents (id, thread_id, turn_number, harness_session_id, title, state, created_at, ended_at, seq)
+             VALUES ('sub-1', 't-active', 1, 'ses-sub', 'Worker', 'done', 12, 18, 1);",
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(&db, 100).unwrap();
+    let version: String = store
+        .conn
+        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, "14");
+
+    let active = store.thread_meta("t-active").unwrap().unwrap();
+    assert_eq!(active.session_instance.as_deref(), Some("claude-code"));
+    assert!(active.needs_handoff);
+    assert_eq!(active.handoff_kind, Some(HandoffKind::Project));
+    assert_eq!(active.pending_move, None);
+
+    let disc = store.thread_meta("t-disc").unwrap().unwrap();
+    assert_eq!(disc.session_instance.as_deref(), Some("opencode"));
+    assert_eq!(disc.handoff_kind, None);
+
+    let empty = store.thread_meta("t-empty").unwrap().unwrap();
+    assert_eq!(empty.session_instance, None);
+
+    let sub_inst: Option<String> = store
+        .conn
+        .query_row("SELECT harness_instance FROM subagents WHERE id = 'sub-1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(sub_inst.as_deref(), Some("claude-code"));
+
+    let idx_exists: bool = store
+        .conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_ignored_sessions_ck')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(idx_exists);
+
+    store.close().unwrap();
+    let reopened = Store::open(&db, 101).unwrap();
+    assert_eq!(
+        reopened.thread_meta("t-active").unwrap().unwrap().handoff_kind,
+        Some(HandoffKind::Project)
+    );
+    assert_eq!(reopened.thread_meta("t-empty").unwrap().unwrap().session_instance, None);
+    reopened.close().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn zero_turn_thread_initializes_session_instance_only_on_first_turn_or_discovery() {
+    let store = store_in_temp("zero-turn-session-instance");
+
+    store
+        .create_thread(
+            "t-zero",
+            &NewThread {
+                title: "Draft",
+                cwd: "/tmp",
+                harness_instance: Some("opencode"),
+                harness_name: Some("OpenCode"),
+                mode: "ask-first",
+            },
+            10,
+        )
+        .unwrap();
+
+    let meta = store.thread_meta("t-zero").unwrap().unwrap();
+    assert_eq!(meta.harness_instance.as_deref(), Some("opencode"));
+    assert_eq!(meta.session_instance, None);
+    assert_eq!(meta.pending_move, None);
+
+    store
+        .set_thread_target_same_session(
+            "t-zero",
+            &SameSessionTarget {
+                harness_instance: Some("claude-code"),
+                harness_name: Some("Claude Code"),
+                model: Some("claude-sonnet-4"),
+                mode: Some("plan"),
+                effort: Some("high"),
+            },
+            11,
+        )
+        .unwrap();
+    let switched = store.thread_meta("t-zero").unwrap().unwrap();
+    assert_eq!(switched.harness_instance.as_deref(), Some("claude-code"));
+    assert_eq!(switched.session_instance, None);
+    assert_eq!(switched.pending_move, None);
+
+    let turn = store
+        .begin_turn_with_attachments("t-zero", None, "hello", None, TurnAttachments::default(), 12)
+        .unwrap();
+    assert_eq!(turn, 1);
+    let after_turn = store.thread_meta("t-zero").unwrap().unwrap();
+    assert_eq!(after_turn.session_instance.as_deref(), Some("claude-code"));
+    assert_eq!(after_turn.pending_move, None);
+
+    store
+        .create_discovered_thread_with_key(&NewDiscoveredThread {
+            id: "t-disc-ck",
+            title: "External",
+            cwd: "/tmp",
+            harness_instance: Some("claude-code"),
+            session_continuation_key: Some("claude:home:/home/p/.claude"),
+            harness_name: Some("Claude Code"),
+            harness_session_id: "ses-ext",
+            mode: "ask-first",
+            created: 13,
+            updated: 13,
+        })
+        .unwrap();
+    let disc = store.thread_meta("t-disc-ck").unwrap().unwrap();
+    assert_eq!(disc.session_instance.as_deref(), Some("claude-code"));
+    assert_eq!(
+        disc.session_continuation_key.as_deref(),
+        Some("claude:home:/home/p/.claude")
+    );
+}
+
+#[test]
+fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
+    use crowbar_protocol::lever::HarnessKind;
+
+    let store = store_in_temp("pending-move-lifecycle");
+    let turn = store
+        .begin_turn_with_attachments(
+            "t-pm",
+            Some(NewThread {
+                title: "Pending move",
+                cwd: "/tmp/proj",
+                harness_instance: Some("claude-code"),
+                harness_name: Some("Claude Code"),
+                mode: "accept-edits",
+            }),
+            "turn 1",
+            None,
+            TurnAttachments::default(),
+            10,
+        )
+        .unwrap();
+    store.set_thread_model("t-pm", "claude-opus-4", 11).unwrap();
+    store.set_thread_effort("t-pm", Some("high"), 11).unwrap();
+    store.set_harness_session_id("t-pm", "ses-a").unwrap();
+    store.finish_turn("t-pm", turn, &TurnState::Done, None, 12).unwrap();
+
+    store
+        .set_pending_move_target(
+            "t-pm",
+            &PendingMoveUpdate {
+                target_instance: "opencode",
+                target_harness_name: "OpenCode",
+                target_model: Some("openai/gpt-5"),
+                target_mode: "ask-first",
+                target_effort: None,
+                mode_tightened: true,
+                pre_move_harness_name: Some("Claude Code"),
+                pre_move_kind: Some(HarnessKind::ClaudeCode),
+                pre_move_accent: Some("#D97757"),
+                pre_move_model: Some("claude-opus-4"),
+                pre_move_mode: Some("accept-edits"),
+                pre_move_effort: Some("high"),
+            },
+            20,
+        )
+        .unwrap();
+
+    let meta_b = store.thread_meta("t-pm").unwrap().unwrap();
+    assert_eq!(meta_b.harness_instance.as_deref(), Some("opencode"));
+    assert_eq!(meta_b.session_instance.as_deref(), Some("claude-code"));
+    assert_eq!(meta_b.mode, "ask-first");
+    assert_eq!(meta_b.effort, None);
+    let snap_b = meta_b.pending_move.as_ref().expect("pending move snapshot");
+    assert_eq!(snap_b.from_instance, "claude-code");
+    assert_eq!(snap_b.harness_name.as_deref(), Some("Claude Code"));
+    assert_eq!(snap_b.kind, Some(HarnessKind::ClaudeCode));
+    assert_eq!(snap_b.accent.as_deref(), Some("#D97757"));
+    assert_eq!(snap_b.model.as_deref(), Some("claude-opus-4"));
+    assert_eq!(snap_b.mode.as_deref(), Some("accept-edits"));
+    assert_eq!(snap_b.effort.as_deref(), Some("high"));
+    assert!(snap_b.mode_tightened);
+
+    let wire = snap_b.to_wire(PendingMoveTarget {
+        instance: "opencode",
+        harness_name: "OpenCode",
+        kind: Some(HarnessKind::OpenCode),
+        accent: Some("#49D7E8"),
+        model: meta_b.model.as_deref(),
+        mode: &meta_b.mode,
+    });
+    assert_eq!(wire.from_instance, "claude-code");
+    assert_eq!(wire.to_instance, "opencode");
+    assert_eq!(wire.mode_changed_to.as_deref(), Some("ask-first"));
+    assert_eq!(wire.pre_pending_mode.as_deref(), Some("accept-edits"));
+
+    assert_eq!(
+        store
+            .thread_by_harness_session("claude-code", "ses-a")
+            .unwrap()
+            .map(|r| r.0),
+        Some("t-pm".to_string())
+    );
+    assert!(store.thread_by_harness_session("opencode", "ses-a").unwrap().is_none());
+
+    store
+        .set_pending_move_target(
+            "t-pm",
+            &PendingMoveUpdate {
+                target_instance: "work-acp",
+                target_harness_name: "Work ACP",
+                target_model: Some("acp-model"),
+                target_mode: "ask-first",
+                target_effort: Some("medium"),
+                mode_tightened: true,
+                pre_move_harness_name: Some("OpenCode"),
+                pre_move_kind: Some(HarnessKind::OpenCode),
+                pre_move_accent: Some("#49D7E8"),
+                pre_move_model: Some("openai/gpt-5"),
+                pre_move_mode: Some("ask-first"),
+                pre_move_effort: None,
+            },
+            30,
+        )
+        .unwrap();
+
+    let meta_c = store.thread_meta("t-pm").unwrap().unwrap();
+    assert_eq!(meta_c.harness_instance.as_deref(), Some("work-acp"));
+    assert_eq!(meta_c.session_instance.as_deref(), Some("claude-code"));
+    let snap_c = meta_c.pending_move.as_ref().expect("preserved snapshot");
+    assert_eq!(snap_c.harness_name.as_deref(), Some("Claude Code"));
+    assert_eq!(snap_c.kind, Some(HarnessKind::ClaudeCode));
+    assert_eq!(snap_c.model.as_deref(), Some("claude-opus-4"));
+    assert_eq!(snap_c.mode.as_deref(), Some("accept-edits"));
+    assert_eq!(snap_c.effort.as_deref(), Some("high"));
+
+    store.clear_pending_mode_tightened("t-pm").unwrap();
+    let meta_c2 = store.thread_meta("t-pm").unwrap().unwrap();
+    let snap_c2 = meta_c2.pending_move.as_ref().unwrap();
+    assert!(!snap_c2.mode_tightened);
+    assert_eq!(snap_c2.mode.as_deref(), Some("accept-edits"));
+
+    let restored_effort = snap_c2.effort.clone();
+    let restored_mode = store
+        .cancel_pending_move(
+            "t-pm",
+            "Claude Code",
+            Some("claude-opus-4"),
+            None,
+            restored_effort.as_deref(),
+            40,
+        )
+        .unwrap();
+    assert_eq!(restored_mode, "accept-edits");
+
+    let cancelled = store.thread_meta("t-pm").unwrap().unwrap();
+    assert_eq!(cancelled.harness_instance.as_deref(), Some("claude-code"));
+    assert_eq!(cancelled.session_instance.as_deref(), Some("claude-code"));
+    assert_eq!(cancelled.mode, "accept-edits");
+    assert_eq!(cancelled.effort.as_deref(), Some("high"));
+    assert_eq!(cancelled.pending_move, None);
+    assert!(store.thread_moves("t-pm").unwrap().is_empty());
+}
+
+#[test]
+fn atomic_commit_thread_move_handles_shared_non_shared_composed_handoff_and_failure() {
+    use crowbar_protocol::lever::HarnessKind;
+
+    let store = store_in_temp("commit-thread-move");
+    let turn1 = store
+        .begin_turn_with_attachments(
+            "t-cm",
+            Some(NewThread {
+                title: "Commit move",
+                cwd: "/tmp/a",
+                harness_instance: Some("claude-a"),
+                harness_name: Some("Claude A"),
+                mode: "ask-first",
+            }),
+            "hello",
+            None,
+            TurnAttachments::default(),
+            10,
+        )
+        .unwrap();
+    store
+        .set_harness_session_id_for_peers("t-cm", "ses-1", &["claude-a"], Some("claude:home:/shared"))
+        .unwrap();
+    store.finish_turn("t-cm", turn1, &TurnState::Done, None, 11).unwrap();
+
+    let turn2 = store
+        .begin_turn_with_attachments("t-cm", None, "second", None, TurnAttachments::default(), 20)
+        .unwrap();
+    let shared_mv = store
+        .commit_thread_move(
+            "t-cm",
+            &CommitThreadMove {
+                new_instance: "claude-b",
+                new_harness_name: "Claude B",
+                new_continuation_key: Some("claude:home:/shared"),
+                new_session_id: "ses-1",
+                retire_old_session: None,
+                handoff: None,
+                move_record: NewThreadMove {
+                    turn_number: turn2,
+                    from_instance: "claude-a",
+                    from_harness_name: "Claude A",
+                    from_kind: Some(HarnessKind::ClaudeCode),
+                    from_accent: Some("#D97757"),
+                    from_model: Some("claude-sonnet-4"),
+                    to_instance: "claude-b",
+                    to_harness_name: "Claude B",
+                    to_kind: Some(HarnessKind::ClaudeCode),
+                    to_accent: Some("#E89B73"),
+                    to_model: Some("claude-opus-4"),
+                    mode_changed_to: None,
+                    continued_session: true,
+                    failed: false,
+                    error: None,
+                },
+            },
+            21,
+        )
+        .unwrap();
+    assert!(shared_mv.continued_session);
+    assert!(!shared_mv.failed);
+    assert!(store.retired_sessions_for_thread("t-cm").unwrap().is_empty());
+    let meta_after_shared = store.thread_meta("t-cm").unwrap().unwrap();
+    assert_eq!(meta_after_shared.session_instance.as_deref(), Some("claude-b"));
+    assert_eq!(meta_after_shared.harness_session_id.as_deref(), Some("ses-1"));
+    assert!(!meta_after_shared.needs_handoff);
+    assert_eq!(meta_after_shared.handoff_kind, None);
+    store.finish_turn("t-cm", turn2, &TurnState::Done, None, 22).unwrap();
+
+    store
+        .move_thread_to_project("t-cm", "/tmp/b", true, Some("ses-1"), 25)
+        .unwrap();
+    let meta_after_proj = store.thread_meta("t-cm").unwrap().unwrap();
+    assert!(meta_after_proj.needs_handoff);
+    assert_eq!(meta_after_proj.handoff_kind, Some(HandoffKind::Project));
+
+    let turn3 = store
+        .begin_turn_with_attachments("t-cm", None, "third", None, TurnAttachments::default(), 30)
+        .unwrap();
+    let non_shared_mv = store
+        .commit_thread_move(
+            "t-cm",
+            &CommitThreadMove {
+                new_instance: "opencode",
+                new_harness_name: "OpenCode",
+                new_continuation_key: Some("opencode:db:/tmp/oc.db"),
+                new_session_id: "ses-oc-3",
+                retire_old_session: Some(RetiredSession {
+                    instance_id: "claude-b",
+                    session_id: "ses-1",
+                    continuation_key: Some("claude:home:/shared"),
+                }),
+                handoff: Some((HandoffKind::Harness, Some("Claude B"))),
+                move_record: NewThreadMove {
+                    turn_number: turn3,
+                    from_instance: "claude-b",
+                    from_harness_name: "Claude B",
+                    from_kind: Some(HarnessKind::ClaudeCode),
+                    from_accent: Some("#E89B73"),
+                    from_model: Some("claude-opus-4"),
+                    to_instance: "opencode",
+                    to_harness_name: "OpenCode",
+                    to_kind: Some(HarnessKind::OpenCode),
+                    to_accent: Some("#49D7E8"),
+                    to_model: Some("openai/gpt-5"),
+                    mode_changed_to: Some("ask-first"),
+                    continued_session: false,
+                    failed: false,
+                    error: None,
+                },
+            },
+            31,
+        )
+        .unwrap();
+    assert!(!non_shared_mv.continued_session);
+    assert_eq!(non_shared_mv.to_wire().mode_changed_to.as_deref(), Some("ask-first"));
+
+    let meta_after_non_shared = store.thread_meta("t-cm").unwrap().unwrap();
+    assert_eq!(meta_after_non_shared.session_instance.as_deref(), Some("opencode"));
+    assert_eq!(
+        meta_after_non_shared.session_continuation_key.as_deref(),
+        Some("opencode:db:/tmp/oc.db")
+    );
+    assert!(meta_after_non_shared.needs_handoff);
+    assert_eq!(meta_after_non_shared.handoff_kind, Some(HandoffKind::ProjectAndHarness));
+    assert_eq!(meta_after_non_shared.handoff_from_harness.as_deref(), Some("Claude B"));
+
+    let failed = store
+        .mark_thread_move_failed("t-cm", turn3, "handoff refused")
+        .unwrap()
+        .expect("updated move row");
+    assert!(failed.failed);
+    assert_eq!(failed.error.as_deref(), Some("handoff refused"));
+    assert_eq!(failed.id, non_shared_mv.id);
+
+    let rec = store.get_thread("t-cm").unwrap().unwrap();
+    assert_eq!(rec.moves.len(), 2);
+    assert_eq!(rec.moves[0].turn, turn2);
+    assert_eq!(rec.moves[1].turn, turn3);
+    assert!(rec.moves[1].failed);
+
+    store.clear_handoff_needed("t-cm").unwrap();
+    let cleared = store.thread_meta("t-cm").unwrap().unwrap();
+    assert!(!cleared.needs_handoff);
+    assert_eq!(cleared.handoff_kind, None);
+    assert_eq!(cleared.handoff_from_harness, None);
+
+    store
+        .mark_handoff_needed("t-cm", HandoffKind::Harness, Some("OpenCode"))
+        .unwrap();
+    store.mark_handoff_needed("t-cm", HandoffKind::Project, None).unwrap();
+    let composed = store.thread_meta("t-cm").unwrap().unwrap();
+    assert_eq!(composed.handoff_kind, Some(HandoffKind::ProjectAndHarness));
+    assert_eq!(composed.handoff_from_harness.as_deref(), Some("OpenCode"));
+
+    store
+        .conn
+        .execute_batch("CREATE TRIGGER abort_mv BEFORE INSERT ON thread_moves BEGIN SELECT RAISE(ABORT, 'boom'); END;")
+        .unwrap();
+    let turn4 = store
+        .begin_turn_with_attachments("t-cm", None, "fourth", None, TurnAttachments::default(), 40)
+        .unwrap();
+    let err = store.commit_thread_move(
+        "t-cm",
+        &CommitThreadMove {
+            new_instance: "work-acp",
+            new_harness_name: "Work ACP",
+            new_continuation_key: Some("acp:instance:work-acp"),
+            new_session_id: "ses-acp-4",
+            retire_old_session: Some(RetiredSession {
+                instance_id: "opencode",
+                session_id: "ses-oc-3",
+                continuation_key: Some("opencode:db:/tmp/oc.db"),
+            }),
+            handoff: Some((HandoffKind::Harness, Some("OpenCode"))),
+            move_record: NewThreadMove {
+                turn_number: turn4,
+                from_instance: "opencode",
+                from_harness_name: "OpenCode",
+                from_kind: Some(HarnessKind::OpenCode),
+                from_accent: Some("#49D7E8"),
+                from_model: None,
+                to_instance: "work-acp",
+                to_harness_name: "Work ACP",
+                to_kind: Some(HarnessKind::Acp),
+                to_accent: None,
+                to_model: None,
+                mode_changed_to: None,
+                continued_session: false,
+                failed: false,
+                error: None,
+            },
+        },
+        41,
+    );
+    assert!(err.is_err());
+    store.conn.execute_batch("DROP TRIGGER abort_mv").unwrap();
+    let rolled_back = store.thread_meta("t-cm").unwrap().unwrap();
+    assert_eq!(rolled_back.session_instance.as_deref(), Some("opencode"));
+    assert_eq!(rolled_back.harness_session_id.as_deref(), Some("ses-oc-3"));
+}
+
+#[test]
+fn peer_group_discovery_and_ignored_sessions_survive_source_instance_removal() {
+    let store = store_in_temp("peer-group-discovery");
+    let shared_ck = "claude:home:/home/p/.claude";
+
+    let t1 = store
+        .begin_turn_with_attachments(
+            "t-a1",
+            Some(NewThread {
+                title: "Peer thread",
+                cwd: "/tmp",
+                harness_instance: Some("claude-a"),
+                harness_name: Some("Claude A"),
+                mode: "ask-first",
+            }),
+            "hi",
+            None,
+            TurnAttachments::default(),
+            10,
+        )
+        .unwrap();
+    store
+        .set_harness_session_id_for_peers("t-a1", "ses-live", &["claude-a", "claude-a2"], Some(shared_ck))
+        .unwrap();
+    store
+        .upsert_subagent(
+            &SubagentPatch {
+                thread_id: "t-a1",
+                turn_number: t1,
+                harness_session_id: "ses-sub-a",
+                title: Some("Sub A"),
+                state: Some(SubagentState::Done),
+                error: None,
+            },
+            11,
+        )
+        .unwrap();
+    store
+        .ignore_session_with_key("claude-a", "ses-ret-a", "moved", Some("t-a1"), Some(shared_ck), 12)
+        .unwrap();
+    store
+        .remember_quiet_session("claude-a", "ses-quiet-a", "2026-01-01T00:00:00Z")
+        .unwrap();
+    store
+        .remember_quiet_session("claude-a2", "ses-quiet-a", "2026-02-01T00:00:00Z")
+        .unwrap();
+
+    let (owned, ignored) = store
+        .known_harness_sessions_for_peers(&["claude-a2"], shared_ck)
+        .unwrap();
+    assert!(owned.contains("ses-live"));
+    assert!(ignored.contains("ses-ret-a"));
+    assert!(ignored.contains("ses-sub-a"));
+
+    let found = store
+        .thread_by_harness_session_for_peers(&["claude-a2"], shared_ck, "ses-live")
+        .unwrap();
+    assert_eq!(found.map(|r| r.0), Some("t-a1".to_string()));
+
+    let quiet = store
+        .quiet_sessions_for_peers(&["claude-a", "claude-a2"], shared_ck)
+        .unwrap();
+    assert_eq!(
+        quiet.get("ses-quiet-a").map(String::as_str),
+        Some("2026-02-01T00:00:00Z")
+    );
+
+    let t2 = store
+        .begin_turn_with_attachments("t-a1", None, "move away", None, TurnAttachments::default(), 20)
+        .unwrap();
+    store
+        .commit_thread_move(
+            "t-a1",
+            &CommitThreadMove {
+                new_instance: "opencode",
+                new_harness_name: "OpenCode",
+                new_continuation_key: Some("opencode:db:/tmp/oc.db"),
+                new_session_id: "ses-oc",
+                retire_old_session: Some(RetiredSession {
+                    instance_id: "claude-a",
+                    session_id: "ses-live",
+                    continuation_key: Some(shared_ck),
+                }),
+                handoff: Some((HandoffKind::Harness, Some("Claude A"))),
+                move_record: NewThreadMove {
+                    turn_number: t2,
+                    from_instance: "claude-a",
+                    from_harness_name: "Claude A",
+                    from_kind: None,
+                    from_accent: None,
+                    from_model: None,
+                    to_instance: "opencode",
+                    to_harness_name: "OpenCode",
+                    to_kind: None,
+                    to_accent: None,
+                    to_model: None,
+                    mode_changed_to: None,
+                    continued_session: false,
+                    failed: false,
+                    error: None,
+                },
+            },
+            21,
+        )
+        .unwrap();
+
+    let (owned_a2, ignored_a2) = store
+        .known_harness_sessions_for_peers(&["claude-a2"], shared_ck)
+        .unwrap();
+    assert!(!owned_a2.contains("ses-live"));
+    assert!(ignored_a2.contains("ses-live"));
+    assert!(ignored_a2.contains("ses-sub-a"));
+    assert!(ignored_a2.contains("ses-ret-a"));
+
+    let (_, ignored_oc) = store
+        .known_harness_sessions_for_peers(&["opencode"], "opencode:db:/tmp/oc.db")
+        .unwrap();
+    assert!(!ignored_oc.contains("ses-sub-a"));
+}
+
+#[test]
+fn retired_sessions_span_multiple_instances_and_exclude_live_sibling_ownership() {
+    let store = store_in_temp("multi-instance-retired");
+    let ck_a = "claude:home:/shared-a";
+    let ck_b = "opencode:db:/shared-b";
+    let ck_c = "acp:instance:inst-c";
+
+    let t1 = store
+        .begin_turn_with_attachments(
+            "t-multi",
+            Some(NewThread {
+                title: "Multi move",
+                cwd: "/tmp",
+                harness_instance: Some("inst-a"),
+                harness_name: Some("Inst A"),
+                mode: "ask-first",
+            }),
+            "m1",
+            None,
+            TurnAttachments::default(),
+            10,
+        )
+        .unwrap();
+    store
+        .set_harness_session_id_for_peers("t-multi", "ses-a", &["inst-a"], Some(ck_a))
+        .unwrap();
+    store.finish_turn("t-multi", t1, &TurnState::Done, None, 11).unwrap();
+
+    let t2 = store
+        .begin_turn_with_attachments("t-multi", None, "m2", None, TurnAttachments::default(), 20)
+        .unwrap();
+    store
+        .commit_thread_move(
+            "t-multi",
+            &CommitThreadMove {
+                new_instance: "inst-b",
+                new_harness_name: "Inst B",
+                new_continuation_key: Some(ck_b),
+                new_session_id: "ses-b",
+                retire_old_session: Some(RetiredSession {
+                    instance_id: "inst-a",
+                    session_id: "ses-a",
+                    continuation_key: Some(ck_a),
+                }),
+                handoff: Some((HandoffKind::Harness, Some("Inst A"))),
+                move_record: NewThreadMove {
+                    turn_number: t2,
+                    from_instance: "inst-a",
+                    from_harness_name: "Inst A",
+                    from_kind: None,
+                    from_accent: None,
+                    from_model: None,
+                    to_instance: "inst-b",
+                    to_harness_name: "Inst B",
+                    to_kind: None,
+                    to_accent: None,
+                    to_model: None,
+                    mode_changed_to: None,
+                    continued_session: false,
+                    failed: false,
+                    error: None,
+                },
+            },
+            21,
+        )
+        .unwrap();
+    store.finish_turn("t-multi", t2, &TurnState::Done, None, 22).unwrap();
+
+    let t3 = store
+        .begin_turn_with_attachments("t-multi", None, "m3", None, TurnAttachments::default(), 30)
+        .unwrap();
+    store
+        .commit_thread_move(
+            "t-multi",
+            &CommitThreadMove {
+                new_instance: "inst-c",
+                new_harness_name: "Inst C",
+                new_continuation_key: Some(ck_c),
+                new_session_id: "ses-c",
+                retire_old_session: Some(RetiredSession {
+                    instance_id: "inst-b",
+                    session_id: "ses-b",
+                    continuation_key: Some(ck_b),
+                }),
+                handoff: Some((HandoffKind::Harness, Some("Inst B"))),
+                move_record: NewThreadMove {
+                    turn_number: t3,
+                    from_instance: "inst-b",
+                    from_harness_name: "Inst B",
+                    from_kind: None,
+                    from_accent: None,
+                    from_model: None,
+                    to_instance: "inst-c",
+                    to_harness_name: "Inst C",
+                    to_kind: None,
+                    to_accent: None,
+                    to_model: None,
+                    mode_changed_to: None,
+                    continued_session: false,
+                    failed: false,
+                    error: None,
+                },
+            },
+            31,
+        )
+        .unwrap();
+
+    assert_eq!(
+        store.retired_sessions_for_thread("t-multi").unwrap(),
+        vec![
+            ("inst-a".to_string(), "ses-a".to_string()),
+            ("inst-b".to_string(), "ses-b".to_string()),
+        ]
+    );
+
+    store
+        .begin_turn_with_attachments(
+            "t-unrelated",
+            Some(NewThread {
+                title: "Unrelated",
+                cwd: "/tmp",
+                harness_instance: Some("inst-d"),
+                harness_name: Some("Inst D"),
+                mode: "ask-first",
+            }),
+            "u1",
+            None,
+            TurnAttachments::default(),
+            32,
+        )
+        .unwrap();
+    store
+        .set_harness_session_id_for_peers("t-unrelated", "ses-a", &["inst-d"], Some("acp:instance:inst-d"))
+        .unwrap();
+    assert_eq!(
+        store.retired_sessions_for_thread("t-multi").unwrap(),
+        vec![
+            ("inst-a".to_string(), "ses-a".to_string()),
+            ("inst-b".to_string(), "ses-b".to_string()),
+        ]
+    );
+
+    store
+        .begin_turn_with_attachments(
+            "t-sibling",
+            Some(NewThread {
+                title: "Sibling",
+                cwd: "/tmp",
+                harness_instance: Some("inst-a2"),
+                harness_name: Some("Inst A2"),
+                mode: "ask-first",
+            }),
+            "s1",
+            None,
+            TurnAttachments::default(),
+            35,
+        )
+        .unwrap();
+    store
+        .set_harness_session_id_for_peers("t-sibling", "ses-a", &["inst-a2"], Some(ck_a))
+        .unwrap();
+    assert_eq!(
+        store.retired_sessions_for_thread("t-multi").unwrap(),
+        vec![("inst-b".to_string(), "ses-b".to_string())]
+    );
+
+    store
+        .mark_session_deleted_for_instance("t-multi", "inst-b", "ses-b", Some(ck_b), 40)
+        .unwrap();
+    assert!(store.retired_sessions_for_thread("t-multi").unwrap().is_empty());
+    assert_eq!(
+        store
+            .thread_meta("t-multi")
+            .unwrap()
+            .unwrap()
+            .harness_session_id
+            .as_deref(),
+        Some("ses-c")
+    );
+}
+
+#[test]
+fn list_threads_page_filters_archived_and_paginates() {
+    let store = store_in_temp("list-threads-page");
+    for (idx, (id, ts, archived)) in [
+        ("t-1", 10, false),
+        ("t-2", 20, true),
+        ("t-3", 30, false),
+        ("t-4", 40, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        store
+            .begin_turn(
+                id,
+                Some(NewThread {
+                    title: &format!("Thread {idx}"),
+                    cwd: "/tmp",
+                    harness_instance: Some("opencode"),
+                    harness_name: Some("OpenCode"),
+                    mode: "ask-first",
+                }),
+                "hi",
+                None,
+                None,
+                ts,
+            )
+            .unwrap();
+        if archived {
+            store.archive_thread(id, true).unwrap();
+        }
+    }
+
+    let (page1, total_active) = store.list_threads_page(false, 0, 2).unwrap();
+    assert_eq!(total_active, 3);
+    assert_eq!(
+        page1.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        vec!["t-4", "t-3"]
+    );
+
+    let (page2, _) = store.list_threads_page(false, 2, 2).unwrap();
+    assert_eq!(page2.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["t-1"]);
+
+    let (all_page, total_all) = store.list_threads_page(true, 0, 10).unwrap();
+    assert_eq!(total_all, 4);
+    assert_eq!(
+        all_page.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        vec!["t-4", "t-3", "t-2", "t-1"]
     );
 }

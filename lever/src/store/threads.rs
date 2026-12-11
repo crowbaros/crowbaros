@@ -5,9 +5,73 @@ use super::records::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
-use crowbar_protocol::lever::{ActState, SubagentState, ThreadState, TurnOrigin, TurnState};
-use rusqlite::{OptionalExtension, params};
+use crowbar_protocol::lever::{ActState, HarnessKind, SubagentState, ThreadState, TurnOrigin, TurnState};
+use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+
+struct SnapshotColumns {
+    harness_name: Option<String>,
+    kind: Option<String>,
+    accent: Option<String>,
+    model: Option<String>,
+    mode: Option<String>,
+    effort: Option<String>,
+    mode_tightened: bool,
+}
+
+fn build_pending_move(
+    session_instance: Option<&str>,
+    harness_instance: Option<&str>,
+    cols: SnapshotColumns,
+) -> Option<PendingMoveSnapshot> {
+    let from = session_instance?;
+    let to = harness_instance?;
+    if from == to {
+        return None;
+    }
+    Some(PendingMoveSnapshot {
+        from_instance: from.to_string(),
+        harness_name: cols.harness_name,
+        kind: cols.kind.as_deref().and_then(HarnessKind::from_word),
+        accent: cols.accent,
+        model: cols.model,
+        mode: cols.mode,
+        effort: cols.effort,
+        mode_tightened: cols.mode_tightened,
+    })
+}
+
+fn placeholders(start_idx: usize, count: usize) -> String {
+    (0..count)
+        .map(|i| format!("?{}", start_idx + i))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn row_to_thread_move(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadMoveRecord> {
+    let from_kind: Option<String> = r.get(4)?;
+    let to_kind: Option<String> = r.get(9)?;
+    Ok(ThreadMoveRecord {
+        id: r.get(0)?,
+        turn: r.get::<_, i64>(1)? as u64,
+        from_instance: r.get(2)?,
+        from_harness_name: r.get(3)?,
+        from_kind: from_kind.as_deref().and_then(HarnessKind::from_word),
+        from_accent: r.get(5)?,
+        from_model: r.get(6)?,
+        to_instance: r.get(7)?,
+        to_harness_name: r.get(8)?,
+        to_kind: to_kind.as_deref().and_then(HarnessKind::from_word),
+        to_accent: r.get(10)?,
+        to_model: r.get(11)?,
+        mode_changed_to: r.get(12)?,
+        continued_session: r.get::<_, i64>(13)? != 0,
+        failed: r.get::<_, i64>(14)? != 0,
+        error: r.get(15)?,
+        created_at: r.get(16)?,
+    })
+}
 
 /// Where a place in an answer falls in the answer as kept, with its images
 /// taken out: as far in as what came before the place comes to once kept.
@@ -29,64 +93,63 @@ fn place_in_kept(answer: &str, kept: &str, at: u64) -> u64 {
 }
 
 impl Store {
-    fn thread_instance_scope(&self, thread_id: &str) -> Result<String, String> {
-        let inst: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT COALESCE(harness_instance, ?2) FROM threads WHERE id = ?1",
-                params![thread_id, OPENCODE_INSTANCE_ID],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| format!("could not read thread harness instance: {e}"))?;
-        Ok(inst.unwrap_or_else(|| OPENCODE_INSTANCE_ID.to_string()))
-    }
-
     pub fn thread_meta(&self, thread_id: &str) -> Result<Option<ThreadMeta>, String> {
-        type Row = (
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            bool,
-            bool,
-        );
-        let row: Option<Row> = self
+        struct MetaRow {
+            cwd: String,
+            harness_instance: Option<String>,
+            session_instance: Option<String>,
+            session_continuation_key: Option<String>,
+            harness_name: Option<String>,
+            harness_session_id: Option<String>,
+            model: Option<String>,
+            mode: Option<String>,
+            effort: Option<String>,
+            needs_history: bool,
+            needs_handoff: bool,
+            handoff_kind: Option<String>,
+            handoff_from_harness: Option<String>,
+            snapshot: SnapshotColumns,
+        }
+        let row: Option<MetaRow> = self
             .conn
             .query_row(
-                "SELECT cwd, harness_instance, harness_name, harness_session_id, model, mode, effort, needs_history, needs_handoff FROM threads WHERE id = ?1",
+                "SELECT cwd, harness_instance, session_instance, session_continuation_key, \
+                        harness_name, harness_session_id, model, mode, effort, \
+                        needs_history, needs_handoff, handoff_kind, handoff_from_harness, \
+                        pre_move_harness_name, pre_move_kind, pre_move_accent, \
+                        pre_move_model, pre_move_mode, pre_move_effort, pending_mode_tightened \
+                 FROM threads WHERE id = ?1",
                 params![thread_id],
                 |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                        r.get(7)?,
-                        r.get(8)?,
-                    ))
+                    Ok(MetaRow {
+                        cwd: r.get(0)?,
+                        harness_instance: r.get(1)?,
+                        session_instance: r.get(2)?,
+                        session_continuation_key: r.get(3)?,
+                        harness_name: r.get(4)?,
+                        harness_session_id: r.get(5)?,
+                        model: r.get(6)?,
+                        mode: r.get(7)?,
+                        effort: r.get(8)?,
+                        needs_history: r.get(9)?,
+                        needs_handoff: r.get(10)?,
+                        handoff_kind: r.get(11)?,
+                        handoff_from_harness: r.get(12)?,
+                        snapshot: SnapshotColumns {
+                            harness_name: r.get(13)?,
+                            kind: r.get(14)?,
+                            accent: r.get(15)?,
+                            model: r.get(16)?,
+                            mode: r.get(17)?,
+                            effort: r.get(18)?,
+                            mode_tightened: r.get::<_, i64>(19)? != 0,
+                        },
+                    })
                 },
             )
             .optional()
             .map_err(|e| format!("could not query thread: {e}"))?;
-        let Some((
-            cwd,
-            harness_instance,
-            harness_name,
-            harness_session_id,
-            model,
-            mode,
-            effort,
-            needs_history,
-            needs_handoff,
-        )) = row
-        else {
+        let Some(row) = row else {
             return Ok(None);
         };
         let latest_turn: Option<u64> = self
@@ -111,18 +174,28 @@ impl Store {
             .optional()
             .map_err(|e| format!("could not query working turn: {e}"))?
             .map(|n| n as u64);
+        let pending_move = build_pending_move(
+            row.session_instance.as_deref(),
+            row.harness_instance.as_deref(),
+            row.snapshot,
+        );
         Ok(Some(ThreadMeta {
-            cwd,
-            harness_instance,
-            harness_name,
-            harness_session_id,
-            model,
-            effort,
-            mode: mode.unwrap_or_else(|| STARTING_MODE.to_string()),
+            cwd: row.cwd,
+            harness_instance: row.harness_instance,
+            session_instance: row.session_instance,
+            session_continuation_key: row.session_continuation_key,
+            harness_name: row.harness_name,
+            harness_session_id: row.harness_session_id,
+            model: row.model,
+            effort: row.effort,
+            mode: row.mode.unwrap_or_else(|| STARTING_MODE.to_string()),
             latest_turn,
             working_turn,
-            needs_history,
-            needs_handoff,
+            needs_history: row.needs_history,
+            needs_handoff: row.needs_handoff,
+            handoff_kind: HandoffKind::from_column(row.handoff_kind.as_deref()),
+            handoff_from_harness: row.handoff_from_harness,
+            pending_move,
         }))
     }
 
@@ -140,21 +213,46 @@ impl Store {
         now: i64,
     ) -> Result<(), String> {
         self.all_or_none("move thread to project", || {
-            let instance_id = self.thread_instance_scope(thread_id)?;
+            let (instance_id, continuation_key) = self.thread_session_scope(thread_id)?;
+            let existing: Option<(bool, Option<String>, Option<String>)> = self
+                .conn
+                .query_row(
+                    "SELECT needs_handoff, handoff_kind, handoff_from_harness FROM threads WHERE id = ?1",
+                    params![thread_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| format!("could not read thread handoff state: {e}"))?;
+            let (next_kind, next_from) = if needs_handoff {
+                let (cur_needs, cur_kind, cur_from) = existing.unwrap_or((false, None, None));
+                let kind = if cur_needs {
+                    HandoffKind::from_column(cur_kind.as_deref())
+                        .unwrap_or(HandoffKind::Project)
+                        .combine(HandoffKind::Project)
+                } else {
+                    HandoffKind::Project
+                };
+                (Some(kind.as_str()), if cur_needs { cur_from } else { None })
+            } else {
+                (None, None)
+            };
             self.conn
                 .execute(
-                    "UPDATE threads SET cwd = ?1, harness_session_id = NULL, needs_handoff = ?2, updated_at = ?3 \
-                     WHERE id = ?4",
-                    params![new_cwd, needs_handoff, now, thread_id],
+                    "UPDATE threads SET cwd = ?1, harness_session_id = NULL, needs_handoff = ?2, \
+                     handoff_kind = ?3, handoff_from_harness = ?4, updated_at = ?5 WHERE id = ?6",
+                    params![new_cwd, needs_handoff, next_kind, next_from, now, thread_id],
                 )
                 .map_err(|e| format!("could not update thread project folder: {e}"))?;
             if let Some(sid) = old_session_id.filter(|s| !s.is_empty()) {
                 self.conn
                     .execute(
-                        "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id) \
-                         VALUES (?1, ?2, 'moved', ?3, ?4) \
-                         ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET reason = excluded.reason, thread_id = excluded.thread_id",
-                        params![instance_id, sid, now, thread_id],
+                        "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id, continuation_key) \
+                         VALUES (?1, ?2, 'moved', ?3, ?4, ?5) \
+                         ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET \
+                             reason = excluded.reason, \
+                             thread_id = excluded.thread_id, \
+                             continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
+                        params![instance_id, sid, now, thread_id, continuation_key],
                     )
                     .map_err(|e| format!("could not record moved session: {e}"))?;
                 self.forget_quiet_session(&instance_id, sid)?;
@@ -163,106 +261,806 @@ impl Store {
         })
     }
 
-    /// Returns harness session IDs previously retired by `thread_id` (e.g.
-    /// before moving to a project folder) so deleting the thread also asks the
-    /// harness to delete those transcripts. Excludes any session ID currently
-    /// owned by a live thread in the same harness instance.
-    pub fn retired_sessions_for_thread(&self, thread_id: &str) -> Result<Vec<String>, String> {
-        let instance_id = self.thread_instance_scope(thread_id)?;
+    /// Returns `(harness_instance, harness_session_id)` pairs previously retired
+    /// by `thread_id` across all prior instances so deleting the thread asks
+    /// each harness to delete those transcripts. Excludes any session currently
+    /// owned by a live thread in the same instance or `continuation_key`.
+    pub fn retired_sessions_for_thread(&self, thread_id: &str) -> Result<Vec<(String, String)>, String> {
+        Ok(self
+            .retired_sessions_with_keys_for_thread(thread_id)?
+            .into_iter()
+            .map(|(inst, sid, _)| (inst, sid))
+            .collect())
+    }
+
+    /// Returns `(harness_instance, harness_session_id, continuation_key)` tuples
+    /// previously retired by `thread_id` across all prior instances, excluding
+    /// any session currently owned by a live thread in the same instance or
+    /// `continuation_key`.
+    pub fn retired_sessions_with_keys_for_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<(String, String, Option<String>)>, String> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT harness_session_id FROM ignored_sessions \
-                 WHERE thread_id = ?1 AND harness_instance = ?2 AND harness_session_id <> '' \
-                 AND harness_session_id NOT IN ( \
-                     SELECT harness_session_id FROM threads \
-                     WHERE COALESCE(harness_instance, ?3) = ?2 \
-                       AND harness_session_id IS NOT NULL AND harness_session_id <> '' \
-                 ) \
-                 ORDER BY created_at ASC",
+                "SELECT i.harness_instance, i.harness_session_id, i.continuation_key \
+                 FROM ignored_sessions i \
+                 WHERE i.thread_id = ?1 AND i.harness_session_id <> '' \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM threads t \
+                       WHERE t.harness_session_id = i.harness_session_id \
+                         AND t.harness_session_id IS NOT NULL \
+                         AND t.harness_session_id <> '' \
+                         AND ( \
+                             COALESCE(t.session_instance, t.harness_instance, ?2) = i.harness_instance \
+                             OR ( \
+                                 i.continuation_key IS NOT NULL \
+                                 AND i.continuation_key <> '' \
+                                 AND t.session_continuation_key = i.continuation_key \
+                             ) \
+                         ) \
+                   ) \
+                 ORDER BY i.created_at ASC, i.rowid ASC",
             )
             .map_err(|e| format!("could not prepare retired sessions query: {e}"))?;
         let rows = stmt
-            .query_map(params![thread_id, instance_id, OPENCODE_INSTANCE_ID], |r| {
-                r.get::<_, String>(0)
+            .query_map(params![thread_id, OPENCODE_INSTANCE_ID], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
             })
             .map_err(|e| format!("could not query retired sessions: {e}"))?;
         rows.collect::<Result<_, _>>()
             .map_err(|e| format!("could not read retired sessions: {e}"))
     }
 
-    /// Persists that `session_id` has been deleted on the harness for
+    /// Persists that `session_id` has been deleted on `instance_id` for
     /// `thread_id` so a partial failure on a later session never retries an
     /// already-deleted session.
-    pub fn mark_session_deleted(&self, thread_id: &str, session_id: &str, now: i64) -> Result<(), String> {
+    pub fn mark_session_deleted_for_instance(
+        &self,
+        thread_id: &str,
+        instance_id: &str,
+        session_id: &str,
+        continuation_key: Option<&str>,
+        now: i64,
+    ) -> Result<(), String> {
         if session_id.is_empty() {
             return Ok(());
         }
         self.all_or_none("mark deleted session", || {
-            let instance_id = self.thread_instance_scope(thread_id)?;
             self.conn
                 .execute(
-                    "UPDATE threads SET harness_session_id = NULL WHERE id = ?1 AND harness_session_id = ?2",
-                    params![thread_id, session_id],
+                    "UPDATE threads SET harness_session_id = NULL \
+                     WHERE id = ?1 AND harness_session_id = ?2 \
+                       AND COALESCE(session_instance, harness_instance, ?3) = ?4",
+                    params![thread_id, session_id, OPENCODE_INSTANCE_ID, instance_id],
                 )
                 .map_err(|e| format!("could not clear deleted session id: {e}"))?;
             self.conn
                 .execute(
-                    "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id) \
-                     VALUES (?1, ?2, 'deleted', ?3, NULL) \
-                     ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET reason = 'deleted', thread_id = NULL",
-                    params![instance_id, session_id, now],
+                    "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id, continuation_key) \
+                     VALUES (?1, ?2, 'deleted', ?3, NULL, ?4) \
+                     ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET \
+                         reason = 'deleted', \
+                         thread_id = NULL, \
+                         continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
+                    params![instance_id, session_id, now, continuation_key],
                 )
                 .map_err(|e| format!("could not record deleted session: {e}"))?;
-            self.forget_quiet_session(&instance_id, session_id)?;
+            self.forget_quiet_session(instance_id, session_id)?;
             Ok(())
         })
     }
 
-    /// Clears the pending history-handoff flag once a fresh session has
-    /// received the thread's prior turns.
+    /// Persists that `session_id` has been deleted on the thread's current
+    /// session instance.
+    pub fn mark_session_deleted(&self, thread_id: &str, session_id: &str, now: i64) -> Result<(), String> {
+        if session_id.is_empty() {
+            return Ok(());
+        }
+        let (instance_id, continuation_key) = self.thread_session_scope(thread_id)?;
+        self.mark_session_deleted_for_instance(thread_id, &instance_id, session_id, continuation_key.as_deref(), now)
+    }
+
+    /// Marks that a thread's next fresh session requires a `<thread-history>`
+    /// handoff, composing `Project` and `Harness` into `ProjectAndHarness`.
+    pub fn mark_handoff_needed(
+        &self,
+        thread_id: &str,
+        kind: HandoffKind,
+        from_harness: Option<&str>,
+    ) -> Result<(), String> {
+        self.all_or_none("mark thread handoff needed", || {
+            let existing: Option<(bool, Option<String>, Option<String>)> = self
+                .conn
+                .query_row(
+                    "SELECT needs_handoff, handoff_kind, handoff_from_harness FROM threads WHERE id = ?1",
+                    params![thread_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| format!("could not read thread handoff state: {e}"))?;
+            let Some((cur_needs, cur_kind, cur_from)) = existing else {
+                return Err(format!("there is no thread {thread_id}"));
+            };
+            let next_kind = if cur_needs {
+                HandoffKind::from_column(cur_kind.as_deref())
+                    .unwrap_or(HandoffKind::Project)
+                    .combine(kind)
+            } else {
+                kind
+            };
+            let next_from = from_harness.map(str::to_string).or(cur_from);
+            self.conn
+                .execute(
+                    "UPDATE threads SET needs_handoff = 1, handoff_kind = ?1, handoff_from_harness = ?2 WHERE id = ?3",
+                    params![next_kind.as_str(), next_from, thread_id],
+                )
+                .map_err(|e| format!("could not mark thread handoff needed: {e}"))?;
+            Ok(())
+        })
+    }
+
+    /// Clears the pending history-handoff flag and metadata once a fresh
+    /// session has received the thread's prior turns.
     pub fn clear_needs_handoff(&self, thread_id: &str) -> Result<(), String> {
         self.conn
-            .execute("UPDATE threads SET needs_handoff = 0 WHERE id = ?1", params![thread_id])
+            .execute(
+                "UPDATE threads SET needs_handoff = 0, handoff_kind = NULL, handoff_from_harness = NULL WHERE id = ?1",
+                params![thread_id],
+            )
             .map_err(|e| format!("could not clear thread handoff flag: {e}"))?;
         Ok(())
+    }
+
+    /// Clears the pending history-handoff flag and metadata.
+    pub fn clear_handoff_needed(&self, thread_id: &str) -> Result<(), String> {
+        self.clear_needs_handoff(thread_id)
+    }
+
+    /// Updates the persisted continuation key of a thread's owning session.
+    pub fn set_thread_session_continuation_key(
+        &self,
+        thread_id: &str,
+        continuation_key: Option<&str>,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads SET session_continuation_key = ?1 WHERE id = ?2",
+                params![continuation_key, thread_id],
+            )
+            .map_err(|e| format!("could not update thread session continuation key: {e}"))?;
+        Ok(())
+    }
+
+    /// Enters or retargets an uncommitted cross-harness move. Preserves the
+    /// original `pre_move_*` snapshot across `A -> B -> C` retargets.
+    pub fn set_pending_move_target(
+        &self,
+        thread_id: &str,
+        update: &PendingMoveUpdate<'_>,
+        now: i64,
+    ) -> Result<(), String> {
+        self.all_or_none("set pending move target", || {
+            let row: Option<(Option<String>, Option<String>)> = self
+                .conn
+                .query_row(
+                    "SELECT harness_instance, session_instance FROM threads WHERE id = ?1",
+                    params![thread_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| format!("could not read thread instance state: {e}"))?;
+            let Some((cur_harness, cur_session)) = row else {
+                return Err(format!("there is no thread {thread_id}"));
+            };
+            let Some(session_inst) = cur_session else {
+                return Err(format!("thread {thread_id} has no session_instance for a pending move"));
+            };
+            if session_inst == update.target_instance {
+                return Err(format!(
+                    "thread {thread_id} target {} matches its session_instance",
+                    update.target_instance
+                ));
+            }
+            let already_pending = cur_harness.as_deref().is_some_and(|h| h != session_inst);
+            if already_pending {
+                self.conn
+                    .execute(
+                        "UPDATE threads \
+                         SET harness_instance = ?1, harness_name = ?2, model = ?3, mode = ?4, \
+                             effort = ?5, pending_mode_tightened = ?6, updated_at = ?7 \
+                         WHERE id = ?8",
+                        params![
+                            update.target_instance,
+                            update.target_harness_name,
+                            update.target_model,
+                            update.target_mode,
+                            update.target_effort,
+                            i64::from(update.mode_tightened),
+                            now,
+                            thread_id,
+                        ],
+                    )
+                    .map_err(|e| format!("could not retarget pending move: {e}"))?;
+            } else {
+                self.conn
+                    .execute(
+                        "UPDATE threads \
+                         SET harness_instance = ?1, harness_name = ?2, model = ?3, mode = ?4, \
+                             effort = ?5, pending_mode_tightened = ?6, \
+                             pre_move_harness_name = ?7, pre_move_kind = ?8, pre_move_accent = ?9, \
+                             pre_move_model = ?10, pre_move_mode = ?11, pre_move_effort = ?12, \
+                             updated_at = ?13 \
+                         WHERE id = ?14",
+                        params![
+                            update.target_instance,
+                            update.target_harness_name,
+                            update.target_model,
+                            update.target_mode,
+                            update.target_effort,
+                            i64::from(update.mode_tightened),
+                            update.pre_move_harness_name,
+                            update.pre_move_kind.map(HarnessKind::as_str),
+                            update.pre_move_accent,
+                            update.pre_move_model,
+                            update.pre_move_mode,
+                            update.pre_move_effort,
+                            now,
+                            thread_id,
+                        ],
+                    )
+                    .map_err(|e| format!("could not enter pending move: {e}"))?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Cancels an uncommitted cross-harness move by returning to
+    /// `session_instance`, applying `mode_override` when given (or restoring
+    /// `pre_move_mode` otherwise) and applying the reconciled `effort`, while
+    /// clearing all `pre_move_*` snapshot columns. Returns the resulting mode.
+    pub fn cancel_pending_move(
+        &self,
+        thread_id: &str,
+        harness_name: &str,
+        model: Option<&str>,
+        mode_override: Option<&str>,
+        effort: Option<&str>,
+        now: i64,
+    ) -> Result<String, String> {
+        self.all_or_none("cancel pending move", || {
+            let row: Option<(Option<String>, Option<String>, Option<String>)> = self
+                .conn
+                .query_row(
+                    "SELECT session_instance, mode, pre_move_mode FROM threads WHERE id = ?1",
+                    params![thread_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| format!("could not read pending move snapshot: {e}"))?;
+            let Some((session_instance, cur_mode, pre_move_mode)) = row else {
+                return Err(format!("there is no thread {thread_id}"));
+            };
+            let Some(session_inst) = session_instance else {
+                return Err(format!("thread {thread_id} has no session_instance to restore"));
+            };
+            let restored_mode = mode_override
+                .map(str::to_string)
+                .or(pre_move_mode)
+                .or(cur_mode)
+                .unwrap_or_else(|| STARTING_MODE.to_string());
+            self.conn
+                .execute(
+                    "UPDATE threads \
+                     SET harness_instance = ?1, harness_name = ?2, model = ?3, mode = ?4, effort = ?5, \
+                         pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
+                         pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
+                         pending_mode_tightened = 0, updated_at = ?6 \
+                     WHERE id = ?7",
+                    params![session_inst, harness_name, model, restored_mode, effort, now, thread_id,],
+                )
+                .map_err(|e| format!("could not cancel pending move: {e}"))?;
+            Ok(restored_mode)
+        })
+    }
+
+    /// Updates target harness/model/mode/effort on a thread without entering a
+    /// pending move (used for 0-turn threads and same-session updates).
+    pub fn set_thread_target_same_session(
+        &self,
+        thread_id: &str,
+        target: &SameSessionTarget<'_>,
+        now: i64,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads \
+                 SET harness_instance = COALESCE(?1, harness_instance), \
+                     harness_name = COALESCE(?2, harness_name), \
+                     model = ?3, \
+                     mode = COALESCE(?4, mode), \
+                     effort = ?5, \
+                     pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
+                     pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
+                     pending_mode_tightened = 0, \
+                     updated_at = ?6 \
+                 WHERE id = ?7",
+                params![
+                    target.harness_instance,
+                    target.harness_name,
+                    target.model,
+                    target.mode,
+                    target.effort,
+                    now,
+                    thread_id,
+                ],
+            )
+            .map_err(|e| format!("could not update thread target: {e}"))?;
+        Ok(())
+    }
+
+    /// Clears `pending_mode_tightened` while preserving `pre_move_mode` when
+    /// the person explicitly changes mode during a pending move.
+    pub fn clear_pending_mode_tightened(&self, thread_id: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads SET pending_mode_tightened = 0 WHERE id = ?1",
+                params![thread_id],
+            )
+            .map_err(|e| format!("could not clear pending_mode_tightened: {e}"))?;
+        Ok(())
+    }
+
+    /// Atomically commits a cross-harness move on turn start: optionally
+    /// retires the old session (and its subagents' continuation-key
+    /// visibility), flips `session_instance` / `session_continuation_key` /
+    /// `harness_session_id`, clears `pre_move_*`, composes `handoff_kind`, and
+    /// upserts the `thread_moves` row anchored to the turn.
+    pub fn commit_thread_move(
+        &self,
+        thread_id: &str,
+        commit: &CommitThreadMove<'_>,
+        now: i64,
+    ) -> Result<ThreadMoveRecord, String> {
+        self.all_or_none("commit thread move", || {
+            let existing: Option<(bool, Option<String>, Option<String>)> = self
+                .conn
+                .query_row(
+                    "SELECT needs_handoff, handoff_kind, handoff_from_harness FROM threads WHERE id = ?1",
+                    params![thread_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| format!("could not read thread for move commit: {e}"))?;
+            let Some((cur_needs_handoff, cur_handoff_kind, cur_handoff_from)) = existing else {
+                return Err(format!("there is no thread {thread_id}"));
+            };
+
+            if let Some(retired) = commit.retire_old_session {
+                let same_live = retired.session_id == commit.new_session_id
+                    && (retired.instance_id == commit.new_instance
+                        || (retired.continuation_key.is_some()
+                            && retired.continuation_key == commit.new_continuation_key));
+                if !retired.session_id.is_empty() && !same_live {
+                    self.conn
+                        .execute(
+                            "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id, continuation_key) \
+                             VALUES (?1, ?2, 'moved', ?3, ?4, ?5) \
+                             ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET \
+                                 reason = excluded.reason, \
+                                 thread_id = excluded.thread_id, \
+                                 continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
+                            params![
+                                retired.instance_id,
+                                retired.session_id,
+                                now,
+                                thread_id,
+                                retired.continuation_key,
+                            ],
+                        )
+                        .map_err(|e| format!("could not retire previous harness session: {e}"))?;
+                    self.forget_quiet_session(retired.instance_id, retired.session_id)?;
+                }
+                if retired.continuation_key.is_some() {
+                    self.conn
+                        .execute(
+                            "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id, continuation_key) \
+                             SELECT COALESCE(harness_instance, ?2), harness_session_id, 'subagent', ?3, NULL, ?4 \
+                             FROM subagents \
+                             WHERE thread_id = ?1 \
+                               AND COALESCE(harness_instance, ?2) = ?2 \
+                               AND harness_session_id <> '' \
+                             ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET \
+                                 continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
+                            params![thread_id, retired.instance_id, now, retired.continuation_key],
+                        )
+                        .map_err(|e| format!("could not preserve retired subagent sessions: {e}"))?;
+                }
+            }
+
+            if !commit.new_session_id.is_empty() {
+                self.conn
+                    .execute(
+                        "UPDATE threads SET harness_session_id = '' \
+                         WHERE harness_session_id = ?1 AND id <> ?2 \
+                           AND (COALESCE(session_instance, harness_instance, ?3) = ?4 \
+                                OR (?5 IS NOT NULL AND ?5 <> '' AND session_continuation_key = ?5))",
+                        params![
+                            commit.new_session_id,
+                            thread_id,
+                            OPENCODE_INSTANCE_ID,
+                            commit.new_instance,
+                            commit.new_continuation_key,
+                        ],
+                    )
+                    .map_err(|e| format!("could not reassign committed session id: {e}"))?;
+                self.conn
+                    .execute(
+                        "DELETE FROM ignored_sessions \
+                         WHERE harness_session_id = ?1 \
+                           AND (harness_instance = ?2 \
+                                OR (?3 IS NOT NULL AND ?3 <> '' AND continuation_key = ?3))",
+                        params![
+                            commit.new_session_id,
+                            commit.new_instance,
+                            commit.new_continuation_key,
+                        ],
+                    )
+                    .map_err(|e| format!("could not clear ignored entry for committed session: {e}"))?;
+            }
+
+            let (final_needs_handoff, final_handoff_kind, final_handoff_from) =
+                if let Some((new_kind, from_harness)) = commit.handoff {
+                    let composed = if cur_needs_handoff {
+                        HandoffKind::from_column(cur_handoff_kind.as_deref())
+                            .unwrap_or(HandoffKind::Project)
+                            .combine(new_kind)
+                    } else {
+                        new_kind
+                    };
+                    let from = from_harness.map(str::to_string).or(cur_handoff_from);
+                    (true, Some(composed.as_str().to_string()), from)
+                } else {
+                    (cur_needs_handoff, cur_handoff_kind, cur_handoff_from)
+                };
+
+            self.conn
+                .execute(
+                    "UPDATE threads \
+                     SET harness_instance = ?1, harness_name = ?2, session_instance = ?1, \
+                         session_continuation_key = ?3, harness_session_id = ?4, \
+                         needs_handoff = ?5, handoff_kind = ?6, handoff_from_harness = ?7, \
+                         pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
+                         pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
+                         pending_mode_tightened = 0, updated_at = ?8 \
+                     WHERE id = ?9",
+                    params![
+                        commit.new_instance,
+                        commit.new_harness_name,
+                        commit.new_continuation_key,
+                        commit.new_session_id,
+                        final_needs_handoff,
+                        final_handoff_kind,
+                        final_handoff_from,
+                        now,
+                        thread_id,
+                    ],
+                )
+                .map_err(|e| format!("could not update thread on move commit: {e}"))?;
+
+            self.upsert_thread_move_unguarded(thread_id, &commit.move_record, now)
+        })
+    }
+
+    /// Inserts or updates a `thread_moves` row anchored to `(thread_id, turn_number)`.
+    pub fn upsert_thread_move(
+        &self,
+        thread_id: &str,
+        record: &NewThreadMove<'_>,
+        now: i64,
+    ) -> Result<ThreadMoveRecord, String> {
+        self.all_or_none("upsert thread move", || {
+            self.upsert_thread_move_unguarded(thread_id, record, now)
+        })
+    }
+
+    fn upsert_thread_move_unguarded(
+        &self,
+        thread_id: &str,
+        record: &NewThreadMove<'_>,
+        now: i64,
+    ) -> Result<ThreadMoveRecord, String> {
+        let id = format!("mv-{}", sys::random_hex(6));
+        let safe_error = record.error.map(|e| super::strip_base64_png_payloads(e).into_owned());
+        self.conn
+            .execute(
+                "INSERT INTO thread_moves (\
+                     id, thread_id, turn_number, from_instance, from_harness_name, from_kind, from_accent, from_model, \
+                     to_instance, to_harness_name, to_kind, to_accent, to_model, mode_changed_to, \
+                     continued_session, failed, error, created_at\
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18) \
+                 ON CONFLICT(thread_id, turn_number) DO UPDATE SET \
+                     from_instance = excluded.from_instance, \
+                     from_harness_name = excluded.from_harness_name, \
+                     from_kind = excluded.from_kind, \
+                     from_accent = excluded.from_accent, \
+                     from_model = excluded.from_model, \
+                     to_instance = excluded.to_instance, \
+                     to_harness_name = excluded.to_harness_name, \
+                     to_kind = excluded.to_kind, \
+                     to_accent = excluded.to_accent, \
+                     to_model = excluded.to_model, \
+                     mode_changed_to = excluded.mode_changed_to, \
+                     continued_session = excluded.continued_session, \
+                     failed = excluded.failed, \
+                     error = excluded.error",
+                params![
+                    id,
+                    thread_id,
+                    record.turn_number as i64,
+                    record.from_instance,
+                    record.from_harness_name,
+                    record.from_kind.map(HarnessKind::as_str),
+                    record.from_accent,
+                    record.from_model,
+                    record.to_instance,
+                    record.to_harness_name,
+                    record.to_kind.map(HarnessKind::as_str),
+                    record.to_accent,
+                    record.to_model,
+                    record.mode_changed_to,
+                    i64::from(record.continued_session),
+                    i64::from(record.failed),
+                    safe_error,
+                    now,
+                ],
+            )
+            .map_err(|e| format!("could not upsert thread move: {e}"))?;
+        self.conn
+            .query_row(
+                "SELECT id, turn_number, from_instance, from_harness_name, from_kind, from_accent, from_model, \
+                        to_instance, to_harness_name, to_kind, to_accent, to_model, mode_changed_to, \
+                        continued_session, failed, error, created_at \
+                 FROM thread_moves WHERE thread_id = ?1 AND turn_number = ?2",
+                params![thread_id, record.turn_number as i64],
+                row_to_thread_move,
+            )
+            .map_err(|e| format!("could not read upserted thread move: {e}"))
+    }
+
+    /// Marks an existing `thread_moves` row as failed with `error`, returning
+    /// the updated record if a move row exists for `(thread_id, turn_number)`.
+    pub fn mark_thread_move_failed(
+        &self,
+        thread_id: &str,
+        turn_number: u64,
+        error: &str,
+    ) -> Result<Option<ThreadMoveRecord>, String> {
+        let safe_error = super::strip_base64_png_payloads(error);
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE thread_moves SET failed = 1, error = ?1 WHERE thread_id = ?2 AND turn_number = ?3",
+                params![safe_error.as_ref(), thread_id, turn_number as i64],
+            )
+            .map_err(|e| format!("could not mark thread move failed: {e}"))?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        self.conn
+            .query_row(
+                "SELECT id, turn_number, from_instance, from_harness_name, from_kind, from_accent, from_model, \
+                        to_instance, to_harness_name, to_kind, to_accent, to_model, mode_changed_to, \
+                        continued_session, failed, error, created_at \
+                 FROM thread_moves WHERE thread_id = ?1 AND turn_number = ?2",
+                params![thread_id, turn_number as i64],
+                row_to_thread_move,
+            )
+            .optional()
+            .map_err(|e| format!("could not read failed thread move: {e}"))
+    }
+
+    /// Clears `failed` and `error` on the newest `thread_moves` row for
+    /// `thread_id` when that row is failed and targeted the thread's current
+    /// `session_instance`, returning the updated record if cleared.
+    pub fn clear_failed_thread_move(&self, thread_id: &str) -> Result<Option<ThreadMoveRecord>, String> {
+        let session_instance: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT session_instance FROM threads WHERE id = ?1",
+                params![thread_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("could not query thread session_instance: {e}"))?
+            .flatten()
+            .filter(|s: &String| !s.is_empty());
+        let Some(session_instance) = session_instance else {
+            return Ok(None);
+        };
+        let latest: Option<(i64, String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT turn_number, to_instance, failed FROM thread_moves WHERE thread_id = ?1 \
+                 ORDER BY turn_number DESC LIMIT 1",
+                params![thread_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| format!("could not query latest thread move: {e}"))?;
+        let Some((turn_number, to_instance, failed)) = latest else {
+            return Ok(None);
+        };
+        if failed == 0 || to_instance != session_instance {
+            return Ok(None);
+        }
+        self.conn
+            .execute(
+                "UPDATE thread_moves SET failed = 0, error = NULL WHERE thread_id = ?1 AND turn_number = ?2",
+                params![thread_id, turn_number],
+            )
+            .map_err(|e| format!("could not clear failed thread move: {e}"))?;
+        self.conn
+            .query_row(
+                "SELECT id, turn_number, from_instance, from_harness_name, from_kind, from_accent, from_model, \
+                        to_instance, to_harness_name, to_kind, to_accent, to_model, mode_changed_to, \
+                        continued_session, failed, error, created_at \
+                 FROM thread_moves WHERE thread_id = ?1 AND turn_number = ?2",
+                params![thread_id, turn_number],
+                row_to_thread_move,
+            )
+            .optional()
+            .map_err(|e| format!("could not read cleared thread move: {e}"))
+    }
+
+    /// Returns all recorded moves for `thread_id` in turn order.
+    pub fn thread_moves(&self, thread_id: &str) -> Result<Vec<ThreadMoveRecord>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, turn_number, from_instance, from_harness_name, from_kind, from_accent, from_model, \
+                        to_instance, to_harness_name, to_kind, to_accent, to_model, mode_changed_to, \
+                        continued_session, failed, error, created_at \
+                 FROM thread_moves WHERE thread_id = ?1 ORDER BY turn_number ASC",
+            )
+            .map_err(|e| format!("could not prepare thread moves query: {e}"))?;
+        let rows = stmt
+            .query_map(params![thread_id], row_to_thread_move)
+            .map_err(|e| format!("could not query thread moves: {e}"))?;
+        rows.collect::<Result<_, _>>()
+            .map_err(|e| format!("could not read thread move row: {e}"))
     }
 
     /// Returns `(known_thread_sessions, known_subagents_and_ignored)` for one
     /// harness instance so session discovery skips sessions Lever already owns
     /// or has already classified as subagents/ignored in that instance.
     pub fn known_harness_sessions(&self, instance_id: &str) -> Result<(HashSet<String>, HashSet<String>), String> {
+        self.known_harness_sessions_for_peers(&[instance_id], "")
+    }
+
+    /// Returns `(known_thread_sessions, known_subagents_and_ignored)` across
+    /// all peer instances and any sessions recorded under `continuation_key`
+    /// (including retired/deleted sessions from instances later removed from
+    /// configuration).
+    pub fn known_harness_sessions_for_peers(
+        &self,
+        peer_instances: &[&str],
+        continuation_key: &str,
+    ) -> Result<(HashSet<String>, HashSet<String>), String> {
+        let has_peers = !peer_instances.is_empty();
+        let has_ck = !continuation_key.is_empty();
+        if !has_peers && !has_ck {
+            return Ok((HashSet::new(), HashSet::new()));
+        }
+
         let mut owned = HashSet::new();
         {
+            let mut sql = String::from(
+                "SELECT harness_session_id FROM threads \
+                 WHERE harness_session_id IS NOT NULL AND harness_session_id <> '' AND (",
+            );
+            let mut args: Vec<SqlValue> = Vec::new();
+            let mut clauses: Vec<String> = Vec::new();
+            if has_peers {
+                args.push(SqlValue::Text(OPENCODE_INSTANCE_ID.to_string()));
+                let opencode_idx = args.len();
+                let start = args.len() + 1;
+                for &inst in peer_instances {
+                    args.push(SqlValue::Text(inst.to_string()));
+                }
+                clauses.push(format!(
+                    "COALESCE(session_instance, harness_instance, ?{opencode_idx}) IN ({})",
+                    placeholders(start, peer_instances.len())
+                ));
+            }
+            if has_ck {
+                args.push(SqlValue::Text(continuation_key.to_string()));
+                clauses.push(format!("session_continuation_key = ?{}", args.len()));
+            }
+            sql.push_str(&clauses.join(" OR "));
+            sql.push(')');
             let mut stmt = self
                 .conn
-                .prepare(
-                    "SELECT harness_session_id FROM threads \
-                     WHERE COALESCE(harness_instance, ?2) = ?1 \
-                       AND harness_session_id IS NOT NULL AND harness_session_id <> ''",
-                )
+                .prepare(&sql)
                 .map_err(|e| format!("could not prepare known thread sessions query: {e}"))?;
             let rows = stmt
-                .query_map(params![instance_id, OPENCODE_INSTANCE_ID], |r| r.get::<_, String>(0))
+                .query_map(params_from_iter(args.iter()), |r| r.get::<_, String>(0))
                 .map_err(|e| format!("could not query known thread sessions: {e}"))?;
             for row in rows {
                 owned.insert(row.map_err(|e| format!("could not read known thread session: {e}"))?);
             }
         }
+
         let mut ignored = HashSet::new();
         {
+            let mut sub_args: Vec<SqlValue> = vec![SqlValue::Text(OPENCODE_INSTANCE_ID.to_string())];
+            let mut sub_clauses: Vec<String> = Vec::new();
+            if has_peers {
+                let start = sub_args.len() + 1;
+                for &inst in peer_instances {
+                    sub_args.push(SqlValue::Text(inst.to_string()));
+                }
+                sub_clauses.push(format!(
+                    "COALESCE(s.harness_instance, t.session_instance, t.harness_instance, ?1) IN ({})",
+                    placeholders(start, peer_instances.len())
+                ));
+            }
+            if has_ck {
+                sub_args.push(SqlValue::Text(continuation_key.to_string()));
+                sub_clauses.push(format!(
+                    "(t.session_continuation_key = ?{} AND (s.harness_instance IS NULL OR s.harness_instance = COALESCE(t.session_instance, t.harness_instance, ?1)))",
+                    sub_args.len()
+                ));
+            }
+            let sub_sql = format!(
+                "SELECT s.harness_session_id FROM subagents s \
+                 JOIN threads t ON t.id = s.thread_id \
+                 WHERE s.harness_session_id <> '' AND ({})",
+                sub_clauses.join(" OR ")
+            );
             let mut stmt = self
                 .conn
-                .prepare(
-                    "SELECT s.harness_session_id FROM subagents s \
-                     JOIN threads t ON t.id = s.thread_id \
-                     WHERE COALESCE(t.harness_instance, ?2) = ?1 AND s.harness_session_id <> '' \
-                     UNION \
-                     SELECT harness_session_id FROM ignored_sessions WHERE harness_instance = ?1",
-                )
+                .prepare(&sub_sql)
+                .map_err(|e| format!("could not prepare known subagent sessions query: {e}"))?;
+            let rows = stmt
+                .query_map(params_from_iter(sub_args.iter()), |r| r.get::<_, String>(0))
+                .map_err(|e| format!("could not query known subagent sessions: {e}"))?;
+            for row in rows {
+                ignored.insert(row.map_err(|e| format!("could not read known subagent session: {e}"))?);
+            }
+        }
+        {
+            let mut ign_args: Vec<SqlValue> = Vec::new();
+            let mut ign_clauses: Vec<String> = Vec::new();
+            if has_peers {
+                let start = ign_args.len() + 1;
+                for &inst in peer_instances {
+                    ign_args.push(SqlValue::Text(inst.to_string()));
+                }
+                ign_clauses.push(format!(
+                    "harness_instance IN ({})",
+                    placeholders(start, peer_instances.len())
+                ));
+            }
+            if has_ck {
+                ign_args.push(SqlValue::Text(continuation_key.to_string()));
+                ign_clauses.push(format!("continuation_key = ?{}", ign_args.len()));
+            }
+            let ign_sql = format!(
+                "SELECT harness_session_id FROM ignored_sessions WHERE {}",
+                ign_clauses.join(" OR ")
+            );
+            let mut stmt = self
+                .conn
+                .prepare(&ign_sql)
                 .map_err(|e| format!("could not prepare ignored sessions query: {e}"))?;
             let rows = stmt
-                .query_map(params![instance_id, OPENCODE_INSTANCE_ID], |r| r.get::<_, String>(0))
+                .query_map(params_from_iter(ign_args.iter()), |r| r.get::<_, String>(0))
                 .map_err(|e| format!("could not query ignored sessions: {e}"))?;
             for row in rows {
                 ignored.insert(row.map_err(|e| format!("could not read ignored session: {e}"))?);
@@ -274,12 +1072,34 @@ impl Store {
     /// Sessions a harness instance's own export found empty or archived, by the
     /// `updated` stamp they had then: not looked at again until it changes.
     pub fn quiet_sessions(&self, instance_id: &str) -> Result<HashMap<String, String>, String> {
+        self.quiet_sessions_for_peers(&[instance_id], "")
+    }
+
+    /// Sessions found empty or archived across a peer group of instances
+    /// sharing a store.
+    pub fn quiet_sessions_for_peers(
+        &self,
+        peer_instances: &[&str],
+        _continuation_key: &str,
+    ) -> Result<HashMap<String, String>, String> {
+        if peer_instances.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let sql = format!(
+            "SELECT harness_session_id, MAX(stamp) FROM quiet_sessions \
+             WHERE harness_instance IN ({}) GROUP BY harness_session_id",
+            placeholders(1, peer_instances.len())
+        );
+        let args: Vec<SqlValue> = peer_instances
+            .iter()
+            .map(|&inst| SqlValue::Text(inst.to_string()))
+            .collect();
         let mut stmt = self
             .conn
-            .prepare("SELECT harness_session_id, stamp FROM quiet_sessions WHERE harness_instance = ?1")
+            .prepare(&sql)
             .map_err(|e| format!("could not read quiet sessions: {e}"))?;
         let rows = stmt
-            .query_map(params![instance_id], |row| {
+            .query_map(params_from_iter(args.iter()), |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(|e| format!("could not read quiet sessions: {e}"))?;
@@ -323,6 +1143,35 @@ impl Store {
         self.forget_quiet_session(instance_id, harness_session_id)
     }
 
+    /// Records an ignored session together with its optional owning `thread_id`
+    /// and `continuation_key` so sibling instances continue to ignore it even
+    /// if `instance_id` is later removed from configuration.
+    pub fn ignore_session_with_key(
+        &self,
+        instance_id: &str,
+        harness_session_id: &str,
+        reason: &str,
+        thread_id: Option<&str>,
+        continuation_key: Option<&str>,
+        now: i64,
+    ) -> Result<(), String> {
+        if harness_session_id.is_empty() {
+            return Ok(());
+        }
+        self.conn
+            .execute(
+                "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id, continuation_key) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+                 ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET \
+                     reason = excluded.reason, \
+                     thread_id = CASE WHEN excluded.reason = 'deleted' THEN NULL ELSE COALESCE(excluded.thread_id, ignored_sessions.thread_id) END, \
+                     continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
+                params![instance_id, harness_session_id, reason, now, thread_id, continuation_key],
+            )
+            .map_err(|e| format!("could not record ignored session: {e}"))?;
+        self.forget_quiet_session(instance_id, harness_session_id)
+    }
+
     fn forget_quiet_session(&self, instance_id: &str, harness_session_id: &str) -> Result<(), String> {
         self.conn
             .execute(
@@ -333,22 +1182,89 @@ impl Store {
         Ok(())
     }
 
-    /// Looks up a thread by its `(harness_instance, harness_session_id)`,
+    /// Looks up a thread by its owning session instance and `harness_session_id`,
     /// returning `(thread_id, title, updated_at, needs_history)` if present.
     pub fn thread_by_harness_session(
         &self,
         instance_id: &str,
         harness_session_id: &str,
     ) -> Result<Option<(String, String, i64, bool)>, String> {
+        self.thread_by_harness_session_for_peers(&[instance_id], "", harness_session_id)
+    }
+
+    /// Looks up a thread owning `harness_session_id` across `peer_instances` or
+    /// matching `continuation_key`.
+    pub fn thread_by_harness_session_for_peers(
+        &self,
+        peer_instances: &[&str],
+        continuation_key: &str,
+        harness_session_id: &str,
+    ) -> Result<Option<(String, String, i64, bool)>, String> {
+        let has_peers = !peer_instances.is_empty();
+        let has_ck = !continuation_key.is_empty();
+        if !has_peers && !has_ck {
+            return Ok(None);
+        }
+        let mut args: Vec<SqlValue> = vec![SqlValue::Text(harness_session_id.to_string())];
+        let mut clauses: Vec<String> = Vec::new();
+        if has_peers {
+            args.push(SqlValue::Text(OPENCODE_INSTANCE_ID.to_string()));
+            let opencode_idx = args.len();
+            let start = args.len() + 1;
+            for &inst in peer_instances {
+                args.push(SqlValue::Text(inst.to_string()));
+            }
+            clauses.push(format!(
+                "COALESCE(session_instance, harness_instance, ?{opencode_idx}) IN ({})",
+                placeholders(start, peer_instances.len())
+            ));
+        }
+        if has_ck {
+            args.push(SqlValue::Text(continuation_key.to_string()));
+            clauses.push(format!("session_continuation_key = ?{}", args.len()));
+        }
+        let sql = format!(
+            "SELECT id, title, updated_at, needs_history FROM threads \
+             WHERE harness_session_id = ?1 AND ({}) LIMIT 1",
+            clauses.join(" OR ")
+        );
         self.conn
-            .query_row(
-                "SELECT id, title, updated_at, needs_history FROM threads \
-                 WHERE COALESCE(harness_instance, ?3) = ?1 AND harness_session_id = ?2 LIMIT 1",
-                params![instance_id, harness_session_id, OPENCODE_INSTANCE_ID],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
+            .query_row(&sql, params_from_iter(args.iter()), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
             .optional()
             .map_err(|e| format!("could not query thread by harness session: {e}"))
+    }
+
+    /// Records a newly discovered external session together with its optional
+    /// `session_continuation_key`, setting `session_instance = harness_instance`.
+    pub fn create_discovered_thread_with_key(&self, thread: &NewDiscoveredThread<'_>) -> Result<(), String> {
+        let safe_title = super::strip_base64_png_payloads(thread.title);
+        self.all_or_none("create discovered thread", || {
+            self.conn
+                .execute(
+                    "INSERT INTO threads (id, title, cwd, harness_instance, session_instance, session_continuation_key, \
+                     harness_name, harness_session_id, mode, needs_history, title_by, created_at, updated_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8, 1, 'harness', ?9, ?10)",
+                    params![
+                        thread.id,
+                        safe_title.as_ref(),
+                        thread.cwd,
+                        thread.harness_instance,
+                        thread.session_continuation_key,
+                        thread.harness_name,
+                        thread.harness_session_id,
+                        thread.mode,
+                        thread.created,
+                        thread.updated,
+                    ],
+                )
+                .map_err(|e| format!("could not create discovered thread: {e}"))?;
+            self.forget_quiet_session(
+                thread.harness_instance.unwrap_or(OPENCODE_INSTANCE_ID),
+                thread.harness_session_id,
+            )
+        })
     }
 
     /// Records a newly discovered external session as a thread whose history
@@ -369,29 +1285,17 @@ impl Store {
         created: i64,
         updated: i64,
     ) -> Result<(), String> {
-        let safe_title = super::strip_base64_png_payloads(title);
-        self.all_or_none("create discovered thread", || {
-            self.conn
-                .execute(
-                    "INSERT INTO threads (id, title, cwd, harness_instance, harness_name, harness_session_id, mode, needs_history, title_by, created_at, updated_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 'harness', ?8, ?9)",
-                    params![
-                        id,
-                        safe_title.as_ref(),
-                        cwd,
-                        harness_instance,
-                        harness_name,
-                        harness_session_id,
-                        mode,
-                        created,
-                        updated
-                    ],
-                )
-                .map_err(|e| format!("could not create discovered thread: {e}"))?;
-            self.forget_quiet_session(
-                harness_instance.unwrap_or(OPENCODE_INSTANCE_ID),
-                harness_session_id,
-            )
+        self.create_discovered_thread_with_key(&NewDiscoveredThread {
+            id,
+            title,
+            cwd,
+            harness_instance,
+            session_continuation_key: None,
+            harness_name,
+            harness_session_id,
+            mode,
+            created,
+            updated,
         })
     }
 
@@ -451,6 +1355,7 @@ impl Store {
             let mut note_seq: i64 = 0;
             let mut sub_seq: i64 = 0;
 
+            let subagent_instance = self.thread_instance_scope(thread_id)?;
             for (idx, turn) in history.turns.iter().enumerate() {
                 let turn_number = (idx + 1) as i64;
                 let safe_message = super::strip_base64_png_payloads(&turn.message);
@@ -528,12 +1433,13 @@ impl Store {
                     let inserted = self
                         .conn
                         .execute(
-                            "INSERT OR IGNORE INTO subagents (id, thread_id, turn_number, harness_session_id, title, state, error, created_at, ended_at, seq) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                            "INSERT OR IGNORE INTO subagents (id, thread_id, turn_number, harness_instance, harness_session_id, title, state, error, created_at, ended_at, seq) \
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                             params![
                                 sub_id,
                                 thread_id,
                                 turn_number,
+                                subagent_instance,
                                 sub.harness_session_id,
                                 safe_sub_title.as_ref(),
                                 sub.state,
@@ -628,40 +1534,112 @@ impl Store {
     /// again, and what it now holds under it is this thread's. Other instances
     /// may independently use the same session ID without colliding.
     pub fn set_harness_session_id(&self, thread_id: &str, session_id: &str) -> Result<(), String> {
+        let (instance_id, continuation_key) = self.thread_session_scope(thread_id)?;
+        self.set_harness_session_id_for_peers(
+            thread_id,
+            session_id,
+            &[instance_id.as_str()],
+            continuation_key.as_deref(),
+        )
+    }
+
+    /// Records the session the harness gave a thread across a peer group of
+    /// instances sharing `continuation_key`.
+    pub fn set_harness_session_id_for_peers(
+        &self,
+        thread_id: &str,
+        session_id: &str,
+        peer_instances: &[&str],
+        continuation_key: Option<&str>,
+    ) -> Result<(), String> {
         let both = self
             .conn
             .unchecked_transaction()
             .map_err(|e| format!("could not store harness session id: {e}"))?;
-        let instance_id = self.thread_instance_scope(thread_id)?;
-        self.conn
-            .execute(
+        let (instance_id, stored_ck) = self.thread_session_scope(thread_id)?;
+        let effective_ck = continuation_key.or(stored_ck.as_deref());
+        let mut effective_peers: Vec<&str> = peer_instances.to_vec();
+        if !effective_peers.contains(&instance_id.as_str()) {
+            effective_peers.push(instance_id.as_str());
+        }
+
+        {
+            let mut args: Vec<SqlValue> = vec![
+                SqlValue::Text(session_id.to_string()),
+                SqlValue::Text(thread_id.to_string()),
+                SqlValue::Text(OPENCODE_INSTANCE_ID.to_string()),
+            ];
+            let start = args.len() + 1;
+            for &inst in &effective_peers {
+                args.push(SqlValue::Text(inst.to_string()));
+            }
+            let mut scope_clause = format!(
+                "COALESCE(session_instance, harness_instance, ?3) IN ({})",
+                placeholders(start, effective_peers.len())
+            );
+            if let Some(ck) = effective_ck.filter(|s| !s.is_empty()) {
+                args.push(SqlValue::Text(ck.to_string()));
+                let _ = write!(scope_clause, " OR session_continuation_key = ?{}", args.len());
+            }
+            let sql = format!(
                 "UPDATE threads SET harness_session_id = '' \
-                 WHERE harness_session_id = ?1 AND COALESCE(harness_instance, ?3) = ?2 AND id <> ?4",
-                params![session_id, instance_id, OPENCODE_INSTANCE_ID, thread_id],
-            )
-            .map_err(|e| format!("could not store harness session id: {e}"))?;
-        // Clear prior ignored/retired entries for reassigned session IDs so old thread deletes cannot delete live sessions.
+                 WHERE harness_session_id = ?1 AND id <> ?2 AND ({scope_clause})"
+            );
+            self.conn
+                .execute(&sql, params_from_iter(args.iter()))
+                .map_err(|e| format!("could not store harness session id: {e}"))?;
+        }
+
+        {
+            let mut args: Vec<SqlValue> = vec![SqlValue::Text(session_id.to_string())];
+            let start = args.len() + 1;
+            for &inst in &effective_peers {
+                args.push(SqlValue::Text(inst.to_string()));
+            }
+            let mut scope_clause = format!("harness_instance IN ({})", placeholders(start, effective_peers.len()));
+            if let Some(ck) = effective_ck.filter(|s| !s.is_empty()) {
+                args.push(SqlValue::Text(ck.to_string()));
+                let _ = write!(scope_clause, " OR continuation_key = ?{}", args.len());
+            }
+            let sql = format!("DELETE FROM ignored_sessions WHERE harness_session_id = ?1 AND ({scope_clause})");
+            self.conn
+                .execute(&sql, params_from_iter(args.iter()))
+                .map_err(|e| format!("could not store harness session id: {e}"))?;
+        }
+
         self.conn
             .execute(
-                "DELETE FROM ignored_sessions WHERE harness_instance = ?1 AND harness_session_id = ?2",
-                params![instance_id, session_id],
+                "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, continuation_key) \
+                 SELECT COALESCE(session_instance, harness_instance, ?3), harness_session_id, 'replaced', strftime('%s', 'now'), \
+                        COALESCE(?4, session_continuation_key) \
+                 FROM threads \
+                 WHERE id = ?1 AND harness_session_id IS NOT NULL AND harness_session_id NOT IN ('', ?2) \
+                 ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET \
+                     continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
+                params![thread_id, session_id, OPENCODE_INSTANCE_ID, effective_ck],
             )
             .map_err(|e| format!("could not store harness session id: {e}"))?;
-        // Mark replaced session IDs ignored so discovery never re-imports them as new threads.
-        self.conn
-            .execute(
-                "INSERT OR IGNORE INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at)
-                 SELECT COALESCE(harness_instance, ?3), harness_session_id, 'replaced', strftime('%s', 'now') FROM threads
-                 WHERE id = ?1 AND harness_session_id IS NOT NULL AND harness_session_id NOT IN ('', ?2)",
-                params![thread_id, session_id, OPENCODE_INSTANCE_ID],
-            )
-            .map_err(|e| format!("could not store harness session id: {e}"))?;
-        self.conn
-            .execute(
-                "UPDATE threads SET harness_session_id = ?1 WHERE id = ?2",
-                params![session_id, thread_id],
-            )
-            .map_err(|e| format!("could not store harness session id: {e}"))?;
+
+        if session_id.is_empty() {
+            self.conn
+                .execute(
+                    "UPDATE threads SET harness_session_id = ?1, \
+                     session_continuation_key = COALESCE(?2, session_continuation_key) \
+                     WHERE id = ?3",
+                    params![session_id, continuation_key, thread_id],
+                )
+                .map_err(|e| format!("could not store harness session id: {e}"))?;
+        } else {
+            self.conn
+                .execute(
+                    "UPDATE threads SET harness_session_id = ?1, \
+                     session_instance = COALESCE(session_instance, harness_instance), \
+                     session_continuation_key = COALESCE(?2, session_continuation_key) \
+                     WHERE id = ?3",
+                    params![session_id, continuation_key, thread_id],
+                )
+                .map_err(|e| format!("could not store harness session id: {e}"))?;
+        }
         both.commit()
             .map_err(|e| format!("could not store harness session id: {e}"))
     }
@@ -766,6 +1744,76 @@ impl Store {
         Ok(out)
     }
 
+    /// Lists a page of threads along with the total matching count.
+    pub fn list_threads_page(
+        &self,
+        include_archived: bool,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<ThreadSummary>, usize), String> {
+        let total: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM threads WHERE (?1 OR archived = 0)",
+                params![include_archived],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("could not count threads: {e}"))?;
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT t.id, t.title, t.cwd, t.model, t.created_at, t.updated_at, \
+                        (SELECT COUNT(*) FROM turns WHERE thread_id = t.id), \
+                        (SELECT state FROM turns WHERE thread_id = t.id ORDER BY turn_number DESC LIMIT 1), \
+                        EXISTS (SELECT 1 FROM requests WHERE thread_id = t.id AND state = 'waiting'), \
+                        t.mode, t.archived, t.effort, \
+                        EXISTS (SELECT 1 FROM subagents WHERE thread_id = t.id AND state = 'working'), \
+                        (SELECT COUNT(*) FROM subagents WHERE thread_id = t.id), \
+                        t.harness_instance, t.harness_name, t.unread \
+                 FROM threads t \
+                 WHERE (?1 OR t.archived = 0) \
+                 ORDER BY t.updated_at DESC, t.rowid DESC \
+                 LIMIT ?2 OFFSET ?3",
+            )
+            .map_err(|e| format!("could not prepare thread page query: {e}"))?;
+        let rows = stmt
+            .query_map(params![include_archived, limit as i64, offset as i64], |r| {
+                let turn_state = r
+                    .get::<_, Option<String>>(7)?
+                    .map_or(ThreadState::Idle, ThreadState::from);
+                let subagent_working: bool = r.get(12)?;
+                let working = turn_state == ThreadState::Working || subagent_working;
+                let state = if working { ThreadState::Working } else { turn_state };
+                Ok(ThreadSummary {
+                    archived: r.get(10)?,
+                    id: r.get(0)?,
+                    title: r.get(1)?,
+                    cwd: r.get(2)?,
+                    harness_instance: r.get(14)?,
+                    harness_name: r.get(15)?,
+                    model: r.get(3)?,
+                    effort: r.get(11)?,
+                    started: r.get(4)?,
+                    updated: r.get(5)?,
+                    turns: r.get::<_, i64>(6)? as u64,
+                    state,
+                    working,
+                    waiting: r.get(8)?,
+                    mode: r
+                        .get::<_, Option<String>>(9)?
+                        .unwrap_or_else(|| STARTING_MODE.to_string()),
+                    subagents: r.get::<_, i64>(13)? as u64,
+                    unread: r.get(16)?,
+                })
+            })
+            .map_err(|e| format!("could not query thread page: {e}"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("could not read thread page row: {e}"))?);
+        }
+        Ok((out, total as usize))
+    }
+
     pub fn archive_thread(&self, thread: &str, archived: bool) -> Result<(), String> {
         self.conn
             .execute(
@@ -796,13 +1844,37 @@ impl Store {
         self.all_or_none("delete thread", || {
             self.conn
                 .execute(
-                    "INSERT OR IGNORE INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at)
-                     SELECT COALESCE(harness_instance, ?3), harness_session_id, 'deleted', ?2 FROM threads
-                     WHERE id = ?1 AND harness_session_id IS NOT NULL AND harness_session_id <> ''
-                     UNION
-                     SELECT COALESCE(t.harness_instance, ?3), s.harness_session_id, 'deleted', ?2
-                     FROM subagents s JOIN threads t ON t.id = s.thread_id
-                     WHERE s.thread_id = ?1 AND s.harness_session_id <> ''",
+                    "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id, continuation_key) \
+                     SELECT COALESCE(session_instance, harness_instance, ?3), harness_session_id, 'deleted', ?2, NULL, session_continuation_key \
+                     FROM threads \
+                     WHERE id = ?1 AND harness_session_id IS NOT NULL AND harness_session_id <> '' \
+                     ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET \
+                         reason = 'deleted', \
+                         thread_id = NULL, \
+                         continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
+                    params![thread, now, OPENCODE_INSTANCE_ID],
+                )
+                .map_err(|e| format!("could not delete thread: {e}"))?;
+            self.conn
+                .execute(
+                    "INSERT INTO ignored_sessions (harness_instance, harness_session_id, reason, created_at, thread_id, continuation_key) \
+                     SELECT COALESCE(s.harness_instance, t.session_instance, t.harness_instance, ?3), \
+                            s.harness_session_id, \
+                            'deleted', \
+                            ?2, \
+                            NULL, \
+                            CASE \
+                                WHEN s.harness_instance IS NULL \
+                                  OR s.harness_instance = COALESCE(t.session_instance, t.harness_instance, ?3) \
+                                THEN t.session_continuation_key \
+                                ELSE NULL \
+                            END \
+                     FROM subagents s JOIN threads t ON t.id = s.thread_id \
+                     WHERE s.thread_id = ?1 AND s.harness_session_id <> '' \
+                     ON CONFLICT(harness_instance, harness_session_id) DO UPDATE SET \
+                         reason = 'deleted', \
+                         thread_id = NULL, \
+                         continuation_key = COALESCE(excluded.continuation_key, ignored_sessions.continuation_key)",
                     params![thread, now, OPENCODE_INSTANCE_ID],
                 )
                 .map_err(|e| format!("could not delete thread: {e}"))?;
@@ -820,41 +1892,57 @@ impl Store {
     }
 
     pub fn get_thread(&self, thread_id: &str) -> Result<Option<ThreadRecord>, String> {
-        type Row = (
-            String,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            i64,
-            i64,
-            Option<String>,
-        );
-        let row: Option<Row> = self
+        struct ThreadHeaderRow {
+            id: String,
+            title: String,
+            cwd: String,
+            harness_instance: Option<String>,
+            session_instance: Option<String>,
+            harness_name: Option<String>,
+            model: Option<String>,
+            mode: Option<String>,
+            started: i64,
+            updated: i64,
+            effort: Option<String>,
+            snapshot: SnapshotColumns,
+        }
+        let row: Option<ThreadHeaderRow> = self
             .conn
             .query_row(
-                "SELECT id, title, cwd, harness_instance, harness_name, model, mode, created_at, updated_at, effort FROM threads WHERE id = ?1",
+                "SELECT id, title, cwd, harness_instance, session_instance, harness_name, \
+                        model, mode, created_at, updated_at, effort, \
+                        pre_move_harness_name, pre_move_kind, pre_move_accent, \
+                        pre_move_model, pre_move_mode, pre_move_effort, pending_mode_tightened \
+                 FROM threads WHERE id = ?1",
                 params![thread_id],
                 |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                        r.get(7)?,
-                        r.get(8)?,
-                        r.get(9)?,
-                    ))
+                    Ok(ThreadHeaderRow {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        cwd: r.get(2)?,
+                        harness_instance: r.get(3)?,
+                        session_instance: r.get(4)?,
+                        harness_name: r.get(5)?,
+                        model: r.get(6)?,
+                        mode: r.get(7)?,
+                        started: r.get(8)?,
+                        updated: r.get(9)?,
+                        effort: r.get(10)?,
+                        snapshot: SnapshotColumns {
+                            harness_name: r.get(11)?,
+                            kind: r.get(12)?,
+                            accent: r.get(13)?,
+                            model: r.get(14)?,
+                            mode: r.get(15)?,
+                            effort: r.get(16)?,
+                            mode_tightened: r.get::<_, i64>(17)? != 0,
+                        },
+                    })
                 },
             )
             .optional()
             .map_err(|e| format!("could not query thread: {e}"))?;
-        let Some((id, title, cwd, harness_instance, harness_name, model, mode, started, updated, effort)) = row else {
+        let Some(header) = row else {
             return Ok(None);
         };
 
@@ -1045,22 +2133,31 @@ impl Store {
             }
         }
 
+        let moves = self.thread_moves(thread_id)?;
+        let pending_move = build_pending_move(
+            header.session_instance.as_deref(),
+            header.harness_instance.as_deref(),
+            header.snapshot,
+        );
         let working = turns.last().is_some_and(|t| t.state == TurnState::Working)
             || turns
                 .iter()
                 .any(|t| t.subagents.iter().any(|s| s.state == SubagentState::Working));
         Ok(Some(ThreadRecord {
-            id,
-            title,
-            cwd,
-            harness_instance,
-            harness_name,
-            model,
-            effort,
-            mode: mode.unwrap_or_else(|| STARTING_MODE.to_string()),
-            started,
-            updated,
+            id: header.id,
+            title: header.title,
+            cwd: header.cwd,
+            harness_instance: header.harness_instance,
+            session_instance: header.session_instance,
+            harness_name: header.harness_name,
+            model: header.model,
+            effort: header.effort,
+            mode: header.mode.unwrap_or_else(|| STARTING_MODE.to_string()),
+            started: header.started,
+            updated: header.updated,
             working,
+            pending_move,
+            moves,
             turns,
         }))
     }

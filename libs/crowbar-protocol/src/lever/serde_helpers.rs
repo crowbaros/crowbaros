@@ -65,12 +65,13 @@ pub(super) fn default_failed_message() -> String {
 }
 
 /// Distinguishes an absent field (`None`) from an explicit `null` (`Some(None)`)
-/// or string (`Some(Some(s))`) in `ThreadUpdated`.
-pub(super) fn deserialize_double_option<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+/// or value (`Some(Some(v))`) in `ThreadUpdated`.
+pub(super) fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: Deserializer<'de>,
+    T: Deserialize<'de>,
 {
-    Ok(Some(Option::deserialize(deserializer)?))
+    Ok(Some(Option::<T>::deserialize(deserializer)?))
 }
 
 /// Ignores malformed `context` payloads instead of dropping the whole message.

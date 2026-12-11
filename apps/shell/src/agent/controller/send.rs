@@ -48,17 +48,23 @@ impl AgentController {
                         effects,
                     );
                 }
-                let known = self.state.has_efforts_for(&model);
+                let known = self.state.has_efforts_for_instance(Some(&instance), &model);
                 if typed {
                     self.set_composer_text("", effects);
                 }
                 self.state.clear_error();
                 self.slash_menu.provider = None;
                 if self.state.configured() {
-                    if let SettingPick::SetThread { thread, value } = pick {
+                    if let SettingPick::SetThread {
+                        thread,
+                        instance: target,
+                        value,
+                    } = pick
+                    {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetModel {
                             thread,
                             model: value,
+                            instance: target,
                         }));
                     } else {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetLastPick {
@@ -67,7 +73,7 @@ impl AgentController {
                             effort: self.state.last_effort().map(str::to_string),
                         }));
                     }
-                    if !known && self.fetches.ask_efforts_once(model.clone()) {
+                    if !known && self.fetches.ask_efforts_once(Some(instance.clone()), model.clone()) {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
                             instance: Some(instance),
                             model: model.clone(),
@@ -94,10 +100,16 @@ impl AgentController {
                 self.state.clear_error();
                 self.slash_menu.provider = None;
                 if self.state.configured() {
-                    if let SettingPick::SetThread { thread, value } = pick {
+                    if let SettingPick::SetThread {
+                        thread,
+                        instance,
+                        value,
+                    } = pick
+                    {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetModel {
                             thread,
                             model: value,
+                            instance,
                         }));
                     } else {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetLastPick {
@@ -106,9 +118,10 @@ impl AgentController {
                             effort: self.state.last_effort().map(str::to_string),
                         }));
                     }
-                    if !known && self.fetches.ask_efforts_once(model.clone()) {
+                    let active_inst = self.state.active_instance().map(str::to_string);
+                    if !known && self.fetches.ask_efforts_once(active_inst.clone(), model.clone()) {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchEfforts {
-                            instance: self.state.active_instance().map(str::to_string),
+                            instance: active_inst,
                             model: model.clone(),
                         }));
                     }
@@ -131,7 +144,7 @@ impl AgentController {
                 }
                 self.state.clear_error();
                 if self.state.configured() {
-                    if let SettingPick::SetThread { thread, value } = pick {
+                    if let SettingPick::SetThread { thread, value, .. } = pick {
                         effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetEffort {
                             thread,
                             effort: Some(value),
@@ -271,7 +284,12 @@ impl AgentController {
         if let Some(menu) = self.menu()
             && !menu.items.is_empty()
         {
-            return self.take(&menu, effects);
+            let resolve_exact_model = menu.kind == slash::MenuKind::Models
+                && !self.slash_menu.navigated
+                && slash::has_exact_model_match(self.composer.current_draft.trim_end(), &self.state);
+            if !resolve_exact_model {
+                return self.take(&menu, effects);
+            }
         }
         let resolved = slash::resolve(self.composer.current_draft.trim_end(), &self.state);
         match resolved {

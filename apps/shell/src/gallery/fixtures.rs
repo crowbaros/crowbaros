@@ -28,7 +28,7 @@ pub(super) fn status(models_chosen: bool) -> StatusInfo {
 pub(super) fn connected(resumed: Option<ResumedThread>) -> AgentEvent {
     AgentEvent::Connected {
         status: status(true),
-        resumed,
+        resumed: resumed.map(Box::new),
         preserved_thread: None,
         resume_error: None,
     }
@@ -243,11 +243,14 @@ pub(super) fn resumed(thread: &str, title: &str, cwd: &str, turns: Vec<Turn>) ->
         title: title.into(),
         cwd: cwd.into(),
         instance: Some("opencode".into()),
+        session_instance: Some("opencode".into()),
         harness_name: Some("OpenCode".into()),
         model: Some("anthropic/claude-sonnet-5-5".into()),
         effort: Some("medium".into()),
         mode: Some("ask-first".into()),
         working,
+        pending_move: None,
+        moves: Vec::new(),
         turns,
     }
 }
@@ -862,4 +865,80 @@ pub(super) fn dirs() -> AgentEvent {
         parent: Some(HOME.into()),
         entries: ["field-notes", "site", "trip-planner"].into_iter().map(entry).collect(),
     })
+}
+
+pub(super) fn moved_thread() -> ResumedThread {
+    use crowbar_protocol::lever::{HarnessKind, PendingMoveWire, ThreadMoveWire};
+    let mut first = turn(
+        1,
+        "Audit the compositor lock screen for any race between unlock and focus restore.",
+        "I checked `compositor/src/lock.rs` and `dispatch/seat.rs`. Unlock clears the lock surface before restoring keyboard focus to the prior window, so keystrokes never leak into the lock screen.",
+        TurnState::Done,
+        (900, 862),
+    );
+    first.acts = vec![
+        act("m1", "read", "compositor/src/lock.rs", ActState::Done, None),
+        act("m2", "read", "compositor/src/dispatch/seat.rs", ActState::Done, None),
+    ];
+    let mut second = turn(
+        2,
+        "Write a regression test covering unlock while a fullscreen window is active.",
+        "Added `unlock_restores_focus_to_fullscreen_window` in `compositor/tests/lock.rs` and verified it passes under the headless backend.",
+        TurnState::Done,
+        (240, 205),
+    );
+    second.context = None;
+    second.acts = vec![
+        act("m3", "edit", "compositor/tests/lock.rs", ActState::Done, None),
+        act(
+            "m4",
+            "command",
+            "cargo test --manifest-path compositor/Cargo.toml --test lock",
+            ActState::Done,
+            Some("test unlock_restores_focus_to_fullscreen_window ... ok"),
+        ),
+    ];
+    ResumedThread {
+        thread: "t-moved".into(),
+        title: "Audit lock screen unlock focus restore".into(),
+        cwd: "/home/crowbar/Code/crowbaros".into(),
+        instance: Some("claude-work".into()),
+        session_instance: Some("opencode".into()),
+        harness_name: Some("Claude Work".into()),
+        model: Some("claude-opus-4-7".into()),
+        effort: Some("high".into()),
+        mode: Some("ask-first".into()),
+        working: false,
+        pending_move: Some(PendingMoveWire {
+            from_instance: "opencode".into(),
+            from_harness_name: "OpenCode".into(),
+            from_kind: Some(HarnessKind::OpenCode),
+            from_accent: Some("#49D7E8".into()),
+            from_model: Some("anthropic/claude-opus-5-5".into()),
+            to_instance: "claude-work".into(),
+            to_harness_name: "Claude Work".into(),
+            to_kind: Some(HarnessKind::ClaudeCode),
+            to_accent: Some("#8B7CF6".into()),
+            to_model: Some("claude-opus-4-7".into()),
+            mode_changed_to: None,
+            pre_pending_mode: Some("ask-first".into()),
+        }),
+        moves: vec![ThreadMoveWire {
+            turn: 2,
+            from_instance: "claude-code".into(),
+            from_harness_name: "Claude Code".into(),
+            from_kind: Some(HarnessKind::ClaudeCode),
+            from_accent: Some("#D97757".into()),
+            from_model: Some("claude-sonnet-4-6".into()),
+            to_instance: "opencode".into(),
+            to_harness_name: "OpenCode".into(),
+            to_kind: Some(HarnessKind::OpenCode),
+            to_accent: Some("#49D7E8".into()),
+            to_model: Some("anthropic/claude-opus-5-5".into()),
+            mode_changed_to: Some("ask-first".into()),
+            failed: false,
+            error: None,
+        }],
+        turns: vec![first, second],
+    }
 }

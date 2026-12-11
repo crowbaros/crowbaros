@@ -25,6 +25,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  title TEXT NOT NULL,\n\
                  cwd TEXT NOT NULL,\n\
                  harness_instance TEXT,\n\
+                 session_instance TEXT,\n\
+                 session_continuation_key TEXT,\n\
                  harness_name TEXT,\n\
                  harness_session_id TEXT,\n\
                  model TEXT,\n\
@@ -32,10 +34,40 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  effort TEXT,\n\
                  needs_history INTEGER NOT NULL DEFAULT 0,\n\
                  needs_handoff INTEGER NOT NULL DEFAULT 0,\n\
+                 handoff_kind TEXT,\n\
+                 handoff_from_harness TEXT,\n\
+                 pre_move_harness_name TEXT,\n\
+                 pre_move_kind TEXT,\n\
+                 pre_move_accent TEXT,\n\
+                 pre_move_model TEXT,\n\
+                 pre_move_mode TEXT,\n\
+                 pre_move_effort TEXT,\n\
+                 pending_mode_tightened INTEGER NOT NULL DEFAULT 0,\n\
                  title_by TEXT,\n\
                  unread INTEGER NOT NULL DEFAULT 0,\n\
                  created_at INTEGER NOT NULL,\n\
                  updated_at INTEGER NOT NULL\n\
+             );\n\
+             CREATE TABLE IF NOT EXISTS thread_moves (\n\
+                 id TEXT PRIMARY KEY,\n\
+                 thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
+                 turn_number INTEGER NOT NULL,\n\
+                 from_instance TEXT NOT NULL,\n\
+                 from_harness_name TEXT NOT NULL,\n\
+                 from_kind TEXT,\n\
+                 from_accent TEXT,\n\
+                 from_model TEXT,\n\
+                 to_instance TEXT NOT NULL,\n\
+                 to_harness_name TEXT NOT NULL,\n\
+                 to_kind TEXT,\n\
+                 to_accent TEXT,\n\
+                 to_model TEXT,\n\
+                 mode_changed_to TEXT,\n\
+                 continued_session INTEGER NOT NULL DEFAULT 0,\n\
+                 failed INTEGER NOT NULL DEFAULT 0,\n\
+                 error TEXT,\n\
+                 created_at INTEGER NOT NULL,\n\
+                 UNIQUE(thread_id, turn_number)\n\
              );\n\
              CREATE TABLE IF NOT EXISTS ignored_sessions (\n\
                  harness_instance TEXT NOT NULL DEFAULT 'opencode',\n\
@@ -43,6 +75,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  reason TEXT NOT NULL,\n\
                  created_at INTEGER NOT NULL,\n\
                  thread_id TEXT,\n\
+                 continuation_key TEXT,\n\
                  PRIMARY KEY (harness_instance, harness_session_id)\n\
              );\n\
              CREATE TABLE IF NOT EXISTS quiet_sessions (\n\
@@ -108,6 +141,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
                  id TEXT PRIMARY KEY,\n\
                  thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,\n\
                  turn_number INTEGER NOT NULL,\n\
+                 harness_instance TEXT,\n\
                  harness_session_id TEXT NOT NULL,\n\
                  title TEXT NOT NULL,\n\
                  state TEXT NOT NULL,\n\
@@ -215,8 +249,19 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "requests", "questions", "TEXT")?;
     ensure_column(conn, "threads", "title_by", "TEXT")?;
     ensure_column(conn, "threads", "unread", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "threads", "session_instance", "TEXT")?;
+    ensure_column(conn, "threads", "session_continuation_key", "TEXT")?;
+    ensure_column(conn, "threads", "handoff_kind", "TEXT")?;
+    ensure_column(conn, "threads", "handoff_from_harness", "TEXT")?;
+    ensure_column(conn, "threads", "pre_move_harness_name", "TEXT")?;
+    ensure_column(conn, "threads", "pre_move_kind", "TEXT")?;
+    ensure_column(conn, "threads", "pre_move_accent", "TEXT")?;
+    ensure_column(conn, "threads", "pre_move_model", "TEXT")?;
+    ensure_column(conn, "threads", "pre_move_mode", "TEXT")?;
+    ensure_column(conn, "threads", "pre_move_effort", "TEXT")?;
+    ensure_column(conn, "threads", "pending_mode_tightened", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "subagents", "harness_instance", "TEXT")?;
 
-    // Pre-v13 rows belonged to the built-in OpenCode instance.
     if prev_schema_version.is_some_and(|v| v < 13) {
         conn.execute(
             "UPDATE threads SET harness_instance = 'opencode' WHERE harness_instance IS NULL",
@@ -225,8 +270,40 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         .map_err(|e| format!("could not backfill legacy thread harness_instance: {e}"))?;
     }
     migrate_session_tables_to_instance_scope(conn)?;
+    ensure_column(conn, "ignored_sessions", "continuation_key", "TEXT")?;
     conn.execute(
-        "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '13')",
+        "CREATE INDEX IF NOT EXISTS idx_ignored_sessions_ck ON ignored_sessions(continuation_key, harness_session_id)",
+        [],
+    )
+    .map_err(|e| format!("could not create ignored_sessions continuation_key index: {e}"))?;
+
+    if prev_schema_version.is_some_and(|v| v < 14) {
+        conn.execute(
+            "UPDATE threads SET session_instance = COALESCE(harness_instance, 'opencode') \
+             WHERE session_instance IS NULL \
+               AND ((harness_session_id IS NOT NULL AND harness_session_id <> '') \
+                    OR needs_history = 1 \
+                    OR EXISTS (SELECT 1 FROM turns WHERE turns.thread_id = threads.id))",
+            [],
+        )
+        .map_err(|e| format!("could not backfill thread session_instance: {e}"))?;
+        conn.execute(
+            "UPDATE threads SET handoff_kind = 'project' WHERE needs_handoff = 1 AND handoff_kind IS NULL",
+            [],
+        )
+        .map_err(|e| format!("could not backfill thread handoff_kind: {e}"))?;
+        conn.execute(
+            "UPDATE subagents SET harness_instance = COALESCE(\
+                 (SELECT t.session_instance FROM threads t WHERE t.id = subagents.thread_id),\
+                 (SELECT t.harness_instance FROM threads t WHERE t.id = subagents.thread_id),\
+                 'opencode'\
+             ) WHERE harness_instance IS NULL",
+            [],
+        )
+        .map_err(|e| format!("could not backfill subagent harness_instance: {e}"))?;
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '14')",
         [],
     )
     .map_err(|e| format!("could not record schema version: {e}"))?;

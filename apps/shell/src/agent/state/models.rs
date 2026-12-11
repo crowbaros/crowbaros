@@ -50,19 +50,24 @@ impl AgentState {
         })
     }
 
+    /// The name of a Model: the one Lever gave in `instance`'s cached offer,
+    /// the drawer's active offer, or the last any offer gave, else what its ID
+    /// has after its provider.
+    pub(crate) fn model_label_for(&self, instance: Option<&str>, id: &str) -> String {
+        let named = |models: &[ModelInfo]| models.iter().find(|m| m.id == id).map(|m| m.label().to_string());
+        instance
+            .and_then(|inst| self.instance_offers.get(inst))
+            .and_then(|offer| named(&offer.models))
+            .or_else(|| named(&self.models))
+            .or_else(|| self.model_names.get(id).cloned())
+            .unwrap_or_else(|| id.split_once('/').map_or(id, |(_, rest)| rest).to_string())
+    }
+
     /// The name of a Model: the one Lever gave in the drawer's offer, its
     /// harness's, or the last any offer gave, else what its ID has after its
     /// provider.
     pub(crate) fn model_label(&self, id: &str) -> String {
-        let named = |models: &[ModelInfo]| models.iter().find(|m| m.id == id).map(|m| m.label().to_string());
-        named(&self.models)
-            .or_else(|| {
-                self.active_instance()
-                    .and_then(|instance| self.instance_offers.get(instance))
-                    .and_then(|offer| named(&offer.models))
-            })
-            .or_else(|| self.model_names.get(id).cloned())
-            .unwrap_or_else(|| id.split_once('/').map_or(id, |(_, rest)| rest).to_string())
+        self.model_label_for(self.active_instance(), id)
     }
 
     pub(super) fn remember_model_names(&mut self, offer: &Offer) {
@@ -76,7 +81,7 @@ impl AgentState {
     /// The name of an effort level of a Model.
     pub(crate) fn effort_label(&self, model: Option<&str>, id: &str) -> String {
         if let Some(level) = model
-            .and_then(|m| self.efforts.get(m))
+            .and_then(|m| self.efforts_for(m))
             .and_then(|levels| levels.iter().find(|l| l.id == id))
             .filter(|level| !level.name.trim().is_empty())
         {
@@ -114,14 +119,29 @@ impl AgentState {
         self.modes_error.is_some() || self.models.is_empty() || self.modes.is_empty()
     }
 
-    /// Whether Lever has reported the effort levels for `model`.
-    pub(crate) fn has_efforts_for(&self, model: &str) -> bool {
-        self.efforts.contains_key(model)
+    /// Whether Lever has reported the effort levels for `(instance, model)`.
+    pub(crate) fn has_efforts_for_instance(&self, instance: Option<&str>, model: &str) -> bool {
+        self.efforts_for_instance(instance, model).is_some()
     }
 
-    /// The effort levels Lever reported for `model`, if known.
+    /// The effort levels Lever reported for `(instance, model)`, if known.
+    pub(crate) fn efforts_for_instance(&self, instance: Option<&str>, model: &str) -> Option<&[EffortInfo]> {
+        if let Some(inst) = instance
+            && let Some(levels) = self.efforts.get(&(Some(inst.to_string()), model.to_string()))
+        {
+            return Some(levels.as_slice());
+        }
+        self.efforts.get(&(None, model.to_string())).map(Vec::as_slice)
+    }
+
+    /// Whether Lever has reported the effort levels for `model` on the active instance.
+    pub(crate) fn has_efforts_for(&self, model: &str) -> bool {
+        self.has_efforts_for_instance(self.active_instance(), model)
+    }
+
+    /// The effort levels Lever reported for `model` on the active instance, if known.
     pub(crate) fn efforts_for(&self, model: &str) -> Option<&[EffortInfo]> {
-        self.efforts.get(model).map(Vec::as_slice)
+        self.efforts_for_instance(self.active_instance(), model)
     }
 
     /// The harness's commands for the drawer's thread.
@@ -156,7 +176,6 @@ impl AgentState {
                     self.offer_known = false;
                 }
                 if switched {
-                    self.efforts.clear();
                     self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
                 }
             }
@@ -169,8 +188,12 @@ impl AgentState {
         if self.mode_locked() {
             return SettingPick::Refused;
         }
-        if self.thread.is_some() {
-            return self.pick_model(model);
+        if let Some(thread) = &self.thread {
+            return SettingPick::SetThread {
+                thread: thread.clone(),
+                instance: Some(instance.to_string()),
+                value: model.to_string(),
+            };
         }
         let switched = self.active_instance() != Some(instance);
         self.pending_instance = Some(instance.to_string());
@@ -194,7 +217,6 @@ impl AgentState {
             self.offer_known = false;
         }
         if switched {
-            self.efforts.clear();
             self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
         }
         if switched || self.last_model.as_deref() != Some(model) {
@@ -218,6 +240,7 @@ impl AgentState {
         match &self.thread {
             Some(thread) => SettingPick::SetThread {
                 thread: thread.clone(),
+                instance: None,
                 value: model.to_string(),
             },
             None => {
@@ -244,6 +267,7 @@ impl AgentState {
         match &self.thread {
             Some(thread) => SettingPick::SetThread {
                 thread: thread.clone(),
+                instance: None,
                 value: effort.to_string(),
             },
             None => {
@@ -309,6 +333,17 @@ impl AgentState {
         self.instance_offers.contains_key(instance)
     }
 
+    /// Whether `target_instance`'s cached offer is known and does not support `mode`.
+    pub(super) fn instance_offer_lacks_mode(&self, target_instance: &str, mode: &str) -> bool {
+        if let Some(offer) = self.instance_offers.get(target_instance) {
+            return !offer.modes.iter().any(|m| m.id == mode);
+        }
+        if self.offer_known && self.offer_instance.as_deref() == Some(target_instance) {
+            return !self.modes.iter().any(|m| m.id == mode);
+        }
+        false
+    }
+
     /// The label of `model` when `instance`'s cached offer or the drawer's
     /// current offer lists it.
     pub(crate) fn offered_model_label(&self, instance: Option<&str>, model: &str) -> Option<String> {
@@ -335,14 +370,26 @@ impl AgentState {
     }
 
     /// Whether the picker lists `instance`'s Models for the person to pick
-    /// from. A thread stays on its harness, so only its own are.
+    /// from. Idle threads can browse and move to any enabled instance; working
+    /// threads stay locked to their own instance.
     pub(crate) fn picker_offers(&self, instance: &str) -> bool {
-        self.thread.is_none() || self.thread_instance.as_deref() == Some(instance)
+        if self.thread.is_none() {
+            return true;
+        }
+        if self.mode_locked() {
+            return self.thread_instance.as_deref() == Some(instance);
+        }
+        self.instances
+            .iter()
+            .find(|inst| inst.config.id == instance)
+            .map_or(self.thread_instance.as_deref() == Some(instance), |inst| {
+                inst.config.enabled && inst.state != InstanceState::Off
+            })
     }
 
     /// The harness whose providers and Models the picker lists: the one
-    /// the person turned to on the rail, else the thread's, else the first
-    /// on the rail.
+    /// the person turned to on the rail, else the thread's when enabled, else
+    /// the first runnable enabled instance, else the first on the rail.
     pub(crate) fn picker_instance(&self, turned_to: Option<&str>) -> Option<&HarnessInstanceStatus> {
         let rail: Vec<_> = self
             .picker_instances()
@@ -353,6 +400,11 @@ impl AgentState {
         turned_to
             .and_then(by_id)
             .or_else(|| self.active_instance().and_then(by_id))
+            .or_else(|| {
+                rail.iter()
+                    .copied()
+                    .find(|inst| matches!(inst.state, InstanceState::SignedIn | InstanceState::Ready))
+            })
             .or_else(|| rail.first().copied())
     }
 
@@ -390,19 +442,32 @@ impl AgentState {
         let offer_mismatched =
             self.offer_instance.is_some() && next_active.is_some() && self.offer_instance != next_active;
         let active_switched = prev_active.is_some() && next_active.is_some() && prev_active != next_active;
-        if offer_mismatched || active_switched {
+        if !(offer_mismatched || active_switched) {
+            return;
+        }
+        self.commands.clear();
+        self.thread_commands = None;
+        self.modes_loading = false;
+        self.modes_error = None;
+        if let Some(ref next_id) = next_active
+            && let Some(offer) = self.instance_offers.get(next_id).cloned()
+        {
+            self.offer_instance = Some(next_id.clone());
+            self.models = offer.models;
+            self.modes = offer.modes;
+            self.default_model = offer.default_model;
+            self.steering = offer.steering;
+            self.offer_known = true;
+            self.offer_unsupported = !offer.supported;
+        } else {
             self.offer_known = false;
             self.offer_unsupported = false;
             self.offer_instance = None;
             self.models.clear();
             self.modes.clear();
             self.default_model = None;
-            self.efforts.clear();
-            self.commands.clear();
-            self.modes_loading = false;
-            self.modes_error = None;
-            self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
         }
+        self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
     }
 
     pub(super) fn apply_new_thread_defaults(&mut self, new_thread: &NewThreadStart, last_pick: &LastPick) -> bool {

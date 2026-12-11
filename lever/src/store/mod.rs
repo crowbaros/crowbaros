@@ -513,6 +513,24 @@ impl Store {
         Ok(())
     }
 
+    pub(super) fn thread_session_scope(&self, thread_id: &str) -> Result<(String, Option<String>), String> {
+        let row: Option<(String, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(session_instance, harness_instance, ?2), session_continuation_key \
+                 FROM threads WHERE id = ?1",
+                params![thread_id, crate::settings::OPENCODE_INSTANCE_ID],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("could not read thread session scope: {e}"))?;
+        Ok(row.unwrap_or_else(|| (crate::settings::OPENCODE_INSTANCE_ID.to_string(), None)))
+    }
+
+    pub(super) fn thread_instance_scope(&self, thread_id: &str) -> Result<String, String> {
+        Ok(self.thread_session_scope(thread_id)?.0)
+    }
+
     /// Whether the person has enabled free hosted Models when the harness offers them.
     /// Defaults to `false` until the person explicitly chooses them.
     pub fn free_hosted_models(&self) -> Result<bool, String> {

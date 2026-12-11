@@ -3,7 +3,7 @@
 
 use super::decode::SendRequest;
 use super::shares::AttachedSharePayload;
-use super::turns::{TurnDispatch, Wanted, WorkingTurn};
+use super::turns::{PendingMoveCommit, TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
     ACTIVITY, Broadcast, Effects, EventFrame, NO_MODEL_MESSAGE, PeerReply, ReplyFrame, RequestOutcome,
     THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd, error_outcome, error_reply, initial_title, queued_event,
@@ -13,11 +13,12 @@ use super::{HarnessKey, Service};
 use crate::handoff;
 use crate::harness::{ModelCatalog, SessionHistory};
 use crate::log::Log;
-use crate::store::{NewThread, ThreadMeta};
+use crate::store::{HandoffKind, NewThread, ThreadMeta};
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
-    ErrorCode, Event as WireEvent, QueuedState, Reply as WireReply, SendShare, SubagentState, ThreadSummary, TurnState,
+    ErrorCode, Event as WireEvent, HarnessInstanceConfig, QueuedState, Reply as WireReply, SendShare, SubagentState,
+    ThreadSummary, TurnState,
 };
 use std::collections::HashSet;
 
@@ -77,6 +78,51 @@ impl<'a> ParsedSend<'a> {
     }
 }
 
+struct ExistingSendPlan {
+    thread_id: String,
+    instance_id: String,
+    inst: HarnessInstanceConfig,
+    desired_model: Option<String>,
+    meta: ThreadMeta,
+    requested_different_target: bool,
+    shared_continuation_key: bool,
+    old_ck: Option<String>,
+    had_needs_history: bool,
+    woken: Option<u64>,
+}
+
+enum SendPlan {
+    New(Box<SendTarget>),
+    Existing(Box<ExistingSendPlan>),
+}
+
+impl SendPlan {
+    fn thread_id(&self) -> &str {
+        match self {
+            Self::New(target) => &target.thread_id,
+            Self::Existing(plan) => &plan.thread_id,
+        }
+    }
+
+    fn instance_id(&self) -> &str {
+        match self {
+            Self::New(target) => &target.instance_id,
+            Self::Existing(plan) => &plan.instance_id,
+        }
+    }
+
+    fn desired_model(&self) -> Option<&str> {
+        match self {
+            Self::New(target) => target.desired_model.as_deref(),
+            Self::Existing(plan) => plan.desired_model.as_deref(),
+        }
+    }
+
+    fn new_thread(&self) -> bool {
+        matches!(self, Self::New(_))
+    }
+}
+
 /// Resolved target thread state ready to begin a new turn.
 struct SendTarget {
     thread_id: String,
@@ -91,10 +137,146 @@ struct SendTarget {
     mode_changed: bool,
     effort_changed: bool,
     needs_handoff: bool,
+    handoff_kind: Option<HandoffKind>,
+    handoff_from_harness: Option<String>,
+    move_commit: Option<PendingMoveCommit>,
+    pre_turn_broadcasts: Vec<Broadcast>,
     woken: Option<u64>,
 }
 
 impl Service {
+    /// Handles a `set-model` request, pre-loading unloaded thread history
+    /// across non-shared continuation keys before delegating to catalog state.
+    pub(super) fn handle_set_model_request(
+        &mut self,
+        peer_id: u64,
+        thread_id: &str,
+        requested_instance: Option<&str>,
+        model: &str,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        self.record().save_endings();
+        let meta = match self.recorded().meta(thread_id) {
+            Ok(Some(meta)) => meta,
+            Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+        };
+        let current_target_id = self.resolve_thread_instance(&meta);
+        let Some(target_id) = requested_instance
+            .map(str::to_string)
+            .or_else(|| current_target_id.clone())
+        else {
+            return error_outcome(ErrorCode::NoHarness, "No harness is available.");
+        };
+        let session_inst = meta.session_instance.as_deref();
+        let is_cross_instance = meta.has_pending_move()
+            || session_inst.is_some_and(|s| s != target_id)
+            || current_target_id.as_deref() != Some(target_id.as_str());
+        if meta.working_turn.is_some()
+            || self.thread_busy(thread_id)
+            || (is_cross_instance && self.recorded().session_at_work(thread_id))
+        {
+            return error_outcome(ErrorCode::Working, "This thread is already working on a turn.");
+        }
+        let for_existing = requested_instance.is_none();
+        let recorded_name = for_existing.then_some(meta.harness_name.as_deref()).flatten();
+        if let Err(outcome) = self.resolve_runnable_instance(&target_id, for_existing, recorded_name) {
+            return outcome;
+        }
+        if self.any_free_models_stale_for(&target_id) {
+            return error_outcome(
+                ErrorCode::Working,
+                "Lever is restarting the harness after its settings changed; try again when active turns finish.",
+            );
+        }
+        if meta.needs_history
+            && let Some(old_id) = self.resolve_session_instance(&meta)
+            && old_id != target_id
+        {
+            let old_ck = self.effective_session_continuation_key(&meta);
+            let new_ck = self.continuation_key_for_instance(&target_id);
+            let shared_key = old_ck.is_some() && old_ck == new_ck;
+            if !shared_key {
+                let old_recorded_name = meta
+                    .pending_move
+                    .as_ref()
+                    .and_then(|p| p.harness_name.as_deref())
+                    .or(meta.harness_name.as_deref());
+                let old_runnable = self.resolve_runnable_instance(&old_id, true, old_recorded_name).is_ok();
+                if old_runnable && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty()) {
+                    if let Err((code, msg)) =
+                        self.ensure_history_load_on(thread_id, session_id, &meta.cwd, &old_id, log)
+                    {
+                        return error_outcome(code, &msg);
+                    }
+                    self.hold_history_set_model(peer_id, thread_id, requested_instance, model);
+                    return RequestOutcome {
+                        reply: None,
+                        subscribe: None,
+                        broadcasts: Vec::new(),
+                    };
+                }
+                let old_name = self
+                    .resolve_thread_harness_name(Some(&old_id), old_recorded_name)
+                    .unwrap_or(old_id);
+                return error_outcome(
+                    ErrorCode::NeedsHistory,
+                    &format!("Turn {old_name} back on to load this thread's history before moving it."),
+                );
+            }
+        }
+        self.handle_set_model(peer_id, thread_id, requested_instance, model, log)
+    }
+
+    /// Renders a `<thread-history>` block for `thread_id` before `turn` using
+    /// the wording appropriate to `kind`.
+    pub(super) fn render_handoff_for_turn(
+        &self,
+        thread_id: &str,
+        turn: u64,
+        cwd: &str,
+        to_harness: &str,
+        kind: HandoffKind,
+        from_harness: Option<&str>,
+    ) -> Option<String> {
+        let att_dir = self.recorded().attachments_dir(thread_id);
+        let rec = self.recorded().as_stored(thread_id).ok().flatten()?;
+        let reason = match kind {
+            HandoffKind::Project => handoff::HandoffReason::Project { new_cwd: cwd },
+            HandoffKind::Harness => handoff::HandoffReason::Harness {
+                from_harness: from_harness.unwrap_or("the previous harness"),
+                to_harness,
+            },
+            HandoffKind::ProjectAndHarness => handoff::HandoffReason::ProjectAndHarness {
+                new_cwd: cwd,
+                from_harness: from_harness.unwrap_or("the previous harness"),
+                to_harness,
+            },
+        };
+        handoff::render_thread_handoff_for_reason(
+            &rec,
+            reason,
+            Some(turn),
+            handoff::MAX_HANDOFF_BYTES,
+            att_dir.as_deref(),
+        )
+    }
+
+    pub(super) fn queue_drain_next_timeout(&self) -> Option<std::time::Duration> {
+        self.turns
+            .threads_wanting_drain()
+            .any(|tid| {
+                !self.turns.is_drain_stuck(tid)
+                    && !self.turns.has_working_turn(tid)
+                    && !self.turns.has_pending_steer(tid)
+                    && !self.turns.has_waiting_subagent_request(tid)
+                    && !self.session_change_pending(tid)
+                    && !self.recorded().archived(tid).unwrap_or(false)
+                    && self.is_thread_instance_runnable(tid)
+            })
+            .then_some(std::time::Duration::ZERO)
+    }
+
     /// Sends the next message that waits on each thread that may go on, as
     /// its own turn: one whose turn ended done or failed, or to which the
     /// person sent another message, once nothing of the thread holds it. One
@@ -107,8 +289,11 @@ impl Service {
                 self.turns.drain_done(&thread_id);
                 continue;
             }
-            // Stop draining archived threads so we never respawn their ended harness.
             if self.recorded().archived(&thread_id).unwrap_or(false) {
+                self.turns.drain_done(&thread_id);
+                continue;
+            }
+            if !self.is_thread_instance_runnable(&thread_id) {
                 self.turns.drain_done(&thread_id);
                 continue;
             }
@@ -273,6 +458,24 @@ impl Service {
                 message: resumed_reply.clone(),
                 subscribe: is_resumed.then(|| thread_id.to_string()),
             });
+        }
+
+        for item in self.discovery.take_set_models_waiting_on(thread_id) {
+            let outcome = self.handle_set_model(
+                item.peer_id,
+                &item.thread_id,
+                item.instance.as_deref(),
+                &item.model,
+                log,
+            );
+            effects.broadcasts.extend(outcome.broadcasts);
+            if let Some(reply) = outcome.reply {
+                effects.replies.push(PeerReply {
+                    peer_id: item.peer_id,
+                    message: reply,
+                    subscribe: outcome.subscribe,
+                });
+            }
         }
 
         for item in self.discovery.take_sends_waiting_on(thread_id) {
@@ -496,8 +699,18 @@ impl Service {
                 }
                 let name = self
                     .resolve_thread_harness_name(record.harness_instance.as_deref(), record.harness_name.as_deref());
+                let pending_move = record.pending_move.as_ref().and_then(|snap| {
+                    let target_inst = record.harness_instance.as_deref()?;
+                    Some(self.pending_move_wire(
+                        snap,
+                        target_inst,
+                        record.harness_name.as_deref(),
+                        record.model.as_deref(),
+                        &record.mode,
+                    ))
+                });
                 RequestOutcome {
-                    reply: Some(resumed_reply(&record, name)),
+                    reply: Some(resumed_reply(&record, name, pending_move)),
                     subscribe: Some(thread_id.to_string()),
                     broadcasts: Vec::new(),
                 }
@@ -507,7 +720,7 @@ impl Service {
         }
     }
 
-    fn resolve_send_target(
+    fn plan_send_target(
         &mut self,
         origin: SendOrigin,
         request: &SendRequest,
@@ -515,7 +728,7 @@ impl Service {
         queued_share: Option<AttachedSharePayload>,
         pre_thread_id: Option<String>,
         log: &mut Log,
-    ) -> Result<SendTarget, RequestOutcome> {
+    ) -> Result<SendPlan, RequestOutcome> {
         let SendOrigin {
             peer_id,
             is_person,
@@ -567,7 +780,7 @@ impl Service {
                 .requested_mode
                 .map_or_else(|| self.default_mode(), str::to_string);
             let effort_changed = desired_effort.is_some();
-            return Ok(SendTarget {
+            return Ok(SendPlan::New(Box::new(SendTarget {
                 thread_id: tid,
                 instance_id,
                 harness_name: inst.name,
@@ -580,8 +793,12 @@ impl Service {
                 mode_changed: false,
                 effort_changed,
                 needs_handoff: false,
+                handoff_kind: None,
+                handoff_from_harness: None,
+                move_commit: None,
+                pre_turn_broadcasts: Vec::new(),
                 woken: None,
-            });
+            })));
         };
 
         let meta = match self.recorded().meta(tid) {
@@ -595,27 +812,91 @@ impl Service {
             Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
         };
 
-        let Some(instance_id) = self.resolve_thread_instance(&meta) else {
+        let current_target_id = self.resolve_thread_instance(&meta);
+        let Some(instance_id) = parsed
+            .requested_instance
+            .map(str::to_string)
+            .or_else(|| current_target_id.clone())
+        else {
             return Err(error_outcome(ErrorCode::NoHarness, "No harness is available."));
         };
-        if let Some(req_inst) = parsed.requested_instance
-            && req_inst != instance_id
+        let requested_different_target = parsed
+            .requested_instance
+            .is_some_and(|req| current_target_id.as_deref() != Some(req));
+        let busy = if woken.is_some() {
+            self.session_change_pending(tid)
+        } else {
+            meta.working_turn.is_some() || self.thread_busy(tid)
+        };
+        let steer_pending = !self.turns.has_working_turn(tid) && self.turns.has_pending_steer(tid);
+        if requested_different_target
+            && (busy || self.recorded().session_at_work(tid) || (!from_queue && steer_pending))
         {
             return Err(error_outcome(
-                ErrorCode::Unsupported,
-                "Moving a thread to another harness is not supported yet.",
+                ErrorCode::Working,
+                "This thread is already working on a turn.",
             ));
         }
-        let inst = self.resolve_send_instance(&instance_id, true, meta.harness_name.as_deref())?;
+        let for_existing = parsed.requested_instance.is_none();
+        let recorded_name = for_existing.then_some(meta.harness_name.as_deref()).flatten();
+        let inst = self.resolve_send_instance(&instance_id, for_existing, recorded_name)?;
         if let Some(m) = parsed.requested_mode {
             self.check_mode(Some(&instance_id), m)?;
         }
 
-        // Load discovered history before sending so the new message becomes turn N+1.
+        let session_inst = self.resolve_session_instance(&meta);
+        let is_cross_instance_move = session_inst.as_deref().is_some_and(|s| s != instance_id);
+        let old_ck = self.effective_session_continuation_key(&meta);
+        let new_ck = self.continuation_key_for_instance(&instance_id);
+        let shared_continuation_key = old_ck.is_some() && old_ck == new_ck;
+        let had_needs_history = meta.needs_history;
+
         if !from_queue
             && meta.needs_history
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
         {
+            if is_cross_instance_move {
+                let old_id = session_inst.as_deref().unwrap_or(&instance_id);
+                if shared_continuation_key {
+                    if let Err((code, msg)) = self.ensure_history_load_on(tid, session_id, &meta.cwd, &instance_id, log)
+                    {
+                        return Err(error_outcome(code, &msg));
+                    }
+                    let from_thread = self.request_from_thread();
+                    self.discovery
+                        .hold_send(peer_id, is_person, tid, request.clone(), from_thread);
+                    return Err(RequestOutcome {
+                        reply: None,
+                        subscribe: None,
+                        broadcasts: Vec::new(),
+                    });
+                }
+                let old_recorded_name = meta
+                    .pending_move
+                    .as_ref()
+                    .and_then(|p| p.harness_name.as_deref())
+                    .or(meta.harness_name.as_deref());
+                if self.resolve_runnable_instance(old_id, true, old_recorded_name).is_ok() {
+                    if let Err((code, msg)) = self.ensure_history_load_on(tid, session_id, &meta.cwd, old_id, log) {
+                        return Err(error_outcome(code, &msg));
+                    }
+                    let from_thread = self.request_from_thread();
+                    self.discovery
+                        .hold_send(peer_id, is_person, tid, request.clone(), from_thread);
+                    return Err(RequestOutcome {
+                        reply: None,
+                        subscribe: None,
+                        broadcasts: Vec::new(),
+                    });
+                }
+                let old_name = self
+                    .resolve_thread_harness_name(Some(old_id), old_recorded_name)
+                    .unwrap_or_else(|| old_id.to_string());
+                return Err(error_outcome(
+                    ErrorCode::NeedsHistory,
+                    &format!("Turn {old_name} back on to load this thread's history before moving it."),
+                ));
+            }
             if let Err((code, msg)) = self.ensure_history_load(tid, session_id, &meta.cwd, log) {
                 return Err(error_outcome(code, &msg));
             }
@@ -629,18 +910,151 @@ impl Service {
             });
         }
 
-        let busy = if woken.is_some() {
-            self.session_change_pending(tid)
-        } else {
-            meta.working_turn.is_some() || self.thread_busy(tid)
-        };
         let wanted = Wanted {
             mode: parsed.requested_mode,
             model: parsed.requested_model,
             effort: parsed.requested_effort,
         };
-        let steer_pending = !self.turns.has_working_turn(tid) && self.turns.has_pending_steer(tid);
         if !from_queue && (self.recorded().has_queued(tid) || steer_pending) {
+            if requested_different_target {
+                if self.any_free_models_stale_for(&instance_id) {
+                    return Err(error_outcome(
+                        ErrorCode::Working,
+                        "Lever is restarting the harness after its settings changed; try again when active turns finish.",
+                    ));
+                }
+                if self.offers_no_model(&instance_id) {
+                    return Err(error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE));
+                }
+                if let Some(model) = parsed.requested_model
+                    && let Err(outcome) = self.check_cached_model(&instance_id, model)
+                {
+                    return Err(outcome);
+                }
+                let desired_model =
+                    if meta.has_pending_move() && meta.session_instance.as_deref() == Some(instance_id.as_str()) {
+                        parsed
+                            .requested_model
+                            .map(str::to_string)
+                            .or_else(|| meta.pending_move.as_ref().and_then(|p| p.model.clone()))
+                            .or_else(|| self.model_for_message(&instance_id, None, None))
+                    } else {
+                        self.model_for_message(&instance_id, parsed.requested_model, None)
+                    };
+                if let Some(effort) = parsed.requested_effort
+                    && let Err(outcome) = self.check_effort(Some(&instance_id), desired_model.as_deref(), effort)
+                {
+                    return Err(outcome);
+                }
+                if !request.images.is_empty()
+                    && let Err(err) = crate::attachments::prepare_send_images(&request.images)
+                {
+                    return Err(error_outcome(ErrorCode::InvalidRequest, &err));
+                }
+                if !request.documents.is_empty()
+                    && let Err(err) = crate::attachments::prepare_send_documents(&request.documents)
+                {
+                    return Err(error_outcome(ErrorCode::InvalidRequest, &err));
+                }
+                if !inst.sensitive_env.is_empty() {
+                    match self.resolve_harness_config(&instance_id) {
+                        Ok(_) => {}
+                        Err(crate::keyring::KeyringError::Locked(msg)) => {
+                            self.request_keyring_probe();
+                            return Err(error_outcome(ErrorCode::Locked, &msg));
+                        }
+                        Err(crate::keyring::KeyringError::Failed(msg)) => {
+                            return Err(error_outcome(ErrorCode::KeyringError, &msg));
+                        }
+                    }
+                }
+                let pre_attached_for_queue = if let Some(pre) = queued_share {
+                    Some(pre)
+                } else if !is_person && !parsed.shares.is_empty() {
+                    self.validate_send_shares(&parsed.shares, false)?;
+                    if parsed
+                        .shares
+                        .iter()
+                        .any(|s| crowbar_protocol::lever::share_kind_is_use(&s.kind) && s.scope == "once")
+                    {
+                        return Err(error_outcome(
+                            ErrorCode::Working,
+                            "Wait for the current turn to finish before sharing use for the next turn, or allow use for this thread.",
+                        ));
+                    }
+                    match self.prepare_attached_shares(tid, &parsed.shares, log) {
+                        Ok(super::shares::PreparedAttachedShares::Ready(attached)) => Some(attached),
+                        Ok(super::shares::PreparedAttachedShares::NeedsVisuals {
+                            pre_attached,
+                            visual_shares,
+                        }) => {
+                            return Err(self.start_send_visual_captures(
+                                SendOrigin {
+                                    peer_id,
+                                    is_person,
+                                    from_queue: false,
+                                },
+                                request.clone(),
+                                tid.to_string(),
+                                pre_attached,
+                                visual_shares,
+                            ));
+                        }
+                        Err(outcome) => return Err(outcome),
+                    }
+                } else {
+                    None
+                };
+                let transition = self.apply_target_instance_transition(
+                    super::catalog::TargetTransition {
+                        thread_id: tid,
+                        meta: &meta,
+                        instance_id: &instance_id,
+                        target_name: &inst.name,
+                        model: desired_model.as_deref(),
+                        requested_mode: parsed.requested_mode,
+                        requested_effort: parsed.requested_effort,
+                        known_modes: None,
+                    },
+                    log,
+                )?;
+                let (updated_meta, pre_broadcast) = match transition {
+                    Some(t) => {
+                        self.update_last_pick(
+                            Some(&instance_id),
+                            t.meta.model.as_deref(),
+                            Some(t.effective_effort.as_deref()),
+                            log,
+                        );
+                        (t.meta, Some(t.broadcast))
+                    }
+                    None => (meta, None),
+                };
+                let mut outcome = self.queue_message(
+                    peer_id,
+                    is_person,
+                    PendingTurnInput {
+                        request,
+                        thread_id: tid,
+                        meta: &updated_meta,
+                        text: parsed.text,
+                        shares: &parsed.shares,
+                        pre_attached: pre_attached_for_queue,
+                        wanted: Wanted {
+                            mode: None,
+                            model: None,
+                            effort: None,
+                        },
+                    },
+                    log,
+                );
+                if let Some(bc) = pre_broadcast {
+                    let mut all = vec![bc];
+                    all.extend(outcome.broadcasts);
+                    outcome.broadcasts = all;
+                }
+                return Err(outcome);
+            }
             return Err(self.queue_message(
                 peer_id,
                 is_person,
@@ -698,6 +1112,12 @@ impl Service {
                 "This thread is already working on a turn.",
             ));
         }
+        if is_cross_instance_move && self.recorded().session_at_work(tid) {
+            return Err(error_outcome(
+                ErrorCode::Working,
+                "This thread is already working on a turn.",
+            ));
+        }
         if self.subagent_request_holds_prompt(tid) {
             return Err(error_outcome(
                 ErrorCode::SubagentAsks,
@@ -705,19 +1125,136 @@ impl Service {
             ));
         }
 
+        let desired_model = if requested_different_target {
+            if meta.has_pending_move() && meta.session_instance.as_deref() == Some(instance_id.as_str()) {
+                parsed
+                    .requested_model
+                    .map(str::to_string)
+                    .or_else(|| meta.pending_move.as_ref().and_then(|p| p.model.clone()))
+                    .or_else(|| self.model_for_message(&instance_id, None, None))
+            } else {
+                self.model_for_message(&instance_id, parsed.requested_model, None)
+            }
+        } else {
+            self.model_for_message(&instance_id, parsed.requested_model, meta.model.clone())
+        };
+
+        Ok(SendPlan::Existing(Box::new(ExistingSendPlan {
+            thread_id: tid.to_string(),
+            instance_id,
+            inst,
+            desired_model,
+            meta,
+            requested_different_target,
+            shared_continuation_key,
+            old_ck,
+            had_needs_history,
+            woken,
+        })))
+    }
+
+    fn apply_send_target(
+        &mut self,
+        plan: SendPlan,
+        parsed: &ParsedSend<'_>,
+        log: &mut Log,
+    ) -> Result<SendTarget, RequestOutcome> {
+        let ExistingSendPlan {
+            thread_id,
+            instance_id,
+            inst,
+            desired_model,
+            mut meta,
+            requested_different_target,
+            shared_continuation_key,
+            old_ck,
+            had_needs_history,
+            woken,
+        } = match plan {
+            SendPlan::New(target) => return Ok(*target),
+            SendPlan::Existing(plan) => *plan,
+        };
+        let tid = thread_id.as_str();
+
+        let mut pre_turn_broadcasts = Vec::new();
+        if requested_different_target
+            && let Some(transition) = self.apply_target_instance_transition(
+                super::catalog::TargetTransition {
+                    thread_id: tid,
+                    meta: &meta,
+                    instance_id: &instance_id,
+                    target_name: &inst.name,
+                    model: desired_model.as_deref(),
+                    requested_mode: parsed.requested_mode,
+                    requested_effort: parsed.requested_effort,
+                    known_modes: None,
+                },
+                log,
+            )?
+        {
+            meta = transition.meta;
+            pre_turn_broadcasts.push(transition.broadcast);
+        }
+
         let mode_changed = parsed.requested_mode.is_some_and(|m| m != meta.mode);
         let effort_changed = parsed
             .requested_effort
             .is_some_and(|e| meta.effort.as_deref() != Some(e));
-        let model = self.model_for_message(&instance_id, parsed.requested_model, meta.model);
-        let effort = parsed.requested_effort.map(str::to_string).or(meta.effort);
-        let mode = parsed.requested_mode.map(str::to_string).unwrap_or(meta.mode);
+        let model = self.model_for_message(&instance_id, parsed.requested_model, meta.model.clone());
+        let effort = parsed.requested_effort.map(str::to_string).or(meta.effort.clone());
+        let mode = parsed.requested_mode.map(str::to_string).unwrap_or(meta.mode.clone());
+
+        let handoff_kind = meta.effective_handoff_kind();
+        let (move_commit, existing_session_id) =
+            if let Some(from_id) = meta.session_instance.as_deref().filter(|s| *s != instance_id.as_str()) {
+                let old_sid = meta.harness_session_id.clone().filter(|s| !s.is_empty());
+                let shared_resume = shared_continuation_key && old_sid.is_some() && !meta.needs_handoff;
+                let from_cfg = self.instance_config(from_id);
+                let snap = meta.pending_move.as_ref();
+                let from_harness_name = snap
+                    .and_then(|p| p.harness_name.clone())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| self.resolve_thread_harness_name(Some(from_id), None))
+                    .unwrap_or_else(|| from_id.to_string());
+                let from_kind = snap.and_then(|p| p.kind).or_else(|| from_cfg.map(|c| c.kind));
+                let from_accent = snap
+                    .and_then(|p| p.accent.clone())
+                    .or_else(|| from_cfg.map(|c| c.accent.clone()).filter(|s| !s.is_empty()));
+                let from_model = snap.and_then(|p| p.model.clone());
+                let mode_changed_to = snap
+                    .is_some_and(|p| p.mode_tightened && parsed.requested_mode.is_none())
+                    .then(|| mode.clone());
+                let commit = PendingMoveCommit {
+                    from_instance: from_id.to_string(),
+                    from_harness_name,
+                    from_kind,
+                    from_accent,
+                    from_model,
+                    to_instance: instance_id.clone(),
+                    to_harness_name: inst.name.clone(),
+                    to_kind: Some(inst.kind),
+                    to_accent: (!inst.accent.is_empty()).then(|| inst.accent.clone()),
+                    to_model: model.clone(),
+                    old_session_id: old_sid.clone(),
+                    old_continuation_key: old_ck,
+                    mode_changed_to,
+                    shared_resume,
+                    retried_fresh: false,
+                    committed: false,
+                    had_needs_history,
+                };
+                let sess = if shared_resume { old_sid } else { None };
+                (Some(commit), sess)
+            } else {
+                (None, meta.harness_session_id)
+            };
+
         Ok(SendTarget {
-            thread_id: tid.to_string(),
+            thread_id,
             instance_id,
             harness_name: inst.name,
             cwd: meta.cwd,
-            existing_session_id: meta.harness_session_id,
+            existing_session_id,
             desired_model: model,
             desired_effort: effort,
             mode,
@@ -725,6 +1262,10 @@ impl Service {
             mode_changed,
             effort_changed,
             needs_handoff: meta.needs_handoff,
+            handoff_kind,
+            handoff_from_harness: meta.handoff_from_harness,
+            move_commit,
+            pre_turn_broadcasts,
             woken,
         })
     }
@@ -791,34 +1332,39 @@ impl Service {
             );
         }
 
-        let target = match self.resolve_send_target(origin, request, &parsed, queued_share.clone(), pre_thread_id, log)
-        {
-            Ok(target) => target,
+        let plan = match self.plan_send_target(origin, request, &parsed, queued_share.clone(), pre_thread_id, log) {
+            Ok(plan) => plan,
             Err(outcome) => return outcome,
         };
-        if self.any_free_models_stale_for(&target.instance_id) {
+        if self.any_free_models_stale_for(plan.instance_id()) {
             return error_outcome(
                 ErrorCode::Working,
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
-        if self.offers_no_model(&target.instance_id) {
+        if self.offers_no_model(plan.instance_id()) {
             return error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE);
         }
+        if !plan.new_thread()
+            && parsed.requested_instance.is_some()
+            && let Some(model) = parsed.requested_model
+            && let Err(outcome) = self.check_cached_model(plan.instance_id(), model)
+        {
+            return outcome;
+        }
         if let Some(effort) = parsed.requested_effort
-            && let Err(outcome) = self.check_effort(Some(&target.instance_id), target.desired_model.as_deref(), effort)
+            && let Err(outcome) = self.check_effort(Some(plan.instance_id()), plan.desired_model(), effort)
         {
             return outcome;
         }
 
-        // Validate and fetch Shares before begin_turn so share failures do not record an unshared turn.
         let attached = if let Some(pre) = queued_share {
             pre
         } else if !is_person && !parsed.shares.is_empty() {
-            if let Err(outcome) = self.validate_send_shares(&parsed.shares, target.new_thread) {
+            if let Err(outcome) = self.validate_send_shares(&parsed.shares, plan.new_thread()) {
                 return outcome;
             }
-            match self.prepare_attached_shares(&target.thread_id, &parsed.shares, log) {
+            match self.prepare_attached_shares(plan.thread_id(), &parsed.shares, log) {
                 Ok(super::shares::PreparedAttachedShares::Ready(attached)) => attached,
                 Ok(super::shares::PreparedAttachedShares::NeedsVisuals {
                     pre_attached,
@@ -831,7 +1377,7 @@ impl Service {
                             from_queue,
                         },
                         request.clone(),
-                        target.thread_id,
+                        plan.thread_id().to_string(),
                         pre_attached,
                         visual_shares,
                     );
@@ -859,18 +1405,17 @@ impl Service {
             Vec::new()
         };
 
-        // Read keyring before begin_turn when spawning with sensitive_env so locked keyrings leave no orphaned thread (ADR 0062, #631).
-        let thread_key = HarnessKey::Thread(target.thread_id.clone());
-        let needs_spawn = self.harness_would_start(&thread_key);
+        let thread_key = HarnessKey::Thread(plan.thread_id().to_string());
+        let needs_spawn = self.harness_would_start(&thread_key, plan.instance_id());
         let pre_resolved_cfg = if needs_spawn
             && self
-                .instance_config(&target.instance_id)
+                .instance_config(plan.instance_id())
                 .is_some_and(|inst| !inst.sensitive_env.is_empty())
         {
-            match self.resolve_harness_config(&target.instance_id) {
+            match self.resolve_harness_config(plan.instance_id()) {
                 Ok(cfg) => {
-                    if self.instances.keyring_was_locked(&target.instance_id) {
-                        self.apply_unlocked_secret_probe(&target.instance_id, &[], None);
+                    if self.instances.keyring_was_locked(plan.instance_id()) {
+                        self.apply_unlocked_secret_probe(plan.instance_id(), &[], None);
                         self.request_keyring_probe();
                     }
                     Some(cfg)
@@ -885,6 +1430,11 @@ impl Service {
             }
         } else {
             None
+        };
+
+        let target = match self.apply_send_target(plan, &parsed, log) {
+            Ok(target) => target,
+            Err(outcome) => return outcome,
         };
 
         let now = unix_now();
@@ -917,7 +1467,7 @@ impl Service {
             harness_name: Some(target.harness_name.as_str()),
             mode: &target.mode,
         });
-        let mut broadcasts = Vec::new();
+        let mut broadcasts = target.pre_turn_broadcasts;
         if let (Some(tid), Some(turn)) = (parsed.requested_thread, target.woken) {
             broadcasts.extend(self.end_harness_turn(tid, turn, log));
             if self.recorded().turn_end_unsaved(tid) {
@@ -1028,13 +1578,21 @@ impl Service {
                 target.desired_effort.as_deref().map(Some),
                 log,
             );
-        } else if parsed.requested_model.is_some() || parsed.requested_effort.is_some() {
-            self.update_last_pick(
-                Some(&target.instance_id),
-                parsed.requested_model,
-                parsed.requested_effort.map(Some),
-                log,
-            );
+        } else if parsed.requested_instance.is_some()
+            || parsed.requested_model.is_some()
+            || parsed.requested_effort.is_some()
+        {
+            let pick_model = if parsed.requested_instance.is_some() {
+                target.desired_model.as_deref()
+            } else {
+                parsed.requested_model
+            };
+            let pick_effort = if parsed.requested_instance.is_some() {
+                Some(target.desired_effort.as_deref())
+            } else {
+                parsed.requested_effort.map(Some)
+            };
+            self.update_last_pick(Some(&target.instance_id), pick_model, pick_effort, log);
         }
         broadcasts.push(Broadcast {
             thread_id: target.thread_id.clone(),
@@ -1048,27 +1606,44 @@ impl Service {
             ));
         }
 
-        let handoff_prompt = if target.needs_handoff && !target.new_thread {
-            let att_dir = self.recorded().attachments_dir(&target.thread_id);
-            self.recorded()
-                .as_stored(&target.thread_id)
-                .ok()
-                .flatten()
-                .and_then(|rec| {
-                    handoff::render_thread_handoff_at(
-                        &rec,
-                        &target.cwd,
-                        Some(turn),
-                        handoff::MAX_HANDOFF_BYTES,
-                        att_dir.as_deref(),
-                    )
-                })
+        let is_slash = handoff::is_harness_slash_command(parsed.text);
+        let handoff_prompt = if target.new_thread || is_slash {
+            None
+        } else if let Some(ref mc) = target.move_commit {
+            if mc.shared_resume {
+                None
+            } else {
+                let kind = target
+                    .handoff_kind
+                    .map_or(HandoffKind::Harness, |cur| cur.combine(HandoffKind::Harness));
+                self.render_handoff_for_turn(
+                    &target.thread_id,
+                    turn,
+                    &target.cwd,
+                    &target.harness_name,
+                    kind,
+                    Some(&mc.from_harness_name),
+                )
+            }
+        } else if target.needs_handoff {
+            let kind = target.handoff_kind.unwrap_or(HandoffKind::Project);
+            self.render_handoff_for_turn(
+                &target.thread_id,
+                turn,
+                &target.cwd,
+                &target.harness_name,
+                kind,
+                target.handoff_from_harness.as_deref(),
+            )
         } else {
             None
         };
 
-        // Detach any pre-move idle session so this turn opens a fresh session in the new project folder.
-        self.flush_pending_session_reset(&target.thread_id);
+        if target.move_commit.is_some() {
+            self.reset_thread_for_harness_move(&target.thread_id, log);
+        } else {
+            self.flush_pending_session_reset(&target.thread_id);
+        }
 
         if let Some(alias) = attached.pending_alias
             && let Some(evicted_alias) = self.turns.insert_pending_share_alias(target.thread_id.clone(), alias)
@@ -1089,6 +1664,7 @@ impl Service {
                 from_surface: !is_person,
                 handoff_prompt,
                 handoff_pending,
+                move_commit: target.move_commit,
                 share_prompt: attached.prompt,
                 share_images: attached.images,
                 share_audits: attached.audits,

@@ -80,6 +80,11 @@ impl AgentController {
                 | AgentEvent::Resumed(_)
                 | AgentEvent::Recovered(_)
                 | AgentEvent::Connected { resumed: Some(_), .. }
+                | AgentEvent::ThreadMoved { .. }
+                | AgentEvent::ThreadUpdated {
+                    pending_move: Some(Some(_)),
+                    ..
+                }
         );
         let turn_ended = matches!(
             event,
@@ -369,6 +374,7 @@ impl AgentController {
             AgentIntent::HoverMenuRow(at) => {
                 if self.slash_menu.highlight != at {
                     self.slash_menu.highlight = at;
+                    self.slash_menu.navigated = true;
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
@@ -377,6 +383,7 @@ impl AgentController {
                     let rows = menu.items.len() as isize;
                     if rows > 0 {
                         self.slash_menu.highlight = (self.slash_menu.highlight as isize + by).rem_euclid(rows) as usize;
+                        self.slash_menu.navigated = true;
                         effects.push(AgentEffect::NotifyDrawer);
                     }
                 }

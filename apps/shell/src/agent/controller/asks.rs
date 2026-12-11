@@ -197,16 +197,20 @@ impl Asks {
     }
 
     pub(super) fn composer_placeholder(&self, state: &AgentState, has_quotes: bool) -> String {
-        match self.pending_question_snapshot(state) {
-            Some(q) => {
-                if q.active_question.options.is_empty() {
-                    "Type your answer".to_string()
-                } else {
-                    "Type your own answer, or leave this blank to use the selected option".to_string()
-                }
-            }
-            None if has_quotes => QUOTES_COMPOSER_PLACEHOLDER.to_string(),
-            None => DEFAULT_COMPOSER_PLACEHOLDER.to_string(),
+        if let Some(q) = self.pending_question_snapshot(state) {
+            return if q.active_question.options.is_empty() {
+                "Type your answer".to_string()
+            } else {
+                "Type your own answer, or leave this blank to use the selected option".to_string()
+            };
+        }
+        if let Some(unusable) = state.instance_unusable() {
+            return unusable.placeholder(state.has_other_enabled_instance());
+        }
+        if has_quotes {
+            QUOTES_COMPOSER_PLACEHOLDER.to_string()
+        } else {
+            DEFAULT_COMPOSER_PLACEHOLDER.to_string()
         }
     }
 

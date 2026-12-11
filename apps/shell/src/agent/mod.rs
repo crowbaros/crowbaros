@@ -23,14 +23,14 @@ pub(crate) use controller::{
     VisualShareMode, VisualShareTarget, WINDOW_APP_ID, YoloDuration, display_folder_path, join_project_place,
     validate_project_form,
 };
-pub(crate) use state::AgentState;
+pub(crate) use state::{AgentState, InstanceUnusable};
 pub(crate) use transport::{CommandSender, start_from_env};
 pub(crate) use types::{
     Act, ActTone, ActionField, ActionRequest, AgentEvent, AnswerPart, ControlBounds, DEFAULT_MODES, DetailLine,
-    DocumentAttachmentWire, ImageAttachmentWire, MAX_SEND_IMAGES, Mark, Provider, Request, RequestView, RootSign,
-    ShareAudit, ShareRequest, Subagent, SubagentState, Turn, TurnState, WorkPart, act_display_status, action_request,
-    format_act_detail, format_context_summary, format_elapsed, format_share_audit_line, format_shares_summary,
-    fullscreen_mark_overlay_output, mode_name, providers, request_detail_lines, request_view, share_request_view,
-    unix_now,
+    DocumentAttachmentWire, ImageAttachmentWire, MAX_SEND_IMAGES, Mark, PendingMoveWire, Provider, Request,
+    RequestView, RootSign, ShareAudit, ShareRequest, Subagent, SubagentState, ThreadMoveWire, Turn, TurnState,
+    WorkPart, act_display_status, action_request, format_act_detail, format_context_summary, format_elapsed,
+    format_share_audit_line, format_shares_summary, fullscreen_mark_overlay_output, mode_name, providers,
+    request_detail_lines, request_view, share_request_view, unix_now,
 };
 pub(crate) use view::AgentViewSnapshot;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::desktop::{DesktopContext, ShareAudit, ShareRequestWire};
+use super::harness::HarnessKind;
 use super::serde_helpers::{
     default_act_title, default_idle, default_other, default_pending, default_request_waiting, default_subagent_done,
     default_subagent_title, default_turn_done, deserialize_lenient_context, deserialize_lenient_vec, is_false,
@@ -457,6 +458,63 @@ pub struct WaitWire {
     pub came: bool,
 }
 
+/// One recorded move of a thread from one harness instance to another.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadMoveWire {
+    pub turn: u64,
+    pub from_instance: String,
+    #[serde(default)]
+    pub from_harness_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_kind: Option<HarnessKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_accent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_model: Option<String>,
+    pub to_instance: String,
+    #[serde(default)]
+    pub to_harness_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_kind: Option<HarnessKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_accent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_changed_to: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// A cross-harness move chosen between turns that commits when the next turn starts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingMoveWire {
+    pub from_instance: String,
+    #[serde(default)]
+    pub from_harness_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_kind: Option<HarnessKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_accent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_model: Option<String>,
+    pub to_instance: String,
+    #[serde(default)]
+    pub to_harness_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_kind: Option<HarnessKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_accent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_changed_to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_pending_mode: Option<String>,
+}
+
 /// Full payload of a `resumed` reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumedWire {
@@ -467,6 +525,8 @@ pub struct ResumedWire {
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_instance: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_name: Option<String>,
     #[serde(default)]
@@ -481,6 +541,14 @@ pub struct ResumedWire {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_move: Option<PendingMoveWire>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub moves: Vec<ThreadMoveWire>,
     #[serde(default, deserialize_with = "deserialize_lenient_vec")]
     pub turns: Vec<TurnWire>,
 }

@@ -357,7 +357,13 @@ impl Render for AgentSurface {
                 sel: &sel_ctx,
             };
             for turn in state.turns() {
+                for moved in state.moves().iter().filter(|m| m.turn == turn.turn) {
+                    body = body.child(self.move_divider_committed(state, moved, p));
+                }
                 body = body.child(self.turn(&controller, turn, &turn_view, cx));
+            }
+            if let Some(pending) = state.pending_move() {
+                body = body.child(self.move_divider_pending(state, pending, p));
             }
         } else {
             let (title, says): (&str, String) = if !state.configured() || !state.connected() {
@@ -532,7 +538,7 @@ impl Render for AgentSurface {
                     None
                 } else if !state.configured() || !state.connected() {
                     Some("The Agent is not reachable. Reconnecting automatically.".into())
-                } else if state.no_harness() {
+                } else if state.no_harness() || state.instance_unusable().is_some() {
                     None
                 } else {
                     state.missing_model().map(str::to_string)

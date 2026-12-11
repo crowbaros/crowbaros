@@ -11,6 +11,7 @@ use crate::factory;
 use crate::harness::ExternalSession;
 use crate::log::{Event, Log};
 use crate::settings;
+use crate::store::NewDiscoveredThread;
 use crate::sys;
 use crate::watcher::StoreWatcher;
 use crowbar_protocol::lever::{ErrorCode, HarnessInstanceConfig};
@@ -42,6 +43,13 @@ pub(super) struct PendingSend {
     pub(super) request: SendRequest,
     pub(super) stopped: bool,
     pub(super) from_thread: bool,
+}
+
+pub(super) struct PendingHistorySetModel {
+    pub(super) peer_id: u64,
+    pub(super) thread_id: String,
+    pub(super) instance: Option<String>,
+    pub(super) model: String,
 }
 
 #[derive(Default)]
@@ -131,6 +139,7 @@ pub(super) struct DiscoveryCoordinator {
     dispatched_history: HashSet<String>,
     pending_resumes: Vec<(u64, String)>,
     pending_sends: Vec<PendingSend>,
+    pending_set_models: Vec<PendingHistorySetModel>,
 }
 
 impl DiscoveryCoordinator {
@@ -143,6 +152,7 @@ impl DiscoveryCoordinator {
             dispatched_history: HashSet::new(),
             pending_resumes: Vec::new(),
             pending_sends: Vec::new(),
+            pending_set_models: Vec::new(),
         }
     }
 
@@ -174,6 +184,7 @@ impl DiscoveryCoordinator {
                 self.is_loading_history(tid)
                     || self.pending_resumes.iter().any(|(_, t)| t == tid)
                     || self.has_pending_send(tid)
+                    || self.pending_set_models.iter().any(|p| p.thread_id == *tid)
             }
             HarnessKey::Probe(_) | HarnessKey::Title(_) => false,
         }
@@ -197,6 +208,30 @@ impl DiscoveryCoordinator {
 
     pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
         self.pending_resumes.retain(|(id, _)| *id != peer_id);
+        self.pending_set_models.retain(|item| item.peer_id != peer_id);
+    }
+
+    pub(super) fn hold_set_model(&mut self, peer_id: u64, thread_id: &str, instance: Option<&str>, model: &str) {
+        self.pending_set_models.push(PendingHistorySetModel {
+            peer_id,
+            thread_id: thread_id.to_string(),
+            instance: instance.map(str::to_string),
+            model: model.to_string(),
+        });
+    }
+
+    pub(super) fn take_set_models_waiting_on(&mut self, thread_id: &str) -> Vec<PendingHistorySetModel> {
+        let mut waiting = Vec::new();
+        let mut remaining = Vec::new();
+        for item in std::mem::take(&mut self.pending_set_models) {
+            if item.thread_id == thread_id {
+                waiting.push(item);
+            } else {
+                remaining.push(item);
+            }
+        }
+        self.pending_set_models = remaining;
+        waiting
     }
 
     /// The thread of each message kept until its thread's history is read.
@@ -300,6 +335,19 @@ impl DiscoveryCoordinator {
             }
         }
         self.pending_sends = remaining_sends;
+        let mut remaining_set_models = Vec::new();
+        for item in self.pending_set_models.drain(..) {
+            if item.thread_id == thread_id {
+                replies.push(PeerReply {
+                    peer_id: item.peer_id,
+                    message: error_reply(ErrorCode::HarnessError, message),
+                    subscribe: None,
+                });
+            } else {
+                remaining_set_models.push(item);
+            }
+        }
+        self.pending_set_models = remaining_set_models;
     }
 
     pub(super) fn take_due_instances(&mut self, now: Instant) -> Vec<String> {
@@ -718,19 +766,22 @@ impl Service {
     /// of a title's run or of a probe, so that discovery makes no thread of
     /// it.
     pub(super) fn ignore_session(&mut self, instance_id: &str, session_id: &str, reason: &str, log: &mut Log) {
-        if let Err(err) = self
-            .store
-            .remember_ignored_session(instance_id, session_id, reason, unix_now())
+        let ck = self.continuation_key_for_instance(instance_id);
+        if let Err(err) =
+            self.store
+                .ignore_session_with_key(instance_id, session_id, reason, None, ck.as_deref(), unix_now())
         {
             store_failed(log, &err);
         }
     }
 
     fn known_sessions_for_discovery(&mut self, instance_id: &str, log: &mut Log) -> Option<KnownSessions> {
+        let (peers, ck) = self.continuation_peers(instance_id);
+        let peer_refs: Vec<&str> = peers.iter().map(String::as_str).collect();
         let read = self
             .store
-            .known_harness_sessions(instance_id)
-            .and_then(|known| Ok((known, self.store.quiet_sessions(instance_id)?)));
+            .known_harness_sessions_for_peers(&peer_refs, &ck)
+            .and_then(|known| Ok((known, self.store.quiet_sessions_for_peers(&peer_refs, &ck)?)));
         let ((mut owned, mut ignored), quiet) = match read {
             Ok(read) => read,
             Err(err) => {
@@ -741,7 +792,7 @@ impl Service {
         if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
             d.read_retry = DISCOVERY_READ_RETRY;
         }
-        for sid in self.harnesses.own_session_ids_of(instance_id) {
+        for sid in self.harnesses.own_session_ids_of_peers(&peers) {
             owned.insert(sid);
         }
         for cid in self.harness_children_for_instance(instance_id) {
@@ -775,10 +826,13 @@ impl Service {
         sessions: Vec<ExternalSession>,
         log: &mut Log,
     ) -> Applied {
+        let (peers, ck) = self.continuation_peers(instance_id);
+        let peer_refs: Vec<&str> = peers.iter().map(String::as_str).collect();
+        let ck_opt = (!ck.is_empty()).then_some(ck.as_str());
         let read = self
             .store
-            .known_harness_sessions(instance_id)
-            .and_then(|known| Ok((known, self.store.quiet_sessions(instance_id)?)));
+            .known_harness_sessions_for_peers(&peer_refs, &ck)
+            .and_then(|known| Ok((known, self.store.quiet_sessions_for_peers(&peer_refs, &ck)?)));
         let ((known_owned, known_ignored), quiet) = match read {
             Ok(read) => {
                 if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
@@ -794,7 +848,7 @@ impl Service {
                 };
             }
         };
-        let live_own: HashSet<String> = self.harnesses.own_session_ids_of(instance_id).collect();
+        let live_own: HashSet<String> = self.harnesses.own_session_ids_of_peers(&peers).collect();
         let harness_name = self.instance_config(instance_id).map(|c| c.name.clone());
         let default_mode = self.default_mode();
         let now = unix_now();
@@ -811,7 +865,10 @@ impl Service {
                 continue;
             }
             if session.is_subagent {
-                match self.store.remember_ignored_session(instance_id, &sid, "subagent", now) {
+                match self
+                    .store
+                    .ignore_session_with_key(instance_id, &sid, "subagent", None, ck_opt, now)
+                {
                     Ok(()) => settled |= !known_ignored.contains(&sid),
                     Err(err) => {
                         store_failed(log, &err);
@@ -826,7 +883,7 @@ impl Service {
             if live_own.contains(&sid) && !known_owned.contains(&sid) {
                 continue;
             }
-            match self.store.thread_by_harness_session(instance_id, &sid) {
+            match self.store.thread_by_harness_session_for_peers(&peer_refs, &ck, &sid) {
                 Ok(Some((tid, cur_title, _cur_updated, needs_history))) => {
                     if needs_history {
                         let updated = session.updated.unwrap_or(now);
@@ -859,17 +916,18 @@ impl Service {
                         .unwrap_or("Thread");
                     let updated = session.updated.unwrap_or(now);
                     let created = session.created.unwrap_or(updated);
-                    match self.store.create_discovered_thread(
-                        &tid,
+                    match self.store.create_discovered_thread_with_key(&NewDiscoveredThread {
+                        id: &tid,
                         title,
-                        &session.cwd,
-                        Some(instance_id),
-                        harness_name.as_deref(),
-                        &sid,
-                        &default_mode,
+                        cwd: &session.cwd,
+                        harness_instance: Some(instance_id),
+                        session_continuation_key: ck_opt,
+                        harness_name: harness_name.as_deref(),
+                        harness_session_id: &sid,
+                        mode: &default_mode,
                         created,
                         updated,
-                    ) {
+                    }) {
                         Ok(()) => {
                             settled = true;
                             broadcasts.push(thread_updated(
@@ -877,6 +935,7 @@ impl Service {
                                 ThreadChange {
                                     title: Some(title.to_string()),
                                     instance: Some(instance_id.to_string()),
+                                    harness_name: harness_name.clone(),
                                     ..ThreadChange::default()
                                 },
                             ));
@@ -904,6 +963,16 @@ impl Service {
         }
     }
 
+    pub(super) fn hold_history_set_model(
+        &mut self,
+        peer_id: u64,
+        thread_id: &str,
+        instance: Option<&str>,
+        model: &str,
+    ) {
+        self.discovery.hold_set_model(peer_id, thread_id, instance, model);
+    }
+
     pub(super) fn ensure_history_load(
         &mut self,
         thread_id: &str,
@@ -916,10 +985,42 @@ impl Service {
             .meta(thread_id)
             .map_err(|e| (ErrorCode::StorageError, e))?
             .ok_or_else(|| (ErrorCode::NoThread, format!("There is no thread {thread_id}.")))?;
-        let Some(instance_id) = self.resolve_thread_instance(&meta) else {
+        let Some(session_inst) = self.resolve_session_instance(&meta) else {
             return Err((ErrorCode::NoHarness, "No harness is available.".to_string()));
         };
-        if let Err(outcome) = self.resolve_runnable_instance(&instance_id, true, meta.harness_name.as_deref()) {
+        let target_inst = self.resolve_thread_instance(&meta);
+        let load_inst = if self
+            .resolve_runnable_instance(&session_inst, true, meta.harness_name.as_deref())
+            .is_ok()
+        {
+            session_inst
+        } else if let Some(target_id) = target_inst
+            && target_id != session_inst
+            && self.effective_session_continuation_key(&meta).is_some()
+            && self.effective_session_continuation_key(&meta) == self.continuation_key_for_instance(&target_id)
+            && self.resolve_runnable_instance(&target_id, false, None).is_ok()
+        {
+            target_id
+        } else {
+            session_inst
+        };
+        self.ensure_history_load_on(thread_id, session_id, cwd, &load_inst, log)
+    }
+
+    pub(super) fn ensure_history_load_on(
+        &mut self,
+        thread_id: &str,
+        session_id: &str,
+        cwd: &str,
+        instance_id: &str,
+        log: &mut Log,
+    ) -> Result<(), (ErrorCode, String)> {
+        let meta = self
+            .recorded()
+            .meta(thread_id)
+            .map_err(|e| (ErrorCode::StorageError, e))?
+            .ok_or_else(|| (ErrorCode::NoThread, format!("There is no thread {thread_id}.")))?;
+        if let Err(outcome) = self.resolve_runnable_instance(instance_id, true, meta.harness_name.as_deref()) {
             let code = outcome
                 .reply
                 .as_ref()
@@ -937,7 +1038,7 @@ impl Service {
         if self.recorded().being_deleted(thread_id) {
             return Err((ErrorCode::Working, "This thread is being deleted.".to_string()));
         }
-        if self.any_free_models_stale_for(&instance_id) {
+        if self.any_free_models_stale_for(instance_id) {
             return Err((
                 ErrorCode::Working,
                 "Lever is restarting the harness after its settings changed; try again when active turns finish."
@@ -945,7 +1046,7 @@ impl Service {
             ));
         }
         let key = HarnessKey::Thread(thread_id.to_string());
-        if let Err(err) = self.ensure_harness(key.clone(), &instance_id, log) {
+        if let Err(err) = self.ensure_harness(key.clone(), instance_id, log) {
             return Err((ErrorCode::HarnessError, err));
         }
         self.clear_idle_since(&key);
@@ -958,7 +1059,7 @@ impl Service {
             .is_some_and(crate::harness::Harness::is_initialized)
             && !self.discovery.dispatched_history.contains(thread_id)
         {
-            if self.session_owned_or_loading_elsewhere(&instance_id, thread_id, session_id) {
+            if self.session_owned_or_loading_elsewhere(instance_id, thread_id, session_id) {
                 self.discovery.loading_history.remove(thread_id);
                 return Err((
                     ErrorCode::HarnessError,
@@ -1022,6 +1123,13 @@ impl Service {
             });
         }
         for item in self.discovery.take_sends_waiting_on(thread_id) {
+            replies.push(PeerReply {
+                peer_id: item.peer_id,
+                message: error_reply(code.clone(), message),
+                subscribe: None,
+            });
+        }
+        for item in self.discovery.take_set_models_waiting_on(thread_id) {
             replies.push(PeerReply {
                 peer_id: item.peer_id,
                 message: error_reply(code.clone(), message),

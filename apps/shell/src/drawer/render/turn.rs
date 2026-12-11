@@ -1208,4 +1208,259 @@ impl AgentSurface {
         }
         Some(row)
     }
+
+    pub(super) fn move_divider_committed(
+        &self,
+        state: &agent::AgentState,
+        moved: &agent::ThreadMoveWire,
+        p: Palette,
+    ) -> Stateful<Div> {
+        let from_mark = rows::move_endpoint_mark(
+            &moved.from_instance,
+            &moved.from_harness_name,
+            moved.from_kind,
+            moved.from_accent.as_deref(),
+            state.instances(),
+        );
+        let to_mark = rows::move_endpoint_mark(
+            &moved.to_instance,
+            &moved.to_harness_name,
+            moved.to_kind,
+            moved.to_accent.as_deref(),
+            state.instances(),
+        );
+        let from_model = moved
+            .from_model
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .map(|m| state.model_label_for(Some(&moved.from_instance), m));
+        let to_model = moved
+            .to_model
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .map(|m| state.model_label_for(Some(&moved.to_instance), m));
+        let mode_label = moved
+            .mode_changed_to
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .map(|m| agent::mode_name(m, state.modes()));
+        let key = format!("turn-{}", moved.turn);
+        move_divider(
+            MoveDividerSpec {
+                key,
+                pending: false,
+                failed: moved.failed,
+                error: moved.error.as_deref(),
+                from_mark,
+                from_model,
+                to_mark,
+                to_model,
+                mode_label,
+            },
+            p,
+        )
+    }
+
+    pub(super) fn move_divider_pending(
+        &self,
+        state: &agent::AgentState,
+        pending: &agent::PendingMoveWire,
+        p: Palette,
+    ) -> Stateful<Div> {
+        let from_mark = rows::move_endpoint_mark(
+            &pending.from_instance,
+            &pending.from_harness_name,
+            pending.from_kind,
+            pending.from_accent.as_deref(),
+            state.instances(),
+        );
+        let to_mark = rows::move_endpoint_mark(
+            &pending.to_instance,
+            &pending.to_harness_name,
+            pending.to_kind,
+            pending.to_accent.as_deref(),
+            state.instances(),
+        );
+        let from_model = pending
+            .from_model
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .map(|m| state.model_label_for(Some(&pending.from_instance), m));
+        let to_model = pending
+            .to_model
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .map(|m| state.model_label_for(Some(&pending.to_instance), m));
+        let mode_label = pending
+            .mode_changed_to
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .map(|m| agent::mode_name(m, state.modes()));
+        move_divider(
+            MoveDividerSpec {
+                key: "pending".into(),
+                pending: true,
+                failed: false,
+                error: None,
+                from_mark,
+                from_model,
+                to_mark,
+                to_model,
+                mode_label,
+            },
+            p,
+        )
+    }
+}
+
+struct MoveDividerSpec<'a> {
+    key: String,
+    pending: bool,
+    failed: bool,
+    error: Option<&'a str>,
+    from_mark: rows::HarnessMark,
+    from_model: Option<String>,
+    to_mark: rows::HarnessMark,
+    to_model: Option<String>,
+    mode_label: Option<String>,
+}
+
+/// Tooltip label for one endpoint of a timeline move divider:
+/// `<InstanceName> · <ModelName>`, or `<InstanceName>` when no model is recorded.
+pub(crate) fn move_endpoint_tip(instance_name: &str, model_label: Option<&str>) -> String {
+    match model_label.filter(|m| !m.trim().is_empty()) {
+        Some(model) => format!("{instance_name} · {model}"),
+        None => instance_name.to_string(),
+    }
+}
+
+/// Plain-language accessible label for a timeline move divider separator.
+pub(crate) fn move_divider_aria_label(
+    pending: bool,
+    failed: bool,
+    from: (&str, Option<&str>),
+    to: (&str, Option<&str>),
+    mode_label: Option<&str>,
+    error: Option<&str>,
+) -> String {
+    use std::fmt::Write as _;
+
+    let verb = if failed {
+        "Move failed"
+    } else if pending {
+        "Move pending"
+    } else {
+        "Moved"
+    };
+    let endpoint = |(name, model): (&str, Option<&str>)| match model.filter(|m| !m.trim().is_empty()) {
+        Some(m) => format!("{name} ({m})"),
+        None => name.to_string(),
+    };
+    let mut label = format!("{verb} from {} to {}", endpoint(from), endpoint(to));
+    if let Some(mode) = mode_label.filter(|m| !m.trim().is_empty()) {
+        if pending {
+            let _ = write!(label, ", mode will change to {mode}");
+        } else {
+            let _ = write!(label, ", mode changed to {mode}");
+        }
+    }
+    if failed && let Some(err) = error.filter(|e| !e.trim().is_empty()) {
+        let _ = write!(label, ": {err}");
+    }
+    label
+}
+
+fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
+    let rule_color = if spec.failed {
+        style::mix(p.canvas, p.danger(), 0.35)
+    } else {
+        style::hairline(p)
+    };
+    let muted_color = if spec.failed { p.danger() } else { p.muted };
+    let text_color = if spec.failed { p.danger() } else { p.text };
+    let verb = if spec.failed {
+        "Move failed"
+    } else if spec.pending {
+        "Move pending"
+    } else {
+        "Moved"
+    };
+    let from_label = spec.from_model.clone().unwrap_or_else(|| spec.from_mark.name.clone());
+    let to_label = spec.to_model.clone().unwrap_or_else(|| spec.to_mark.name.clone());
+    let from_tip = move_endpoint_tip(&spec.from_mark.name, spec.from_model.as_deref());
+    let to_tip = move_endpoint_tip(&spec.to_mark.name, spec.to_model.as_deref());
+    let aria = move_divider_aria_label(
+        spec.pending,
+        spec.failed,
+        (&spec.from_mark.name, spec.from_model.as_deref()),
+        (&spec.to_mark.name, spec.to_model.as_deref()),
+        spec.mode_label.as_deref(),
+        spec.error,
+    );
+    let err_tip = spec
+        .failed
+        .then(|| spec.error.map(str::trim).filter(|e| !e.is_empty()).map(str::to_string))
+        .flatten();
+    let verb_el = div()
+        .id(SharedString::from(format!("move-verb-{}", spec.key)))
+        .flex_none()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(muted_color))
+        .child(verb)
+        .when_some(err_tip, |el, tip| {
+            el.tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
+        });
+    let from_el = div()
+        .id(SharedString::from(format!("move-from-{}", spec.key)))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .text_color(rgb(text_color))
+        .child(thread_list::move_harness_icon(&spec.from_mark, 13., p))
+        .child(from_label)
+        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(from_tip.clone(), p)).into());
+    let to_el = div()
+        .id(SharedString::from(format!("move-to-{}", spec.key)))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .text_color(rgb(text_color))
+        .child(thread_list::move_harness_icon(&spec.to_mark, 13., p))
+        .child(to_label)
+        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(to_tip.clone(), p)).into());
+    let rule = || div().flex_1().min_w(px(16.)).h(px(1.)).bg(rgb(rule_color));
+    let center = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_center()
+        .gap(px(5.))
+        .text_size(px(style::SMALL))
+        .when(spec.pending, |d| d.opacity(0.85))
+        .child(div().flex_none().child(icon("swap", muted_color, 13.)))
+        .child(verb_el)
+        .child(from_el)
+        .child(div().flex_none().text_color(rgb(muted_color)).child("→"))
+        .child(to_el)
+        .when_some(spec.mode_label, |d, mode| {
+            d.child(
+                div()
+                    .flex_none()
+                    .text_color(rgb(muted_color))
+                    .child(format!("· Mode: {mode}")),
+            )
+        });
+    div()
+        .id(SharedString::from(format!("move-divider-{}", spec.key)))
+        .role(Role::Splitter)
+        .aria_label(aria)
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(rule())
+        .child(center)
+        .child(rule())
 }

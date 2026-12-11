@@ -6,6 +6,7 @@ use crate::agent::types::ListSnapshot;
 #[derive(Debug)]
 pub(super) struct SlashMenu {
     pub(super) highlight: usize,
+    pub(super) navigated: bool,
     list_for: String,
     dismissed: Option<String>,
     pub(super) provider: Option<String>,
@@ -17,6 +18,7 @@ impl SlashMenu {
     pub(super) fn new() -> Self {
         Self {
             highlight: 0,
+            navigated: false,
             list_for: String::new(),
             dismissed: None,
             provider: None,
@@ -27,6 +29,7 @@ impl SlashMenu {
 
     pub(super) fn drawer_reset(&mut self) {
         self.highlight = 0;
+        self.navigated = false;
         self.list_for.clear();
         self.dismissed = None;
         self.provider = None;
@@ -73,6 +76,7 @@ impl SlashMenu {
         let list_for = menu.map_or_default(|menu| list_for_key(menu, draft));
         if list_for != self.list_for {
             self.highlight = menu.map_or(0, Menu::start);
+            self.navigated = false;
             self.list_for = list_for;
         }
     }

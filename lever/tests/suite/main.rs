@@ -30,6 +30,7 @@ mod os_seams;
 mod projects;
 mod steering_and_queue;
 mod subagents;
+mod thread_moves;
 #[expect(
     unsafe_code,
     reason = "tests set a child's process group and cgroup in pre_exec and kill a harness with libc::kill"

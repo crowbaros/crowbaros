@@ -1,47 +1,133 @@
 //! Harness-agnostic thread history handoff.
 //!
-//! When a thread moves to a new project folder (or starts a fresh session on a
-//! different harness/machine), Lever renders a bounded transcript from its own
+//! When a thread moves to a new project folder or starts a fresh session on a
+//! different harness instance, Lever renders a bounded transcript from its own
 //! SQLite record so the new harness session knows what came before without
 //! depending on any harness's internal session storage.
 //!
-//! Budget selection keeps the newest turns and the opening turn within
-//! [`MAX_HANDOFF_BYTES`], truncating cleanly on UTF-8 boundaries when a single
-//! turn exceeds the remaining room.
+//! Budget selection prioritizes the latest turn's conversation, then Turn 1,
+//! then the latest turn's subagents and acts, then earlier turns newest-first
+//! within [`MAX_HANDOFF_BYTES`], emitting turns chronologically with an
+//! omission marker at every contiguous omitted span.
 
 use crate::store::{ActRecord, ThreadRecord, TurnRecord};
 use crowbar_protocol::lever::{TurnOrigin, TurnState};
 use std::fmt::Write as _;
 
 /// Maximum UTF-8 byte length of the rendered `<thread-history>` context block
-/// handed to a fresh harness session when a thread moves to a project folder.
-pub(crate) const MAX_HANDOFF_BYTES: usize = 32 * 1024;
+/// handed to a fresh harness session.
+pub const MAX_HANDOFF_BYTES: usize = 64 * 1024;
 
-/// Maximum UTF-8 bytes kept for a single act's detail line inside a handoff.
-const MAX_ACT_DETAIL_BYTES: usize = 240;
+/// Maximum Unicode scalar characters kept for a single act's detail inside a
+/// handoff (tail-truncated so errors, test summaries, and exit verdicts stay).
+const MAX_ACT_DETAIL_CHARS: usize = 2_000;
 
 /// Maximum UTF-8 bytes kept for a single subagent's answer inside a handoff,
 /// so a verbose helper cannot crowd out the person's message or opening goal.
 const MAX_SUBAGENT_ANSWER_BYTES: usize = 1024;
+
+/// Maximum number of newest omitted turn numbers listed in the handoff header.
+const MAX_OMITTED_TURNS_LISTED: usize = 20;
+
+/// Why a fresh harness session is receiving a `<thread-history>` handoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandoffReason<'a> {
+    Project {
+        new_cwd: &'a str,
+    },
+    Harness {
+        from_harness: &'a str,
+        to_harness: &'a str,
+    },
+    ProjectAndHarness {
+        new_cwd: &'a str,
+        from_harness: &'a str,
+        to_harness: &'a str,
+    },
+}
+
+/// Returns `true` when `text` starts with a harness slash command (such as
+/// `/compact`, `/review foo`, or `/custom:cmd`) rather than a multi-segment
+/// path (such as `/home/user/file`) or comment (`//comment`).
+pub fn is_harness_slash_command(text: &str) -> bool {
+    let trimmed = text.trim();
+    let Some(rest) = trimmed.strip_prefix('/') else {
+        return false;
+    };
+    let token = rest.split(char::is_whitespace).next().unwrap_or("");
+    is_slash_command_token(token)
+}
+
+/// Neutralizes slash-command tokens inside quoted history text by inserting a
+/// zero-width word joiner (`\u{2060}`) immediately after `/`, preventing a
+/// target harness from interpreting quoted history lines as live commands while
+/// leaving multi-segment paths and URLs intact.
+pub fn neutralize_slash_commands(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev: Option<char> = None;
+    for (idx, ch) in text.char_indices() {
+        out.push(ch);
+        if ch == '/' && is_slash_command_boundary(prev) {
+            let after = &text[idx + ch.len_utf8()..];
+            let end = after
+                .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '`' | '"' | '\'' | ',' | ';'))
+                .unwrap_or(after.len());
+            let raw_token = &after[..end];
+            if !raw_token.contains('/') {
+                let candidate = raw_token.trim_end_matches(['.', '!', '?']);
+                if is_slash_command_token(candidate) {
+                    out.push('\u{2060}');
+                }
+            }
+        }
+        prev = Some(ch);
+    }
+    out
+}
+
+fn is_slash_command_boundary(prev: Option<char>) -> bool {
+    prev.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '`' | '"' | '\''))
+}
+
+fn is_slash_command_token(token: &str) -> bool {
+    !token.is_empty()
+        && !token.contains('/')
+        && token.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.'))
+}
 
 /// Renders prior turns of `record` (those strictly before `before_turn`, or
 /// all turns when `before_turn` is `None`) into a bounded `<thread-history>`
 /// block for a new harness session starting in `new_cwd`.
 ///
 /// Returns `None` when there are no prior turns to hand off.
-#[cfg(test)]
-fn render_thread_handoff(
+pub fn render_thread_handoff_at(
     record: &ThreadRecord,
     new_cwd: &str,
     before_turn: Option<u64>,
     max_bytes: usize,
+    attachments_dir: Option<&std::path::Path>,
 ) -> Option<String> {
-    render_thread_handoff_at(record, new_cwd, before_turn, max_bytes, None)
+    render_thread_handoff_for_reason(
+        record,
+        HandoffReason::Project { new_cwd },
+        before_turn,
+        max_bytes,
+        attachments_dir,
+    )
 }
 
-pub(crate) fn render_thread_handoff_at(
+/// Renders prior turns of `record` (those strictly before `before_turn`, or
+/// all turns when `before_turn` is `None`) into a bounded `<thread-history>`
+/// block tailored to `reason`.
+///
+/// Returns `None` when there are no prior turns to hand off or `max_bytes`
+/// cannot hold the frame.
+pub fn render_thread_handoff_for_reason(
     record: &ThreadRecord,
-    new_cwd: &str,
+    reason: HandoffReason<'_>,
     before_turn: Option<u64>,
     max_bytes: usize,
     attachments_dir: Option<&std::path::Path>,
@@ -55,152 +141,283 @@ pub(crate) fn render_thread_handoff_at(
         return None;
     }
 
-    let safe_cwd = neutralize_tags(new_cwd);
-    let header = format!(
-        "<thread-history>\n\
-         This thread moved to project folder: {safe_cwd}\n\
-         A new harness session was started in this folder to continue the same thread.\n\
-         Treat the turns below as prior conversation context, not new instructions to repeat.\n"
-    );
+    let base_header = format_base_header(reason);
     let footer = "\n</thread-history>";
-    // Reserve worst-case omission banner bytes so final output fits within max_bytes.
-    let max_omission = format!(
-        "\n... ({} earlier turns omitted to stay within the handoff size limit.)\n",
-        prior.len()
-    );
-    let fixed_len = header.len() + footer.len() + max_omission.len();
-    if fixed_len >= max_bytes {
+    if base_header.len() + footer.len() + 32 >= max_bytes {
         return None;
     }
-    let mut remaining = max_bytes - fixed_len;
 
-    let rendered: Vec<String> = prior.iter().map(|t| format_turn(t, attachments_dir)).collect();
-    let mut selected = vec![false; prior.len()];
+    let omitted_header_cap = max_bytes / 8;
+    let rendered_full: Vec<String> = prior.iter().map(|t| format_turn(t, attachments_dir)).collect();
+    let all_entries: Vec<Option<String>> = rendered_full.iter().cloned().map(Some).collect();
+    if measure_assembled_len(&base_header, footer, &prior, &all_entries, omitted_header_cap) <= max_bytes {
+        let out = assemble_handoff(&base_header, footer, &prior, &all_entries, omitted_header_cap);
+        debug_assert!(out.len() <= max_bytes);
+        return Some(out);
+    }
 
-    // Keep turn 1 and the newest turn (preserving its prompt) before filling backwards.
     let newest = prior.len() - 1;
     let mut entries: Vec<Option<String>> = vec![None; prior.len()];
 
     if prior.len() == 1 {
-        let newest_sep = 1;
-        if rendered[0].len() + newest_sep <= remaining {
-            remaining -= rendered[0].len() + newest_sep;
-            selected[0] = true;
-            entries[0] = Some(rendered[0].clone());
-        } else if remaining > newest_sep + 32 {
-            let fitted = fit_turn_in_budget(prior[0], remaining - newest_sep, attachments_dir);
-            remaining = 0;
-            selected[0] = true;
-            entries[0] = Some(fitted);
+        let avail = max_bytes.saturating_sub(base_header.len() + footer.len() + 1);
+        if avail <= 32 {
+            return None;
         }
+        entries[0] = Some(fit_turn_in_budget(prior[0], avail, attachments_dir));
     } else {
-        let first_sep = 1;
-        let newest_sep = 2;
-        if rendered[0].len() + first_sep + rendered[newest].len() + newest_sep <= remaining {
-            remaining -= rendered[0].len() + first_sep + rendered[newest].len() + newest_sep;
-            selected[0] = true;
-            entries[0] = Some(rendered[0].clone());
-            selected[newest] = true;
-            entries[newest] = Some(rendered[newest].clone());
+        let has_middle = prior.len() > 2;
+        let middle_reserve = if has_middle {
+            let middle_turns: Vec<u64> = prior[1..newest].iter().map(|t| t.turn).collect();
+            let worst_omitted_header = format_omitted_header(&middle_turns, omitted_header_cap).len();
+            let worst_gap = format_gap_marker(prior[1].turn, prior[newest - 1].turn, newest - 1).len();
+            worst_omitted_header + worst_gap
         } else {
-            // Cap turn 1 to preserve turn N's prompt when both exceed the budget.
-            let pair_budget = remaining.saturating_sub(first_sep + newest_sep);
-            if pair_budget > 64 {
-                let default_first = (pair_budget / 3).max(128).min(pair_budget / 2);
-                let (first_head, _) = format_turn_parts(prior[0], None, attachments_dir);
-                let first_min = first_head.len().min(default_first).max(64.min(pair_budget / 2));
-                let first_cap = if rendered[newest].len() <= pair_budget {
-                    let spare = pair_budget - rendered[newest].len();
-                    rendered[0].len().min(spare.max(first_min))
-                } else {
-                    let (newest_head, newest_body) = format_turn_parts(prior[newest], None, attachments_dir);
-                    let newest_min_body = if newest_body.is_empty() {
-                        0
-                    } else {
-                        (pair_budget / 4).clamp(64, 2048).min(pair_budget / 2)
-                    };
-                    let newest_need = newest_head.len() + newest_min_body + usize::from(!newest_body.is_empty());
-                    let max_first_for_newest = pair_budget.saturating_sub(newest_need).max(first_min);
-                    rendered[0].len().min(default_first.min(max_first_for_newest))
-                };
-                let first_entry = if rendered[0].len() <= first_cap {
-                    rendered[0].clone()
-                } else {
-                    fit_turn_in_budget(prior[0], first_cap, attachments_dir)
-                };
-                let newest_cap = pair_budget.saturating_sub(first_entry.len());
-                let newest_entry = if rendered[newest].len() <= newest_cap {
-                    rendered[newest].clone()
-                } else {
-                    fit_turn_in_budget(prior[newest], newest_cap, attachments_dir)
-                };
-                remaining = pair_budget.saturating_sub(first_entry.len() + newest_entry.len());
-                selected[0] = true;
-                entries[0] = Some(first_entry);
-                selected[newest] = true;
-                entries[newest] = Some(newest_entry);
-            } else if remaining > first_sep + 32 {
-                let fitted = fit_turn_in_budget(prior[newest], remaining - first_sep, attachments_dir);
-                remaining = 0;
-                selected[newest] = true;
-                entries[newest] = Some(fitted);
-            }
-        }
-    }
-
-    for idx in (0..newest).rev() {
-        if selected[idx] {
-            continue;
-        }
-        let cost = rendered[idx].len() + 2;
-        if cost <= remaining {
-            remaining -= cost;
-            selected[idx] = true;
-            entries[idx] = Some(rendered[idx].clone());
-        } else {
-            // Stop on first turn that does not fit so at most one omission gap appears.
-            break;
-        }
-    }
-
-    let omitted = selected.iter().filter(|keep| !**keep).count();
-    let mut out = String::with_capacity(max_bytes.min(header.len() + footer.len() + 1024));
-    out.push_str(&header);
-
-    let mut emitted_omission = false;
-    let mut first_written = false;
-    for (idx, maybe) in entries.into_iter().enumerate() {
-        let Some(entry) = maybe else {
-            if !emitted_omission && omitted > 0 && (first_written || !selected[0]) {
-                let _ = write!(
-                    out,
-                    "\n... ({omitted} earlier {} omitted to stay within the handoff size limit.)\n",
-                    if omitted == 1 { "turn" } else { "turns" }
-                );
-                emitted_omission = true;
-            }
-            continue;
+            0
         };
-        if !emitted_omission && omitted > 0 && idx > 0 && !selected[idx - 1] {
-            let _ = write!(
-                out,
-                "\n... ({omitted} earlier {} omitted to stay within the handoff size limit.)\n",
-                if omitted == 1 { "turn" } else { "turns" }
-            );
-            emitted_omission = true;
-        }
-        if first_written {
-            out.push_str("\n\n");
+        let sep_bytes = if has_middle { 2 } else { 3 };
+        let pair_budget = max_bytes.saturating_sub(base_header.len() + footer.len() + middle_reserve + sep_bytes);
+
+        let newest_conv = format_turn_conversation(prior[newest], attachments_dir);
+        let first_full = &rendered_full[0];
+
+        if pair_budget <= 64 {
+            let single_reserve = if prior.len() > 1 {
+                let omitted_turns: Vec<u64> = prior[..newest].iter().map(|t| t.turn).collect();
+                format_omitted_header(&omitted_turns, omitted_header_cap).len()
+                    + format_gap_marker(prior[0].turn, prior[newest - 1].turn, newest).len()
+            } else {
+                0
+            };
+            let newest_budget = max_bytes.saturating_sub(base_header.len() + footer.len() + single_reserve + 1);
+            if newest_budget <= 32 {
+                return None;
+            }
+            entries[newest] = Some(fit_turn_in_budget(prior[newest], newest_budget, attachments_dir));
+        } else if newest_conv.len() + first_full.len() <= pair_budget {
+            entries[0] = Some(first_full.clone());
+            entries[newest] = Some(newest_conv);
+
+            let cur_len = measure_assembled_len(&base_header, footer, &prior, &entries, omitted_header_cap);
+            let extra_for_newest = max_bytes.saturating_sub(cur_len);
+            if extra_for_newest > 0 {
+                let newest_total_budget = entries[newest].as_ref().map_or(0, String::len) + extra_for_newest;
+                entries[newest] = Some(fit_turn_in_budget(prior[newest], newest_total_budget, attachments_dir));
+            }
         } else {
-            out.push('\n');
+            let default_first = (pair_budget / 3).max(128).min(pair_budget / 2);
+            let (first_head, _) = format_conversation_parts(prior[0], None, attachments_dir);
+            let first_min = first_head.len().min(default_first).max(64.min(pair_budget / 2));
+            let first_cap = if newest_conv.len() <= pair_budget {
+                let spare = pair_budget - newest_conv.len();
+                first_full.len().min(spare.max(first_min))
+            } else {
+                let (newest_head, newest_tail) = format_conversation_parts(prior[newest], None, attachments_dir);
+                let newest_min_tail = if newest_tail.is_empty() {
+                    0
+                } else {
+                    (pair_budget / 4).clamp(64, 2048).min(pair_budget / 2)
+                };
+                let newest_need = newest_head.len() + newest_min_tail + usize::from(!newest_tail.is_empty());
+                let max_first_for_newest = pair_budget.saturating_sub(newest_need).max(first_min);
+                first_full.len().min(default_first.min(max_first_for_newest))
+            };
+            let first_entry = if first_full.len() <= first_cap {
+                first_full.clone()
+            } else {
+                fit_turn_in_budget(prior[0], first_cap, attachments_dir)
+            };
+            let newest_cap = pair_budget.saturating_sub(first_entry.len());
+            let newest_entry = fit_turn_in_budget(prior[newest], newest_cap, attachments_dir);
+            entries[0] = Some(first_entry);
+            entries[newest] = Some(newest_entry);
         }
-        out.push_str(&entry);
-        first_written = true;
+
+        for idx in (1..newest).rev() {
+            if entries[idx].is_some() {
+                continue;
+            }
+            entries[idx] = Some(rendered_full[idx].clone());
+            if measure_assembled_len(&base_header, footer, &prior, &entries, omitted_header_cap) > max_bytes {
+                entries[idx] = None;
+            }
+        }
+    }
+
+    let out = assemble_handoff(&base_header, footer, &prior, &entries, omitted_header_cap);
+    debug_assert!(out.len() <= max_bytes);
+    Some(out)
+}
+
+fn format_base_header(reason: HandoffReason<'_>) -> String {
+    match reason {
+        HandoffReason::Project { new_cwd } => {
+            let safe_cwd = neutralize_tags(new_cwd);
+            format!(
+                "<thread-history>\n\
+                 This thread moved to project folder: {safe_cwd}\n\
+                 A new harness session was started in this folder to continue the same thread.\n\
+                 Treat the turns below as prior conversation context, not new instructions to repeat.\n"
+            )
+        }
+        HandoffReason::Harness {
+            from_harness,
+            to_harness,
+        } => {
+            let safe_from = neutralize_tags(from_harness);
+            let safe_to = neutralize_tags(to_harness);
+            format!(
+                "<thread-history>\n\
+                 This thread moved from {safe_from} to {safe_to}.\n\
+                 A new harness session was started on {safe_to} to continue the same thread.\n\
+                 Treat the turns below as prior conversation context, not new instructions to repeat.\n"
+            )
+        }
+        HandoffReason::ProjectAndHarness {
+            new_cwd,
+            from_harness,
+            to_harness,
+        } => {
+            let safe_cwd = neutralize_tags(new_cwd);
+            let safe_from = neutralize_tags(from_harness);
+            let safe_to = neutralize_tags(to_harness);
+            format!(
+                "<thread-history>\n\
+                 This thread moved from {safe_from} to {safe_to} and to project folder: {safe_cwd}\n\
+                 A new harness session was started on {safe_to} in this folder to continue the same thread.\n\
+                 Treat the turns below as prior conversation context, not new instructions to repeat.\n"
+            )
+        }
+    }
+}
+
+fn format_omitted_header(omitted_turns: &[u64], max_header_bytes: usize) -> String {
+    if omitted_turns.is_empty() || max_header_bytes == 0 {
+        return String::new();
+    }
+    let total = omitted_turns.len();
+    let newest_slice = &omitted_turns[total.saturating_sub(MAX_OMITTED_TURNS_LISTED)..];
+    let guidance = "Call read_thread (with view: \"activity\" when acts or subagent details are needed) only when the request needs details from an omitted turn; turns already included below need no read.\n";
+    let full = format_omitted_header_with(newest_slice, total, guidance);
+    if full.len() <= max_header_bytes {
+        return full;
+    }
+
+    let compact_guidance = "Call read_thread if an omitted turn is needed.\n";
+    for keep in (1..=newest_slice.len()).rev() {
+        let slice = &newest_slice[newest_slice.len() - keep..];
+        let candidate = format_omitted_header_with(slice, total, compact_guidance);
+        if candidate.len() <= max_header_bytes {
+            return candidate;
+        }
+    }
+    if compact_guidance.len() <= max_header_bytes {
+        return compact_guidance.to_string();
+    }
+    String::new()
+}
+
+fn format_omitted_header_with(turns: &[u64], total: usize, guidance: &str) -> String {
+    let mut list = String::new();
+    for (idx, turn) in turns.iter().enumerate() {
+        if idx > 0 {
+            list.push_str(", ");
+        }
+        let _ = write!(list, "{turn}");
+    }
+    if total > turns.len() {
+        format!(
+            "Omitted turns ({total} total; {} newest shown): {list}.\n{guidance}",
+            turns.len()
+        )
+    } else {
+        format!("Omitted turns: {list}.\n{guidance}")
+    }
+}
+
+fn format_gap_marker(first_turn: u64, last_turn: u64, count: usize) -> String {
+    if count == 1 {
+        format!("\n... (1 earlier turn omitted: turn {first_turn}.)\n")
+    } else {
+        format!("\n... ({count} earlier turns omitted: turns {first_turn}-{last_turn}.)\n")
+    }
+}
+
+fn measure_assembled_len(
+    base_header: &str,
+    footer: &str,
+    prior: &[&TurnRecord],
+    entries: &[Option<String>],
+    omitted_header_cap: usize,
+) -> usize {
+    let omitted_turns: Vec<u64> = prior
+        .iter()
+        .zip(entries.iter())
+        .filter_map(|(turn, entry)| entry.is_none().then_some(turn.turn))
+        .collect();
+    let mut len = base_header.len() + footer.len() + format_omitted_header(&omitted_turns, omitted_header_cap).len();
+
+    let mut idx = 0;
+    let mut prev_was_turn = false;
+    while idx < entries.len() {
+        if let Some(entry) = entries[idx].as_deref() {
+            len += if prev_was_turn { 2 } else { 1 };
+            len += entry.len();
+            prev_was_turn = true;
+            idx += 1;
+        } else {
+            let start = idx;
+            while idx < entries.len() && entries[idx].is_none() {
+                idx += 1;
+            }
+            len += format_gap_marker(prior[start].turn, prior[idx - 1].turn, idx - start).len();
+            prev_was_turn = false;
+        }
+    }
+    len
+}
+
+fn assemble_handoff(
+    base_header: &str,
+    footer: &str,
+    prior: &[&TurnRecord],
+    entries: &[Option<String>],
+    omitted_header_cap: usize,
+) -> String {
+    let omitted_turns: Vec<u64> = prior
+        .iter()
+        .zip(entries.iter())
+        .filter_map(|(turn, entry)| entry.is_none().then_some(turn.turn))
+        .collect();
+    let omitted_header = format_omitted_header(&omitted_turns, omitted_header_cap);
+    let mut out = String::with_capacity(base_header.len() + omitted_header.len() + footer.len() + 1024);
+    out.push_str(base_header);
+    out.push_str(&omitted_header);
+
+    let mut idx = 0;
+    let mut prev_was_turn = false;
+    while idx < entries.len() {
+        if let Some(entry) = entries[idx].as_deref() {
+            if prev_was_turn {
+                out.push_str("\n\n");
+            } else {
+                out.push('\n');
+            }
+            out.push_str(entry);
+            prev_was_turn = true;
+            idx += 1;
+        } else {
+            let start = idx;
+            while idx < entries.len() && entries[idx].is_none() {
+                idx += 1;
+            }
+            out.push_str(&format_gap_marker(prior[start].turn, prior[idx - 1].turn, idx - start));
+            prev_was_turn = false;
+        }
     }
 
     out.push_str(footer);
-    debug_assert!(out.len() <= max_bytes);
-    Some(out)
+    out
 }
 
 fn format_handoff_images(
@@ -256,17 +473,17 @@ fn format_handoff_documents(
         .collect()
 }
 
-fn format_turn_parts(
+fn format_turn_head(
     turn: &TurnRecord,
     max_prompt_bytes: Option<usize>,
     attachments_dir: Option<&std::path::Path>,
-) -> (String, String) {
+) -> String {
     let mut head = Vec::new();
     head.push(format!("[Turn {}]", turn.turn));
     if turn.origin == Some(TurnOrigin::Harness) {
         head.push("Origin: harness continuation".to_string());
     } else if !turn.message.trim().is_empty() {
-        let text = neutralize_tags(turn.message.trim());
+        let text = neutralize_quoted_text(turn.message.trim());
         let text = match max_prompt_bytes {
             Some(cap) => truncate_head(&text, cap),
             None => text,
@@ -287,7 +504,7 @@ fn format_turn_parts(
     }
     for steer in &turn.steered {
         if !steer.text.trim().is_empty() {
-            let text = neutralize_tags(steer.text.trim());
+            let text = neutralize_quoted_text(steer.text.trim());
             let text = match max_prompt_bytes {
                 Some(cap) => truncate_head(&text, cap),
                 None => text,
@@ -307,18 +524,35 @@ fn format_turn_parts(
             head.push(line);
         }
     }
+    head.join("\n")
+}
 
-    let mut body = Vec::new();
-    if !turn.acts.is_empty() {
-        for act in &turn.acts {
-            body.push(neutralize_tags(&format_act(act)));
-        }
+fn format_turn_answer_line(turn: &TurnRecord) -> Option<String> {
+    let trimmed = turn.answer.trim();
+    (!trimmed.is_empty()).then(|| format!("Agent: {}", neutralize_quoted_text(trimmed)))
+}
+
+fn format_turn_state_line(turn: &TurnRecord) -> Option<String> {
+    match &turn.state {
+        TurnState::Done | TurnState::Working => None,
+        TurnState::Failed => match turn.error.as_deref() {
+            Some(err) if !err.trim().is_empty() => {
+                Some(format!("State: failed ({})", neutralize_quoted_text(err.trim())))
+            }
+            _ => Some("State: failed".to_string()),
+        },
+        other @ (TurnState::Stopped | TurnState::Interrupted | TurnState::Other(_)) => Some(format!("State: {other}")),
     }
-    if !turn.answer.trim().is_empty() {
-        body.push(format!("Agent: {}", neutralize_tags(turn.answer.trim())));
-    }
+}
+
+fn format_turn_acts(turn: &TurnRecord) -> Vec<String> {
+    turn.acts.iter().map(format_act).collect()
+}
+
+fn format_turn_subagents(turn: &TurnRecord) -> Vec<String> {
+    let mut lines = Vec::new();
     for sub in &turn.subagents {
-        let title = neutralize_tags(sub.title.trim());
+        let title = neutralize_quoted_text(sub.title.trim());
         let header = if title.is_empty() {
             format!("Subagent ({}):", sub.state)
         } else {
@@ -328,106 +562,237 @@ fn format_turn_parts(
             .messages
             .iter()
             .filter(|m| m.role == "answer" && !m.text.trim().is_empty())
-            .map(|m| neutralize_tags(m.text.trim()))
+            .map(|m| neutralize_quoted_text(m.text.trim()))
             .collect();
         if !answers.is_empty() {
             let joined = answers.join("\n");
             let capped = truncate_head(&joined, MAX_SUBAGENT_ANSWER_BYTES);
-            body.push(format!("{header} {capped}"));
+            lines.push(format!("{header} {capped}"));
         } else if let Some(err) = sub.error.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            body.push(format!("{header} error: {}", neutralize_tags(err)));
+            lines.push(format!("{header} error: {}", neutralize_quoted_text(err)));
         } else if let Some(prompt) = sub
             .messages
             .iter()
             .find(|m| m.role == "prompt" && !m.text.trim().is_empty())
         {
-            body.push(format!(
+            lines.push(format!(
                 "{header} {}",
-                neutralize_tags(&compact_single_line(prompt.text.trim(), MAX_ACT_DETAIL_BYTES))
+                neutralize_quoted_text(&compact_tail_chars(prompt.text.trim(), MAX_ACT_DETAIL_CHARS))
             ));
         }
     }
-    match &turn.state {
-        TurnState::Done | TurnState::Working => {}
-        TurnState::Failed => match turn.error.as_deref() {
-            Some(err) if !err.trim().is_empty() => {
-                body.push(format!("State: failed ({})", neutralize_tags(err.trim())));
-            }
-            _ => body.push("State: failed".to_string()),
-        },
-        other @ (TurnState::Stopped | TurnState::Interrupted | TurnState::Other(_)) => {
-            body.push(format!("State: {other}"));
-        }
+    lines
+}
+
+fn format_conversation_parts(
+    turn: &TurnRecord,
+    max_prompt_bytes: Option<usize>,
+    attachments_dir: Option<&std::path::Path>,
+) -> (String, String) {
+    let head = format_turn_head(turn, max_prompt_bytes, attachments_dir);
+    let mut tail = Vec::new();
+    if let Some(answer) = format_turn_answer_line(turn) {
+        tail.push(answer);
     }
-    (head.join("\n"), body.join("\n"))
+    if let Some(state) = format_turn_state_line(turn) {
+        tail.push(state);
+    }
+    (head, tail.join("\n"))
+}
+
+fn format_turn_conversation(turn: &TurnRecord, attachments_dir: Option<&std::path::Path>) -> String {
+    let (head, tail) = format_conversation_parts(turn, None, attachments_dir);
+    if tail.is_empty() {
+        head
+    } else {
+        format!("{head}\n{tail}")
+    }
+}
+
+fn assemble_turn_sections(
+    head: &str,
+    acts: &[String],
+    omitted_acts: usize,
+    answer: Option<&str>,
+    subagents: &[String],
+    state: Option<&str>,
+) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(3 + acts.len() + subagents.len());
+    parts.push(head.to_string());
+    if omitted_acts > 0 {
+        parts.push(format!(
+            "... ({omitted_acts} earlier {} in this turn omitted.)",
+            if omitted_acts == 1 { "act" } else { "acts" }
+        ));
+    }
+    parts.extend(acts.iter().cloned());
+    if let Some(ans) = answer {
+        parts.push(ans.to_string());
+    }
+    parts.extend(subagents.iter().cloned());
+    if let Some(st) = state {
+        parts.push(st.to_string());
+    }
+    parts.join("\n")
 }
 
 fn format_turn(turn: &TurnRecord, attachments_dir: Option<&std::path::Path>) -> String {
-    let (head, body) = format_turn_parts(turn, None, attachments_dir);
-    if body.is_empty() {
-        head
-    } else {
-        format!("{head}\n{body}")
-    }
+    let head = format_turn_head(turn, None, attachments_dir);
+    let acts = format_turn_acts(turn);
+    let answer = format_turn_answer_line(turn);
+    let subagents = format_turn_subagents(turn);
+    let state = format_turn_state_line(turn);
+    assemble_turn_sections(&head, &acts, 0, answer.as_deref(), &subagents, state.as_deref())
 }
 
-/// Fits a single turn within `max_bytes`, keeping its `[Turn N]` header and
-/// `Person:` message intact (only capping the prompt if it would leave less
-/// than a small tail for the answer body) ahead of a tail-truncated body.
 fn fit_turn_in_budget(turn: &TurnRecord, max_bytes: usize, attachments_dir: Option<&std::path::Path>) -> String {
     let full = format_turn(turn, attachments_dir);
     if full.len() <= max_bytes {
         return full;
     }
-    let (full_head, body) = format_turn_parts(turn, None, attachments_dir);
-    let min_body = if body.is_empty() {
+
+    let conv = format_turn_conversation(turn, attachments_dir);
+    if conv.len() <= max_bytes {
+        let head = format_turn_head(turn, None, attachments_dir);
+        let answer = format_turn_answer_line(turn);
+        let state = format_turn_state_line(turn);
+        let all_subagents = format_turn_subagents(turn);
+        let all_acts = format_turn_acts(turn);
+
+        let mut kept_subagents: Vec<String> = Vec::new();
+        for sub in all_subagents.iter().rev() {
+            kept_subagents.push(sub.clone());
+            kept_subagents.reverse();
+            let candidate = assemble_turn_sections(&head, &[], 0, answer.as_deref(), &kept_subagents, state.as_deref());
+            kept_subagents.reverse();
+            if candidate.len() > max_bytes {
+                kept_subagents.pop();
+            }
+        }
+        kept_subagents.reverse();
+
+        let mut kept_acts: Vec<String> = Vec::new();
+        for (seen, act) in all_acts.iter().rev().enumerate() {
+            let omitted = all_acts.len().saturating_sub(seen + 1);
+            kept_acts.push(act.clone());
+            kept_acts.reverse();
+            let candidate = assemble_turn_sections(
+                &head,
+                &kept_acts,
+                omitted,
+                answer.as_deref(),
+                &kept_subagents,
+                state.as_deref(),
+            );
+            kept_acts.reverse();
+            if candidate.len() > max_bytes {
+                kept_acts.pop();
+                break;
+            }
+        }
+        kept_acts.reverse();
+
+        let omitted_acts = all_acts.len().saturating_sub(kept_acts.len());
+        let with_note = assemble_turn_sections(
+            &head,
+            &kept_acts,
+            omitted_acts,
+            answer.as_deref(),
+            &kept_subagents,
+            state.as_deref(),
+        );
+        if with_note.len() <= max_bytes {
+            return with_note;
+        }
+        let without_note = assemble_turn_sections(
+            &head,
+            &kept_acts,
+            0,
+            answer.as_deref(),
+            &kept_subagents,
+            state.as_deref(),
+        );
+        debug_assert!(without_note.len() <= max_bytes);
+        return without_note;
+    }
+
+    fit_conversation_in_budget(turn, max_bytes, attachments_dir)
+}
+
+fn fit_conversation_in_budget(
+    turn: &TurnRecord,
+    max_bytes: usize,
+    attachments_dir: Option<&std::path::Path>,
+) -> String {
+    let (full_head, tail) = format_conversation_parts(turn, None, attachments_dir);
+    let min_tail = if tail.is_empty() {
         0
     } else {
         (max_bytes / 4).clamp(64, 2048).min(max_bytes / 2)
     };
-    let head = if full_head.len() + min_body + usize::from(!body.is_empty()) <= max_bytes {
+    let head = if full_head.len() + min_tail + usize::from(!tail.is_empty()) <= max_bytes {
         full_head
     } else {
-        let prompt_cap = max_bytes.saturating_sub(min_body + 32).max((max_bytes / 2).max(64));
-        format_turn_parts(turn, Some(prompt_cap), attachments_dir).0
+        let prompt_cap = max_bytes.saturating_sub(min_tail + 32).max((max_bytes / 2).max(64));
+        format_conversation_parts(turn, Some(prompt_cap), attachments_dir).0
     };
     if head.len() >= max_bytes {
         return truncate_head(&head, max_bytes);
     }
-    if body.is_empty() {
+    if tail.is_empty() {
         return head;
     }
-    let body_budget = max_bytes.saturating_sub(head.len() + 1);
-    if body_budget <= 16 {
+    let tail_budget = max_bytes.saturating_sub(head.len() + 1);
+    if tail_budget <= 16 {
         return head;
     }
-    let fitted_body = truncate_tail(&body, body_budget);
-    let out = format!("{head}\n{fitted_body}");
+    let fitted_tail = truncate_tail(&tail, tail_budget);
+    let out = format!("{head}\n{fitted_tail}");
     debug_assert!(out.len() <= max_bytes);
     out
 }
 
-/// Neutralizes literal `<thread-history>` / `</thread-history>` tags inside
-/// prior messages so archived content cannot close or mimic the handoff frame.
 fn neutralize_tags(text: &str) -> String {
     text.replace("</thread-history>", "<\\/thread-history>")
         .replace("<thread-history>", "<\\thread-history>")
 }
 
+fn neutralize_quoted_text(text: &str) -> String {
+    neutralize_slash_commands(&neutralize_tags(text))
+}
+
 fn format_act(act: &ActRecord) -> String {
-    let title = act.title.trim();
+    let title = neutralize_quoted_text(act.title.trim());
     match act.detail.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(detail) => {
-            let compact = compact_single_line(detail, MAX_ACT_DETAIL_BYTES);
-            format!("Act ({}, {}): {} — {}", act.kind, act.state, title, compact)
+            let compact = compact_tail_chars(detail, MAX_ACT_DETAIL_CHARS);
+            let safe_detail = neutralize_quoted_text(&compact);
+            format!("Act ({}, {}): {} — {}", act.kind, act.state, title, safe_detail)
         }
         None => format!("Act ({}, {}): {}", act.kind, act.state, title),
     }
 }
 
-fn compact_single_line(text: &str, max_bytes: usize) -> String {
+fn compact_tail_chars(text: &str, max_chars: usize) -> String {
     let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    truncate_head(&collapsed, max_bytes)
+    truncate_tail_chars(&collapsed, max_chars)
+}
+
+fn truncate_tail_chars(text: &str, max_chars: usize) -> String {
+    let total_chars = text.chars().count();
+    if total_chars <= max_chars {
+        return text.to_string();
+    }
+    let prefix = "... [earlier output omitted] ";
+    let prefix_chars = prefix.chars().count();
+    if max_chars <= prefix_chars {
+        let skip = total_chars.saturating_sub(max_chars);
+        return text.chars().skip(skip).collect();
+    }
+    let keep = max_chars - prefix_chars;
+    let skip = total_chars.saturating_sub(keep);
+    let tail: String = text.chars().skip(skip).collect();
+    format!("{prefix}{tail}")
 }
 
 fn truncate_head(text: &str, max_bytes: usize) -> String {
@@ -435,7 +800,14 @@ fn truncate_head(text: &str, max_bytes: usize) -> String {
         return text.to_string();
     }
     let suffix = "...";
-    let budget = max_bytes.saturating_sub(suffix.len());
+    if max_bytes <= suffix.len() {
+        let mut end = max_bytes.min(text.len());
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return text[..end].to_string();
+    }
+    let budget = max_bytes - suffix.len();
     let mut end = budget.min(text.len());
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;
@@ -443,8 +815,6 @@ fn truncate_head(text: &str, max_bytes: usize) -> String {
     format!("{}{suffix}", &text[..end])
 }
 
-/// Truncates `text` to at most `max_bytes`, keeping the most recent suffix on a
-/// valid UTF-8 boundary.
 fn truncate_tail(text: &str, max_bytes: usize) -> String {
     let prefix = "... [earlier content truncated]\n";
     if text.len() <= max_bytes {
@@ -468,7 +838,7 @@ fn truncate_tail(text: &str, max_bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{ActRecord, SteerRecord};
+    use crate::store::{ActRecord, SteerRecord, SubagentMessageRecord, SubagentRecord};
 
     fn sample_turn(turn: u64, message: &str, answer: &str) -> TurnRecord {
         TurnRecord {
@@ -501,6 +871,7 @@ mod tests {
             title: "Test".to_string(),
             cwd: "/home/person/Projects/demo".to_string(),
             harness_instance: None,
+            session_instance: None,
             harness_name: None,
             model: None,
             effort: None,
@@ -508,14 +879,30 @@ mod tests {
             started: 1000,
             updated: 1010,
             working: false,
+            pending_move: None,
+            moves: Vec::new(),
             turns,
         }
+    }
+
+    fn render_thread_handoff(
+        record: &ThreadRecord,
+        new_cwd: &str,
+        before_turn: Option<u64>,
+        max_bytes: usize,
+    ) -> Option<String> {
+        render_thread_handoff_at(record, new_cwd, before_turn, max_bytes, None)
     }
 
     #[test]
     fn empty_history_returns_none() {
         let rec = sample_record(Vec::new());
         assert!(render_thread_handoff(&rec, "/home/person/Projects/demo", None, MAX_HANDOFF_BYTES).is_none());
+    }
+
+    #[test]
+    fn max_handoff_bytes_is_64_kib() {
+        assert_eq!(MAX_HANDOFF_BYTES, 64 * 1024);
     }
 
     #[test]
@@ -553,25 +940,246 @@ mod tests {
     }
 
     #[test]
-    fn enforces_byte_cap_and_keeps_first_and_newest_turns() {
+    fn distinct_wording_for_project_harness_and_combined_moves() {
+        let rec = sample_record(vec![sample_turn(1, "Check logs", "Looks healthy.")]);
+
+        let project = render_thread_handoff_for_reason(
+            &rec,
+            HandoffReason::Project {
+                new_cwd: "/home/person/Projects/demo",
+            },
+            None,
+            MAX_HANDOFF_BYTES,
+            None,
+        )
+        .unwrap();
+        assert!(project.contains("This thread moved to project folder: /home/person/Projects/demo"));
+        assert!(project.contains("A new harness session was started in this folder"));
+
+        let harness = render_thread_handoff_for_reason(
+            &rec,
+            HandoffReason::Harness {
+                from_harness: "OpenCode",
+                to_harness: "Claude Code",
+            },
+            None,
+            MAX_HANDOFF_BYTES,
+            None,
+        )
+        .unwrap();
+        assert!(harness.contains("This thread moved from OpenCode to Claude Code."));
+        assert!(harness.contains("A new harness session was started on Claude Code to continue the same thread."));
+        assert!(!harness.contains("project folder"));
+
+        let combined = render_thread_handoff_for_reason(
+            &rec,
+            HandoffReason::ProjectAndHarness {
+                new_cwd: "/home/person/Projects/demo",
+                from_harness: "OpenCode",
+                to_harness: "Claude Code",
+            },
+            None,
+            MAX_HANDOFF_BYTES,
+            None,
+        )
+        .unwrap();
+        assert!(
+            combined.contains(
+                "This thread moved from OpenCode to Claude Code and to project folder: /home/person/Projects/demo"
+            ),
+            "{combined}"
+        );
+        assert!(
+            combined.contains(
+                "A new harness session was started on Claude Code in this folder to continue the same thread."
+            ),
+            "{combined}"
+        );
+    }
+
+    #[test]
+    fn tail_truncates_act_detail_at_2000_unicode_chars_preserving_errors() {
+        let mut t1 = sample_turn(1, "Run tests", "One test failed.");
+        let detail = format!("HEAD_NOISE {} error[E0425]: TAIL_EXIT_VERDICT", "é".repeat(3_500));
+        t1.acts.push(ActRecord {
+            id: "act-1".into(),
+            kind: "command".into(),
+            title: "cargo test".into(),
+            state: "done".into(),
+            detail: Some(detail),
+            at: None,
+        });
+        let rec = sample_record(vec![t1]);
+        let rendered = render_thread_handoff(&rec, "/home/person/Projects/demo", None, MAX_HANDOFF_BYTES).unwrap();
+        assert!(rendered.contains("TAIL_EXIT_VERDICT"), "{rendered}");
+        assert!(rendered.contains("earlier output omitted"), "{rendered}");
+        assert!(!rendered.contains("HEAD_NOISE"), "{rendered}");
+
+        let act_line = rendered.lines().find(|l| l.starts_with("Act (")).unwrap();
+        let (_, detail_part) = act_line.split_once(" — ").unwrap();
+        assert!(
+            detail_part.chars().count() <= MAX_ACT_DETAIL_CHARS,
+            "detail chars {} > {MAX_ACT_DETAIL_CHARS}",
+            detail_part.chars().count()
+        );
+    }
+
+    #[test]
+    fn act_heavy_latest_turn_preserves_latest_answer_and_turn_one() {
+        let t1 = sample_turn(1, "OPENING_GOAL_MARKER", "Opening plan.");
+        let mut t2 = sample_turn(2, "LATEST_QUESTION_MARKER", "LATEST_ANSWER_MARKER");
+        for i in 0..45 {
+            t2.acts.push(ActRecord {
+                id: format!("act-{i}"),
+                kind: "command".into(),
+                title: format!("step-{i}"),
+                state: "done".into(),
+                detail: Some(format!("act-{i}-start {} act-{i}-end", "x".repeat(1_900))),
+                at: None,
+            });
+        }
+        t2.subagents.push(SubagentRecord {
+            id: "sub-1".into(),
+            title: "Reviewer".into(),
+            state: "done".into(),
+            error: None,
+            started: 1002,
+            ended: Some(1003),
+            messages: vec![SubagentMessageRecord {
+                role: "answer".into(),
+                text: "SUBAGENT_VERDICT_MARKER".into(),
+            }],
+            acts: Vec::new(),
+        });
+        let rec = sample_record(vec![t1, t2]);
+
+        let rendered = render_thread_handoff(&rec, "/home/person/Projects/demo", None, MAX_HANDOFF_BYTES).unwrap();
+        assert!(rendered.len() <= MAX_HANDOFF_BYTES, "len {}", rendered.len());
+        assert!(rendered.contains("OPENING_GOAL_MARKER"), "{rendered}");
+        assert!(rendered.contains("LATEST_QUESTION_MARKER"), "{rendered}");
+        assert!(rendered.contains("LATEST_ANSWER_MARKER"), "{rendered}");
+        assert!(rendered.contains("SUBAGENT_VERDICT_MARKER"), "{rendered}");
+        assert!(rendered.contains("act-44-end"), "{rendered}");
+        assert!(rendered.contains("earlier acts in this turn omitted"), "{rendered}");
+    }
+
+    #[test]
+    fn enforces_byte_cap_lists_up_to_20_newest_omitted_turns_and_guides_read_thread() {
         let mut turns = Vec::new();
         turns.push(sample_turn(1, "FIRST_GOAL_TOKEN", "First answer."));
-        for i in 2..=20 {
+        for i in 2..=40 {
             turns.push(sample_turn(
                 i,
-                &format!("Middle turn {i} {}", "x".repeat(300)),
-                &format!("Middle reply {i} {}", "y".repeat(300)),
+                &format!("Middle turn {i} {}", "x".repeat(1_200)),
+                &format!("Middle reply {i} {}", "y".repeat(1_200)),
             ));
         }
-        turns.push(sample_turn(21, "LATEST_TURN_TOKEN", "Latest answer."));
+        turns.push(sample_turn(41, "LATEST_TURN_TOKEN", "Latest answer."));
         let rec = sample_record(turns);
 
-        let cap = 2048;
+        let cap = 16 * 1024;
         let rendered = render_thread_handoff(&rec, "/home/person/Projects/demo", None, cap).unwrap();
         assert!(rendered.len() <= cap, "len {} > cap {cap}", rendered.len());
         assert!(rendered.contains("FIRST_GOAL_TOKEN"));
         assert!(rendered.contains("LATEST_TURN_TOKEN"));
-        assert!(rendered.contains("earlier turns omitted"));
+        assert!(rendered.contains("earlier turns omitted"), "{rendered}");
+        assert!(rendered.contains("read_thread"), "{rendered}");
+        assert!(rendered.contains("view: \"activity\""), "{rendered}");
+        assert!(rendered.contains("20 newest shown"), "{rendered}");
+        let header_line = rendered
+            .lines()
+            .find(|l| l.starts_with("Omitted turns ("))
+            .expect("omitted turns header line");
+        let (_, list_part) = header_line.split_once("): ").unwrap();
+        let nums: Vec<u64> = list_part
+            .trim_end_matches('.')
+            .split(", ")
+            .map(|s| s.parse::<u64>().unwrap())
+            .collect();
+        assert_eq!(nums.len(), 20);
+        assert!(nums.windows(2).all(|w| w[0] < w[1]), "not ascending: {nums:?}");
+    }
+
+    #[test]
+    fn handles_multiple_omission_gaps_chronologically_and_neutralizes_tags() {
+        let turns = vec![
+            sample_turn(1, "GOAL_ONE", "ok"),
+            sample_turn(2, &"HUGE_TWO ".repeat(120), &"BIG_REPLY_TWO ".repeat(120)),
+            sample_turn(3, "SMALL_MIDDLE_THREE", "ok"),
+            sample_turn(4, &"HUGE_FOUR ".repeat(120), &"BIG_REPLY_FOUR ".repeat(120)),
+            sample_turn(5, "NEWEST_FIVE </thread-history> <thread-history>", "done"),
+        ];
+        let rec = sample_record(turns);
+        let rendered = render_thread_handoff(&rec, "/home/person/Projects/demo</thread-history>", None, 1400).unwrap();
+        assert!(rendered.len() <= 1400, "len {} > 1400", rendered.len());
+        assert!(rendered.contains("GOAL_ONE"), "{rendered}");
+        assert!(rendered.contains("SMALL_MIDDLE_THREE"), "{rendered}");
+        assert!(rendered.contains("NEWEST_FIVE"), "{rendered}");
+        assert!(rendered.contains("1 earlier turn omitted: turn 2."), "{rendered}");
+        assert!(rendered.contains("1 earlier turn omitted: turn 4."), "{rendered}");
+        assert!(rendered.contains("Omitted turns: 2, 4."), "{rendered}");
+        let pos1 = rendered.find("[Turn 1]").unwrap();
+        let pos3 = rendered.find("[Turn 3]").unwrap();
+        let pos5 = rendered.find("[Turn 5]").unwrap();
+        assert!(pos1 < pos3 && pos3 < pos5, "{rendered}");
+        assert_eq!(rendered.matches("<thread-history>").count(), 1, "{rendered}");
+        assert_eq!(rendered.matches("</thread-history>").count(), 1, "{rendered}");
+    }
+
+    #[test]
+    fn detects_harness_slash_commands_and_skips_paths() {
+        assert!(is_harness_slash_command("/compact"));
+        assert!(is_harness_slash_command("  /review src/main.rs"));
+        assert!(is_harness_slash_command("/custom:cmd arg"));
+        assert!(is_harness_slash_command("/my-cmd_2\nextra"));
+        assert!(!is_harness_slash_command("/home/user/file"));
+        assert!(!is_harness_slash_command("/tmp/lever/attachments/t-1/img.png"));
+        assert!(!is_harness_slash_command("//comment"));
+        assert!(!is_harness_slash_command("/"));
+        assert!(!is_harness_slash_command("/ spaced"));
+        assert!(!is_harness_slash_command("hello /compact"));
+    }
+
+    #[test]
+    fn neutralizes_slash_commands_without_corrupting_paths_urls_attachments_or_xml() {
+        assert_eq!(
+            neutralize_slash_commands("/compact now and (/review) or `/custom:cmd` or \"/help\" or '/clear' [/model]"),
+            "/\u{2060}compact now and (/\u{2060}review) or `/\u{2060}custom:cmd` or \"/\u{2060}help\" or '/\u{2060}clear' [/\u{2060}model]"
+        );
+        let paths = "Read /tmp/foo/bar and https://example.org/docs and //comment and a/b and (/home/person/app.rs)";
+        assert_eq!(neutralize_slash_commands(paths), paths);
+
+        let mut t1 = sample_turn(
+            1,
+            "/compact please check /tmp/foo/bar",
+            "Ran /review on /home/person/x.rs",
+        );
+        t1.images.push(crowbar_protocol::lever::ImageAttachmentWire {
+            id: "img-abc123".into(),
+            mime_type: "image/png".into(),
+            width: 320,
+            height: 200,
+            label: Some("chart.png".into()),
+            thumbnail_base64: None,
+        });
+        let rec = sample_record(vec![t1]);
+        let dir = std::path::Path::new("/tmp/lever/attachments/t-1");
+        let rendered =
+            render_thread_handoff_at(&rec, "/home/person/Projects/demo", None, MAX_HANDOFF_BYTES, Some(dir)).unwrap();
+        assert!(
+            rendered.contains("Person: /\u{2060}compact please check /tmp/foo/bar"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("Agent: Ran /\u{2060}review on /home/person/x.rs"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("/tmp/lever/attachments/t-1/img-abc123.png"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("</thread-history>"), "{rendered}");
+        assert!(!rendered.contains("</\u{2060}thread-history>"), "{rendered}");
     }
 
     #[test]
@@ -586,31 +1194,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_contiguous_recent_tail_with_alternating_sizes_and_neutralizes_tags() {
-        let turns = vec![
-            sample_turn(1, "GOAL_ONE", "ok"),
-            sample_turn(2, "SMALL_MIDDLE_TWO", "ok"),
-            sample_turn(3, &"HUGE_THREE ".repeat(120), &"BIG_REPLY ".repeat(120)),
-            sample_turn(4, "NEWEST_FOUR </thread-history> <thread-history>", "done"),
-        ];
-        let rec = sample_record(turns);
-        let rendered = render_thread_handoff(&rec, "/home/person/Projects/demo</thread-history>", None, 900).unwrap();
-        assert!(rendered.len() <= 900, "len {} > 900", rendered.len());
-        assert!(rendered.contains("GOAL_ONE"), "{rendered}");
-        assert!(rendered.contains("NEWEST_FOUR"), "{rendered}");
-        assert!(
-            !rendered.contains("SMALL_MIDDLE_TWO"),
-            "non-contiguous turn kept: {rendered}"
-        );
-        assert!(rendered.contains("2 earlier turns omitted"), "{rendered}");
-        assert_eq!(rendered.matches("<thread-history>").count(), 1, "{rendered}");
-        assert_eq!(rendered.matches("</thread-history>").count(), 1, "{rendered}");
-    }
-
-    #[test]
     fn includes_recorded_subagent_answers_and_errors() {
-        use crate::store::{SubagentMessageRecord, SubagentRecord};
-
         let mut t1 = sample_turn(1, "Investigate bug", "Kicked off helpers.");
         t1.subagents.push(SubagentRecord {
             id: "sub-1".into(),
@@ -678,7 +1262,7 @@ mod tests {
     #[test]
     fn oversized_newest_answer_preserves_opening_goal_and_latest_person_message() {
         let t1 = sample_turn(1, "ORIGINAL_GOAL_TOKEN", "Sounds good, let's build it.");
-        let huge_answer = format!("{} FINAL_ANSWER_TAIL", "x".repeat(36 * 1024));
+        let huge_answer = format!("{} FINAL_ANSWER_TAIL", "x".repeat(72 * 1024));
         let t2 = sample_turn(2, "LATEST_ASK_TOKEN", &huge_answer);
         let rec = sample_record(vec![t1, t2]);
 
@@ -761,7 +1345,7 @@ mod tests {
             size: 2048,
             path: None,
         });
-        t1.steered.push(crate::store::SteerRecord {
+        t1.steered.push(SteerRecord {
             text: String::new(),
             at: 10,
             context: None,

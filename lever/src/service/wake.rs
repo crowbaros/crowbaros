@@ -32,8 +32,9 @@ impl Service {
         let own = self.own_next_wait();
         let machine_timeout = self.machine_next_timeout();
         let later_timeout = self.later_next_timeout();
+        let queue_drain = self.queue_drain_next_timeout();
         let capture_expiry = self.next_capture_expiry();
-        match [idle, own, machine_timeout, later_timeout, capture_expiry]
+        match [idle, own, machine_timeout, later_timeout, queue_drain, capture_expiry]
             .into_iter()
             .flatten()
             .min()

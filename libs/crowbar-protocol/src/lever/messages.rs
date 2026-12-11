@@ -10,8 +10,9 @@ use super::serde_helpers::{
     deserialize_double_option, deserialize_lenient_context, deserialize_lenient_vec, is_false,
 };
 use super::thread::{
-    ActWire, DirListing, DocumentAttachmentWire, ImageAttachmentWire, NoteWire, QueuedWire, RequestWire, ResumedWire,
-    SendDocument, SendImage, SteerWire, SubagentEventWire, ThreadSummary, WaitWire,
+    ActWire, DirListing, DocumentAttachmentWire, ImageAttachmentWire, NoteWire, PendingMoveWire, QueuedWire,
+    RequestWire, ResumedWire, SendDocument, SendImage, SteerWire, SubagentEventWire, ThreadMoveWire, ThreadSummary,
+    WaitWire,
 };
 use super::words::{ErrorCode, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -139,6 +140,8 @@ pub enum ClientRequest {
     SetModel {
         thread: String,
         model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
     },
     Efforts {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -330,6 +333,12 @@ pub enum Reply {
     ModelSet {
         thread: String,
         model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        harness_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
     },
     EffortSet {
         thread: String,
@@ -497,6 +506,8 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         instance: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_instance: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         harness_name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<String>,
@@ -508,12 +519,25 @@ pub enum Event {
             deserialize_with = "deserialize_double_option"
         )]
         effort: Option<Option<String>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "deserialize_double_option"
+        )]
+        pending_move: Option<Option<PendingMoveWire>>,
         /// Whether a turn ended since the person last looked, when that changed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unread: Option<bool>,
         /// Whether a Model is writing the title, when that changed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         titling: Option<bool>,
+    },
+    /// A thread moved between harness instances at the start of a turn, or the
+    /// move failed while starting that turn.
+    ThreadMoved {
+        thread: String,
+        #[serde(flatten)]
+        moved: ThreadMoveWire,
     },
     /// A title the person asked a Model for was not written, and why, in
     /// words for the person. To connections that watch the thread list.

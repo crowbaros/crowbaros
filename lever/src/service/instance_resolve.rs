@@ -7,10 +7,10 @@ use crate::harness::{HarnessConfig, ModelCatalog};
 use crate::keyring::{KEYRING_LOCKED_DETAIL, KeyringError};
 use crate::probe::ProbeResult;
 use crate::settings;
-use crate::store::ThreadMeta;
+use crate::store::{PendingMoveSnapshot, PendingMoveTarget, ThreadMeta};
 use crowbar_protocol::lever::{
     ErrorCode, HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, InstanceState, InstancesSnapshot, LastPick,
-    ModelInfo, NewThreadStart,
+    ModelInfo, NewThreadStart, PendingMoveWire,
 };
 
 impl Service {
@@ -142,6 +142,121 @@ impl Service {
 
     pub(super) fn instance_config(&self, id: &str) -> Option<&HarnessInstanceConfig> {
         self.instances.settings().instance(id)
+    }
+
+    /// Returns the cached per-adapter continuation key for a configured instance.
+    pub(super) fn continuation_key_for_instance(&self, instance_id: &str) -> Option<String> {
+        self.instances.continuation_key(instance_id).map(str::to_string)
+    }
+
+    /// Returns `(peer_instance_ids, continuation_key)` for all configured
+    /// instances sharing `instance_id`'s continuation key (always including
+    /// `instance_id` itself).
+    pub(super) fn continuation_peers(&self, instance_id: &str) -> (Vec<String>, String) {
+        self.instances.continuation_peers(instance_id)
+    }
+
+    /// Resolves a configured runnable instance whose current store matches
+    /// `expected_key`, preferring `preferred_id` when its current key matches.
+    pub(super) fn runnable_instance_for_continuation_key(
+        &self,
+        preferred_id: &str,
+        expected_key: Option<&str>,
+    ) -> Option<String> {
+        let Some(key) = expected_key.filter(|s| !s.is_empty()) else {
+            return self
+                .resolve_runnable_instance(preferred_id, true, None)
+                .ok()
+                .map(|_| preferred_id.to_string());
+        };
+        if self.instances.continuation_key(preferred_id) == Some(key)
+            && self.resolve_runnable_instance(preferred_id, true, None).is_ok()
+        {
+            return Some(preferred_id.to_string());
+        }
+        self.instances
+            .instances_matching_continuation_key(key)
+            .into_iter()
+            .find(|id| self.resolve_runnable_instance(id, true, None).is_ok())
+    }
+
+    /// Static fallback list of modes known to `instance_id`'s adapter kind.
+    pub(super) fn instance_known_modes(&self, instance_id: &str) -> &'static [&'static str] {
+        self.instance_config(instance_id)
+            .map_or(&[], |inst| factory::describe(inst.kind).known_modes)
+    }
+
+    /// Resolves the instance ID owning `meta.harness_session_id` (falling back
+    /// to target `harness_instance` for legacy rows without `session_instance`).
+    pub(super) fn resolve_session_instance(&self, meta: &ThreadMeta) -> Option<String> {
+        meta.session_instance
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| self.resolve_thread_instance(meta))
+    }
+
+    /// Resolves the continuation key of `meta`'s owning session instance,
+    /// treating the persisted column as authoritative for existing sessions so
+    /// repointing an instance later cannot misclassify which store owns the
+    /// session, and falling back to live config for legacy rows without one.
+    pub(super) fn effective_session_continuation_key(&self, meta: &ThreadMeta) -> Option<String> {
+        meta.session_continuation_key
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.resolve_session_instance(meta)
+                    .and_then(|id| self.continuation_key_for_instance(&id))
+            })
+    }
+
+    /// Builds a wire [`PendingMoveWire`] from a persisted snapshot and target
+    /// thread metadata, enriching target kind/accent/name from live config.
+    pub(super) fn pending_move_wire(
+        &self,
+        snapshot: &PendingMoveSnapshot,
+        target_instance: &str,
+        target_harness_name: Option<&str>,
+        target_model: Option<&str>,
+        target_mode: &str,
+    ) -> PendingMoveWire {
+        let target_cfg = self.instance_config(target_instance);
+        let resolved_name = self
+            .resolve_thread_harness_name(Some(target_instance), target_harness_name)
+            .unwrap_or_else(|| target_instance.to_string());
+        let mut wire = snapshot.to_wire(PendingMoveTarget {
+            instance: target_instance,
+            harness_name: &resolved_name,
+            kind: target_cfg.map(|c| c.kind),
+            accent: target_cfg.map(|c| c.accent.as_str()).filter(|s| !s.is_empty()),
+            model: target_model,
+            mode: target_mode,
+        });
+        if let Some(from_cfg) = self.instance_config(&snapshot.from_instance) {
+            if wire.from_kind.is_none() {
+                wire.from_kind = Some(from_cfg.kind);
+            }
+            if wire.from_accent.is_none() && !from_cfg.accent.is_empty() {
+                wire.from_accent = Some(from_cfg.accent.clone());
+            }
+            if wire.from_harness_name == snapshot.from_instance && !from_cfg.name.is_empty() {
+                wire.from_harness_name.clone_from(&from_cfg.name);
+            }
+        }
+        wire
+    }
+
+    /// Whether `thread_id`'s current target harness instance is runnable right
+    /// now (without blocking on D-Bus).
+    pub(super) fn is_thread_instance_runnable(&self, thread_id: &str) -> bool {
+        let Ok(Some(meta)) = self.recorded().meta(thread_id) else {
+            return false;
+        };
+        let Some(instance_id) = self.resolve_thread_instance(&meta) else {
+            return false;
+        };
+        self.resolve_send_instance(&instance_id, true, meta.harness_name.as_deref())
+            .is_ok()
     }
 
     /// Resolves a launch-ready [`HarnessConfig`] for `id`, reading any

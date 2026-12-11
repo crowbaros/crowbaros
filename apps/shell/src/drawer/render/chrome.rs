@@ -1391,7 +1391,8 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         let state = &controller.state;
-        let show_attach = state.configured() && !state.no_harness() && state.connected();
+        let show_attach =
+            state.configured() && !state.no_harness() && state.connected() && state.instance_unusable().is_none();
         let shares = self.share_trigger_buttons(controller, p, cx);
         if !show_attach && shares.is_none() {
             return None;

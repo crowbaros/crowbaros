@@ -175,12 +175,42 @@ Harness instances are never passed on Lever's command line.
   locked instance recovers automatically at unlock without restarting Lever.
   Removing a sensitive variable, removing an instance, or resetting a built-in
   instance removes its values from the keyring.
-- **Per-thread instance and refusals.** Each thread records its instance ID
-  (`harness_instance`) and harness name in SQLite. Sending to a thread whose
-  instance was switched off (`instance-off`) or removed (`instance-removed`) is
-  refused with why while the thread stays in the record and remains readable.
-  A new thread starts on the configured `new_thread` start, or else on the
-  person's `last_pick` persisted by Lever in SQLite across restarts.
+- **Per-thread instance, moves, and refusals.** Each thread records its target
+  instance (`harness_instance`), active session owner (`session_instance`),
+  session `continuation_key`, and harness name in SQLite. Sending to a thread
+  whose target instance was switched off (`instance-off`) or removed
+  (`instance-removed`) is refused with why while the thread stays in the record
+  and remains readable; its pending waits and queued messages stay intact and
+  quiet until the instance becomes runnable again or the thread is moved to a
+  runnable instance. Moving a thread between turns (`set-model` with `instance`,
+  or `send` with `instance` on an idle thread) commits lazily on the next turn:
+  - Picking another instance before sending records a pending move without
+    touching the old harness process; picking the original `session_instance`
+    cancels the pending move and restores the pre-move mode and effort with no
+    session loss or move record.
+  - Mode reconciliation tightens unsupported modes to `ask-first` (including
+    generic `acp` instances with no modes) and never loosens; effort is kept if
+    supported, cleared if unsupported, or held tentatively while a background
+    effort probe runs.
+  - On the next turn (from the person or a wait), Lever stops the old harness
+    slot and resets session-scoped context (desktop context baseline, capture
+    sessions, MCP tokens, thread commands) while keeping `cwd`, shares, waits,
+    and the Agent's workspace intact. Instances sharing a per-adapter
+    `continuation_key` resume the same session ID directly without handoff
+    (falling back to a fresh session with handoff if resume fails or starts
+    afresh); non-shared moves retire the old session (recording its
+    `continuation_key` so peer-group discovery never re-lists it, even after the
+    old instance is removed) and start a fresh session with a 64 KiB
+    `<thread-history>` handoff (deferred past harness slash commands and
+    preserved across failed or stopped undelivered turns). Deleting a moved
+    thread deletes retired sessions across all prior runnable instances,
+    warning and skipping any prior instance that is off or removed.
+  - Unloaded discovered threads (`needs_history`) skip pre-loading when moving
+    across a shared `continuation_key`; non-shared moves pre-load via the old
+    instance when runnable, or refuse with `needs-history` when it is off or
+    removed.
+  - A new thread starts on the configured `new_thread` start, or else on the
+    person's `last_pick` persisted by Lever in SQLite across restarts.
 - **Titles.** `titles` names the harness instance and Model that write a
   thread's title, as `{instance, model}`. It is left out of the file while
   nothing is set, and is cleared when its instance is removed. See
@@ -335,9 +365,10 @@ ACP today:
   record has it already.
 - **A session that cannot be picked up again is replaced, and the thread says
   so.** When the harness cannot load sessions, or the load fails, Lever asks
-  for a new session and puts a note in the thread. The harness then has none
-  of the thread's earlier turns. Giving a new session the thread so far, as
-  ADR 0036 has it, is not built yet.
+  for a new session and puts a note in the thread. When a thread moves across
+  harnesses (or changes project directory), Lever gives the new session a
+  64 KiB `<thread-history>` handoff from SQLite (prioritizing recent turns and
+  directing the Model to `read_thread` for any omitted turns).
 - **A session is one thread's alone.** A harness that gives a thread a session
   ID another thread holds, or is loading, fails that turn, and so does a
   session with no ID. A thread never loads a session another thread holds.
@@ -970,6 +1001,13 @@ ACP today:
   turn starts and it was for once, when the person or the Agent ends it, or
   when its thread is archived or deleted.
 
+  `read_thread` and `list_threads` let the Model read thread history from
+  Lever's SQLite record (same-thread by default, or any thread by `thread_id`,
+  in `messages` or `activity` view with `before_turn`/`after_turn`/`limit`
+  pagination and `text_offset`/`max_chars` slicing, capped at 64 KiB per
+  response). Both are read-only and allowed by default in Ask first
+  (`crowbar_read_thread`, `crowbar_list_threads`).
+
   The bounds:
   - A thread has at most **8** waits, and the machine at most **64**.
   - A wait starts at most **one turn a minute**, and **12 turns an hour**. A
@@ -1387,13 +1425,19 @@ Errors: `invalid-request`, `storage-error`.
 
 #### `set-model`
 
-Sets a thread's Model to one offered by the harness, applying it through ACP's
-`session/set_config_option` on an active session (or validating against the
-harness's offered Models and applying it on the next turn) and saving it on the
-thread in SQLite. A `thread-updated` event with the Model follows when the
-thread had another. An effort is a level of one Model, so a
-thread given another Model takes the effort the harness has its session at,
-or none until its next turn when it has no session.
+Sets a thread's Model (and optionally target harness `instance`) to one offered
+by the target harness, applying it through ACP's `session/set_config_option` on
+an active same-instance session (or validating against the target harness's
+offered Models, recording a pending move when `instance` differs from
+`session_instance`, and applying it on the next turn) and saving it on the
+thread in SQLite. A `thread-updated` event follows when the thread's target,
+Model, mode, effort, or pending move changed. On cross-instance picks, the
+`model-set` reply also carries `instance`, `harness_name`, and (when mode
+changed) `mode`. An effort is a level of one Model, so a thread given another
+Model on the same instance takes the effort the harness has its session at (or
+none until its next turn when it has no session), while a cross-instance pick
+preserves supported effort, clears known-unsupported effort, or reconciles
+uncached effort via a background probe.
 
 Request:
 
@@ -1407,8 +1451,10 @@ Reply:
 {"reply":"model-set","thread":"t-01a2b3c4d5e6","model":"stub/stub-1"}
 ```
 
-Errors: `no-harness`, `no-thread`, `working`, `unsupported`, `no-model`,
-`invalid-model`, `harness-error`, `invalid-request`, `storage-error`.
+Errors: `no-harness`, `no-thread`, `working`, `needs-history`, `instance-off`,
+`instance-removed`, `not-installed`, `not-signed-in`, `locked`,
+`unsupported-version`, `unsupported`, `no-model`, `invalid-model`,
+`harness-error`, `invalid-request`, `storage-error`.
 
 #### `efforts`
 
@@ -1829,14 +1875,18 @@ Request:
 Reply:
 
 ```json
-{"reply":"resumed","thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","instance":"opencode","harness_name":"OpenCode","started":1764000000,"updated":1764000005,"working":false,"mode":"ask-first","turns":[{"turn":1,"message":"List the files","answer":"Here are the files.","state":"done","started":1764000000,"ended":1764000005,"mode":"ask-first","acts":[{"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":0}],"requests":[{"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","detail":"ls","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"answered","answer":"once"}],"notes":[{"note":"note-01a2b3c4d5e6","text":"Cache warm"}],"subagents":[{"subagent":"sub-01a2b3c4d5e6","title":"Inspect files","state":"done","started":1764000001,"ended":1764000004,"messages":[{"role":"prompt","text":"Check the repository layout"},{"role":"answer","text":"Found Cargo.toml"}],"acts":[{"act":"act-02b3c4d5e6f7","kind":"read","title":"Cargo.toml","state":"done","at":0}]}]}]}
+{"reply":"resumed","thread":"t-01a2b3c4d5e6","title":"List the files","cwd":"/home/crowbar","instance":"opencode","session_instance":"opencode","harness_name":"OpenCode","started":1764000000,"updated":1764000005,"working":false,"mode":"ask-first","turns":[{"turn":1,"message":"List the files","answer":"Here are the files.","state":"done","started":1764000000,"ended":1764000005,"mode":"ask-first","acts":[{"act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","state":"done","detail":"Cargo.toml","at":0}],"requests":[{"request":"r-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"command","title":"Run ls","detail":"ls","answers":[{"answer":"once","name":"Allow once"},{"answer":"always","name":"Always allow"},{"answer":"no","name":"Reject"}],"state":"answered","answer":"once"}],"notes":[{"note":"note-01a2b3c4d5e6","text":"Cache warm"}],"subagents":[{"subagent":"sub-01a2b3c4d5e6","title":"Inspect files","state":"done","started":1764000001,"ended":1764000004,"messages":[{"role":"prompt","text":"Check the repository layout"},{"role":"answer","text":"Found Cargo.toml"}],"acts":[{"act":"act-02b3c4d5e6f7","kind":"read","title":"Cargo.toml","state":"done","at":0}]}]}]}
 ```
 
 When a turn ended with `"state":"failed"`, the turn object also carries
 `"error":"..."`. When a turn was sent from the drawer with desktop context from
 Fulcrum, it also carries `"context":{...}`. When a thread has a saved Model,
 the reply also carries `"model":"..."`, and when it has an effort,
-`"effort":"..."`. Each turn carries when it began (`"started"`) and, once it
+`"effort":"..."`. When a thread has run at least one turn, `"session_instance"`
+names the instance owning its current harness session; while a move to another
+instance is pending, `"pending_move":{...}` describes the planned move, and
+once moves have been committed or failed, `"moves":[...]` lists each move
+record ordered by `turn`. Each turn carries when it began (`"started"`) and, once it
 has ended, when (`"ended"`), in seconds. The reply carries the thread's
 `"mode"`, and each turn the mode it began in (`"mode"`, absent for turns
 recorded before modes), its requests (`"requests":[...]`, each as the
@@ -2186,16 +2236,25 @@ Pushed to every connection subscribed to `thread`:
   {"event":"subagent-act","thread":"t-01a2b3c4d5e6","turn":1,"subagent":"sub-01a2b3c4d5e6","act":"act-01a2b3c4d5e6","kind":"read","title":"Read README.md","state":"done","at":0}
   ```
 
-- **`thread-updated`** — the thread's title, working directory (`cwd`), mode,
-  Model, or effort changed, or whether it is unread or being titled. It carries
-  what changed: `title`, `cwd`, `mode`, `model`, `effort`, which is `null` for
-  a thread that now has none, `unread`, and `titling`. A thread's Model and
-  effort are told as soon as Lever knows them, the first time as its first
-  turn's session begins:
+- **`thread-updated`** — the thread's title, working directory (`cwd`), target
+  `instance`, `session_instance`, `harness_name`, `pending_move` (`null` when
+  cleared), mode, Model, or effort changed, or whether it is unread or being
+  titled. It carries what changed: `title`, `cwd`, `instance`,
+  `session_instance`, `harness_name`, `pending_move`, `mode`, `model`,
+  `effort` (which is `null` for a thread that now has none), `unread`, and
+  `titling`. A thread's Model and effort are told as soon as Lever knows them,
+  the first time as its first turn's session begins:
 
   ```json
   {"event":"thread-updated","thread":"t-01a2b3c4d5e6","title":"Inspect workspace"}
   ```
+
+- **`thread-moved`** — broadcast when a cross-instance move commits (or fails)
+  at a turn boundary, carrying `thread`, `turn`, `from_instance`,
+  `from_harness_name`, optional `from_kind`/`from_accent`/`from_model`,
+  `to_instance`, `to_harness_name`, optional `to_kind`/`to_accent`/`to_model`,
+  optional `mode_changed_to`, and optional `failed`/`error` when the move
+  failed.
 
 - **`title-failed`** — to connections that watch the thread list, when a
   title the person asked for with `regenerate-title` was not written. It

@@ -5,8 +5,9 @@
 
 use crate::connection::plain;
 use crowbar_protocol::lever::{
-    ActWire, ErrorCode, Event, NoteWire, QueuedState, QueuedWire, Reply, RequestState, RequestWire, SubagentEventWire,
-    SubagentState, SubagentWire, TurnOrigin, TurnWire, canonical_mode_name, steer_offset,
+    ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, Reply, RequestState, RequestWire,
+    SubagentEventWire, SubagentState, SubagentWire, ThreadMoveWire, TurnOrigin, TurnWire, canonical_mode_name,
+    steer_offset,
 };
 use std::collections::HashMap;
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -68,12 +69,30 @@ impl Answer {
     }
 }
 
+pub(crate) fn refusal_message(code: &ErrorCode, message: &str) -> String {
+    if !message.trim().is_empty() {
+        return plain(message).into_owned();
+    }
+    match code {
+        ErrorCode::Working => "This thread is already working on a turn.".to_string(),
+        ErrorCode::NeedsHistory => "This thread's history must be loaded before moving it.".to_string(),
+        ErrorCode::InstanceOff => "That harness instance is off.".to_string(),
+        ErrorCode::InstanceRemoved => "That harness instance was removed.".to_string(),
+        ErrorCode::NotInstalled => "That harness instance is not installed.".to_string(),
+        ErrorCode::Unauthorized => "That harness instance is not signed in.".to_string(),
+        ErrorCode::Locked => "That harness instance is locked.".to_string(),
+        ErrorCode::UnsupportedVersion => "That harness version is not supported.".to_string(),
+        ErrorCode::NoInstance => "No such harness instance.".to_string(),
+        _ => plain(code.as_str()).into_owned(),
+    }
+}
+
 /// When a reply is an error, prints it to stderr and returns its error code.
 pub(crate) fn refused(reply: &Reply) -> Option<&ErrorCode> {
     let Reply::Error { code, message, .. } = reply else {
         return None;
     };
-    eprintln!("crowbar-agent: {}", plain(message));
+    eprintln!("crowbar-agent: {}", refusal_message(code, message));
     Some(code)
 }
 
@@ -375,6 +394,89 @@ pub(crate) fn show_note(answer: &mut Answer, note: &NoteWire) -> Result<()> {
     Ok(())
 }
 
+fn format_move_endpoint(harness_name: &str, instance: &str, model: Option<&str>) -> String {
+    let name = if !harness_name.trim().is_empty() {
+        plain(harness_name)
+    } else {
+        plain(instance)
+    };
+    let model = model.map(str::trim).filter(|m| !m.is_empty()).map(plain);
+    match (name.is_empty(), model) {
+        (false, Some(m)) => format!("{name} ({m})"),
+        (false, None) => name.into_owned(),
+        (true, Some(m)) => m.into_owned(),
+        (true, None) => String::new(),
+    }
+}
+
+pub(crate) fn format_move_line(moved: &ThreadMoveWire) -> String {
+    let from = format_move_endpoint(
+        &moved.from_harness_name,
+        &moved.from_instance,
+        moved.from_model.as_deref(),
+    );
+    let to = format_move_endpoint(&moved.to_harness_name, &moved.to_instance, moved.to_model.as_deref());
+    if moved.failed {
+        let err = moved
+            .error
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(plain);
+        return match err {
+            Some(err) => format!("[move failed] {from} -> {to}: {err}"),
+            None => format!("[move failed] {from} -> {to}"),
+        };
+    }
+    let mut line = format!("[moved] {from} -> {to}");
+    if let Some(mode) = moved
+        .mode_changed_to
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        line.push_str(" · Mode: ");
+        line.push_str(&mode_name(mode));
+    }
+    line
+}
+
+pub(crate) fn format_pending_move_line(pending: &PendingMoveWire) -> String {
+    let from = format_move_endpoint(
+        &pending.from_harness_name,
+        &pending.from_instance,
+        pending.from_model.as_deref(),
+    );
+    let to = format_move_endpoint(
+        &pending.to_harness_name,
+        &pending.to_instance,
+        pending.to_model.as_deref(),
+    );
+    let mut line = format!("[move pending] {from} -> {to}");
+    if let Some(mode) = pending
+        .mode_changed_to
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        line.push_str(" · Mode: ");
+        line.push_str(&mode_name(mode));
+    }
+    line
+}
+
+pub(crate) fn show_move(answer: &mut Answer, moved: &ThreadMoveWire) -> Result<()> {
+    answer.make_way()?;
+    eprintln!("{}", format_move_line(moved));
+    Ok(())
+}
+
+pub(crate) fn show_pending_move(answer: &mut Answer, pending: &PendingMoveWire) -> Result<()> {
+    answer.make_way()?;
+    eprintln!("{}", format_pending_move_line(pending));
+    Ok(())
+}
+
 /// Writes a turn's answer as the record has it, with each message the Agent
 /// took into the turn at the place in the answer it took it.
 pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
@@ -405,12 +507,143 @@ pub(crate) fn message_line(origin: Option<&TurnOrigin>, text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::after_way;
+    use super::{after_way, format_move_line, format_pending_move_line, refusal_message};
+    use crowbar_protocol::lever::{ErrorCode, HarnessKind, PendingMoveWire, ThreadMoveWire};
+
+    fn sample_move() -> ThreadMoveWire {
+        ThreadMoveWire {
+            turn: 2,
+            from_instance: "claude-code".into(),
+            from_harness_name: "Claude Code".into(),
+            from_kind: Some(HarnessKind::ClaudeCode),
+            from_accent: Some("#D97757".into()),
+            from_model: Some("sonnet".into()),
+            to_instance: "opencode".into(),
+            to_harness_name: "OpenCode".into(),
+            to_kind: Some(HarnessKind::OpenCode),
+            to_accent: Some("#49D7E8".into()),
+            to_model: Some("openai/gpt-5".into()),
+            mode_changed_to: None,
+            failed: false,
+            error: None,
+        }
+    }
+
+    fn sample_pending_move() -> PendingMoveWire {
+        PendingMoveWire {
+            from_instance: "claude-code".into(),
+            from_harness_name: "Claude Code".into(),
+            from_kind: Some(HarnessKind::ClaudeCode),
+            from_accent: Some("#D97757".into()),
+            from_model: Some("sonnet".into()),
+            to_instance: "opencode".into(),
+            to_harness_name: "OpenCode".into(),
+            to_kind: Some(HarnessKind::OpenCode),
+            to_accent: Some("#49D7E8".into()),
+            to_model: Some("openai/gpt-5".into()),
+            mode_changed_to: None,
+            pre_pending_mode: None,
+        }
+    }
 
     #[test]
     fn words_that_begin_a_paragraph_after_an_acts_line_stand_one_blank_line_below_it() {
         assert_eq!(after_way("\n\nIt is loading."), "\nIt is loading.");
         assert_eq!(after_way("It is loading."), "It is loading.");
         assert_eq!(after_way(""), "");
+    }
+
+    #[test]
+    fn formats_committed_mode_tightened_failed_and_pending_moves() {
+        let committed = sample_move();
+        assert_eq!(
+            format_move_line(&committed),
+            "[moved] Claude Code (sonnet) -> OpenCode (openai/gpt-5)"
+        );
+
+        let mut tightened = sample_move();
+        tightened.mode_changed_to = Some("ask-first".into());
+        assert_eq!(
+            format_move_line(&tightened),
+            "[moved] Claude Code (sonnet) -> OpenCode (openai/gpt-5) · Mode: Ask first"
+        );
+
+        let mut failed_with_err = sample_move();
+        failed_with_err.failed = true;
+        failed_with_err.error = Some("OpenCode exited".into());
+        assert_eq!(
+            format_move_line(&failed_with_err),
+            "[move failed] Claude Code (sonnet) -> OpenCode (openai/gpt-5): OpenCode exited"
+        );
+
+        let mut failed_no_err = sample_move();
+        failed_no_err.failed = true;
+        assert_eq!(
+            format_move_line(&failed_no_err),
+            "[move failed] Claude Code (sonnet) -> OpenCode (openai/gpt-5)"
+        );
+
+        let mut fallback = sample_move();
+        fallback.from_harness_name.clear();
+        fallback.from_model = None;
+        fallback.to_harness_name.clear();
+        assert_eq!(
+            format_move_line(&fallback),
+            "[moved] claude-code -> opencode (openai/gpt-5)"
+        );
+
+        let pending = sample_pending_move();
+        assert_eq!(
+            format_pending_move_line(&pending),
+            "[move pending] Claude Code (sonnet) -> OpenCode (openai/gpt-5)"
+        );
+
+        let mut pending_tightened = sample_pending_move();
+        pending_tightened.mode_changed_to = Some("ask-first".into());
+        pending_tightened.pre_pending_mode = Some("accept-edits".into());
+        assert_eq!(
+            format_pending_move_line(&pending_tightened),
+            "[move pending] Claude Code (sonnet) -> OpenCode (openai/gpt-5) · Mode: Ask first"
+        );
+    }
+
+    #[test]
+    fn move_rendering_neutralizes_terminal_control_characters() {
+        let mut moved = sample_move();
+        moved.from_harness_name = "\x1b[31mClaude".into();
+        moved.to_model = Some("gpt\x075".into());
+        moved.failed = true;
+        moved.error = Some("bad\x1b[2Jerr".into());
+        assert_eq!(
+            format_move_line(&moved),
+            "[move failed] ␛[31mClaude (sonnet) -> OpenCode (gpt␇5): bad␛[2Jerr"
+        );
+    }
+
+    #[test]
+    fn refusal_message_prefers_server_text_and_falls_back_cleanly_by_code() {
+        assert_eq!(
+            refusal_message(
+                &ErrorCode::NeedsHistory,
+                "Turn Claude Code back on to load this thread's history before moving it."
+            ),
+            "Turn Claude Code back on to load this thread's history before moving it."
+        );
+        assert_eq!(
+            refusal_message(&ErrorCode::Working, ""),
+            "This thread is already working on a turn."
+        );
+        assert_eq!(
+            refusal_message(&ErrorCode::NeedsHistory, "  "),
+            "This thread's history must be loaded before moving it."
+        );
+        assert_eq!(
+            refusal_message(&ErrorCode::InstanceOff, ""),
+            "That harness instance is off."
+        );
+        assert_eq!(
+            refusal_message(&ErrorCode::InstanceRemoved, ""),
+            "That harness instance was removed."
+        );
     }
 }

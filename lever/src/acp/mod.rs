@@ -78,6 +78,10 @@ fn acp_skills_dir(_instance: &HarnessInstanceConfig, _home_dir: &Path, _xdg_conf
     None
 }
 
+fn acp_continuation_key(instance: &HarnessInstanceConfig, _home_dir: &Path) -> String {
+    format!("acp:instance:{}", instance.id)
+}
+
 /// Description of the generic Agent Client Protocol harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     default_accent: HarnessKind::Acp.default_accent(),
@@ -100,6 +104,8 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     spawn: spawn_acp,
     sweep_at_start: None,
     skills_dir: acp_skills_dir,
+    continuation_key: acp_continuation_key,
+    known_modes: &[],
 };
 
 const _: () = assert!(HARNESS_SPEC.small_title_model.is_some() == HarnessKind::Acp.has_small_title_model());

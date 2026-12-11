@@ -68,7 +68,9 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_list_waits": { "*": "allow" },
             "crowbar_end_wait": { "*": "allow" },
             "crowbar_run_as_root": { "*": "allow" },
-            "crowbar_run_as_root_in_order": { "*": "allow" }
+            "crowbar_run_as_root_in_order": { "*": "allow" },
+            "crowbar_read_thread": { "*": "allow" },
+            "crowbar_list_threads": { "*": "allow" }
         })
     );
 
@@ -108,7 +110,9 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_list_waits": { "*": "allow" },
             "crowbar_end_wait": { "*": "allow" },
             "crowbar_run_as_root": { "*": "allow" },
-            "crowbar_run_as_root_in_order": { "*": "allow" }
+            "crowbar_run_as_root_in_order": { "*": "allow" },
+            "crowbar_read_thread": { "*": "allow" },
+            "crowbar_list_threads": { "*": "allow" }
         })
     );
     let bash: Vec<&String> = permission["bash"].as_object().unwrap().keys().collect();
@@ -188,7 +192,9 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_list_waits": { "*": "deny" },
             "crowbar_end_wait": { "*": "deny" },
             "crowbar_run_as_root": { "*": "deny" },
-            "crowbar_run_as_root_in_order": { "*": "deny" }
+            "crowbar_run_as_root_in_order": { "*": "deny" },
+            "crowbar_read_thread": { "*": "deny" },
+            "crowbar_list_threads": { "*": "deny" }
         })
     );
     let listed = json!({ "permissions": [
@@ -223,7 +229,9 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_list_waits": { "*": "allow" },
             "crowbar_end_wait": { "*": "allow" },
             "crowbar_run_as_root": { "*": "allow" },
-            "crowbar_run_as_root_in_order": { "*": "allow" }
+            "crowbar_run_as_root_in_order": { "*": "allow" },
+            "crowbar_read_thread": { "*": "allow" },
+            "crowbar_list_threads": { "*": "allow" }
         })
     );
 
@@ -345,7 +353,9 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_list_waits": { "*": "allow" },
             "crowbar_end_wait": { "*": "allow" },
             "crowbar_run_as_root": { "*": "allow" },
-            "crowbar_run_as_root_in_order": { "*": "allow" }
+            "crowbar_run_as_root_in_order": { "*": "allow" },
+            "crowbar_read_thread": { "*": "allow" },
+            "crowbar_list_threads": { "*": "allow" }
         })
     );
     let older = json!({
@@ -378,7 +388,9 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_list_waits": { "*": "allow" },
             "crowbar_end_wait": { "*": "allow" },
             "crowbar_run_as_root": { "*": "allow" },
-            "crowbar_run_as_root_in_order": { "*": "allow" }
+            "crowbar_run_as_root_in_order": { "*": "allow" },
+            "crowbar_read_thread": { "*": "allow" },
+            "crowbar_list_threads": { "*": "allow" }
         })
     );
     assert!(matches_wildcard("shell", "*"));

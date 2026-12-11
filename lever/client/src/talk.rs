@@ -5,12 +5,12 @@ use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::onboarding;
 use crate::render::{
-    Answer, Subagents, answers_of, message_line, refused, show_act, show_note, show_queued, show_request,
-    show_subagent, show_subagent_act, show_subagent_answer, write_answer,
+    Answer, Subagents, answers_of, message_line, refused, show_act, show_move, show_note, show_pending_move,
+    show_queued, show_request, show_subagent, show_subagent_act, show_subagent_answer, write_answer,
 };
 use crowbar_protocol::lever::{
-    ClientRequest, ErrorCode, Event, QueuedState, Reply, RequestQuestion, RequestState, RequestWire, ServerMessage,
-    SubagentState, TurnOrigin, TurnState,
+    ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply, RequestQuestion, RequestState, RequestWire,
+    ServerMessage, SubagentState, ThreadMoveWire, TurnOrigin, TurnState, TurnWire,
 };
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{ErrorKind, IsTerminal, Result, Write, stderr};
@@ -110,6 +110,33 @@ fn prompt_question_step(q: &RequestQuestion, index: usize, total: usize, can_ski
     let _ = stderr().flush();
 }
 
+struct TurnOutcome {
+    ended: Ended,
+    accepted: bool,
+}
+
+fn build_send_request(
+    thread: Option<&str>,
+    cwd: Option<String>,
+    instance: Option<&str>,
+    model: Option<&str>,
+    mode: Option<&str>,
+    message: &str,
+) -> ClientRequest {
+    ClientRequest::Send {
+        thread: thread.map(str::to_string),
+        text: message.to_string(),
+        cwd: if thread.is_none() { cwd } else { None },
+        instance: instance.map(str::to_string),
+        mode: mode.map(str::to_string),
+        model: model.map(str::to_string),
+        effort: None,
+        shares: Vec::new(),
+        images: Vec::new(),
+        documents: Vec::new(),
+    }
+}
+
 /// Sends one message of the person's, and writes the answer as it comes, until
 /// the turn ends. With no thread yet, the message starts one, and `thread` is
 /// then its ID.
@@ -121,23 +148,8 @@ fn turn(
     mode: Option<&str>,
     message: &str,
     subagents: &mut Subagents,
-) -> Result<Ended> {
-    let req = ClientRequest::Send {
-        thread: thread.clone(),
-        text: message.to_string(),
-        cwd: if thread.is_none() { current_cwd() } else { None },
-        instance: if thread.is_none() {
-            instance.map(str::to_string)
-        } else {
-            None
-        },
-        mode: mode.map(str::to_string),
-        model: model.map(str::to_string),
-        effort: None,
-        shares: Vec::new(),
-        images: Vec::new(),
-        documents: Vec::new(),
-    };
+) -> Result<TurnOutcome> {
+    let req = build_send_request(thread.as_deref(), current_cwd(), instance, model, mode, message);
     let reply = lever.request(&req).inspect_err(|error| {
         if error.kind() == ErrorKind::Interrupted {
             eprintln!(
@@ -146,10 +158,13 @@ fn turn(
         }
     })?;
     if let Some(code) = refused(&reply) {
-        return Ok(if *code == ErrorCode::Working {
-            Ended::Refused
-        } else {
-            Ended::Failed
+        return Ok(TurnOutcome {
+            ended: if *code == ErrorCode::Working {
+                Ended::Refused
+            } else {
+                Ended::Failed
+            },
+            accepted: false,
         });
     }
     let (begun, active_turn) = match reply {
@@ -166,7 +181,10 @@ fn turn(
             );
             *thread = Some(begun.clone());
             let Some(turn) = wait_to_go(lever, &begun, &queued)? else {
-                return Ok(Ended::Stopped);
+                return Ok(TurnOutcome {
+                    ended: Ended::Stopped,
+                    accepted: true,
+                });
             };
             let mut last = Ended::Done;
             let ended = watch(
@@ -181,9 +199,17 @@ fn turn(
                 subagents,
                 &mut last,
             );
-            return ended.map(|ended| ended.unwrap_or(last));
+            return ended.map(|ended| TurnOutcome {
+                ended: ended.unwrap_or(last),
+                accepted: true,
+            });
         }
-        _ => return Ok(Ended::Failed),
+        _ => {
+            return Ok(TurnOutcome {
+                ended: Ended::Failed,
+                accepted: false,
+            });
+        }
     };
     // Capture the turn's outcome even if the user leaves (Ctrl-D) while a request or subagent remains.
     let mut last = Ended::Done;
@@ -200,7 +226,10 @@ fn turn(
         &mut last,
     );
     *thread = Some(begun);
-    ended.map(|ended| ended.unwrap_or(last))
+    ended.map(|ended| TurnOutcome {
+        ended: ended.unwrap_or(last),
+        accepted: true,
+    })
 }
 
 /// Waits for a message that waits behind a turn to go, and says the turn it
@@ -269,6 +298,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         Event::Archived { thread, .. }
         | Event::Deleted { thread }
         | Event::ThreadUpdated { thread, .. }
+        | Event::ThreadMoved { thread, .. }
         | Event::TitleFailed { thread, .. }
         | Event::Message { thread, .. }
         | Event::TurnContext { thread, .. }
@@ -535,6 +565,10 @@ fn watch(
             show_queued(&mut answer, queued, thread)?;
             continue;
         }
+        if let Event::ThreadMoved { moved, .. } = &event {
+            show_move(&mut answer, moved)?;
+            continue;
+        }
         // Accept requests from any turn or subagent on this thread, not only the watched turn.
         if let Event::Request {
             turn: req_turn,
@@ -661,6 +695,47 @@ struct Resumed {
     waiting: Vec<(u64, RequestWire)>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ResumedItem<'a> {
+    Move(&'a ThreadMoveWire),
+    Turn(&'a TurnWire),
+    PendingMove(&'a PendingMoveWire),
+}
+
+fn resumed_timeline<'a>(
+    turns: &'a [TurnWire],
+    moves: &'a [ThreadMoveWire],
+    pending_move: Option<&'a PendingMoveWire>,
+) -> Vec<ResumedItem<'a>> {
+    let mut items = Vec::with_capacity(turns.len() + moves.len() + usize::from(pending_move.is_some()));
+    let mut placed = HashSet::new();
+    let mut stopped_working = false;
+    for turn in turns {
+        for (idx, moved) in moves.iter().enumerate() {
+            if moved.turn == turn.turn {
+                items.push(ResumedItem::Move(moved));
+                placed.insert(idx);
+            }
+        }
+        items.push(ResumedItem::Turn(turn));
+        if turn.state == TurnState::Working {
+            stopped_working = true;
+            break;
+        }
+    }
+    if !stopped_working {
+        for (idx, moved) in moves.iter().enumerate() {
+            if !placed.contains(&idx) {
+                items.push(ResumedItem::Move(moved));
+            }
+        }
+        if let Some(pending) = pending_move {
+            items.push(ResumedItem::PendingMove(pending));
+        }
+    }
+    items
+}
+
 /// Follows a thread that is already there, and shows it as it stands.
 /// Nothing when there is no such thread.
 fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
@@ -688,61 +763,65 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
             }
         }
     }
-    for turn in &resumed.turns {
-        answer.write(&format!("{}\n", message_line(turn.origin.as_ref(), &turn.message)))?;
-        for act in &turn.acts {
-            show_act(&mut answer, act)?;
-        }
-        for sub in &turn.subagents {
-            let sub_title = plain(&sub.title);
-            show_subagent(&mut answer, sub)?;
-            for act in &sub.acts {
-                show_subagent_act(&mut answer, Some(sub_title.as_ref()), act)?;
-            }
-            for msg in &sub.messages {
-                if msg.role == "answer" {
-                    show_subagent_answer(&mut answer, Some(sub_title.as_ref()), &plain(&msg.text))?;
+    for item in resumed_timeline(&resumed.turns, &resumed.moves, resumed.pending_move.as_ref()) {
+        match item {
+            ResumedItem::Move(moved) => show_move(&mut answer, moved)?,
+            ResumedItem::PendingMove(pending) => show_pending_move(&mut answer, pending)?,
+            ResumedItem::Turn(turn) => {
+                answer.write(&format!("{}\n", message_line(turn.origin.as_ref(), &turn.message)))?;
+                for act in &turn.acts {
+                    show_act(&mut answer, act)?;
+                }
+                for sub in &turn.subagents {
+                    let sub_title = plain(&sub.title);
+                    show_subagent(&mut answer, sub)?;
+                    for act in &sub.acts {
+                        show_subagent_act(&mut answer, Some(sub_title.as_ref()), act)?;
+                    }
+                    for msg in &sub.messages {
+                        if msg.role == "answer" {
+                            show_subagent_answer(&mut answer, Some(sub_title.as_ref()), &plain(&msg.text))?;
+                        }
+                    }
+                }
+                for request in &turn.requests {
+                    if request.state != RequestState::Waiting {
+                        let sub_title = request
+                            .subagent
+                            .as_deref()
+                            .and_then(|id| subagent_titles.get(plain(id).as_ref()))
+                            .map(String::as_str);
+                        show_request(&mut answer, request, thread, false, sub_title)?;
+                    }
+                }
+                for note in &turn.notes {
+                    show_note(&mut answer, note)?;
+                }
+                write_answer(&mut answer, turn)?;
+                if !turn.queued.is_empty() {
+                    answer.end()?;
+                }
+                for queued in &turn.queued {
+                    show_queued(&mut answer, queued, thread)?;
+                }
+                match &turn.state {
+                    TurnState::Working => break,
+                    TurnState::Stopped => {
+                        answer.end()?;
+                        eprintln!("(stopped)");
+                    }
+                    TurnState::Interrupted => {
+                        answer.end()?;
+                        eprintln!("(interrupted)");
+                    }
+                    TurnState::Failed => {
+                        answer.end()?;
+                        let err = turn.error.as_deref().map_or_default(plain);
+                        eprintln!("(the Agent gave no answer: {err})");
+                    }
+                    TurnState::Done | TurnState::Other(_) => answer.end()?,
                 }
             }
-        }
-        for request in &turn.requests {
-            // Skip waiting requests here; `watch` prints and prompts them via `Resumed::waiting`.
-            if request.state != RequestState::Waiting {
-                let sub_title = request
-                    .subagent
-                    .as_deref()
-                    .and_then(|id| subagent_titles.get(plain(id).as_ref()))
-                    .map(String::as_str);
-                show_request(&mut answer, request, thread, false, sub_title)?;
-            }
-        }
-        for note in &turn.notes {
-            show_note(&mut answer, note)?;
-        }
-        write_answer(&mut answer, turn)?;
-        if !turn.queued.is_empty() {
-            answer.end()?;
-        }
-        for queued in &turn.queued {
-            show_queued(&mut answer, queued, thread)?;
-        }
-        match &turn.state {
-            // Keep the open output line intact so live events append directly to it.
-            TurnState::Working => break,
-            TurnState::Stopped => {
-                answer.end()?;
-                eprintln!("(stopped)");
-            }
-            TurnState::Interrupted => {
-                answer.end()?;
-                eprintln!("(interrupted)");
-            }
-            TurnState::Failed => {
-                answer.end()?;
-                let err = turn.error.as_deref().map_or_default(plain);
-                eprintln!("(the Agent gave no answer: {err})");
-            }
-            TurnState::Done | TurnState::Other(_) => answer.end()?,
         }
     }
     let newest = resumed.turns.last().map(|turn| &turn.state);
@@ -797,6 +876,7 @@ pub(crate) fn once(
         message,
         &mut Subagents::default(),
     )
+    .map(|outcome| outcome.ended)
 }
 
 fn left(last: Ended) -> Ended {
@@ -913,6 +993,9 @@ pub(crate) fn repl(
                             Event::Note { note, .. } => {
                                 show_note(&mut answer, &note)?;
                             }
+                            Event::ThreadMoved { thread: tid, moved } if thread.as_deref() == Some(tid.as_str()) => {
+                                show_move(&mut answer, &moved)?;
+                            }
                             Event::Request {
                                 thread: asked,
                                 turn: req_turn,
@@ -952,7 +1035,7 @@ pub(crate) fn repl(
         if line.trim().is_empty() {
             continue;
         }
-        last = turn(
+        let outcome = turn(
             lever,
             &mut thread,
             pending_instance.as_deref(),
@@ -961,7 +1044,8 @@ pub(crate) fn repl(
             &line,
             &mut subagents,
         )?;
-        if thread.is_some() {
+        last = outcome.ended;
+        if outcome.accepted {
             pending_instance = None;
             pending_model = None;
             pending_mode = None;
@@ -1038,6 +1122,250 @@ mod tests {
         assert_eq!(
             resolve_cli_question_input(&multi, "custom note").as_deref(),
             Some("custom note")
+        );
+    }
+
+    fn stub_turn(number: u64, state: TurnState) -> TurnWire {
+        TurnWire {
+            turn: number,
+            message: format!("turn {number}"),
+            answer: format!("answer {number}"),
+            state,
+            error: None,
+            started: None,
+            ended: None,
+            mode: None,
+            origin: None,
+            context: None,
+            shares: Vec::new(),
+            images: Vec::new(),
+            documents: Vec::new(),
+            acts: Vec::new(),
+            requests: Vec::new(),
+            share_requests: Vec::new(),
+            notes: Vec::new(),
+            subagents: Vec::new(),
+            steered: Vec::new(),
+            queued: Vec::new(),
+        }
+    }
+
+    fn stub_move(turn: u64, failed: bool) -> ThreadMoveWire {
+        ThreadMoveWire {
+            turn,
+            from_instance: "opencode".into(),
+            from_harness_name: "OpenCode".into(),
+            from_kind: None,
+            from_accent: None,
+            from_model: Some("openai/gpt-5".into()),
+            to_instance: "claude-code".into(),
+            to_harness_name: "Claude Code".into(),
+            to_kind: None,
+            to_accent: None,
+            to_model: Some("sonnet".into()),
+            mode_changed_to: Some("ask-first".into()),
+            failed,
+            error: failed.then(|| "spawn failed".into()),
+        }
+    }
+
+    fn stub_pending() -> PendingMoveWire {
+        PendingMoveWire {
+            from_instance: "claude-code".into(),
+            from_harness_name: "Claude Code".into(),
+            from_kind: None,
+            from_accent: None,
+            from_model: Some("sonnet".into()),
+            to_instance: "opencode".into(),
+            to_harness_name: "OpenCode".into(),
+            to_kind: None,
+            to_accent: None,
+            to_model: Some("openai/gpt-5".into()),
+            mode_changed_to: Some("ask-first".into()),
+            pre_pending_mode: Some("accept-edits".into()),
+        }
+    }
+
+    #[test]
+    fn builds_send_requests_keeping_instance_on_existing_threads() {
+        assert_eq!(
+            build_send_request(
+                Some("t-1"),
+                Some("/tmp/work".into()),
+                Some("claude-code"),
+                Some("sonnet"),
+                None,
+                "continue",
+            ),
+            ClientRequest::Send {
+                thread: Some("t-1".into()),
+                text: "continue".into(),
+                cwd: None,
+                instance: Some("claude-code".into()),
+                mode: None,
+                model: Some("sonnet".into()),
+                effort: None,
+                shares: Vec::new(),
+                images: Vec::new(),
+                documents: Vec::new(),
+            }
+        );
+
+        assert_eq!(
+            build_send_request(
+                None,
+                Some("/tmp/work".into()),
+                Some("opencode"),
+                Some("openai/gpt-5"),
+                Some("plan"),
+                "start",
+            ),
+            ClientRequest::Send {
+                thread: None,
+                text: "start".into(),
+                cwd: Some("/tmp/work".into()),
+                instance: Some("opencode".into()),
+                mode: Some("plan".into()),
+                model: Some("openai/gpt-5".into()),
+                effort: None,
+                shares: Vec::new(),
+                images: Vec::new(),
+                documents: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn places_committed_moves_before_anchored_turns_and_pending_move_at_foot() {
+        let turns = vec![stub_turn(1, TurnState::Done), stub_turn(2, TurnState::Done)];
+        let moves = vec![stub_move(2, false), stub_move(3, true)];
+        let pending = stub_pending();
+        let timeline = resumed_timeline(&turns, &moves, Some(&pending));
+        assert_eq!(
+            timeline,
+            vec![
+                ResumedItem::Turn(&turns[0]),
+                ResumedItem::Move(&moves[0]),
+                ResumedItem::Turn(&turns[1]),
+                ResumedItem::Move(&moves[1]),
+                ResumedItem::PendingMove(&pending),
+            ]
+        );
+
+        let working_turns = vec![stub_turn(1, TurnState::Done), stub_turn(2, TurnState::Working)];
+        let working_timeline = resumed_timeline(&working_turns, &moves, Some(&pending));
+        assert_eq!(
+            working_timeline,
+            vec![
+                ResumedItem::Turn(&working_turns[0]),
+                ResumedItem::Move(&moves[0]),
+                ResumedItem::Turn(&working_turns[1]),
+            ]
+        );
+    }
+
+    #[test]
+    fn once_passes_instance_on_resumed_thread_and_handles_live_thread_moved_event() {
+        let (mut lever, handle, _quiet) = crate::connection::mock_lever(
+            1,
+            vec![
+                r#"{"reply":"sent","thread":"t-1","turn":2}"#.to_string(),
+                r#"{"event":"thread-moved","thread":"t-1","turn":2,"from_instance":"opencode","from_harness_name":"OpenCode","from_model":"openai/gpt-5","to_instance":"claude-code","to_harness_name":"Claude Code","to_model":"sonnet","mode_changed_to":"ask-first"}"#.to_string(),
+                r#"{"event":"text","thread":"t-1","turn":2,"text":"Moved and ready."}"#.to_string(),
+                r#"{"event":"done","thread":"t-1","turn":2}"#.to_string(),
+            ],
+        );
+        let ended = once(
+            &mut lever,
+            Some("t-1"),
+            Some("claude-code"),
+            Some("sonnet"),
+            None,
+            "continue here",
+        )
+        .unwrap();
+        assert_eq!(ended, Ended::Done);
+        drop(lever);
+        assert_eq!(
+            handle.join().unwrap(),
+            vec![ClientRequest::Send {
+                thread: Some("t-1".into()),
+                text: "continue here".into(),
+                cwd: None,
+                instance: Some("claude-code".into()),
+                mode: None,
+                model: Some("sonnet".into()),
+                effort: None,
+                shares: Vec::new(),
+                images: Vec::new(),
+                documents: Vec::new(),
+            }]
+        );
+    }
+
+    #[test]
+    fn turn_reports_not_accepted_when_lever_refuses_move() {
+        let (mut lever, handle, _quiet) = crate::connection::mock_lever(
+            1,
+            vec![
+                r#"{"reply":"error","code":"working","message":"This thread is already working on a turn."}"#
+                    .to_string(),
+            ],
+        );
+        let mut thread = Some("t-1".to_string());
+        let outcome = turn(
+            &mut lever,
+            &mut thread,
+            Some("claude-code"),
+            Some("sonnet"),
+            None,
+            "move now",
+            &mut Subagents::default(),
+        )
+        .unwrap();
+        assert_eq!(outcome.ended, Ended::Refused);
+        assert!(!outcome.accepted);
+        drop(lever);
+        handle.join().unwrap();
+
+        let (mut lever, handle, _quiet) = crate::connection::mock_lever(
+            1,
+            vec![
+                r#"{"reply":"error","code":"needs-history","message":"Turn OpenCode back on to load this thread's history before moving it."}"#
+                    .to_string(),
+            ],
+        );
+        let outcome = turn(
+            &mut lever,
+            &mut thread,
+            Some("claude-code"),
+            Some("sonnet"),
+            None,
+            "move now",
+            &mut Subagents::default(),
+        )
+        .unwrap();
+        assert_eq!(outcome.ended, Ended::Failed);
+        assert!(!outcome.accepted);
+        drop(lever);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn resume_renders_resumed_thread_with_moves_and_pending_move() {
+        let (mut lever, handle, _quiet) = crate::connection::mock_lever(
+            1,
+            vec![
+                r#"{"reply":"resumed","thread":"t-1","title":"Demo","cwd":"/tmp","instance":"opencode","session_instance":"claude-code","harness_name":"OpenCode","started":1,"updated":2,"working":false,"mode":"ask-first","model":"openai/gpt-5","pending_move":{"from_instance":"claude-code","from_harness_name":"Claude Code","from_model":"sonnet","to_instance":"opencode","to_harness_name":"OpenCode","to_model":"openai/gpt-5","mode_changed_to":"ask-first","pre_pending_mode":"accept-edits"},"moves":[{"turn":2,"from_instance":"opencode","from_harness_name":"OpenCode","from_model":"openai/gpt-5","to_instance":"claude-code","to_harness_name":"Claude Code","to_model":"sonnet"}],"turns":[{"turn":1,"message":"first","answer":"one","state":"done"},{"turn":2,"message":"second","answer":"two","state":"done"}]}"#.to_string(),
+            ],
+        );
+        let stood = resume(&mut lever, "t-1").unwrap().unwrap();
+        assert_eq!(stood.working, None);
+        assert_eq!(stood.last, Ended::Done);
+        drop(lever);
+        assert_eq!(
+            handle.join().unwrap(),
+            vec![ClientRequest::Resume { thread: "t-1".into() }]
         );
     }
 }

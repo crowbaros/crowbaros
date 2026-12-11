@@ -8,13 +8,14 @@ use super::own_act::OwnAct;
 use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
     Broadcast, PeerReply, act_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event,
-    unix_now,
+    thread_moved, unix_now,
 };
 use crate::harness::SessionHistory;
 use crate::log::{Event, Log};
 use crate::store::{
-    ActPatch, NewQueuedTurn, NewRequest, NewThread, QueuedRecord, Store, SubagentActPatch, SubagentPatch,
-    SubagentRecord, ThreadMeta, ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
+    ActPatch, CommitThreadMove, NewQueuedTurn, NewRequest, NewThread, NewThreadMove, PendingMoveUpdate, QueuedRecord,
+    SameSessionTarget, Store, SubagentActPatch, SubagentPatch, SubagentRecord, ThreadMeta, ThreadMoveRecord,
+    ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
 use crowbar_protocol::lever::{Event as WireEvent, NoteWire, QueuedState, RequestState, SubagentState, TurnState};
 use std::collections::HashMap;
@@ -334,9 +335,27 @@ impl<'a> Recorded<'a> {
         self.store.get_thread(thread_id)
     }
 
-    /// The harness sessions a thread had before the one it has now.
-    pub(super) fn retired_sessions(&self, thread_id: &str) -> Result<Vec<String>, String> {
-        self.store.retired_sessions_for_thread(thread_id)
+    /// The `(harness_instance, harness_session_id, continuation_key)` tuples a
+    /// thread retired across all prior instances.
+    pub(super) fn retired_sessions_with_keys(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<(String, String, Option<String>)>, String> {
+        self.store.retired_sessions_with_keys_for_thread(thread_id)
+    }
+
+    /// Executes the `read_thread` MCP tool against the thread store.
+    pub(super) fn read_thread_mcp(
+        &self,
+        calling_thread_id: &str,
+        arguments: &serde_json::Value,
+    ) -> Result<String, String> {
+        crate::thread_read::read_thread(self.store, calling_thread_id, arguments)
+    }
+
+    /// Executes the `list_threads` MCP tool against the thread store.
+    pub(super) fn list_threads_mcp(&self, arguments: &serde_json::Value) -> Result<String, String> {
+        crate::thread_read::list_threads(self.store, arguments)
     }
 
     /// The IDs a harness gave a thread's acts, and those it gave the
@@ -597,9 +616,16 @@ impl<'a> Recorder<'a> {
         self.store.archive_thread(thread_id, archived)
     }
 
-    /// Notes that a harness deleted one of a thread's sessions.
-    pub(super) fn session_deleted(&mut self, thread_id: &str, session_id: &str) -> Result<(), String> {
-        self.store.mark_session_deleted(thread_id, session_id, unix_now())
+    /// Notes that a harness deleted one of a thread's sessions on `instance_id`.
+    pub(super) fn session_deleted_for_instance(
+        &mut self,
+        thread_id: &str,
+        instance_id: &str,
+        session_id: &str,
+        continuation_key: Option<&str>,
+    ) -> Result<(), String> {
+        self.store
+            .mark_session_deleted_for_instance(thread_id, instance_id, session_id, continuation_key, unix_now())
     }
 
     /// Deletes a thread's record, and forgets what the turns kept of the
@@ -675,9 +701,75 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// Keeps the harness session a thread works in.
-    pub(super) fn harness_session(&mut self, thread_id: &str, session_id: &str) -> Result<(), String> {
-        self.store.set_harness_session_id(thread_id, session_id)
+    /// Keeps the harness session a thread works in across its continuation-key peer group.
+    pub(super) fn harness_session_for_peers(
+        &mut self,
+        thread_id: &str,
+        session_id: &str,
+        peer_instances: &[&str],
+        continuation_key: Option<&str>,
+    ) -> Result<(), String> {
+        self.store
+            .set_harness_session_id_for_peers(thread_id, session_id, peer_instances, continuation_key)
+    }
+
+    /// Enters or retargets an uncommitted cross-harness move.
+    pub(super) fn set_pending_move_target(
+        &mut self,
+        thread_id: &str,
+        update: &PendingMoveUpdate<'_>,
+    ) -> Result<(), String> {
+        self.store.set_pending_move_target(thread_id, update, unix_now())
+    }
+
+    /// Cancels a pending cross-harness move and returns the resulting mode.
+    pub(super) fn cancel_pending_move(
+        &mut self,
+        thread_id: &str,
+        harness_name: &str,
+        model: Option<&str>,
+        mode_override: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<String, String> {
+        self.store
+            .cancel_pending_move(thread_id, harness_name, model, mode_override, effort, unix_now())
+    }
+
+    /// Updates a thread's target without entering a pending move.
+    pub(super) fn set_thread_target_same_session(
+        &mut self,
+        thread_id: &str,
+        target: &SameSessionTarget<'_>,
+    ) -> Result<(), String> {
+        self.store.set_thread_target_same_session(thread_id, target, unix_now())
+    }
+
+    /// Atomically commits a cross-harness move on turn start.
+    pub(super) fn commit_thread_move(
+        &mut self,
+        thread_id: &str,
+        commit: &CommitThreadMove<'_>,
+    ) -> Result<ThreadMoveRecord, String> {
+        self.store.commit_thread_move(thread_id, commit, unix_now())
+    }
+
+    /// Inserts or updates a `thread_moves` row anchored to `(thread_id, turn_number)`.
+    pub(super) fn upsert_thread_move(
+        &mut self,
+        thread_id: &str,
+        record: &NewThreadMove<'_>,
+    ) -> Result<ThreadMoveRecord, String> {
+        self.store.upsert_thread_move(thread_id, record, unix_now())
+    }
+
+    /// Marks an existing `thread_moves` row as failed with `error`.
+    pub(super) fn mark_thread_move_failed(
+        &mut self,
+        thread_id: &str,
+        turn_number: u64,
+        error: &str,
+    ) -> Result<Option<ThreadMoveRecord>, String> {
+        self.store.mark_thread_move_failed(thread_id, turn_number, error)
     }
 
     /// Keeps the mode a harness says a thread's session is at: in the turn
@@ -965,8 +1057,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// Notes that the harness took the history a thread's turn handed it,
-    /// once it acknowledges or answers that turn's prompt.
-    pub(super) fn handoff_delivered(&mut self, thread_id: &str, log: &mut Log) {
+    /// once it acknowledges or answers that turn's prompt, clearing any
+    /// earlier failed move marker once the handoff succeeds.
+    pub(super) fn handoff_delivered(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
         if let Some(active) = self.turns.working_turn_mut(thread_id)
             && active.handoff_pending
             && matches!(active.dispatch, TurnDispatch::PromptInFlight { .. })
@@ -975,7 +1069,13 @@ impl<'a> Recorder<'a> {
             if let Err(err) = self.store.clear_needs_handoff(thread_id) {
                 store_failed(log, &err);
             }
+            match self.store.clear_failed_thread_move(thread_id) {
+                Ok(Some(rec)) => broadcasts.push(thread_moved(thread_id, rec.to_wire())),
+                Ok(None) => {}
+                Err(err) => store_failed(log, &err),
+            }
         }
+        broadcasts
     }
 
     /// Writes an act the harness reports of a turn, and gives its ID with

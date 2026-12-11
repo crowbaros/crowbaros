@@ -261,7 +261,11 @@ impl Service {
             ClientRequest::SetFreeModels { instance, enabled } => {
                 self.handle_set_free_models(instance.as_deref(), enabled, log)
             }
-            ClientRequest::SetModel { thread, model } => self.handle_set_model(peer_id, &thread, &model, log),
+            ClientRequest::SetModel {
+                thread,
+                model,
+                instance,
+            } => self.handle_set_model_request(peer_id, &thread, instance.as_deref(), &model, log),
             ClientRequest::Commands { thread, instance } => {
                 self.handle_commands(thread.as_deref(), instance.as_deref(), log)
             }

@@ -117,6 +117,7 @@ impl Service {
         }
         if was_locked {
             self.resume_deferred_discovery_for(id);
+            self.rearm_threads_for_runnable_instances();
         }
     }
 

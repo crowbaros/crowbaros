@@ -194,33 +194,7 @@ fn ask_first_permission_for_with_actions(
     // Durable waits let the Agent schedule future work, so the thread mode gates them (ADR 0052).
     let set_wait = prefixed_tool_name(crate::mcp::TOOL_SET_WAIT);
     permission.insert(set_wait.clone(), rules_for(documents, agent_name, &set_wait));
-    let desktop_context = prefixed_tool_name(crate::mcp::TOOL_DESKTOP_CONTEXT);
-    permission.insert(
-        desktop_context.clone(),
-        rules_for_default_allow(documents, agent_name, &desktop_context),
-    );
-    for tool in [
-        crate::mcp::TOOL_READ_CLIPBOARD,
-        crate::mcp::TOOL_READ_SELECTION,
-        crate::mcp::TOOL_CAPTURE_WINDOW,
-        crate::mcp::TOOL_CAPTURE_DISPLAY,
-        crate::mcp::TOOL_CAPTURE,
-        crate::mcp::TOOL_CLICK,
-        crate::mcp::TOOL_DOUBLE_CLICK,
-        crate::mcp::TOOL_DRAG,
-        crate::mcp::TOOL_SCROLL,
-        crate::mcp::TOOL_TYPE,
-        crate::mcp::TOOL_KEY,
-        crate::mcp::TOOL_WAIT,
-        crate::mcp::TOOL_ZOOM,
-        crate::mcp::TOOL_READ_TERMINAL,
-        crate::mcp::TOOL_READ_TREE,
-        crate::mcp::TOOL_LIST_WAITS,
-        crate::mcp::TOOL_END_WAIT,
-        // Fulcrum guards root actions with its own ask (ADR 0054); avoid double-asking here.
-        crate::mcp::TOOL_RUN_AS_ROOT,
-        crate::mcp::TOOL_RUN_AS_ROOT_IN_ORDER,
-    ] {
+    for &tool in crate::mcp::AUTO_ALLOWED_BUILTIN_TOOLS {
         let key = prefixed_tool_name(tool);
         permission.insert(key.clone(), rules_for_default_allow(documents, agent_name, &key));
     }

@@ -7,8 +7,10 @@
 
 use crate::mcp::McpServerSpec;
 use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState, TurnOrigin};
+use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::os::fd::RawFd;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 /// The mode a thread starts in when the person has chosen none.
@@ -647,6 +649,83 @@ pub type HarnessSpawner = fn(&HarnessConfig, HarnessLaunchOptions) -> Result<Box
 /// the instance configuration, the person's home directory, and their XDG
 /// config directory.
 pub type SkillsDirResolver = fn(&HarnessInstanceConfig, &Path, &Path) -> Option<PathBuf>;
+/// Resolves the continuation key identifying the backing session store for a
+/// configured instance of a kind, given the instance configuration and the
+/// person's fallback home directory.
+pub type ContinuationKeyResolver = fn(&HarnessInstanceConfig, &Path) -> String;
+
+/// Canonicalizes `path` as far as the filesystem allows without requiring the
+/// final path or intermediate directories to exist yet.
+///
+/// Resolves symlinks along existing prefixes and dangling symlink targets up to
+/// a bounded link depth, and lexically normalizes `.` and `..` components.
+/// Intended for identity comparisons such as continuation keys; callers must
+/// not substitute its result for literal paths passed to child processes.
+pub fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+
+    const MAX_LINKS: usize = 40;
+
+    enum Step {
+        Prefix(OsString),
+        Root,
+        Parent,
+        Normal(OsString),
+    }
+
+    fn push_components(target: &Path, into: &mut Vec<Step>) {
+        for comp in target.components() {
+            match comp {
+                Component::Prefix(prefix) => into.push(Step::Prefix(prefix.as_os_str().to_os_string())),
+                Component::RootDir => into.push(Step::Root),
+                Component::CurDir => {}
+                Component::ParentDir => into.push(Step::Parent),
+                Component::Normal(seg) => into.push(Step::Normal(seg.to_os_string())),
+            }
+        }
+    }
+
+    let mut initial = Vec::new();
+    push_components(path, &mut initial);
+    let mut queue: VecDeque<Step> = initial.into();
+    let mut out = PathBuf::new();
+    let mut links = 0usize;
+
+    while let Some(step) = queue.pop_front() {
+        match step {
+            Step::Prefix(prefix) => out.push(prefix),
+            Step::Root => out.push(Path::new("/")),
+            Step::Parent => match out.components().next_back() {
+                None | Some(Component::ParentDir) => out.push(".."),
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                Some(Component::Normal(_) | Component::CurDir) => {
+                    out.pop();
+                }
+            },
+            Step::Normal(seg) => {
+                out.push(&seg);
+                if links < MAX_LINKS
+                    && let Ok(target) = std::fs::read_link(&out)
+                {
+                    links += 1;
+                    out.pop();
+                    if target.is_absolute() {
+                        out.clear();
+                    }
+                    let mut expanded = Vec::new();
+                    push_components(&target, &mut expanded);
+                    for next in expanded.into_iter().rev() {
+                        queue.push_front(next);
+                    }
+                }
+            }
+        }
+    }
+
+    std::fs::canonicalize(&out).unwrap_or_else(|_| crate::sys::normalize_lexical(&out))
+}
 
 /// Resolves the effective home directory for `instance`: an explicit absolute
 /// `HOME` in `instance.env`, falling back to `home_dir`.
@@ -728,6 +807,10 @@ pub struct HarnessKindSpec {
     pub sweep_at_start: Option<fn()>,
     /// Resolves the skills directory for a configured instance of this kind.
     pub skills_dir: SkillsDirResolver,
+    /// Resolves the continuation key identifying this instance's backing session store.
+    pub continuation_key: ContinuationKeyResolver,
+    /// Canonical Lever modes this harness kind is known to offer before live probing.
+    pub known_modes: &'static [&'static str],
 }
 
 impl HarnessKindSpec {
@@ -738,6 +821,12 @@ impl HarnessKindSpec {
         } else {
             InstanceState::Ready
         }
+    }
+
+    /// Computes the continuation key for `instance` using `home_dir` as the
+    /// fallback home directory.
+    pub fn continuation_key(&self, instance: &HarnessInstanceConfig, home_dir: &Path) -> String {
+        (self.continuation_key)(instance, home_dir)
     }
 }
 
@@ -756,6 +845,31 @@ pub trait HarnessFactory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "crowbar-lever-{label}-{}-{}",
+                std::process::id(),
+                crate::sys::random_hex(6)
+            ));
+            std::fs::create_dir_all(&path).expect("create test dir");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn harness_config_debug_never_exposes_env_values() {
@@ -771,5 +885,54 @@ mod tests {
         let rendered = format!("{cfg:?}");
         assert!(rendered.contains("ANTHROPIC_API_KEY"));
         assert!(!rendered.contains("sk-ant-super-secret"));
+    }
+
+    #[test]
+    fn canonicalize_best_effort_resolves_symlinks_and_nonexistent_tails() {
+        let dir = TestDir::new("canon");
+        let real_root = std::fs::canonicalize(dir.path()).expect("canonical root");
+        let real_target = real_root.join("real-target");
+        std::fs::create_dir_all(&real_target).expect("create real target");
+
+        let link_dir = real_root.join("link-dir");
+        symlink(&real_target, &link_dir).expect("symlink dir");
+
+        assert_eq!(canonicalize_best_effort(&link_dir), real_target);
+        assert_eq!(
+            canonicalize_best_effort(&link_dir.join("missing/./sub/../leaf.db")),
+            real_target.join("missing/leaf.db")
+        );
+
+        let dangling_abs = real_root.join("dangling-abs");
+        symlink(real_target.join("future/opencode.db"), &dangling_abs).expect("dangling abs symlink");
+        assert_eq!(
+            canonicalize_best_effort(&dangling_abs),
+            real_target.join("future/opencode.db")
+        );
+
+        let nested_real = real_target.join("nested");
+        std::fs::create_dir_all(&nested_real).expect("create nested");
+        let dangling_rel = nested_real.join("dangling-rel");
+        symlink("../sibling/file.db", &dangling_rel).expect("dangling rel symlink");
+        assert_eq!(
+            canonicalize_best_effort(&link_dir.join("nested/dangling-rel")),
+            real_target.join("sibling/file.db")
+        );
+
+        let deep_target = real_root.join("a/b");
+        std::fs::create_dir_all(&deep_target).expect("create a/b");
+        let via_link = real_root.join("jump");
+        symlink(&deep_target, &via_link).expect("symlink jump");
+        assert_eq!(
+            canonicalize_best_effort(&via_link.join("../nonexistent")),
+            real_root.join("a/nonexistent")
+        );
+
+        let loop_a = real_root.join("loop-a");
+        let loop_b = real_root.join("loop-b");
+        symlink(&loop_b, &loop_a).expect("loop a");
+        symlink(&loop_a, &loop_b).expect("loop b");
+        let looped = canonicalize_best_effort(&loop_a);
+        assert!(looped.starts_with(&real_root));
     }
 }

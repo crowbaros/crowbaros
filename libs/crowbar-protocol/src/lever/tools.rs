@@ -67,6 +67,10 @@ pub const TOOL_RUN_AS_ROOT: &str = "run_as_root";
 /// The MCP tool that runs an ordered list of acts as root behind one ask,
 /// stopping at the first that fails (ADR 0054).
 pub const TOOL_RUN_AS_ROOT_IN_ORDER: &str = "run_as_root_in_order";
+/// The read-only MCP tool that reads recorded turns of a thread in Lever.
+pub const TOOL_READ_THREAD: &str = "read_thread";
+/// The read-only MCP tool that lists recorded threads in Lever.
+pub const TOOL_LIST_THREADS: &str = "list_threads";
 
 /// The name of the tool Lever makes from the OS action `thing` `act`
 /// (ADR 0049): the two words joined by an underscore, with an underscore for
@@ -139,6 +143,8 @@ mod tests {
             (TOOL_END_WAIT, "end_wait"),
             (TOOL_RUN_AS_ROOT, "run_as_root"),
             (TOOL_RUN_AS_ROOT_IN_ORDER, "run_as_root_in_order"),
+            (TOOL_READ_THREAD, "read_thread"),
+            (TOOL_LIST_THREADS, "list_threads"),
         ];
         for (name, expected) in names {
             assert_eq!(name, expected);
