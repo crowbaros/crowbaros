@@ -344,10 +344,8 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
 
 /// Looks at the clock and the saved appearance. True if either changed what
 /// the shell shows.
-fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
+fn tick(model: &Entity<Model>, prefs: Option<theme::Preferences>, cx: &mut App) -> bool {
     let now = ClockDisplay::now();
-    let launcher = model.read(cx).launcher_client.clone();
-    let prefs = launcher.appearance();
     let (refresh, appearance_changed, timer_changed, calendar_handle) = model.update(cx, |m, _| {
         let mut refresh = false;
         let mut appearance_changed = false;
@@ -385,6 +383,19 @@ fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
     drawer::spawn_sync_external_drawer_place(model, cx);
     notification_cards::follow_agent(model, cx);
     refresh
+}
+
+async fn tick_once(model: &Entity<Model>, cx: &mut AsyncApp) {
+    let launcher = cx.update(|cx| model.read(cx).launcher_client.clone());
+    let prefs = cx
+        .background_executor()
+        .spawn(async move { launcher.appearance() })
+        .await;
+    cx.update(|cx| {
+        if tick(model, prefs, cx) {
+            cx.refresh_windows();
+        }
+    });
 }
 
 fn main() -> std::process::ExitCode {
@@ -610,11 +621,7 @@ fn run() -> anyhow::Result<()> {
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                cx.update(|cx| {
-                    if tick(&model, cx) {
-                        cx.refresh_windows();
-                    }
-                });
+                tick_once(&model, cx).await;
             }
         })
         .detach();
@@ -622,4 +629,142 @@ fn run() -> anyhow::Result<()> {
 
     log::info!("SHELL exits: it quit, or has no layer left to draw");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AgentController, AgentViewSnapshot, CompositorClient, Entity, LauncherClient, Model, ModelInit, UnlockClient,
+        events, theme, tick, tick_once,
+    };
+    use gpui::AppContext;
+    use std::io::{BufRead, BufReader, ErrorKind, Write};
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    };
+    use std::time::{Duration, Instant};
+
+    struct TempSocketDir(PathBuf);
+
+    impl TempSocketDir {
+        fn new(prefix: &str) -> (Self, PathBuf) {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let dir = PathBuf::from("/tmp").join(format!(
+                "crowbaros-shell-{prefix}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let socket = dir.join("launcher.sock");
+            (Self(dir), socket)
+        }
+    }
+
+    impl Drop for TempSocketDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_model(launcher_client: LauncherClient, cx: &mut gpui::TestAppContext) -> Entity<Model> {
+        let (tx, _rx) = events::channel();
+        let controller = AgentController::new(false);
+        let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
+            state: controller.state().clone(),
+            ..Default::default()
+        }));
+        cx.new(|_| {
+            Model::new(ModelInit {
+                preferences: theme::before_any_is_read(),
+                agent: controller,
+                agent_tx: None,
+                agent_view,
+                tx,
+                compositor: CompositorClient::disconnected(),
+                launcher_client,
+                unlock_client: UnlockClient::from_env(),
+                notify_link: None,
+                agent_surface_moved: |_, _| {},
+                person: "crowbar".into(),
+            })
+        })
+    }
+
+    #[gpui::test]
+    fn tick_does_no_launcher_io(cx: &mut gpui::TestAppContext) {
+        let (_dir, socket) = TempSocketDir::new("tick-no-io");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let model = test_model(LauncherClient::with_socket(socket), cx);
+
+        let started = Instant::now();
+        cx.update(|cx| tick(&model, None, cx));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "tick blocked on silent launcher socket for {:?}",
+            started.elapsed()
+        );
+        assert!(matches!(listener.accept(), Err(err) if err.kind() == ErrorKind::WouldBlock));
+
+        let updated = theme::Preferences {
+            theme: theme::Theme::Light,
+            wallpaper: theme::Wallpaper::Nightwatch,
+            ..theme::before_any_is_read()
+        };
+        let started = Instant::now();
+        let refreshed = cx.update(|cx| tick(&model, Some(updated.clone()), cx));
+        assert!(refreshed);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "tick blocked on silent launcher socket for {:?}",
+            started.elapsed()
+        );
+        assert_eq!(model.read_with(cx, |m, _| m.preferences.clone()), updated);
+        assert!(matches!(listener.accept(), Err(err) if err.kind() == ErrorKind::WouldBlock));
+    }
+
+    #[gpui::test]
+    fn tick_once_reads_appearance_from_launcher_and_updates_model(cx: &mut gpui::TestAppContext) {
+        let (_dir, socket) = TempSocketDir::new("tick-once");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let expected = theme::Preferences {
+            theme: theme::Theme::Light,
+            wallpaper: theme::Wallpaper::Nightwatch,
+            ..theme::before_any_is_read()
+        };
+        let reply_prefs = serde_json::to_value(&expected).unwrap();
+        let peer = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+                serde_json::json!({"op": "appearance"})
+            );
+            let reply = serde_json::json!({
+                "ok": true,
+                "preferences": reply_prefs,
+            });
+            let mut out = serde_json::to_vec(&reply).unwrap();
+            out.push(b'\n');
+            (&stream).write_all(&out).unwrap();
+        });
+
+        let model = test_model(LauncherClient::with_socket(socket), cx);
+        let task_model = model.clone();
+        let task = cx.spawn(async move |mut cx| {
+            tick_once(&task_model, &mut cx).await;
+        });
+        cx.run_until_parked();
+        drop(task);
+        peer.join().unwrap();
+
+        assert_eq!(model.read_with(cx, |m, _| m.preferences.clone()), expected);
+    }
 }
