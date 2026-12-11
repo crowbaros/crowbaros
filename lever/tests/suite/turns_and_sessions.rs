@@ -2721,7 +2721,9 @@ fn a_record_longer_than_a_clients_largest_frame_is_read_whole_in_parts_newest_fi
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
+}
 
+#[test]
 fn what_a_harness_wrote_before_it_exited_is_shown_in_its_thread_and_not_logged() {
     let dir = TempDir::new();
     let script = write_script(
