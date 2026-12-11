@@ -509,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn a_close_still_goes_when_an_earlier_showing_was_heard_to_end() {
+    fn a_close_after_an_earlier_showing_was_heard_to_end_goes_as_a_stray() {
         let (queue, waiting) = sync_channel(QUEUE);
         let (on_closed, _) = recorder();
         let link = Link::new(queue, on_closed);
