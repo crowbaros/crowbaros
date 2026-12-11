@@ -644,8 +644,10 @@ impl FulcrumWaylandManager {
     /// Tells Fulcrum a thread's turn ended so turn-scoped (`once`) use shares
     /// and active window ownership for that thread are released immediately.
     /// Returns once the request is written, without waiting for Fulcrum to
-    /// answer: Fulcrum takes Lever's requests in order, so nothing Lever asks
-    /// later reaches it before the turn has ended there. With no connection
+    /// answer: Fulcrum takes the requests on this connection in order, so
+    /// nothing Lever later asks on it reaches Fulcrum before the turn has
+    /// ended there. A thread's own socket is a separate connection with no
+    /// such order. With no connection
     /// there is nothing to end, since Fulcrum ends every share and window
     /// ownership of Lever's when Lever's connection goes.
     pub(crate) fn end_turn(&mut self, thread_id: &str, timeout: Duration) -> bool {
