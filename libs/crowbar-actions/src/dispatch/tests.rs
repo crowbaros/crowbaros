@@ -350,6 +350,8 @@ impl VendorAppsPort for FakeVendorApps {
             removed_creates: Vec::new(),
             removed_desktop_files: 0,
             root_acts_ran: 0,
+            still_running: Vec::new(),
+            kept: Vec::new(),
         })
     }
 

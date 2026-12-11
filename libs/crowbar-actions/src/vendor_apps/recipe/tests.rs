@@ -356,6 +356,75 @@ fn the_shipped_codex_recipe_reads_and_is_supported() {
     );
     assert_eq!(recipe.links_for("x86_64")["codex"], "bin/codex");
     assert_eq!(recipe.version, ["codex", "--version"]);
+    assert_eq!(
+        recipe.remove,
+        Some(Removal {
+            before: ["codex", "app-server", "daemon", "stop"].map(String::from).to_vec(),
+            keeps: vec![".codex".into()],
+        })
+    );
+    assert_eq!(parse(&recipe.to_toml()).unwrap(), recipe);
+}
+
+#[test]
+fn removal_runs_a_program_the_app_has_and_keeps_only_the_app_s_own_dot_paths() {
+    let keeps = "keeps = [\".codex\"]";
+    assert!(CODEX.contains(keeps));
+    for (bad, what) in [
+        ("keeps = [\".config\"]", "holds more than this app's files"),
+        ("keeps = [\".local/share\"]", "holds more than this app's files"),
+        (
+            "keeps = [\".local/share/crowbaros/apps/codex\"]",
+            "holds more than this app's files",
+        ),
+        ("keeps = [\".config/crowbaros\"]", "holds more than this app's files"),
+        ("keeps = [\"Documents\"]", "a dot folder or file of the home"),
+        ("keeps = [\".ssh\"]", "the person's own keys or settings"),
+        (
+            "keeps = [\".gnupg/private-keys-v1.d\"]",
+            "the person's own keys or settings",
+        ),
+        (
+            "keeps = [\".local/share/keyrings\"]",
+            "the person's own keys or settings",
+        ),
+        ("keeps = [\".bashrc\"]", "the person's own keys or settings"),
+        ("keeps = [\"../elsewhere\"]", "written plainly"),
+        ("keeps = [\"/etc\"]", "written plainly"),
+        ("keeps = [\".codex/\"]", "written plainly"),
+    ] {
+        let error = parse(&CODEX.replace(keeps, bad)).unwrap_err();
+        assert!(
+            error.contains(what) && error.contains("`remove.keeps`"),
+            "{bad}: {error}"
+        );
+    }
+    let recipe = parse(&CODEX.replace(keeps, "keeps = [\".config/T3 Code\", \".claude.json\"]")).unwrap();
+    recipe.check_supported().unwrap();
+
+    let before = "before = [\"codex\", \"app-server\", \"daemon\", \"stop\"]";
+    let error = parse(&CODEX.replace(before, "before = [\"../codex\"]")).unwrap_err();
+    assert!(error.contains("`remove.before`"), "{error}");
+    let error = parse(&CODEX.replace(before, "before = [\"other\", \"stop\"]"))
+        .unwrap()
+        .check_supported()
+        .unwrap_err();
+    assert!(
+        error.contains("`remove.before` starts with `other`, which is neither one of the programs in `links`"),
+        "{error}"
+    );
+    let error = parse(&CODEX.replace(&format!("{before}\n{keeps}\n"), "")).unwrap_err();
+    assert!(error.contains("`[remove]` names neither"), "{error}");
+    let claude = format!("{CLAUDE_CODE}\n[remove]\nkeeps = [\".local/share/claude/data\"]\n");
+    let error = parse(&claude).unwrap_err();
+    assert!(
+        error.contains("overlaps .local/share/claude in `install.creates`"),
+        "{error}"
+    );
+    let claude = format!("{CLAUDE_CODE}\n[remove]\nkeeps = [\".claude\"]\n");
+    parse(&claude).unwrap().check_supported().unwrap();
+    let error = parse(&CODEX.replace(keeps, "kept = []")).unwrap_err();
+    assert!(error.contains("unknown field `kept`"), "{error}");
 }
 
 #[test]

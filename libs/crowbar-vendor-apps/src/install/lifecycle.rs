@@ -1,14 +1,16 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::apply::{Preflight, classify_install_error, preflight_install, put_in_place};
-use super::{Context, check_home, refuse_systems_root, reported_version, run_root_acts};
+use super::{Context, check_home, refuse_systems_root, reported_version, run_before_removal, run_root_acts};
 use crate::output::Output;
 use crate::store::Record;
-use crate::{checksum, journal, launcher, origin, version};
+use crate::{checksum, journal, launcher, leftovers, origin, version};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::recipe::{Format, RootCommand};
-use crowbar_actions::vendor_apps::{VendorAppRemoveResult, VendorAppUpdateItem, VendorAppUpdateResult};
+use crowbar_actions::vendor_apps::{
+    VendorAppKept, VendorAppProcess, VendorAppRemoveResult, VendorAppUpdateItem, VendorAppUpdateResult,
+};
 
 /// Typed `vendor-apps update`.
 pub(crate) fn update_apps(
@@ -285,8 +287,10 @@ fn update_one(
 
 /// Typed `vendor-apps remove`: runs any recorded `root_remove` commands behind
 /// one Fulcrum ask before removing files in home (on a `no`, nothing is
-/// removed), then deletes the app's folder, links, `creates`, and launcher
-/// files while keeping the app's own settings and data.
+/// removed), then runs the recipe's step before removal as the person,
+/// deletes the app's folder, links, `creates`, and launcher files while
+/// keeping the app's own settings and data, and says which of its own
+/// processes still run and what it keeps.
 pub(crate) fn remove_app(
     cx: &Context,
     root_helper_socket: &Path,
@@ -317,7 +321,7 @@ pub(crate) fn remove_app(
 
     let _lock = journal::lock(&cx.home, out).map_err(ActionError::io)?;
     journal::refuse_while_kept(&cx.home, name, "removed").map_err(ActionError::conflict)?;
-    let record = cx
+    let mut record = cx
         .home
         .record(name)
         .map_err(ActionError::io)?
@@ -327,6 +331,15 @@ pub(crate) fn remove_app(
             "{name} was reinstalled while waiting to remove it, so the newer install is left in place"
         )));
     }
+    if record.removal.is_none() {
+        record.removal = cx
+            .places
+            .find(name)
+            .ok()
+            .flatten()
+            .and_then(|found| found.recipe.remove);
+    }
+    run_before_removal(cx, name, &record, out);
     let mut removed_links = Vec::new();
     for link in record.links.keys() {
         if cx.home.unlink(link, name).map_err(ActionError::io)? {
@@ -356,9 +369,10 @@ pub(crate) fn remove_app(
         ));
     }
     let folder = cx.home.app(name);
+    let real_folder = leftovers::resolved(&folder);
     cx.home.remove_app(name).map_err(ActionError::io)?;
     out.out_line(&format!("Removed {}.", cx.home.show(&folder)));
-    out.out_line(&format!("{name}'s own settings and data in your home are kept."));
+    let (still_running, kept) = say_what_is_left(cx, name, &record, [folder.clone(), real_folder], out);
     Ok(VendorAppRemoveResult {
         name: name.to_string(),
         removed_path: folder.display().to_string(),
@@ -366,5 +380,68 @@ pub(crate) fn remove_app(
         removed_creates,
         removed_desktop_files,
         root_acts_ran,
+        still_running,
+        kept,
     })
+}
+
+/// Says which of the app's own processes still run, from its folder or
+/// from what it keeps, and what it keeps, with each one's size and how to
+/// stop or delete it. Nothing is stopped or deleted.
+fn say_what_is_left(
+    cx: &Context,
+    name: &str,
+    record: &Record,
+    app_folders: [PathBuf; 2],
+    out: &mut Output<'_>,
+) -> (Vec<VendorAppProcess>, Vec<VendorAppKept>) {
+    let keeps: &[String] = record.removal.as_ref().map_or(&[], |removal| &removal.keeps);
+    let mut kept = Vec::new();
+    let mut named: Vec<&String> = Vec::new();
+    for path in keeps {
+        if named.contains(&path) {
+            continue;
+        }
+        if let Err(e) = crowbar_actions::vendor_apps::recipe::check_keeps(path) {
+            out.err_line(&format!(
+                "crowbar vendor-apps: {name}'s record is not followed here, and the path is left: {e}"
+            ));
+            continue;
+        }
+        named.push(path);
+        if let Some(bytes) = leftovers::size(&cx.home.root().join(path)) {
+            kept.push(VendorAppKept {
+                path: path.clone(),
+                bytes,
+            });
+        }
+    }
+    let mut folders = app_folders.to_vec();
+    for kept_path in &named {
+        let path = cx.home.root().join(kept_path);
+        folders.push(leftovers::resolved(&path));
+        folders.push(path);
+    }
+    let still_running = leftovers::running_from(&folders);
+    if !still_running.is_empty() {
+        out.out_line(&format!("{name}'s own processes still run:"));
+        for process in &still_running {
+            out.out_line(&format!("  {}  {}", process.pid, process.command));
+        }
+        let pids: Vec<String> = still_running.iter().map(|p| p.pid.to_string()).collect();
+        out.out_line(&format!("To stop them: kill {}", pids.join(" ")));
+    }
+    if named.is_empty() {
+        out.out_line(&format!("{name}'s own settings and data in your home are kept."));
+    } else {
+        for k in &kept {
+            out.out_line(&format!(
+                "{name} keeps its own settings and data in ~/{}, {}, which are kept. To delete them: rm -r ~/{}",
+                k.path,
+                leftovers::shown(k.bytes),
+                leftovers::quoted(&k.path)
+            ));
+        }
+    }
+    (still_running, kept)
 }

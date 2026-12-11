@@ -5,7 +5,9 @@
 //! then. So a program written and closed a moment ago can still be busy,
 //! for as long as that other start takes: it is tried again, for a while.
 
-use std::process::{Child, Command};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use rustix::process::{Pid, Signal};
@@ -27,6 +29,35 @@ pub(crate) fn spawn(command: &mut Command) -> std::io::Result<Child> {
         }
     }
     command.spawn()
+}
+
+/// Runs `command` with no input and its output read, in a process group of
+/// its own, so that a process it leaves behind holding its output is
+/// stopped with it at the end of `timeout`. `None` when it ran out of time.
+pub(crate) fn output_within(command: &mut Command, timeout: Duration) -> std::io::Result<Option<Output>> {
+    command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = spawn(command)?;
+    let pid = child.id();
+    let (send, receive) = mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let _ = send.send(child.wait_with_output());
+    });
+    match receive.recv_timeout(timeout) {
+        Ok(output) => {
+            let _ = waiter.join();
+            output.map(Some)
+        }
+        Err(_) => {
+            kill_group(pid as i32);
+            // Detach waiter on timeout so a grandchild holding pipes open cannot hang this call.
+            drop(waiter);
+            Ok(None)
+        }
+    }
 }
 
 fn process(id: i32) -> Option<Pid> {

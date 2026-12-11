@@ -22,10 +22,11 @@ that is stopped partway.
 | `fetch.rs`, `digest.rs` | Downloads over HTTPS with `ureq`, takes the SHA-256 and SHA-512 of what it downloads, and holds them beside the checksum a file must have |
 | `checksum/` | Finds the checksum the release publishes and compares it |
 | `format/` | Makes the app's folder from the download: a tarball, one bare program, a Debian package's files, or an AppImage kept whole |
-| `step.rs`, `exec.rs` | Runs a recipe's install step as a process group of its own, and stops what it leaves running |
+| `step.rs`, `exec.rs` | Runs a recipe's install step as a process group of its own, and stops what it leaves running; runs the version command and the step before removal with a time limit |
 | `sys.rs` | The crate's only `unsafe` code: the hook that ties a step's life to the command's, and the handlers of the signals that stop the command while a step runs |
 | `journal/`, `store.rs` | The record of each install in the person's home, the lock, and putting right an install that was stopped partway |
 | `launcher.rs`, `desktop_entry.rs` | The app's launcher entry and icons |
+| `leftovers.rs` | What an app leaves of its own once removed: the processes still running from its folder or from what it keeps, and the size of what it keeps |
 | `beneath.rs` | File operations that never follow a link out of the folder they are given |
 | `version.rs`, `machine.rs`, `void.rs` | What version an app reports, which libc the machine has, and whether Void carries a name |
 | `install/` | Install, list, show, save, update, and remove, built from the rest |

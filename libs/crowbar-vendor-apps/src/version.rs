@@ -2,8 +2,7 @@
 //! release's tag names, so the two can be compared.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::process::Command;
 use std::time::Duration;
 
 /// How long an app may take to print its version.
@@ -59,35 +58,16 @@ pub(crate) fn reported(program: &Path, args: &[String]) -> Result<String, String
 /// its own, so a process it leaves behind holding its output is stopped
 /// with it, and the wait ends.
 fn reported_within(program: &Path, args: &[String], timeout: Duration) -> Result<String, String> {
-    use std::os::unix::process::CommandExt;
-    let mut command = Command::new(program);
-    command
-        .args(args)
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
     // The app may have been written a moment ago, by the install.
-    let child = crate::exec::spawn(&mut command).map_err(|e| format!("cannot run {}: {e}", program.display()))?;
-    let pid = child.id();
-    let (send, receive) = mpsc::channel();
-    let waiter = std::thread::spawn(move || {
-        let _ = send.send(child.wait_with_output());
-    });
-    let output = match receive.recv_timeout(timeout) {
-        Ok(output) => output.map_err(|e| e.to_string())?,
-        Err(_) => {
-            crate::exec::kill_group(pid as i32);
-            // Detach waiter on timeout so a grandchild holding pipes open cannot hang this call.
-            drop(waiter);
-            return Err(format!(
+    let output = crate::exec::output_within(Command::new(program).args(args), timeout)
+        .map_err(|e| format!("cannot run {}: {e}", program.display()))?
+        .ok_or_else(|| {
+            format!(
                 "{} did not say its version in {} seconds",
                 program.display(),
                 timeout.as_secs()
-            ));
-        }
-    };
-    let _ = waiter.join();
+            )
+        })?;
     let first = |bytes: &[u8]| {
         String::from_utf8_lossy(bytes)
             .lines()
