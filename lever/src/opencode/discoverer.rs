@@ -210,7 +210,6 @@ pub(crate) fn watch_specs_for(config: &HarnessConfig) -> Vec<Target> {
 pub(crate) struct OpenCodeSessionDiscoverer {
     config: HarnessConfig,
     lister: Box<dyn SessionDiscoverer>,
-    watch_specs: Vec<Target>,
     cli_timeout: Duration,
     /// Sessions whose export failed.
     failures: Mutex<HashMap<String, Failures>>,
@@ -232,20 +231,18 @@ const EXPORT_RETRY_MAX: Duration = Duration::from_secs(300);
 const CLI_MAX_STDOUT: usize = 64 * 1024 * 1024;
 
 impl OpenCodeSessionDiscoverer {
-    pub(crate) fn new(config: HarnessConfig, watch_specs: Vec<Target>, lister: Box<dyn SessionDiscoverer>) -> Self {
-        Self::with_cli_timeout(config, watch_specs, lister, CLI_TIMEOUT)
+    pub(crate) fn new(config: HarnessConfig, lister: Box<dyn SessionDiscoverer>) -> Self {
+        Self::with_cli_timeout(config, lister, CLI_TIMEOUT)
     }
 
     pub(super) fn with_cli_timeout(
         config: HarnessConfig,
-        watch_specs: Vec<Target>,
         lister: Box<dyn SessionDiscoverer>,
         cli_timeout: Duration,
     ) -> Self {
         Self {
             config,
             lister,
-            watch_specs,
             cli_timeout,
             failures: Mutex::new(HashMap::new()),
         }
@@ -314,11 +311,11 @@ impl OpenCodeSessionDiscoverer {
 
 impl SessionDiscoverer for OpenCodeSessionDiscoverer {
     fn watch_specs(&self) -> Vec<Target> {
-        self.watch_specs.clone()
+        watch_specs_for(&self.config)
     }
 
     fn has_store_data(&self) -> bool {
-        self.watch_specs.iter().any(spec_has_data)
+        self.watch_specs().iter().any(spec_has_data)
     }
 
     fn list_sessions(&self) -> Result<Listing, String> {

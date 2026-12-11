@@ -29,7 +29,8 @@ use std::time::{Duration, Instant};
 /// Pluggable per-harness contract for discovering sessions started outside Lever.
 pub trait SessionDiscoverer: Send + Sync {
     /// On-disk store paths whose changes mean sessions may have been created or
-    /// updated by hand.
+    /// updated by hand. Lever asks again after each change, and watches
+    /// what this gives then.
     fn watch_specs(&self) -> Vec<Target>;
 
     /// Whether the harness's store already holds data on disk. When `false`,

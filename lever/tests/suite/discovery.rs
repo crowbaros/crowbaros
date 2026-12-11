@@ -1635,6 +1635,120 @@ fn an_empty_opencode_session_whose_mark_cannot_be_written_is_not_exported_again_
 }
 
 #[test]
+fn an_opencode_database_link_pointed_elsewhere_is_watched_where_it_leads_now() {
+    let dir = TempDir::new();
+    let store_dir = dir.0.join("data").join("opencode");
+    let first = dir.0.join("first");
+    let second = dir.0.join("second");
+    for folder in [&store_dir, &first, &second] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    write_sessions_file(
+        &first.join("real.db"),
+        &json!([{
+            "session_id": "ses_before",
+            "cwd": "/tmp",
+            "title": "At the first target",
+            "updated_at": "2026-04-10T10:00:00Z"
+        }]),
+    );
+    let already_there = json!({
+        "session_id": "ses_there",
+        "cwd": "/tmp",
+        "title": "Already at the new target",
+        "updated_at": "2026-04-10T11:00:00Z"
+    });
+    write_sessions_file(&second.join("real.db"), &json!([already_there]));
+    let link = store_dir.join("opencode.db");
+    std::os::unix::fs::symlink(first.join("real.db"), &link).unwrap();
+    let exports = dir.0.join("exports");
+    std::fs::create_dir_all(&exports).unwrap();
+    std::fs::write(
+        exports.join("export-ses_before.json"),
+        r#"{"info":{"id":"ses_before","title":"At the first target"},"messages":[{}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        exports.join("export-ses_there.json"),
+        r#"{"info":{"id":"ses_there","title":"Already at the new target"},"messages":[{}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        exports.join("export-ses_moved.json"),
+        r#"{"info":{"id":"ses_moved","title":"Through the new target"},"messages":[{}]}"#,
+    )
+    .unwrap();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "list_sessions": true,
+            "sessions_file": link.to_str().unwrap(),
+        }),
+    );
+    let extra: Vec<String> = [
+        "--harness",
+        stub_bin(),
+        "--harness-name",
+        "OpenCode",
+        "--harness-arg",
+        "--script",
+        "--harness-arg",
+        script.to_str().unwrap(),
+        "--harness-env",
+        &format!("XDG_DATA_HOME={}", dir.0.join("data").display()),
+        "--harness-env",
+        &format!("STUB_EXPORT_DIR={}", exports.display()),
+        "--discovery-debounce-ms",
+        "40",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    let mut lever = RunningLever::start_with_extra(&dir.0, my_uid(), my_uid(), &extra);
+    let mut watcher = handshake(&lever.surface);
+    watcher.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write_frame(&mut watcher, &json!({ "op": "list", "watch": true })).unwrap();
+    let lists = |f: &Value, title: &str| {
+        f["threads"]
+            .as_array()
+            .is_some_and(|ts| ts.iter().any(|t| t["title"] == title))
+    };
+    let listed = read_frame(&mut watcher).unwrap();
+    assert_eq!(listed["reply"], "list");
+    if !lists(&listed, "At the first target") {
+        read_until(&mut watcher, |f| {
+            f["event"] == "threads" && lists(f, "At the first target")
+        });
+    }
+
+    let relinked = store_dir.join("opencode.db.new");
+    std::os::unix::fs::symlink(second.join("real.db"), &relinked).unwrap();
+    std::fs::rename(&relinked, &link).unwrap();
+    read_until(&mut watcher, |f| {
+        f["event"] == "threads" && lists(f, "Already at the new target")
+    });
+    write_sessions_file(
+        &second.join("real.db"),
+        &json!([
+            already_there,
+            {
+                "session_id": "ses_moved",
+                "cwd": "/tmp",
+                "title": "Through the new target",
+                "updated_at": "2026-04-10T12:00:00Z"
+            }
+        ]),
+    );
+
+    read_until(&mut watcher, |f| {
+        f["event"] == "threads" && lists(f, "Through the new target")
+    });
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn a_harness_that_cannot_list_brings_no_more_passes_for_its_own_writes() {
     let dir = TempDir::new();
     let store_dir = dir.0.join("harness-store");

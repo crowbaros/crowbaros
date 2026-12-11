@@ -1088,9 +1088,10 @@ ACP today:
     instance's `env` in `lever.json` to the file name at the end of the `db`
     line from that build's `opencode debug paths`, so that the database stays
     in the instance's own data directory. A database that is a link is watched
-    where it leads as well, as it was when Lever started, even when the file it
-    leads to is not there yet, following each link from the folder it is really
-    in. Additional watch directories can be configured per instance via
+    where it leads as well, even when the file it leads to is not there yet,
+    following each link from the folder it is really in. When the link is
+    pointed elsewhere while Lever runs, the watch moves to where it leads now.
+    Additional watch directories can be configured per instance via
     `watch_paths` in `~/.config/crowbaros/lever.json` for any ACP harness.
   - **Listing without keeping the harness running.** After a short debounce
     (`--discovery-debounce-ms`, default `400` ms, and never more than 2 s after

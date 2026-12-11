@@ -690,8 +690,7 @@ impl FakeOpenCode {
                 Ok(Listing::default())
             }
         }
-        let watch_specs = watch_specs_for(&config);
-        OpenCodeSessionDiscoverer::with_cli_timeout(config, watch_specs, Box::new(NoopLister), timeout)
+        OpenCodeSessionDiscoverer::with_cli_timeout(config, Box::new(NoopLister), timeout)
     }
 
     fn write(&self, name: &str, content: &str) {

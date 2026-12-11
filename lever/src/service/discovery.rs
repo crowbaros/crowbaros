@@ -23,6 +23,7 @@ const DISCOVERY_READ_RETRY: Duration = Duration::from_secs(1);
 const DISCOVERY_READ_RETRY_MAX: Duration = Duration::from_secs(60);
 const STORE_SETTLE_QUIET: Duration = Duration::from_secs(1);
 const STORE_SETTLE_MAX: Duration = Duration::from_secs(3);
+const RETARGET_ATTEMPTS: usize = 4;
 const DEFAULT_LIVE_LIST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Default debounce after a harness's session store changes on disk before
@@ -481,8 +482,21 @@ impl Service {
         let Some(disc) = self.discovery.by_instance.get_mut(instance_id) else {
             return;
         };
-        if disc.watcher.as_mut().is_some_and(StoreWatcher::drain_changed) && disc.runner.is_some() {
+        if disc.watcher.as_mut().is_some_and(StoreWatcher::drain_changed)
+            && let Some(runner) = disc.runner.as_ref()
+        {
             let now = Instant::now();
+            for _ in 0..RETARGET_ATTEMPTS {
+                let targets = runner.watch_specs();
+                if disc.watcher.as_ref().is_none_or(|w| w.targets() == targets.as_slice()) {
+                    break;
+                }
+                let Ok(Some(moved)) = StoreWatcher::new(targets) else {
+                    break;
+                };
+                disc.watcher = Some(moved);
+                disc.schedule.request(now + disc.debounce);
+            }
             if let StoreSeen::Settling { written, .. } = &mut disc.store_seen {
                 *written = now;
             }
