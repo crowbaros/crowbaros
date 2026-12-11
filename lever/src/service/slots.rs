@@ -323,9 +323,9 @@ impl HarnessSlots {
         advance(&mut self.departures, now)
     }
 
-    /// Whether a stopped harness of `key`, the one in its slot's own stopped
-    /// processes among them, has yet to end.
-    fn departing(&mut self, key: &HarnessKey) -> bool {
+    /// Takes on the processes the running harnesses stopped on their own, and
+    /// says whether a stopped harness of `key` has yet to end.
+    fn gather_departing_of(&mut self, key: &HarnessKey) -> bool {
         self.gather_departing();
         self.departures.iter().any(|d| d.key == *key)
     }
@@ -411,6 +411,22 @@ impl HarnessSlots {
         for slot in self.slots.values_mut() {
             slot.env_stale = true;
         }
+        self.forget_held_configs(None);
+    }
+
+    /// Has each held start of `instance_id`, or of every instance, read its
+    /// settings again when it starts.
+    fn forget_held_configs(&mut self, instance_id: Option<&str>) {
+        for held in self.held.values_mut() {
+            if let Held::Start {
+                instance_id: id,
+                config,
+            } = held
+                && instance_id.is_none_or(|wanted| wanted == id)
+            {
+                *config = None;
+            }
+        }
     }
 
     /// Marks every thread's running harness to be stopped once idle.
@@ -420,6 +436,7 @@ impl HarnessSlots {
                 slot.env_stale = true;
             }
         }
+        self.forget_held_configs(None);
     }
 }
 
@@ -656,7 +673,7 @@ impl Service {
             }
         }
         if let Some(tid) = key.thread_id()
-            && self.harnesses.departing(&key)
+            && self.harnesses.gather_departing_of(&key)
         {
             self.harnesses.held.insert(
                 tid.to_string(),
@@ -851,7 +868,7 @@ impl Service {
     /// harness of the thread has yet to end, and says whether it did.
     pub(super) fn hold_resume_while_departing(&mut self, thread_id: &str) -> bool {
         let key = HarnessKey::Thread(thread_id.to_string());
-        if !self.harnesses.departing(&key) {
+        if !self.harnesses.gather_departing_of(&key) {
             return false;
         }
         self.harnesses.held.entry(thread_id.to_string()).or_insert(Held::Resume);
@@ -897,6 +914,7 @@ impl Service {
     /// `env_stale` so the next harness process reads updated settings/secrets
     /// without interrupting an active turn.
     pub(super) fn mark_instance_slots_stale(&mut self, instance_id: &str, log: &mut Log) {
+        self.harnesses.forget_held_configs(Some(instance_id));
         for key in self.harnesses.keys() {
             let affects = self.harnesses.instance_of(&key) == Some(instance_id);
             if !affects {
@@ -914,6 +932,7 @@ impl Service {
     /// stale, and their free hosted Models with them, after that setting
     /// changed.
     pub(super) fn mark_instance_slots_free_models_stale(&mut self, instance_id: &str, log: &mut Log) {
+        self.harnesses.forget_held_configs(Some(instance_id));
         for key in self.harnesses.keys() {
             let matches_inst = self.harnesses.instance_of(&key) == Some(instance_id);
             if !matches_inst {
@@ -953,9 +972,9 @@ impl Service {
         stopped_instance
     }
 
-    /// Ends a thread's harness, when it has one, and every process in the
-    /// thread's group. The harness instance it ran is returned, when it had
-    /// one.
+    /// Ends a thread's harness, when it has one or holds one to start, and
+    /// every process in the thread's group. The harness instance it ran or
+    /// was to run is returned, when there was one.
     pub(super) fn end_thread_slot(&mut self, thread_id: &str, reason: &str, log: &mut Log) -> Option<String> {
         let key = HarnessKey::Thread(thread_id.to_string());
         self.kill_departures_of(&key, log);
@@ -968,6 +987,9 @@ impl Service {
             let who = self.harness_label(&key, Some(&inst_id), pid);
             let _ = log.write(Event::Harness, &format!("stopped {who} {reason}"));
             stopped_instance = Some(inst_id);
+        }
+        if let Some(Held::Start { instance_id, .. }) = self.harnesses.held.remove(thread_id) {
+            stopped_instance.get_or_insert(instance_id);
         }
         self.cgroups.kill_thread_group(thread_id, &keep);
         if stopped_instance.is_none() {

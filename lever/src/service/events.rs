@@ -1,5 +1,6 @@
 //! Harness event dispatch: maps each normalized [`HarnessEvent`] into state
-//! updates, SQLite writes, and outbound [`Effects`].
+//! updates, SQLite writes, and outbound [`Effects`], and sends a thread's
+//! harness what waited for it to start or for the one before it to end.
 
 use super::slots::Held;
 use super::turns::TurnDispatch;
