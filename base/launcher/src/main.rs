@@ -84,7 +84,7 @@ struct CommandOutput {
 }
 
 /// Port for external commands executed by the launcher service so every
-/// operation in `answer()` is testable in-process.
+/// operation in `dispatch()` is testable in-process.
 trait CommandRunner {
     /// Launches a detached command in its own session (`gio launch`).
     fn launch(&mut self, command: &mut Command) -> Result<(), String>;
@@ -427,13 +427,58 @@ fn answer_person(peer: u32, stream: &mut impl Read, person: &Account, runner: &m
 }
 
 fn refuse_busy(mut connection: UnixStream) {
-    let _ = connection.set_nonblocking(true);
+    if connection.set_nonblocking(true).is_err() {
+        return;
+    }
     let _ = connection.write_all(format!("{}\n", refusal("The launcher service is busy")).as_bytes());
     let mut drain = [0u8; 4096];
     for _ in 0..16 {
         match connection.read(&mut drain) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
+        }
+    }
+}
+
+fn spawn_bounded(
+    in_flight: &Arc<InFlight>,
+    connection: UnixStream,
+    thread_name: &'static str,
+    serve: impl FnOnce(UnixStream) + Send + 'static,
+) -> Option<std::thread::JoinHandle<()>> {
+    let Some(slot) = in_flight.try_acquire() else {
+        refuse_busy(connection);
+        return None;
+    };
+    match std::thread::Builder::new().name(thread_name.into()).spawn(move || {
+        let _slot = slot;
+        serve(connection);
+    }) {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            eprintln!("crowbar-launcher: could not start {thread_name} thread: {error}");
+            None
+        }
+    }
+}
+
+fn serve_bounded(
+    listener: &UnixListener,
+    in_flight: &Arc<InFlight>,
+    thread_name: &'static str,
+    serve: impl Fn(UnixStream) + Send + Sync + 'static,
+) -> ! {
+    let serve = Arc::new(serve);
+    loop {
+        match listener.accept() {
+            Ok((connection, _)) => {
+                let serve = Arc::clone(&serve);
+                drop(spawn_bounded(in_flight, connection, thread_name, move |conn| {
+                    serve(conn);
+                }));
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
 }
@@ -504,50 +549,6 @@ impl ShellServer {
         drop(reader);
         let _ = connection.write_all(format!("{reply}\n").as_bytes());
     }
-
-    fn spawn_shell_connection<R, F>(
-        self: &Arc<Self>,
-        connection: UnixStream,
-        picker: &Path,
-        make_runner: &Arc<F>,
-    ) -> Option<std::thread::JoinHandle<()>>
-    where
-        R: CommandRunner + 'static,
-        F: Fn() -> R + Send + Sync + 'static,
-    {
-        let Some(slot) = self.in_flight.try_acquire() else {
-            refuse_busy(connection);
-            return None;
-        };
-        let server = Arc::clone(self);
-        let picker = picker.to_path_buf();
-        let make_runner = Arc::clone(make_runner);
-        match std::thread::Builder::new().name("shell-request".into()).spawn(move || {
-            let _slot = slot;
-            let mut runner = make_runner();
-            server.serve_shell_connection(connection, &picker, &mut runner);
-        }) {
-            Ok(handle) => Some(handle),
-            Err(error) => {
-                eprintln!("crowbar-launcher: could not start shell request thread: {error}");
-                None
-            }
-        }
-    }
-
-    fn serve_shell_loop<R, F>(self: Arc<Self>, listener: &UnixListener, picker: &Path, make_runner: F) -> !
-    where
-        R: CommandRunner + 'static,
-        F: Fn() -> R + Send + Sync + 'static,
-    {
-        let make_runner = Arc::new(make_runner);
-        loop {
-            match listener.accept() {
-                Ok((connection, _)) => drop(self.spawn_shell_connection(connection, picker, &make_runner)),
-                Err(_) => std::thread::sleep(Duration::from_millis(50)),
-            }
-        }
-    }
 }
 
 struct PersonServer {
@@ -565,50 +566,6 @@ impl PersonServer {
             Err(error) => refusal(error),
         };
         let _ = connection.write_all(format!("{reply}\n").as_bytes());
-    }
-
-    fn spawn_person_connection<R, F>(
-        self: &Arc<Self>,
-        connection: UnixStream,
-        make_runner: &Arc<F>,
-    ) -> Option<std::thread::JoinHandle<()>>
-    where
-        R: CommandRunner + 'static,
-        F: Fn() -> R + Send + Sync + 'static,
-    {
-        let Some(slot) = self.in_flight.try_acquire() else {
-            refuse_busy(connection);
-            return None;
-        };
-        let server = Arc::clone(self);
-        let make_runner = Arc::clone(make_runner);
-        match std::thread::Builder::new()
-            .name("person-request".into())
-            .spawn(move || {
-                let _slot = slot;
-                let mut runner = make_runner();
-                server.serve_person_connection(connection, &mut runner);
-            }) {
-            Ok(handle) => Some(handle),
-            Err(error) => {
-                eprintln!("crowbar-launcher: could not start person request thread: {error}");
-                None
-            }
-        }
-    }
-
-    fn serve_person_loop<R, F>(self: Arc<Self>, listener: &UnixListener, make_runner: F) -> !
-    where
-        R: CommandRunner + 'static,
-        F: Fn() -> R + Send + Sync + 'static,
-    {
-        let make_runner = Arc::new(make_runner);
-        loop {
-            match listener.accept() {
-                Ok((connection, _)) => drop(self.spawn_person_connection(connection, &make_runner)),
-                Err(_) => std::thread::sleep(Duration::from_millis(50)),
-            }
-        }
     }
 }
 
@@ -670,7 +627,10 @@ fn run(args: &[String]) -> Result<(), String> {
         in_flight: InFlight::new(MAX_IN_FLIGHT),
     });
     std::thread::spawn(move || {
-        person_server.serve_person_loop(&person_listener, || SystemRunner);
+        let in_flight = Arc::clone(&person_server.in_flight);
+        serve_bounded(&person_listener, &in_flight, "person-request", move |connection| {
+            person_server.serve_person_connection(connection, &mut SystemRunner);
+        });
     });
     let shell_server = Arc::new(ShellServer {
         shell_uid: shell.uid,
@@ -680,7 +640,10 @@ fn run(args: &[String]) -> Result<(), String> {
         writes,
         in_flight: InFlight::new(MAX_IN_FLIGHT),
     });
-    shell_server.serve_shell_loop(&listener, Path::new(LAUNCHER), || SystemRunner)
+    let in_flight = Arc::clone(&shell_server.in_flight);
+    serve_bounded(&listener, &in_flight, "shell-request", move |connection| {
+        shell_server.serve_shell_connection(connection, Path::new(LAUNCHER), &mut SystemRunner);
+    })
 }
 
 /// Starts the person's session bus and waits until it answers, so the first
@@ -2459,7 +2422,7 @@ mod tests {
     }
 
     #[test]
-    fn serve_one_refuses_concurrent_pick_files_and_inspects_attachments() {
+    fn shell_server_refuses_concurrent_pick_files_and_inspects_attachments() {
         use std::os::unix::net::UnixStream;
 
         let dir = TempDir::new().unwrap();
@@ -2512,7 +2475,7 @@ mod tests {
     }
 
     #[test]
-    fn serve_one_asks_for_files_from_a_new_process_of_the_picker() {
+    fn shell_server_asks_for_files_from_a_new_process_of_the_picker() {
         use std::os::unix::net::UnixStream;
 
         let dir = TempDir::new().unwrap();
@@ -2586,9 +2549,12 @@ mod tests {
             let mut workers = Vec::with_capacity(count);
             for _ in 0..count {
                 let (connection, _) = listener.accept().unwrap();
-                if let Some(handle) =
-                    server.spawn_shell_connection(connection, Path::new("/nonexistent/crowbar-launcher"), &make_runner)
-                {
+                let worker_server = Arc::clone(&server);
+                let make_runner = Arc::clone(&make_runner);
+                if let Some(handle) = spawn_bounded(&server.in_flight, connection, "shell-request", move |conn| {
+                    let mut runner = make_runner();
+                    worker_server.serve_shell_connection(conn, Path::new("/nonexistent/crowbar-launcher"), &mut runner);
+                }) {
                     workers.push(handle);
                 }
             }
@@ -2613,7 +2579,12 @@ mod tests {
             let mut workers = Vec::with_capacity(count);
             for _ in 0..count {
                 let (connection, _) = listener.accept().unwrap();
-                if let Some(handle) = server.spawn_person_connection(connection, &make_runner) {
+                let worker_server = Arc::clone(&server);
+                let make_runner = Arc::clone(&make_runner);
+                if let Some(handle) = spawn_bounded(&server.in_flight, connection, "person-request", move |conn| {
+                    let mut runner = make_runner();
+                    worker_server.serve_person_connection(conn, &mut runner);
+                }) {
                     workers.push(handle);
                 }
             }
@@ -3013,8 +2984,6 @@ mod tests {
 
     #[test]
     fn in_flight_limit_refuses_excess_shell_and_person_connections_and_recovers() {
-        assert_eq!(MAX_IN_FLIGHT, 16);
-
         let home = Home::new();
         std::fs::write(home.folder().join("appearance.json"), r#"{"theme":"dark"}"#).unwrap();
         let backlight = TempDir::new().unwrap();

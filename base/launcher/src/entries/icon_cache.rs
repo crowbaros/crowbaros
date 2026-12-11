@@ -8,9 +8,9 @@ use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long one reply waits for icons to be drawn, in all. An icon not drawn
@@ -85,6 +85,15 @@ pub(super) enum Known {
     Drawn(Option<Vec<u8>>),
 }
 
+fn evict_if_full(memory: &mut HashMap<PathBuf, (Stamp, Known)>) {
+    if memory.len() >= MAX_REMEMBERED {
+        memory.retain(|_, (_, entry)| matches!(entry, Known::Drawing));
+        if memory.len() >= MAX_REMEMBERED {
+            memory.clear();
+        }
+    }
+}
+
 /// Records what is known of a version of an icon file, unless a newer
 /// version of it is known already.
 fn record(key: PathBuf, stamp: Stamp, known: Known) {
@@ -93,11 +102,57 @@ fn record(key: PathBuf, stamp: Stamp, known: Known) {
         if memory.get(&key).is_some_and(|(seen, _)| *seen != stamp) && matches!(known, Known::Drawn(_)) {
             return;
         }
-        if memory.len() >= MAX_REMEMBERED {
-            memory.clear();
-        }
+        evict_if_full(memory);
         memory.insert(key, (stamp, known));
     }
+}
+
+fn remove_drawing(key: &Path, stamp: Stamp) {
+    if let Ok(mut memory) = DRAWN.lock()
+        && let Some(memory) = memory.as_mut()
+        && matches!(memory.get(key), Some((seen, Known::Drawing)) if *seen == stamp)
+    {
+        memory.remove(key);
+    }
+}
+
+struct LateSlot(&'static AtomicUsize);
+
+impl LateSlot {
+    fn try_acquire(late: &'static AtomicUsize) -> Option<Self> {
+        let mut current = late.load(Ordering::Acquire);
+        loop {
+            if current >= MAX_LATE {
+                return None;
+            }
+            match late.compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(Self(late)),
+                Err(actual) => current = actual,
+            }
+        }
+    }
+}
+
+impl Drop for LateSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct DrawJob {
+    key: PathBuf,
+    stamp: Stamp,
+    file: File,
+    owner: Owner,
+    svg: bool,
+    left: Duration,
+    slot: LateSlot,
+}
+
+enum Claim {
+    Hit(Option<Vec<u8>>),
+    Deferred,
+    Start { left: Duration, slot: LateSlot },
 }
 
 /// Remembers, keeping the memory bounded.
@@ -261,19 +316,27 @@ impl<'a> Lookup<'a> {
             found = true;
             let stamp = Stamp::of(&info);
             let key = folder.join(&relative);
-            let known = DRAWN.lock().ok()?.get_or_insert_default().get(&key).cloned();
-            match known {
-                Some((seen, Known::Drawn(Some(pixels)))) if seen == stamp => return Some(pixels),
-                Some((seen, Known::Drawn(None))) if seen == stamp => continue,
-                Some((seen, Known::Drawing)) if seen == stamp => {
+            let (left, slot) = match self.claim_draw(&key, stamp)? {
+                Claim::Hit(Some(pixels)) => return Some(pixels),
+                Claim::Hit(None) => continue,
+                Claim::Deferred => {
                     self.deferred += 1;
                     return None;
                 }
-                _ => {}
-            }
+                Claim::Start { left, slot } => (left, slot),
+            };
             let svg = relative.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg"));
             let owner = if system { Owner::System } else { Owner::Either };
-            match self.draw(key, stamp, file, owner, svg) {
+            let job = DrawJob {
+                key,
+                stamp,
+                file,
+                owner,
+                svg,
+                left,
+                slot,
+            };
+            match self.draw(job) {
                 Drawing::Done(Some(pixels)) => return Some(pixels),
                 Drawing::Done(None) => {}
                 Drawing::Late | Drawing::NotStarted => {
@@ -288,57 +351,73 @@ impl<'a> Lookup<'a> {
         None
     }
 
+    fn claim_draw(&self, key: &Path, stamp: Stamp) -> Option<Claim> {
+        let mut memory = DRAWN.lock().ok()?;
+        let memory = memory.get_or_insert_default();
+        match memory.get(key) {
+            Some((seen, Known::Drawn(pixels))) if *seen == stamp => return Some(Claim::Hit(pixels.clone())),
+            Some((seen, Known::Drawing)) if *seen == stamp => return Some(Claim::Deferred),
+            _ => {}
+        }
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Some(Claim::Deferred);
+        }
+        let Some(slot) = LateSlot::try_acquire(self.places.late) else {
+            return Some(Claim::Deferred);
+        };
+        evict_if_full(memory);
+        memory.insert(key.to_path_buf(), (stamp, Known::Drawing));
+        Some(Claim::Start { left, slot })
+    }
+
     /// Reads the file and draws it on a thread of its own, and waits for it
     /// only as long as the reply's time for drawing lasts, so a read that
     /// stalls costs that thread and not the launcher service. The thread
     /// records what it drew for this version of the file, however long it
     /// takes: pixels, or nothing if the file cannot be read or drawn, took
     /// longer than one reply waits in all, or the thread ended in a panic.
-    fn draw(&mut self, key: PathBuf, stamp: Stamp, file: File, owner: Owner, svg: bool) -> Drawing {
-        let left = self.deadline.saturating_duration_since(Instant::now());
-        let late = self.places.late;
-        if left.is_zero() || late.load(Ordering::Acquire) >= MAX_LATE {
-            return Drawing::NotStarted;
-        }
-        // Caller and worker handshake: whichever transitions second decrements late.
-        const WAITING: u8 = 0;
-        const GIVEN_UP: u8 = 1;
-        const FINISHED: u8 = 2;
-        /// However the drawing's thread ends: records the file as one that
-        /// does not draw if nothing was recorded, marks the drawing
-        /// finished, and counts a late one ended.
+    fn draw(&mut self, job: DrawJob) -> Drawing {
         struct Ends {
-            state: Arc<AtomicU8>,
-            late: &'static AtomicUsize,
+            _slot: LateSlot,
             key: PathBuf,
             stamp: Stamp,
+            started: bool,
             recorded: bool,
         }
         impl Drop for Ends {
             fn drop(&mut self) {
                 if !self.recorded {
-                    record(std::mem::take(&mut self.key), self.stamp, Known::Drawn(None));
-                }
-                if self.state.swap(FINISHED, Ordering::AcqRel) == GIVEN_UP {
-                    self.late.fetch_sub(1, Ordering::AcqRel);
+                    if self.started {
+                        record(std::mem::take(&mut self.key), self.stamp, Known::Drawn(None));
+                    } else {
+                        remove_drawing(&self.key, self.stamp);
+                    }
                 }
             }
         }
-        let state = Arc::new(AtomicU8::new(WAITING));
-        let mut ends = Ends {
-            state: state.clone(),
-            late,
-            key: key.clone(),
+        let DrawJob {
+            key,
             stamp,
+            file,
+            owner,
+            svg,
+            left,
+            slot,
+        } = job;
+        let mut ends = Ends {
+            _slot: slot,
+            key,
+            stamp,
+            started: false,
             recorded: false,
         };
         let (tx, rx) = mpsc::channel();
         let (read, draw, owners) = (self.places.read, self.places.draw, self.places.owners());
         let budget = self.places.draw_budget;
         let max = if svg { MAX_SVG_BYTES } else { MAX_PNG_BYTES };
-        // Marked before the thread starts, so the thread's own record comes after it.
-        record(key.clone(), stamp, Known::Drawing);
         let started = std::thread::Builder::new().name("icon".into()).spawn(move || {
+            ends.started = true;
             let began = Instant::now();
             let drawn = read(file, owners, owner, max)
                 .ok()
@@ -346,27 +425,15 @@ impl<'a> Lookup<'a> {
                 .filter(|_| began.elapsed() <= budget);
             record(ends.key.clone(), stamp, Known::Drawn(drawn.clone()));
             ends.recorded = true;
-            let _ = tx.send(drawn);
             drop(ends);
+            let _ = tx.send(drawn);
         });
         if started.is_err() {
-            if let Ok(mut memory) = DRAWN.lock() {
-                memory.get_or_insert_default().remove(&key);
-            }
             return Drawing::NotStarted;
         }
         match rx.recv_timeout(left) {
             Ok(drawn) => Drawing::Done(drawn),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                // Counted before it is marked, so the thread never counts it ended first.
-                late.fetch_add(1, Ordering::AcqRel);
-                if state
-                    .compare_exchange(WAITING, GIVEN_UP, Ordering::AcqRel, Ordering::Acquire)
-                    .is_err()
-                {
-                    late.fetch_sub(1, Ordering::AcqRel);
-                    return rx.try_recv().map_or(Drawing::Done(None), Drawing::Done);
-                }
                 self.deadline = Instant::now();
                 Drawing::Late
             }

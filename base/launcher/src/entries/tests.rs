@@ -1396,3 +1396,86 @@ fn the_launcher_and_the_actions_library_differ_on_show_in_keys_and_localized_nam
         );
     }
 }
+
+static SAME_ICON_DRAWS: AtomicUsize = AtomicUsize::new(0);
+
+fn count_slow_draw(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
+    SAME_ICON_DRAWS.fetch_add(1, Ordering::AcqRel);
+    std::thread::sleep(Duration::from_millis(80));
+    draw(bytes, svg)
+}
+
+#[test]
+fn concurrent_requests_draw_the_same_icon_once() {
+    SAME_ICON_DRAWS.store(0, Ordering::Release);
+    let home = Fixture::new();
+    home.entry("a.desktop", "Icon=shared-once\n");
+    home.write("pixmaps/shared-once.svg", RED_SVG);
+    let mut places = home.places();
+    places.draw = count_slow_draw;
+    let barrier = std::sync::Barrier::new(4);
+    let replies: Vec<Value> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    reply(&places, PATH)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(SAME_ICON_DRAWS.load(Ordering::Acquire), 1);
+    let drawn_count = replies
+        .iter()
+        .filter(|r| r["icons"].get("shared-once").is_some())
+        .count();
+    let deferred_count = replies.iter().filter(|r| r["deferred"] == 1).count();
+    assert_eq!(drawn_count, 1);
+    assert_eq!(deferred_count, 3);
+    let cached = reply(&places, PATH);
+    assert_eq!(centre(&pixels(&cached, "shared-once")), [255, 0, 0, 255]);
+    assert_eq!(cached["deferred"], 0);
+    assert_eq!(SAME_ICON_DRAWS.load(Ordering::Acquire), 1);
+}
+
+static CAP_ACTIVE: AtomicUsize = AtomicUsize::new(0);
+static CAP_PEAK: AtomicUsize = AtomicUsize::new(0);
+
+fn bounded_slow_draw(bytes: &[u8], svg: bool) -> Option<Vec<u8>> {
+    let now = CAP_ACTIVE.fetch_add(1, Ordering::AcqRel) + 1;
+    CAP_PEAK.fetch_max(now, Ordering::AcqRel);
+    std::thread::sleep(Duration::from_millis(150));
+    CAP_ACTIVE.fetch_sub(1, Ordering::AcqRel);
+    draw(bytes, svg)
+}
+
+#[test]
+fn concurrent_requests_cap_in_flight_icon_workers_at_four() {
+    CAP_ACTIVE.store(0, Ordering::Release);
+    CAP_PEAK.store(0, Ordering::Release);
+    let home = Fixture::new();
+    for i in 0..8 {
+        home.entry(&format!("cap-{i}.desktop"), &format!("Icon=cap-{i}\n"));
+        home.write(&format!("pixmaps/cap-{i}.svg"), RED_SVG);
+    }
+    let mut places = home.places();
+    places.draw_budget = Duration::from_millis(50);
+    places.draw = bounded_slow_draw;
+    let barrier = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                barrier.wait();
+                let _ = reply(&places, PATH);
+            });
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while places.late.load(Ordering::Acquire) > 0 {
+        assert!(Instant::now() < deadline, "timed out waiting for icon workers");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let peak = CAP_PEAK.load(Ordering::Acquire);
+    assert!((1..=4).contains(&peak), "peak concurrent icon workers was {peak}");
+}

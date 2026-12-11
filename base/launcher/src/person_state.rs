@@ -110,20 +110,38 @@ fn save(person: &Account, filename: &str, body: &Value) -> Result<Value, String>
     Ok(crate::done())
 }
 
+const PERSON_FILE_REPLACE_RETRIES: usize = 8;
+
 /// Opens a fixed file through directory descriptors, following no symlinks.
 /// A request never chooses this filename. O_NONBLOCK lets us reject a FIFO
 /// without waiting for its writer.
 fn person_file(home: &Path, uid: u32, filename: &str) -> Result<Option<File>, String> {
     let relative = Path::new(PERSON_CONFIG_DIR).join(filename);
-    let (file, info) = match open_regular_beneath_nofollow(home, &relative, None) {
-        Ok(found) => found,
-        Err(ReadError::NotFound(_)) => return Ok(None),
-        Err(err) => return Err(err.to_string()),
-    };
-    if info.uid() != uid || info.nlink() != 1 {
-        return Err("The saved file must be a regular file owned only by the person".into());
+    person_file_with(uid, || open_regular_beneath_nofollow(home, &relative, None))
+}
+
+fn person_file_with(
+    uid: u32,
+    mut open: impl FnMut() -> Result<(File, std::fs::Metadata), ReadError>,
+) -> Result<Option<File>, String> {
+    for _ in 0..PERSON_FILE_REPLACE_RETRIES {
+        let (file, info) = match open() {
+            Ok(found) => found,
+            Err(ReadError::NotFound(_)) => return Ok(None),
+            Err(err) => return Err(err.to_string()),
+        };
+        if info.uid() != uid {
+            return Err("The saved file must be a regular file owned only by the person".into());
+        }
+        if info.nlink() == 0 {
+            continue;
+        }
+        if info.nlink() > 1 {
+            return Err("The saved file must be a regular file owned only by the person".into());
+        }
+        return Ok(Some(file));
     }
-    Ok(Some(file))
+    Err("The saved file changed while being read".into())
 }
 
 fn wallpaper_header(file: &mut File) -> Result<(wallpaper::Info, [u8; wallpaper::HEADER_LEN]), String> {
@@ -431,6 +449,68 @@ mod tests {
         assert!(home.read(crate::sys::uid() + 1).is_err());
         std::fs::hard_link(&file, home.path().join("second-link.json")).unwrap();
         assert!(home.read(crate::sys::uid()).is_err());
+    }
+
+    #[test]
+    fn person_file_retries_unlinked_inode_after_atomic_replacement() {
+        let home = Home::new();
+        let uid = crate::sys::uid();
+        let old_path = home.folder().join("old.json");
+        let new_path = home.folder().join("new.json");
+        std::fs::write(&old_path, r#"{"version":1}"#).unwrap();
+        std::fs::write(&new_path, r#"{"version":2}"#).unwrap();
+
+        let mut attempts = 0;
+        let mut opened = person_file_with(uid, || {
+            attempts += 1;
+            if attempts == 1 {
+                let file = File::open(&old_path).unwrap();
+                std::fs::remove_file(&old_path).unwrap();
+                let info = file.metadata().unwrap();
+                assert_eq!(info.nlink(), 0);
+                Ok((file, info))
+            } else {
+                let file = File::open(&new_path).unwrap();
+                let info = file.metadata().unwrap();
+                Ok((file, info))
+            }
+        })
+        .unwrap()
+        .unwrap();
+        let mut text = String::new();
+        opened.read_to_string(&mut text).unwrap();
+        assert_eq!(attempts, 2);
+        assert_eq!(text, r#"{"version":2}"#);
+
+        let hard_linked = home.folder().join("linked.json");
+        std::fs::write(&hard_linked, "{}").unwrap();
+        std::fs::hard_link(&hard_linked, home.path().join("linked-copy.json")).unwrap();
+        let mut hard_link_attempts = 0;
+        assert!(
+            person_file_with(uid, || {
+                hard_link_attempts += 1;
+                let file = File::open(&hard_linked).unwrap();
+                let info = file.metadata().unwrap();
+                Ok((file, info))
+            })
+            .is_err()
+        );
+        assert_eq!(hard_link_attempts, 1);
+
+        let mut churn_attempts = 0;
+        assert!(
+            person_file_with(uid, || {
+                churn_attempts += 1;
+                let p = home.folder().join(format!("churn-{churn_attempts}.json"));
+                std::fs::write(&p, "{}").unwrap();
+                let file = File::open(&p).unwrap();
+                std::fs::remove_file(&p).unwrap();
+                let info = file.metadata().unwrap();
+                Ok((file, info))
+            })
+            .is_err()
+        );
+        assert_eq!(churn_attempts, PERSON_FILE_REPLACE_RETRIES);
     }
 
     fn catalog(home: &Home) -> crowbar_theme::ThemeStore {
