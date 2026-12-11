@@ -1545,6 +1545,23 @@ def crashes_leave_cores(out):
 
 LOG_SUBVOLUME = "/.crowbar-store/log"
 STORAGE_TOP = "/run/crowbar-storage/top"
+BTRFS_NOATIME_MOUNTS = ("/", "/home", "/var/log", STORAGE_TOP)
+
+
+def btrfs_mounts_have_noatime(out):
+    """Whether `findmnt -no TARGET,OPTIONS` for each of `BTRFS_NOATIME_MOUNTS`
+    reports `noatime` among its mount options."""
+    mounts = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            return False
+        target, options = parts
+        if target in mounts:
+            return False
+        mounts[target] = set(options.split(","))
+    return (set(mounts) == set(BTRFS_NOATIME_MOUNTS)
+            and all("noatime" in opts and "relatime" not in opts for opts in mounts.values()))
 
 
 def logs_outside_snapshots(out):
@@ -1626,6 +1643,9 @@ CHECKS = [
      lambda out: out.split()[0] in out.split("kernel", 1)[1]),
     ("root is the labelled Btrfs", "findmnt -no SOURCE,FSTYPE,OPTIONS /",
      lambda out: "btrfs" in out and "rw" in out),
+    ("Base's Btrfs mounts do not record access times",
+     f"for m in {' '.join(BTRFS_NOATIME_MOUNTS)}; do findmnt -no TARGET,OPTIONS --mountpoint \"$m\"; done",
+     lambda out: btrfs_mounts_have_noatime(out)),
     ("booted with UEFI", "test -d /sys/firmware/efi && echo efi", lambda out: "efi" in out),
     ("hostname", "hostname", lambda out: out.strip() == rootfs.CFG["hostname"]),
     ("the machine has an ID of its own, and D-Bus reads it",

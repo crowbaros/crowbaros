@@ -2920,6 +2920,109 @@ class ImageScriptCheck(unittest.TestCase):
         self.assertLess(esp_part, root_part)
 
 
+class BtrfsNoatimeCheck(unittest.TestCase):
+    NAME = "Base's Btrfs mounts do not record access times"
+    GOOD = (
+        '/ rw,noatime,discard=async,space_cache=v2,subvolid=5,subvol=/\n'
+        '/home rw,noatime,discard=async,space_cache=v2,subvolid=257,subvol=/.crowbar-store/home\n'
+        '/var/log rw,noatime,discard=async,space_cache=v2,subvolid=258,subvol=/.crowbar-store/log\n'
+        f'{boot_checks.STORAGE_TOP} rw,noatime,discard=async,space_cache=v2,subvolid=5,subvol=/\n'
+    )
+
+    def setUp(self):
+        checks = {name: (user, command, ok) for name, user, command, ok in boot_checks.boot_checks()}
+        self.user, self.command, self.passes = checks[self.NAME]
+
+    def test_image_fstab_mounts_root_with_noatime(self):
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('LABEL=$ROOT_LABEL\t/\tbtrfs\trw,noatime\t0 0\n', script)
+        self.assertNotIn('relatime', script)
+
+    def test_snapshot_mounts_top_level_btrfs_with_noatime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            storage = root / 'storage'
+            top = storage / 'top'
+            home = root / 'home'
+            tools = root / 'bin'
+            tools.mkdir()
+            calls = root / 'calls'
+
+            def stub(name, body):
+                path = tools / name
+                path.write_text('#!/bin/sh\n' + body)
+                path.chmod(0o755)
+
+            stub('findmnt', 'echo "/dev/vda2[/.crowbar-store/roots/cur]"\n')
+            stub('mountpoint', 'exit 1\n')
+            stub('mount', f'printf "mount %s\\n" "$*" >> {shlex.quote(str(calls))}\n')
+            stub('stat', 'if [ "$2" = "%i" ]; then echo 256; else echo 1:256; fi\n')
+
+            script = root / 'snapshot-mounts'
+            script.write_text(
+                (rootfs.HERE / 'system/snapshot-mounts').read_text()
+                .replace('/run/crowbar-storage/top', str(top))
+                .replace('/run/crowbar-storage', str(storage))
+                .replace(' /home', f' {home}')
+            )
+            env = dict(os.environ, PATH=f'{tools}{os.pathsep}{os.environ["PATH"]}')
+            result = subprocess.run(['sh', str(script)], env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                calls.read_text().splitlines(),
+                [
+                    f'mount -t btrfs -o subvolid=5,noatime /dev/vda2 {top}',
+                    f'mount --bind {top}/.crowbar-store/home {home}',
+                ],
+            )
+
+    def test_check_runs_as_root_and_queries_all_btrfs_mounts(self):
+        self.assertEqual(self.user, 'root')
+        self.assertEqual(boot_checks.BTRFS_NOATIME_MOUNTS, ('/', '/home', '/var/log', boot_checks.STORAGE_TOP))
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = Path(tmp) / 'bin'
+            tools.mkdir()
+            findmnt = tools / 'findmnt'
+            findmnt.write_text(
+                '#!/bin/sh\n'
+                '[ "$1" = "-no" ] && [ "$2" = "TARGET,OPTIONS" ] && [ "$3" = "--mountpoint" ] || exit 2\n'
+                'printf "%s rw,noatime,space_cache=v2\\n" "$4"\n'
+            )
+            findmnt.chmod(0o755)
+            env = dict(os.environ, PATH=f'{tools}{os.pathsep}{os.environ["PATH"]}')
+            result = subprocess.run(['sh', '-c', self.command], env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(self.passes(result.stdout))
+
+    def test_all_four_mounts_with_noatime_pass(self):
+        self.assertTrue(self.passes(self.GOOD))
+        self.assertTrue(self.passes(self.GOOD.replace(' rw,', '   rw,')))
+
+    def test_relatime_or_missing_or_partial_token_fails(self):
+        lines = self.GOOD.splitlines(keepends=True)
+        for index in range(len(lines)):
+            with_relatime = list(lines)
+            with_relatime[index] = with_relatime[index].replace('noatime', 'relatime')
+            self.assertFalse(self.passes(''.join(with_relatime)))
+
+            with_nodiratime = list(lines)
+            with_nodiratime[index] = with_nodiratime[index].replace('noatime', 'nodiratime')
+            self.assertFalse(self.passes(''.join(with_nodiratime)))
+
+            with_both = list(lines)
+            with_both[index] = with_both[index].replace('noatime', 'noatime,relatime')
+            self.assertFalse(self.passes(''.join(with_both)))
+
+            missing = lines[:index] + lines[index + 1:]
+            self.assertFalse(self.passes(''.join(missing)))
+
+        self.assertFalse(self.passes(''))
+        self.assertFalse(self.passes(self.GOOD + '/ rw,noatime\n'))
+        self.assertFalse(self.passes(self.GOOD + '/tmp rw,noatime\n'))
+        self.assertFalse(self.passes(self.GOOD.replace('rw,noatime', 'rw,foo_noatime')))
+        self.assertFalse(self.passes('/\n'))
+
+
 class SshCheck(unittest.TestCase):
     def setUp(self):
         self.passes = dict((name, ok) for name, _, ok, *_ in boot_checks.CHECKS)['SSH takes keys and no passwords']
