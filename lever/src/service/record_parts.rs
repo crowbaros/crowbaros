@@ -280,7 +280,7 @@ mod tests {
         assert!(can_change(&open_act, true));
         assert!(
             !can_change(&open_act, false),
-            "an older turn's open act gets no more updates"
+            "an older turn's open act does not hold the turn whole"
         );
         assert!(!can_change(&closed, true));
         assert!(can_change(&turn(4, "", TurnState::Working), false));

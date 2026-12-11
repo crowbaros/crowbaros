@@ -1289,8 +1289,9 @@ parts, one after another, each a frame no longer than 4 MiB whose first byte
 is `0x1e`, with at least one byte after it; the frame after the last part,
 which does not begin with that byte, ends it. The message is the bytes of each
 part after its first byte, then that last frame's. No JSON text holds `0x1e`,
-so a frame of JSON is never taken for a part. `crowbar_ipc::frames::FrameDecoder` joins the parts, and its limit is
-the length of the whole message.
+so a frame of JSON is never taken for a part.
+`crowbar_ipc::frames::FrameDecoder` joins the parts, and its limit is the
+length of the whole message.
 
 Each socket keeps up to 64 connections open, counted apart, so the person's
 clients cannot use up the shell's. One more is closed at once without a reply.
@@ -1358,8 +1359,10 @@ while it runs, and starts again when Lever does. A part of a thread's record
 before it read the part, and holds everything the events up to that `seq`
 said. The events a request brings about are pushed before any later request
 is answered, so the events a client takes after a part all have a higher
-`seq`, and a record read in parts and the events that come after it never say
-the same thing twice.
+`seq`, and the part and the events that come after it never say the same
+thing twice. A client that reads older parts after `resume` may hold events
+it took before them; an event whose `seq` is no higher than that of the part
+holding its turn says what that part already does.
 
 #### `status`
 
