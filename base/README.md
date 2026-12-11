@@ -561,7 +561,7 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   Electron picks its password store by the first desktop it knows there, and
   knows `GNOME` but not `CrowbarOS`. So an Electron app that names no store
   with `--password-store` keeps its key in the person's keyring through
-  `libsecret`, as one that names `gnome-libsecret` does, rather than in its
+  `libsecret`, as one that names `gnome-libsecret` does, rather than using its
   basic store, which reports encryption unavailable. The shell and `crowbar
   apps` match an entry's `OnlyShowIn` and `NotShowIn` against `CrowbarOS`
   alone, with `crowbar-actions`, and do not read the list.
