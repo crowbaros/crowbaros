@@ -631,6 +631,10 @@ fn render_gtk_settings_adds_the_preference_where_it_is_missing() {
         "[Settings]\ngtk-font-name=Inter 11\ngtk-application-prefer-dark-theme=true\n\n[Other]\nk=v\n"
     );
     assert_eq!(
+        render_gtk_settings("# mine\r\n[Settings]\r\ngtk-font-name=Inter 11", true),
+        "# mine\n[Settings]\ngtk-font-name=Inter 11\ngtk-application-prefer-dark-theme=true\n"
+    );
+    assert_eq!(
         render_gtk_settings("[Other]\nk=v\n", false),
         "[Other]\nk=v\n\n[Settings]\ngtk-application-prefer-dark-theme=false\n"
     );

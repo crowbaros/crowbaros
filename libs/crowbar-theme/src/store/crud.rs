@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ThemeStore, atomic_write, backgrounds::copy_background_image, refuse_symlink_ancestors};
+use super::{MAX_JSON_BYTES, ThemeStore, atomic_write, backgrounds::copy_background_image, refuse_symlink_ancestors};
 use crate::{
     ActiveTheme, Appearance, SCHEMA_VERSION, Theme, ThemeColors,
     builtin::is_builtin_id,
@@ -10,7 +10,7 @@ use crate::{
 };
 use std::{
     fs,
-    io::ErrorKind,
+    io::Read as _,
     path::{Path, PathBuf},
 };
 
@@ -213,15 +213,20 @@ impl ThemeStore {
 
 impl ThemeStore {
     fn write_gtk_settings(&self, prefer_dark: bool) -> Result<(), String> {
-        let path = self.xdg_config_dir.join("gtk-3.0/settings.ini");
-        let existing = match fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_file() => match fs::read_to_string(&path) {
-                Ok(text) => text,
+        let relative = Path::new("gtk-3.0/settings.ini");
+        let path = self.xdg_config_dir.join(relative);
+        let existing =
+            match crowbar_fs::open_regular_beneath_nofollow(&self.xdg_config_dir, relative, Some(MAX_JSON_BYTES)) {
+                Ok((file, _)) => {
+                    let mut text = String::new();
+                    if file.take(MAX_JSON_BYTES).read_to_string(&mut text).is_err() {
+                        return Ok(());
+                    }
+                    text
+                }
+                Err(crowbar_fs::ReadError::NotFound(_)) => String::new(),
                 Err(_) => return Ok(()),
-            },
-            Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
-            _ => return Ok(()),
-        };
+            };
         crowbar_fs::write_atomic_preserving_mode(
             &path,
             render_gtk_settings(&existing, prefer_dark).as_bytes(),
