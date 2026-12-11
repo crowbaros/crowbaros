@@ -231,10 +231,10 @@ once, so no peer waits on it. Lever sees the harness to its end on later wakes:
 it sends `SIGTERM` if the harness has not ended 200 ms after its input closed,
 kills it 500 ms after that, and logs how it ended. A thread's fresh harness
 starts, and its session opens, only once the harness before it on that thread
-has gone. Until then Lever holds the turn or history load that needs it and
-goes on answering its peers, then starts the harness on the wake that sees the
-old one end. Lever told to stop exits only once every harness it stopped has
-gone.
+has gone. Until then Lever holds the turn, history load, or delete that needs
+it and goes on answering its peers, then starts the harness on the wake that
+sees the old one end. Lever told to stop exits only once every harness it
+stopped has gone.
 
 Each thread's harness is spawned into its own Linux v2 control group
 `<cgroup-dir>/threads/<thread_id>` (default `--cgroup-dir` is

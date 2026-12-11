@@ -811,6 +811,7 @@ impl Service {
     }
 
     pub(super) fn stop_harness_slot(&mut self, key: &HarnessKey, reason: &str, log: &mut Log) {
+        self.forget_hold(key);
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
         if let Some(slot) = self.harnesses.slots.remove(key) {
@@ -876,6 +877,13 @@ impl Service {
         }
         self.harnesses.held.insert(thread_id.to_string(), Held::Session);
         true
+    }
+
+    /// Forgets what a thread held for a new harness, as its slot ends.
+    fn forget_hold(&mut self, key: &HarnessKey) {
+        if let Some(tid) = key.thread_id() {
+            self.harnesses.held.remove(tid);
+        }
     }
 
     /// Takes out what threads held for a new harness whose stopped
@@ -953,6 +961,7 @@ impl Service {
     /// Takes a harness out of its slot and ends every process under it. The
     /// harness instance it ran is returned, when the slot held one.
     pub(super) fn kill_slot(&mut self, key: &HarnessKey, why: &str, log: &mut Log) -> Option<String> {
+        self.forget_hold(key);
         self.kill_departures_of(key, log);
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
@@ -1009,6 +1018,7 @@ impl Service {
         key: &HarnessKey,
         log: &mut Log,
     ) -> (Option<String>, Option<OffProtocol>) {
+        self.forget_hold(key);
         self.kill_departures_of(key, log);
         let keep = self.active_harness_pids(Some(key));
         let mut stopped_instance = None;
