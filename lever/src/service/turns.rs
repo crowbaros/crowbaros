@@ -110,6 +110,9 @@ pub(super) struct WorkingTurn {
     pub(super) cwd: String,
     pub(super) existing_session_id: Option<String>,
     pub(super) desired_model: Option<String>,
+    /// `desired_model` is the one a new thread took without asking for it,
+    /// which gives way to the default of the thread's directory.
+    pub(super) model_inherited: bool,
     /// The Model the session was on when Lever asked it to change to
     /// `desired_model`.
     pub(super) model_before_switch: Option<String>,
@@ -1341,7 +1344,9 @@ impl Service {
             .ok()
             .flatten()
             .and_then(|meta| meta.model);
-        saved.or(before_switch).filter(|model| model != switching_to)
+        saved
+            .filter(|model| model != switching_to)
+            .or_else(|| before_switch.filter(|model| model != switching_to))
     }
 
     pub(super) fn dispatch_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
@@ -1908,6 +1913,7 @@ impl Service {
                 cwd: meta.cwd,
                 existing_session_id: meta.harness_session_id,
                 desired_model: None,
+                model_inherited: false,
                 model_before_switch: None,
                 desired_effort: None,
                 mode: meta.mode,

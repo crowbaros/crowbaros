@@ -1335,8 +1335,7 @@ impl Service {
         let effort_changed = parsed
             .requested_effort
             .is_some_and(|e| meta.effort.as_deref() != Some(e));
-        let of_thread = self.inherited_model(&instance_id, &meta.cwd, meta.model.clone());
-        let model = self.model_for_message(&instance_id, &meta.cwd, parsed.requested_model, of_thread);
+        let model = self.model_for_message(&instance_id, &meta.cwd, parsed.requested_model, meta.model.clone());
         let effort = parsed.requested_effort.map(str::to_string).or(meta.effort.clone());
         let mode = parsed.requested_mode.map(str::to_string).unwrap_or(meta.mode.clone());
 
@@ -1808,6 +1807,7 @@ impl Service {
                 user_documents: turn_documents,
                 cwd: target.cwd,
                 existing_session_id: target.existing_session_id,
+                model_inherited: target.new_thread && parsed.requested_model.is_none(),
                 desired_model: target.desired_model,
                 model_before_switch: None,
                 desired_effort: target.desired_effort,

@@ -801,7 +801,14 @@ impl Service {
         let empty_cached = self
             .model_catalog(&instance_id, &dir)
             .is_some_and(|c| c.supported && c.models.is_empty());
-        if refresh && !self.slot_has_active_work(&probe_key) {
+        let others_hold_models = self.catalog.instance(&instance_id).is_some_and(|c| {
+            c.model_catalogs
+                .iter()
+                .any(|(other, cat)| *other != dir && !cat.models.is_empty())
+        });
+        let restart =
+            refresh || (empty_cached && (!factory::describe(inst.kind).models_follow_cwd || !others_hold_models));
+        if restart && !self.slot_has_active_work(&probe_key) {
             if self.probe_harness(&instance_id).is_some() {
                 self.stop_harness_slot(&probe_key, "to refresh Models", log);
             }

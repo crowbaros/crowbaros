@@ -250,6 +250,14 @@ impl FakeHarnessHandle {
             .insert(session_id.to_string(), mode.to_string());
     }
 
+    pub(crate) fn set_session_model(&self, session_id: &str, model: &str) {
+        self.inner
+            .lock()
+            .unwrap()
+            .session_models
+            .insert(session_id.to_string(), model.to_string());
+    }
+
     pub(crate) fn set_session_effort(&self, session_id: &str, selector: EffortSelector) {
         self.inner
             .lock()

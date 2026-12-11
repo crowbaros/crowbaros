@@ -207,7 +207,10 @@ Harness instances are never passed on Lever's command line.
     instance when runnable, or refuse with `needs-history` when it is off or
     removed.
   - A new thread starts on the configured `new_thread` start, or else on the
-    person's `last_pick` persisted by Lever in SQLite across restarts.
+    person's `last_pick` persisted by Lever in SQLite across restarts. A Model
+    it takes that way, rather than one asked for with `model`, gives way to
+    the default of the thread's directory when that directory does not offer
+    it. A thread that already has a Model keeps it.
 - **Titles.** `titles` names the harness instance and Model that write a
   thread's title, as `{instance, model}`. It is left out of the file while
   nothing is set, and is cleared when its instance is removed. See

@@ -358,6 +358,10 @@ impl Service {
         }
         let slot_stale = self.harnesses.is_env_stale(&thread_key);
         let live_catalog_modes = catalog.as_ref().map(|c| c.modes.clone());
+        let offered: Option<Vec<String>> = catalog
+            .as_ref()
+            .filter(|c| c.supported && !c.models.is_empty())
+            .map(|c| c.models.iter().map(|m| m.id.clone()).collect());
         if let Some(cat) = catalog
             && !slot_stale
             && !self.recorded().holds_old_session(thread_id)
@@ -580,6 +584,19 @@ impl Service {
                     log,
                 ));
             }
+        }
+        if let Some(offered) = offered
+            && let Some(active) = self.turns.working_turn(thread_id)
+            && active.model_inherited
+            && let Some(model) = active.desired_model.as_deref()
+            && !offered.iter().any(|m| m == model)
+            && !instance_id
+                .as_deref()
+                .and_then(|id| self.instance_config(id))
+                .is_some_and(|inst| inst.models.added.iter().any(|m| m.id == model))
+            && let Some(active) = self.turns.working_turn_mut(thread_id)
+        {
+            active.desired_model = None;
         }
         // Re-read the waiting turn since the original turn may have been stopped while the session opened.
         let desired_model = self
