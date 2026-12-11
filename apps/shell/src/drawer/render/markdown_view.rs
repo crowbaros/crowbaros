@@ -641,6 +641,7 @@ pub(super) fn message_bubble_with(
     };
     let mut said_words = false;
     let mut unit: Option<(usize, Div, Vec<AnyElement>)> = None;
+    let mut from_outside = None;
     let whole = |quoted: Div, comment: Vec<AnyElement>| {
         div()
             .w_full()
@@ -659,6 +660,10 @@ pub(super) fn message_bubble_with(
             said = said.child(whole(quoted, comment));
         }
         let own_words = matches!(block, BubbleBlock::Text(_));
+        if matches!(block, BubbleBlock::Source { .. }) {
+            from_outside = quote;
+        }
+        let as_written = quote.is_some() && from_outside == quote;
         let piece: AnyElement = match block {
             BubbleBlock::Source { label, details } => quote_source(
                 format!("{scope}-source-{block_ix}"),
@@ -736,7 +741,14 @@ pub(super) fn message_bubble_with(
                         quote_box = quote_box.child(styled_selectable(
                             StyledLineSpec {
                                 scope,
-                                line: &code_spans(line),
+                                line: &if as_written {
+                                    markdown::Line {
+                                        text: line.to_string(),
+                                        spans: Vec::new(),
+                                    }
+                                } else {
+                                    code_spans(line)
+                                },
                                 palette: quote_palette,
                                 weight: FontWeight::NORMAL,
                                 block_kind: BlockKind::Quote,
@@ -934,7 +946,9 @@ fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx
             true,
             p,
         )
-        .when(wraps, |b| b.bg(rgb(style::mix(style::block_fill(p), p.text, 0.1))))
+        .when(wraps, |b| {
+            b.border_color(rgb(style::mix(style::block_fill(p), p.text, 0.22)))
+        })
         .child(tracked(view.frame, format!("wrap:{id}"), true))
         .on_click(move |_, _, cx| {
             let _ = surface.update(cx, |this, cx| this.toggle_code_wrap(block.clone(), cx));

@@ -375,24 +375,56 @@ impl AgentSurface {
         }
         let in_thread = view == View::Thread && state.thread().is_some();
         let can_project = state.connected() && !state.mode_locked();
-        if in_thread && (split || state.thread_has_root_allowance()) {
+        if in_thread && state.thread_has_root_allowance() {
             bar = bar.child(self.root_allowance_control(state, p, cx));
         }
         if in_thread && split {
+            let can_root = state.connected();
+            let labelled = move |id: &'static str, glyph: &'static str, label: &'static str, enabled: bool| {
+                div()
+                    .id(id)
+                    .relative()
+                    .flex_none()
+                    .h(px(style::CONTROL))
+                    .px(px(8.))
+                    .rounded(px(style::RADIUS_S))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .tab_index(0)
+                    .text_size(px(style::SMALL))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.muted))
+                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .when(enabled, |b| {
+                        b.cursor_pointer()
+                            .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
+                    })
+                    .when(!enabled, |b| b.opacity(0.4))
+                    .child(icon(glyph, p.muted, 15.))
+                    .child(label)
+            };
+            if !state.thread_has_root_allowance() {
+                bar = bar.child(
+                    labelled("agent-root-allowance", "shield-root", "Act as root", can_root)
+                        .child(tracked(&self.frame, "root-allowance".into(), false))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if can_root {
+                                this.dispatch_intent(AgentIntent::SwitchRootAllowance(true), w, cx);
+                            }
+                        })),
+                );
+            }
             bar = bar.child(
-                style::icon_button(
-                    "agent-make-project",
-                    "folder-plus",
-                    "Make this a project",
-                    can_project,
-                    p,
-                )
-                .child(tracked(&self.frame, "make-project".into(), false))
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    if can_project {
-                        this.action(ThreadAction::AskMakeProject, w, cx);
-                    }
-                })),
+                labelled("agent-make-project", "folder-plus", "Make project", can_project)
+                    .child(tracked(&self.frame, "make-project".into(), false))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if can_project {
+                            this.action(ThreadAction::AskMakeProject, w, cx);
+                        }
+                    })),
             );
         }
         if in_thread && !split {
@@ -455,26 +487,47 @@ impl AgentSurface {
         }
         let can_root = state.connected();
         let can_project = state.connected() && !state.mode_locked();
+        let why_not = if !state.connected() {
+            "Lever is out of reach"
+        } else {
+            "Not while a turn is working"
+        };
         let item = move |id: &'static str, glyph: &'static str, label: &'static str, enabled: bool| {
             div()
                 .id(id)
                 .relative()
                 .w_full()
-                .h(px(32.))
+                .min_h(px(32.))
                 .px(px(10.))
+                .py(px(6.))
                 .rounded(px(style::RADIUS_S))
                 .flex()
                 .items_center()
                 .gap(px(10.))
                 .text_size(px(style::UI))
-                .text_color(rgb(p.text))
+                .text_color(rgb(if enabled { p.text } else { p.muted }))
                 .when(enabled, |row| {
                     row.cursor_pointer()
                         .hover(move |s| s.bg(rgb(style::popover_row_focus(p))))
                 })
-                .when(!enabled, |row| row.opacity(0.45))
                 .child(div().flex_none().child(icon(glyph, p.muted, 15.)))
-                .child(label)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(label)
+                        .when(!enabled, |col| {
+                            col.child(
+                                div()
+                                    .text_size(px(style::META))
+                                    .line_height(px(15.))
+                                    .text_color(rgb(p.muted))
+                                    .child(why_not),
+                            )
+                        }),
+                )
         };
         let mut menu = div()
             .id("agent-thread-menu")
