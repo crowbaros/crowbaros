@@ -435,3 +435,26 @@ fn a_message_that_fits_is_one_frame_and_parts_past_the_limit_are_refused() {
         Err(FrameError::TooLong { limit: 100, .. })
     ));
 }
+
+#[test]
+fn a_frame_of_the_part_mark_alone_is_no_part_and_ends_the_message() {
+    let mark_alone = [0, 0, 0, 1, PART_MARK];
+    let mut decoder = FrameDecoder::new(64);
+    decoder.push(&mark_alone.repeat(3));
+    for _ in 0..3 {
+        assert_eq!(decoder.next_frame().unwrap(), Some(vec![PART_MARK]));
+    }
+    assert!(decoder.is_empty());
+    assert_eq!(
+        read_frame_bytes(&mut mark_alone.as_slice(), 64).unwrap(),
+        vec![PART_MARK]
+    );
+
+    let encoded = try_encode_frame_parts(&json!({"text": "x".repeat(10)}), 1).unwrap();
+    let mut decoder = FrameDecoder::new(64);
+    decoder.push(&encoded);
+    assert!(
+        decoder.next_frame().unwrap().is_some(),
+        "a limit below two still makes parts"
+    );
+}

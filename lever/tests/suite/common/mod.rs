@@ -499,15 +499,19 @@ pub(crate) fn read_frame_up_to(stream: &mut UnixStream, limit: usize) -> io::Res
 }
 
 /// Reads one message from Lever as it sent it, with the frames of a message
-/// sent in parts joined. No frame is longer than `limit`, nor than the 4 MiB
-/// Lever sends at most.
+/// sent in parts joined. No message is longer than `limit`, and no frame
+/// longer than the 4 MiB Lever sends at most.
 pub(crate) fn read_sequenced_up_to(stream: &mut UnixStream, limit: usize) -> io::Result<Value> {
     let mut body = Vec::new();
     loop {
         let mut header = [0u8; 4];
         stream.read_exact(&mut header)?;
         let len = u32::from_be_bytes(header) as usize;
-        assert!(len <= limit, "unexpectedly large frame: {len}");
+        assert!(
+            body.len() + len <= limit,
+            "unexpectedly large message: {}",
+            body.len() + len
+        );
         assert!(len <= SENT_MAX_FRAME, "a frame longer than Lever sends: {len}");
         let start = body.len();
         body.resize(start + len, 0);
@@ -663,8 +667,9 @@ pub(crate) fn resume(peer: &mut UnixStream, thread: &str) -> Value {
     read_until(peer, |frame| frame.get("reply").is_some())
 }
 
-/// The whole of one text of a turn, read with `read-text` a slice at a time.
-/// `name` names the text as a `cut` entry does.
+/// The whole of one text of a turn, read with `read-text` a slice at a time
+/// by a client that takes messages up to 4 MiB. `name` names the text as a
+/// `cut` entry does.
 pub(crate) fn read_whole_text(peer: &mut UnixStream, thread: &str, turn: u64, name: &Value) -> String {
     let mut text = String::new();
     loop {
@@ -674,7 +679,12 @@ pub(crate) fn read_whole_text(peer: &mut UnixStream, thread: &str, turn: u64, na
         request["turn"] = json!(turn);
         request["offset"] = json!(text.len());
         write_frame(peer, &request).unwrap();
-        let reply = read_until(peer, |frame| frame.get("reply").is_some());
+        let reply = loop {
+            let frame = read_sequenced_up_to(peer, SENT_MAX_FRAME).unwrap();
+            if frame.get("reply").is_some() {
+                break frame;
+            }
+        };
         assert_eq!(reply["reply"], "text", "{reply}");
         assert_eq!(reply["offset"], text.len(), "{reply}");
         let slice = reply["slice"].as_str().unwrap();

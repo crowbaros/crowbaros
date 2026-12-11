@@ -254,13 +254,15 @@ fn read_text(value: &Value) -> Decoded<ClientRequest> {
     if !named {
         return refused("Expected the act, subagent, or index that names the text.");
     }
+    let names_act = matches!(text, TurnText::Act | TurnText::SubagentAct);
+    let names_subagent = matches!(text, TurnText::SubagentMessage | TurnText::SubagentAct);
     Ok(ClientRequest::ReadText {
         thread,
         turn,
         text,
-        act: name("act"),
-        subagent: name("subagent"),
-        index,
+        act: name("act").filter(|_| names_act),
+        subagent: name("subagent").filter(|_| names_subagent),
+        index: index.filter(|_| text == TurnText::SubagentMessage),
         offset,
     })
 }

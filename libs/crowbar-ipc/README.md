@@ -43,8 +43,13 @@ both, [the layers](../../docs/architecture.md)).
   I/O. `version_frame` is the one builder of the frame that states a version,
   `{"version": n}`, which each end of a channel writes first:
   `states_version` reads its payload back, and `state_version` is the
-  blocking handshake. (`compositor/src/frames.rs` stays independent and
-  zero-`serde`.)
+  blocking handshake. A message longer than a sender's frames goes in parts
+  (`try_encode_frame_parts`): each part is a frame of `PART_MARK` (`0x1e`)
+  and at least one byte more, and the next frame that is no part ends the
+  message. `FrameDecoder`, `read_frame_bytes`, and `FramedStream` join the
+  parts on every socket, and their limit is the length of the whole message.
+  No JSON text holds `0x1e`, so a frame of JSON is never taken for a part.
+  (`compositor/src/frames.rs` stays independent and zero-`serde`.)
 - **`line`**: Bounded newline-delimited JSON request/reply exchange over Unix
   stream sockets (`line_exchange_with_timeouts`, `line_exchange_stream`, `write_json_line`,
   `read_bounded_line`, `read_buffered_bounded_bytes`), with best-effort zeroing of serialized request buffers

@@ -399,7 +399,7 @@ impl Peer {
     /// Returns whether the peer is still to take them; `false` for a peer
     /// that did not fall behind.
     pub fn part(&mut self, last: &EventFrame, seq: u64) -> bool {
-        if !self.fell_behind || self.parting || self.broke_protocol {
+        if !self.will_part() {
             return false;
         }
         self.parting = true;
@@ -417,6 +417,12 @@ impl Peer {
         self.write_buf.shrink_to_fit();
         self.reader = FrameDecoder::new(SURFACE_MAX_FRAME);
         self.on_writable()
+    }
+
+    /// Whether [`Peer::part`] would part this peer: it fell behind, and is
+    /// neither parting already nor closed for what it sent.
+    pub fn will_part(&self) -> bool {
+        self.fell_behind && !self.parting && !self.broke_protocol
     }
 
     /// Gives up on a parting peer that has not taken why it was closed, to
@@ -620,7 +626,7 @@ impl Peer {
                 break;
             };
             let length = u32::from_be_bytes(header);
-            in_parts = length > 0 && self.write_buf.get(next + 4) == Some(&frames::PART_MARK);
+            in_parts = length > 1 && self.write_buf.get(next + 4) == Some(&frames::PART_MARK);
             next += 4 + length as usize;
         }
         self.frame_end = self.taken + next as u64;

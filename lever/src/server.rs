@@ -150,7 +150,32 @@ fn accept_pending(
     }
 }
 
-fn deliver_replies(replies: &[PeerReply], peers: &mut [Peer], keep: &[bool], log: &mut Log) {
+/// Delivers a batch: its replies, then its events, then the replies to the
+/// `resume` requests that waited on a thread's history, each read again
+/// once the events are out. A peer subscribes as its `resume` reply comes,
+/// so it is not sent the events that reply already holds.
+fn deliver(
+    replies: &[PeerReply],
+    broadcasts: &[Broadcast],
+    peers: &mut [Peer],
+    keep: &[bool],
+    log: &mut Log,
+    service: &Service,
+) {
+    let (resumes, others): (Vec<&PeerReply>, Vec<&PeerReply>) =
+        replies.iter().partition(|reply| Service::is_held_resume(reply));
+    deliver_replies(others, peers, keep, log);
+    deliver_broadcasts(broadcasts, peers, keep, log, service);
+    let again: Vec<PeerReply> = resumes.into_iter().map(|reply| service.resume_again(reply)).collect();
+    deliver_replies(&again, peers, keep, log);
+}
+
+fn deliver_replies<'a>(
+    replies: impl IntoIterator<Item = &'a PeerReply>,
+    peers: &mut [Peer],
+    keep: &[bool],
+    log: &mut Log,
+) {
     for reply in replies {
         for (idx, peer) in peers.iter_mut().enumerate() {
             if !keep[idx] || peer.id() != reply.peer_id {
@@ -616,8 +641,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
         }
         let woke = service.frames_on_wake(log);
         let everyone = vec![true; peers.len()];
-        deliver_replies(&woke.replies, &mut peers, &everyone, log);
-        deliver_broadcasts(&woke.broadcasts, &mut peers, &everyone, log, &service);
+        deliver(&woke.replies, &woke.broadcasts, &mut peers, &everyone, log, &service);
 
         let now = Instant::now();
         let next_peer_deadline = peers
@@ -911,8 +935,7 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             effects.broadcasts.extend(got.broadcasts);
             effects.replies.extend(got.replies);
         }
-        deliver_replies(&effects.replies, &mut peers, &keep, log);
-        deliver_broadcasts(&effects.broadcasts, &mut peers, &keep, log, &service);
+        deliver(&effects.replies, &effects.broadcasts, &mut peers, &keep, log, &service);
         let mut broadcasts: Vec<Broadcast> = Vec::new();
 
         // Flush broadcasts after each peer so subsequent peers resuming a thread do not see duplicate turn events.
@@ -947,12 +970,11 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
                 broadcasts.extend(peer.finish_requests(&mut service, log));
                 service.on_peer_gone(peer.id());
                 peer.on_gone(log);
-                alive = peer.part(&closed_for_falling_behind(peer), service.next_event_seq());
+                alive = peer.will_part() && peer.part(&closed_for_falling_behind(peer), service.next_event_seq());
             }
             keep[idx] = alive;
             let extra_replies = service.take_reply_frames();
-            deliver_replies(&extra_replies, &mut peers, &keep, log);
-            deliver_broadcasts(&broadcasts, &mut peers, &keep, log, &service);
+            deliver(&extra_replies, &broadcasts, &mut peers, &keep, log, &service);
         }
 
         let mut iter = keep.into_iter();

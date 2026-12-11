@@ -502,6 +502,17 @@ fn external_sessions_appear_on_store_change_without_keeping_harness_running_and_
     assert!(renamed["threads"].as_array().unwrap().len() == 2);
 
     let record = resume(&mut peer, &term1_id);
+    write_frame(&mut peer, &json!({ "op": "status" })).unwrap();
+    loop {
+        let frame = read_frame(&mut peer).unwrap();
+        if frame.get("reply").is_some() {
+            break;
+        }
+        assert_ne!(
+            frame["event"], "thread-updated",
+            "an event after the imported record restates it: {frame}"
+        );
+    }
     let record_blob = serde_json::to_string(&record).unwrap();
     assert!(
         !record_blob.contains("ses_term_"),

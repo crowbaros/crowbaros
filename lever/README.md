@@ -1280,14 +1280,14 @@ immediately on `accept` with `SO_PEERCRED`:
   request and ignoring unsolicited pushes.
 
 Every message on both sockets is framed with a 4-byte unsigned big-endian
-length prefix followed by that many bytes of UTF-8 JSON. Frames longer than
-4 MiB are rejected as soon as their length header is read, and the connection
-is closed.
+length prefix followed by that many bytes of UTF-8 JSON. Lever takes messages
+of up to 24 MiB from a peer: a longer one is refused as soon as its length
+header is read, and the connection is closed.
 
 No frame Lever sends is longer than 4 MiB. A message longer than that goes in
 parts, one after another, each a frame no longer than 4 MiB whose first byte
-is `0x1e`; the frame after the last part, which does not begin with that byte,
-ends it. The message is the bytes of each part after its first byte, then that
+is `0x1e`, with at least one byte after it; the frame after the last part,
+which does not begin with that byte, ends it. The message is the bytes of each part after its first byte, then that
 last frame's. No JSON text holds `0x1e`, so a frame of JSON is never taken for
 a part. `crowbar_ipc::frames::FrameDecoder` joins the parts, and its limit is
 the length of the whole message.
@@ -1307,8 +1307,8 @@ or not a peer that watches it reads. A peer that lets more than 4 MiB of
 events wait, over and above the longest one still waiting, is closed, and
 Lever's log says why. One event longer than that still reaches a peer that
 reads, and a peer that is still taking a long reply is given that much more
-room. Lever then drops every frame it has not begun to send the peer, sends
-the rest of the frame it is partway through, and ends with a [`closed`](#events) event
+room. Lever then drops every message it has not begun to send the peer, sends
+the rest of the message it is partway through, and ends with a [`closed`](#events) event
 that says why. It carries out what the peer sent whole, reads nothing more
 from it, sends it nothing else, and closes the connection once the peer has
 taken them. A peer that has not taken them when its socket is at its limit of
@@ -1906,10 +1906,12 @@ newest turns first, and subscribes this connection to future events for that
 thread. The reply holds the thread and the newest part of its record: the
 newest turns whose JSON fits in 1 MiB, and at least one. It reaches back to
 the oldest turn that can still change (one that works, has a subagent that
-works, or holds a request, a Share card, or a message that waits), however
-long that makes it, so every turn older than the reply holds has ended and
-no event changes it. When older turns are left, the reply carries
-`"more":true`, and [`read-turns`](#read-turns) reads them.
+works or an act still open, or holds a request, a Share card, or a message
+that waits), however long that makes it, so every turn older than the reply
+holds has ended and no event changes it. A turn goes whole into a part, so a
+part can be longer than 1 MiB, and one that can still change is never cut.
+When older turns are left, the reply carries `"more":true`, and
+[`read-turns`](#read-turns) reads them.
 
 In a turn that cannot change, each text longer than 64 KiB is cut to its first
 64 KiB, on a character's boundary: the person's message, the answer, an act's
@@ -2218,7 +2220,8 @@ A request Lever cannot answer gets one of three outcomes:
 
 #### Events
 
-Pushed to every connection subscribed to `thread`:
+Pushed to every connection subscribed to `thread`. Each carries its `"seq"`,
+which the examples below leave out:
 
 - **`message`** — a turn began with the person's message:
 

@@ -18,8 +18,9 @@ pub const LARGE_MAX_FRAME: usize = 64 * 1024 * 1024;
 /// The first byte of a frame that holds one part of a longer message. The
 /// parts of a message follow one another, each a frame that starts with this
 /// byte, and the frame after the last of them, which does not, ends it: the
-/// message is the bytes of each part after this one, then that frame's. No
-/// JSON text holds this byte, so a frame of JSON is never taken for a part.
+/// message is the bytes of each part after this one, then that frame's. A
+/// part holds at least one byte more; a frame of this byte alone is no part.
+/// No JSON text holds this byte, so a frame of JSON is never taken for a part.
 pub const PART_MARK: u8 = 0x1e;
 
 /// Error returned when a peer advertises a frame longer than the limit.
@@ -145,13 +146,14 @@ pub fn encode_frame<T: Serialize + ?Sized>(message: &T) -> Vec<u8> {
 /// [`read_frame_bytes`] join, as [`PART_MARK`] says.
 pub fn try_encode_frame_parts<T: Serialize + ?Sized>(message: &T, frame_limit: usize) -> Result<Vec<u8>, FrameError> {
     let body = serde_json::to_vec(message)?;
-    let part_len = frame_limit.saturating_sub(1).max(1);
-    if body.len() <= frame_limit.max(1) {
+    let frame_limit = frame_limit.max(2);
+    let part_len = frame_limit - 1;
+    if body.len() <= frame_limit {
         return encode_bytes(&body);
     }
     let mut out = Vec::with_capacity(body.len() + 5 * (body.len() / part_len + 1));
     let mut rest = body.as_slice();
-    while rest.len() > frame_limit.max(1) {
+    while rest.len() > frame_limit {
         let (part, after) = rest.split_at(part_len);
         let len = u32::try_from(part.len() + 1).map_err(|_| FrameError::TooLong {
             len: part.len() + 1,
@@ -191,7 +193,7 @@ pub fn read_frame_bytes(stream: &mut impl Read, max_bytes: usize) -> Result<Vec<
         let start = joined.len();
         joined.resize(total, 0);
         stream.read_exact(&mut joined[start..])?;
-        if joined.get(start) != Some(&PART_MARK) {
+        if len < 2 || joined.get(start) != Some(&PART_MARK) {
             return Ok(joined);
         }
         joined.remove(start);
@@ -255,7 +257,7 @@ impl FrameDecoder {
     }
 
     pub fn pending_len(&self) -> usize {
-        self.waiting.len()
+        self.waiting.len() + self.joined.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -294,7 +296,7 @@ impl FrameDecoder {
                 return Ok(None);
             }
             let payload = &self.waiting[4..4 + len];
-            if payload.first() == Some(&PART_MARK) {
+            if len > 1 && payload.first() == Some(&PART_MARK) {
                 self.joined.extend_from_slice(&payload[1..]);
                 self.waiting.drain(..4 + len);
                 continue;

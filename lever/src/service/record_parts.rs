@@ -2,30 +2,85 @@
 //! a budget of bytes, and each long text of a turn that has ended cut short,
 //! to be read in slices.
 
-use crowbar_protocol::lever::{CutText, RequestState, SubagentState, TurnState, TurnText, TurnWire};
+use super::wire::turn_wire;
+use crate::store::TurnRecord;
+use crowbar_protocol::lever::{
+    ActState, CutText, QueuedState, RequestState, SubagentState, TurnState, TurnText, TurnWire,
+};
 
 /// The bytes of turns a part holds, unless one turn alone, or the turns that
 /// can still change, are longer.
 pub(super) const PART_BYTES: usize = 1024 * 1024;
 /// A text of a turn that has ended is cut to this many bytes in a part.
 pub(super) const CUT_BYTES: usize = 64 * 1024;
+/// How many turns `read-turns` reads from the store at once, newest first,
+/// until its part is full.
+pub(super) const TURNS_READ_AT_ONCE: u64 = 64;
 /// The most bytes of a text one `read-text` reply holds.
 pub(super) const SLICE_BYTES: usize = 1024 * 1024;
 
 /// Whether anything of a turn can still change: it works, a subagent of it
-/// works, or it holds a request, a Share card, or a message that waits.
-pub(super) fn can_change(turn: &TurnWire) -> bool {
+/// works, an act of it is still open, or it holds a request, a Share card,
+/// or a message that waits.
+pub(super) fn can_change(turn: &TurnRecord) -> bool {
+    let open = |state: &ActState| matches!(state, ActState::Pending | ActState::Working);
     turn.state == TurnState::Working
-        || turn.subagents.iter().any(|sub| sub.state == SubagentState::Working)
+        || turn.acts.iter().any(|act| open(&act.state))
+        || turn
+            .subagents
+            .iter()
+            .any(|sub| sub.state == SubagentState::Working || sub.acts.iter().any(|act| open(&act.state)))
         || turn
             .requests
             .iter()
             .any(|request| request.state == RequestState::Waiting)
         || !turn.share_requests.is_empty()
-        || turn
-            .queued
-            .iter()
-            .any(|queued| queued.state == crowbar_protocol::lever::QueuedState::Queued)
+        || turn.queued.iter().any(|queued| queued.state == QueuedState::Queued)
+}
+
+/// A part of a thread's record as it is taken, newest turn first: the
+/// turns whose JSON fits in its budget, and at least one, and every turn from
+/// `keep_from` on, however long.
+pub(super) struct Part {
+    budget: usize,
+    keep_from: Option<u64>,
+    bytes: usize,
+    newest_first: Vec<TurnWire>,
+}
+
+impl Part {
+    pub(super) fn new(budget: usize, keep_from: Option<u64>) -> Self {
+        Self {
+            budget,
+            keep_from,
+            bytes: 1,
+            newest_first: Vec::new(),
+        }
+    }
+
+    /// Takes the next older turn, with its long texts cut when it cannot
+    /// change. `false` when the part is full and leaves it out.
+    pub(super) fn take(&mut self, turn: &TurnRecord) -> bool {
+        let kept = self.newest_first.is_empty() || self.keep_from.is_some_and(|from| turn.turn >= from);
+        let mut wire = turn_wire(turn);
+        if !can_change(turn) {
+            cut_texts(&mut wire);
+        }
+        let len = serde_json::to_vec(&wire).map_or(0, |encoded| encoded.len()) + 1;
+        if !kept && self.bytes.saturating_add(len) > self.budget {
+            return false;
+        }
+        self.bytes = self.bytes.saturating_add(len);
+        self.newest_first.push(wire);
+        true
+    }
+
+    /// The turns taken, oldest first.
+    pub(super) fn into_turns(self) -> Vec<TurnWire> {
+        let mut turns = self.newest_first;
+        turns.reverse();
+        turns
+    }
 }
 
 /// Cuts each text of `turn` longer than [`CUT_BYTES`], and names it in the
@@ -85,34 +140,6 @@ fn cut_text(text: &mut String) -> Option<usize> {
     Some(whole)
 }
 
-/// Where the part of `turns` that ends before `end` begins: the newest turns
-/// whose bytes, as sent, fit in `budget`, and at least one. The `newest` part,
-/// which ends at the thread's newest turn, reaches back to the oldest turn
-/// that can still change. The turns a part holds that cannot change have
-/// their long texts cut.
-pub(super) fn take_part(turns: &mut [TurnWire], end: usize, budget: usize, newest: bool) -> usize {
-    let changing_from = if newest {
-        turns.iter().position(can_change).unwrap_or(end)
-    } else {
-        end
-    };
-    let mut start = end;
-    let mut bytes = 0usize;
-    while start > 0 {
-        let turn = &mut turns[start - 1];
-        if !can_change(turn) {
-            cut_texts(turn);
-        }
-        let len = serde_json::to_vec(&*turn).map_or(0, |encoded| encoded.len());
-        if start < end && start <= changing_from && bytes.saturating_add(len) > budget {
-            break;
-        }
-        bytes = bytes.saturating_add(len);
-        start -= 1;
-    }
-    start
-}
-
 /// The slice of `text` from `offset`, at most [`SLICE_BYTES`] long and ending
 /// on a character's boundary, or `None` when `offset` is past its end or
 /// within a character.
@@ -128,87 +155,119 @@ pub(super) fn slice_from(text: &str, offset: u64) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_protocol::lever::{ActWire, SubagentMessage, SubagentWire};
+    use crate::store::{ActRecord, SubagentMessageRecord, SubagentRecord};
 
-    fn turn(number: u64, answer: &str, state: TurnState) -> TurnWire {
-        serde_json::from_value(serde_json::json!({
-            "turn": number,
-            "message": format!("message {number}"),
-            "answer": answer,
-            "state": state,
-        }))
-        .unwrap()
+    fn turn(number: u64, answer: &str, state: TurnState) -> TurnRecord {
+        TurnRecord {
+            turn: number,
+            message: format!("message {number}"),
+            context: None,
+            shares: Vec::new(),
+            images: Vec::new(),
+            documents: Vec::new(),
+            answer: answer.to_string(),
+            state,
+            error: None,
+            mode: None,
+            origin: None,
+            started: 0,
+            ended: None,
+            acts: Vec::new(),
+            requests: Vec::new(),
+            share_requests: Vec::new(),
+            notes: Vec::new(),
+            subagents: Vec::new(),
+            steered: Vec::new(),
+            queued: Vec::new(),
+        }
     }
 
-    fn sent_len(turn: &TurnWire) -> usize {
-        serde_json::to_vec(turn).unwrap().len()
+    fn act(id: &str, state: ActState, detail: &str) -> ActRecord {
+        ActRecord {
+            id: id.into(),
+            kind: "command".into(),
+            title: "Run".into(),
+            state,
+            detail: Some(detail.into()),
+            at: None,
+        }
     }
 
-    #[test]
-    fn a_part_holds_the_newest_turns_that_fit_and_at_least_one() {
-        let mut turns: Vec<_> = (1..=10).map(|n| turn(n, &"a".repeat(1000), TurnState::Done)).collect();
-        let one = sent_len(&turns[0]);
-        let start = take_part(&mut turns, 10, one * 3 + 10, true);
-        assert_eq!(start, 7);
-        let start = take_part(&mut turns, 7, one * 3 + 10, false);
-        assert_eq!(start, 4);
-        assert_eq!(
-            take_part(&mut turns, 4, 1, false),
-            3,
-            "one turn when even one is too long"
-        );
-        assert_eq!(take_part(&mut turns, 0, 1, false), 0);
-    }
-
-    #[test]
-    fn the_newest_part_reaches_back_to_the_oldest_turn_that_can_still_change() {
-        let mut turns: Vec<_> = (1..=10).map(|n| turn(n, "done", TurnState::Done)).collect();
-        turns[2].subagents.push(SubagentWire {
+    fn subagent(state: SubagentState, text: &str) -> SubagentRecord {
+        SubagentRecord {
             id: "sub-1".into(),
             title: "Look".into(),
-            state: SubagentState::Working,
+            state,
             error: None,
-            started: None,
+            started: 0,
             ended: None,
-            messages: Vec::new(),
+            messages: vec![SubagentMessageRecord {
+                role: "answer".into(),
+                text: text.into(),
+            }],
             acts: Vec::new(),
-        });
-        assert_eq!(take_part(&mut turns, 10, 1, true), 2);
+        }
+    }
+
+    fn numbers(part: Part) -> Vec<u64> {
+        part.into_turns().iter().map(|turn| turn.turn).collect()
+    }
+
+    fn taken(turns: &[TurnRecord], budget: usize, keep_from: Option<u64>) -> Vec<u64> {
+        let mut part = Part::new(budget, keep_from);
+        for turn in turns.iter().rev() {
+            if !part.take(turn) {
+                break;
+            }
+        }
+        numbers(part)
+    }
+
+    #[test]
+    fn a_part_holds_the_newest_turns_whose_json_fits_and_at_least_one() {
+        let turns: Vec<_> = (1..=10).map(|n| turn(n, &"a".repeat(1000), TurnState::Done)).collect();
+        let three: Vec<TurnWire> = turns[7..].iter().map(turn_wire).collect();
+        let fits = serde_json::to_vec(&three).unwrap().len();
+        assert_eq!(taken(&turns, fits, None), [8, 9, 10]);
         assert_eq!(
-            take_part(&mut turns, 2, 1, false),
-            1,
-            "an older part ends where it is asked to"
+            taken(&turns, fits - 1, None),
+            [9, 10],
+            "the array's brackets and commas count"
         );
+        assert_eq!(taken(&turns[..4], 1, None), [4], "one turn when even one is too long");
+    }
+
+    #[test]
+    fn a_part_keeps_every_turn_from_the_one_it_must_reach() {
+        let turns: Vec<_> = (1..=10).map(|n| turn(n, "done", TurnState::Done)).collect();
+        assert_eq!(taken(&turns, 1, Some(3)), (3..=10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_turn_with_a_working_subagent_or_an_open_act_can_change() {
+        let mut working_sub = turn(1, "done", TurnState::Done);
+        working_sub.subagents.push(subagent(SubagentState::Working, "on it"));
+        let mut open_act = turn(2, "done", TurnState::Done);
+        open_act.acts.push(act("act-1", ActState::Working, "running"));
+        let mut closed = turn(3, "done", TurnState::Done);
+        closed.acts.push(act("act-2", ActState::Done, "ran"));
+        assert!(can_change(&working_sub));
+        assert!(can_change(&open_act));
+        assert!(!can_change(&closed));
+        assert!(can_change(&turn(4, "", TurnState::Working)));
     }
 
     #[test]
     fn texts_of_a_turn_that_ended_are_cut_and_named_and_one_that_works_is_whole() {
         let long = "é".repeat(CUT_BYTES);
         let mut ended = turn(1, &long, TurnState::Done);
-        ended.acts.push(ActWire {
-            id: "act-1".into(),
-            kind: "command".into(),
-            title: "Run".into(),
-            state: crowbar_protocol::lever::ActState::Done,
-            detail: Some(long.clone()),
-            at: None,
-        });
-        ended.subagents.push(SubagentWire {
-            id: "sub-1".into(),
-            title: "Look".into(),
-            state: SubagentState::Done,
-            error: None,
-            started: None,
-            ended: None,
-            messages: vec![SubagentMessage {
-                role: "answer".into(),
-                text: long.clone(),
-            }],
-            acts: Vec::new(),
-        });
-        let mut working = turn(2, &long, TurnState::Working);
-        let mut turns = vec![ended, working.clone()];
-        assert_eq!(take_part(&mut turns, 2, usize::MAX, true), 0);
+        ended.acts.push(act("act-1", ActState::Done, &long));
+        ended.subagents.push(subagent(SubagentState::Done, &long));
+        let working = turn(2, &long, TurnState::Working);
+        let mut part = Part::new(usize::MAX, None);
+        assert!(part.take(&working));
+        assert!(part.take(&ended));
+        let turns = part.into_turns();
 
         let cut = &turns[0];
         assert!(cut.answer.len() <= CUT_BYTES && long.starts_with(&cut.answer));
@@ -218,8 +277,7 @@ mod tests {
         assert_eq!(cut.cut[1].act.as_deref(), Some("act-1"));
         assert_eq!(cut.cut[2].subagent.as_deref(), Some("sub-1"));
         assert_eq!(cut.cut[2].index, Some(0));
-        working.cut = Vec::new();
-        assert_eq!(turns[1], working);
+        assert_eq!(turns[1], turn_wire(&working));
     }
 
     #[test]

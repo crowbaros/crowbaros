@@ -1929,18 +1929,23 @@ fn resident_kib(pid: u32) -> usize {
 
 #[test]
 fn many_requests_for_a_long_record_from_a_peer_that_reads_nothing_are_answered_as_it_reads() {
-    const PIECE: usize = 64 * 1024;
-    const PIECES: usize = 24;
+    const PIECE: usize = 60 * 1024;
+    const TURNS: u64 = 24;
     const REQUESTS: usize = 64;
     let dir = TempDir::new();
-    let steps: Vec<Value> = (0..PIECES)
-        .map(|_| json!({ "kind": "text", "text": "x".repeat(PIECE) }))
-        .collect();
-    let script = write_script(&dir.0, &json!({ "turns": [{ "steps": steps }] }));
+    let script = write_script(
+        &dir.0,
+        &json!({ "turns": [{ "match": "Say", "steps": [{ "kind": "text", "text": "x".repeat(PIECE) }] }] }),
+    );
     let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
     let mut first = handshake(&lever.person);
-    let (thread, turn) = send(&mut first, None, "Say a great deal");
-    assert_eq!(turn_events(&mut first, &thread, turn).last().unwrap()["event"], "done");
+    let mut thread: Option<String> = None;
+    for _ in 0..TURNS {
+        let (id, turn) = send(&mut first, thread.as_deref(), "Say a great deal");
+        assert_eq!(turn_events(&mut first, &id, turn).last().unwrap()["event"], "done");
+        thread = Some(id);
+    }
+    let thread = thread.unwrap();
     drop(first);
 
     let mut peer = handshake(&lever.person);
@@ -1955,7 +1960,8 @@ fn many_requests_for_a_long_record_from_a_peer_that_reads_nothing_are_answered_a
     for n in 0..REQUESTS {
         let reply = read_frame(&mut peer).unwrap_or_else(|err| panic!("reply {n} was lost: {err}"));
         assert_eq!(reply["reply"], "resumed", "reply {n}");
-        assert_eq!(reply["turns"][0]["cut"][0]["bytes"], PIECE * PIECES, "reply {n}");
+        let length = serde_json::to_vec(&reply).unwrap().len();
+        assert!(length > 900 * 1024, "reply {n} is {length} bytes");
     }
     assert_closed_without_reply(peer);
 
@@ -2655,6 +2661,45 @@ fn a_record_longer_than_a_clients_largest_frame_is_read_whole_in_parts_newest_fi
         whole_bytes += message.len() + answer.len();
     }
     assert!(whole_bytes > 3 * DEFAULT_MAX_FRAME, "the record is {whole_bytes} bytes");
+
+    let mut ask = |request: Value| {
+        write_frame(&mut reader, &request).unwrap();
+        loop {
+            let frame = read_sequenced_up_to(&mut reader, DEFAULT_MAX_FRAME).unwrap();
+            if frame.get("reply").is_some() {
+                break frame;
+            }
+        }
+    };
+    let none_older = ask(json!({ "op": "read-turns", "thread": thread, "before": 1 }));
+    assert_eq!(none_older["turns"], json!([]), "{none_older}");
+    assert_eq!(none_older.get("more"), None, "{none_older}");
+    for (request, code) in [
+        (
+            json!({ "op": "read-turns", "thread": "t-000000000000", "before": 3 }),
+            "no-thread",
+        ),
+        (
+            json!({ "op": "read-text", "thread": "t-000000000000", "turn": 1, "text": "answer" }),
+            "no-thread",
+        ),
+        (
+            json!({ "op": "read-text", "thread": thread, "turn": TURNS + 1, "text": "answer" }),
+            "invalid-request",
+        ),
+        (
+            json!({ "op": "read-text", "thread": thread, "turn": 1, "text": "act", "act": "act-none" }),
+            "invalid-request",
+        ),
+        (
+            json!({ "op": "read-text", "thread": thread, "turn": 1, "text": "answer", "offset": SHORT + 1 }),
+            "invalid-request",
+        ),
+    ] {
+        let refused = ask(request.clone());
+        assert_eq!(refused["reply"], "error", "{request} gave {refused}");
+        assert_eq!(refused["code"], code, "{request} gave {refused}");
+    }
 
     let resumed_seq = resumed["seq"].as_u64().unwrap();
     let (_, turn) = send(&mut handshake(&lever.person), Some(&thread), "Short again");

@@ -2,7 +2,7 @@
 //! decomposed turn-initiation flow.
 
 use super::decode::SendRequest;
-use super::record_parts::{PART_BYTES, slice_from, take_part};
+use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
 use super::shares::AttachedSharePayload;
 use super::turns::{PendingMoveCommit, TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
@@ -19,7 +19,7 @@ use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
     ErrorCode, Event as WireEvent, HarnessInstanceConfig, QueuedState, Reply as WireReply, SendShare, SubagentState,
-    TextName, TextSliceWire, ThreadSummary, TurnState, TurnWire, TurnsWire,
+    TextName, TextSliceWire, ThreadSummary, TurnState, TurnsWire,
 };
 use std::collections::HashSet;
 
@@ -679,7 +679,7 @@ impl Service {
     }
 
     pub(super) fn resume_from_store(&self, thread_id: &str) -> RequestOutcome {
-        match self.thread_as_it_stands(thread_id) {
+        match self.thread_as_it_stands(thread_id, 0, u64::MAX) {
             Ok(Some(record)) => {
                 let name = self
                     .resolve_thread_harness_name(record.harness_instance.as_deref(), record.harness_name.as_deref());
@@ -693,7 +693,14 @@ impl Service {
                         &record.mode,
                     ))
                 });
-                let part = self.record_part(&record, None);
+                let keep_from = record.turns.iter().find(|turn| can_change(turn)).map(|turn| turn.turn);
+                let mut part = Part::new(PART_BYTES, keep_from);
+                let more = !record.turns.iter().rev().all(|turn| part.take(turn));
+                let part = RecordPart {
+                    turns: part.into_turns(),
+                    seq: self.event_seq(),
+                    more,
+                };
                 RequestOutcome {
                     reply: Some(resumed_reply(&record, name, pending_move, part)),
                     subscribe: Some(thread_id.to_string()),
@@ -708,25 +715,51 @@ impl Service {
     /// The turns of a thread older than `before` that the next part of its
     /// record holds.
     pub(super) fn handle_read_turns(&self, thread_id: &str, before: u64) -> RequestOutcome {
-        match self.thread_as_it_stands(thread_id) {
-            Ok(Some(record)) => {
-                let part = self.record_part(&record, Some(before));
-                RequestOutcome {
-                    reply: Some(
-                        WireReply::Turns(TurnsWire {
-                            thread: thread_id.to_string(),
-                            turns: part.turns,
-                            seq: part.seq,
-                            more: part.more,
-                        })
-                        .into(),
-                    ),
-                    subscribe: None,
-                    broadcasts: Vec::new(),
-                }
+        let seq = self.event_seq();
+        let mut part = Part::new(PART_BYTES, None);
+        let mut more = false;
+        let mut last = before.saturating_sub(1);
+        while before > 0 && !more {
+            let first = last.saturating_sub(TURNS_READ_AT_ONCE - 1);
+            let record = match self.thread_as_it_stands(thread_id, first, last) {
+                Ok(Some(record)) => record,
+                Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
+                Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+            };
+            more = !record.turns.iter().rev().all(|turn| part.take(turn));
+            if first == 0 || record.turns.is_empty() {
+                break;
             }
-            Ok(None) => error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
-            Err(err) => error_outcome(ErrorCode::StorageError, &err),
+            last = first - 1;
+        }
+        if before == 0
+            && let Err(outcome) = self.thread_exists(thread_id)
+        {
+            return outcome;
+        }
+        RequestOutcome {
+            reply: Some(
+                WireReply::Turns(TurnsWire {
+                    thread: thread_id.to_string(),
+                    turns: part.into_turns(),
+                    seq,
+                    more,
+                })
+                .into(),
+            ),
+            subscribe: None,
+            broadcasts: Vec::new(),
+        }
+    }
+
+    fn thread_exists(&self, thread_id: &str) -> Result<(), RequestOutcome> {
+        match self.recorded().meta(thread_id) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(error_outcome(
+                ErrorCode::NoThread,
+                &format!("There is no thread {thread_id}."),
+            )),
+            Err(err) => Err(error_outcome(ErrorCode::StorageError, &err)),
         }
     }
 
@@ -738,7 +771,7 @@ impl Service {
         name: TextName<'_>,
         offset: u64,
     ) -> RequestOutcome {
-        let record = match self.thread_as_it_stands(thread_id) {
+        let record = match self.thread_as_it_stands(thread_id, turn, turn) {
             Ok(Some(record)) => record,
             Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
@@ -781,8 +814,8 @@ impl Service {
 
     /// A thread's record with what works and waits now: whether it works,
     /// and the Share cards that wait on its turns.
-    fn thread_as_it_stands(&self, thread_id: &str) -> Result<Option<ThreadRecord>, String> {
-        let Some(mut record) = self.recorded().thread(thread_id)? else {
+    fn thread_as_it_stands(&self, thread_id: &str, first: u64, last: u64) -> Result<Option<ThreadRecord>, String> {
+        let Some(mut record) = self.recorded().thread_turns(thread_id, first, last)? else {
             return Ok(None);
         };
         record.working = record.turns.last().is_some_and(|turn| turn.state == TurnState::Working)
@@ -803,25 +836,6 @@ impl Service {
             }
         }
         Ok(Some(record))
-    }
-
-    /// The part of `record` that ends before turn `before`, or at its newest
-    /// turn, read now.
-    fn record_part(&self, record: &ThreadRecord, before: Option<u64>) -> RecordPart {
-        let mut turns: Vec<TurnWire> = record
-            .turns
-            .iter()
-            .filter(|t| before.is_none_or(|before| t.turn < before))
-            .map(turn_wire)
-            .collect();
-        let end = turns.len();
-        let start = take_part(&mut turns, end, PART_BYTES, before.is_none());
-        turns.drain(..start);
-        RecordPart {
-            turns,
-            seq: self.event_seq(),
-            more: start > 0,
-        }
     }
 
     fn plan_send_target(
