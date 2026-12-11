@@ -36,6 +36,12 @@ pub(crate) struct Redraws {
     due: Vec<u64>,
     frames_drawn: u64,
     draw_passes: u64,
+    /// Per-output `FrameWait` timer holding callbacks after a `Drawn::Nothing`
+    /// draw, at most one live timer per output.
+    nothing_timers: HashMap<u64, TimerId>,
+    /// Outputs whose `Drawn::Nothing` `FrameWait` expired in this turn while
+    /// another draw was already queued for the same turn.
+    nothing_due: HashSet<u64>,
     /// Per-workspace off-screen redraw pacing state (independent of physical
     /// displays so hidden workspaces progress without tying to one output).
     offscreen: HashMap<u32, OffscreenRedraw>,
@@ -83,6 +89,43 @@ impl Redraws {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn draw_passes(&self) -> u64 {
         self.draw_passes
+    }
+
+    /// The `FrameWait` timer holding callbacks after a `Drawn::Nothing` draw
+    /// on `output`, if any.
+    pub(crate) fn nothing_timer(&self, output: u64) -> Option<TimerId> {
+        self.nothing_timers.get(&output).copied()
+    }
+
+    /// Records the active `FrameWait` timer for a `Drawn::Nothing` draw on
+    /// `output`.
+    pub(crate) fn set_nothing_timer(&mut self, output: u64, timer: TimerId) {
+        self.nothing_timers.insert(output, timer);
+    }
+
+    /// Removes and returns the `Drawn::Nothing` `FrameWait` timer for
+    /// `output`, if any.
+    pub(crate) fn take_nothing_timer(&mut self, output: u64) -> Option<TimerId> {
+        self.nothing_timers.remove(&output)
+    }
+
+    /// Records that `output`'s `Drawn::Nothing` wait expired while a draw was
+    /// already queued for this turn.
+    pub(crate) fn mark_nothing_due(&mut self, output: u64) {
+        self.nothing_due.insert(output);
+    }
+
+    /// Takes back whether `output`'s `Drawn::Nothing` wait expired earlier in
+    /// this turn.
+    pub(crate) fn take_nothing_due(&mut self, output: u64) -> bool {
+        self.nothing_due.remove(&output)
+    }
+
+    /// Drops `Drawn::Nothing` timer state for `output` and returns any timer
+    /// handle for the caller to cancel.
+    pub(crate) fn forget_output(&mut self, output: u64) -> Option<TimerId> {
+        self.nothing_due.remove(&output);
+        self.nothing_timers.remove(&output)
     }
 
     /// Queues an off-screen frame pass for a workspace, or notes that

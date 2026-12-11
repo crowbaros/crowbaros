@@ -192,6 +192,172 @@ fn vblank_backend_cursor_motion_is_cursor_only_flip_and_unchanged_commit_does_no
 }
 
 #[test]
+fn damaged_commit_after_unchanged_commit_presents_within_one_refresh() {
+    let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::from_millis(1));
+    let mut client = compositor.app();
+    let mut other = compositor.app();
+    let presentation = client.bind(wp_presentation::NAME, 2).unwrap();
+    let window = client
+        .open_toplevel("real", "test.real", (480, 320), 0xff20_4080)
+        .unwrap();
+    let other_window = other
+        .open_toplevel("unchanged", "test.unchanged", (200, 120), 0xff40_4040)
+        .unwrap();
+    let buf_a = client.shm_buffer((480, 320), 0xff80_4020).unwrap();
+    let buf_b = client.shm_buffer((480, 320), 0xff20_8040).unwrap();
+
+    let (_, last_vblank_ns, _, _, _) = commit_and_wait_presented(&mut client, presentation, &window, &buf_a);
+    let _ = other.wait_for_events(Duration::from_millis(20));
+    let other_frames_before = other.frames_done;
+
+    sleep_until_monotonic(last_vblank_ns + 2 * PERIOD_60HZ_NS + 2_000_000);
+    other.commit_unchanged(other_window.surface).unwrap();
+    other.roundtrip().unwrap();
+    std::thread::sleep(Duration::from_millis(2));
+
+    let (commit_ns, presented_ns, _, _, flags) = commit_and_wait_presented(&mut client, presentation, &window, &buf_b);
+    let latency_ns = presented_ns.saturating_sub(commit_ns);
+    assert_eq!(flags, EXPECTED_FLIP_FLAGS);
+    assert!(
+        latency_ns < PERIOD_60HZ_NS,
+        "damaged commit 2 ms after unchanged commit took {latency_ns} ns (limit {PERIOD_60HZ_NS} ns)"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while other.frames_done <= other_frames_before {
+        assert!(
+            Instant::now() < deadline,
+            "other client frame callback was never answered"
+        );
+        other.wait_for_events(Duration::from_millis(50)).unwrap();
+    }
+}
+
+#[test]
+fn repeated_unchanged_commits_share_one_frame_wait_and_answer_without_drawing() {
+    let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::from_millis(1));
+    let mut first = compositor.app();
+    let mut second = compositor.app();
+    let first_window = first
+        .open_toplevel("first", "test.first", (200, 120), 0xff20_4080)
+        .unwrap();
+    let second_window = second
+        .open_toplevel("second", "test.second", (200, 120), 0xff40_4040)
+        .unwrap();
+    let (frames_before, _) = compositor.wait_until_still();
+    let _ = first.wait_for_events(Duration::from_millis(1));
+    let _ = second.wait_for_events(Duration::from_millis(1));
+    let first_before = first.frames_done;
+    let second_before = second.frames_done;
+
+    let started = Instant::now();
+    first.commit_unchanged(first_window.surface).unwrap();
+    first.roundtrip().unwrap();
+    assert_eq!(
+        first.frames_done, first_before,
+        "unchanged commit must wait for FrameWait instead of answering immediately"
+    );
+
+    let mut second_commits = 0u32;
+    let starve_deadline = Instant::now() + Duration::from_secs(1);
+    while first.frames_done == first_before {
+        assert!(
+            Instant::now() < starve_deadline,
+            "repeated unchanged commits must not push FrameWait out and starve earlier callbacks"
+        );
+        second.commit_unchanged(second_window.surface).unwrap();
+        second.roundtrip().unwrap();
+        second_commits += 1;
+        let _ = first.wait_for_events(Duration::from_millis(4));
+    }
+    let answered_in = started.elapsed();
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while second.frames_done < second_before + second_commits {
+        assert!(Instant::now() < deadline, "second client callbacks were never answered");
+        second.wait_for_events(Duration::from_millis(20)).unwrap();
+    }
+
+    assert!(
+        answered_in >= Duration::from_millis(10),
+        "unchanged commits should wait for FrameWait rather than answer at once: {answered_in:?}"
+    );
+    let (frames_after, _) = compositor.wait_until_still();
+    assert_eq!(frames_after, frames_before);
+}
+
+#[test]
+fn unchanged_commit_presentation_feedback_waits_and_presents_without_drawing() {
+    let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::from_millis(1));
+    let mut client = compositor.app();
+    let presentation = client.bind(wp_presentation::NAME, 2).unwrap();
+    let window = client
+        .open_toplevel("still-fb", "test.still-fb", (200, 120), 0xff20_4080)
+        .unwrap();
+    let (frames_before, _) = compositor.wait_until_still();
+    let _ = client.wait_for_events(Duration::from_millis(1));
+    let frames_done_before = client.frames_done;
+
+    let fb = client.new_id(wp_presentation_feedback::NAME);
+    client
+        .queue(
+            presentation,
+            wp_presentation::Request::Feedback {
+                surface: ObjectId(window.surface),
+                callback: fb,
+            },
+        )
+        .unwrap();
+    let commit_ns = monotonic_ns();
+    client.commit_unchanged(window.surface).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let (presented_ns, seq, flags) = 'done: loop {
+        while let Some(event) = client.events.pop_front() {
+            if event.object == fb.0 && event.name == "presented" {
+                let [
+                    Arg::Uint(sec_hi),
+                    Arg::Uint(sec_lo),
+                    Arg::Uint(tv_nsec),
+                    Arg::Uint(_refresh),
+                    Arg::Uint(seq_hi),
+                    Arg::Uint(seq_lo),
+                    Arg::Uint(flags),
+                ] = event.args.as_slice()
+                else {
+                    panic!("unexpected presented args: {:?}", event.args);
+                };
+                let secs = (u64::from(*sec_hi) << 32) | u64::from(*sec_lo);
+                let presented_ns = secs.saturating_mul(1_000_000_000).saturating_add(u64::from(*tv_nsec));
+                let seq = (u64::from(*seq_hi) << 32) | u64::from(*seq_lo);
+                break 'done (presented_ns, seq, *flags);
+            }
+            if event.object == fb.0 && event.name == "discarded" {
+                panic!("unchanged commit feedback was unexpectedly discarded");
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for unchanged presentation"
+        );
+        client.wait_for_events(Duration::from_millis(20)).unwrap();
+    };
+
+    while client.frames_done <= frames_done_before {
+        assert!(Instant::now() < deadline, "frame callback was never answered");
+        client.wait_for_events(Duration::from_millis(20)).unwrap();
+    }
+    assert_eq!(flags, 0);
+    assert_eq!(seq, 0);
+    assert!(
+        presented_ns.saturating_sub(commit_ns) >= PERIOD_60HZ_NS / 2,
+        "unchanged presentation should wait for FrameWait, not answer immediately"
+    );
+    let (frames_after, _) = compositor.wait_until_still();
+    assert_eq!(frames_after, frames_before);
+}
+
+#[test]
 fn vblank_backend_draw_finishing_after_missed_blank_completes_on_next_blank() {
     let compositor = start_vblank(REFRESH_60HZ_MHZ, Duration::from_millis(20));
     let mut client = compositor.app();

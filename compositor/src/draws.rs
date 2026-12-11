@@ -1,11 +1,14 @@
 //! The draws that are due, run once a turn, and the wait after each.
 //!
-//! After a draw the output waits for one frame time before it draws again:
-//! for the display to show the frame, or, when nothing went to the display,
-//! for a timer of the same length. A client that commits every time it is
-//! told a frame was drawn is therefore held to the display's rate, whether or
-//! not its commits change anything. The timer runs once and is not set again
-//! until the next change. This is the baseline's design, kept as it was.
+//! After a draw that sends a frame to the display, the output waits for one
+//! frame time before it draws again: for the display to show the frame, or,
+//! on a backend without page flips, for a timer of the same length. When a
+//! draw finds nothing to show, the output returns to `Idle` at once so a real
+//! change is not held back, while a single per-output `FrameWait` timer holds
+//! any due frame callbacks and presentation feedback until one frame time
+//! passes or a real draw answers them first. A client that commits unchanged
+//! on every frame callback is therefore still held to the display's rate, and
+//! a still desktop wakes on no timer.
 
 use std::time::{Duration, Instant};
 
@@ -53,10 +56,31 @@ impl State {
             crate::timing::record_draw(draw_start);
         }
         self.redraws.pass_ran();
-        if drawn != Drawn::Nothing {
-            self.redraws.frame_drawn();
-            crate::log::debug!("frame drawn on output {number}, {} in all", self.redraws.frames_drawn());
-            self.report();
+        if drawn == Drawn::Nothing {
+            let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
+                return;
+            };
+            output.redraw = Redraw::Idle;
+            let draw = output.draws;
+            let frame = Duration::from_secs_f64(1_000.0 / f64::from(output.refresh.max(1_000)));
+            if self.redraws.take_nothing_due(number) {
+                self.answer_nothing_callbacks(number);
+            } else if !self
+                .redraws
+                .nothing_timer(number)
+                .is_some_and(|id| self.timer_is_set(id))
+                && self.output_has_pending_callbacks(number)
+            {
+                let timer = self.set_timer(Instant::now() + frame, TimerKey::FrameWait(number, draw));
+                self.redraws.set_nothing_timer(number, timer);
+            }
+            return;
+        }
+        self.redraws.frame_drawn();
+        crate::log::debug!("frame drawn on output {number}, {} in all", self.redraws.frames_drawn());
+        self.report();
+        if let Some(timer) = self.redraws.forget_output(number) {
+            self.cancel_timer(timer);
         }
         let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
             return;
@@ -79,15 +103,21 @@ impl State {
         }
         let shown = self.send_frames(number);
         self.wait_for_presentation(number, &shown);
-        if drawn != Drawn::Nothing {
-            self.note_first_draws(number, &shown);
-        }
+        self.note_first_draws(number, &shown);
         if drawn != Drawn::Flip {
             // No display will say when the frame was shown, either.
             self.present(number, crate::presentation::Shown::now());
         }
         if drawn == Drawn::Sent {
             self.ask_frame_presented(number);
+        }
+    }
+
+    /// Cancels and drops any `Drawn::Nothing` frame-wait timer held for
+    /// `number`, as when the output goes away.
+    pub(crate) fn clear_output_redraw(&mut self, number: u64) {
+        if let Some(timer) = self.redraws.forget_output(number) {
+            self.cancel_timer(timer);
         }
     }
 
@@ -127,7 +157,7 @@ impl State {
     }
 
     /// The wait after a draw is over. Draws again if something changed
-    /// meanwhile.
+    /// meanwhile, or answers callbacks held after a draw that changed nothing.
     pub(crate) fn wait_over(&mut self, number: u64, timer_of_draw: Option<u64>) {
         let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
             return;
@@ -140,19 +170,39 @@ impl State {
                 // Defer redraw to end of turn so we do not draw re-entrantly while backend events run.
                 output.redraw = Redraw::Queued;
                 self.redraws.queue(number);
+                return;
             }
-            Redraw::Waiting { again: false } => output.redraw = Redraw::Idle,
+            Redraw::Waiting { again: false } => {
+                output.redraw = Redraw::Idle;
+                return;
+            }
             Redraw::Idle | Redraw::Queued => {}
+        }
+        let redraw = output.redraw;
+        let expired = timer_of_draw.is_some()
+            && self
+                .redraws
+                .nothing_timer(number)
+                .is_some_and(|id| !self.timer_is_set(id));
+        if !expired {
+            return;
+        }
+        self.redraws.take_nothing_timer(number);
+        match redraw {
+            Redraw::Idle => self.answer_nothing_callbacks(number),
+            Redraw::Queued => self.redraws.mark_nothing_due(number),
+            Redraw::Waiting { .. } => {}
         }
     }
 
-    /// Tells the clients shown on an output that a frame was drawn, so each
-    /// may draw its next. A window on several outputs hears from the first.
-    /// Hidden-workspace windows are never driven by a physical output's draws;
-    /// active ones progress through [`State::run_due_offscreen_draws`].
-    fn send_frames(&mut self, number: u64) -> Vec<SurfaceId> {
-        let time = self.start_time.elapsed().as_millis() as u32;
-        let shown: Vec<SurfaceId> = self
+    fn answer_nothing_callbacks(&mut self, number: u64) {
+        let shown = self.send_frames(number);
+        self.wait_for_presentation(number, &shown);
+        self.present(number, crate::presentation::Shown::now());
+    }
+
+    fn shown_surfaces(&self, number: u64) -> Vec<SurfaceId> {
+        let roots: Vec<SurfaceId> = self
             .window_stack()
             .iter()
             .filter(|window| self.workspace_on_output(number) == window.workspace && !window.minimized)
@@ -160,7 +210,6 @@ impl State {
             .chain(self.layer_surfaces())
             .filter(|surface| self.surface(*surface).and_then(|s| s.entered.first()) == Some(&number))
             .collect();
-        let mut every = Vec::new();
         let pointer_here = self
             .outputs()
             .iter()
@@ -173,19 +222,37 @@ impl State {
         let cursor = self.cursor_surface().filter(|_| pointer_here);
         let icon = self.drag_icon().filter(|_| pointer_here);
         let agent_icons = self.agent_drag_icons_on_output(number);
-        for root in shown.into_iter().chain(cursor).chain(icon).chain(agent_icons) {
-            for surface in self.surfaces_of_window(root) {
-                every.push(surface);
-                let Some(state) = self.find_surface_mut(surface) else {
-                    continue;
-                };
-                let callbacks = std::mem::take(&mut state.current.frames);
-                let client = state.client;
-                if let Some(client) = self.client_mut(client) {
-                    for callback in callbacks {
-                        client.send(callback, wl_callback::Event::Done { callback_data: time });
-                        client.destroy(callback);
-                    }
+        let mut every = Vec::new();
+        for root in roots.into_iter().chain(cursor).chain(icon).chain(agent_icons) {
+            every.extend(self.surfaces_of_window(root));
+        }
+        every
+    }
+
+    fn output_has_pending_callbacks(&self, number: u64) -> bool {
+        self.shown_surfaces(number).into_iter().any(|surface| {
+            self.surface(surface)
+                .is_some_and(|s| !s.current.frames.is_empty() || !s.current.presentation.is_empty())
+        })
+    }
+
+    /// Tells the clients shown on an output that a frame was drawn, so each
+    /// may draw its next. A window on several outputs hears from the first.
+    /// Hidden-workspace windows are never driven by a physical output's draws;
+    /// active ones progress through [`State::run_due_offscreen_draws`].
+    fn send_frames(&mut self, number: u64) -> Vec<SurfaceId> {
+        let time = self.start_time.elapsed().as_millis() as u32;
+        let every = self.shown_surfaces(number);
+        for &surface in &every {
+            let Some(state) = self.find_surface_mut(surface) else {
+                continue;
+            };
+            let callbacks = std::mem::take(&mut state.current.frames);
+            let client = state.client;
+            if let Some(client) = self.client_mut(client) {
+                for callback in callbacks {
+                    client.send(callback, wl_callback::Event::Done { callback_data: time });
+                    client.destroy(callback);
                 }
             }
         }
