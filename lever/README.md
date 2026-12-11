@@ -1303,7 +1303,7 @@ has not stated its version 10 seconds after it connects
 (`--version-deadline-ms`, default `10000`) is closed. After that, a peer is
 closed when 30 seconds pass (`--stall-deadline-ms`, default `30000`) while it
 is partway through a frame it sent, or while it takes nothing of the replies
-Lever keeps for it at the mark, or of what is left to send a peer Lever is
+and events Lever keeps for it at the mark, or of what is left to send a peer Lever is
 closing. Each close is one line in Lever's log that says why. A peer that has
 stated its version and owes Lever nothing has no deadline, however long it is
 quiet: the shell holds its connection that way on a still desktop. These
