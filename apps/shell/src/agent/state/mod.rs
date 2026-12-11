@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Core Agent state machine updated by Lever surface events.
 
-use crowbar_protocol::lever::HarnessInstanceStatus;
+use crowbar_protocol::lever::{HarnessInstanceStatus, InstanceState};
 use serde::Serialize;
 mod events;
 mod models;
@@ -13,10 +13,165 @@ mod snapshot_tests;
 mod test_support;
 
 use super::types::{
-    CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, RequestView, ResumedThread,
-    StatusInfo, Subagent, ThreadSummary, Turn, TurnState, WaitWire, request_view, share_request_view,
+    CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, PendingMoveWire, RequestView,
+    ResumedThread, StatusInfo, Subagent, ThreadMoveWire, ThreadSummary, Turn, TurnState, WaitWire, request_view,
+    share_request_view,
 };
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance};
+
+/// Why the active thread's or composer's target harness instance cannot send right now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum InstanceUnusable {
+    NoInstanceOn,
+    Off { name: String },
+    Removed { name: String },
+    NotInstalled { name: String },
+    NotSignedIn { name: String },
+    Locked { name: String },
+    UnsupportedVersion { name: String },
+}
+
+impl InstanceUnusable {
+    /// Whether the person can resolve this state in Lever Settings.
+    pub(crate) fn fixable_in_settings(&self) -> bool {
+        !matches!(self, Self::Removed { .. })
+    }
+
+    /// Short status word shown in parentheses on the muted composer chip.
+    pub(crate) fn badge_tag(&self) -> &'static str {
+        match self {
+            Self::NoInstanceOn => "No harness",
+            Self::Off { .. } => "Off",
+            Self::Removed { .. } => "Removed",
+            Self::NotInstalled { .. } => "Not installed",
+            Self::NotSignedIn { .. } => "Not signed in",
+            Self::Locked { .. } => "Locked",
+            Self::UnsupportedVersion { .. } => "Unsupported",
+        }
+    }
+
+    /// Label shown on the muted composer harness chip.
+    pub(crate) fn chip_label(&self) -> String {
+        match self {
+            Self::NoInstanceOn => "No harness".into(),
+            Self::Off { name }
+            | Self::Removed { name }
+            | Self::NotInstalled { name }
+            | Self::NotSignedIn { name }
+            | Self::Locked { name }
+            | Self::UnsupportedVersion { name } => format!("{name} ({})", self.badge_tag()),
+        }
+    }
+
+    /// Short reason shown in the composer input placeholder.
+    pub(crate) fn placeholder(&self, has_other_enabled: bool) -> String {
+        match self {
+            Self::NoInstanceOn => "No harness is on — open Lever Settings".into(),
+            Self::Off { name } => format!("{name} is off — pick another harness below to continue"),
+            Self::Removed { name } => format!("{name} was removed — pick another harness below to continue"),
+            Self::NotInstalled { name } if has_other_enabled => {
+                format!("{name} is not installed — pick another harness or open Lever Settings")
+            }
+            Self::NotInstalled { name } => format!("{name} is not installed — open Lever Settings"),
+            Self::NotSignedIn { name } if has_other_enabled => {
+                format!("{name} is not signed in — pick another harness or open Lever Settings")
+            }
+            Self::NotSignedIn { name } => format!("{name} is not signed in — open Lever Settings"),
+            Self::Locked { name } if has_other_enabled => {
+                format!("{name} is locked — unlock keyring or pick another harness")
+            }
+            Self::Locked { name } => format!("{name} is locked — unlock keyring or open Lever Settings"),
+            Self::UnsupportedVersion { name } if has_other_enabled => {
+                format!("{name} has an unsupported version — pick another harness or open Lever Settings")
+            }
+            Self::UnsupportedVersion { name } => format!("{name} has an unsupported version — open Lever Settings"),
+        }
+    }
+}
+
+fn serialize_efforts<S: serde::Serializer>(
+    efforts: &std::collections::BTreeMap<(Option<String>, String), Vec<EffortInfo>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = serializer.serialize_map(Some(efforts.len()))?;
+    for ((instance, model), levels) in efforts {
+        match instance {
+            Some(inst) => map.serialize_entry(&format!("{inst}:{model}"), levels)?,
+            None => map.serialize_entry(model, levels)?,
+        }
+    }
+    map.end()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct InstanceCatalog {
+    items: Vec<HarnessInstanceStatus>,
+    known: bool,
+}
+
+impl InstanceCatalog {
+    fn known(&self) -> bool {
+        self.known
+    }
+
+    fn reset(&mut self) {
+        self.items.clear();
+        self.known = false;
+    }
+
+    fn update(&mut self, items: Vec<HarnessInstanceStatus>) {
+        self.items = items;
+        self.known = true;
+    }
+
+    fn as_slice(&self) -> &[HarnessInstanceStatus] {
+        &self.items
+    }
+}
+
+impl std::ops::Deref for InstanceCatalog {
+    type Target = [HarnessInstanceStatus];
+
+    fn deref(&self) -> &Self::Target {
+        &self.items
+    }
+}
+
+impl std::ops::DerefMut for InstanceCatalog {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.items
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+struct ThreadInstanceState {
+    #[serde(default, rename = "thread_instance", skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    #[serde(default, rename = "session_instance", skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_move: Option<PendingMoveWire>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    moves: Vec<ThreadMoveWire>,
+}
+
+impl ThreadInstanceState {
+    fn as_deref(&self) -> Option<&str> {
+        self.target.as_deref()
+    }
+
+    fn set_target(&mut self, target: Option<String>) {
+        self.target = target;
+    }
+
+    fn clear(&mut self) {
+        self.target = None;
+        self.session = None;
+        self.pending_move = None;
+        self.moves.clear();
+    }
+}
 
 /// The shell's held state for the Agent drawer and mark.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -32,9 +187,9 @@ pub(crate) struct AgentState {
     lever_version: Option<String>,
     harness_started: bool,
     harnesses: Vec<String>,
-    /// Active thread's harness instance ID and display name, as Lever records them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    thread_instance: Option<String>,
+    /// Active thread's target/session harness instance and move history, as Lever records them.
+    #[serde(flatten)]
+    thread_instance: ThreadInstanceState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thread_harness_name: Option<String>,
     /// Configured starting choices for new threads, from Lever.
@@ -49,7 +204,7 @@ pub(crate) struct AgentState {
     enabled_instance_ids: Vec<String>,
     /// Full harness instances from Lever's last `instances` snapshot/event.
     #[serde(skip)]
-    instances: Vec<HarnessInstanceStatus>,
+    instances: InstanceCatalog,
     /// Per-instance Model/mode offers cached for the multi-instance picker.
     #[serde(skip)]
     instance_offers: std::collections::BTreeMap<String, Offer>,
@@ -131,8 +286,9 @@ pub(crate) struct AgentState {
     /// (on disconnect, reconnect, error, or free-models toggle).
     #[serde(skip)]
     catalog_epoch: u64,
-    /// The effort levels of each Model Lever has said them for.
-    efforts: std::collections::BTreeMap<String, Vec<EffortInfo>>,
+    /// The effort levels of each Model Lever has said them for, keyed by `(instance, model)`.
+    #[serde(serialize_with = "serialize_efforts")]
+    efforts: std::collections::BTreeMap<(Option<String>, String), Vec<EffortInfo>>,
     /// The harness's commands, and those of the drawer's thread once Lever
     /// has said them.
     commands: Vec<CommandInfo>,
@@ -187,7 +343,11 @@ pub(crate) struct AgentState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SettingPick {
     /// Ask Lever to set it on the thread.
-    SetThread { thread: String, value: String },
+    SetThread {
+        thread: String,
+        instance: Option<String>,
+        value: String,
+    },
     /// Held for the drawer's new thread, and sent with its first message.
     Pending,
     /// The thread works, or the drawer cannot reach Lever; nothing changes.
@@ -348,15 +508,150 @@ impl AgentState {
         }
     }
 
+    /// Why the active thread's or new thread's target harness instance cannot send right now.
+    pub(crate) fn instance_unusable(&self) -> Option<InstanceUnusable> {
+        if !self.connected {
+            return None;
+        }
+        if self.no_harness {
+            return Some(InstanceUnusable::NoInstanceOn);
+        }
+        let target_id = self.active_instance()?;
+        if let Some(inst) = self.instances.iter().find(|i| i.config.id == target_id) {
+            let name = inst.config.name.clone();
+            if !inst.config.enabled || inst.state == InstanceState::Off {
+                return Some(InstanceUnusable::Off { name });
+            }
+            return match inst.state {
+                InstanceState::Off => Some(InstanceUnusable::Off { name }),
+                InstanceState::NotInstalled => Some(InstanceUnusable::NotInstalled { name }),
+                InstanceState::NotSignedIn => {
+                    let free_hosted = inst.config.kind.supports_free_hosted_models() && inst.config.free_hosted_models;
+                    let has_offer_models = self.offer_models(target_id).is_some_and(|m| !m.is_empty());
+                    (!free_hosted && !has_offer_models).then_some(InstanceUnusable::NotSignedIn { name })
+                }
+                InstanceState::Locked => Some(InstanceUnusable::Locked { name }),
+                InstanceState::UnsupportedVersion => Some(InstanceUnusable::UnsupportedVersion { name }),
+                InstanceState::SignedIn | InstanceState::Ready => None,
+            };
+        }
+        if self.thread.is_some() && self.instances.known() {
+            let name = self
+                .thread_harness_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(target_id)
+                .to_string();
+            return Some(InstanceUnusable::Removed { name });
+        }
+        None
+    }
+
+    /// Whether at least one enabled harness instance other than the active target exists.
+    pub(crate) fn has_other_enabled_instance(&self) -> bool {
+        let active = self.active_instance();
+        self.instances
+            .iter()
+            .any(|i| i.config.enabled && Some(i.config.id.as_str()) != active)
+    }
+
+    /// Whether the active target instance is enabled (or instances are not yet known).
+    pub(crate) fn active_instance_enabled(&self) -> bool {
+        if !self.instances.known() {
+            return true;
+        }
+        let Some(active) = self.active_instance() else {
+            return !self.no_harness;
+        };
+        self.instances
+            .iter()
+            .any(|i| i.config.id == active && i.config.enabled && i.state != InstanceState::Off)
+    }
+
+    /// Whether moving the active thread to `target_instance` would tighten the
+    /// thread's mode to `ask-first`, based on `target_instance`'s cached offer.
+    pub(crate) fn move_tightens_mode(&self, target_instance: &str) -> bool {
+        let effective_mode = self
+            .thread_instance
+            .pending_move
+            .as_ref()
+            .and_then(|pm| pm.pre_pending_mode.as_deref())
+            .or(self.mode.as_deref());
+        let Some(mode) = effective_mode else {
+            return false;
+        };
+        if mode == "ask-first" {
+            return false;
+        }
+        self.instance_offer_lacks_mode(target_instance, mode)
+    }
+
+    pub(super) fn set_session_instance(&mut self, session_instance: String) -> bool {
+        if self.thread_instance.session.as_deref() == Some(session_instance.as_str()) {
+            return false;
+        }
+        self.thread_instance.session = Some(session_instance);
+        true
+    }
+
+    pub(super) fn apply_pending_move_update(&mut self, next_pending: Option<PendingMoveWire>) -> bool {
+        if self.thread_instance.pending_move == next_pending {
+            return false;
+        }
+        self.thread_instance.pending_move = next_pending;
+        true
+    }
+
+    pub(super) fn apply_thread_moved(&mut self, moved: ThreadMoveWire) -> bool {
+        let mut changed = false;
+        if !moved.failed {
+            if self
+                .thread_instance
+                .pending_move
+                .as_ref()
+                .is_some_and(|p| p.to_instance == moved.to_instance)
+            {
+                self.thread_instance.pending_move = None;
+                changed = true;
+            }
+            if self.thread_instance.session.as_deref() != Some(moved.to_instance.as_str()) {
+                self.thread_instance.session = Some(moved.to_instance.clone());
+                changed = true;
+            }
+        }
+        if let Some(existing) = self.thread_instance.moves.iter_mut().find(|m| m.turn == moved.turn) {
+            if *existing != moved {
+                *existing = moved;
+                changed = true;
+            }
+        } else {
+            self.thread_instance.moves.push(moved);
+            self.thread_instance.moves.sort_by_key(|m| m.turn);
+            changed = true;
+        }
+        changed
+    }
+
     /// Whether the message box sends now. While a turn works, Lever takes
     /// the message into it where the harness can, and otherwise has it wait.
     pub(crate) fn can_send(&self) -> bool {
-        self.connected && !self.sending && !self.loading && !self.no_harness && !self.needs_model_choice()
+        self.connected
+            && !self.sending
+            && !self.loading
+            && !self.no_harness
+            && !self.needs_model_choice()
+            && self.instance_unusable().is_none()
     }
 
     /// Lever has probed Models, supports Model selection, and offers none.
     pub(crate) fn no_models_available(&self) -> bool {
-        self.connected && !self.no_harness && self.offer_known && !self.offer_unsupported && self.models.is_empty()
+        self.connected
+            && !self.no_harness
+            && self.instance_unusable().is_none()
+            && self.offer_known
+            && !self.offer_unsupported
+            && self.models.is_empty()
     }
 
     pub(crate) fn current_turn(&self) -> Option<u64> {
@@ -519,7 +814,12 @@ impl AgentState {
         let prev_active = self.active_instance().map(str::to_string);
         self.thread = Some(resumed.thread);
         self.cwd = (!resumed.cwd.is_empty()).then_some(resumed.cwd);
-        self.thread_instance = resumed.instance;
+        self.thread_instance = ThreadInstanceState {
+            target: resumed.instance,
+            session: resumed.session_instance,
+            pending_move: resumed.pending_move,
+            moves: resumed.moves,
+        };
         self.thread_harness_name = resumed.harness_name;
         self.reset_catalog_for_instance_switch(prev_active);
         self.model = resumed.model;
@@ -565,7 +865,7 @@ impl AgentState {
         self.thread = None;
         self.title = None;
         self.cwd = None;
-        self.thread_instance = None;
+        self.thread_instance.clear();
         self.thread_harness_name = None;
         self.model = None;
         self.effort = None;
@@ -682,12 +982,28 @@ impl AgentState {
         &self.harnesses
     }
 
+    pub(crate) fn thread_instance(&self) -> Option<&str> {
+        self.thread_instance.as_deref()
+    }
+
+    pub(crate) fn session_instance(&self) -> Option<&str> {
+        self.thread_instance.session.as_deref()
+    }
+
     pub(crate) fn thread_harness_name(&self) -> Option<&str> {
         self.thread_harness_name.as_deref()
     }
 
+    pub(crate) fn pending_move(&self) -> Option<&PendingMoveWire> {
+        self.thread_instance.pending_move.as_ref()
+    }
+
+    pub(crate) fn moves(&self) -> &[ThreadMoveWire] {
+        &self.thread_instance.moves
+    }
+
     pub(crate) fn instances(&self) -> &[HarnessInstanceStatus] {
-        &self.instances
+        self.instances.as_slice()
     }
 
     pub(crate) fn free_hosted_models(&self) -> bool {
@@ -699,7 +1015,7 @@ impl AgentState {
     }
 
     pub(crate) fn can_share(&self) -> bool {
-        self.connected && !self.no_harness && !self.needs_model_choice()
+        self.connected && !self.no_harness && !self.needs_model_choice() && self.instance_unusable().is_none()
     }
 
     pub(crate) fn missing_model(&self) -> Option<&str> {

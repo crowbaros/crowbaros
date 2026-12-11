@@ -231,10 +231,14 @@ pub(super) fn start_with_stream_clone(
                     documents,
                 },
                 AgentCommand::ReadAttachment { thread, id } => ClientRequest::ReadAttachment { thread, id },
-                AgentCommand::SetModel { thread, model } => ClientRequest::SetModel {
+                AgentCommand::SetModel {
                     thread,
                     model,
-                    instance: None,
+                    instance,
+                } => ClientRequest::SetModel {
+                    thread,
+                    model,
+                    instance,
                 },
                 AgentCommand::SetEffort { thread, effort } => ClientRequest::SetEffort { thread, effort },
                 AgentCommand::FetchEfforts { instance, model } => ClientRequest::Efforts { instance, model },
@@ -559,7 +563,7 @@ enum SkipResumeReason {
 }
 
 enum ResumeOutcome {
-    Resumed(ResumedThread),
+    Resumed(Box<ResumedThread>),
     NotFound,
     RecoverableError(String),
 }
@@ -579,7 +583,7 @@ enum BootstrapError {
 struct BootstrapResult {
     stream: UnixStream,
     status: StatusInfo,
-    resumed: Option<ResumedThread>,
+    resumed: Option<Box<ResumedThread>>,
     preserved_thread: Option<String>,
     resume_error: Option<String>,
 }
@@ -609,7 +613,7 @@ fn resume_thread_before(
         });
     }
     match read_bootstrap_reply(stream, deadline) {
-        Ok(Reply::Resumed(r)) => Ok(ResumeOutcome::Resumed(resumed_from_wire(r))),
+        Ok(Reply::Resumed(r)) => Ok(ResumeOutcome::Resumed(Box::new(resumed_from_wire(r)))),
         Ok(Reply::Error {
             code: ErrorCode::NoThread,
             thread: None,

@@ -569,6 +569,9 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
         effort: None,
         mode: None,
         working: false,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: Vec::new(),
     }));
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("draft one".into()));
@@ -587,6 +590,9 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
         effort: None,
         mode: None,
         working: true,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: vec![Turn {
             turn: 1,
             message: "run".into(),
@@ -661,6 +667,9 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
         effort: None,
         mode: None,
         working: false,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: Vec::new(),
     }));
 
@@ -793,6 +802,9 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
         effort: None,
         mode: None,
         working: false,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: Vec::new(),
     }));
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/new".into()));
@@ -823,6 +835,9 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
         effort: None,
         mode: None,
         working: false,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: Vec::new(),
     }));
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("in flight".into()));
@@ -986,7 +1001,7 @@ fn controller_scopes_catalog_fetches_to_active_thread_instance() {
     st.harness_ids = vec!["inst-a".into(), "inst-b".into()];
     let _ = ctrl.handle_event(AgentEvent::Connected {
         status: st,
-        resumed: Some(crate::agent::types::ResumedThread {
+        resumed: Some(Box::new(crate::agent::types::ResumedThread {
             thread: "t-b".into(),
             title: "Thread B".into(),
             cwd: "/tmp".into(),
@@ -996,8 +1011,11 @@ fn controller_scopes_catalog_fetches_to_active_thread_instance() {
             effort: None,
             mode: Some("ask-first".into()),
             working: false,
+            session_instance: None,
+            pending_move: None,
+            moves: Vec::new(),
             turns: Vec::new(),
-        }),
+        })),
         preserved_thread: None,
         resume_error: None,
     });
@@ -1308,6 +1326,9 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
         effort: None,
         mode: Some("ask-first".into()),
         working: true,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: vec![Turn {
             turn: 1,
             message: "read it".into(),
@@ -1900,6 +1921,9 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
         effort: None,
         mode: Some("ask-first".into()),
         working: true,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: vec![Turn {
             turn: 1,
             message: "look at Editor".into(),
@@ -2046,6 +2070,9 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
         effort: None,
         mode: Some("ask-first".into()),
         working: true,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: vec![Turn {
             turn: 1,
             message: "look at Calc".into(),
@@ -2329,6 +2356,9 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
         effort: None,
         mode: Some("ask-first".into()),
         working: false,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: vec![Turn {
             turn: 1,
             message: "check".into(),
@@ -3246,6 +3276,9 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
         cwd: "/home/crowbar".into(),
         instance: None,
         harness_name: None,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: vec![Turn {
             turn: 1,
             message: "open terminal".into(),
@@ -3465,6 +3498,9 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
         cwd: "/home/crowbar".into(),
         instance: None,
         harness_name: None,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: Vec::new(),
         model: None,
         effort: None,
@@ -3701,6 +3737,9 @@ fn the_threads_root_allowance_control_acts_on_the_thread_in_front() {
         effort: None,
         mode: None,
         working: false,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: Vec::new(),
     }));
     assert!(!ctrl.state().thread_has_root_allowance());
@@ -4712,6 +4751,9 @@ fn answering_structured_question_emits_answer_question_command() {
         effort: None,
         mode: None,
         working: true,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: vec![Turn {
             turn: 1,
             message: "choose".into(),
@@ -4810,6 +4852,9 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
         effort: None,
         mode: None,
         working: true,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: vec![Turn {
             turn: 1,
             message: "help".into(),
@@ -5011,6 +5056,9 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
         effort: None,
         mode: None,
         working: true,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: vec![Turn {
             turn: 1,
             message: "check".into(),
@@ -5233,6 +5281,9 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
             effort: None,
             mode: None,
             working: true,
+            session_instance: None,
+            pending_move: None,
+            moves: Vec::new(),
             turns: vec![Turn {
                 turn: 1,
                 message: "ask".into(),
@@ -5416,6 +5467,9 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
         effort: None,
         mode: None,
         working: true,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: vec![Turn {
             turn: 1,
             message: "go".into(),
@@ -5535,6 +5589,9 @@ fn controller_with_two_threads() -> AgentController {
         effort: None,
         mode: None,
         working: false,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: Vec::new(),
     }));
     ctrl
@@ -5690,6 +5747,9 @@ fn controller_with_a_draft_behind() -> AgentController {
         effort: None,
         mode: None,
         working: false,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: Vec::new(),
     }));
     assert_eq!(ctrl.draft_for("t-1"), Some("keep me"));
@@ -5862,6 +5922,9 @@ fn the_thread_the_drawer_shows_is_seen_once_and_one_marked_unread_stays_so_while
         effort: None,
         mode: None,
         working: false,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: Vec::new(),
     }));
     assert!(seen(&effects, "t-2"), "{effects:?}");
@@ -5912,6 +5975,9 @@ fn lever_is_told_again_that_a_thread_was_looked_at_after_a_lost_connection() {
         effort: None,
         mode: None,
         working: false,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: Vec::new(),
     }));
     assert!(seen(&effects), "{effects:?}");
@@ -6013,6 +6079,9 @@ fn a_thread_that_could_not_be_opened_is_not_looked_at() {
         effort: None,
         mode: None,
         working: false,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: Vec::new(),
     }));
     assert!(seen(&effects), "{effects:?}");
@@ -6090,6 +6159,9 @@ fn staged_quotes_compose_markdown_send_without_composer_text_and_survive_thread_
             effort: None,
             mode: None,
             working: false,
+            session_instance: None,
+            pending_move: None,
+            moves: Vec::new(),
             turns: Vec::new(),
         })
     };
@@ -6163,6 +6235,9 @@ fn unsent_new_threads_appear_as_draft_when_typed_vanish_when_empty_and_support_m
         effort: None,
         mode: None,
         working: false,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: Vec::new(),
     }));
     assert!(ctrl.render_snapshot().unsent_threads.is_empty());
@@ -6398,6 +6473,9 @@ fn new_and_open_draft_are_ignored_while_a_send_is_in_flight() {
         effort: None,
         mode: None,
         working: false,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: Vec::new(),
     }));
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("in flight".into()));
@@ -6552,6 +6630,9 @@ fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_send
         effort: None,
         mode: None,
         working: false,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: Vec::new(),
     }));
     assert_eq!(ctrl.default_global_quote_target().0, QuoteTarget::Thread("t-2".into()));
@@ -6819,6 +6900,9 @@ fn composer_attachments_persist_per_thread_and_unsent_draft_reconcile_on_send_an
         effort: None,
         mode: None,
         working: false,
+        session_instance: None,
+        pending_move: None,
+        moves: Vec::new(),
         turns: Vec::new(),
     }));
     let restored = ctrl.render_snapshot();
@@ -7120,4 +7204,134 @@ fn fulcrum_is_told_the_title_of_each_thread_whose_ask_waits_once_and_again_when_
         [("t-1".to_string(), String::new())],
         "a title gone is told as none"
     );
+}
+
+#[test]
+fn unusable_instance_skips_fetch_syncs_placeholder_blocks_send_and_allows_model_move() {
+    use super::types::ResumedThread;
+    use crowbar_protocol::lever::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+        InstancesSnapshot,
+    };
+
+    let make_inst =
+        |id: &str, kind: HarnessKind, name: &str, enabled: bool, state: InstanceState| HarnessInstanceStatus {
+            config: HarnessInstanceConfig {
+                id: id.into(),
+                kind,
+                name: name.into(),
+                accent: "#49D7E8".into(),
+                enabled,
+                program: id.into(),
+                config_dir: None,
+                args: Vec::new(),
+                env: Default::default(),
+                sensitive_env: Vec::new(),
+                free_hosted_models: id == "opencode",
+                models: InstanceModelsConfig::default(),
+                watch_paths: Vec::new(),
+            },
+            builtin: true,
+            installed: true,
+            state,
+            version: None,
+            signed_in_as: None,
+            state_detail: None,
+            sensitive_env_set: Vec::new(),
+            keyring_locked: false,
+        };
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-off".into())));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        thread: "t-off".into(),
+        title: "Work".into(),
+        cwd: "/tmp".into(),
+        instance: Some("claude-work".into()),
+        session_instance: Some("claude-work".into()),
+        harness_name: Some("Claude Work".into()),
+        model: Some("claude-opus-4-7".into()),
+        effort: None,
+        mode: Some("ask-first".into()),
+        working: false,
+        pending_move: None,
+        moves: Vec::new(),
+        turns: Vec::new(),
+    }));
+
+    let effects = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![
+            make_inst(
+                "opencode",
+                HarnessKind::OpenCode,
+                "OpenCode",
+                true,
+                InstanceState::SignedIn,
+            ),
+            make_inst(
+                "claude-work",
+                HarnessKind::ClaudeCode,
+                "Claude Work",
+                false,
+                InstanceState::Off,
+            ),
+        ],
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        titles: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }));
+    assert!(!has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::FetchModes { instance: Some(id), .. } if id == "claude-work"
+    )));
+    assert_eq!(
+        ctrl.composer_placeholder(),
+        "Claude Work is off — pick another harness below to continue"
+    );
+    assert!(effects.contains(&AgentEffect::SetComposerPlaceholder(
+        "Claude Work is off — pick another harness below to continue".into()
+    )));
+
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("hello".into()));
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+
+    let effects = ctrl.handle_intent(AgentIntent::DraftChanged("/model ".into()));
+    assert!(has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::FetchModes { instance: Some(id), .. } if id == "opencode"
+    )));
+
+    let mut oc_offer = sample_offer();
+    oc_offer.instance = Some("opencode".into());
+    let _ = ctrl.handle_event(AgentEvent::Offer(oc_offer));
+
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/model opencode:acme/large".into()));
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(has_command(&effects, |cmd| matches!(
+        cmd,
+        AgentCommand::SetModel {
+            thread,
+            instance: Some(inst),
+            model,
+        } if thread == "t-off" && inst == "opencode" && model == "acme/large"
+    )));
+    assert_eq!(ctrl.state().thread_instance(), Some("claude-work"));
+
+    let effects = ctrl.handle_event(AgentEvent::ModelSet {
+        thread: "t-off".into(),
+        instance: Some("opencode".into()),
+        harness_name: Some("OpenCode".into()),
+        model: "acme/large".into(),
+        mode: Some("ask-first".into()),
+    });
+    assert_eq!(ctrl.state().thread_instance(), Some("opencode"));
+    assert!(ctrl.state().can_send());
+    assert_eq!(ctrl.composer_placeholder(), "Ask the Agent. / for commands");
+    assert!(effects.contains(&AgentEffect::SetComposerPlaceholder(
+        "Ask the Agent. / for commands".into()
+    )));
 }

@@ -324,6 +324,10 @@ fn parses_every_lever_surface_message() {
             effort: None,
             cwd: None,
             thread: "t-1".into(),
+            instance: None,
+            session_instance: None,
+            harness_name: None,
+            pending_move: None,
             title: Some("Inspect workspace".into()),
             mode: None,
         })
@@ -447,6 +451,10 @@ fn turn_streaming_acts_notes_and_mark_transitions_behind_drawer() {
             effort: None,
             cwd: None,
             thread: "t-abc".into(),
+            instance: None,
+            session_instance: None,
+            harness_name: None,
+            pending_move: None,
             title: Some("Focus check".into()),
             mode: None,
         },
@@ -645,6 +653,9 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
             model: None,
             mode: None,
             working: false,
+            session_instance: None,
+            pending_move: None,
+            moves: Vec::new(),
             turns: Vec::new(),
         }),
         true,
@@ -1657,7 +1668,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
     state.apply(
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
-            resumed: Some(ResumedThread {
+            resumed: Some(Box::new(ResumedThread {
                 effort: None,
                 thread: "t-bg".into(),
                 title: "bg".into(),
@@ -1667,6 +1678,9 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                 model: None,
                 mode: None,
                 working: false,
+                session_instance: None,
+                pending_move: None,
+                moves: Vec::new(),
                 turns: vec![Turn {
                     started: None,
                     ended: None,
@@ -1689,7 +1703,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                     answer: "finished".into(),
                     state: TurnState::Done,
                 }],
-            }),
+            })),
             preserved_thread: None,
             resume_error: None,
         },
@@ -1840,7 +1854,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
     state.apply(
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
-            resumed: Some(ResumedThread {
+            resumed: Some(Box::new(ResumedThread {
                 effort: None,
                 thread: "t-1".into(),
                 title: "slow".into(),
@@ -1850,6 +1864,9 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                 model: None,
                 mode: None,
                 working: false,
+                session_instance: None,
+                pending_move: None,
+                moves: Vec::new(),
                 turns: vec![Turn {
                     started: None,
                     ended: None,
@@ -1872,7 +1889,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                     answer: "all done".into(),
                     state: TurnState::Done,
                 }],
-            }),
+            })),
             preserved_thread: None,
             resume_error: None,
         },
@@ -2097,6 +2114,10 @@ fn parses_requests_modes_and_activity() {
             effort: None,
             cwd: None,
             thread: "t-1".into(),
+            instance: None,
+            session_instance: None,
+            harness_name: None,
+            pending_move: None,
             title: None,
             mode: Some("plan".into())
         })
@@ -2348,7 +2369,7 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
     state.apply(
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
-            resumed: Some(ResumedThread {
+            resumed: Some(Box::new(ResumedThread {
                 effort: None,
                 thread: "t-1".into(),
                 title: "Waits".into(),
@@ -2358,6 +2379,9 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                 model: None,
                 mode: Some("ask-first".into()),
                 working: true,
+                session_instance: None,
+                pending_move: None,
+                moves: Vec::new(),
                 turns: vec![Turn {
                     started: None,
                     ended: None,
@@ -2380,7 +2404,7 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                     answer: String::new(),
                     state: TurnState::Working,
                 }],
-            }),
+            })),
             preserved_thread: None,
             resume_error: None,
         },
@@ -2583,6 +2607,10 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
             effort: None,
             cwd: None,
             thread: "t-1".into(),
+            instance: None,
+            session_instance: None,
+            harness_name: None,
+            pending_move: None,
             title: Some("Plan".into()),
             mode: None,
         },
@@ -2596,6 +2624,10 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
             effort: None,
             cwd: None,
             thread: "t-1".into(),
+            instance: None,
+            session_instance: None,
+            harness_name: None,
+            pending_move: None,
             title: None,
             mode: Some("plan".into()),
         },
@@ -2630,6 +2662,9 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
             model: None,
             mode: Some("ask-first".into()),
             working: false,
+            session_instance: None,
+            pending_move: None,
+            moves: Vec::new(),
             turns: Vec::new(),
         }),
         true,
@@ -3163,6 +3198,15 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
         ["opencode", "claude-code", "claude-work"]
     );
     assert!(state.picker_offers("claude-code"));
+    assert!(state.picker_offers("opencode"));
+    assert_eq!(
+        state
+            .picker_instance(Some("opencode"))
+            .map(|inst| inst.config.id.as_str()),
+        Some("opencode")
+    );
+    state.set_sending_for_test(true);
+    assert!(state.picker_offers("claude-code"));
     assert!(!state.picker_offers("opencode"));
     assert_eq!(
         state
@@ -3170,16 +3214,27 @@ fn the_picker_starts_with_the_harness_since_two_may_have_models_of_one_provider(
             .map(|inst| inst.config.id.as_str()),
         Some("claude-code")
     );
+    state.set_sending_for_test(false);
     state.set_instance_enabled_for_test(1, false);
     assert_eq!(
         ids(state.picker_instances()),
         ["opencode", "claude-code", "claude-work"]
+    );
+    assert_eq!(
+        state.picker_instance(None).map(|inst| inst.config.id.as_str()),
+        Some("opencode")
     );
     state.set_thread_for_test(None);
     assert_eq!(ids(state.picker_instances()), ["opencode", "claude-work"]);
     assert!(state.picker_offers("opencode"), "a new thread starts on any of them");
     state.set_thread_for_test(Some("t-1".into()));
     state.set_thread_instance_for_test(Some("removed".into()));
+    assert_eq!(
+        state.picker_instance(None).map(|inst| inst.config.id.as_str()),
+        Some("opencode")
+    );
+    state.set_instance_enabled_for_test(0, false);
+    state.set_instance_enabled_for_test(2, false);
     assert!(state.picker_instance(None).is_none());
 }
 
@@ -3324,6 +3379,9 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         parse_agent_event(&serde_json::json!({ "reply": "model-set", "thread": "t-1", "model": "acme/large" })),
         Some(AgentEvent::ModelSet {
             thread: "t-1".into(),
+            instance: None,
+            harness_name: None,
+            mode: None,
             model: "acme/large".into()
         })
     );
@@ -3338,6 +3396,10 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         parse_agent_event(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "model": "acme/large" })),
         Some(AgentEvent::ThreadUpdated {
             thread: "t-1".into(),
+            instance: None,
+            session_instance: None,
+            harness_name: None,
+            pending_move: None,
             title: None,
             cwd: None,
             mode: None,
@@ -3351,6 +3413,10 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         ),
         Some(AgentEvent::ThreadUpdated {
             thread: "t-1".into(),
+            instance: None,
+            session_instance: None,
+            harness_name: None,
+            pending_move: None,
             title: None,
             cwd: Some("/home/crowbar/Projects/demo".into()),
             mode: None,
@@ -3390,6 +3456,10 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         parse_agent_event(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "effort": null })),
         Some(AgentEvent::ThreadUpdated {
             thread: "t-1".into(),
+            instance: None,
+            session_instance: None,
+            harness_name: None,
+            pending_move: None,
             title: None,
             cwd: None,
             mode: None,
@@ -3401,6 +3471,10 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         parse_agent_event(&serde_json::json!({ "event": "thread-updated", "thread": "t-1", "effort": "high" })),
         Some(AgentEvent::ThreadUpdated {
             thread: "t-1".into(),
+            instance: None,
+            session_instance: None,
+            harness_name: None,
+            pending_move: None,
             title: None,
             cwd: None,
             mode: None,
@@ -3632,6 +3706,10 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
     );
     let told = |model: Option<&str>, effort: Option<Option<&str>>| AgentEvent::ThreadUpdated {
         thread: "t-1".into(),
+        instance: None,
+        session_instance: None,
+        harness_name: None,
+        pending_move: None,
         title: None,
         cwd: None,
         mode: None,
@@ -3650,6 +3728,10 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
     assert_eq!(state.shown_effort(), None);
     let other = AgentEvent::ThreadUpdated {
         thread: "t-2".into(),
+        instance: None,
+        session_instance: None,
+        harness_name: None,
+        pending_move: None,
         title: None,
         cwd: None,
         mode: None,
@@ -3672,6 +3754,10 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
     assert!(state.apply(
         AgentEvent::ThreadUpdated {
             thread: "t-1".into(),
+            instance: None,
+            session_instance: None,
+            harness_name: None,
+            pending_move: None,
             title: None,
             cwd: Some("/home/crowbar/Code/demo".into()),
             mode: None,
@@ -3697,6 +3783,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
         state.pick_model("other/tiny"),
         SettingPick::SetThread {
             thread: "t-1".into(),
+            instance: None,
             value: "other/tiny".into()
         }
     );
@@ -3708,6 +3795,9 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
     assert!(state.apply(
         AgentEvent::ModelSet {
             thread: "t-1".into(),
+            instance: None,
+            harness_name: None,
+            mode: None,
             model: "other/tiny".into()
         },
         true
@@ -3716,6 +3806,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
         state.pick_effort("low"),
         SettingPick::SetThread {
             thread: "t-1".into(),
+            instance: None,
             value: "low".into()
         }
     );
@@ -3888,6 +3979,7 @@ fn the_surface_client_asks_lever_for_models_efforts_and_commands_and_sets_them()
     });
     sender.dispatch(AgentCommand::SetModel {
         thread: "t-1".into(),
+        instance: None,
         model: "acme/large".into(),
     });
     sender.dispatch(AgentCommand::SetEffort {
@@ -3965,6 +4057,9 @@ fn lever_status_supplies_new_thread_defaults_last_pick_and_active_harness_name()
             effort: None,
             mode: Some("ask-first".into()),
             working: false,
+            session_instance: None,
+            pending_move: None,
+            moves: Vec::new(),
             turns: Vec::new(),
         }),
         true,
@@ -4030,7 +4125,7 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
     state.apply(
         AgentEvent::Connected {
             status: st,
-            resumed: Some(ResumedThread {
+            resumed: Some(Box::new(ResumedThread {
                 thread: "t-a".into(),
                 title: "Thread A".into(),
                 cwd: "/tmp".into(),
@@ -4040,8 +4135,11 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
                 effort: None,
                 mode: Some("ask-first".into()),
                 working: false,
+                session_instance: None,
+                pending_move: None,
+                moves: Vec::new(),
                 turns: Vec::new(),
-            }),
+            })),
             preserved_thread: None,
             resume_error: None,
         },
@@ -4113,6 +4211,9 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
             effort: None,
             mode: Some("ask-first".into()),
             working: false,
+            session_instance: None,
+            pending_move: None,
+            moves: Vec::new(),
             turns: Vec::new(),
         }),
         true,
@@ -4390,6 +4491,9 @@ fn queued_recovery_keeps_the_new_composer_selected() {
             effort: None,
             mode: None,
             working: true,
+            session_instance: None,
+            pending_move: None,
+            moves: Vec::new(),
             turns: vec![],
         }),
         true
@@ -5835,4 +5939,622 @@ fn a_request_for_no_action_is_no_action_card() {
     assert_eq!(action_request("crowbar_desktop_context", "{}", |_| None), None);
     assert_eq!(action_request("grep -n PS1 /etc/bash/bashrc", "", |_| None), None);
     assert_eq!(action_request("apps_start", "{}", |_| None), None);
+}
+
+fn instance_status(
+    id: &str,
+    kind: crowbar_protocol::lever::HarnessKind,
+    name: &str,
+    accent: &str,
+    enabled: bool,
+    state: crowbar_protocol::lever::InstanceState,
+    free_hosted_models: bool,
+) -> crowbar_protocol::lever::HarnessInstanceStatus {
+    crowbar_protocol::lever::HarnessInstanceStatus {
+        config: crowbar_protocol::lever::HarnessInstanceConfig {
+            id: id.into(),
+            kind,
+            name: name.into(),
+            accent: accent.into(),
+            enabled,
+            program: id.into(),
+            config_dir: None,
+            args: Vec::new(),
+            env: Default::default(),
+            sensitive_env: Vec::new(),
+            free_hosted_models,
+            models: Default::default(),
+            watch_paths: Vec::new(),
+        },
+        builtin: true,
+        installed: state != crowbar_protocol::lever::InstanceState::NotInstalled,
+        state,
+        version: None,
+        signed_in_as: None,
+        state_detail: None,
+        sensitive_env_set: Vec::new(),
+        keyring_locked: state == crowbar_protocol::lever::InstanceState::Locked,
+    }
+}
+
+fn instances_snapshot(
+    instances: Vec<crowbar_protocol::lever::HarnessInstanceStatus>,
+) -> crowbar_protocol::lever::InstancesSnapshot {
+    crowbar_protocol::lever::InstancesSnapshot {
+        instances,
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        titles: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }
+}
+
+#[test]
+fn wire_parses_thread_move_events_resumed_fields_and_model_set() {
+    use crowbar_protocol::lever::HarnessKind;
+
+    let updated = parse_agent_event(&serde_json::json!({
+        "event": "thread-updated",
+        "thread": "t-1",
+        "instance": "claude-code",
+        "session_instance": "opencode",
+        "harness_name": "Claude Code",
+        "model": "claude-sonnet-4-6",
+        "mode": "ask-first",
+        "pending_move": {
+            "from_instance": "opencode",
+            "from_harness_name": "OpenCode",
+            "from_kind": "opencode",
+            "from_accent": "#49D7E8",
+            "from_model": "anthropic/claude-opus-5-5",
+            "to_instance": "claude-code",
+            "to_harness_name": "Claude Code",
+            "to_kind": "claude-code",
+            "to_accent": "#D97757",
+            "to_model": "claude-sonnet-4-6",
+            "mode_changed_to": "ask-first",
+            "pre_pending_mode": "accept-edits"
+        }
+    }));
+    let Some(AgentEvent::ThreadUpdated {
+        thread,
+        instance,
+        session_instance,
+        harness_name,
+        model,
+        mode,
+        pending_move: Some(Some(pm)),
+        ..
+    }) = updated
+    else {
+        panic!("expected ThreadUpdated with pending_move, got {updated:?}");
+    };
+    assert_eq!(thread, "t-1");
+    assert_eq!(instance.as_deref(), Some("claude-code"));
+    assert_eq!(session_instance.as_deref(), Some("opencode"));
+    assert_eq!(harness_name.as_deref(), Some("Claude Code"));
+    assert_eq!(model.as_deref(), Some("claude-sonnet-4-6"));
+    assert_eq!(mode.as_deref(), Some("ask-first"));
+    assert_eq!(pm.from_kind, Some(HarnessKind::OpenCode));
+    assert_eq!(pm.to_kind, Some(HarnessKind::ClaudeCode));
+    assert_eq!(pm.mode_changed_to.as_deref(), Some("ask-first"));
+    assert_eq!(pm.pre_pending_mode.as_deref(), Some("accept-edits"));
+
+    let cleared = parse_agent_event(&serde_json::json!({
+        "event": "thread-updated",
+        "thread": "t-1",
+        "pending_move": null
+    }));
+    assert!(matches!(
+        cleared,
+        Some(AgentEvent::ThreadUpdated {
+            pending_move: Some(None),
+            ..
+        })
+    ));
+
+    let moved_ev = parse_agent_event(&serde_json::json!({
+        "event": "thread-moved",
+        "thread": "t-1",
+        "turn": 2,
+        "from_instance": "opencode",
+        "from_harness_name": "OpenCode",
+        "from_kind": "opencode",
+        "from_accent": "#49D7E8",
+        "from_model": "anthropic/claude-opus-5-5",
+        "to_instance": "claude-code",
+        "to_harness_name": "Claude Code",
+        "to_kind": "claude-code",
+        "to_accent": "#D97757",
+        "to_model": "claude-sonnet-4-6",
+        "mode_changed_to": "ask-first",
+        "failed": false,
+        "created_at": 1_700_000_000
+    }));
+    let Some(AgentEvent::ThreadMoved { thread, moved }) = moved_ev else {
+        panic!("expected ThreadMoved, got {moved_ev:?}");
+    };
+    assert_eq!(thread, "t-1");
+    assert_eq!(moved.turn, 2);
+    assert_eq!(moved.to_instance, "claude-code");
+    assert!(!moved.failed);
+
+    let model_set = parse_agent_event(&serde_json::json!({
+        "reply": "model-set",
+        "thread": "t-1",
+        "instance": "claude-code",
+        "harness_name": "Claude Code",
+        "model": "claude-sonnet-4-6",
+        "mode": "ask-first"
+    }));
+    assert_eq!(
+        model_set,
+        Some(AgentEvent::ModelSet {
+            thread: "t-1".into(),
+            instance: Some("claude-code".into()),
+            harness_name: Some("Claude Code".into()),
+            model: "claude-sonnet-4-6".into(),
+            mode: Some("ask-first".into()),
+        })
+    );
+
+    let resumed = parse_agent_event(&serde_json::json!({
+        "reply": "resumed",
+        "thread": "t-1",
+        "title": "Cross harness",
+        "cwd": "/tmp",
+        "instance": "claude-code",
+        "session_instance": "opencode",
+        "harness_name": "Claude Code",
+        "model": "claude-sonnet-4-6",
+        "working": false,
+        "pending_move": {
+            "from_instance": "opencode",
+            "from_harness_name": "OpenCode",
+            "to_instance": "claude-code",
+            "to_harness_name": "Claude Code",
+            "to_model": "claude-sonnet-4-6"
+        },
+        "moves": [{
+            "turn": 1,
+            "from_instance": "claude-work",
+            "from_harness_name": "Claude Work",
+            "to_instance": "opencode",
+            "to_harness_name": "OpenCode",
+            "created_at": 100
+        }],
+        "turns": []
+    }));
+    let Some(AgentEvent::Resumed(record)) = resumed else {
+        panic!("expected Resumed, got {resumed:?}");
+    };
+    assert_eq!(record.session_instance.as_deref(), Some("opencode"));
+    assert!(record.pending_move.is_some());
+    assert_eq!(record.moves.len(), 1);
+    assert_eq!(record.moves[0].turn, 1);
+}
+
+#[test]
+fn thread_updated_and_thread_moved_update_active_state_summary_rows_and_moves_idempotently() {
+    use crowbar_protocol::lever::{HarnessKind, InstanceState};
+
+    let mut state = connected_state(true);
+    state.apply(
+        AgentEvent::Instances(instances_snapshot(vec![
+            instance_status(
+                "opencode",
+                HarnessKind::OpenCode,
+                "OpenCode",
+                "#49D7E8",
+                true,
+                InstanceState::SignedIn,
+                true,
+            ),
+            instance_status(
+                "claude-code",
+                HarnessKind::ClaudeCode,
+                "Claude Code",
+                "#D97757",
+                true,
+                InstanceState::SignedIn,
+                false,
+            ),
+        ])),
+        true,
+    );
+    state.push_thread_for_test(summary("t-1", "/tmp", false));
+    state.apply(
+        AgentEvent::Resumed(ResumedThread {
+            thread: "t-1".into(),
+            title: "Alpha".into(),
+            cwd: "/tmp".into(),
+            instance: Some("opencode".into()),
+            session_instance: Some("opencode".into()),
+            harness_name: Some("OpenCode".into()),
+            model: Some("anthropic/claude-opus-5-5".into()),
+            effort: None,
+            mode: Some("full-access".into()),
+            working: false,
+            pending_move: None,
+            moves: Vec::new(),
+            turns: Vec::new(),
+        }),
+        true,
+    );
+
+    let pending = PendingMoveWire {
+        from_instance: "opencode".into(),
+        from_harness_name: "OpenCode".into(),
+        from_kind: Some(HarnessKind::OpenCode),
+        from_accent: Some("#49D7E8".into()),
+        from_model: Some("anthropic/claude-opus-5-5".into()),
+        to_instance: "claude-code".into(),
+        to_harness_name: "Claude Code".into(),
+        to_kind: Some(HarnessKind::ClaudeCode),
+        to_accent: Some("#D97757".into()),
+        to_model: Some("claude-sonnet-4-6".into()),
+        mode_changed_to: Some("ask-first".into()),
+        pre_pending_mode: Some("full-access".into()),
+    };
+    assert!(state.apply(
+        AgentEvent::ThreadUpdated {
+            thread: "t-1".into(),
+            title: None,
+            cwd: None,
+            instance: Some("claude-code".into()),
+            session_instance: Some("opencode".into()),
+            harness_name: Some("Claude Code".into()),
+            mode: Some("ask-first".into()),
+            model: Some("claude-sonnet-4-6".into()),
+            effort: Some(None),
+            pending_move: Some(Some(pending)),
+        },
+        true,
+    ));
+    assert_eq!(state.thread_instance(), Some("claude-code"));
+    assert_eq!(state.session_instance(), Some("opencode"));
+    assert_eq!(state.active_harness_name(), "Claude Code");
+    assert_eq!(state.model(), Some("claude-sonnet-4-6"));
+    assert_eq!(state.mode(), Some("ask-first"));
+    assert!(state.pending_move().is_some());
+    assert_eq!(state.threads()[0].instance.as_deref(), Some("claude-code"));
+    assert_eq!(state.threads()[0].harness_name.as_deref(), Some("Claude Code"));
+    assert_eq!(state.threads()[0].model.as_deref(), Some("claude-sonnet-4-6"));
+    assert_eq!(state.threads()[0].mode.as_deref(), Some("ask-first"));
+
+    let committed = ThreadMoveWire {
+        turn: 2,
+        from_instance: "opencode".into(),
+        from_harness_name: "OpenCode".into(),
+        from_kind: Some(HarnessKind::OpenCode),
+        from_accent: Some("#49D7E8".into()),
+        from_model: Some("anthropic/claude-opus-5-5".into()),
+        to_instance: "claude-code".into(),
+        to_harness_name: "Claude Code".into(),
+        to_kind: Some(HarnessKind::ClaudeCode),
+        to_accent: Some("#D97757".into()),
+        to_model: Some("claude-sonnet-4-6".into()),
+        mode_changed_to: Some("ask-first".into()),
+        failed: false,
+        error: None,
+    };
+    assert!(state.apply(
+        AgentEvent::ThreadMoved {
+            thread: "t-1".into(),
+            moved: committed.clone(),
+        },
+        true,
+    ));
+    assert_eq!(state.moves().len(), 1);
+    assert!(state.pending_move().is_none());
+    assert_eq!(state.session_instance(), Some("claude-code"));
+
+    let mut failed_update = committed;
+    failed_update.failed = true;
+    failed_update.error = Some("handoff failed".into());
+    assert!(state.apply(
+        AgentEvent::ThreadMoved {
+            thread: "t-1".into(),
+            moved: failed_update,
+        },
+        true,
+    ));
+    assert_eq!(state.moves().len(), 1);
+    assert!(state.moves()[0].failed);
+    assert_eq!(state.moves()[0].error.as_deref(), Some("handoff failed"));
+}
+
+#[test]
+fn pick_instance_model_does_not_optimistically_mutate_existing_thread_and_isolates_efforts_by_instance() {
+    use crowbar_protocol::lever::{HarnessKind, InstanceState};
+
+    let mut state = connected_state(true);
+    state.apply(
+        AgentEvent::Instances(instances_snapshot(vec![
+            instance_status(
+                "opencode",
+                HarnessKind::OpenCode,
+                "OpenCode",
+                "#49D7E8",
+                true,
+                InstanceState::SignedIn,
+                true,
+            ),
+            instance_status(
+                "claude-code",
+                HarnessKind::ClaudeCode,
+                "Claude Code",
+                "#D97757",
+                true,
+                InstanceState::SignedIn,
+                false,
+            ),
+        ])),
+        true,
+    );
+    state.apply(
+        AgentEvent::Resumed(ResumedThread {
+            thread: "t-1".into(),
+            title: "Move".into(),
+            cwd: "/tmp".into(),
+            instance: Some("opencode".into()),
+            session_instance: Some("opencode".into()),
+            harness_name: Some("OpenCode".into()),
+            model: Some("shared/model".into()),
+            effort: None,
+            mode: Some("ask-first".into()),
+            working: false,
+            pending_move: None,
+            moves: Vec::new(),
+            turns: Vec::new(),
+        }),
+        true,
+    );
+
+    let mut oc_offer = offer();
+    oc_offer.instance = Some("opencode".into());
+    oc_offer.models = vec![ModelInfo {
+        id: "shared/model".into(),
+        name: "Shared OpenCode".into(),
+        provider: Some("shared".into()),
+        provider_name: Some("Shared".into()),
+        starred: false,
+        added: false,
+    }];
+    let mut claude_offer = offer();
+    claude_offer.instance = Some("claude-code".into());
+    claude_offer.models = vec![ModelInfo {
+        id: "shared/model".into(),
+        name: "Shared Claude".into(),
+        provider: Some("shared".into()),
+        provider_name: Some("Shared".into()),
+        starred: false,
+        added: false,
+    }];
+    state.apply(AgentEvent::Offer(oc_offer), true);
+    state.apply(AgentEvent::Offer(claude_offer), true);
+    state.apply(
+        AgentEvent::Efforts {
+            instance: Some("opencode".into()),
+            model: "shared/model".into(),
+            efforts: levels(&["low"]),
+        },
+        true,
+    );
+    state.apply(
+        AgentEvent::Efforts {
+            instance: Some("claude-code".into()),
+            model: "shared/model".into(),
+            efforts: levels(&["high", "max"]),
+        },
+        true,
+    );
+
+    assert_eq!(state.efforts_for("shared/model").map(<[EffortInfo]>::len), Some(1));
+    assert_eq!(
+        state
+            .efforts_for_instance(Some("claude-code"), "shared/model")
+            .map(<[EffortInfo]>::len),
+        Some(2)
+    );
+
+    assert_eq!(
+        state.pick_instance_model("claude-code", "shared/model"),
+        SettingPick::SetThread {
+            thread: "t-1".into(),
+            instance: Some("claude-code".into()),
+            value: "shared/model".into(),
+        }
+    );
+    assert_eq!(state.thread_instance(), Some("opencode"));
+    assert_eq!(state.model(), Some("shared/model"));
+
+    assert!(state.apply(
+        AgentEvent::ModelSet {
+            thread: "t-1".into(),
+            instance: Some("claude-code".into()),
+            harness_name: Some("Claude Code".into()),
+            model: "shared/model".into(),
+            mode: Some("ask-first".into()),
+        },
+        true,
+    ));
+    assert_eq!(state.thread_instance(), Some("claude-code"));
+    assert!(state.offer_known());
+    assert_eq!(state.model_label("shared/model"), "Shared Claude");
+    assert_eq!(state.efforts_for("shared/model").map(<[EffortInfo]>::len), Some(2));
+}
+
+#[test]
+fn instance_unusable_covers_all_seven_states_and_precedence() {
+    use crowbar_protocol::lever::{HarnessKind, InstanceState};
+
+    let mut state = connected_state(true);
+    state.set_thread_for_test(Some("t-1".into()));
+    state.set_thread_instance_for_test(Some("claude-work".into()));
+    state.apply(
+        AgentEvent::ThreadUpdated {
+            thread: "t-1".into(),
+            title: None,
+            cwd: None,
+            instance: Some("claude-work".into()),
+            session_instance: None,
+            harness_name: Some("Claude Work".into()),
+            mode: None,
+            model: None,
+            effort: None,
+            pending_move: None,
+        },
+        true,
+    );
+    assert_eq!(state.instance_unusable(), None);
+
+    state.apply(
+        AgentEvent::Instances(instances_snapshot(vec![instance_status(
+            "claude-work",
+            HarnessKind::ClaudeCode,
+            "Claude Work",
+            "#8B7CF6",
+            false,
+            InstanceState::Off,
+            false,
+        )])),
+        true,
+    );
+    assert_eq!(state.instance_unusable(), Some(InstanceUnusable::NoInstanceOn));
+    assert!(!state.can_send());
+    assert!(!state.can_share());
+    assert!(state.instance_unusable().unwrap().fixable_in_settings());
+
+    state.apply(
+        AgentEvent::Instances(instances_snapshot(vec![
+            instance_status(
+                "opencode",
+                HarnessKind::OpenCode,
+                "OpenCode",
+                "#49D7E8",
+                true,
+                InstanceState::SignedIn,
+                true,
+            ),
+            instance_status(
+                "claude-work",
+                HarnessKind::ClaudeCode,
+                "Claude Work",
+                "#8B7CF6",
+                false,
+                InstanceState::Off,
+                false,
+            ),
+        ])),
+        true,
+    );
+    assert_eq!(
+        state.instance_unusable(),
+        Some(InstanceUnusable::Off {
+            name: "Claude Work".into()
+        })
+    );
+    assert!(!state.can_send());
+    assert!(state.has_other_enabled_instance());
+
+    state.apply(
+        AgentEvent::Instances(instances_snapshot(vec![instance_status(
+            "opencode",
+            HarnessKind::OpenCode,
+            "OpenCode",
+            "#49D7E8",
+            true,
+            InstanceState::SignedIn,
+            true,
+        )])),
+        true,
+    );
+    assert_eq!(
+        state.instance_unusable(),
+        Some(InstanceUnusable::Removed {
+            name: "Claude Work".into()
+        })
+    );
+    assert!(!state.instance_unusable().unwrap().fixable_in_settings());
+
+    for (inst_state, expected) in [
+        (
+            InstanceState::NotInstalled,
+            InstanceUnusable::NotInstalled {
+                name: "Claude Work".into(),
+            },
+        ),
+        (
+            InstanceState::NotSignedIn,
+            InstanceUnusable::NotSignedIn {
+                name: "Claude Work".into(),
+            },
+        ),
+        (
+            InstanceState::Locked,
+            InstanceUnusable::Locked {
+                name: "Claude Work".into(),
+            },
+        ),
+        (
+            InstanceState::UnsupportedVersion,
+            InstanceUnusable::UnsupportedVersion {
+                name: "Claude Work".into(),
+            },
+        ),
+    ] {
+        state.apply(
+            AgentEvent::Instances(instances_snapshot(vec![instance_status(
+                "claude-work",
+                HarnessKind::ClaudeCode,
+                "Claude Work",
+                "#8B7CF6",
+                true,
+                inst_state,
+                false,
+            )])),
+            true,
+        );
+        assert_eq!(state.instance_unusable(), Some(expected));
+        assert!(!state.can_send());
+    }
+
+    state.apply(
+        AgentEvent::Instances(instances_snapshot(vec![instance_status(
+            "claude-work",
+            HarnessKind::OpenCode,
+            "OpenCode",
+            "#49D7E8",
+            true,
+            InstanceState::NotSignedIn,
+            true,
+        )])),
+        true,
+    );
+    assert_eq!(state.instance_unusable(), None);
+    assert!(state.can_send());
+
+    state.apply(
+        AgentEvent::Instances(instances_snapshot(vec![instance_status(
+            "claude-work",
+            HarnessKind::ClaudeCode,
+            "Claude Work",
+            "#8B7CF6",
+            true,
+            InstanceState::NotSignedIn,
+            false,
+        )])),
+        true,
+    );
+    assert!(matches!(
+        state.instance_unusable(),
+        Some(InstanceUnusable::NotSignedIn { .. })
+    ));
+    let mut cw_offer = offer();
+    cw_offer.instance = Some("claude-work".into());
+    state.apply(AgentEvent::Offer(cw_offer), true);
+    assert_eq!(state.instance_unusable(), None);
+    assert!(state.can_send());
 }

@@ -9,6 +9,7 @@
 //! for words.
 
 use crate::agent::{self, AgentState, Provider};
+use crowbar_protocol::lever::HarnessInstanceStatus;
 
 /// A command of the drawer's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -437,14 +438,186 @@ fn choice(value: &str, label: String, detail: String, current: bool, run: Run) -
     )
 }
 
+fn strip_prefix_ignore_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    if text.len() < prefix.len() || !text.is_char_boundary(prefix.len()) {
+        return None;
+    }
+    let (head, rest) = text.split_at(prefix.len());
+    head.eq_ignore_ascii_case(prefix).then_some(rest)
+}
+
+fn split_instance_filter<'a>(query: &'a str, enabled: &[&HarnessInstanceStatus]) -> Option<(String, &'a str)> {
+    if let Some((prefix, rest)) = query.split_once(':') {
+        let prefix = prefix.trim();
+        if let Some(inst) = enabled.iter().find(|i| i.config.id.eq_ignore_ascii_case(prefix)) {
+            return Some((inst.config.id.clone(), rest.trim()));
+        }
+    }
+    let mut best: Option<(usize, String, &'a str)> = None;
+    for inst in enabled {
+        for candidate in [inst.config.name.as_str(), inst.config.id.as_str()] {
+            if let Some(rest) = strip_prefix_ignore_ascii_case(query, candidate)
+                && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+            {
+                let len = candidate.len();
+                if best.as_ref().is_none_or(|(best_len, _, _)| len > *best_len) {
+                    best = Some((len, inst.config.id.clone(), rest.trim()));
+                }
+            }
+        }
+    }
+    best.map(|(_, id, rest)| (id, rest))
+}
+
 fn models(query: &str, state: &AgentState, provider: Option<&str>) -> Menu {
     let mut menu = Menu::of(MenuKind::Models, "Model");
     if let Some(why) = Own::Model.refusal(state) {
         menu.note = Some(why);
         return menu;
     }
-    // Always refresh offer on /model open to pick up models added out-of-band (e.g. crowbar-agent login).
     menu.wants = Some(Wants::Offer);
+    let enabled = state.enabled_instances();
+    if enabled.is_empty() {
+        return models_single_legacy(query, state, provider, menu);
+    }
+    let active_inst = state.active_instance();
+    let current = state.shown_model();
+    let multi = enabled.len() > 1;
+
+    let mut ordered: Vec<&HarnessInstanceStatus> = Vec::with_capacity(enabled.len());
+    if let Some(active) = active_inst
+        && let Some(inst) = enabled.iter().copied().find(|i| i.config.id == active)
+    {
+        ordered.push(inst);
+    }
+    for inst in &enabled {
+        if active_inst != Some(inst.config.id.as_str()) {
+            ordered.push(*inst);
+        }
+    }
+
+    let filter = split_instance_filter(query, &enabled);
+    let (target_inst, effective_query) = match &filter {
+        Some((id, rest)) => (Some(id.as_str()), *rest),
+        None => (None, query),
+    };
+    let scoped: Vec<&HarnessInstanceStatus> = match target_inst {
+        Some(id) => ordered.into_iter().filter(|i| i.config.id == id).collect(),
+        None => ordered,
+    };
+
+    let any_known = scoped.iter().any(|i| state.offer_models(&i.config.id).is_some());
+    let any_models = scoped
+        .iter()
+        .any(|i| state.offer_models(&i.config.id).is_some_and(|m| !m.is_empty()));
+    if !any_models {
+        if !any_known {
+            menu.note = Some(state.modes_error().unwrap_or("Reading the Models…").to_string());
+        } else {
+            menu.note = Some(
+                state
+                    .missing_model()
+                    .unwrap_or("The harness offers no Model right now.")
+                    .to_string(),
+            );
+        }
+        return menu;
+    }
+
+    if !multi {
+        let inst = scoped[0];
+        let offered = state.offer_models(&inst.config.id).unwrap_or_default();
+        let rail = agent::providers(offered);
+        let searching = !effective_query.is_empty();
+        let on_active = active_inst == Some(inst.config.id.as_str());
+        let picked = provider
+            .filter(|id| rail.iter().any(|p| p.id == *id))
+            .map(str::to_string)
+            .or_else(|| {
+                let of_current = on_active
+                    .then(|| {
+                        offered
+                            .iter()
+                            .find(|m| Some(&m.id) == current.as_ref())
+                            .map(|m| m.provider.clone().unwrap_or_default())
+                    })
+                    .flatten();
+                of_current.or_else(|| rail.first().map(|p| p.id.clone()))
+            });
+        let items: Vec<(Item, String)> = offered
+            .iter()
+            .filter(|m| searching || picked.as_deref() == Some(m.provider.as_deref().unwrap_or("")))
+            .map(|m| {
+                let detail = if searching {
+                    m.provider_name
+                        .clone()
+                        .or_else(|| m.provider.clone())
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let (item, _) = choice(
+                    &m.id,
+                    m.label().to_string(),
+                    detail,
+                    on_active && Some(&m.id) == current.as_ref(),
+                    Run::PickInstanceModel {
+                        instance: inst.config.id.clone(),
+                        model: m.id.clone(),
+                    },
+                );
+                (item, format!("{} {}", m.label(), m.id))
+            })
+            .collect();
+        menu.items = narrowed(items, effective_query, false);
+        if menu.items.is_empty() {
+            menu.note = Some("No Model by that name.".into());
+        }
+        if !searching && rail.len() > 1 {
+            menu.rail = rail;
+            menu.provider = picked;
+        }
+        return menu;
+    }
+
+    let mut items: Vec<(Item, String)> = Vec::new();
+    for inst in scoped {
+        let offered = state.offer_models(&inst.config.id).unwrap_or_default();
+        let on_active = active_inst == Some(inst.config.id.as_str());
+        for m in offered {
+            let detail = m
+                .provider_name
+                .clone()
+                .or_else(|| m.provider.clone())
+                .unwrap_or_default();
+            let id = format!("{}:{}", inst.config.id, m.id);
+            let (mut item, _) = choice(
+                &id,
+                m.label().to_string(),
+                detail,
+                on_active && Some(&m.id) == current.as_ref(),
+                Run::PickInstanceModel {
+                    instance: inst.config.id.clone(),
+                    model: m.id.clone(),
+                },
+            );
+            item.tag = Some(inst.config.name.clone());
+            let searchable = if target_inst.is_some() {
+                format!("{} {}", m.label(), m.id)
+            } else {
+                format!("{} {} {} {}", m.label(), m.id, inst.config.name, inst.config.id)
+            };
+            items.push((item, searchable));
+        }
+    }
+    menu.items = narrowed(items, effective_query, false);
+    if menu.items.is_empty() {
+        menu.note = Some("No Model by that name.".into());
+    }
+    menu
+}
+
+fn models_single_legacy(query: &str, state: &AgentState, provider: Option<&str>, mut menu: Menu) -> Menu {
     if !state.offer_known() && state.models().is_empty() {
         menu.note = Some(state.modes_error().unwrap_or("Reading the Models…").to_string());
         return menu;
@@ -695,16 +868,32 @@ pub(crate) fn resolve(text: &str, state: &AgentState) -> Resolve {
     let Some(menu) = menu(text, state, None) else {
         return Resolve::Send;
     };
-    let named = |item: &&Item| {
-        item.id
-            .strip_prefix("choice:")
-            .is_some_and(|id| id.eq_ignore_ascii_case(arg))
-            || item.label.eq_ignore_ascii_case(arg)
+    let effective_arg = if own == Own::Model {
+        let enabled = state.enabled_instances();
+        split_instance_filter(arg, &enabled).map_or(arg, |(_, rest)| rest)
+    } else {
+        arg
     };
-    let found = menu.items.iter().find(named).or(match menu.items.as_slice() {
-        [only] => Some(only),
+    let named = |item: &&Item| {
+        let choice_id = item.id.strip_prefix("choice:");
+        let take_model = match &item.take {
+            Take::Run(Run::PickInstanceModel { model, .. } | Run::PickModel(model)) => Some(model.as_str()),
+            _ => None,
+        };
+        choice_id.is_some_and(|id| id.eq_ignore_ascii_case(arg) || id.eq_ignore_ascii_case(effective_arg))
+            || take_model.is_some_and(|m| m.eq_ignore_ascii_case(effective_arg))
+            || item.label.eq_ignore_ascii_case(arg)
+            || item.label.eq_ignore_ascii_case(effective_arg)
+    };
+    let exact: Vec<&Item> = menu.items.iter().filter(named).collect();
+    let found = match exact.as_slice() {
+        [only] => Some(*only),
+        [] => match menu.items.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        },
         _ => None,
-    });
+    };
     match found.map(|item| &item.take) {
         Some(Take::Run(run)) => Resolve::Run(run.clone()),
         _ => Resolve::Refuse(match (menu.items.is_empty(), menu.note) {
@@ -1193,5 +1382,151 @@ mod tests {
         let default_menu = menu("/default-mode ", &state, None).unwrap();
         assert_eq!(default_menu.kind, MenuKind::DefaultModes);
         assert_eq!(labels(&default_menu), ["Ask first", "Full access"]);
+    }
+
+    #[test]
+    fn model_command_searches_all_enabled_instances_disambiguates_and_preserves_ollama_colons() {
+        use crate::agent::types::{AgentEvent, Offer};
+        use crowbar_protocol::lever::{
+            HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+            InstancesSnapshot,
+        };
+
+        let make_inst = |id: &str, kind: HarnessKind, name: &str| HarnessInstanceStatus {
+            config: HarnessInstanceConfig {
+                id: id.into(),
+                kind,
+                name: name.into(),
+                accent: "#49D7E8".into(),
+                enabled: true,
+                program: id.into(),
+                config_dir: None,
+                args: Vec::new(),
+                env: Default::default(),
+                sensitive_env: Vec::new(),
+                free_hosted_models: id == "opencode",
+                models: InstanceModelsConfig::default(),
+                watch_paths: Vec::new(),
+            },
+            builtin: true,
+            installed: true,
+            state: InstanceState::SignedIn,
+            version: None,
+            signed_in_as: None,
+            state_detail: None,
+            sensitive_env_set: Vec::new(),
+            keyring_locked: false,
+        };
+
+        let mut state = ready();
+        state.set_thread_for_test(Some("t-1".into()));
+        state.set_thread_instance_for_test(Some("opencode".into()));
+        state.apply(
+            AgentEvent::Instances(InstancesSnapshot {
+                instances: vec![
+                    make_inst("opencode", HarnessKind::OpenCode, "OpenCode"),
+                    make_inst("claude-code", HarnessKind::ClaudeCode, "Claude Code"),
+                ],
+                new_thread: Default::default(),
+                last_pick: Default::default(),
+                titles: Default::default(),
+                settings_path: None,
+                settings_error: None,
+            }),
+            true,
+        );
+        state.apply(
+            AgentEvent::Offer(Offer {
+                instance: Some("opencode".into()),
+                supported: true,
+                models: vec![
+                    ModelInfo {
+                        id: "shared/opus".into(),
+                        name: "Opus".into(),
+                        provider: Some("shared".into()),
+                        provider_name: Some("Shared".into()),
+                        starred: false,
+                        added: false,
+                    },
+                    ModelInfo {
+                        id: "ollama/qwen3-coder:30b".into(),
+                        name: "Qwen3 Coder 30B".into(),
+                        provider: Some("ollama".into()),
+                        provider_name: Some("Ollama".into()),
+                        starred: false,
+                        added: false,
+                    },
+                ],
+                default_model: Some("shared/opus".into()),
+                free_hosted_models: true,
+                modes: Vec::new(),
+                steering: true,
+            }),
+            true,
+        );
+        state.apply(
+            AgentEvent::Offer(Offer {
+                instance: Some("claude-code".into()),
+                supported: true,
+                models: vec![
+                    ModelInfo {
+                        id: "shared/opus".into(),
+                        name: "Opus".into(),
+                        provider: Some("shared".into()),
+                        provider_name: Some("Shared".into()),
+                        starred: false,
+                        added: false,
+                    },
+                    ModelInfo {
+                        id: "claude-sonnet-4-6".into(),
+                        name: "Claude Sonnet 4.6".into(),
+                        provider: Some("anthropic".into()),
+                        provider_name: Some("Anthropic".into()),
+                        starred: false,
+                        added: false,
+                    },
+                ],
+                default_model: Some("claude-sonnet-4-6".into()),
+                free_hosted_models: false,
+                modes: Vec::new(),
+                steering: true,
+            }),
+            true,
+        );
+
+        let all = menu("/model ", &state, None).unwrap();
+        assert_eq!(all.kind, MenuKind::Models);
+        assert!(all.items.iter().all(|item| item.tag.is_some()));
+        assert!(all.items.iter().any(|item| {
+            item.take
+                == Take::Run(Run::PickInstanceModel {
+                    instance: "claude-code".into(),
+                    model: "claude-sonnet-4-6".into(),
+                })
+        }));
+
+        assert!(matches!(resolve("/model shared/opus", &state), Resolve::Refuse(_)));
+
+        assert_eq!(
+            resolve("/model claude-code:shared/opus", &state),
+            Resolve::Run(Run::PickInstanceModel {
+                instance: "claude-code".into(),
+                model: "shared/opus".into(),
+            })
+        );
+        assert_eq!(
+            resolve("/model Claude Code shared/opus", &state),
+            Resolve::Run(Run::PickInstanceModel {
+                instance: "claude-code".into(),
+                model: "shared/opus".into(),
+            })
+        );
+        assert_eq!(
+            resolve("/model ollama/qwen3-coder:30b", &state),
+            Resolve::Run(Run::PickInstanceModel {
+                instance: "opencode".into(),
+                model: "ollama/qwen3-coder:30b".into(),
+            })
+        );
     }
 }

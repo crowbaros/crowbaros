@@ -23,10 +23,6 @@ impl AgentState {
         self.lever_version.as_deref()
     }
 
-    pub(crate) fn thread_instance(&self) -> Option<&str> {
-        self.thread_instance.as_deref()
-    }
-
     pub(crate) fn pending_instance(&self) -> Option<&str> {
         self.pending_instance.as_deref()
     }
@@ -72,7 +68,7 @@ impl AgentState {
     }
 
     pub(crate) fn set_thread_instance_for_test(&mut self, instance: Option<String>) {
-        self.thread_instance = instance;
+        self.thread_instance.set_target(instance);
     }
 
     pub(crate) fn clear_instance_offers_for_test(&mut self) {
@@ -156,7 +152,8 @@ impl AgentState {
     }
 
     pub(crate) fn set_efforts_for_test(&mut self, model: String, efforts: Vec<EffortInfo>) {
-        self.efforts.insert(model, efforts);
+        let inst = self.active_instance().map(str::to_string);
+        self.efforts.insert((inst, model), efforts);
     }
 
     pub(crate) fn set_commands_for_test(&mut self, commands: Vec<CommandInfo>) {

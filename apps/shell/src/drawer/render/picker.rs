@@ -141,6 +141,31 @@ pub(crate) fn model_matches(model: &agent::types::ModelInfo, harness: Option<&st
     has(model.label()) || has(&model.id) || model.provider_name.as_deref().is_some_and(has) || harness.is_some_and(has)
 }
 
+/// Subtle footer line shown in the Model picker when browsing another harness's
+/// Models on an existing idle thread.
+pub(crate) fn picker_move_hint(
+    state: &agent::AgentState,
+    browsed_id: Option<&str>,
+    browsed_name: Option<&str>,
+) -> Option<String> {
+    if state.thread().is_none() || state.mode_locked() {
+        return None;
+    }
+    let target_id = browsed_id?;
+    let target_name = browsed_name?;
+    if state.thread_instance() == Some(target_id) {
+        return None;
+    }
+    if state.pending_move().is_some() && state.session_instance() == Some(target_id) {
+        return Some(format!("Picking a Model keeps this thread on {target_name}"));
+    }
+    let mut text = format!("Picking a Model moves this thread to {target_name}");
+    if state.move_tightens_mode(target_id) {
+        text.push_str(" · Mode will change to Ask first");
+    }
+    Some(text)
+}
+
 /// The switch for free hosted Models, as the picker and the Model list both
 /// show it: its knob is to the right while they are on.
 pub(super) fn free_models_switch(id: &'static str, on: bool, p: Palette) -> Stateful<Div> {
@@ -465,9 +490,155 @@ impl AgentSurface {
     }
 
     /// What the thread runs on, in the message box: its Model and effort,
-    /// and its mode, each a control that brings up the picker. Where the
-    /// Agent cannot be reached there is nothing to pick, and it says so.
+    /// and its mode, each a control that brings up the picker. When the target
+    /// harness instance is off, removed, or unusable, renders a lightweight
+    /// muted harness chip and settings link instead of a stacked banner.
     pub(super) fn settings(&self, state: &agent::AgentState, compact: bool, p: Palette, cx: &mut Context<Self>) -> Div {
+        let fill = if p.is_dark() {
+            style::mix(field_fill(p), p.text, 0.08)
+        } else {
+            p.surface
+        };
+        if !state.configured() {
+            return div().flex_1();
+        }
+        if let Some(unusable) = state.instance_unusable() {
+            let open_settings = ThreadAction::OpenSettings {
+                page: Some("harnesses".into()),
+            };
+            if unusable == agent::InstanceUnusable::NoInstanceOn {
+                let click = open_settings.clone();
+                return div().flex_1().min_w_0().flex().items_center().child(
+                    div()
+                        .id("composer-open-lever-settings")
+                        .role(Role::Button)
+                        .aria_label("Open Lever Settings")
+                        .relative()
+                        .flex_none()
+                        .h(px(24.))
+                        .px(px(8.))
+                        .rounded(px(style::RADIUS_S))
+                        .bg(rgb(fill))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .text_size(px(style::SMALL))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text))
+                        .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                        .focus(move |s| s.border_color(rgb(p.focus)))
+                        .child(icon("gear", p.muted, 12.))
+                        .child("Open Lever Settings")
+                        .child(tracked(&self.frame, "open-lever-settings".into(), false))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.action(click.clone(), w, cx);
+                        }))
+                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            this.action(open_settings.clone(), w, cx);
+                        })),
+                );
+            }
+            let mark = state
+                .active_instance()
+                .and_then(|id| state.instances().iter().find(|inst| inst.config.id == id))
+                .map_or_else(
+                    || {
+                        let fallback = state
+                            .thread_harness_name()
+                            .or_else(|| state.active_instance())
+                            .unwrap_or("Harness");
+                        rows::removed_mark(fallback)
+                    },
+                    |inst| {
+                        let mut m = rows::instance_mark(inst, state.instances());
+                        if m.dimmed.is_none() {
+                            m.dimmed = Some(rows::Dimmed::Off);
+                        }
+                        m
+                    },
+                );
+            let chip_label = unusable.chip_label();
+            let show_settings = unusable.fixable_in_settings();
+            let settings_click = open_settings.clone();
+            return div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .id("agent-picker-model")
+                        .relative()
+                        .min_w_0()
+                        .h(px(24.))
+                        .px(px(6.))
+                        .rounded(px(style::RADIUS_S))
+                        .bg(rgb(fill))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .hover(move |s| s.text_color(rgb(p.text)))
+                        .when(self.picker_open, |c| c.text_color(rgb(p.text)))
+                        .focus(move |s| s.border_color(rgb(p.focus)))
+                        .child(thread_list::harness_icon(&mark, 14., fill, p))
+                        .child(div().min_w_0().text_ellipsis().child(chip_label))
+                        .child(div().flex_none().child(icon("chevron-down", p.muted, 12.)))
+                        .child(tracked(&self.frame, "picker".into(), false))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.toggle_picker(w, cx);
+                        }))
+                        .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            this.toggle_picker(w, cx);
+                        })),
+                )
+                .when(show_settings, |row| {
+                    row.child(
+                        div()
+                            .id("composer-lever-settings")
+                            .role(Role::Button)
+                            .aria_label("Lever Settings")
+                            .relative()
+                            .flex_none()
+                            .h(px(24.))
+                            .px(px(6.))
+                            .rounded(px(style::RADIUS_S))
+                            .border_1()
+                            .border_color(transparent_black())
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .text_size(px(style::SMALL))
+                            .text_color(rgb(p.muted))
+                            .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
+                            .focus(move |s| s.border_color(rgb(p.focus)))
+                            .child(icon("gear", p.muted, 12.))
+                            .child("Lever Settings")
+                            .child(tracked(&self.frame, "composer-lever-settings".into(), false))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                this.action(settings_click.clone(), w, cx);
+                            }))
+                            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                cx.stop_propagation();
+                                this.action(open_settings.clone(), w, cx);
+                            })),
+                    )
+                });
+        }
         let live = match settings_line(state.configured(), state.no_harness(), state.connected()) {
             SettingsLine::Nothing => return div().flex_1(),
             SettingsLine::Status => return self.status_line(state, p),
@@ -498,12 +669,6 @@ impl AgentSurface {
             .active_instance()
             .and_then(|id| state.instances().iter().find(|inst| inst.config.id == id))
             .map(|inst| rows::instance_mark(inst, state.instances()));
-        // Lifted off the box's own fill, so each reads as a control; cool blue-tinted in light.
-        let fill = if p.is_dark() {
-            style::mix(field_fill(p), p.text, 0.08)
-        } else {
-            p.surface
-        };
         let chip = |id: &'static str, control: &'static str| {
             div()
                 .id(id)
@@ -622,13 +787,12 @@ impl AgentSurface {
             })
             .or_else(|| providers.first().map(|each| each.id.clone()))
             .unwrap_or_default();
-        let names_harness = state.thread().is_none() && offering.len() > 1;
         let pick = |instance: Option<&str>, model: &str| match instance {
-            Some(instance) if names_harness => Run::PickInstanceModel {
+            Some(instance) => Run::PickInstanceModel {
                 instance: instance.to_string(),
                 model: model.to_string(),
             },
-            _ => Run::PickModel(model.to_string()),
+            None => Run::PickModel(model.to_string()),
         };
         let heading = |text: &'static str| {
             div()
@@ -725,7 +889,16 @@ impl AgentSurface {
             let offers = state.picker_offers(&id);
             let on = !searching && Some(id.as_str()) == harness_id;
             let says = if !offers {
-                format!("{}  ·  This thread is on {stays_on}", inst.config.name)
+                if locked {
+                    format!(
+                        "{}  ·  Wait for the current turn to finish to move this thread",
+                        inst.config.name
+                    )
+                } else if let Some(trouble) = instance_trouble(inst, state.offer_models(&id).is_some()) {
+                    format!("{}  ·  {trouble}", inst.config.name)
+                } else {
+                    format!("{}  ·  This thread is on {stays_on}", inst.config.name)
+                }
             } else if let Some(trouble) = instance_trouble(inst, state.offer_models(&id).is_some()) {
                 format!("{}  ·  {trouble}", inst.config.name)
             } else {
@@ -1128,6 +1301,11 @@ impl AgentSurface {
                         this.dispatch_intent(AgentIntent::Pick(Run::Settings), w, cx);
                     })),
             );
+        let move_hint = if searching {
+            None
+        } else {
+            picker_move_hint(state, harness_id, harness.map(|h| h.config.name.as_str()))
+        };
         let rule = style::hairline(p);
         let (beside, below) = if wide {
             (Some(efforts), None)
@@ -1205,6 +1383,19 @@ impl AgentSurface {
                         .text_size(px(style::SMALL))
                         .text_color(rgb(p.muted))
                         .child("The Agent is working on this thread. These can change once it stops."),
+                )
+            })
+            .when_some(move_hint, |d, hint| {
+                d.child(
+                    div()
+                        .w_full()
+                        .px(px(16.))
+                        .py(px(6.))
+                        .border_t_1()
+                        .border_color(rgb(rule))
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .child(hint),
                 )
             })
             .child(

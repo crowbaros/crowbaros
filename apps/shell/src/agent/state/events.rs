@@ -78,7 +78,7 @@ impl AgentState {
                         self.model = selected.model.clone();
                     }
                     if selected.instance.is_some() {
-                        self.thread_instance = selected.instance.clone();
+                        self.thread_instance.set_target(selected.instance.clone());
                     }
                     if selected.harness_name.is_some() {
                         self.thread_harness_name = selected.harness_name.clone();
@@ -133,7 +133,7 @@ impl AgentState {
                     if self.thread.is_none() {
                         self.list_view = false;
                     }
-                    self.apply_resumed(resumed, drawer_up);
+                    self.apply_resumed(*resumed, drawer_up);
                     changed = true;
                 } else if let Some(tid) = preserved_thread {
                     if self.working_before_disconnect.as_deref() != Some(tid.as_str()) {
@@ -213,7 +213,7 @@ impl AgentState {
                 self.harness_started = false;
                 self.harnesses.clear();
                 self.enabled_instance_ids.clear();
-                self.instances.clear();
+                self.instances.reset();
                 self.instance_offers.clear();
                 self.pending_instance = None;
                 self.default_instance = None;
@@ -239,7 +239,8 @@ impl AgentState {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     self.turns.clear();
                     self.title = None;
-                    self.thread_instance = self.pending_instance.take().or_else(|| self.default_instance.clone());
+                    self.thread_instance
+                        .set_target(self.pending_instance.take().or_else(|| self.default_instance.clone()));
                     self.thread_harness_name = self
                         .thread_instance
                         .as_deref()
@@ -540,26 +541,90 @@ impl AgentState {
                 thread,
                 title,
                 cwd,
+                instance,
+                session_instance,
+                harness_name,
                 mode,
                 model,
                 effort,
+                pending_move,
             } => {
                 let mut changed = false;
-                if let Some(cwd_val) = &cwd
-                    && let Some(summary) = self.threads.iter_mut().find(|t| t.thread == thread)
-                    && summary.cwd != *cwd_val
-                {
-                    summary.cwd.clone_from(cwd_val);
-                    changed = true;
+                if let Some(summary) = self.threads.iter_mut().find(|t| t.thread == thread) {
+                    if let Some(ref title_val) = title
+                        && summary.title != *title_val
+                    {
+                        summary.title.clone_from(title_val);
+                        changed = true;
+                    }
+                    if let Some(ref cwd_val) = cwd
+                        && summary.cwd != *cwd_val
+                    {
+                        summary.cwd.clone_from(cwd_val);
+                        changed = true;
+                    }
+                    if let Some(ref inst_val) = instance
+                        && summary.instance.as_deref() != Some(inst_val.as_str())
+                    {
+                        summary.instance = Some(inst_val.clone());
+                        changed = true;
+                    }
+                    if let Some(ref name_val) = harness_name
+                        && summary.harness_name.as_deref() != Some(name_val.as_str())
+                    {
+                        summary.harness_name = Some(name_val.clone());
+                        changed = true;
+                    }
+                    if let Some(ref mode_val) = mode
+                        && summary.mode.as_deref() != Some(mode_val.as_str())
+                    {
+                        summary.mode = Some(mode_val.clone());
+                        changed = true;
+                    }
+                    if let Some(ref model_val) = model
+                        && summary.model.as_deref() != Some(model_val.as_str())
+                    {
+                        summary.model = Some(model_val.clone());
+                        changed = true;
+                    }
+                    if let Some(ref effort_val) = effort
+                        && summary.effort != *effort_val
+                    {
+                        summary.effort.clone_from(effort_val);
+                        changed = true;
+                    }
                 }
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return changed;
                 }
+                let prev_active = self.active_instance().map(str::to_string);
                 if let Some(cwd) = cwd
                     && self.cwd.as_deref() != Some(cwd.as_str())
                 {
                     self.cwd = Some(cwd);
                     changed = true;
+                }
+                let mut instance_changed = false;
+                if let Some(instance) = instance
+                    && self.thread_instance.as_deref() != Some(instance.as_str())
+                {
+                    self.thread_instance.set_target(Some(instance));
+                    instance_changed = true;
+                    changed = true;
+                }
+                if let Some(session_inst) = session_instance {
+                    changed |= self.set_session_instance(session_inst);
+                }
+                if let Some(harness_name) = harness_name {
+                    if self.thread_harness_name.as_deref() != Some(harness_name.as_str()) {
+                        self.thread_harness_name = Some(harness_name);
+                        changed = true;
+                    }
+                } else if instance_changed
+                    && let Some(tid) = self.thread_instance.as_deref()
+                    && let Some(inst) = self.instances.iter().find(|i| i.config.id == tid)
+                {
+                    self.thread_harness_name = Some(inst.config.name.clone());
                 }
                 if let Some(model) = model
                     && self.model.as_deref() != Some(model.as_str())
@@ -586,7 +651,17 @@ impl AgentState {
                     self.mode = Some(mode);
                     changed = true;
                 }
+                if let Some(next_pending) = pending_move {
+                    changed |= self.apply_pending_move_update(next_pending);
+                }
+                self.reset_catalog_for_instance_switch(prev_active);
                 changed
+            }
+            AgentEvent::ThreadMoved { thread, moved } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                self.apply_thread_moved(moved)
             }
             AgentEvent::ProjectMade { thread, cwd, .. } => {
                 self.loading = false;
@@ -665,7 +740,10 @@ impl AgentState {
                     !offer.supported || !self.models.is_empty() || self.free_hosted_models || other_instance_ready;
                 let new_ids: Vec<String> = self.models.iter().map(|m| m.id.clone()).collect();
                 if new_ids != prev_ids {
-                    self.efforts.retain(|id, _| self.models.iter().any(|m| &m.id == id));
+                    let target_inst = self.offer_instance.as_deref();
+                    self.efforts.retain(|(inst, id), _| {
+                        inst.as_deref() != target_inst || self.models.iter().any(|m| &m.id == id)
+                    });
                 }
                 if !self.models.is_empty() {
                     self.missing_model = None;
@@ -708,14 +786,12 @@ impl AgentState {
                 model,
                 efforts,
             } => {
-                if let Some(ref eff_inst) = instance
-                    && let Some(active) = self.active_instance()
-                    && eff_inst != active
-                {
-                    return false;
-                }
-                self.efforts.insert(model, efforts);
-                true
+                let is_active = instance.is_none() || instance.as_deref() == self.active_instance();
+                let key_instance = instance.or_else(|| self.active_instance().map(str::to_string));
+                let key = (key_instance, model);
+                let changed = self.efforts.get(&key) != Some(&efforts);
+                self.efforts.insert(key, efforts);
+                is_active && changed
             }
             AgentEvent::Commands {
                 thread,
@@ -746,12 +822,73 @@ impl AgentState {
                     }
                 }
             }
-            AgentEvent::ModelSet { thread, model } => {
-                if self.thread.as_deref() != Some(thread.as_str()) || self.model.as_deref() == Some(model.as_str()) {
-                    return false;
+            AgentEvent::ModelSet {
+                thread,
+                model,
+                instance,
+                harness_name,
+                mode,
+            } => {
+                let mut changed = false;
+                if let Some(summary) = self.threads.iter_mut().find(|t| t.thread == thread) {
+                    if summary.model.as_deref() != Some(model.as_str()) {
+                        summary.model = Some(model.clone());
+                        changed = true;
+                    }
+                    if let Some(ref inst) = instance
+                        && summary.instance.as_deref() != Some(inst.as_str())
+                    {
+                        summary.instance = Some(inst.clone());
+                        changed = true;
+                    }
+                    if let Some(ref name) = harness_name
+                        && summary.harness_name.as_deref() != Some(name.as_str())
+                    {
+                        summary.harness_name = Some(name.clone());
+                        changed = true;
+                    }
+                    if let Some(ref mode_val) = mode
+                        && summary.mode.as_deref() != Some(mode_val.as_str())
+                    {
+                        summary.mode = Some(mode_val.clone());
+                        changed = true;
+                    }
                 }
-                self.model = Some(model);
-                true
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return changed;
+                }
+                let prev_active = self.active_instance().map(str::to_string);
+                let mut instance_changed = false;
+                if let Some(inst) = instance
+                    && self.thread_instance.as_deref() != Some(inst.as_str())
+                {
+                    self.thread_instance.set_target(Some(inst));
+                    instance_changed = true;
+                    changed = true;
+                }
+                if let Some(name) = harness_name {
+                    if self.thread_harness_name.as_deref() != Some(name.as_str()) {
+                        self.thread_harness_name = Some(name);
+                        changed = true;
+                    }
+                } else if instance_changed
+                    && let Some(tid) = self.thread_instance.as_deref()
+                    && let Some(inst) = self.instances.iter().find(|i| i.config.id == tid)
+                {
+                    self.thread_harness_name = Some(inst.config.name.clone());
+                }
+                if self.model.as_deref() != Some(model.as_str()) {
+                    self.model = Some(model);
+                    changed = true;
+                }
+                if let Some(mode_val) = mode
+                    && self.mode.as_deref() != Some(mode_val.as_str())
+                {
+                    self.mode = Some(mode_val);
+                    changed = true;
+                }
+                self.reset_catalog_for_instance_switch(prev_active);
+                changed
             }
             AgentEvent::EffortSet { thread, effort } => {
                 if self.thread.as_deref() != Some(thread.as_str()) || self.effort == effort {
@@ -873,9 +1010,10 @@ impl AgentState {
                     .map(|i| i.config.name.clone())
                     .collect();
                 let no_harness = enabled_names.is_empty();
-                let mut changed = self.harnesses != enabled_names
+                let mut changed = !self.instances.known()
+                    || self.harnesses != enabled_names
                     || self.enabled_instance_ids != enabled_ids
-                    || self.instances != snapshot.instances
+                    || self.instances.as_slice() != snapshot.instances.as_slice()
                     || self.no_harness != no_harness
                     || self.new_thread != snapshot.new_thread
                     || self.settings_error != snapshot.settings_error;
@@ -898,6 +1036,8 @@ impl AgentState {
                     };
                     if offer_changed {
                         self.instance_offers.remove(&next.config.id);
+                        self.efforts
+                            .retain(|(inst, _), _| inst.as_deref() != Some(next.config.id.as_str()));
                         catalog_invalidated = true;
                         if prev_active.as_deref() == Some(next.config.id.as_str()) {
                             active_offer_invalidated = true;
@@ -906,7 +1046,7 @@ impl AgentState {
                 }
                 self.harnesses = enabled_names;
                 self.enabled_instance_ids.clone_from(&enabled_ids);
-                self.instances = snapshot.instances.clone();
+                self.instances.update(snapshot.instances.clone());
                 if let Some(ref pending) = self.pending_instance
                     && !enabled_ids.iter().any(|id| id == pending)
                 {
@@ -950,7 +1090,6 @@ impl AgentState {
                     self.offer_known = false;
                     self.offer_unsupported = false;
                     self.modes_error = None;
-                    self.efforts.clear();
                 }
                 if catalog_invalidated {
                     self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
@@ -960,8 +1099,8 @@ impl AgentState {
                     self.list_view = false;
                     changed = true;
                 }
-                if let Some(ref tid) = self.thread_instance
-                    && let Some(inst) = snapshot.instances.iter().find(|i| i.config.id == *tid)
+                if let Some(tid) = self.thread_instance.as_deref()
+                    && let Some(inst) = snapshot.instances.iter().find(|i| i.config.id == tid)
                     && self.thread_harness_name.as_deref() != Some(inst.config.name.as_str())
                 {
                     self.thread_harness_name = Some(inst.config.name.clone());

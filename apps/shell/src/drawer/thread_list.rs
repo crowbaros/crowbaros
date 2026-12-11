@@ -156,6 +156,39 @@ pub(crate) fn harness_icon(mark: &HarnessMark, size: f32, ground: u32, p: Palett
         .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38))
 }
 
+/// Compact harness mark rendered inside a timeline move divider: single-fill
+/// SVG marks are tinted in the instance's accent colour (ensuring 3:1 contrast
+/// against `p.canvas`), while kinds without an SVG mark show their monogram.
+pub(crate) fn move_harness_icon(mark: &HarnessMark, size: f32, p: Palette) -> Div {
+    let Some(asset) = mark.asset() else {
+        let tile = mark.accent.unwrap_or_else(|| style::mix(p.surface, p.muted, 0.5));
+        return div()
+            .flex_none()
+            .h(px(size))
+            .min_w(px(size + 2.))
+            .px(px(3.))
+            .rounded(px(4.))
+            .bg(rgb(tile))
+            .text_color(rgb(crowbar_theme::contrast_fg(tile)))
+            .font_family("IBM Plex Mono")
+            .text_size(px((size * 0.58).clamp(8., 9.5)))
+            .font_weight(FontWeight::BOLD)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(mark.letters.clone());
+    };
+    let raw_accent = mark.accent.unwrap_or_else(|| mark.colour(p.is_dark()));
+    let tint = crowbar_theme::ensure_contrast(raw_accent, p.canvas, 3.0);
+    div()
+        .flex_none()
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(asset, tint, size))
+}
+
 /// What the pointer is told of a harness's icon.
 fn harness_tip(mark: &HarnessMark) -> String {
     match mark.dimmed {

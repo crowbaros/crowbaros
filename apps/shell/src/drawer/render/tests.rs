@@ -962,3 +962,237 @@ fn quote_overlay_placement_and_preview_clamp_cleanly() {
     assert!(!anchor_visible_in_area(below_viewport, split_thread));
     assert!(anchor_visible_in_area(left_edge, split_thread));
 }
+
+#[test]
+fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
+    use super::picker::picker_move_hint;
+    use crate::agent::types::{AgentEvent, ModeInfo, Offer, PendingMoveWire, ResumedThread};
+    use crowbar_protocol::lever::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+        InstancesSnapshot,
+    };
+
+    let make_inst = |id: &str, kind: HarnessKind, name: &str| HarnessInstanceStatus {
+        config: HarnessInstanceConfig {
+            id: id.into(),
+            kind,
+            name: name.into(),
+            accent: "#49D7E8".into(),
+            enabled: true,
+            program: id.into(),
+            config_dir: None,
+            args: Vec::new(),
+            env: Default::default(),
+            sensitive_env: Vec::new(),
+            free_hosted_models: true,
+            models: InstanceModelsConfig::default(),
+            watch_paths: Vec::new(),
+        },
+        builtin: true,
+        installed: true,
+        state: InstanceState::SignedIn,
+        version: None,
+        signed_in_as: None,
+        state_detail: None,
+        sensitive_env_set: Vec::new(),
+        keyring_locked: false,
+    };
+
+    let mut state = agent::AgentState::new(true);
+    state.set_connected_for_test(true);
+    let claude = make_inst("claude-code", HarnessKind::ClaudeCode, "Claude Code");
+    let opencode = make_inst("opencode", HarnessKind::OpenCode, "OpenCode");
+    let acp = make_inst("custom-acp", HarnessKind::Acp, "Custom ACP");
+    state.apply(
+        AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![claude.clone(), opencode.clone(), acp.clone()],
+            new_thread: Default::default(),
+            last_pick: Default::default(),
+            titles: Default::default(),
+            settings_path: None,
+            settings_error: None,
+        }),
+        true,
+    );
+    state.apply(
+        AgentEvent::Resumed(ResumedThread {
+            thread: "t-1".into(),
+            title: "Move".into(),
+            cwd: "/tmp".into(),
+            instance: Some("claude-code".into()),
+            session_instance: Some("claude-code".into()),
+            harness_name: Some("Claude Code".into()),
+            model: Some("claude-sonnet-4-6".into()),
+            effort: None,
+            mode: Some("accept-edits".into()),
+            working: false,
+            pending_move: None,
+            moves: Vec::new(),
+            turns: Vec::new(),
+        }),
+        true,
+    );
+    state.apply(
+        AgentEvent::Offer(Offer {
+            instance: Some("opencode".into()),
+            supported: true,
+            models: Vec::new(),
+            default_model: None,
+            free_hosted_models: true,
+            modes: vec![
+                ModeInfo {
+                    id: "ask-first".into(),
+                    name: "Ask first".into(),
+                },
+                ModeInfo {
+                    id: "full-access".into(),
+                    name: "Full access".into(),
+                },
+            ],
+            steering: true,
+        }),
+        true,
+    );
+    state.apply(
+        AgentEvent::Offer(Offer {
+            instance: Some("custom-acp".into()),
+            supported: true,
+            models: Vec::new(),
+            default_model: None,
+            free_hosted_models: false,
+            modes: Vec::new(),
+            steering: false,
+        }),
+        true,
+    );
+
+    assert_eq!(picker_move_hint(&state, Some("claude-code"), Some("Claude Code")), None);
+    assert_eq!(
+        picker_move_hint(&state, Some("opencode"), Some("OpenCode")).as_deref(),
+        Some("Picking a Model moves this thread to OpenCode · Mode will change to Ask first")
+    );
+    assert_eq!(
+        picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP")).as_deref(),
+        Some("Picking a Model moves this thread to Custom ACP · Mode will change to Ask first")
+    );
+
+    state.apply(
+        AgentEvent::ThreadUpdated {
+            thread: "t-1".into(),
+            title: None,
+            cwd: None,
+            instance: Some("opencode".into()),
+            session_instance: Some("claude-code".into()),
+            harness_name: Some("OpenCode".into()),
+            mode: Some("ask-first".into()),
+            model: Some("zen/big-pickle".into()),
+            effort: None,
+            pending_move: Some(Some(PendingMoveWire {
+                from_instance: "claude-code".into(),
+                from_harness_name: "Claude Code".into(),
+                from_kind: Some(HarnessKind::ClaudeCode),
+                from_accent: Some("#D97757".into()),
+                from_model: Some("claude-sonnet-4-6".into()),
+                to_instance: "opencode".into(),
+                to_harness_name: "OpenCode".into(),
+                to_kind: Some(HarnessKind::OpenCode),
+                to_accent: Some("#49D7E8".into()),
+                to_model: Some("zen/big-pickle".into()),
+                mode_changed_to: Some("ask-first".into()),
+                pre_pending_mode: Some("accept-edits".into()),
+            })),
+        },
+        true,
+    );
+    assert_eq!(
+        picker_move_hint(&state, Some("claude-code"), Some("Claude Code")).as_deref(),
+        Some("Picking a Model keeps this thread on Claude Code")
+    );
+    assert_eq!(
+        picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP")).as_deref(),
+        Some("Picking a Model moves this thread to Custom ACP · Mode will change to Ask first")
+    );
+}
+
+#[test]
+fn move_divider_helpers_format_tips_aria_labels_and_removed_instance_marks() {
+    use super::turn::{move_divider_aria_label, move_endpoint_tip};
+    use crate::drawer::rows::move_endpoint_mark;
+    use crowbar_protocol::lever::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+    };
+
+    assert_eq!(
+        move_endpoint_tip("OpenCode", Some("Claude Opus 5.5")),
+        "OpenCode · Claude Opus 5.5"
+    );
+    assert_eq!(move_endpoint_tip("OpenCode", None), "OpenCode");
+    assert_eq!(
+        move_divider_aria_label(
+            false,
+            false,
+            ("OpenCode", Some("Opus 5.5")),
+            ("Claude Code", Some("Sonnet 4.6")),
+            Some("Ask first"),
+            None,
+        ),
+        "Moved from OpenCode (Opus 5.5) to Claude Code (Sonnet 4.6), mode changed to Ask first"
+    );
+    assert_eq!(
+        move_divider_aria_label(
+            false,
+            true,
+            ("OpenCode", None),
+            ("Claude Code", None),
+            None,
+            Some("handoff error"),
+        ),
+        "Move failed from OpenCode to Claude Code: handoff error"
+    );
+
+    let live = HarnessInstanceStatus {
+        config: HarnessInstanceConfig {
+            id: "opencode".into(),
+            kind: HarnessKind::OpenCode,
+            name: "OpenCode".into(),
+            accent: "#49D7E8".into(),
+            enabled: true,
+            program: "opencode".into(),
+            config_dir: None,
+            args: Vec::new(),
+            env: Default::default(),
+            sensitive_env: Vec::new(),
+            free_hosted_models: true,
+            models: InstanceModelsConfig::default(),
+            watch_paths: Vec::new(),
+        },
+        builtin: true,
+        installed: true,
+        state: InstanceState::SignedIn,
+        version: None,
+        signed_in_as: None,
+        state_detail: None,
+        sensitive_env_set: Vec::new(),
+        keyring_locked: false,
+    };
+    let live_mark = move_endpoint_mark("opencode", "OpenCode", None, None, &[live]);
+    assert_eq!(live_mark.kind, Some(HarnessKind::OpenCode));
+    assert_eq!(live_mark.accent, Some(0x49D7E8));
+    assert!(live_mark.asset().is_some());
+
+    let removed_svg = move_endpoint_mark(
+        "claude-work",
+        "Claude Work",
+        Some(HarnessKind::ClaudeCode),
+        Some("#8B7CF6"),
+        &[],
+    );
+    assert_eq!(removed_svg.kind, Some(HarnessKind::ClaudeCode));
+    assert_eq!(removed_svg.accent, Some(0x8B7CF6));
+    assert!(removed_svg.asset().is_some());
+
+    let removed_acp = move_endpoint_mark("gemini", "Gemini CLI", Some(HarnessKind::Acp), Some("#4285F4"), &[]);
+    assert_eq!(removed_acp.kind, Some(HarnessKind::Acp));
+    assert_eq!(removed_acp.accent, Some(0x4285F4));
+    assert!(removed_acp.asset().is_none());
+}

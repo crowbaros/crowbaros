@@ -80,6 +80,11 @@ impl AgentController {
                 | AgentEvent::Resumed(_)
                 | AgentEvent::Recovered(_)
                 | AgentEvent::Connected { resumed: Some(_), .. }
+                | AgentEvent::ThreadMoved { .. }
+                | AgentEvent::ThreadUpdated {
+                    pending_move: Some(Some(_)),
+                    ..
+                }
         );
         let turn_ended = matches!(
             event,

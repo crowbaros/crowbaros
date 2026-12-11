@@ -58,7 +58,7 @@ pub(crate) use bar::run_bar;
 #[cfg(test)]
 use bar::{BAR_SCENES, bar_options, bar_snapshot, bar_theme_catalog};
 
-pub(crate) const SCENES: [&str; 37] = [
+pub(crate) const SCENES: [&str; 42] = [
     "thread",
     "request",
     "request-act",
@@ -85,6 +85,11 @@ pub(crate) const SCENES: [&str; 37] = [
     "picker",
     "picker-instances",
     "picker-claude",
+    "picker-move",
+    "thread-moved",
+    "thread-instance-off",
+    "thread-instance-removed",
+    "thread-no-harness",
     "trouble",
     "failed",
     "offline",
@@ -105,6 +110,8 @@ pub(super) enum Then {
     Draft(&'static str),
     /// Bring up the picker of Model, effort, and mode.
     Picker,
+    /// Browse a specific harness instance on the open picker's rail.
+    PickHarness(&'static str),
     /// Bring up the menu of a thread's row at a place, with the menu of
     /// what to copy open beside it or not.
     ThreadMenu {
@@ -349,6 +356,9 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                 Then::Picker => {
                     let _ = window.update(cx, AgentSurface::toggle_picker);
                 }
+                Then::PickHarness(id) => {
+                    let _ = window.update(cx, |view, _, cx| view.pick_harness(id.into(), cx));
+                }
                 Then::ThreadMenu { thread, at, copy } => {
                     let _ = window.update(cx, |view, window, cx| {
                         view.open_thread_menu(thread.into(), point(px(at.0), px(at.1)), window, cx);
@@ -415,6 +425,13 @@ mod tests {
                     Then::Intent(intent) => intent,
                     Then::Draft(text) => AgentIntent::DraftChanged(text.into()),
                     Then::Picker => AgentIntent::PickerOpened,
+                    Then::PickHarness(id) => {
+                        assert!(
+                            controller.state().picker_offers(id),
+                            "{name}: {id} is unlocked on picker rail"
+                        );
+                        continue;
+                    }
                     Then::ProjectSource("new") => {
                         AgentIntent::Action(ThreadAction::PickProjectPlace("~/Projects".into()))
                     }
@@ -458,6 +475,59 @@ mod tests {
                 "picker-claude" => {
                     assert_eq!(state.active_instance(), Some("claude-code"), "{name}");
                     assert_eq!(state.modes().len(), 5, "{name}");
+                }
+                "picker-move" => {
+                    assert_eq!(state.active_instance(), Some("claude-code"), "{name}");
+                    assert!(state.picker_offers("opencode"), "{name}");
+                    assert!(state.move_tightens_mode("opencode"), "{name}");
+                }
+                "thread-moved" => {
+                    assert_eq!(state.moves().len(), 1, "{name}");
+                    assert!(state.pending_move().is_some(), "{name}");
+                    assert!(state.can_send(), "{name}");
+                }
+                "thread-instance-off" => {
+                    assert_eq!(
+                        state.instance_unusable(),
+                        Some(crate::agent::InstanceUnusable::Off {
+                            name: "Claude Work".into()
+                        }),
+                        "{name}"
+                    );
+                    assert!(!state.can_send(), "{name}");
+                    assert_eq!(
+                        controller.composer_placeholder(),
+                        "Claude Work is off — pick another harness below to continue",
+                        "{name}"
+                    );
+                }
+                "thread-instance-removed" => {
+                    assert_eq!(
+                        state.instance_unusable(),
+                        Some(crate::agent::InstanceUnusable::Removed {
+                            name: "Gemini CLI".into()
+                        }),
+                        "{name}"
+                    );
+                    assert!(!state.can_send(), "{name}");
+                    assert_eq!(
+                        controller.composer_placeholder(),
+                        "Gemini CLI was removed — pick another harness below to continue",
+                        "{name}"
+                    );
+                }
+                "thread-no-harness" => {
+                    assert_eq!(
+                        state.instance_unusable(),
+                        Some(crate::agent::InstanceUnusable::NoInstanceOn),
+                        "{name}"
+                    );
+                    assert!(!state.can_send(), "{name}");
+                    assert_eq!(
+                        controller.composer_placeholder(),
+                        "No harness is on — open Lever Settings",
+                        "{name}"
+                    );
                 }
                 "request-question" => {
                     let req = &state.turns()[0].requests[0];

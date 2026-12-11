@@ -112,6 +112,11 @@ impl AgentController {
         }
     }
 
+    pub(super) fn sync_placeholder(&mut self, effects: &mut Vec<AgentEffect>) {
+        let has_quotes = self.composer.has_current_quotes(&self.state);
+        self.asks.sync_composer_placeholder(&self.state, has_quotes, effects);
+    }
+
     pub(super) fn question_toggle_option(
         &mut self,
         request: String,

@@ -6,8 +6,8 @@ use super::requests::{Request, ShareRequest};
 use super::turn::{Act, Note, Queued, Steer, Subagent, Turn};
 use super::{
     CommandInfo, DesktopContext, DirListing, DocumentAttachmentWire, EffortInfo, ErrorCode, ImageAttachmentWire,
-    InstancesSnapshot, LastPick, NewThreadStart, Offer, SendDocument, SendImage, SendShare, ShareAudit, ThreadSummary,
-    WaitWire,
+    InstancesSnapshot, LastPick, NewThreadStart, Offer, PendingMoveWire, SendDocument, SendImage, SendShare,
+    ShareAudit, ThreadMoveWire, ThreadSummary, WaitWire,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,11 +37,14 @@ pub(crate) struct ResumedThread {
     pub(crate) title: String,
     pub(crate) cwd: String,
     pub(crate) instance: Option<String>,
+    pub(crate) session_instance: Option<String>,
     pub(crate) harness_name: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
     pub(crate) mode: Option<String>,
     pub(crate) working: bool,
+    pub(crate) pending_move: Option<PendingMoveWire>,
+    pub(crate) moves: Vec<ThreadMoveWire>,
     pub(crate) turns: Vec<Turn>,
 }
 
@@ -60,7 +63,7 @@ pub(crate) enum AgentEvent {
     },
     Connected {
         status: StatusInfo,
-        resumed: Option<ResumedThread>,
+        resumed: Option<Box<ResumedThread>>,
         preserved_thread: Option<String>,
         resume_error: Option<String>,
     },
@@ -164,9 +167,17 @@ pub(crate) enum AgentEvent {
         thread: String,
         title: Option<String>,
         cwd: Option<String>,
+        instance: Option<String>,
+        session_instance: Option<String>,
+        harness_name: Option<String>,
         mode: Option<String>,
         model: Option<String>,
         effort: Option<Option<String>>,
+        pending_move: Option<Option<PendingMoveWire>>,
+    },
+    ThreadMoved {
+        thread: String,
+        moved: ThreadMoveWire,
     },
     ProjectMade {
         thread: String,
@@ -210,6 +221,9 @@ pub(crate) enum AgentEvent {
     ModelSet {
         thread: String,
         model: String,
+        instance: Option<String>,
+        harness_name: Option<String>,
+        mode: Option<String>,
     },
     EffortSet {
         thread: String,
@@ -318,6 +332,7 @@ pub(crate) enum AgentCommand {
     SetModel {
         thread: String,
         model: String,
+        instance: Option<String>,
     },
     SetEffort {
         thread: String,

@@ -108,11 +108,14 @@ pub(super) fn resumed_from_wire(resumed: ResumedWire) -> ResumedThread {
         title: resumed.title,
         cwd: resumed.cwd,
         instance: resumed.instance,
+        session_instance: resumed.session_instance,
         harness_name: resumed.harness_name,
         model: resumed.model,
         effort: resumed.effort,
         mode: resumed.mode,
         working: resumed.working,
+        pending_move: resumed.pending_move,
+        moves: resumed.moves,
         turns: resumed.turns.into_iter().map(turn_from_wire).collect(),
     }
 }
@@ -160,7 +163,19 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             commands,
             known,
         }),
-        WireReply::ModelSet { thread, model, .. } => Some(AgentEvent::ModelSet { thread, model }),
+        WireReply::ModelSet {
+            thread,
+            model,
+            instance,
+            harness_name,
+            mode,
+        } => Some(AgentEvent::ModelSet {
+            thread,
+            model,
+            instance,
+            harness_name,
+            mode,
+        }),
         WireReply::EffortSet { thread, effort } => Some(AgentEvent::EffortSet { thread, effort }),
         WireReply::ModeSet { thread, mode } => Some(AgentEvent::ModeSet { thread, mode }),
         WireReply::DefaultMode { mode } => Some(AgentEvent::DefaultMode(mode)),
@@ -263,17 +278,25 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             thread,
             title,
             cwd,
+            instance,
+            session_instance,
+            harness_name,
             mode,
             model,
             effort,
+            pending_move,
             ..
         } => Some(AgentEvent::ThreadUpdated {
             thread,
             title,
             cwd,
+            instance,
+            session_instance,
+            harness_name,
             mode,
             model,
             effort,
+            pending_move,
         }),
         WireEvent::Message {
             thread,
@@ -363,7 +386,8 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             ended: state == "ended",
             wait,
         }),
-        WireEvent::ThreadMoved { .. } | WireEvent::Unknown => None,
+        WireEvent::ThreadMoved { thread, moved } => Some(AgentEvent::ThreadMoved { thread, moved }),
+        WireEvent::Unknown => None,
     }
 }
 

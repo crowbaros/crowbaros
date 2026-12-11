@@ -72,5 +72,7 @@ impl AgentController {
         let list_open = menu.is_some();
         let rail_open = menu.as_ref().is_some_and(|m| !m.rail.is_empty());
         effects.push(AgentEffect::SyncComposerMenu { list_open, rail_open });
+
+        self.sync_placeholder(effects);
     }
 }

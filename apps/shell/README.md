@@ -29,7 +29,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 ```
 
 Its scenes are `thread`, `request`, `request-act`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
-`models`, `picker`, `picker-instances`, `picker-claude`, `trouble`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
+`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
 `waits`, `waits-list`, and `waits-many`.
 
 The bar gallery shows the real bar, a 24-pixel layer across the top, from a
@@ -342,17 +342,19 @@ historical behavior evidence, not a current Fedora workflow.
   The list starts on the choice the thread is at. A command typed whole, as
   `/mode plan`, needs no list. What a list needs is asked of Lever when the
   list opens, with `models` and `efforts`, since that starts the harness.
-- `/model` is the Model picker: the providers the harness has Models from on
-  a rail, the Models of the one picked, and, once the person types, a search
-  through every provider with no rail, with **Sign in** and free hosted Models
-  controls in its footer. Left and Right move between providers.
-  Picking a Model sends `set-model`, and where the Model has effort levels
-  the drawer lists them next. A thread keeps its Model and effort, and the
-  drawer shows them as soon as Lever says them. For the drawer's new thread
-  a pick goes with its first message, and a new thread starts with Lever's
-  configured start or else the Model and effort last picked, which Lever keeps
-  in SQLite across restarts (`set-last-pick`). Which harnesses, providers, and
-  Models are offered comes from Lever's harness settings
+- `/model` is the Model picker: when one harness is on, the providers it has
+  Models from sit on a rail beside the Models of the one picked, and Left and
+  Right move between providers; when more than one harness is on, `/model`
+  fetches offers for every enabled harness, tags each row with its harness, and
+  supports `<instance>:<model>` or `<harness> <model>` disambiguation.
+  Picking a Model sends `set-model` (with `instance`, moving an idle thread to
+  that harness when it differs), and where the Model has effort levels the
+  drawer lists them next. A thread keeps its Model and effort, and the drawer
+  shows them as soon as Lever says them. For the drawer's new thread a pick goes
+  with its first message, and a new thread starts with Lever's configured start
+  or else the Model and effort last picked, which Lever keeps in SQLite across
+  restarts (`set-last-pick`). Which harnesses, providers, and Models are offered
+  comes from Lever's harness settings
   ([ADR 0062](../../docs/adr/0062-the-person-sets-up-their-harnesses-in-lever-settings-and-may-have-several-of-one.md)).
 - The commands the thread's harness offers follow the drawer's own in the
   list, each marked with the harness's name and described in the harness's
@@ -372,8 +374,28 @@ historical behavior evidence, not a current Fedora workflow.
   providers of the harness picked, then the Models of the provider picked.
   A search looks through every harness on the rail and says which harness
   and provider each Model it finds is of. Each list scrolls under its
-  heading. A thread stays on its harness, so the others on its rail are
-  dimmed, say which harness the thread is on, and cannot be picked. Beside these are the effort levels of the
+  heading. On an idle existing thread, every enabled harness on the rail is
+  unlocked: clicking another harness browses its Models without moving the
+  thread and shows a subtle footer note ("Picking a Model moves this thread to
+  {Name}", plus `· Mode will change to Ask first` when the target harness lacks
+  the thread's mode, or "Picking a Model keeps this thread on {Name}" when
+  browsing back to the thread's live session during a pending move); picking a
+  Model sends `set-model` with that instance. While a turn works, other
+  harnesses on the rail are dimmed and locked until the turn ends. When a
+  thread moves between harnesses, a quiet centered horizontal divider flanked
+  by 1px rules appears in the timeline (`Moved` directly before the turn that
+  committed the move, `Move failed` in danger tone only on move/handoff
+  failure, and `Move pending` at the foot of the thread before the next turn
+  runs), showing each harness's mark in its accent colour, Model names with
+  `<InstanceName> · <ModelName>` tooltips, and a muted `· Mode: Ask first`
+  suffix only when the mode tightened. When a thread's target harness is off,
+  removed, not installed, not signed in, locked, or unsupported, or when no
+  harness is on, the composer stays lightweight with no stacked warning banner:
+  Send is disabled (drawer slash commands stay usable), the input placeholder
+  states the short reason, and the controls row either keeps a muted clickable
+  harness chip (`Claude Work (Off)`, `Gemini CLI (Removed)`) with a subtle
+  **Lever Settings** link when fixable there, or replaces the picker with a
+  compact **Open Lever Settings** button when no harness is on. Beside these are the effort levels of the
   thread's Model, the modes, a switch for free hosted Models, and **Sign
   in**. A harness's icon is the mark of its kind in the mark's own colour,
   with the instance's accent colour at its corner where the person has two

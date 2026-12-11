@@ -179,6 +179,60 @@ pub(crate) fn instance_mark(inst: &HarnessInstanceStatus, instances: &[HarnessIn
     }
 }
 
+/// Resolves a harness mark for a move-divider endpoint from live instances
+/// first, falling back to the kind and accent recorded on the move entry.
+pub(crate) fn move_endpoint_mark(
+    instance_id: &str,
+    harness_name: &str,
+    kind: Option<HarnessKind>,
+    accent: Option<&str>,
+    instances: &[HarnessInstanceStatus],
+) -> HarnessMark {
+    if let Some(inst) = instances.iter().find(|i| i.config.id == instance_id) {
+        return instance_mark(inst, instances);
+    }
+    let name = if !harness_name.trim().is_empty() {
+        harness_name.to_string()
+    } else if !instance_id.trim().is_empty() {
+        instance_id.to_string()
+    } else {
+        "Unknown harness".to_string()
+    };
+    let letters = kind.map_or_else(
+        || name_letters(&name),
+        |k| crowbar_ui::harness_marks::monogram(k).to_string(),
+    );
+    let accent = accent
+        .and_then(parse_hex_accent)
+        .or_else(|| kind.and_then(|k| parse_hex_accent(crowbar_ui::harness_marks::default_accent_for(k))));
+    HarnessMark {
+        kind,
+        letters,
+        name,
+        accent,
+        twin: false,
+        dimmed: None,
+    }
+}
+
+/// Builds a muted harness mark for a removed instance in the composer chip.
+pub(crate) fn removed_mark(name: &str) -> HarnessMark {
+    let trimmed = name.trim();
+    let display = if trimmed.is_empty() {
+        "Unknown harness".to_string()
+    } else {
+        trimmed.to_string()
+    };
+    HarnessMark {
+        kind: None,
+        letters: name_letters(&display),
+        name: display,
+        accent: None,
+        twin: false,
+        dimmed: Some(Dimmed::Removed),
+    }
+}
+
 fn harness_mark(thread: &ThreadSummary, instances: &[HarnessInstanceStatus]) -> HarnessMark {
     let recorded = thread
         .harness_name
