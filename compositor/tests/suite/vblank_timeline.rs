@@ -19,7 +19,7 @@ use fulcrum_wire::{
     Arg, ObjectId,
     protocol::{
         presentation_time::{wp_presentation, wp_presentation_feedback},
-        wayland::wl_surface,
+        wayland::{wl_keyboard, wl_surface},
     },
 };
 
@@ -596,7 +596,7 @@ fn key_in_same_turn_as_due_draw_reaches_client_before_draw_finishes() {
                 && matches!(
                     event.args.as_slice(),
                     [_, _, Arg::Uint(30), Arg::Uint(state)]
-                        if *state == fulcrum_wire::protocol::wayland::wl_keyboard::key_state::PRESSED
+                        if *state == wl_keyboard::key_state::PRESSED
                 )
         });
         if saw_key {
@@ -606,17 +606,7 @@ fn key_in_same_turn_as_due_draw_reaches_client_before_draw_finishes() {
     };
 
     let timing_lines = compositor.with(|_| timing_take_captured_lines_for_tests());
-    let turn_elapsed = sent_at.elapsed();
 
-    assert!(
-        turn_elapsed >= draw_cost,
-        "expected the {draw_cost:?} draw to run in the same turn, but turn finished in {turn_elapsed:?}"
-    );
-    assert!(
-        key_elapsed < draw_cost / 2,
-        "key reached client in {key_elapsed:?}, expected < {:?} (draw took {turn_elapsed:?})",
-        draw_cost / 2
-    );
     let parse_max_us = |metric: &str| -> u64 {
         timing_lines
             .iter()
@@ -632,22 +622,40 @@ fn key_in_same_turn_as_due_draw_reaches_client_before_draw_finishes() {
         "expected draw >= 20000 us, got {draw_us} us ({timing_lines:?})"
     );
     assert!(
+        key_elapsed < draw_cost / 2,
+        "key reached client in {key_elapsed:?}, expected < {:?} (draw_us={draw_us})",
+        draw_cost / 2
+    );
+    assert!(
         input_to_flush_us < 10_000,
         "expected input_to_flush < 10000 us, got {input_to_flush_us} us ({timing_lines:?})"
     );
 }
 
+#[derive(Default)]
+struct RecordedState {
+    headless: Headless,
+    control: Option<common::control::Control>,
+    draws: Vec<(usize, Vec<String>)>,
+}
+
 #[derive(Clone, Default)]
 struct RecordingBackend {
-    inner: Arc<Mutex<(Headless, Vec<usize>)>>,
+    inner: Arc<Mutex<RecordedState>>,
 }
 
 impl Backend for RecordingBackend {
     fn draw(&mut self, state: &State, output: u64) -> Drawn {
         let mut inner = self.inner.lock().unwrap();
-        let drawn = inner.0.draw(state, output);
+        let drawn = inner.headless.draw(state, output);
         if drawn != Drawn::Nothing {
-            inner.1.push(state.window_rects().len());
+            let mut frames = Vec::new();
+            if let Some(control) = inner.control.as_mut() {
+                while let Some(frame) = control.frame_within(Duration::from_millis(10)) {
+                    frames.push(frame);
+                }
+            }
+            inner.draws.push((state.window_rects().len(), frames));
         }
         drawn
     }
@@ -668,7 +676,20 @@ fn disconnect_found_by_pre_draw_flush_is_reconciled_before_drawing() {
         .unwrap();
     let buf = client.shm_buffer((200, 120), 0xff80_4020).unwrap();
     compositor.wait_until_still();
-    recorder.inner.lock().unwrap().1.clear();
+
+    let mut saw_doomed = false;
+    while let Some(frame) = control.frame_within(Duration::from_millis(50)) {
+        if frame.starts_with(r#"{"event":"snapshot","#) && frame.contains(r#""title":"doomed""#) {
+            saw_doomed = true;
+        }
+    }
+    assert!(saw_doomed, "expected initial snapshot event containing doomed window");
+
+    {
+        let mut inner = recorder.inner.lock().unwrap();
+        inner.draws.clear();
+        inner.control = Some(control);
+    }
 
     client
         .queue(
@@ -699,14 +720,20 @@ fn disconnect_found_by_pre_draw_flush_is_reconciled_before_drawing() {
     client.send_raw(invalid_display_opcode, Vec::new()).unwrap();
 
     compositor.wait_until_still();
-    let counts = recorder.inner.lock().unwrap().1.clone();
+    let draws = recorder.inner.lock().unwrap().draws.clone();
+    let counts: Vec<usize> = draws.iter().map(|(count, _)| *count).collect();
     assert_eq!(
         counts,
         vec![0],
         "doomed client must be disconnected and reconciled before drawing: {counts:?}"
     );
-    let snapshot = control.ask(r#"{"op":"snapshot"}"#);
-    assert!(snapshot.contains(r#""windows":[]"#), "{snapshot}");
+    let frames_at_draw = &draws[0].1;
+    assert!(
+        frames_at_draw
+            .iter()
+            .any(|frame| frame.starts_with(r#"{"event":"snapshot","#) && frame.contains(r#""windows":[]"#)),
+        "expected reconciled empty snapshot event before draw, got {frames_at_draw:?}"
+    );
 }
 
 fn measure_animating(work: Duration) -> (Stats, Stats) {

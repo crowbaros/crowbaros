@@ -89,12 +89,10 @@ impl State {
                 TimerKey::YoloDeadline => self.yolo_deadline_timer(),
             }
         }
-        self.reconcile_turn();
-        let pre_disconnected = self.flush_clients();
+        self.pointer_follows_scene();
+        let _ = self.flush_clients();
         crate::timing::note_clients_flushed(turn_start);
-        if pre_disconnected {
-            self.reconcile_turn();
-        }
+        self.reconcile_turn();
         self.run_due_draws();
         self.run_due_offscreen_draws();
         self.pointer_follows_scene();
