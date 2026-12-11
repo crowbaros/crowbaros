@@ -238,7 +238,7 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         meta: HeaderContext,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let HeaderContext {
@@ -255,7 +255,6 @@ impl AgentSurface {
         let main_width = f32::from(window.viewport_size().width) - style::SIDEBAR_WIDTH;
         let title_inset = ((main_width - style::COLUMN_MAX) / 2.).max(0.) + style::GUTTER;
         let popped = self.popped;
-        let maximized = window.is_maximized();
         let mut bar = div()
             .flex_none()
             .h(px(AGENT_HEADER_HEIGHT))
@@ -503,103 +502,22 @@ impl AgentSurface {
                 );
         }
 
-        let window_control = |id: &'static str,
-                              group_name: &'static str,
-                              glyph: &'static str,
-                              aria_label: &'static str,
-                              tip: &'static str,
-                              is_close: bool| {
-            let hover_bg = if is_close {
-                p.danger()
-            } else {
-                style::mix(p.surface, p.text, 0.09)
-            };
-            let hover_fg = if is_close { p.on_danger() } else { p.text };
-            div()
-                .id(id)
-                .group(group_name)
-                .role(Role::Button)
-                .aria_label(aria_label)
-                .relative()
-                .flex_none()
-                .size(px(30.))
-                .rounded(px(style::RADIUS_S))
-                .flex()
-                .items_center()
-                .justify_center()
-                .tab_index(0)
-                .border_2()
-                .border_color(transparent_black())
-                .cursor_pointer()
-                .focus(move |s| s.border_dashed().border_color(rgb(p.focus)))
-                .hover(move |s| s.bg(rgb(hover_bg)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    svg()
-                        .path(glyph)
-                        .size(px(12.))
-                        .text_color(rgb(p.muted))
-                        .group_hover(group_name, move |s| s.text_color(rgb(hover_fg))),
-                )
-                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
-        };
-
-        let (max_glyph, max_label) = if maximized {
-            ("restore", "Restore")
-        } else {
-            ("maximize", "Maximize")
-        };
+        let controls_focus = window
+            .use_keyed_state("agent-window-controls-focus", cx, |_, cx| {
+                crowbar_ui::WindowControlFocus::new(cx)
+            })
+            .read(cx)
+            .clone();
+        let surface = cx.entity().downgrade();
+        let controls = crowbar_ui::window_controls(p.to_ui_palette(), window, move |w, cx| {
+            let _ = surface.update(cx, |this, cx| this.put_away(w, cx));
+        })
+        .id_prefix("agent-window")
+        .focus(&controls_focus);
 
         bar.child(dock_button)
             .child(div().flex_none().mx(px(4.)).w(px(1.)).h(px(16.)).bg(rgb(p.line)))
-            .child(
-                window_control(
-                    "agent-window-minimize",
-                    "agent-win-min",
-                    "minimize",
-                    "Minimize",
-                    "Minimize",
-                    false,
-                )
-                .child(tracked(&self.frame, "minimize".into(), false))
-                .on_click(|_, w, _| w.minimize_window())
-                .on_action(|_: &SendMessage, w, cx| {
-                    cx.stop_propagation();
-                    w.minimize_window();
-                }),
-            )
-            .child(
-                window_control(
-                    "agent-window-maximize",
-                    "agent-win-max",
-                    max_glyph,
-                    max_label,
-                    max_label,
-                    false,
-                )
-                .child(tracked(&self.frame, "maximize".into(), false))
-                .on_click(|_, w, _| w.zoom_window())
-                .on_action(|_: &SendMessage, w, cx| {
-                    cx.stop_propagation();
-                    w.zoom_window();
-                }),
-            )
-            .child(
-                window_control(
-                    "close-agent-surface",
-                    "agent-win-close",
-                    "window-close",
-                    "Close",
-                    "Put away (Super+Space)",
-                    true,
-                )
-                .child(tracked(&self.frame, "close".into(), false))
-                .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx)))
-                .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
-                    cx.stop_propagation();
-                    this.put_away(w, cx);
-                })),
-            )
+            .child(controls)
     }
 
     /// The further actions of a thread, under its header where the drawer is

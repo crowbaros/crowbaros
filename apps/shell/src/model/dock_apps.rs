@@ -102,8 +102,139 @@ pub(crate) fn minimize_window(model: &Entity<Model>, address: &str, cx: &mut App
     model.read(cx).compositor.minimize_window(address.to_string());
 }
 
-/// Asks a single window to close by address.
-pub(crate) fn close_window(model: &Entity<Model>, address: &str, cx: &mut App) {
+/// Whether `address` belongs to the shell's popped-out Agent window, which
+/// must be put away by the shell rather than closed over Fulcrum's control
+/// channel.
+pub(crate) fn is_agent_window(clients: &[crate::compositor::Client], address: &str) -> bool {
+    clients
+        .iter()
+        .any(|client| client.address == address && client.class == crate::agent::WINDOW_APP_ID)
+}
+
+/// Asks a single window to close by address, invoking `put_agent_away` instead
+/// of asking Fulcrum when `address` matches the shell's popped-out Agent window.
+pub(crate) fn close_window(
+    model: &Entity<Model>,
+    address: &str,
+    put_agent_away: impl FnOnce(&Entity<Model>, &mut App),
+    cx: &mut App,
+) {
+    if is_agent_window(&model.read(cx).snapshot.clients, address) {
+        log::info!("SHELL dock close agent-window={address}");
+        put_agent_away(model, cx);
+        return;
+    }
     log::info!("SHELL dock close window={address}");
     model.read(cx).compositor.close_windows(vec![address.to_string()]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{close_window, is_agent_window};
+    use crate::{
+        agent::{AgentController, AgentViewSnapshot, WINDOW_APP_ID},
+        compositor::{Client, CompositorClient, Workspace},
+        events,
+        launcher_client::LauncherClient,
+        model::{Model, ModelInit},
+        theme::before_any_is_read,
+        unlock::UnlockClient,
+    };
+    use gpui::AppContext;
+    use std::{
+        cell::Cell,
+        rc::Rc,
+        sync::{Arc, Mutex},
+    };
+
+    #[test]
+    fn is_agent_window_matches_only_popped_out_agent_class() {
+        let clients = vec![
+            Client {
+                address: "0xagent".into(),
+                class: WINDOW_APP_ID.into(),
+                minimized: true,
+                workspace: Workspace { id: 1 },
+                ..Default::default()
+            },
+            Client {
+                address: "0xfoot".into(),
+                class: "foot".into(),
+                minimized: true,
+                workspace: Workspace { id: 1 },
+                ..Default::default()
+            },
+        ];
+        assert!(is_agent_window(&clients, "0xagent"));
+        assert!(!is_agent_window(&clients, "0xfoot"));
+        assert!(!is_agent_window(&clients, "0xmissing"));
+    }
+
+    #[gpui::test]
+    fn close_window_routes_popped_out_agent_window_to_put_agent_away(cx: &mut gpui::TestAppContext) {
+        let (tx, _rx) = events::channel();
+        let controller = AgentController::new(true);
+        let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
+            state: controller.state().clone(),
+            ..Default::default()
+        }));
+        let model = cx.new(|_| {
+            Model::new(ModelInit {
+                preferences: before_any_is_read(),
+                agent: controller,
+                agent_tx: None,
+                agent_view,
+                tx,
+                compositor: CompositorClient::disconnected(),
+                launcher_client: LauncherClient::default(),
+                unlock_client: UnlockClient::from_env(),
+                notify_link: None,
+                agent_surface_moved: |_, _| {},
+                person: "crowbar".into(),
+            })
+        });
+        model.update(cx, |m, _| {
+            m.snapshot.clients = vec![
+                Client {
+                    address: "0xagent".into(),
+                    class: WINDOW_APP_ID.into(),
+                    title: "Agent".into(),
+                    workspace: Workspace { id: 1 },
+                    minimized: true,
+                    ..Default::default()
+                },
+                Client {
+                    address: "0xfoot".into(),
+                    class: "foot".into(),
+                    title: "Terminal".into(),
+                    workspace: Workspace { id: 1 },
+                    minimized: true,
+                    ..Default::default()
+                },
+            ];
+        });
+
+        let put_away_calls = Rc::new(Cell::new(0usize));
+        let calls_for_foot = put_away_calls.clone();
+        cx.update(|cx| {
+            close_window(
+                &model,
+                "0xfoot",
+                |_, _| calls_for_foot.set(calls_for_foot.get() + 1),
+                cx,
+            );
+        });
+        assert_eq!(put_away_calls.get(), 0);
+
+        let calls_for_agent = put_away_calls.clone();
+        cx.update(|cx| {
+            close_window(
+                &model,
+                "0xagent",
+                |_, _| calls_for_agent.set(calls_for_agent.get() + 1),
+                cx,
+            );
+        });
+        assert_eq!(put_away_calls.get(), 1);
+    }
 }

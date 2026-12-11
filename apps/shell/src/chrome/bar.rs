@@ -36,14 +36,6 @@ pub(crate) fn workspace_occupancy(clients: &[compositor::Client], id: i32) -> Wo
     }
 }
 
-#[cfg(test)]
-pub(crate) fn occupied_workspaces(clients: &[compositor::Client]) -> Vec<i32> {
-    let mut ids: Vec<i32> = clients.iter().map(|c| c.workspace.id).filter(|id| *id > 0).collect();
-    ids.sort_unstable();
-    ids.dedup();
-    ids
-}
-
 pub(crate) fn bar_workspaces(active: i32, clients: &[compositor::Client]) -> Vec<i32> {
     let mut workspaces = vec![1, 2, 3, 4];
     for id in std::iter::once(active).chain(clients.iter().map(|c| c.workspace.id)) {
@@ -166,27 +158,39 @@ impl Render for Bar {
                                     }))
                                     .hover(move |s| s.bg(rgb(if selected { p.accent } else { p.surface })))
                                     .child(id.to_string())
-                                    .when(occupancy != WorkspaceOccupancy::Empty && !selected && !attention, |d| {
-                                        let indicator = match occupancy {
-                                            WorkspaceOccupancy::Visible => {
-                                                div().size(px(3.)).rounded_full().bg(rgb(p.muted))
-                                            }
-                                            WorkspaceOccupancy::AllMinimized => {
-                                                div().size(px(3.)).rounded_full().border_1().border_color(rgb(p.muted))
-                                            }
-                                            WorkspaceOccupancy::Empty => div(),
-                                        };
-                                        d.child(
-                                            div()
-                                                .absolute()
-                                                .left_0()
-                                                .right_0()
-                                                .bottom(px(0.))
-                                                .flex()
-                                                .justify_center()
-                                                .child(indicator),
-                                        )
-                                    })
+                                    .when(
+                                        matches!(
+                                            (occupancy, selected, attention),
+                                            (
+                                                WorkspaceOccupancy::Visible | WorkspaceOccupancy::AllMinimized,
+                                                false,
+                                                false
+                                            ) | (WorkspaceOccupancy::AllMinimized, true, _)
+                                        ),
+                                        |d| {
+                                            let indicator = match occupancy {
+                                                WorkspaceOccupancy::Visible => {
+                                                    div().size(px(3.)).rounded_full().bg(rgb(p.muted))
+                                                }
+                                                WorkspaceOccupancy::AllMinimized => div()
+                                                    .size(px(3.))
+                                                    .rounded_full()
+                                                    .border_1()
+                                                    .border_color(rgb(if selected { p.on_accent } else { p.muted })),
+                                                WorkspaceOccupancy::Empty => div(),
+                                            };
+                                            d.child(
+                                                div()
+                                                    .absolute()
+                                                    .left_0()
+                                                    .right_0()
+                                                    .bottom(px(0.))
+                                                    .flex()
+                                                    .justify_center()
+                                                    .child(indicator),
+                                            )
+                                        },
+                                    )
                                     .on_click(move |_, _, _| ws_compositor.focus_workspace(id))
                             })),
                     )

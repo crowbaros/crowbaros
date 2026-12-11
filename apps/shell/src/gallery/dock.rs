@@ -102,13 +102,18 @@ fn dock_client(id: &str, class: &str, title: &str, workspace: i32, minimized: bo
 pub(super) fn dock_snapshot(scene: &str) -> Snapshot {
     let active_foot = dock_client("0x1", "foot", "~/Code/crowbaros", 1, false, None);
     let clients = match scene {
-        "shelf" => vec![
-            active_foot.clone(),
-            dock_client("0x2", "chromium-browser", "CrowbarOS Docs", 1, false, None),
-            dock_client("0x3", "com.crowbaros.Files", "~/Documents", 2, true, None),
-            dock_client("0x4", "scratch-tool", "scratch-tool", 1, true, None),
-            dock_client("0x5", "foot", "make check", 2, true, Some("t-build")),
-        ],
+        "shelf" => {
+            let mut urgent_editor = dock_client("0x6", "com.crowbaros.Editor", "notes.md", 3, true, None);
+            urgent_editor.attention = true;
+            vec![
+                active_foot.clone(),
+                dock_client("0x2", "chromium-browser", "CrowbarOS Docs", 1, false, None),
+                dock_client("0x3", "com.crowbaros.Files", "~/Documents", 2, true, None),
+                urgent_editor,
+                dock_client("0x4", "scratch-tool", "scratch-tool", 1, true, None),
+                dock_client("0x5", "foot", "make check", 2, true, Some("t-build")),
+            ]
+        }
         "overflow" => vec![
             active_foot.clone(),
             dock_client("0x2", "com.crowbaros.Files", "~/Documents", 2, true, None),
@@ -184,7 +189,9 @@ pub(crate) fn run_dock(args: Vec<String>) -> anyhow::Result<()> {
             m.snapshot = dock_snapshot(&scene);
             model::reconcile_dock(m);
             let slot_count = m.dock.slots.len();
-            let shelf_slots = dock::shelf_slot_count(m.dock.minimized_order.len());
+            let shelf_entries =
+                dock::minimized_shelf_entries(&m.dock.pins, &m.apps, &m.dock.minimized_order, &m.snapshot);
+            let shelf_slots = dock::shelf_slot_count(shelf_entries.len());
             let fit = chrome::dock_fit_with_shelf(slot_count, shelf_slots, Some(display_width));
             let dock_width = chrome::dock_layer_width_with_shelf(slot_count, shelf_slots, Some(display_width));
             (slot_count, shelf_slots, fit, dock_width)

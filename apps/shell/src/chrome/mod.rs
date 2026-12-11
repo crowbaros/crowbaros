@@ -10,7 +10,7 @@ pub(crate) use background::Background;
 pub(crate) use background::background_asset;
 pub(crate) use bar::Bar;
 #[cfg(test)]
-pub(crate) use bar::{WorkspaceOccupancy, bar_workspaces, occupied_workspaces, workspace_occupancy};
+pub(crate) use bar::{WorkspaceOccupancy, bar_workspaces, workspace_occupancy};
 pub(crate) use dock::{Dock, dock_layer_width};
 #[cfg(test)]
 pub(crate) use dock::{
@@ -26,7 +26,7 @@ pub(crate) use dock::{toggle_dock_menu, toggle_minimized_overflow};
 mod tests {
     use super::{
         DockMenuWindow, DockPinState, WorkspaceOccupancy, background_asset, bar_workspaces, dock_menu_window_subtitle,
-        dock_menu_windows, dock_pin_state, occupied_workspaces, workspace_occupancy,
+        dock_menu_windows, dock_pin_state, workspace_occupancy,
     };
     use crate::catalog::AppEntry;
     use crate::compositor;
@@ -63,7 +63,7 @@ mod tests {
     }
 
     #[test]
-    fn occupied_workspaces_deduplicates_and_bar_includes_extra_workspaces() {
+    fn workspace_occupancy_and_bar_workspaces_handle_extra_and_minimized_workspaces() {
         let client = |addr: &str, ws: i32, attention: bool| compositor::Client {
             address: addr.into(),
             class: "foot".into(),
@@ -75,7 +75,6 @@ mod tests {
             output: String::new(),
             thread: None,
         };
-        assert!(occupied_workspaces(&[]).is_empty());
         assert_eq!(bar_workspaces(1, &[]), vec![1, 2, 3, 4]);
 
         let clients = vec![
@@ -85,7 +84,6 @@ mod tests {
             client("0x4", 6, false),
             client("0x5", 0, false),
         ];
-        assert_eq!(occupied_workspaces(&clients), vec![1, 3, 6]);
         assert_eq!(bar_workspaces(2, &clients), vec![1, 2, 3, 4, 6]);
         assert_eq!(bar_workspaces(5, &clients), vec![1, 2, 3, 4, 5, 6]);
 

@@ -112,8 +112,8 @@ historical behavior evidence, not a current Fedora workflow.
   dock draws nothing for it while no app is starting. Only a window
   whose app has a launcher entry is shown in the main slots, and never a
   thread's window. An app whose windows are all minimized shows a 4 px hollow
-  ring instead of a filled running dot (keeping its accent attention indicator
-  if any window wants attention). A click cycles visible windows first (the
+  ring instead of a filled running dot (tinted in the accent color if any
+  window wants attention). A click cycles visible windows first (the
   current workspace before others) or restores a minimized window when none is
   visible, and never minimizes an already-focused window; when no window runs,
   it starts the app, and a middle click starts a new window. A right click
@@ -123,15 +123,18 @@ historical behavior evidence, not a current Fedora workflow.
   windows) alongside New Window, Keep in Dock or Remove from Dock, and Quit
   (which asks each window to close via `close_window`). To the right of a 1 px
   vertical `line` divider — omitted entirely when zero windows are minimized —
-  the dock's minimized shelf lists every minimized window across all workspaces
+  the dock's minimized shelf lists every minimized window on person workspaces
   in minimize order (including multi-window apps, windows without a `.desktop`
-  entry with the generic window icon, and thread windows with the Agent mark)
-  at ~65% opacity with a hollow dot underneath and a hover tooltip
-  (`"<Title> · Workspace N"` or the thread's title). Left-clicking a shelf icon
-  restores it (`focus_window`); right-clicking opens a menu offering Restore
-  and Close (`close_window`). Once more than five windows are minimized, extras
-  collapse into a `+N` pill that opens a popover listing the remaining
-  minimized windows to restore or close. An unpinned app that runs stays until
+  entry with the generic window icon, thread windows on person workspaces, and
+  the popped-out Agent window with the Agent mark; Agent-workspace-only thread
+  windows stay in the bar's Agent thread chip menu) at ~65% opacity with a
+  hollow dot underneath and a hover tooltip (`"<Title> · Workspace N"`).
+  Left-clicking a shelf icon restores it (`focus_window`); right-clicking opens
+  a menu offering Restore and Close (`close_window`, or putting away the
+  popped-out Agent window directly). Once more than five windows are minimized,
+  extras collapse into a `+N` pill that opens a scrollable popover listing the
+  remaining minimized windows to restore or close. An unpinned app that runs
+  stays until
   its last window closes. Dragging an app to another slot moves it there and
   pins it. On a display too narrow for every slot, the slots and their icons
   shrink, and Escape closes the dock's popovers.

@@ -8,9 +8,8 @@
 use crowbar_protocol::launcher::{MAX_DOCK_PINS, MAX_SHELL_REQUEST_BYTES, Request, is_dock_pin_id};
 
 use crate::{
-    agent::types::ThreadSummary,
     catalog::AppEntry,
-    compositor::{AGENT_WORKSPACE, Client, Snapshot, update_minimized_order},
+    compositor::{Client, Snapshot, update_minimized_order},
     launcher_client::LauncherClient,
 };
 
@@ -238,23 +237,26 @@ pub(crate) struct ShelfEntry {
     pub(crate) attention: bool,
 }
 
-/// Every minimized window across all workspaces in minimize order, prepared
-/// for the dock shelf and overflow popover.
+/// Every minimized window on person workspaces (`workspace > 0`, including
+/// thread windows on person workspaces and the popped-out Agent window) in
+/// minimize order, prepared for the dock shelf and overflow popover.
+/// Agent-workspace-only thread windows (`workspace == 0`) stay in the bar's
+/// Agent thread chip menu.
 pub(crate) fn minimized_shelf_entries(
     pins: &[String],
     apps: &[AppEntry],
     minimized_order: &[String],
     snapshot: &Snapshot,
-    threads: &[ThreadSummary],
 ) -> Vec<ShelfEntry> {
+    let on_shelf = |c: &Client| c.minimized && c.workspace.id > 0;
     let mut ordered: Vec<&Client> = Vec::new();
     for address in minimized_order {
-        if let Some(client) = snapshot.clients.iter().find(|c| c.minimized && c.address == *address) {
+        if let Some(client) = snapshot.clients.iter().find(|c| on_shelf(c) && c.address == *address) {
             ordered.push(client);
         }
     }
     for client in &snapshot.clients {
-        if client.minimized && !ordered.iter().any(|c| c.address == client.address) {
+        if on_shelf(client) && !ordered.iter().any(|c| c.address == client.address) {
             ordered.push(client);
         }
     }
@@ -281,22 +283,7 @@ pub(crate) fn minimized_shelf_entries(
                     "Window".to_string()
                 }
             };
-            let place = if client.workspace.id == AGENT_WORKSPACE {
-                client.thread.as_deref().map_or_else(
-                    || "Agent".to_string(),
-                    |thread_id| {
-                        threads
-                            .iter()
-                            .find(|summary| summary.thread == thread_id)
-                            .map(|summary| summary.title.trim())
-                            .filter(|t| !t.is_empty())
-                            .unwrap_or(thread_id)
-                            .to_string()
-                    },
-                )
-            } else {
-                format!("Workspace {}", client.workspace.id)
-            };
+            let place = format!("Workspace {}", client.workspace.id);
             let tooltip = format!("{title} · {place}");
             ShelfEntry {
                 address: client.address.clone(),
@@ -683,6 +670,7 @@ mod tests {
 
     #[test]
     fn minimized_shelf_orders_entries_handles_special_icons_and_overflows_past_five() {
+        use crate::compositor::AGENT_WORKSPACE;
         let apps = apps();
         let mut dock = Dock::with_pins(ids(&["files.desktop"]));
         let make = |addr: &str, class: &str, title: &str, ws: i32, minimized: bool, thread: Option<&str>| Client {
@@ -694,26 +682,6 @@ mod tests {
             thread: thread.map(str::to_string),
             ..Default::default()
         };
-        let threads = vec![ThreadSummary {
-            archived: false,
-            thread: "t-build".into(),
-            title: "Fix the build".into(),
-            cwd: String::new(),
-            instance: None,
-            harness_name: None,
-            model: None,
-            effort: None,
-            mode: None,
-            waiting: false,
-            subagents: 0,
-            started: 1,
-            updated: 1,
-            turns: 0,
-            state: "working".into(),
-            working: true,
-            unread: false,
-            titling: false,
-        }];
 
         let step1 = vec![
             make("0x1", "files", "Docs", 2, true, None),
@@ -731,11 +699,12 @@ mod tests {
             make("0x5", "editor", "a.rs", 3, true, None),
             make("0x6", "editor", "b.rs", 3, true, None),
             make("0x7", crate::agent::WINDOW_APP_ID, "Agent", 1, true, None),
+            make("0x8", "foot", "logs", 4, true, None),
         ];
         assert!(dock.reconcile(&apps, &step2));
         assert_eq!(
             dock.minimized_order,
-            ids(&["0x1", "0x3", "0x2", "0x4", "0x5", "0x6", "0x7"])
+            ids(&["0x1", "0x3", "0x2", "0x4", "0x5", "0x6", "0x7", "0x8"])
         );
 
         let snap = Snapshot {
@@ -744,24 +713,23 @@ mod tests {
             connected: true,
             ..Default::default()
         };
-        let entries = minimized_shelf_entries(&dock.pins, &apps, &dock.minimized_order, &snap, &threads);
+        let entries = minimized_shelf_entries(&dock.pins, &apps, &dock.minimized_order, &snap);
         assert_eq!(entries.len(), 7);
+        assert!(!entries.iter().any(|e| e.address == "0x4"));
         assert_eq!(entries[0].icon, ShelfIcon::App("files.desktop".into()));
         assert_eq!(entries[0].tooltip, "Docs · Workspace 2");
         assert_eq!(entries[1].icon, ShelfIcon::AgentMark);
         assert_eq!(entries[1].tooltip, "make check · Workspace 2");
         assert_eq!(entries[2].icon, ShelfIcon::Generic);
         assert_eq!(entries[2].tooltip, "Scratch · Workspace 1");
-        assert_eq!(entries[3].icon, ShelfIcon::AgentMark);
-        assert_eq!(entries[3].tooltip, "~/build · Fix the build");
-        assert_eq!(entries[6].icon, ShelfIcon::AgentMark);
-        assert_eq!(entries[6].tooltip, "Agent · Workspace 1");
+        assert_eq!(entries[5].icon, ShelfIcon::AgentMark);
+        assert_eq!(entries[5].tooltip, "Agent · Workspace 1");
 
         let (shown, overflow) = shelf_split(&entries);
         assert_eq!(shown.len(), MAX_SHELF_ICONS);
         assert_eq!(overflow.len(), 2);
-        assert_eq!(overflow[0].address, "0x6");
-        assert_eq!(overflow[1].address, "0x7");
+        assert_eq!(overflow[0].address, "0x7");
+        assert_eq!(overflow[1].address, "0x8");
         assert_eq!(shelf_slot_count(0), 0);
         assert_eq!(shelf_slot_count(3), 3);
         assert_eq!(shelf_slot_count(5), 5);

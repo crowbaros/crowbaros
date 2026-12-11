@@ -81,8 +81,16 @@ pub(super) fn bar_snapshot(scene: &str) -> Snapshot {
         output: "Virtual-1".into(),
         thread: thread.map(str::to_string),
     };
-    let foot = window("0x2", "foot", "foot — ~/src", 1, None);
-    let mut clients = vec![foot.clone()];
+    let mut foot = window("0x2", "foot", "foot — ~/src", 1, None);
+    if scene == "minimized" {
+        foot.minimized = true;
+    }
+    let active = if scene == "minimized" {
+        Client::default()
+    } else {
+        foot.clone()
+    };
+    let mut clients = vec![foot];
     if scene == "minimized" {
         let mut ws3_min = window("0x6", "com.crowbaros.Editor", "notes.md", 3, None);
         ws3_min.minimized = true;
@@ -121,7 +129,7 @@ pub(super) fn bar_snapshot(scene: &str) -> Snapshot {
     Snapshot {
         workspace: 1,
         clients,
-        active: foot,
+        active,
         connected: true,
         locked: false,
         visiting: (scene == "visiting").then(|| "t-build".to_string()),

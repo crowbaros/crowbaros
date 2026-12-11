@@ -4,7 +4,7 @@ use gpui::{prelude::*, *};
 
 use crate::{
     compositor,
-    drawer::bar_mark_asset,
+    drawer::{bar_mark_asset, put_agent_surface_away},
     icons::app_icon,
     launcher,
     model::{
@@ -258,8 +258,7 @@ impl Render for Dock {
         let slots = m.dock.slots.clone();
         let minimized_order = m.dock.minimized_order.clone();
         let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&m.preferences).into()));
-        let shelf_entries =
-            crate::dock::minimized_shelf_entries(&pins, &apps, &minimized_order, &snapshot, m.agent.state().threads());
+        let shelf_entries = crate::dock::minimized_shelf_entries(&pins, &apps, &minimized_order, &snapshot);
         let (visible_shelf, overflow_shelf) = crate::dock::shelf_split(&shelf_entries);
         let shelf_slots = crate::dock::shelf_slot_count(shelf_entries.len());
         let now = std::time::Instant::now();
@@ -355,15 +354,19 @@ impl Render for Dock {
                             p.focus
                         })))
                     }
-                    DockPinState::Running { attention: true } | DockPinState::Minimized { attention: true } => {
+                    DockPinState::Running { attention: true } => {
                         slot.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(p.accent)))
                     }
                     DockPinState::Running { attention: false } => {
                         slot.child(div().size(px(4.)).rounded_full().bg(rgb(p.muted)))
                     }
-                    DockPinState::Minimized { attention: false } => {
-                        slot.child(div().size(px(4.)).rounded_full().border_1().border_color(rgb(p.muted)))
-                    }
+                    DockPinState::Minimized { attention } => slot.child(
+                        div()
+                            .size(px(4.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(rgb(if attention { p.accent } else { p.muted })),
+                    ),
                     DockPinState::Idle => slot,
                 });
             let glyph = div()
@@ -435,16 +438,13 @@ impl Render for Dock {
                 let menu_entry = entry.clone();
                 let offset = shelf_slot_offset(slot_count, shelf_slots, shelf_index, fit);
                 let glyph = render_shelf_glyph(&entry.icon, &apps, &icons, &mark, p.text, fit.icon());
-                let indicator = div()
-                    .h(px(4.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(if entry.attention {
-                        div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(p.accent))
-                    } else {
-                        div().size(px(4.)).rounded_full().border_1().border_color(rgb(p.muted))
-                    });
+                let indicator = div().h(px(4.)).flex().items_center().justify_center().child(
+                    div()
+                        .size(px(4.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(if entry.attention { p.accent } else { p.muted })),
+                );
                 items.push(
                     div()
                         .id(SharedString::from(format!("dock-shelf-{}", entry.address)))
@@ -588,7 +588,9 @@ pub(crate) struct DockMenu {
 
 const DOCK_MENU_WIDTH: f32 = 184.;
 const DOCK_MENU_RUNNING_WIDTH: f32 = 256.;
+const DOCK_MENU_WINDOWS_MAX_HEIGHT: f32 = 280.;
 const DOCK_OVERFLOW_WIDTH: f32 = 276.;
+const DOCK_OVERFLOW_LIST_MAX_HEIGHT: f32 = 320.;
 
 impl Popover for DockMenu {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -740,6 +742,14 @@ impl Render for DockMenu {
                     .child(name),
             );
         if !menu_windows.is_empty() {
+            let list_max_h = (f32::from(viewport.height) - DOCK_HEIGHT - 160.).clamp(96., DOCK_MENU_WINDOWS_MAX_HEIGHT);
+            let mut window_list = div()
+                .id("dock-menu-windows")
+                .max_h(px(list_max_h))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(1.));
             for (index, win) in menu_windows.into_iter().enumerate() {
                 let focus_addr = win.address.clone();
                 let min_addr = win.address.clone();
@@ -756,7 +766,7 @@ impl Render for DockMenu {
                 } else {
                     div().flex_none().size(px(5.)).rounded_full().bg(rgb(p.muted))
                 };
-                panel = panel.child(
+                window_list = window_list.child(
                     div()
                         .flex()
                         .items_center()
@@ -820,7 +830,7 @@ impl Render for DockMenu {
                                     .justify_center()
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(rgb(p.elevated())))
-                                    .child(icon("minimize", p.muted, 11.))
+                                    .child(div().w(px(9.)).h(px(1.5)).rounded_full().bg(rgb(p.muted)))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                     .on_click(cx.listener(move |this, _, w, cx| {
                                         let model = this.model.clone();
@@ -831,7 +841,9 @@ impl Render for DockMenu {
                         }),
                 );
             }
-            panel = panel.child(div().my(px(3.)).mx(px(4.)).h(px(1.)).bg(rgb(p.line)));
+            panel = panel
+                .child(window_list)
+                .child(div().my(px(3.)).mx(px(4.)).h(px(1.)).bg(rgb(p.line)));
         }
         panel = panel.children(dock_menu_items(running, pinned, can_pin).into_iter().map(|item| {
             let id = self.id.clone();
@@ -1006,7 +1018,7 @@ impl Render for DockShelfMenu {
                     .on_click(cx.listener(move |this, _, w, cx| {
                         let model = this.model.clone();
                         this.close(w, cx);
-                        close_window(&model, &close_addr, cx);
+                        close_window(&model, &close_addr, put_agent_surface_away, cx);
                     })),
             );
         div()
@@ -1085,13 +1097,7 @@ impl Render for MinimizedOverflowPopover {
         let apps = m.apps.clone();
         let icons = m.icons.clone();
         let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&m.preferences).into()));
-        let entries = crate::dock::minimized_shelf_entries(
-            &m.dock.pins,
-            &apps,
-            &m.dock.minimized_order,
-            &m.snapshot,
-            m.agent.state().threads(),
-        );
+        let entries = crate::dock::minimized_shelf_entries(&m.dock.pins, &apps, &m.dock.minimized_order, &m.snapshot);
         let (_, overflow) = crate::dock::shelf_split(&entries);
         let remaining_count = overflow.len();
         let viewport = window.viewport_size();
@@ -1137,93 +1143,103 @@ impl Render for MinimizedOverflowPopover {
                     .text_color(rgb(p.muted))
                     .child("No other minimized windows"),
             );
-        }
-        for (index, entry) in overflow.iter().enumerate() {
-            let focus_addr = entry.address.clone();
-            let close_addr = entry.address.clone();
-            let glyph = render_shelf_glyph(&entry.icon, &apps, &icons, &mark, p.text, 16.);
-            let close_popover_on_close = remaining_count <= 1;
-            panel = panel.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .rounded(px(6.))
-                    .hover(move |s| s.bg(rgb(p.surface)))
-                    .child(
-                        div()
-                            .id(("dock-overflow-window", index))
-                            .flex_1()
-                            .min_w_0()
-                            .px(px(8.))
-                            .py(px(5.))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .cursor_pointer()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(px(16.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .opacity(0.75)
-                                    .child(glyph),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(1.))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_ellipsis()
-                                            .text_color(rgb(p.text))
-                                            .child(entry.title.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .text_color(rgb(p.muted))
-                                            .text_ellipsis()
-                                            .child(entry.place.clone()),
-                                    ),
-                            )
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                let model = this.model.clone();
-                                this.close(w, cx);
-                                focus_window(&model, &focus_addr, cx);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id(("dock-overflow-close", index))
-                            .role(Role::Button)
-                            .aria_label("Close")
-                            .flex_none()
-                            .mr(px(4.))
-                            .size(px(22.))
-                            .rounded(px(5.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(p.elevated())))
-                            .child(icon("close", p.muted, 11.))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                let model = this.model.clone();
-                                if close_popover_on_close {
+        } else {
+            let list_max_h = (f32::from(viewport.height) - DOCK_HEIGHT - 64.).clamp(96., DOCK_OVERFLOW_LIST_MAX_HEIGHT);
+            let mut list = div()
+                .id("dock-minimized-overflow-list")
+                .max_h(px(list_max_h))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(1.));
+            for (index, entry) in overflow.iter().enumerate() {
+                let focus_addr = entry.address.clone();
+                let close_addr = entry.address.clone();
+                let glyph = render_shelf_glyph(&entry.icon, &apps, &icons, &mark, p.text, 16.);
+                let close_popover_on_close = remaining_count <= 1;
+                list = list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .rounded(px(6.))
+                        .hover(move |s| s.bg(rgb(p.surface)))
+                        .child(
+                            div()
+                                .id(("dock-overflow-window", index))
+                                .flex_1()
+                                .min_w_0()
+                                .px(px(8.))
+                                .py(px(5.))
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .cursor_pointer()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .size(px(16.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .opacity(0.75)
+                                        .child(glyph),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(1.))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_ellipsis()
+                                                .text_color(rgb(p.text))
+                                                .child(entry.title.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(rgb(p.muted))
+                                                .text_ellipsis()
+                                                .child(entry.place.clone()),
+                                        ),
+                                )
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    let model = this.model.clone();
                                     this.close(w, cx);
-                                }
-                                close_window(&model, &close_addr, cx);
-                            })),
-                    ),
-            );
+                                    focus_window(&model, &focus_addr, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(("dock-overflow-close", index))
+                                .role(Role::Button)
+                                .aria_label("Close")
+                                .flex_none()
+                                .mr(px(4.))
+                                .size(px(22.))
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(rgb(p.elevated())))
+                                .child(icon("close", p.muted, 11.))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    let model = this.model.clone();
+                                    if close_popover_on_close {
+                                        this.close(w, cx);
+                                    }
+                                    close_window(&model, &close_addr, put_agent_surface_away, cx);
+                                })),
+                        ),
+                );
+            }
+            panel = panel.child(list);
         }
         div()
             .id("dock-minimized-overflow-backdrop")

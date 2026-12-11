@@ -659,7 +659,8 @@ mod tests {
             assert_eq!(ok.scene, name);
             assert_eq!(ok.theme, Theme::Light);
             let snapshot = bar_snapshot(name);
-            assert_eq!(snapshot.active.title, "foot — ~/src", "{name}");
+            let expected_title = if name == "minimized" { "" } else { "foot — ~/src" };
+            assert_eq!(snapshot.active.title, expected_title, "{name}");
             let threads = snapshot.clients.iter().filter(|c| c.thread.is_some()).count();
             assert_eq!(threads == 0, name == "plain", "{name}");
             assert_eq!(snapshot.visiting.is_some(), name == "visiting", "{name}");
