@@ -15,6 +15,7 @@ pub(crate) mod dmabuf;
 pub(crate) mod drag;
 pub(crate) mod evidence;
 pub(crate) mod explicit_sync;
+pub(crate) mod frame;
 pub(crate) mod globals;
 pub(crate) mod grabs;
 pub(crate) mod human_holds;

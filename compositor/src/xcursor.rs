@@ -108,6 +108,38 @@ pub(crate) fn scale_size(size: u32, scale_120: u32) -> u32 {
     scaled.clamp(1, u64::from(MAX_SIDE)) as u32
 }
 
+fn resize_arrow(kind: u32, size: u32) -> Option<Rc<CursorImage>> {
+    use fulcrum_wire::protocol::cursor_shape_v1::wp_cursor_shape_device_v1::shape;
+    let mut image = Image::new(23, 23);
+    for y in -11_i32..=11 {
+        for x in -11_i32..=11 {
+            let (along, across) = match kind {
+                shape::EW_RESIZE => (x, y),
+                shape::NS_RESIZE => (y, x),
+                shape::NESW_RESIZE => ((x - y) * 7 / 10, (x + y) * 7 / 10),
+                shape::NWSE_RESIZE => ((x + y) * 7 / 10, (x - y) * 7 / 10),
+                _ => return None,
+            };
+            let (a, b) = (along.abs(), across.abs());
+            if a <= 10 && (b <= 1 || a >= 4 && b <= 10 - a) {
+                image.pixels[((y + 11) * 23 + x + 11) as usize] = if a <= 9 && (b == 0 || a >= 5 && b <= 9 - a) {
+                    0xffff_ffff
+                } else {
+                    0xff10_1418
+                };
+            }
+        }
+    }
+    Some(Rc::new(scale_cursor(
+        &CursorImage {
+            image,
+            hotspot: (11, 11),
+        },
+        size,
+        23,
+    )))
+}
+
 fn fallback_square(scale_120: u32) -> CursorImage {
     let side = scale_size(POINTER_SIZE as u32, scale_120) as i32;
     CursorImage {
@@ -322,7 +354,15 @@ impl CursorTheme {
     pub(crate) fn load_scale(&mut self, scale_120: u32) {
         self.ensure_square(scale_120);
         let mut shapes: Vec<u32> = self.loaded.keys().map(|(shape, _)| *shape).collect();
-        shapes.push(DEFAULT_SHAPE);
+        use fulcrum_wire::protocol::cursor_shape_v1::wp_cursor_shape_device_v1::shape;
+        shapes.extend([
+            DEFAULT_SHAPE,
+            shape::NS_RESIZE,
+            shape::EW_RESIZE,
+            shape::NWSE_RESIZE,
+            shape::NESW_RESIZE,
+            shape::POINTER,
+        ]);
         shapes.sort_unstable();
         shapes.dedup();
         for shape in shapes {
@@ -344,7 +384,8 @@ impl CursorTheme {
                 } else {
                     Rc::new(image)
                 }
-            });
+            })
+            .or_else(|| resize_arrow(shape, target));
         self.loaded.insert((shape, scale_120), found.clone());
         found
     }

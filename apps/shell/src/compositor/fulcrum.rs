@@ -202,6 +202,11 @@ impl Adapter for Compositor {
         self.request(&ControlRequest::FocusWindow { id: address }).map(drop)
     }
 
+    fn window_icon(&self, address: &str, rgba: &str) -> Result<()> {
+        self.request(&ControlRequest::WindowIcon { id: address, rgba })
+            .map(drop)
+    }
+
     fn minimize_window(&self, address: &str) -> Result<()> {
         self.request(&ControlRequest::MinimizeWindow { id: address }).map(drop)
     }

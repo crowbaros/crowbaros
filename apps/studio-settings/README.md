@@ -67,7 +67,8 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | Ctrl+Z | Undo draft changes on the active page (Appearance or Displays) |
 | Ctrl+Q | Close with unsaved-change protection |
 | Escape | Cancel the close confirmation or active Wi-Fi passphrase prompt |
-| Drag title bar | Request a move; maximize/restore is tracked in #36 |
+| Drag title bar | Move the window |
+| Double-click title bar | Maximize or restore the window |
 
 Appearance, Input, and Power read, change, and watch for external updates
 through [`crowbar-actions`](../../libs/crowbar-actions/README.md)
@@ -89,7 +90,7 @@ host, OS, kernel, CPU, memory, GPU, and root disk summaries for the About page,
 `src/async_state.rs` holds the shared async page lifecycle state, `src/theme.rs`
 maps brand tokens, `src/pages/` hosts the page-scoped GPUI modules behind
 `SettingsPage` (using `crowbar_ui::TextInput` for masked Wi-Fi passphrases), and
-`src/main.rs` presents window chrome, sidebar routing, live theme subscription,
+`src/main.rs` handles window close requests, sidebar routing, live theme subscription,
 and close-guard orchestration.
 At desktop startup, the launcher reads the person's private Input and Power
 files for the shell, which validates and restores them through the bounded

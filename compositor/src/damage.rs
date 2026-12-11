@@ -78,6 +78,7 @@ fn commits_of(state: &State, element: &Element) -> u64 {
         Element::Surface { surface, .. } => state.surface(*surface).map_or(0, |surface| surface.commits),
         Element::Solid { .. }
         | Element::Cursor { .. }
+        | Element::Icon { .. }
         | Element::AgentPointer { .. }
         | Element::Scrim { .. }
         | Element::Ask { .. } => 0,
@@ -89,6 +90,7 @@ fn rect_of(element: &Element) -> Rect {
         Element::Surface { rect, .. }
         | Element::Solid { rect, .. }
         | Element::Cursor { rect, .. }
+        | Element::Icon { rect, .. }
         | Element::AgentPointer { rect, .. }
         | Element::Scrim { rect, .. }
         | Element::Ask { rect, .. } => *rect,

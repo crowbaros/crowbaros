@@ -84,6 +84,10 @@ pub(crate) struct XdgSurface {
     pub wm_base: u32,
     pub role: XdgRole,
     pub toplevel: ToplevelRequests,
+    pub(crate) decoration: Option<u32>,
+    pub(crate) client_frame: bool,
+    pub(crate) drop_frame: bool,
+    pub(crate) configure_decoration: bool,
     pub(crate) pending_geometry: Option<Rect>,
     pub geometry: Option<Rect>,
     /// Serials sent and not yet acknowledged.

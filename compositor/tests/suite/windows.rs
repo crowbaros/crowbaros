@@ -623,7 +623,7 @@ fn assert_inside_usable(rect: crowbar_compositor::geometry::Rect, usable: crowba
     let frame = crowbar_compositor::FRAME_WIDTH;
     assert!(
         rect.x - frame >= usable.x
-            && rect.y - frame >= usable.y
+            && rect.y - frame - 30 >= usable.y
             && rect.x + rect.width + frame <= usable.x + usable.width
             && rect.y + rect.height + frame <= usable.y + usable.height,
         "window {rect:?} (with frame {frame}) escaped usable area {usable:?}"
@@ -699,7 +699,7 @@ fn a_new_window_larger_than_the_usable_area_opens_at_its_top_left_and_is_sized_t
     let usable = compositor.with(|state| state.usable_area(state.outputs()[0].number));
     let frame = crowbar_compositor::FRAME_WIDTH;
     let fit_w = usable.width - 2 * frame;
-    let fit_h = usable.height - 2 * frame;
+    let fit_h = usable.height - 2 * frame - 30;
 
     let mut app = client(&compositor);
     let both = app.open_toplevel("both", "test.both", (1400, 900), RED).unwrap();
@@ -718,7 +718,7 @@ fn a_new_window_larger_than_the_usable_area_opens_at_its_top_left_and_is_sized_t
     let both_rect = compositor.with(|state| *state.window_rects().last().unwrap());
     assert_eq!(
         both_rect,
-        crowbar_compositor::geometry::Rect::new(usable.x + frame, usable.y + frame, fit_w, fit_h)
+        crowbar_compositor::geometry::Rect::new(usable.x + frame, usable.y + frame + 30, fit_w, fit_h)
     );
     assert_inside_usable(both_rect, usable);
 
@@ -726,7 +726,7 @@ fn a_new_window_larger_than_the_usable_area_opens_at_its_top_left_and_is_sized_t
     assert_eq!(last_configure_size(&mut app, &tall), (500, fit_h));
     app.redraw(&tall, (500, 900), GREEN).unwrap();
     let tall_rect = compositor.with(|state| *state.window_rects().last().unwrap());
-    assert_eq!(tall_rect.y, usable.y + frame);
+    assert_eq!(tall_rect.y, usable.y + frame + 30);
     assert_eq!((tall_rect.width, tall_rect.height), (500, fit_h));
     assert_inside_usable(tall_rect, usable);
 
@@ -762,7 +762,7 @@ fn a_new_window_larger_than_the_usable_area_opens_at_its_top_left_and_is_sized_t
     });
     assert_eq!(
         dialog_rect,
-        crowbar_compositor::geometry::Rect::new(usable.x + frame, usable.y + frame, fit_w, fit_h)
+        crowbar_compositor::geometry::Rect::new(usable.x + frame, usable.y + frame + 30, fit_w, fit_h)
     );
 }
 
@@ -773,7 +773,7 @@ fn an_oversized_new_window_respects_min_and_max_size_hints_and_handles_refusal()
     open_top_bar(&mut shell, 44);
     let usable = compositor.with(|state| state.usable_area(state.outputs()[0].number));
     let frame = crowbar_compositor::FRAME_WIDTH;
-    let fit_h = usable.height - 2 * frame;
+    let fit_h = usable.height - 2 * frame - 30;
 
     let mut app = client(&compositor);
 
@@ -790,7 +790,7 @@ fn an_oversized_new_window_respects_min_and_max_size_hints_and_handles_refusal()
         .unwrap();
     assert_eq!(last_configure_size(&mut app, &partial_min), (1350, fit_h));
     let rect = compositor.with(|state| *state.window_rects().last().unwrap());
-    assert_eq!((rect.x, rect.y), (usable.x + frame, usable.y + frame));
+    assert_eq!((rect.x, rect.y), (usable.x + frame, usable.y + frame + 30));
 
     let fixed_large = app
         .open_toplevel_then("fixed-large", "test.min", (1400, 900), GREEN, |client, window| {
@@ -807,7 +807,7 @@ fn an_oversized_new_window_respects_min_and_max_size_hints_and_handles_refusal()
     let rect = compositor.with(|state| *state.window_rects().last().unwrap());
     assert_eq!(
         rect,
-        crowbar_compositor::geometry::Rect::new(usable.x + frame, usable.y + frame, 1400, 900)
+        crowbar_compositor::geometry::Rect::new(usable.x + frame, usable.y + frame + 30, 1400, 900)
     );
 
     let capped_max = app
@@ -833,7 +833,7 @@ fn an_oversized_new_window_respects_min_and_max_size_hints_and_handles_refusal()
     let rect = compositor.with(|state| *state.window_rects().last().unwrap());
     assert_eq!(
         rect,
-        crowbar_compositor::geometry::Rect::new(usable.x + frame, usable.y + frame, 1400, 900)
+        crowbar_compositor::geometry::Rect::new(usable.x + frame, usable.y + frame + 30, 1400, 900)
     );
 }
 

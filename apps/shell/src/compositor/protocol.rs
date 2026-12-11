@@ -880,6 +880,10 @@ pub(super) enum ControlRequest<'a> {
     FocusWindow {
         id: &'a str,
     },
+    WindowIcon {
+        id: &'a str,
+        rgba: &'a str,
+    },
     MinimizeWindow {
         id: &'a str,
     },
@@ -975,6 +979,7 @@ pub(crate) trait Adapter: Send + Sync {
     fn focus_window(&self, address: &str) -> Result<()>;
     /// Minimizes a window in-place on its workspace.
     fn minimize_window(&self, address: &str) -> Result<()>;
+    fn window_icon(&self, address: &str, rgba: &str) -> Result<()>;
     /// Shows a thread's Agent's workspace in place of the person's, on the
     /// display the pointer is on.
     fn show_agent_workspace(&self, thread: &str) -> Result<()>;

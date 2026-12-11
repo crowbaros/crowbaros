@@ -46,6 +46,7 @@ fn theme() -> PathBuf {
     std::fs::create_dir_all(&cursors).unwrap();
     std::fs::write(cursors.join("default"), xcursor_file_for_tests(&[(16, ARROW)])).unwrap();
     std::fs::write(cursors.join("xterm"), xcursor_file_for_tests(&[(16, TEXT)])).unwrap();
+    std::fs::write(cursors.join("ew-resize"), xcursor_file_for_tests(&[(16, 0xff12_3456)])).unwrap();
     dir
 }
 
@@ -236,6 +237,7 @@ fn themed_with_plane_size(
     std::fs::create_dir_all(&cursors).unwrap();
     std::fs::write(cursors.join("default"), xcursor_file_for_tests(images)).unwrap();
     std::fs::write(cursors.join("xterm"), xcursor_file_for_tests(&[(theme_size, TEXT)])).unwrap();
+    std::fs::write(cursors.join("ew-resize"), xcursor_file_for_tests(&[(16, 0xff12_3456)])).unwrap();
     let log = Arc::new(Mutex::new(PlaneLog::default()));
     let backend_log = Arc::clone(&log);
     let path = dir.clone();
@@ -533,4 +535,20 @@ fn screencopy_with_cursor_at_scale_one_and_a_half_matches_composited_and_plane_p
         drop(compositor);
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+#[test]
+fn hovering_the_frame_and_dragging_away_keep_the_resize_shape() {
+    let (compositor, dir) = themed();
+    let (_client, _, _) = window(&compositor);
+    compositor.pointer(247, 90);
+    assert_eq!(screen(&compositor).pixel(247, 90), Some(ARROW));
+    compositor.pointer(249, 90);
+    assert_eq!(screen(&compositor).pixel(249, 90), Some(0xff12_3456));
+    compositor.with(|s| s.pointer_button(0x110, true, 0));
+    compositor.pointer(310, 140);
+    assert_eq!(screen(&compositor).pixel(310, 140), Some(0xff12_3456));
+    compositor.with(|s| s.pointer_button(0x110, false, 0));
+    assert_eq!(screen(&compositor).pixel(310, 140), Some(ARROW));
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -133,6 +133,8 @@ fn windows_and_workspaces(contract: &mut Contract) {
     contract.assert_event("snapshot", &control.frame().unwrap());
     answered(contract, &mut control, "snapshot");
     answered(contract, &mut control, "prepare_screenshot");
+    answered(contract, &mut control, "window_icon");
+    assert_eq!(desk.compositor.screen(0).pixel(60, 30), Some(0xff12_3456));
 
     answered(contract, &mut control, "focus_workspace");
     assert_eq!(snapshot(&mut control).field("workspace"), &Json::Number(2));

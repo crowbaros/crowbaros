@@ -122,7 +122,7 @@ impl State {
             _ => None,
         };
         for scale in self.output_scales() {
-            theme.load_at_scale(crate::xcursor::DEFAULT_SHAPE, scale);
+            theme.load_scale(scale);
             if let Some(shape) = active_shape {
                 theme.load_at_scale(shape, scale);
             }

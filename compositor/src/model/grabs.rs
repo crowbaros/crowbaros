@@ -3,6 +3,11 @@ use crate::{geometry::Rect, model::ids::SurfaceId};
 /// What the pointer is doing to a window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Grab {
+    Control {
+        window: SurfaceId,
+        button: u32,
+        part: crate::model::frame::Part,
+    },
     Move {
         window: SurfaceId,
         button: u32,
@@ -27,13 +32,13 @@ pub(crate) enum Grab {
 impl Grab {
     pub(crate) fn window(&self) -> SurfaceId {
         match self {
-            Grab::Move { window, .. } | Grab::Resize { window, .. } => *window,
+            Grab::Control { window, .. } | Grab::Move { window, .. } | Grab::Resize { window, .. } => *window,
         }
     }
 
     pub(crate) fn button(&self) -> u32 {
         match self {
-            Grab::Move { button, .. } | Grab::Resize { button, .. } => *button,
+            Grab::Control { button, .. } | Grab::Move { button, .. } | Grab::Resize { button, .. } => *button,
         }
     }
 }

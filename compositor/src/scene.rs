@@ -298,6 +298,7 @@ impl State {
                 .is_some_and(|s| matches!(s.current.content, Some(crate::model::surface::Content::Gpu(_)))),
             Element::Solid { .. }
             | Element::Cursor { .. }
+            | Element::Icon { .. }
             | Element::AgentPointer { .. }
             | Element::Scrim { .. }
             | Element::Ask { .. } => false,
@@ -468,6 +469,7 @@ impl State {
                 Element::Surface { rect: r, .. }
                 | Element::Solid { rect: r, .. }
                 | Element::Cursor { rect: r, .. }
+                | Element::Icon { rect: r, .. }
                 | Element::AgentPointer { rect: r, .. }
                 | Element::Scrim { rect: r, .. }
                 | Element::Ask { rect: r, .. } => {
@@ -480,6 +482,7 @@ impl State {
                 Element::Surface { rect, .. }
                 | Element::Solid { rect, .. }
                 | Element::Cursor { rect, .. }
+                | Element::Icon { rect, .. }
                 | Element::AgentPointer { rect, .. }
                 | Element::Scrim { rect, .. }
                 | Element::Ask { rect, .. } => rect,
@@ -507,6 +510,7 @@ impl State {
                     Element::Surface { rect, .. }
                     | Element::Solid { rect, .. }
                     | Element::Cursor { rect, .. }
+                    | Element::Icon { rect, .. }
                     | Element::AgentPointer { rect, .. }
                     | Element::Scrim { rect, .. }
                     | Element::Ask { rect, .. } => {
@@ -545,12 +549,26 @@ impl State {
         let agent_owner = include_agent_overlays
             .then(|| self.window_owner(window.surface))
             .flatten();
+        self.push_tree(window.surface, to_output(self.window_origin(window)), elements, 0);
         if !fullscreen {
-            for side in frame_outside(rect) {
+            let height = self.bar_height(window.surface);
+            let outer = crate::model::frame::outer(rect, height);
+            for side in frame_outside(outer) {
                 elements.push(Element::Solid { rect: side, colour });
             }
+            if height > 0 {
+                let bar = Rect::new(outer.x, outer.y, outer.width, height);
+                let (px, py) = self.pointer_at();
+                let hover = if include_agent_overlays && bar.contains(px as i32 - origin.0, py as i32 - origin.1) {
+                    self.frame_under_pointer()
+                        .filter(|(id, _)| *id == window.surface)
+                        .map(|(_, part)| part)
+                } else {
+                    None
+                };
+                push_titlebar(elements, window, bar, hover);
+            }
         }
-        self.push_tree(window.surface, to_output(self.window_origin(window)), elements, 0);
         for popup in &self.popups {
             if self.toplevel_of(*popup) != Some(window.surface) || !self.xdg[popup].mapped {
                 continue;
@@ -670,6 +688,11 @@ impl State {
                         image.draw_scaled(&cursor.image, *rect);
                     }
                 }
+                Element::Icon { rect, surface, .. } => {
+                    if let Some(w) = self.window_stack().iter().find(|w| w.surface == *surface) {
+                        image.draw_scaled(&w.icon, *rect);
+                    }
+                }
                 Element::AgentPointer { rect, accent } => {
                     let sprite = agent_pointer_image(*accent);
                     image.draw_scaled(&sprite, *rect);
@@ -755,7 +778,7 @@ impl State {
             );
         }
         let own_shape = match self.client_cursor() {
-            None => Some(crate::xcursor::DEFAULT_SHAPE),
+            None => Some(self.own_cursor_shape()),
             Some(Cursor::Shape(shape)) => Some(shape),
             Some(Cursor::Hidden) => None,
             Some(Cursor::Surface { surface, hotspot }) => {
@@ -773,6 +796,7 @@ impl State {
                 Element::Surface { rect, .. } => intersects(rect, &bounds),
                 Element::Solid { .. }
                 | Element::Cursor { .. }
+                | Element::Icon { .. }
                 | Element::AgentPointer { .. }
                 | Element::Scrim { .. }
                 | Element::Ask { .. } => true,
@@ -784,6 +808,7 @@ impl State {
                     Element::Surface { rect, .. } => Some(*rect),
                     Element::Solid { .. }
                     | Element::Cursor { .. }
+                    | Element::Icon { .. }
                     | Element::AgentPointer { .. }
                     | Element::Scrim { .. }
                     | Element::Ask { .. } => None,
@@ -799,6 +824,7 @@ impl State {
                         }
                         Element::Surface { .. }
                         | Element::Cursor { .. }
+                        | Element::Icon { .. }
                         | Element::AgentPointer { .. }
                         | Element::Scrim { .. } => false,
                     })
@@ -830,7 +856,7 @@ impl State {
             );
         }
         let own_shape = match self.client_cursor() {
-            None => Some(crate::xcursor::DEFAULT_SHAPE),
+            None => Some(self.own_cursor_shape()),
             Some(Cursor::Shape(shape)) => Some(shape),
             Some(Cursor::Hidden) => None,
             Some(Cursor::Surface { surface, hotspot }) => {
@@ -849,6 +875,7 @@ impl State {
             Element::Surface { rect, .. }
             | Element::Solid { rect, .. }
             | Element::Cursor { rect, .. }
+            | Element::Icon { rect, .. }
             | Element::AgentPointer { rect, .. }
             | Element::Scrim { rect, .. }
             | Element::Ask { rect, .. } => intersects(rect, &bounds),
@@ -896,7 +923,11 @@ impl State {
             if !self.surface(cover.surface).is_some_and(|s| s.current.content.is_some()) {
                 continue;
             }
-            let cover_rect = self.window_rect(cover);
+            let cover_rect = if cover.mode == Mode::Fullscreen {
+                self.window_rect(cover)
+            } else {
+                crate::model::frame::outer(self.window_rect(cover), self.bar_height(cover.surface))
+            };
             if cover_rect.is_empty() {
                 continue;
             }
@@ -1047,6 +1078,65 @@ pub(crate) fn scale_rect(rect: Rect, scale_120: u32) -> Rect {
     let right = pixel(i64::from(rect.x) + i64::from(rect.width));
     let bottom = pixel(i64::from(rect.y) + i64::from(rect.height));
     Rect::new(left, top, right - left, bottom - top)
+}
+
+fn push_titlebar(elements: &mut Vec<Element>, window: &Window, bar: Rect, hover: Option<crate::model::frame::Part>) {
+    use crate::model::frame::{Part, buttons};
+    const BACK: u32 = 0xff2b_2c30;
+    const INK: u32 = 0xffd6_d7da;
+    elements.push(Element::Solid {
+        rect: bar,
+        colour: BACK,
+    });
+    if buttons(bar, window.mode).all(|(_, r)| r.x >= bar.x + 32) && bar.width >= 36 {
+        elements.push(Element::Icon {
+            rect: Rect::new(bar.x + 10, bar.y + 7, 16, 16),
+            surface: window.surface,
+            serial: window.icon_serial,
+        });
+    }
+    for (part, rect) in buttons(bar, window.mode) {
+        let fill = if hover != Some(part) {
+            BACK
+        } else if part == Part::Close {
+            0xffbf_3844
+        } else {
+            0xff49_4c51
+        };
+        if fill != BACK {
+            elements.push(Element::Solid { rect, colour: fill });
+        }
+        let mut line = |x, y, width, height, colour| {
+            elements.push(Element::Solid {
+                rect: Rect::new(rect.x + x, rect.y + y, width, height),
+                colour,
+            });
+        };
+        match part {
+            Part::Minimize => line(5, 10, 10, 1, INK),
+            Part::Maximize | Part::Tile => {
+                line(5, 5, 10, 10, INK);
+                line(6, 6, 8, 8, fill);
+                if part == Part::Tile {
+                    line(9, 6, 1, 8, INK);
+                    line(10, 9, 4, 1, INK);
+                }
+            }
+            Part::Restore => {
+                for (x, y) in [(7, 4), (4, 7)] {
+                    line(x, y, 9, 9, INK);
+                    line(x + 1, y + 1, 7, 7, fill);
+                }
+            }
+            Part::Close => {
+                for i in 0..10 {
+                    line(5 + i, 5 + i, 1, 1, INK);
+                    line(14 - i, 5 + i, 1, 1, INK);
+                }
+            }
+            Part::Move | Part::Resize(_) => {}
+        }
+    }
 }
 
 fn frame_outside(rect: Rect) -> [Rect; 4] {

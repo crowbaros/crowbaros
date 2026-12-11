@@ -85,12 +85,15 @@ impl State {
         }
         if let Some(area) = self.agent_area_of_toplevel(surface) {
             let frame = crate::model::scene::FRAME_WIDTH;
-            return ((area.width - 2 * frame).max(1), (area.height - 2 * frame).max(1));
+            return (
+                (area.width - 2 * frame).max(1),
+                (area.height - 2 * frame - self.bar_height(surface)).max(1),
+            );
         }
         let Some(output) = self.output_for_toplevel(surface) else {
             return (0, 0);
         };
-        let bounds = self.placement_bounds(output);
+        let bounds = self.content_bounds(surface, self.placement_bounds(output));
         (bounds.width, bounds.height)
     }
 
@@ -398,6 +401,7 @@ impl State {
         };
         let xdg = self.xdg_mut(surface);
         xdg.sent.push(serial);
+        let decoration = xdg.decoration.filter(|_| std::mem::take(&mut xdg.configure_decoration));
         let (client, object, role) = (xdg.client, xdg.object, xdg.role);
         if matches!(role, XdgRole::Toplevel { .. }) {
             xdg.record_sent_configure(activated, pending_mode, size);
@@ -407,6 +411,15 @@ impl State {
         };
         match role {
             XdgRole::Toplevel { object: toplevel } => {
+                if let Some(id) = decoration {
+                    use fulcrum_wire::protocol::xdg_decoration_unstable_v1::zxdg_toplevel_decoration_v1 as decoration;
+                    client.send(
+                        id,
+                        decoration::Event::Configure {
+                            mode: decoration::mode::SERVER_SIDE,
+                        },
+                    );
+                }
                 let version = client.objects.get(&toplevel).map_or(1, |object| object.version);
                 let mut states = Vec::new();
                 let mut state = |value: u32| states.extend_from_slice(&value.to_ne_bytes());
@@ -636,7 +649,7 @@ impl State {
             self.output_of_window(surface)
                 .map(|output| self.placement_bounds(output))
         };
-        let Some(bounds) = bounds else {
+        let Some(bounds) = bounds.map(|b| self.content_bounds(surface, b)) else {
             return;
         };
         let target = self.toplevel_mode_rect(surface, mode);

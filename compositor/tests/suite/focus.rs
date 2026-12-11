@@ -907,7 +907,7 @@ fn maximized_or_fullscreen_window_whose_output_resizes_before_map_gets_updated_s
         .unwrap();
     assert_eq!(
         configure_details(&mut steady, steady_win.toplevel),
-        [(initial_w - frame, initial_h - frame, true)],
+        [(initial_w - frame, initial_h - frame - 30, true)],
         "pre-commit maximized window without output resize needs only one configure"
     );
 
@@ -949,7 +949,7 @@ fn maximized_or_fullscreen_window_whose_output_resizes_before_map_gets_updated_s
     let max_win = commit_with_mode(&mut max_client, false);
     assert_eq!(
         configure_details(&mut max_client, max_win.toplevel),
-        [(initial_w - frame, initial_h - frame, true)]
+        [(initial_w - frame, initial_h - frame - 30, true)]
     );
     let mut fs_client = compositor.app();
     let fs_win = commit_with_mode(&mut fs_client, true);
@@ -963,7 +963,7 @@ fn maximized_or_fullscreen_window_whose_output_resizes_before_map_gets_updated_s
     max_client.redraw(&max_win, (120, 80), 0xff40_8020).unwrap();
     assert_eq!(
         configure_details(&mut max_client, max_win.toplevel),
-        [(1600 - frame, 900 - frame, true)],
+        [(1600 - frame, 900 - frame - 30, true)],
         "maximized window whose output resized before map must receive the new maximized size"
     );
 

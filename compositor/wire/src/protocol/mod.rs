@@ -21,6 +21,7 @@ pub mod wlr_foreign_toplevel_management_unstable_v1;
 pub mod wlr_layer_shell_unstable_v1;
 pub mod wlr_screencopy_unstable_v1;
 pub mod wlr_virtual_pointer_unstable_v1;
+pub mod xdg_decoration_unstable_v1;
 pub mod xdg_foreign_unstable_v2;
 pub mod xdg_output_unstable_v1;
 pub mod xdg_shell;
@@ -103,6 +104,8 @@ pub static INTERFACES: &[&InterfaceInfo] = &[
     &wlr_screencopy_unstable_v1::zwlr_screencopy_frame_v1::INFO,
     &wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_v1::INFO,
     &wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_manager_v1::INFO,
+    &xdg_decoration_unstable_v1::zxdg_decoration_manager_v1::INFO,
+    &xdg_decoration_unstable_v1::zxdg_toplevel_decoration_v1::INFO,
     &xdg_foreign_unstable_v2::zxdg_exporter_v2::INFO,
     &xdg_foreign_unstable_v2::zxdg_importer_v2::INFO,
     &xdg_foreign_unstable_v2::zxdg_exported_v2::INFO,
@@ -281,6 +284,10 @@ pub fn reencode(
         ("zwlr_virtual_pointer_v1", false) => wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zwlr_virtual_pointer_manager_v1", true) => wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zwlr_virtual_pointer_manager_v1", false) => wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zxdg_decoration_manager_v1", true) => xdg_decoration_unstable_v1::zxdg_decoration_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zxdg_decoration_manager_v1", false) => xdg_decoration_unstable_v1::zxdg_decoration_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zxdg_toplevel_decoration_v1", true) => xdg_decoration_unstable_v1::zxdg_toplevel_decoration_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("zxdg_toplevel_decoration_v1", false) => xdg_decoration_unstable_v1::zxdg_toplevel_decoration_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zxdg_exporter_v2", true) => xdg_foreign_unstable_v2::zxdg_exporter_v2::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zxdg_exporter_v2", false) => xdg_foreign_unstable_v2::zxdg_exporter_v2::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zxdg_importer_v2", true) => xdg_foreign_unstable_v2::zxdg_importer_v2::Request::decode(opcode, args).map(|message| message.encode(&mut out)),

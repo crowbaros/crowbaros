@@ -58,6 +58,11 @@ impl State {
             GlobalKind::XdgWmBase,
         );
         self.add_global(
+            &fulcrum_wire::protocol::xdg_decoration_unstable_v1::zxdg_decoration_manager_v1::INFO,
+            1,
+            GlobalKind::DecorationManager,
+        );
+        self.add_global(
             &layer::zwlr_layer_shell_v1::INFO,
             crate::layer::LAYER_SHELL_VERSION,
             GlobalKind::LayerShell,

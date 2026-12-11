@@ -45,6 +45,9 @@ use fulcrum_wire::{
         wlr_layer_shell_unstable_v1::{zwlr_layer_shell_v1, zwlr_layer_surface_v1},
         wlr_screencopy_unstable_v1::{zwlr_screencopy_frame_v1, zwlr_screencopy_manager_v1},
         wlr_virtual_pointer_unstable_v1::{zwlr_virtual_pointer_manager_v1, zwlr_virtual_pointer_v1},
+        xdg_decoration_unstable_v1::{
+            zxdg_decoration_manager_v1 as manager, zxdg_toplevel_decoration_v1 as decoration,
+        },
         xdg_foreign_unstable_v2::{zxdg_exported_v2, zxdg_exporter_v2, zxdg_imported_v2, zxdg_importer_v2},
         xdg_output_unstable_v1::{zxdg_output_manager_v1, zxdg_output_v1},
         xdg_shell::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base},
@@ -148,6 +151,12 @@ impl State {
                 }
                 ObjectKind::Buffer(buffer) => {
                     wl_buffer::Request::decode(opcode, &mut args).map(|request| Request::Buffer(*buffer, request))
+                }
+                ObjectKind::DecorationManager => {
+                    manager::Request::decode(opcode, &mut args).map(Request::DecorationManager)
+                }
+                ObjectKind::Decoration(surface) => {
+                    decoration::Request::decode(opcode, &mut args).map(|request| Request::Decoration(*surface, request))
                 }
                 ObjectKind::XdgWmBase => xdg_wm_base::Request::decode(opcode, &mut args).map(Request::WmBase),
                 ObjectKind::Positioner(positioner) => xdg_positioner::Request::decode(opcode, &mut args)
@@ -360,6 +369,8 @@ impl State {
             Request::Shm(request) => self.shm_request(client_id, id, request)?,
             Request::Pool(pool, request) => self.pool_request(client_id, id, pool, request)?,
             Request::Buffer(buffer, wl_buffer::Request::Destroy) => self.forget_buffer(buffer),
+            Request::DecorationManager(request) => self.decoration_manager_request(client_id, id, request)?,
+            Request::Decoration(surface, request) => self.decoration_request(id, surface, request)?,
             Request::WmBase(request) => self.wm_base_request(client_id, id, version, request)?,
             Request::Positioner(positioner, request) => self.positioner_request(id, positioner, request)?,
             Request::XdgSurface(surface, request) => {
@@ -522,6 +533,8 @@ enum Request {
     WmBase(xdg_wm_base::Request),
     Positioner(PositionerId, xdg_positioner::Request),
     XdgSurface(SurfaceId, xdg_surface::Request),
+    DecorationManager(manager::Request),
+    Decoration(SurfaceId, decoration::Request),
     Toplevel(SurfaceId, xdg_toplevel::Request),
     Popup(SurfaceId, xdg_popup::Request),
     LayerShell(zwlr_layer_shell_v1::Request),

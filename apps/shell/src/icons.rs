@@ -50,6 +50,68 @@ pub(crate) fn next_icons(current: &mut Icons, new: HashMap<String, Arc<Vec<u8>>>
     gone
 }
 
+type WindowImages = HashMap<String, (String, Arc<Vec<u8>>)>;
+
+pub(crate) struct WindowIcons(async_channel::Sender<WindowImages>);
+
+impl WindowIcons {
+    pub(crate) fn new(compositor: &crate::compositor::CompositorClient) -> Self {
+        let (tx, rx) = async_channel::bounded::<WindowImages>(1);
+        if let Ok(adapter) = compositor.adapter().cloned() {
+            std::thread::spawn(move || {
+                let mut sent = WindowImages::new();
+                while let Ok(images) = rx.recv_blocking() {
+                    sent.retain(|id, _| {
+                        if images.contains_key(id) {
+                            return true;
+                        }
+                        let _ = adapter.window_icon(id, "");
+                        false
+                    });
+                    for (id, icon) in images {
+                        if sent.get(&id) == Some(&icon) {
+                            continue;
+                        }
+                        if let Some(rgba) = window_pixels(&icon.1)
+                            && adapter.window_icon(&id, &rgba).is_ok()
+                        {
+                            sent.insert(id, icon);
+                        }
+                    }
+                }
+            });
+        }
+        Self(tx)
+    }
+
+    pub(crate) fn update(&self, clients: &[crate::compositor::Client], apps: &[catalog::AppEntry], icons: &Icons) {
+        let images = clients
+            .iter()
+            .filter_map(|client| {
+                let entry = apps.iter().find(|app| app.matches_class(&client.class))?;
+                if entry.builtin_icon().is_some() {
+                    return None;
+                }
+                let (pixels, _) = icons.get(&entry.icon_name)?;
+                Some((client.address.clone(), (client.class.clone(), pixels.clone())))
+            })
+            .collect();
+        let _ = self.0.force_send(images);
+    }
+}
+
+fn window_pixels(rgba: &[u8]) -> Option<String> {
+    use std::fmt::Write;
+    let edge = launcher_client::ICON_EDGE as u32;
+    let source = image::RgbaImage::from_raw(edge, edge, rgba.to_vec())?;
+    let small = image::imageops::resize(&source, 16, 16, image::imageops::FilterType::Triangle);
+    let mut text = String::with_capacity(2048);
+    for byte in small.as_raw() {
+        write!(&mut text, "{byte:02x}").ok()?;
+    }
+    Some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Icons, next_icons};

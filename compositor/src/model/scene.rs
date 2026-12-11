@@ -23,6 +23,11 @@ pub enum Element {
     Cursor { shape: u32, scale_120: u32, rect: Rect },
     /// The compositor-drawn Agent's pointer sprite, tinted with `accent`.
     AgentPointer { rect: Rect, accent: u32 },
+    Icon {
+        rect: Rect,
+        surface: SurfaceId,
+        serial: u64,
+    },
     /// A semi-transparent premultiplied backdrop scrim (for trusted asks).
     Scrim { rect: Rect, colour: u32 },
     /// Fulcrum's self-rendered, unthemed ask card.

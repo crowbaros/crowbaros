@@ -2,11 +2,50 @@ use fulcrum_wire::{Fixed, protocol::wayland::wl_pointer};
 
 use crate::{
     State,
-    model::{human_holds::HumanInput, layer::LayerSurface, shares::InputSource},
+    model::{
+        frame::Part, human_holds::HumanInput, ids::SurfaceId, layer::LayerSurface, modes::Mode, shares::InputSource,
+    },
     seat::{BTN_LEFT, BTN_RIGHT, SUPER, pointer_speed_multiplier},
 };
 
 impl State {
+    fn activate_control(&mut self, window: SurfaceId, part: Part) {
+        match part {
+            Part::Close if self.is_agent_window(window) => self.control_event("put_agent_away"),
+            Part::Close => self.close_toplevel(window),
+            Part::Minimize => self.minimize_window(window),
+            Part::Restore => self.set_mode(window, Mode::Floating),
+            Part::Maximize => self.set_mode(
+                window,
+                if self.mode_of(window) == Mode::Maximized {
+                    Mode::Floating
+                } else {
+                    Mode::Maximized
+                },
+            ),
+            Part::Tile => {
+                let Some((area, _)) = self.toplevel_area(window) else {
+                    return;
+                };
+                let Some(rect) = self
+                    .window_stack()
+                    .iter()
+                    .find(|w| w.surface == window)
+                    .map(|w| self.window_rect(w))
+                else {
+                    return;
+                };
+                let mode = if rect.x + rect.width / 2 <= area.x + area.width / 2 {
+                    Mode::Left
+                } else {
+                    Mode::Right
+                };
+                self.set_mode(window, mode);
+            }
+            Part::Move | Part::Resize(_) => {}
+        }
+    }
+
     /// The pointer is now at this place on the desktop: it is kept on the
     /// outputs, its focus follows what is under it, and every output is
     /// looked at again for a backend that draws the pointer.
@@ -107,13 +146,37 @@ impl State {
         }
         if self.grab.is_some() {
             self.seat.release_button(button);
-            if !pressed {
-                self.grab_button_released(button);
+            if !pressed && let Some((window, part)) = self.grab_button_released(button) {
+                self.activate_control(window, part);
+                self.refresh_pointer_focus();
+                self.queue_redraw_all();
             }
             return;
         }
         if pressed && !self.seat.has_buttons_held() {
             self.pointer_follows_scene();
+            let hit = self
+                .frame_under_pointer()
+                .filter(|_| button == BTN_LEFT && source == InputSource::Human);
+            let double = self.seat.double_click_bar(
+                hit.filter(|(_, part)| *part == Part::Move).map(|(window, _)| window),
+                time,
+                self.pointer_at(),
+            );
+            if let Some((window, part)) = hit {
+                self.note_human_window_press(window, None);
+                self.raise(window);
+                if self.exclusive_layer_keyboard_focus().is_none() {
+                    self.set_keyboard_focus(Some(window));
+                }
+                if double {
+                    self.withhold_button(button);
+                    self.activate_control(window, Part::Maximize);
+                } else {
+                    self.start_frame_grab(window, button, part);
+                }
+                return;
+            }
         }
         if pressed && !self.seat.has_buttons_held() && self.seat.any_key_held(&SUPER) {
             let window = self

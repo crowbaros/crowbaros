@@ -522,7 +522,34 @@ impl Titlebar {
 }
 
 impl RenderOnce for Titlebar {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        if matches!(window.window_decorations(), gpui::Decorations::Server) {
+            if self.leading.is_none() && self.trailing.is_none() && self.title_content.is_none() {
+                return div().into_any_element();
+            }
+            return div()
+                .id("app-toolbar")
+                .h(px(TITLEBAR_HEIGHT))
+                .flex_shrink_0()
+                .px_4()
+                .flex()
+                .items_center()
+                .gap_2()
+                .bg(rgb(self.palette.surface))
+                .border_b_1()
+                .border_color(rgb(self.palette.line))
+                .when_some(self.leading, gpui::ParentElement::child)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .when_some(self.title_content, gpui::ParentElement::child)
+                        .when(!self.title.is_empty(), |d| d.child(div().truncate().child(self.title))),
+                )
+                .when_some(self.trailing, gpui::ParentElement::child)
+                .into_any_element();
+        }
         let on_drag = self.on_drag;
         let on_double_click = self.on_double_click;
         let show_title = self.title_content.is_none() && !self.title.is_empty();
@@ -574,6 +601,7 @@ impl RenderOnce for Titlebar {
                     )
             })
             .child(self.controls)
+            .into_any_element()
     }
 }
 
@@ -977,6 +1005,17 @@ mod tests {
             trailing_hits: trailing_hits.clone(),
         });
 
+        let report = crate::assert_window_tree(cx);
+        assert!(report.find(Role::Button, "Close").is_none());
+        assert!(report.find(Role::Button, "Refresh").is_some());
+        let handle = cx.update(|w, _| w.window_handle());
+        cx.simulate_window_decorations_change(
+            handle,
+            gpui::Decorations::Client {
+                tiling: Default::default(),
+            },
+        );
+        cx.update(|w, _| w.refresh());
         let report = crate::assert_window_tree(cx);
         let min_ctrl = report.find(Role::Button, "Minimize").expect("Minimize control");
         let max_ctrl = report.find(Role::Button, "Maximize").expect("Maximize control");

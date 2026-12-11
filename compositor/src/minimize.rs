@@ -133,7 +133,7 @@ impl State {
         let Some(output) = self.output_of_window(surface) else {
             return;
         };
-        let bounds = self.placement_bounds(output);
+        let bounds = self.content_bounds(surface, self.placement_bounds(output));
         let target = self.toplevel_mode_rect(surface, mode);
         let size = self.window_geometry(surface);
         let (min, max) = self

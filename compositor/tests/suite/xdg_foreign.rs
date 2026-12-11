@@ -1059,12 +1059,12 @@ fn raising_a_dialog_of_a_dialog_keeps_its_siblings_out_from_between() {
         .unwrap();
     app.open_toplevel_then("confirm", "test.main", (100, 60), 0xff00_0080, set_parent(settings))
         .unwrap();
-    app.open_toplevel_then("about", "test.main", (120, 40), 0xff80_8000, set_parent(main))
+    app.open_toplevel_then("about", "test.main", (120, 28), 0xff80_8000, set_parent(main))
         .unwrap();
     assert_eq!(titles(&compositor), ["main", "settings", "confirm", "about"]);
 
     let confirm = rect_of(&compositor, "confirm");
-    let edge = (centre(confirm).0, confirm.y + 5);
+    let edge = (centre(confirm).0, confirm.y + confirm.height - 2);
     assert!(!rect_of(&compositor, "about").contains(edge.0, edge.1));
     compositor.click(edge.0, edge.1);
     assert_eq!(titles(&compositor), ["main", "about", "settings", "confirm"]);

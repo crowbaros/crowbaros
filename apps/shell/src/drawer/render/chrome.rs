@@ -255,6 +255,7 @@ impl AgentSurface {
         let main_width = f32::from(window.viewport_size().width) - style::SIDEBAR_WIDTH;
         let title_inset = ((main_width - style::COLUMN_MAX) / 2.).max(0.) + style::GUTTER;
         let popped = self.popped;
+        let client_frame = matches!(window.window_decorations(), Decorations::Client { .. });
         let mut bar = div()
             .flex_none()
             .h(px(AGENT_HEADER_HEIGHT))
@@ -271,7 +272,7 @@ impl AgentSurface {
             .gap(px(4.))
             .border_b_1()
             .border_color(rgb(style::hairline(p)))
-            .when(popped, |d| {
+            .when(popped && client_frame, |d| {
                 d.on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
                     if event.click_count >= 2 {
                         window.zoom_window();
@@ -502,6 +503,9 @@ impl AgentSurface {
                 );
         }
 
+        if !client_frame {
+            return bar.child(dock_button);
+        }
         let controls_focus = window
             .use_keyed_state("agent-window-controls-focus", cx, |_, cx| {
                 crowbar_ui::WindowControlFocus::new(cx)

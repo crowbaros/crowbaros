@@ -60,6 +60,7 @@ pub(crate) struct Seat {
     super_alone: bool,
     /// The image a client set, if it has the pointer and set one.
     cursor: Option<Cursor>,
+    bar_click: Option<(SurfaceId, u32, (f64, f64))>,
 }
 
 impl Seat {
@@ -83,6 +84,7 @@ impl Seat {
             withheld_buttons: Vec::new(),
             super_alone: false,
             cursor: None,
+            bar_click: None,
             buttons: Vec::new(),
             drag_press: None,
         }
@@ -199,6 +201,21 @@ impl Seat {
 
     pub(crate) fn first_button_held(&self) -> Option<u32> {
         self.buttons.first().copied()
+    }
+
+    pub(crate) fn double_click_bar(&mut self, window: Option<SurfaceId>, time: u32, at: (f64, f64)) -> bool {
+        let last = self.bar_click.take();
+        if let Some(window) = window {
+            if let Some((id, then, from)) = last
+                && id == window
+                && time.wrapping_sub(then) <= 400
+                && (at.0 - from.0).hypot(at.1 - from.1) <= 4.0
+            {
+                return true;
+            }
+            self.bar_click = Some((window, time, at));
+        }
+        false
     }
 
     pub(crate) fn clear_buttons(&mut self) {

@@ -81,9 +81,9 @@ fn a_maximized_window_fills_the_room_the_bar_leaves_inside_its_frame() {
 
     let expected = Rect::new(
         FRAME_WIDTH,
-        BAR + FRAME_WIDTH,
+        BAR + FRAME_WIDTH + 30,
         OUTPUT_SIZE.0 - 2 * FRAME_WIDTH,
-        OUTPUT_SIZE.1 - BAR - 2 * FRAME_WIDTH,
+        OUTPUT_SIZE.1 - BAR - 2 * FRAME_WIDTH - 30,
     );
     assert_eq!((width, height), (expected.width, expected.height));
     assert!(states.contains(&xdg_toplevel::state::MAXIMIZED), "{states:?}");
@@ -150,10 +150,13 @@ fn a_window_that_asks_to_be_maximized_before_it_maps_is_configured_so() {
 
     assert_eq!(
         (width, height),
-        (OUTPUT_SIZE.0 - 2 * FRAME_WIDTH, OUTPUT_SIZE.1 - 2 * FRAME_WIDTH)
+        (OUTPUT_SIZE.0 - 2 * FRAME_WIDTH, OUTPUT_SIZE.1 - 2 * FRAME_WIDTH - 30)
     );
     assert!(states.contains(&xdg_toplevel::state::MAXIMIZED));
-    assert_eq!(rect(&compositor), Rect::new(FRAME_WIDTH, FRAME_WIDTH, width, height));
+    assert_eq!(
+        rect(&compositor),
+        Rect::new(FRAME_WIDTH, FRAME_WIDTH + 30, width, height)
+    );
 }
 
 #[test]
@@ -205,7 +208,10 @@ fn super_left_snaps_the_window_to_the_left_half() {
 
     assert_eq!(
         (width, height),
-        (OUTPUT_SIZE.0 / 2 - 2 * FRAME_WIDTH, OUTPUT_SIZE.1 - 2 * FRAME_WIDTH)
+        (
+            OUTPUT_SIZE.0 / 2 - 2 * FRAME_WIDTH,
+            OUTPUT_SIZE.1 - 2 * FRAME_WIDTH - 30
+        )
     );
     assert!(states.contains(&xdg_toplevel::state::TILED_LEFT), "{states:?}");
     assert_eq!(rect(&compositor).x, FRAME_WIDTH);
@@ -227,7 +233,7 @@ fn a_maximized_window_is_fitted_again_when_its_output_changes() {
     });
 
     let (width, height, _) = last_configure(&mut client, &window);
-    assert_eq!((width, height), (1600 - 2 * FRAME_WIDTH, 900 - 2 * FRAME_WIDTH));
+    assert_eq!((width, height), (1600 - 2 * FRAME_WIDTH, 900 - 2 * FRAME_WIDTH - 30));
 }
 
 #[test]

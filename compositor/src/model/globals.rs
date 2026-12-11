@@ -11,6 +11,7 @@ pub(crate) enum GlobalKind {
     Subcompositor,
     Shm,
     XdgWmBase,
+    DecorationManager,
     LayerShell,
     Seat,
     DataDeviceManager,

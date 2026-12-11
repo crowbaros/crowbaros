@@ -217,6 +217,7 @@ impl State {
             | Element::Surface { rect, .. }
             | Element::Ask { rect, .. }
             | Element::Cursor { rect, .. }
+            | Element::Icon { rect, .. }
             | Element::AgentPointer { rect, .. }) = element;
             *rect = rect.translated(-crop.x, -crop.y);
         }
