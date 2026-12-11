@@ -222,7 +222,9 @@ video memory across a suspend to `/var/tmp` and that `/var/tmp` is on the
 disk, that restarting the compositor's
 service leaves one new compositor running, that `seatd`, the compositor, the
 shell, the launcher, the unlock helper, Lever, and PipeWire then stay up and the shell's
-service runs the shell, that PipeWire and WirePlumber answer `wpctl status` as the person,
+service runs the shell, that Fulcrum's main thread runs under
+`SCHED_RR|SCHED_RESET_ON_FORK` at priority 10 while its other threads do not,
+that PipeWire and WirePlumber answer `wpctl status` as the person,
 that PipeWire and `pipewire-pulse` each run a thread at realtime priority with no RTKit,
 that restarting PipeWire's service leaves one new `pipewire-pulse` and one WirePlumber,
 that `org.bluez` answers on system D-Bus, that `mpv` links cleanly and handles default video and audio MIME types, that the compositor answers the unlock helper's
@@ -370,10 +372,11 @@ it is. Both wait for the person's yes.
 Three accounts run the desktop. Nothing in the desktop runs as root to start an app.
 
 - `crowbar-compositor` (UID 1000) owns the seat and is the only `_seatd` member.
-  Its service runs the compositor on virtual terminal 2 through `openvt`,
-  which does not pass runit's signals on, so the service's `finish` script
-  stops a compositor left behind before the next one starts. The new one
-  starts locked.
+  Its service runs the compositor on virtual terminal 2 through `openvt` and
+  `chrt --reset-on-fork --rr 10`, so Fulcrum's main thread runs at realtime
+  priority while its other threads reset to the ordinary policy. `openvt` does
+  not pass runit's signals on, so the service's `finish` script stops a
+  compositor left behind before the next one starts. The new one starts locked.
 - `crowbar-shell` (UID 1001) is a separate runit service. Its two compositor
   sockets check its kernel UID; neither service launches the other.
 - The person's account (UID 1003) has a home and a login shell, and its
