@@ -532,6 +532,105 @@ pub(super) fn trouble_thread() -> ResumedThread {
     resumed("t-backup", "Nightly backup stopped running", HOME, vec![first, second])
 }
 
+/// A thread whose working turn set three subagents on a review.
+pub(super) fn subagents_thread() -> ResumedThread {
+    let now = unix_now();
+    let asked = |role: &str, text: &str| SubagentMessage {
+        role: role.into(),
+        text: text.into(),
+    };
+    let mut review = turn(
+        1,
+        "Review the change to the lock screen before I open the pull request.",
+        "I've set three subagents on the change: one for the compositor, one for the shell, and one to run the checks.",
+        TurnState::Working,
+        (131, 0),
+    );
+    review.acts = vec![act("a1", "command", "git diff --stat main", ActState::Done, None)];
+    review.subagents = vec![
+        Subagent {
+            id: "sub-1".into(),
+            title: "Review the compositor's lock handling".into(),
+            state: SubagentState::Working,
+            started: Some(now - 113),
+            ended: None,
+            messages: vec![
+                asked(
+                    "prompt",
+                    "Read compositor/src/lock.rs on this branch and say whether a key can reach a window while the lock is going up.",
+                ),
+                asked(
+                    "answer",
+                    "The lock surface is mapped before focus moves. I'm checking the path a resize takes.",
+                ),
+            ],
+            acts: vec![
+                Act {
+                    at: Some(0),
+                    ..act("s1", "read", "compositor/src/lock.rs", ActState::Done, None)
+                },
+                Act {
+                    at: Some(46),
+                    ..act(
+                        "s2",
+                        "search",
+                        "set_keyboard_focus in compositor/src",
+                        ActState::Working,
+                        None,
+                    )
+                },
+            ],
+        },
+        Subagent {
+            id: "sub-2".into(),
+            title: "Review the shell's lock screen".into(),
+            state: SubagentState::Done,
+            started: Some(now - 113),
+            ended: Some(now - 72),
+            messages: vec![
+                asked(
+                    "prompt",
+                    "Read apps/shell/src/lock.rs and say what changed in how the password field takes keys.",
+                ),
+                asked(
+                    "answer",
+                    "The field takes keys only once the lock layer has the keyboard. Nothing else changed.",
+                ),
+            ],
+            acts: vec![
+                act("s3", "read", "apps/shell/src/lock.rs", ActState::Done, None),
+                act(
+                    "s4",
+                    "search",
+                    "KeyboardInteractivity in apps/shell",
+                    ActState::Done,
+                    None,
+                ),
+                act("s5", "read", "apps/shell/src/ui.rs", ActState::Done, None),
+            ],
+        },
+        Subagent {
+            id: "sub-3".into(),
+            title: "Run the compositor check".into(),
+            state: SubagentState::Failed("The check could not start: no display for the nested compositor.".into()),
+            started: Some(now - 113),
+            ended: Some(now - 96),
+            messages: vec![asked(
+                "prompt",
+                "Run lab/void/compositor_check.py and report what fails.",
+            )],
+            acts: vec![act(
+                "s6",
+                "command",
+                "lab/void/compositor_check.py --no-build",
+                ActState::Failed,
+                None,
+            )],
+        },
+    ];
+    resumed("t-review", "Review the lock screen change", HOME, vec![review])
+}
+
 pub(super) const LONG_ANSWER: &str = "\
 The build fails in `compositor/src/backend/session.rs` because `libseat_open_seat` is called before the runtime directory exists.
 
@@ -1017,6 +1116,19 @@ pub(super) fn picture(kind: &str) -> StagedImage {
         label: None,
         data_base64: base64::engine::general_purpose::STANDARD.encode(png),
         source_path: None,
+    }
+}
+
+/// A picture as Lever keeps it on a sent message.
+pub(super) fn sent_picture(id: &str, kind: &str, label: &str) -> crate::agent::ImageAttachmentWire {
+    let staged = picture(kind);
+    crate::agent::ImageAttachmentWire {
+        id: id.into(),
+        mime_type: staged.mime_type,
+        width: staged.width,
+        height: staged.height,
+        label: Some(label.into()),
+        thumbnail_base64: Some(staged.data_base64),
     }
 }
 

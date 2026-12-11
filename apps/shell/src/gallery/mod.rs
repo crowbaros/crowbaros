@@ -58,8 +58,9 @@ pub(crate) use bar::run_bar;
 #[cfg(test)]
 use bar::{BAR_SCENES, bar_options, bar_snapshot, bar_theme_catalog};
 
-pub(crate) const SCENES: [&str; 51] = [
+pub(crate) const SCENES: [&str; 57] = [
     "thread",
+    "thread-more",
     "quotes-one",
     "quotes-mixed",
     "quotes-many",
@@ -69,6 +70,8 @@ pub(crate) const SCENES: [&str; 51] = [
     "quote-edit",
     "quote-edit-words",
     "quote-edit-pictures",
+    "quotes-sent",
+    "quotes-sent-details",
     "request",
     "request-act",
     "request-question",
@@ -100,6 +103,8 @@ pub(crate) const SCENES: [&str; 51] = [
     "thread-instance-removed",
     "thread-no-harness",
     "trouble",
+    "subagents",
+    "subagents-open",
     "failed",
     "offline",
     "project",
@@ -109,6 +114,7 @@ pub(crate) const SCENES: [&str; 51] = [
     "long",
     "waits",
     "waits-list",
+    "waits-folded",
     "waits-many",
 ];
 
@@ -139,6 +145,8 @@ pub(super) enum Then {
     UnfoldQuotes,
     /// Remove one of the staged quotes, by its place in the tray.
     RemoveQuoteAt(usize),
+    /// Open all the Agent was told of where a sent quote came from.
+    ShowQuoteDetails(&'static str),
 }
 
 pub(super) struct Scene {
@@ -404,6 +412,9 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                 Then::UnfoldQuotes => {
                     let _ = window.update(cx, |view, _, cx| view.toggle_quote_tray(cx));
                 }
+                Then::ShowQuoteDetails(source) => {
+                    let _ = window.update(cx, |view, _, cx| view.toggle_quote_details(source.into(), cx));
+                }
                 Then::RemoveQuoteAt(place) => {
                     let staged = model.read(cx).agent.render_snapshot().staged_quotes;
                     if let Some(quote) = staged.get(place) {
@@ -486,6 +497,13 @@ mod tests {
                         );
                         continue;
                     }
+                    Then::ShowQuoteDetails(source) => {
+                        assert!(
+                            source.starts_with(&format!("turn-user-{}-source-", controller.state().turns().len())),
+                            "{name}: {source} is of the newest turn"
+                        );
+                        continue;
+                    }
                     Then::RemoveQuoteAt(place) => {
                         let staged = controller.render_snapshot().staged_quotes;
                         assert!(staged.len() > place, "{name}: quote {place} is staged");
@@ -514,7 +532,7 @@ mod tests {
                         "{name}"
                     );
                 }
-                "waits" => assert_eq!(state.waits_of("t-site").len(), 3, "{name}"),
+                "waits" | "waits-folded" => assert_eq!(state.waits_of("t-site").len(), 3, "{name}"),
                 "waits-many" => assert_eq!(state.waits_of("t-site").len(), 8, "{name}"),
                 "waits-list" => {
                     assert!(state.list_view(), "{name}");

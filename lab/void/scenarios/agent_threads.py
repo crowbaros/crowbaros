@@ -1834,6 +1834,8 @@ def _make_project(stub):
     ctrl_proj_dir = f'{stub.home}/Projects/drawer-proj'
     time.sleep(0.3)
     s.capture('31f-before-make-project')
+    if not stub.control(s.agent_view(), 'make-project'):
+        stub.click_control('thread-more')
     stub.click_control('make-project')
     s.wait(
         'Make this a project popup opens in drawer with its two ways',

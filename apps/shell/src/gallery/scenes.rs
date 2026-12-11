@@ -38,6 +38,10 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(chrome_thread()),
             then: Vec::new(),
         },
+        "thread-more" => Scene {
+            events: with(chrome_thread()),
+            then: vec![action(ThreadAction::HeaderMenu)],
+        },
         "request" => Scene {
             events: with(request_thread()),
             then: Vec::new(),
@@ -46,6 +50,31 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(request_act_thread()),
             then: Vec::new(),
         },
+        "quotes-sent" | "quotes-sent-details" => {
+            let mut thread = settled();
+            let from = "From Chromium \u{2014} images - Google Search (window id: 0xc66, app_id: chromium, workspace: 1, url: https://www.google.com/search?q=images&oq=images&sourceid=chrome&ie=UTF-8):";
+            thread.turns.push(turn(
+                2,
+                &format!(
+                    "{from}\n\nUse this one for the header\n\n{from}\n\nWhat is this?\n\nFrom Terminal \u{2014} ~/Code/site (window id: 0x2a, app_id: foot, workspace: 1):\n> error[E0382]: borrow of moved value: `pages`\n\nWhy does this fail?\n\nAnd tidy the page while you are there."
+                ),
+                "The first picture suits the header: it is wide enough to crop.",
+                TurnState::Done,
+                (60, 41),
+            ));
+            if let Some(sent) = thread.turns.last_mut() {
+                let from = "Chromium \u{b7} images - Google Search";
+                sent.images = vec![sent_picture("p-1", "dusk", from), sent_picture("p-2", "chart", from)];
+            }
+            Scene {
+                events: with(thread),
+                then: if name == "quotes-sent-details" {
+                    vec![Then::ShowQuoteDetails("turn-user-2-source-0")]
+                } else {
+                    Vec::new()
+                },
+            }
+        }
         "quotes-one"
         | "quotes-mixed"
         | "quotes-many"
@@ -1404,6 +1433,14 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(trouble_thread()),
             then: vec![action(ThreadAction::Subagent("sub-1".into()))],
         },
+        "subagents" => Scene {
+            events: with(subagents_thread()),
+            then: Vec::new(),
+        },
+        "subagents-open" => Scene {
+            events: with(subagents_thread()),
+            then: vec![action(ThreadAction::Subagent("sub-1".into()))],
+        },
         "failed" => Scene {
             events: {
                 let mut thread = trouble_thread();
@@ -1474,20 +1511,21 @@ pub(super) fn scene(name: &str) -> Scene {
             },
             then: Vec::new(),
         },
-        "waits" | "waits-list" => Scene {
+        "waits" | "waits-list" | "waits-folded" => Scene {
             events: vec![
                 connected(Some(waits_thread())),
                 home(),
+                instances(),
                 threads_with_site("done"),
                 offer(),
                 efforts(),
                 commands("t-site"),
                 waits(),
             ],
-            then: if name == "waits-list" {
-                vec![action(ThreadAction::List)]
-            } else {
-                Vec::new()
+            then: match name {
+                "waits-list" => vec![action(ThreadAction::List)],
+                "waits-folded" => vec![action(ThreadAction::Waits)],
+                _ => Vec::new(),
             },
         },
         _ => Scene {

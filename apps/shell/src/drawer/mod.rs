@@ -1217,6 +1217,20 @@ impl AgentSurface {
         }
     }
 
+    /// The sent quotes whose places the person opened to read in full.
+    pub(crate) fn quote_details_shown(&self) -> &std::collections::HashSet<String> {
+        &self.quotes.details_shown
+    }
+
+    /// Shows, or folds away again, all the Agent was told of where a sent
+    /// quote came from.
+    pub(crate) fn toggle_quote_details(&mut self, source: String, cx: &mut Context<Self>) {
+        if !self.quotes.details_shown.remove(&source) {
+            self.quotes.details_shown.insert(source);
+        }
+        cx.notify();
+    }
+
     /// Whether the person asked to see every staged quote.
     pub(crate) fn quote_tray_unfolded(&self) -> bool {
         self.quotes.tray_unfolded
@@ -1333,18 +1347,20 @@ impl AgentSurface {
         Some(render)
     }
 
-    /// A staged picture's thumbnail, cut to fill a frame `width` by `height`.
+    /// A picture's thumbnail, cut to fill a frame `width` by `height`, kept
+    /// under `id`.
     pub(crate) fn cached_thumbnail_shaped(
         &self,
-        image: &agent::StagedImage,
+        id: &str,
+        data_base64: &str,
         (width, height): (f32, f32),
         cx: &mut Context<Self>,
     ) -> Option<std::sync::Arc<RenderImage>> {
-        let key = format!("staged-{}-{}x{}", image.id, width.round(), height.round());
+        let key = format!("{id}-{}x{}", width.round(), height.round());
         if let Some(img) = self.quotes.thumb_cache.borrow().get(&key) {
             return Some(img.clone());
         }
-        let render = selection::decode_png_thumbnail_shaped(&image.data_base64, width / height)?;
+        let render = selection::decode_png_thumbnail_shaped(data_base64, width / height)?;
         let mut cache = self.quotes.thumb_cache.borrow_mut();
         if cache.len() >= 128 {
             for (_, old) in cache.drain() {

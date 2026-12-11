@@ -292,6 +292,21 @@ pub(crate) fn thread_matches(title: &str, folder: &str, query: &str) -> bool {
 }
 
 /// A dot and a word for how a thread or an act stands.
+/// A hairline drawn over a picture's edge, so a picture the colour of the
+/// tray still has one.
+pub(crate) fn picture_edge(p: Palette, radius: f32) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(radius))
+        .border_1()
+        .border_color(if p.is_dark() {
+            rgba(0xffff_ff24)
+        } else {
+            rgba(0x0000_0038)
+        })
+}
+
 pub(crate) fn state_dot(color: u32) -> Div {
     div().flex_none().size(px(6.)).rounded_full().bg(rgb(color))
 }

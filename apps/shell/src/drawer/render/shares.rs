@@ -632,7 +632,7 @@ impl AgentSurface {
                 .id(id)
                 .relative()
                 .flex_none()
-                .size(px(style::CONTROL))
+                .size(px(26.))
                 .rounded(px(style::RADIUS_S))
                 .border_1()
                 .border_color(border)

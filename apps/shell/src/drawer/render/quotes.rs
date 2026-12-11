@@ -170,21 +170,6 @@ pub(crate) fn quote_writing_takes_keys(writing: bool, lightbox: bool) -> bool {
     writing && !lightbox
 }
 
-/// A hairline drawn over a picture's edge, so a picture the colour of the
-/// tray still has one.
-fn picture_edge(p: Palette, radius: f32) -> Div {
-    div()
-        .absolute()
-        .inset_0()
-        .rounded(px(radius))
-        .border_1()
-        .border_color(if p.is_dark() {
-            rgba(0xffff_ff24)
-        } else {
-            rgba(0x0000_0038)
-        })
-}
-
 /// A fill over the message box's own, towards the theme's line colour.
 fn tray_fill(p: Palette, strength: f32) -> u32 {
     style::mix(field_fill(p), p.line, (strength * 3.5).min(1.))
@@ -753,13 +738,14 @@ impl AgentSurface {
                 .justify_center()
                 .child(mark);
         };
-        let render = self.cached_thumbnail_shaped(image, (TILE, TILE), cx);
+        let render =
+            self.cached_thumbnail_shaped(&format!("staged-{}", image.id), &image.data_base64, (TILE, TILE), cx);
         let pictures = quote.images.len();
         tile.bg(rgb(p.canvas))
             .when_some(render, |tile, r| {
                 tile.child(img(r).size_full().rounded(px(4.)).object_fit(ObjectFit::Fill))
             })
-            .child(picture_edge(p, 4.))
+            .child(style::picture_edge(p, 4.))
             .when(pictures > 1, |tile| {
                 tile.child(
                     div()
@@ -924,7 +910,7 @@ impl AgentSurface {
             let img_id = image.id;
             let all = quote.images.clone();
             let size = frame(image);
-            let render = self.cached_thumbnail_shaped(image, size, cx);
+            let render = self.cached_thumbnail_shaped(&format!("staged-{img_id}"), &image.data_base64, size, cx);
             pictures = pictures.child(
                 div()
                     .relative()
@@ -952,7 +938,7 @@ impl AgentSurface {
                                 )
                             }),
                     )
-                    .child(picture_edge(p, style::RADIUS_S))
+                    .child(style::picture_edge(p, style::RADIUS_S))
                     .when(removable, |picture| {
                         picture.child(
                             div()

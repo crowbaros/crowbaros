@@ -519,7 +519,9 @@ impl AgentSurface {
             p.muted,
             13.,
         )));
-        if let Some((dismiss_id, target, interactive)) = dismiss {
+        if let Some((dismiss_id, target, interactive)) =
+            dismiss.filter(|(_, target, _)| matches!(target, DockedDismissTarget::Question(_)))
+        {
             right = right.child(
                 div()
                     .id(SharedString::from(dismiss_id))
@@ -593,31 +595,19 @@ impl AgentSurface {
         let target_click = target.clone();
         let target_enter = target;
 
-        let indicator = div()
-            .flex_none()
-            .size(px(14.))
-            .rounded(px(7.))
-            .border_1()
-            .border_color(rgb(if primary && answerable { p.accent } else { p.muted }))
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(primary && answerable, |b| {
-                b.child(div().size(px(6.)).rounded(px(3.)).bg(rgb(p.accent)))
-            });
-
         let mut row_btn = div()
             .id(SharedString::from(element_id))
             .relative()
             .tab_index(0)
             .w_full()
-            .px(px(8.))
+            .px(px(10.))
             .py(px(6.))
             .rounded(px(style::RADIUS_S))
             .border_1()
-            .border_color(transparent_black())
+            .border_color(rgb(style::hairline(p)))
             .when(primary && answerable, |b| {
-                b.bg(rgb(style::mix(style::block_fill(p), p.accent, 0.14)))
+                b.bg(rgb(style::mix(style::block_fill(p), p.accent, 0.22)))
+                    .border_color(rgb(style::accent_ink(p)))
             })
             .when(answerable, |b| {
                 b.cursor_pointer()
@@ -628,7 +618,6 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(indicator)
             .child(
                 div()
                     .flex_1()
@@ -778,7 +767,7 @@ impl AgentSurface {
                 panel = panel.child(body);
 
                 if !request.answers.is_empty() {
-                    let mut choices_col = div().w_full().flex().flex_col().gap(px(2.));
+                    let mut choices_col = div().w_full().flex().flex_col().gap(px(6.));
                     for (i, choice) in request.answers.iter().enumerate() {
                         let id = format!("answer:{}:{}", request.id, choice.answer);
                         choices_col = choices_col.child(self.docked_choice_row(
@@ -887,7 +876,7 @@ impl AgentSurface {
                 }
                 panel = panel.child(body);
 
-                let mut choices_col = div().w_full().flex().flex_col().gap(px(2.));
+                let mut choices_col = div().w_full().flex().flex_col().gap(px(6.));
                 for (i, (answer_key, label)) in choices.iter().enumerate() {
                     let id = format!("share-answer:{}:{answer_key}", request.id);
                     choices_col = choices_col.child(self.docked_choice_row(

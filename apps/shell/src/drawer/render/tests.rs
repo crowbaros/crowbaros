@@ -1466,3 +1466,212 @@ fn a_picture_shown_full_size_takes_the_keys_from_the_quote_being_written() {
     assert!(!quote_writing_takes_keys(false, false));
     assert!(!quote_writing_takes_keys(false, true));
 }
+
+#[test]
+fn a_sent_quotes_first_line_reads_as_where_it_came_from_with_the_rest_set_aside() {
+    use super::{BubbleBlock, parse_bubble_blocks, quote_source_line};
+
+    let chromium = "From Chromium — images - Google Search (window id: 0xc66, app_id: chromium, workspace: 1, url: https://www.google.com/search?q=a(b), c&file: x):";
+    assert_eq!(
+        quote_source_line(chromium),
+        Some((
+            "Chromium · images - Google Search".into(),
+            vec![
+                ("window id".into(), "0xc66".into()),
+                ("app_id".into(), "chromium".into()),
+                ("workspace".into(), "1".into()),
+                ("url".into(), "https://www.google.com/search?q=a(b), c&file: x".into()),
+            ]
+        ))
+    );
+    assert_eq!(
+        quote_source_line("From (app_id: foot, file: notes.md:3-9, page: 2):"),
+        Some((
+            "foot".into(),
+            vec![
+                ("app_id".into(), "foot".into()),
+                ("file".into(), "notes.md:3-9".into()),
+                ("page".into(), "2".into()),
+            ]
+        ))
+    );
+    assert_eq!(
+        quote_source_line("From clipboard:"),
+        Some(("From clipboard".into(), Vec::new()))
+    );
+    for typed in [
+        "From Ana (see below):",
+        "From the docs:",
+        "From Chromium (colour: red, window id: 0x1):",
+        "From Chromium (url: https://example.org)",
+        "from Chromium (url: https://example.org):",
+    ] {
+        assert_eq!(quote_source_line(typed), None, "{typed}");
+    }
+
+    let sent = format!("{chromium}\n\ntest\n\nFrom Terminal (app_id: foot):\n> cargo test\n\nwhy does this fail");
+    assert_eq!(
+        parse_bubble_blocks(&sent)
+            .into_iter()
+            .map(|block| match block {
+                BubbleBlock::Source { label, details } => format!("source {label} +{}", details.len()),
+                BubbleBlock::Text(text) => format!("text {text}"),
+                BubbleBlock::Quote(text) => format!("quote {text}"),
+                BubbleBlock::Code { text, .. } => format!("code {text}"),
+            })
+            .collect::<Vec<_>>(),
+        [
+            "source Chromium · images - Google Search +4",
+            "text test",
+            "source Terminal +1",
+            "quote cargo test",
+            "text why does this fail",
+        ]
+    );
+}
+
+#[test]
+fn a_sent_quotes_pictures_are_the_ones_that_bear_its_places_name() {
+    use super::{parse_bubble_blocks, quote_pictures};
+
+    let chromium = "From Chromium — images (app_id: chromium):";
+    let terminal = "From Terminal (app_id: foot):";
+    let named = |names: &[&str]| -> Vec<Option<String>> {
+        names
+            .iter()
+            .map(|name| (!name.is_empty()).then(|| (*name).to_string()))
+            .collect()
+    };
+
+    let two = parse_bubble_blocks(&format!("{chromium}\n\nfirst\n\n{chromium}\n\nsecond"));
+    assert_eq!(
+        quote_pictures(&two, &named(&["Chromium · images", "Chromium · images"])),
+        (vec![0..1, 1..2], 2)
+    );
+    assert_eq!(
+        quote_pictures(
+            &two,
+            &named(&[
+                "Chromium · images",
+                "Chromium · images",
+                "Chromium · images",
+                "notes.png"
+            ])
+        ),
+        (vec![0..2, 2..3], 3)
+    );
+
+    let mixed = parse_bubble_blocks(&format!("{chromium}\n\nlook\n\n{terminal}\n> cargo test\n\nwhy"));
+    assert_eq!(
+        quote_pictures(&mixed, &named(&["Chromium · images", "Chromium · images", ""])),
+        (vec![0..2, 2..2], 2)
+    );
+    assert_eq!(quote_pictures(&mixed, &named(&["", ""])), (vec![0..0, 0..0], 0));
+    assert_eq!(
+        quote_pictures(&two, &named(&["images - Chromium", "images"])),
+        (vec![0..1, 1..2], 2)
+    );
+    assert_eq!(quote_pictures(&two, &named(&["im", "Chromium"])), (vec![0..0, 0..0], 0));
+    assert_eq!(
+        quote_pictures(&parse_bubble_blocks("just words"), &named(&["a.png"])),
+        (Vec::new(), 0)
+    );
+}
+
+#[test]
+fn a_sent_messages_quotes_each_keep_their_comment_and_the_persons_own_words_stand_apart() {
+    use super::{BubbleBlock, bubble_quotes, parse_bubble_blocks};
+
+    let sent = "From Chromium — images (app_id: chromium):\n\nUse this one\n\nFrom Terminal (app_id: foot):\n> cargo test\n\nWhy does this fail?\n\nAnd tidy the page.\n\nThanks.";
+    let of = |text: &str| -> Vec<(Option<usize>, String)> {
+        bubble_quotes(parse_bubble_blocks(text))
+            .into_iter()
+            .map(|(quote, block)| {
+                (
+                    quote,
+                    match block {
+                        BubbleBlock::Source { label, .. } => format!("source {label}"),
+                        BubbleBlock::Text(text) => format!("text {text}"),
+                        BubbleBlock::Quote(text) => format!("quote {text}"),
+                        BubbleBlock::Code { text, .. } => format!("code {text}"),
+                    },
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        of(sent),
+        [
+            (Some(0), "source Chromium · images".to_string()),
+            (Some(0), "text Use this one".to_string()),
+            (Some(1), "source Terminal".to_string()),
+            (Some(1), "quote cargo test".to_string()),
+            (Some(1), "text Why does this fail?".to_string()),
+            (None, "text And tidy the page.\n\nThanks.".to_string()),
+        ]
+    );
+    assert_eq!(
+        of("> first\n\none\n\n> second\n\ntwo"),
+        [
+            (Some(0), "quote first".to_string()),
+            (Some(0), "text one".to_string()),
+            (Some(1), "quote second".to_string()),
+            (Some(1), "text two".to_string()),
+        ]
+    );
+    assert_eq!(
+        of("look\n\n```sh\nls\n```\n\nplain"),
+        [
+            (None, "text look".to_string()),
+            (None, "code ls".to_string()),
+            (None, "text plain".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn a_models_name_drops_its_makers_where_room_is_short_and_another_word_follows() {
+    use super::short_model_name;
+
+    assert_eq!(short_model_name("Claude Sonnet 5.5"), "Sonnet 5.5");
+    assert_eq!(short_model_name("Claude Opus 5.5"), "Opus 5.5");
+    assert_eq!(short_model_name("Gemini 4 Neon"), "Gemini 4 Neon");
+    assert_eq!(short_model_name("GPT 6.2 Sol"), "GPT 6.2 Sol");
+    assert_eq!(short_model_name("claude-sonnet-5-5"), "claude-sonnet-5-5");
+    assert_eq!(short_model_name("OpenCode"), "OpenCode");
+}
+
+#[test]
+fn the_words_beside_a_link_name_its_host_and_say_when_there_is_more() {
+    use super::link_place;
+
+    assert_eq!(link_place("https://example.org/a/very/long/path.html"), "example.org/…");
+    assert_eq!(link_place("https://example.org/"), "example.org");
+    assert_eq!(link_place("https://example.org"), "example.org");
+    assert_eq!(link_place("https://example.org?q=1"), "example.org/…");
+    assert_eq!(link_place("mailto:ana@example.org"), "mailto:ana@example.org");
+}
+
+#[test]
+fn a_turn_that_has_ended_says_how_it_ended_on_its_status_line() {
+    use super::settled_status;
+
+    let failed = TurnState::Failed("The Model stopped answering.".into());
+    assert_eq!(
+        settled_status(&failed, Some("30s"), Some("1 act")),
+        "Failed after 30s  ·  1 act"
+    );
+    assert_eq!(settled_status(&failed, Some("30s"), None), "Failed after 30s");
+    assert_eq!(settled_status(&failed, None, None), "Failed");
+    assert_eq!(
+        settled_status(&TurnState::Done, Some("23s"), Some("3 acts")),
+        "Worked for 23s  ·  3 acts"
+    );
+    assert_eq!(settled_status(&TurnState::Done, Some("19s"), None), "Answered in 19s");
+    assert_eq!(settled_status(&TurnState::Done, None, Some("3 acts")), "3 acts");
+    assert_eq!(
+        settled_status(&TurnState::Stopped, Some("1h 01m"), Some("14 acts")),
+        "Stopped after 1h 01m  ·  14 acts"
+    );
+    assert_eq!(settled_status(&TurnState::Stopped, None, None), "Stopped");
+}

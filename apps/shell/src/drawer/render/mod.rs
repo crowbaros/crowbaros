@@ -50,11 +50,15 @@ use chrome::{WaitTone, bar_offers_new_thread, wait_icon, wait_line, wait_title};
 #[cfg(test)]
 pub(super) use controls::button_colors;
 #[cfg(test)]
-use markdown_view::{BubbleBlock, code_spans, parse_bubble_blocks, table_cells};
+use markdown_view::{
+    BubbleBlock, bubble_quotes, code_spans, link_place, parse_bubble_blocks, quote_pictures, quote_source_line,
+    table_cells,
+};
 use picker::{ActSays, act_says, folder_rows, shown_list, stepped_row};
 #[cfg(test)]
 use picker::{
-    SettingsLine, instance_trouble, model_matches, picker_list_room, picker_lists_room, settings_line, typed_path,
+    SettingsLine, instance_trouble, model_matches, picker_list_room, picker_lists_room, settings_line,
+    short_model_name, typed_path,
 };
 use quotes::quote_writing_takes_keys;
 #[cfg(test)]
@@ -67,8 +71,8 @@ use shares::{initial_visual_share_row, visual_share_scroll_child_index};
 use turn::{TurnView, act_outcomes, title_adds_to_path};
 #[cfg(test)]
 use turn::{
-    acts_folded, can_offer_send_again, context_label, offers_send_again, turn_context_label, turn_contexts,
-    turn_header_context_label, work_shown,
+    acts_folded, can_offer_send_again, context_label, offers_send_again, settled_status, turn_context_label,
+    turn_contexts, turn_header_context_label, work_shown,
 };
 
 impl Render for AgentSurface {
@@ -611,10 +615,10 @@ impl Render for AgentSurface {
                                 .top_0()
                                 .left_0()
                                 .w_full()
-                                .h(px(60.))
+                                .h(px(20.))
                                 .bg(linear_gradient(
                                     180.,
-                                    linear_color_stop(rgb(p.canvas), 0.50),
+                                    linear_color_stop(rgb(p.canvas), 0.),
                                     linear_color_stop(rgba(p.canvas << 8), 1.),
                                 )),
                         )
@@ -1046,6 +1050,7 @@ impl Render for AgentSurface {
             .child(main)
             .children(self.selection_pill(p, window, cx))
             .children(self.quote_popover_layer(p, window, cx))
+            .children(self.header_menu_layer(&controller, p, cx))
             .children(self.lightbox_layer(p, cx))
             .children(self.thread_menu_layer(&controller, p, window, cx))
             .children(crate::composer::Composer::context_menu_overlay(&self.input, window, cx))

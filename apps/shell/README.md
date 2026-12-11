@@ -28,9 +28,9 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
   [--theme light] [--display-width 1280] [--width 900] [--place window] [--scroll top]
 ```
 
-Its scenes are `thread`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `request`, `request-act`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
-`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
-`waits`, `waits-list`, and `waits-many`.
+Its scenes are `thread`, `thread-more`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
+`models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
+`waits`, `waits-list`, `waits-folded`, and `waits-many`.
 
 The bar gallery shows the real bar, a 24-pixel layer across the top, from a
 fixed snapshot of the desktop and fixed threads, built the same way:
@@ -413,8 +413,8 @@ historical behavior evidence, not a current Fedora workflow.
   (`unqueue`), and goes as its own turn when the turns before it end. A Stop
   drops what waits, which then shows as not sent.
 - An answer shows as the Markdown it is: paragraphs, headings, lists, quotes,
-  strong and emphasised words, links (with destinations shown beside titled
-  links; clicking copies the URL to the clipboard since the shell runs as its
+  strong and emphasised words, links (with the destination's host shown beside titled
+  links; clicking copies the whole URL to the clipboard since the shell runs as its
   own account), inline code, fenced code in the
   mono face, and tables as rows of cells, read again as each piece arrives.
   A block of fenced code says the language its fence named and is coloured
@@ -436,8 +436,11 @@ historical behavior evidence, not a current Fedora workflow.
   gave. A turn that ended on an act keeps the last words before it as its
   answer, a message the person sent into the turn never folds away, and a
   thread kept before Lever marked where acts fall shows its acts, then every
-  word. Each subagent
-  shows in its turn as a line (`subagent:<id>`) that opens to its prompt, its
+  word. A turn's subagents
+  show as one card: with more than one, a first line (`subagents:<turn>`)
+  counts them and how they stand and folds the rest away, and each is a row
+  (`subagent:<id>`) with how it stands, its acts, and how long it has taken,
+  that opens to its prompt, its
   acts, and its messages, told apart the same way: what it said before an
   act shows among its acts, small and muted, and what it said after its
   last act is its answer. A subagent's request shows in the thread and is
@@ -483,10 +486,11 @@ historical behavior evidence, not a current Fedora workflow.
   person's yes there turns it on. Pressed on, the switch turns it off at once
   (`yolo_mode_off`). It has no tooltip: the amber shield is YOLO mode's
   state in the bar.
-  A thread's header holds its root allowance beside **Make this a project**:
-  a shield that asks Fulcrum for its ask (`ask_root_allowance`), or, while
-  the thread holds one, an amber **Root ✕** chip that ends it at once
-  (`end_root_allowance`). Fulcrum's ask for a thread's act also offers
+  A thread's header holds its root allowance beside **Make a project**:
+  **Act as root**, which asks Fulcrum for its ask (`ask_root_allowance`), or,
+  while the thread holds one, an amber **Root ✕** chip that ends it at once
+  (`end_root_allowance`). Where the surface is a narrow drawer the two sit
+  in one menu (`thread-more`), and the amber chip stays in the header. Fulcrum's ask for a thread's act also offers
   **Allow this thread…**. The shell tells Fulcrum the title of each thread
   whose ask waits, and of a thread before its allowance is asked for
   (`thread_title`), so the ask names the thread by its title beside its ID. Fulcrum's `root` event says what is on; the shell
@@ -506,7 +510,8 @@ historical behavior evidence, not a current Fedora workflow.
   (`list`: what it is a list of, its rows in order, and the row the keys are
   on), and `controls`, the bounds of each control the drawer shows, in the
   display's logical pixels, for checks to click: `answer:<request>:<answer>`,
-  `acts:<turn>`, `act:<id>`, `subagent:<id>`, `context:<turn>`, `newest`, `send`, `stop`,
+  `acts:<turn>`, `act:<id>`, `subagent:<id>`, `subagents:<turn>`, `waits`, `thread-more`,
+  `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
   `send-again:<turn>`, `filter`, the list's filter field, `copy:<block>` and
   `wrap:<block>` of a block of code, `picker` and `mode`, which bring up the
@@ -571,7 +576,8 @@ historical behavior evidence, not a current Fedora workflow.
   Opening a record reads Lever's history without starting its harness. Tab and
   Shift+Tab move among controls; Enter activates the focused control.
 - A thread's waits that outlast their turn, and its schedules, are listed
-  just above the message box, under **Waiting for**.
+  just above the message box, under a line that counts them and those held
+  (`waits`), which folds the list away.
   Each says what it waits on (a time for once in the person's own time), and
   how it stands: when a schedule next comes, once or each time, how many
   turns it has started, that it came and its turn starts when the thread is
@@ -588,7 +594,7 @@ historical behavior evidence, not a current Fedora workflow.
   message as the thread's next, as long as a message can be sent and the
   message box is empty. While Lever cannot be reached, a working turn shows
   as paused and a waiting request's answers cannot be picked.
-- **Make this a project**, the folder control in a thread's bar, or
+- **Make a project**, in a thread's bar or its menu, or
   `/project`, brings up a popup over the thread with the ways to do it and a
   field that narrows them. **New project** asks for a name and makes the
   folder in `~/Projects`, saying where before it does. **Local folder** lists

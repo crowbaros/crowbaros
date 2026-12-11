@@ -52,6 +52,15 @@ fn wait_when(next: i64, today: chrono::NaiveDate) -> String {
     }
 }
 
+/// Why one of the header's further actions cannot be taken now.
+pub(super) fn header_action_off(connected: bool) -> &'static str {
+    if connected {
+        "Not while a turn is working"
+    } else {
+        "Lever is out of reach"
+    }
+}
+
 /// What a wait waits on, as the strip says it: a time for once in the
 /// person's own time, and anything else as Lever says it.
 pub(super) fn wait_title(wait: &agent::types::WaitWire, today: chrono::NaiveDate) -> String {
@@ -331,8 +340,10 @@ impl AgentSurface {
                         div()
                             .w_full()
                             .text_size(px(style::UI))
+                            .line_height(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_ellipsis()
+                            .when(folder.is_none(), |d| d.line_clamp(2))
                             .child(title),
                     )
                     .when_some(folder, |d, folder| {
@@ -371,25 +382,72 @@ impl AgentSurface {
                     })),
             );
         }
-        if view == View::Thread && state.thread().is_some() {
+        let in_thread = view == View::Thread && state.thread().is_some();
+        let can_project = state.connected() && !state.mode_locked();
+        if in_thread && state.thread_has_root_allowance() {
             bar = bar.child(self.root_allowance_control(state, p, cx));
         }
-        if view == View::Thread && state.thread().is_some() {
-            let can_project = state.connected() && !state.mode_locked();
+        if in_thread && split {
+            let can_root = state.connected();
+            let why_not = header_action_off(state.connected());
+            let labelled = move |id: &'static str, glyph: &'static str, label: &'static str, enabled: bool| {
+                div()
+                    .id(id)
+                    .relative()
+                    .flex_none()
+                    .h(px(style::CONTROL))
+                    .px(px(8.))
+                    .rounded(px(style::RADIUS_S))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .tab_index(0)
+                    .text_size(px(style::SMALL))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.muted))
+                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .when(enabled, |b| {
+                        b.cursor_pointer()
+                            .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
+                    })
+                    .when(!enabled, |b| {
+                        b.opacity(0.55)
+                            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(why_not, p)).into())
+                    })
+                    .child(icon(glyph, p.muted, 15.))
+                    .child(label)
+            };
+            if !state.thread_has_root_allowance() {
+                bar = bar.child(
+                    labelled("agent-root-allowance", "shield-root", "Act as root", can_root)
+                        .child(tracked(&self.frame, "root-allowance".into(), false))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if can_root {
+                                this.dispatch_intent(AgentIntent::SwitchRootAllowance(true), w, cx);
+                            }
+                        })),
+                );
+            }
             bar = bar.child(
-                style::icon_button(
-                    "agent-make-project",
-                    "folder-plus",
-                    "Make this a project",
-                    can_project,
-                    p,
-                )
-                .child(tracked(&self.frame, "make-project".into(), false))
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    if can_project {
-                        this.action(ThreadAction::AskMakeProject, w, cx);
-                    }
-                })),
+                labelled("agent-make-project", "folder-plus", "Make a project", can_project)
+                    .child(tracked(&self.frame, "make-project".into(), false))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if can_project {
+                            this.action(ThreadAction::AskMakeProject, w, cx);
+                        }
+                    })),
+            );
+        }
+        if in_thread && !split {
+            bar = bar.child(
+                style::icon_button("agent-thread-more", "more", "More for this thread", true, p)
+                    .when(controller.header_menu, |b| b.bg(rgb(style::hover_fill(p))))
+                    .child(tracked(&self.frame, "thread-more".into(), false))
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        this.action(ThreadAction::HeaderMenu, w, cx);
+                    })),
             );
         }
         let popped = self.popped;
@@ -424,6 +482,116 @@ impl AgentSurface {
             style::icon_button("close-agent-surface", "close", "Put away (Super+Space)", true, p)
                 .child(tracked(&self.frame, "close".into(), false))
                 .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx))),
+        )
+    }
+
+    /// The further actions of a thread, under its header where the drawer is
+    /// too narrow to show each as its own control: letting it act as root,
+    /// and making it a project.
+    pub(super) fn header_menu_layer(
+        &self,
+        controller: &AgentRenderSnapshot,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Deferred> {
+        let state = &controller.state;
+        if !controller.header_menu || state.thread().is_none() {
+            return None;
+        }
+        let can_root = state.connected();
+        let can_project = state.connected() && !state.mode_locked();
+        let why_not = header_action_off(state.connected());
+        let item = move |id: &'static str, glyph: &'static str, label: &'static str, enabled: bool| {
+            div()
+                .id(id)
+                .relative()
+                .w_full()
+                .min_h(px(32.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(style::RADIUS_S))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .text_size(px(style::UI))
+                .text_color(rgb(if enabled { p.text } else { p.muted }))
+                .when(enabled, |row| {
+                    row.cursor_pointer()
+                        .hover(move |s| s.bg(rgb(style::popover_row_focus(p))))
+                })
+                .child(div().flex_none().child(icon(glyph, p.muted, 15.)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(label)
+                        .when(!enabled, |col| {
+                            col.child(
+                                div()
+                                    .text_size(px(style::META))
+                                    .line_height(px(15.))
+                                    .text_color(rgb(p.muted))
+                                    .child(why_not),
+                            )
+                        }),
+                )
+        };
+        let mut menu = div()
+            .id("agent-thread-menu")
+            .absolute()
+            .top(px(AGENT_HEADER_HEIGHT - 6.))
+            .right(px(44.))
+            .w(px(248.))
+            .p(px(4.))
+            .rounded(px(style::RADIUS_M))
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .shadow(style::popover_shadow(p))
+            .flex()
+            .flex_col()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if !state.thread_has_root_allowance() {
+            menu = menu.child(
+                item("agent-root-allowance", "shield-root", "Act as root", can_root)
+                    .child(tracked(&self.frame, "root-allowance".into(), false))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if can_root {
+                            this.action(ThreadAction::HeaderMenu, w, cx);
+                            this.dispatch_intent(AgentIntent::SwitchRootAllowance(true), w, cx);
+                        }
+                    })),
+            );
+        }
+        menu = menu.child(
+            item("agent-make-project", "folder-plus", "Make a project", can_project)
+                .child(tracked(&self.frame, "make-project".into(), false))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if can_project {
+                        this.action(ThreadAction::AskMakeProject, w, cx);
+                    }
+                })),
+        );
+        Some(
+            deferred(
+                div()
+                    .id("agent-thread-menu-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, w, cx| {
+                            cx.stop_propagation();
+                            this.action(ThreadAction::HeaderMenu, w, cx);
+                        }),
+                    )
+                    .child(menu),
+            )
+            .with_priority(2),
         )
     }
 
@@ -1005,61 +1173,70 @@ impl AgentSurface {
         }
         let enabled = state.connected();
         let today = chrono::Local::now().date_naive();
+        let folded = controller.waits_folded;
+        let held = waits.iter().filter(|wait| wait.held.is_some()).count();
         let heading = match waits.len() {
-            n if n > 3 => format!("Waiting for · {n}"),
-            _ => "Waiting for".to_string(),
+            1 => "1 wait".to_string(),
+            n => format!("{n} waits"),
         };
-        let rows = waits.into_iter().map(|wait| {
-            let (line, tone) = wait_line(wait, today);
-            let title = wait_title(wait, today);
-            let color = match tone {
-                WaitTone::Held => p.warning(),
-                WaitTone::Came => p.focus,
-                WaitTone::Quiet => p.muted,
-            };
-            div()
-                .w_full()
-                .px(px(12.))
-                .py(px(6.))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(div().flex_none().child(icon(
-                    wait_icon(&wait.on),
-                    if tone == WaitTone::Held { color } else { p.muted },
-                    14.,
-                )))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.))
-                        .child(
-                            div()
-                                .text_size(px(style::UI))
-                                .text_color(rgb(p.text))
-                                .text_ellipsis()
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(style::SMALL))
-                                .text_color(rgb(color))
-                                .text_ellipsis()
-                                .child(line),
-                        ),
-                )
-                .child(self.button(
-                    SharedString::from(format!("end-wait-{}", wait.wait)),
-                    "End",
-                    ThreadAction::EndWait(wait.wait.clone()),
-                    enabled,
-                    p,
-                    cx,
-                ))
-        });
+        let rows = waits
+            .into_iter()
+            .enumerate()
+            .map(|(place, wait)| {
+                let (line, tone) = wait_line(wait, today);
+                let title = wait_title(wait, today);
+                let color = match tone {
+                    WaitTone::Held => p.warning(),
+                    WaitTone::Came => p.focus,
+                    WaitTone::Quiet => p.muted,
+                };
+                div()
+                    .w_full()
+                    .px(px(12.))
+                    .py(px(7.))
+                    .when(place > 0, |row| row.border_t_1().border_color(rgb(style::hairline(p))))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().flex_none().child(icon(
+                        wait_icon(&wait.on),
+                        if tone == WaitTone::Held { color } else { p.muted },
+                        14.,
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .text_size(px(style::UI))
+                                    .line_height(px(18.))
+                                    .text_color(rgb(p.text))
+                                    .text_ellipsis()
+                                    .line_clamp(2)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(style::SMALL))
+                                    .text_color(rgb(color))
+                                    .text_ellipsis()
+                                    .child(line),
+                            ),
+                    )
+                    .child(self.button(
+                        SharedString::from(format!("end-wait-{}", wait.wait)),
+                        "End",
+                        ThreadAction::EndWait(wait.wait.clone()),
+                        enabled,
+                        p,
+                        cx,
+                    ))
+            })
+            .collect::<Vec<_>>();
         Some(
             div()
                 .w_full()
@@ -1072,24 +1249,52 @@ impl AgentSurface {
                 .flex_col()
                 .child(
                     div()
-                        .px(px(12.))
-                        .pt(px(4.))
-                        .pb(px(2.))
-                        .text_size(px(style::META))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(p.muted))
-                        .child(heading),
-                )
-                .child(
-                    div()
-                        .id("agent-waits-rows")
+                        .id("agent-waits-fold")
+                        .relative()
                         .w_full()
-                        .max_h(px(WAITS_STRIP_MAX))
-                        .overflow_y_scroll()
+                        .px(px(12.))
+                        .py(px(4.))
                         .flex()
-                        .flex_col()
-                        .children(rows),
-                ),
+                        .items_center()
+                        .gap(px(6.))
+                        .when(!folded, |row| row.border_b_1().border_color(rgb(style::hairline(p))))
+                        .cursor_pointer()
+                        .text_size(px(style::SMALL))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.muted))
+                        .hover(move |s| s.text_color(rgb(p.text)))
+                        .child(div().flex_none().child(heading))
+                        .when(held > 0, |row| {
+                            row.child(div().flex_none().child("·")).child(
+                                div()
+                                    .flex_none()
+                                    .text_color(rgb(p.warning()))
+                                    .child(format!("{held} held")),
+                            )
+                        })
+                        .child(div().flex_1())
+                        .child(div().flex_none().child(icon(
+                            if folded { "chevron-right" } else { "chevron-down" },
+                            p.muted,
+                            13.,
+                        )))
+                        .child(tracked(&self.frame, "waits".into(), true))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.action(ThreadAction::Waits, w, cx);
+                        })),
+                )
+                .when(!folded, |strip| {
+                    strip.child(
+                        div()
+                            .id("agent-waits-rows")
+                            .w_full()
+                            .max_h(px(WAITS_STRIP_MAX))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .children(rows),
+                    )
+                }),
         )
     }
 
@@ -1327,8 +1532,13 @@ impl AgentSurface {
                     div()
                         .w_full()
                         .rounded(px(style::RADIUS_L))
-                        .bg(rgb(field_fill(p)))
+                        .bg(rgb(if state.instance_unusable().is_some() {
+                            style::mix(field_fill(p), p.canvas, 0.6)
+                        } else {
+                            field_fill(p)
+                        }))
                         .border_1()
+                        .when(state.instance_unusable().is_some(), gpui::Styled::border_dashed)
                         .border_color(rgb(
                             if focused
                                 && self.reachable
@@ -1370,7 +1580,7 @@ impl AgentSurface {
                                 .pb(px(8.))
                                 .flex()
                                 .items_center()
-                                .gap(px(4.))
+                                .gap(px(if column < 520. { 2. } else { 4. }))
                                 .child(self.settings(state, column < 520., p, cx))
                                 .when_some(self.composer_action_buttons(controller, p, cx), |row, btns| {
                                     row.child(btns).child(
@@ -1414,7 +1624,7 @@ impl AgentSurface {
                     .id("composer-attach-files")
                     .relative()
                     .flex_none()
-                    .size(px(26.))
+                    .size(px(24.))
                     .rounded(px(style::RADIUS_S))
                     .flex()
                     .items_center()
