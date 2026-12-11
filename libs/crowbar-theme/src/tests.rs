@@ -687,3 +687,16 @@ fn apply_theme_leaves_a_linked_or_unreadable_gtk_settings_file_alone() {
         assert_eq!(fs::read_to_string(&path).unwrap(), "[Settings]\n");
     }
 }
+
+#[test]
+fn apply_theme_leaves_a_gtk_settings_file_over_the_limit_alone() {
+    let fx = TestFixture::new("gtk-settings-large");
+    let path = gtk_settings_path(&fx);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let large = format!("[Settings]\n{}", "#".repeat(256 * 1024));
+    fs::write(&path, &large).unwrap();
+
+    fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
+
+    assert_eq!(gtk_settings(&fx), large);
+}
