@@ -287,8 +287,10 @@ fn update_one(
 
 /// Typed `vendor-apps remove`: runs any recorded `root_remove` commands behind
 /// one Fulcrum ask before removing files in home (on a `no`, nothing is
-/// removed), then deletes the app's folder, links, `creates`, and launcher
-/// files while keeping the app's own settings and data.
+/// removed), then runs the recipe's step before removal as the person,
+/// deletes the app's folder, links, `creates`, and launcher files while
+/// keeping the app's own settings and data, and says which of its own
+/// processes still run and what it keeps.
 pub(crate) fn remove_app(
     cx: &Context,
     root_helper_socket: &Path,
