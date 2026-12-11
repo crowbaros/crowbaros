@@ -36,6 +36,15 @@ pub const ACCESSIBILITY_ENVIRONMENT: [(&str, &str); 2] = [
     ("ACCESSIBILITY_ENABLED", "1"),
 ];
 
+/// The desktop's names in `XDG_CURRENT_DESKTOP`, most particular first.
+///
+/// `CrowbarOS` comes first, so the portal reads `crowbaros-portals.conf`.
+/// `GNOME` follows because Chromium, and every Electron app, picks its
+/// password store from a desktop it knows: with `GNOME` it keeps its key in
+/// the person's keyring through libsecret, and with `CrowbarOS` alone it
+/// keeps secrets in plain text.
+pub const DESKTOP_NAMES: &str = "CrowbarOS:GNOME";
+
 /// The session bus's socket, in the person's runtime directory.
 pub fn session_bus_socket(uid: u32) -> PathBuf {
     PathBuf::from(format!("/run/user/{uid}/bus"))
@@ -96,7 +105,7 @@ pub fn app_environment(person: &Account, locale: &str) -> Vec<(String, String)> 
         ("LANG", locale.into()),
         ("XDG_RUNTIME_DIR", format!("/run/user/{}", person.uid)),
         ("DBUS_SESSION_BUS_ADDRESS", session_bus_address(person.uid)),
-        ("XDG_CURRENT_DESKTOP", "CrowbarOS".into()),
+        ("XDG_CURRENT_DESKTOP", DESKTOP_NAMES.into()),
         ("XDG_SESSION_TYPE", "wayland".into()),
         ("WAYLAND_DISPLAY", WAYLAND_DISPLAY.into()),
         ("XCURSOR_THEME", "Vanilla-DMZ".into()),
@@ -169,8 +178,15 @@ mod tests {
     #[test]
     fn an_app_learns_it_is_on_crowbaros_desktop() {
         let env = environment(&person(Path::new("/home/alex")));
-        assert_eq!(env["XDG_CURRENT_DESKTOP"], "CrowbarOS");
+        assert_eq!(env["XDG_CURRENT_DESKTOP"].split(':').next(), Some("CrowbarOS"));
         assert_eq!(env["CROWBAR_SESSION"], "crowbaros");
+    }
+
+    #[test]
+    fn an_electron_app_that_names_no_password_store_finds_the_keyring() {
+        let env = environment(&person(Path::new("/home/alex")));
+        let names: Vec<&str> = env["XDG_CURRENT_DESKTOP"].split(':').collect();
+        assert_eq!(names, ["CrowbarOS", "GNOME"]);
     }
 
     #[test]

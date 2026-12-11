@@ -2005,7 +2005,7 @@ class SessionBusChecks(unittest.TestCase):
             'env LANG=C.UTF-8',
             f'env XDG_RUNTIME_DIR=/run/user/{uid}',
             'env WAYLAND_DISPLAY=wayland-0',
-            'env XDG_CURRENT_DESKTOP=CrowbarOS',
+            'env XDG_CURRENT_DESKTOP=CrowbarOS:GNOME',
             f'env DBUS_SESSION_BUS_ADDRESS={self.ADDRESS}',
         ]) + '\n'
         self.assertTrue(ok(good))
@@ -2016,7 +2016,8 @@ class SessionBusChecks(unittest.TestCase):
                               (f'socket {uid} socket', 'socket 0 socket'),
                               (f'process {uid} {uid} {uid} {uid}', f'process 0 0 0 0'),
                               (f'parent {boot_checks.LAUNCHER_PROGRAM}', 'parent /usr/bin/runsv'),
-                              ('env XDG_CURRENT_DESKTOP=CrowbarOS\n', ''),
+                              ('env XDG_CURRENT_DESKTOP=CrowbarOS:GNOME\n', ''),
+                              ('XDG_CURRENT_DESKTOP=CrowbarOS:GNOME', 'XDG_CURRENT_DESKTOP=CrowbarOS'),
                               ('env WAYLAND_DISPLAY=wayland-0\n', ''),
                               (f'env DBUS_SESSION_BUS_ADDRESS={self.ADDRESS}\n', '')):
             self.assertFalse(ok(good.replace(before, after)), before)
@@ -2601,7 +2602,7 @@ class PortalChecks(unittest.TestCase):
         return '\n'.join([
             'had 0', 'initial 1', 'dark 1', 'light 2', 'restored 1', 'signals 2 1 ',
             'namespaces org.freedesktop.appearance ',
-            f'backend {self.UID} {boot_checks.BUS_ADDRESS}', 'desktop CrowbarOS',
+            f'backend {self.UID} {boot_checks.BUS_ADDRESS}', 'desktop CrowbarOS:GNOME',
         ]) + '\n'
 
     def test_both_run_as_the_person_and_before_the_bus_is_killed(self):
@@ -2644,7 +2645,8 @@ class PortalChecks(unittest.TestCase):
                               ('namespaces org.freedesktop.appearance', 'namespaces '),
                               (f'backend {self.UID}', 'backend 0'),
                               (boot_checks.BUS_ADDRESS, 'unix:path=/tmp/other'),
-                              ('desktop CrowbarOS', 'desktop GNOME')):
+                              ('desktop CrowbarOS:GNOME', 'desktop GNOME'),
+                              ('desktop CrowbarOS:GNOME', 'desktop CrowbarOS')):
             self.assertFalse(ok(good.replace(before, after)), (before, after))
         self.assertFalse(ok(''))
 
@@ -2730,7 +2732,7 @@ class PortalChecks(unittest.TestCase):
         self.assertEqual(self.ini(f'{name}.service'), {'D-BUS Service': {
             'Name': name, 'Exec': '/usr/local/bin/crowbar-portal'}})
         self.assertIn('crowbar-portal', image.PROGRAMS)
-        self.assertIn('XDG_CURRENT_DESKTOP", "CrowbarOS"',
+        self.assertIn(f'DESKTOP_NAMES: &str = "{boot_checks.DESKTOP_NAMES}"',
                       (rootfs.ROOT / 'base/person/src/app_environment.rs').read_text())
 class KeyringChecks(unittest.TestCase):
     """The person's keyring, which the unlock helper unlocks."""
