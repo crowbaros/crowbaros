@@ -722,16 +722,17 @@ impl<'a> Recorder<'a> {
         self.store.set_pending_move_target(thread_id, update, unix_now())
     }
 
-    /// Cancels a pending cross-harness move and returns the restored mode.
+    /// Cancels a pending cross-harness move and returns the resulting mode.
     pub(super) fn cancel_pending_move(
         &mut self,
         thread_id: &str,
         harness_name: &str,
         model: Option<&str>,
+        mode_override: Option<&str>,
         effort: Option<&str>,
     ) -> Result<String, String> {
         self.store
-            .cancel_pending_move(thread_id, harness_name, model, effort, unix_now())
+            .cancel_pending_move(thread_id, harness_name, model, mode_override, effort, unix_now())
     }
 
     /// Updates a thread's target without entering a pending move.

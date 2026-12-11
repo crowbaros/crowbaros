@@ -1872,6 +1872,7 @@ fn pending_move_enter_retarget_and_cancel_preserve_and_restore_snapshot() {
             "t-pm",
             "Claude Code",
             Some("claude-opus-4"),
+            None,
             restored_effort.as_deref(),
             40,
         )

@@ -1429,17 +1429,19 @@ impl Service {
         if was_pending && session_inst == Some(instance_id) {
             let cand_effort = requested_effort.or_else(|| meta.pending_move.as_ref().and_then(|p| p.effort.as_deref()));
             let reconciled_effort = self.reconcile_effort_for_target(thread_id, instance_id, model, cand_effort, log);
-            let restored_mode =
-                match self
-                    .record()
-                    .cancel_pending_move(thread_id, target_name, model, reconciled_effort.as_deref())
-                {
-                    Ok(mode) => mode,
-                    Err(err) => {
-                        store_failed(log, &err);
-                        return Err(error_outcome(ErrorCode::StorageError, &err));
-                    }
-                };
+            let restored_mode = match self.record().cancel_pending_move(
+                thread_id,
+                target_name,
+                model,
+                requested_mode,
+                reconciled_effort.as_deref(),
+            ) {
+                Ok(mode) => mode,
+                Err(err) => {
+                    store_failed(log, &err);
+                    return Err(error_outcome(ErrorCode::StorageError, &err));
+                }
+            };
             if reconciled_effort.is_some() {
                 self.catalog.pending_effort_threads.insert(thread_id.to_string());
             } else {

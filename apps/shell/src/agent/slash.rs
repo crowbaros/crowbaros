@@ -903,6 +903,40 @@ pub(crate) fn resolve(text: &str, state: &AgentState) -> Resolve {
     }
 }
 
+/// Whether `draft` is a `/model <arg>` whose argument matches more than one
+/// harness's Model **exactly** (as opposed to a prefix narrowing multiple rows).
+pub(crate) fn is_ambiguous_exact_model(draft: &str, state: &AgentState) -> bool {
+    let Typed::Command { name, arg } = typed(draft) else {
+        return false;
+    };
+    if Own::named(name) != Some(Own::Model) {
+        return false;
+    }
+    let arg = arg.trim();
+    if arg.is_empty() {
+        return false;
+    }
+    let menu = models(arg, state, None);
+    let enabled = state.enabled_instances();
+    let effective_arg = split_instance_filter(arg, &enabled).map_or(arg, |(_, rest)| rest);
+    let exact_count = menu
+        .items
+        .iter()
+        .filter(|item| {
+            let choice_id = item.id.strip_prefix("choice:");
+            let take_model = match &item.take {
+                Take::Run(Run::PickInstanceModel { model, .. } | Run::PickModel(model)) => Some(model.as_str()),
+                _ => None,
+            };
+            choice_id.is_some_and(|id| id.eq_ignore_ascii_case(arg) || id.eq_ignore_ascii_case(effective_arg))
+                || take_model.is_some_and(|m| m.eq_ignore_ascii_case(effective_arg))
+                || item.label.eq_ignore_ascii_case(arg)
+                || item.label.eq_ignore_ascii_case(effective_arg)
+        })
+        .count();
+    exact_count > 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

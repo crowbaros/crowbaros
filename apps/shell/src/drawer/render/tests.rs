@@ -1082,7 +1082,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
             title: None,
             cwd: None,
             instance: Some("opencode".into()),
-            session_instance: None,
+            session_instance: Some("claude-code".into()),
             harness_name: Some("OpenCode".into()),
             mode: Some("ask-first".into()),
             model: Some("zen/big-pickle".into()),
@@ -1111,6 +1111,124 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     assert_eq!(
         picker_move_hint(&state, Some("custom-acp"), Some("Custom ACP")).as_deref(),
         Some("Picking a Model moves this thread to Custom ACP · Mode will change to Ask first")
+    );
+
+    let mut new_thread_state = agent::AgentState::new(true);
+    new_thread_state.set_connected_for_test(true);
+    new_thread_state.apply(
+        AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![
+                make_inst("claude-code", HarnessKind::ClaudeCode, "Claude Code"),
+                make_inst("opencode", HarnessKind::OpenCode, "OpenCode"),
+            ],
+            new_thread: Default::default(),
+            last_pick: Default::default(),
+            titles: Default::default(),
+            settings_path: None,
+            settings_error: None,
+        }),
+        true,
+    );
+    new_thread_state.apply(
+        AgentEvent::Sent {
+            thread: "t-2".into(),
+            turn: 1,
+        },
+        true,
+    );
+    new_thread_state.apply(
+        AgentEvent::Done {
+            thread: "t-2".into(),
+            turn: 1,
+        },
+        true,
+    );
+    new_thread_state.apply(
+        AgentEvent::ThreadUpdated {
+            thread: "t-2".into(),
+            title: None,
+            cwd: None,
+            instance: Some("opencode".into()),
+            session_instance: None,
+            harness_name: Some("OpenCode".into()),
+            mode: Some("ask-first".into()),
+            model: Some("zen/big-pickle".into()),
+            effort: None,
+            pending_move: Some(Some(PendingMoveWire {
+                from_instance: "claude-code".into(),
+                from_harness_name: "Claude Code".into(),
+                from_kind: Some(HarnessKind::ClaudeCode),
+                from_accent: Some("#D97757".into()),
+                from_model: Some("claude-sonnet-4-6".into()),
+                to_instance: "opencode".into(),
+                to_harness_name: "OpenCode".into(),
+                to_kind: Some(HarnessKind::OpenCode),
+                to_accent: Some("#49D7E8".into()),
+                to_model: Some("zen/big-pickle".into()),
+                mode_changed_to: Some("ask-first".into()),
+                pre_pending_mode: Some("accept-edits".into()),
+            })),
+        },
+        true,
+    );
+    assert_eq!(
+        picker_move_hint(&new_thread_state, Some("claude-code"), Some("Claude Code")).as_deref(),
+        Some("Picking a Model keeps this thread on Claude Code")
+    );
+
+    let mut fallback_only = agent::AgentState::new(true);
+    fallback_only.set_connected_for_test(true);
+    fallback_only.apply(
+        AgentEvent::Resumed(ResumedThread {
+            thread: "t-3".into(),
+            title: "Fallback".into(),
+            cwd: "/tmp".into(),
+            instance: Some("opencode".into()),
+            session_instance: None,
+            harness_name: Some("OpenCode".into()),
+            mode: Some("ask-first".into()),
+            model: Some("zen/big-pickle".into()),
+            effort: None,
+            pending_move: None,
+            moves: Vec::new(),
+            working: false,
+            turns: Vec::new(),
+        }),
+        true,
+    );
+    assert_eq!(fallback_only.session_instance(), None);
+    fallback_only.apply(
+        AgentEvent::ThreadUpdated {
+            thread: "t-3".into(),
+            title: None,
+            cwd: None,
+            instance: Some("opencode".into()),
+            session_instance: None,
+            harness_name: Some("OpenCode".into()),
+            mode: Some("ask-first".into()),
+            model: Some("zen/big-pickle".into()),
+            effort: None,
+            pending_move: Some(Some(PendingMoveWire {
+                from_instance: "claude-code".into(),
+                from_harness_name: "Claude Code".into(),
+                from_kind: Some(HarnessKind::ClaudeCode),
+                from_accent: Some("#D97757".into()),
+                from_model: Some("claude-sonnet-4-6".into()),
+                to_instance: "opencode".into(),
+                to_harness_name: "OpenCode".into(),
+                to_kind: Some(HarnessKind::OpenCode),
+                to_accent: Some("#49D7E8".into()),
+                to_model: Some("zen/big-pickle".into()),
+                mode_changed_to: Some("ask-first".into()),
+                pre_pending_mode: Some("accept-edits".into()),
+            })),
+        },
+        true,
+    );
+    assert_eq!(fallback_only.session_instance(), Some("claude-code"));
+    assert_eq!(
+        picker_move_hint(&fallback_only, Some("claude-code"), Some("Claude Code")).as_deref(),
+        Some("Picking a Model keeps this thread on Claude Code")
     );
 }
 

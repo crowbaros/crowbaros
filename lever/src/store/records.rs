@@ -271,7 +271,7 @@ pub struct NewDiscoveredThread<'a> {
 #[derive(Debug, Clone)]
 pub struct ThreadMeta {
     pub cwd: String,
-    /// Target harness instance ID this thread is configured to run on next (ADR 0062).
+    /// Target harness instance ID this thread is configured to run on next.
     pub harness_instance: Option<String>,
     /// Harness instance ID owning `harness_session_id` (last turn or discovered instance).
     pub session_instance: Option<String>,

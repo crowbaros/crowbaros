@@ -7506,11 +7506,25 @@ fn ambiguous_slash_model_refuses_on_enter_until_user_navigates_menu() {
         steering: true,
     }));
 
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/model sha".into()));
+    let prefix_effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        has_command(&prefix_effects, |cmd| matches!(
+            cmd,
+            AgentCommand::SetModel {
+                thread,
+                instance: Some(_),
+                model,
+            } if thread == "t-ambig" && model == "shared/opus"
+        )),
+        "typing a non-exact prefix and pressing Enter must still pick the highlighted row: {prefix_effects:?}"
+    );
+
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/model shared/opus".into()));
     let effects = ctrl.handle_intent(AgentIntent::Enter);
     assert!(
         !has_command(&effects, |cmd| matches!(cmd, AgentCommand::SetModel { .. })),
-        "typing an ambiguous model ID and pressing Enter without navigating must refuse rather than silently picking row 0"
+        "typing an ambiguous exact model ID and pressing Enter without navigating must refuse rather than silently picking row 0"
     );
     assert!(ctrl.state().error().is_some());
 
@@ -7526,5 +7540,116 @@ fn ambiguous_slash_model_refuses_on_enter_until_user_navigates_menu() {
             } if thread == "t-ambig" && model == "shared/opus"
         )),
         "explicitly navigating the menu and pressing Enter must select the highlighted harness model: {effects:?}"
+    );
+}
+
+#[test]
+fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_session() {
+    use super::types::{CommandInfo, ResumedThread};
+    use crowbar_protocol::lever::{HarnessKind, PendingMoveWire, ThreadMoveWire};
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-cmd".into())));
+    let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        thread: "t-cmd".into(),
+        title: "Commands".into(),
+        cwd: "/tmp".into(),
+        instance: Some("opencode".into()),
+        session_instance: Some("opencode".into()),
+        harness_name: Some("OpenCode".into()),
+        mode: Some("ask-first".into()),
+        model: Some("a/m1".into()),
+        effort: None,
+        pending_move: None,
+        moves: Vec::new(),
+        working: false,
+        turns: Vec::new(),
+    }));
+    let _ = ctrl.handle_event(AgentEvent::Commands {
+        thread: Some("t-cmd".into()),
+        instance: Some("opencode".into()),
+        commands: vec![CommandInfo {
+            name: "compact".into(),
+            description: "Compact session".into(),
+            hint: None,
+        }],
+        known: true,
+    });
+    assert_eq!(ctrl.state().harness_commands().len(), 1);
+
+    let _ = ctrl.handle_event(AgentEvent::ThreadUpdated {
+        thread: "t-cmd".into(),
+        title: None,
+        cwd: None,
+        instance: Some("claude-code".into()),
+        session_instance: Some("opencode".into()),
+        harness_name: Some("Claude Code".into()),
+        mode: Some("ask-first".into()),
+        model: Some("claude-sonnet-4-6".into()),
+        effort: None,
+        pending_move: Some(Some(PendingMoveWire {
+            from_instance: "opencode".into(),
+            from_harness_name: "OpenCode".into(),
+            from_kind: Some(HarnessKind::OpenCode),
+            from_accent: None,
+            from_model: Some("a/m1".into()),
+            to_instance: "claude-code".into(),
+            to_harness_name: "Claude Code".into(),
+            to_kind: Some(HarnessKind::ClaudeCode),
+            to_accent: None,
+            to_model: Some("claude-sonnet-4-6".into()),
+            mode_changed_to: None,
+            pre_pending_mode: Some("ask-first".into()),
+        })),
+    });
+    assert!(
+        ctrl.state().harness_commands().is_empty(),
+        "changing target instance must clear thread_commands from the previous harness"
+    );
+
+    let _ = ctrl.handle_event(AgentEvent::ThreadMoved {
+        thread: "t-cmd".into(),
+        moved: ThreadMoveWire {
+            turn: 3,
+            from_instance: "opencode".into(),
+            from_harness_name: "OpenCode".into(),
+            from_kind: Some(HarnessKind::OpenCode),
+            from_accent: None,
+            from_model: Some("a/m1".into()),
+            to_instance: "claude-code".into(),
+            to_harness_name: "Claude Code".into(),
+            to_kind: Some(HarnessKind::ClaudeCode),
+            to_accent: None,
+            to_model: Some("claude-sonnet-4-6".into()),
+            mode_changed_to: None,
+            failed: false,
+            error: None,
+        },
+    });
+    assert_eq!(ctrl.state().session_instance(), Some("claude-code"));
+
+    let _ = ctrl.handle_event(AgentEvent::ThreadMoved {
+        thread: "t-cmd".into(),
+        moved: ThreadMoveWire {
+            turn: 2,
+            from_instance: "opencode".into(),
+            from_harness_name: "OpenCode".into(),
+            from_kind: Some(HarnessKind::OpenCode),
+            from_accent: None,
+            from_model: Some("a/m1".into()),
+            to_instance: "other-acp".into(),
+            to_harness_name: "Other ACP".into(),
+            to_kind: Some(HarnessKind::Acp),
+            to_accent: None,
+            to_model: None,
+            mode_changed_to: None,
+            failed: false,
+            error: None,
+        },
+    });
+    assert_eq!(
+        ctrl.state().session_instance(),
+        Some("claude-code"),
+        "an older ThreadMoved turn update must not overwrite the newer session_instance"
     );
 }

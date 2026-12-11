@@ -806,6 +806,12 @@ fn fit_single_turn_in_cap(
             final_view.error = None;
             final_view.text_truncated = true;
         }
+        if let Some(moved_view) = final_view.moved.as_mut()
+            && moved_view.error.is_some()
+        {
+            moved_view.error = None;
+            final_view.text_truncated = true;
+        }
         final_view.steered.clear();
         if let Some(acts) = final_view.acts.as_mut() {
             acts.clear();
@@ -935,11 +941,11 @@ fn build_turn_view(
                         view_act
                     })
                     .collect();
-                let sub_error = sub.error.as_deref().map(|err| {
+                let sub_error = sub.error.as_deref().and_then(|err| {
                     let clean = crate::fulcrum::strip_share_fences(err);
                     let (sliced, t) = slice_chars(&clean, text_offset, max_chars);
                     truncated |= t;
-                    sliced
+                    (!sliced.is_empty()).then_some(sliced)
                 });
                 SubagentView {
                     id: sub.id.clone(),
@@ -971,11 +977,16 @@ fn build_turn_view(
         (None, None, None, None)
     };
 
-    let error = turn.error.as_deref().map(|err| {
+    let error = turn.error.as_deref().and_then(|err| {
         let clean = crate::fulcrum::strip_share_fences(err);
         let (sliced, t) = slice_chars(&clean, text_offset, max_chars);
         truncated |= t;
-        sliced
+        (!sliced.is_empty()).then_some(sliced)
+    });
+    let moved_view = moved.map(|m| {
+        let (view, t) = move_to_view(m, text_offset, max_chars);
+        truncated |= t;
+        view
     });
     let next_text_offset = truncated.then(|| text_offset.saturating_add(max_chars));
 
@@ -992,7 +1003,7 @@ fn build_turn_view(
         images: summarize_images(&turn.images),
         documents: summarize_documents(&turn.documents),
         answer,
-        moved: moved.map(move_to_view),
+        moved: moved_view,
         text_truncated: truncated,
         next_text_offset,
         acts,
@@ -1026,19 +1037,29 @@ fn build_act_view(act: &ActRecord, text_offset: usize, max_chars: usize) -> (Act
     )
 }
 
-fn move_to_view(m: &ThreadMoveRecord) -> ThreadMoveView {
-    ThreadMoveView {
-        from_instance: m.from_instance.clone(),
-        from_harness_name: m.from_harness_name.clone(),
-        from_model: m.from_model.clone(),
-        to_instance: m.to_instance.clone(),
-        to_harness_name: m.to_harness_name.clone(),
-        to_model: m.to_model.clone(),
-        mode_changed_to: m.mode_changed_to.clone(),
-        continued_session: m.continued_session,
-        failed: m.failed,
-        error: m.error.clone(),
-    }
+fn move_to_view(m: &ThreadMoveRecord, text_offset: usize, max_chars: usize) -> (ThreadMoveView, bool) {
+    let mut truncated = false;
+    let error = m.error.as_deref().and_then(|err| {
+        let clean = crate::fulcrum::strip_share_fences(err);
+        let (sliced, t) = slice_chars(&clean, text_offset, max_chars);
+        truncated |= t;
+        (!sliced.is_empty()).then_some(sliced)
+    });
+    (
+        ThreadMoveView {
+            from_instance: m.from_instance.clone(),
+            from_harness_name: m.from_harness_name.clone(),
+            from_model: m.from_model.clone(),
+            to_instance: m.to_instance.clone(),
+            to_harness_name: m.to_harness_name.clone(),
+            to_model: m.to_model.clone(),
+            mode_changed_to: m.mode_changed_to.clone(),
+            continued_session: m.continued_session,
+            failed: m.failed,
+            error,
+        },
+        truncated,
+    )
 }
 
 fn summarize_images(images: &[ImageAttachmentWire]) -> Vec<ImageSummaryView> {
@@ -1470,6 +1491,51 @@ mod tests {
         let parsed: Value = serde_json::from_str(&raw).unwrap();
         assert_eq!(parsed["turns"].as_array().unwrap().len(), 1);
         assert_eq!(parsed["turns"][0]["text_truncated"], true);
+
+        let after_err =
+            read_thread_with_cap(&ts.store, "t-err", &json!({ "turn": 1, "text_offset": 80_000 }), cap).unwrap();
+        let after_parsed: Value = serde_json::from_str(&after_err).unwrap();
+        assert!(
+            after_parsed["turns"][0].get("error").is_none(),
+            "offset past error length must omit error instead of returning empty string: {after_parsed}"
+        );
+
+        ts.store
+            .upsert_thread_move(
+                "t-err",
+                &crate::store::NewThreadMove {
+                    turn_number: 1,
+                    from_instance: "opencode",
+                    from_harness_name: "OpenCode",
+                    from_kind: None,
+                    from_accent: None,
+                    from_model: None,
+                    to_instance: "claude-code",
+                    to_harness_name: "Claude Code",
+                    to_kind: None,
+                    to_accent: None,
+                    to_model: None,
+                    mode_changed_to: None,
+                    continued_session: false,
+                    failed: true,
+                    error: Some(&"M".repeat(70_000)),
+                },
+                102,
+            )
+            .unwrap();
+        let move_err_raw = read_thread_with_cap(&ts.store, "t-err", &json!({ "turn": 1 }), cap).unwrap();
+        assert!(
+            move_err_raw.len() <= cap,
+            "oversized move error bytes {} exceeded cap {cap}",
+            move_err_raw.len()
+        );
+        let move_err_after =
+            read_thread_with_cap(&ts.store, "t-err", &json!({ "turn": 1, "text_offset": 80_000 }), cap).unwrap();
+        let move_err_parsed: Value = serde_json::from_str(&move_err_after).unwrap();
+        assert!(
+            move_err_parsed["turns"][0]["moved"].get("error").is_none(),
+            "offset past moved.error length must omit moved.error: {move_err_parsed}"
+        );
     }
 
     #[test]

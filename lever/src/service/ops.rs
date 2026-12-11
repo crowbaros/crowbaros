@@ -968,6 +968,43 @@ impl Service {
                         }
                     }
                 }
+                let pre_attached_for_queue = if let Some(pre) = queued_share {
+                    Some(pre)
+                } else if !is_person && !parsed.shares.is_empty() {
+                    self.validate_send_shares(&parsed.shares, false)?;
+                    if parsed
+                        .shares
+                        .iter()
+                        .any(|s| crowbar_protocol::lever::share_kind_is_use(&s.kind) && s.scope == "once")
+                    {
+                        return Err(error_outcome(
+                            ErrorCode::Working,
+                            "Wait for the current turn to finish before sharing use for the next turn, or allow use for this thread.",
+                        ));
+                    }
+                    match self.prepare_attached_shares(tid, &parsed.shares, log) {
+                        Ok(super::shares::PreparedAttachedShares::Ready(attached)) => Some(attached),
+                        Ok(super::shares::PreparedAttachedShares::NeedsVisuals {
+                            pre_attached,
+                            visual_shares,
+                        }) => {
+                            return Err(self.start_send_visual_captures(
+                                SendOrigin {
+                                    peer_id,
+                                    is_person,
+                                    from_queue: false,
+                                },
+                                request.clone(),
+                                tid.to_string(),
+                                pre_attached,
+                                visual_shares,
+                            ));
+                        }
+                        Err(outcome) => return Err(outcome),
+                    }
+                } else {
+                    None
+                };
                 let transition = self.apply_target_instance_transition(
                     super::catalog::TargetTransition {
                         thread_id: tid,
@@ -1002,7 +1039,7 @@ impl Service {
                         meta: &updated_meta,
                         text: parsed.text,
                         shares: &parsed.shares,
-                        pre_attached: queued_share,
+                        pre_attached: pre_attached_for_queue,
                         wanted: Wanted {
                             mode: None,
                             model: None,

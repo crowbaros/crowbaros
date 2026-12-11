@@ -521,14 +521,15 @@ impl Store {
     }
 
     /// Cancels an uncommitted cross-harness move by returning to
-    /// `session_instance`, restoring `pre_move_mode` and applying the
-    /// reconciled `effort`, while clearing all `pre_move_*` snapshot columns.
-    /// Returns the restored mode.
+    /// `session_instance`, applying `mode_override` when given (or restoring
+    /// `pre_move_mode` otherwise) and applying the reconciled `effort`, while
+    /// clearing all `pre_move_*` snapshot columns. Returns the resulting mode.
     pub fn cancel_pending_move(
         &self,
         thread_id: &str,
         harness_name: &str,
         model: Option<&str>,
+        mode_override: Option<&str>,
         effort: Option<&str>,
         now: i64,
     ) -> Result<String, String> {
@@ -548,7 +549,11 @@ impl Store {
             let Some(session_inst) = session_instance else {
                 return Err(format!("thread {thread_id} has no session_instance to restore"));
             };
-            let restored_mode = pre_move_mode.or(cur_mode).unwrap_or_else(|| STARTING_MODE.to_string());
+            let restored_mode = mode_override
+                .map(str::to_string)
+                .or(pre_move_mode)
+                .or(cur_mode)
+                .unwrap_or_else(|| STARTING_MODE.to_string());
             self.conn
                 .execute(
                     "UPDATE threads \
@@ -860,23 +865,40 @@ impl Store {
             .map_err(|e| format!("could not read failed thread move: {e}"))
     }
 
-    /// Clears `failed` and `error` on the most recent failed move row for
-    /// `thread_id` (used once a retried turn successfully delivers the move's
-    /// `<thread-history>` handoff), returning the updated record if any.
+    /// Clears `failed` and `error` on the newest `thread_moves` row for
+    /// `thread_id` when that row is failed and targeted the thread's current
+    /// `session_instance`, returning the updated record if cleared.
     pub fn clear_failed_thread_move(&self, thread_id: &str) -> Result<Option<ThreadMoveRecord>, String> {
-        let turn_number: Option<i64> = self
+        let session_instance: Option<String> = self
             .conn
             .query_row(
-                "SELECT turn_number FROM thread_moves WHERE thread_id = ?1 AND failed = 1 \
-                 ORDER BY turn_number DESC LIMIT 1",
+                "SELECT session_instance FROM threads WHERE id = ?1",
                 params![thread_id],
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|e| format!("could not query failed thread move: {e}"))?;
-        let Some(turn_number) = turn_number else {
+            .map_err(|e| format!("could not query thread session_instance: {e}"))?
+            .flatten()
+            .filter(|s: &String| !s.is_empty());
+        let Some(session_instance) = session_instance else {
             return Ok(None);
         };
+        let latest: Option<(i64, String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT turn_number, to_instance, failed FROM thread_moves WHERE thread_id = ?1 \
+                 ORDER BY turn_number DESC LIMIT 1",
+                params![thread_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| format!("could not query latest thread move: {e}"))?;
+        let Some((turn_number, to_instance, failed)) = latest else {
+            return Ok(None);
+        };
+        if failed == 0 || to_instance != session_instance {
+            return Ok(None);
+        }
         self.conn
             .execute(
                 "UPDATE thread_moves SET failed = 0, error = NULL WHERE thread_id = ?1 AND turn_number = ?2",

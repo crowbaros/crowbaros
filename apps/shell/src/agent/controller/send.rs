@@ -286,10 +286,7 @@ impl AgentController {
         {
             let refuse_ambiguous_model = menu.kind == slash::MenuKind::Models
                 && !self.slash_menu.navigated
-                && matches!(
-                    slash::resolve(self.composer.current_draft.trim_end(), &self.state),
-                    Resolve::Refuse(_)
-                );
+                && slash::is_ambiguous_exact_model(self.composer.current_draft.trim_end(), &self.state);
             if !refuse_ambiguous_model {
                 return self.take(&menu, effects);
             }

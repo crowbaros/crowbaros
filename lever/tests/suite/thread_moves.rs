@@ -3378,3 +3378,270 @@ fn stop_during_move_session_startup_preserves_old_session_id() {
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }
+
+#[test]
+fn pre_commit_move_failure_stays_failed_after_later_successful_move_and_handoff() {
+    let dir = TempDir::new();
+    let script_a = write_named_script(
+        &dir.0,
+        "a.json",
+        &json!({
+            "models": [{ "id": "a/m1", "name": "A 1" }],
+            "default_model": "a/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "A1" }] }]
+        }),
+    );
+    let script_b = write_named_script(
+        &dir.0,
+        "b.json",
+        &json!({
+            "models": [{ "id": "b/m1", "name": "B 1" }],
+            "default_model": "b/m1",
+            "new_session_error": { "code": -32000, "message": "B failed to open session" },
+            "turns": []
+        }),
+    );
+    let script_c = write_named_script(
+        &dir.0,
+        "c.json",
+        &json!({
+            "models": [{ "id": "c/m1", "name": "C 1" }],
+            "default_model": "c/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "C1 after handoff" }] }]
+        }),
+    );
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
+            acp_instance("acp-b", "ACP B", &script_b, None),
+            acp_instance("acp-c", "ACP C", &script_c, None)
+        ]
+    });
+    let (_, mut lever) = start_with_settings(&dir.0, &cfg, &[]);
+    let mut peer = handshake(&lever.person);
+    wait_for_instances(&mut peer, |r| {
+        r["instances"].as_array().is_some_and(|arr| {
+            arr.iter().any(|i| i["id"] == "oc-a" && i["state"] == "signed-in")
+                && arr.iter().any(|i| i["id"] == "acp-b" && i["state"] == "ready")
+                && arr.iter().any(|i| i["id"] == "acp-c" && i["state"] == "ready")
+        })
+    });
+
+    let (tid, _) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": null, "instance": "oc-a", "text": "First on A" }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, 1)), "A1");
+
+    let (_, t2) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": tid, "instance": "acp-b", "text": "Try B" }),
+    );
+    let evs2 = turn_events(&mut peer, &tid, t2);
+    assert!(
+        evs2.iter().any(|e| e["event"] == "failed"),
+        "expected turn 2 on failing B to fail: {evs2:?}"
+    );
+    let after_fail = resume(&mut peer, &tid);
+    assert_eq!(after_fail["session_instance"], "oc-a", "{after_fail}");
+    let moves_after_fail = after_fail["moves"].as_array().unwrap();
+    assert_eq!(moves_after_fail.len(), 1, "{after_fail}");
+    assert_eq!(moves_after_fail[0]["turn"], 2);
+    assert_eq!(moves_after_fail[0]["to_instance"], "acp-b");
+    assert_eq!(moves_after_fail[0]["failed"], true);
+
+    assert_eq!(
+        set_model_req(&mut peer, &tid, Some("acp-c"), "c/m1")["reply"],
+        "model-set"
+    );
+    let (_, t3) = send_req(&mut peer, &json!({ "op": "send", "thread": tid, "text": "Move to C" }));
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, t3)), "C1 after handoff");
+
+    let after_c = resume(&mut peer, &tid);
+    assert_eq!(after_c["session_instance"], "acp-c", "{after_c}");
+    let moves_after_c = after_c["moves"].as_array().unwrap();
+    assert_eq!(moves_after_c.len(), 2, "{after_c}");
+    assert_eq!(moves_after_c[0]["turn"], 2);
+    assert_eq!(moves_after_c[0]["to_instance"], "acp-b");
+    assert_eq!(
+        moves_after_c[0]["failed"], true,
+        "a later successful handoff on C must not flip the earlier failed A->B move to succeeded: {after_c}"
+    );
+    assert_eq!(moves_after_c[1]["turn"], 3);
+    assert_eq!(moves_after_c[1]["to_instance"], "acp-c");
+    assert!(
+        moves_after_c[1].get("failed").is_none() || moves_after_c[1]["failed"] == false,
+        "turn 3 move to C should be succeeded: {after_c}"
+    );
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn queued_rescue_rejects_once_use_share_atomically_and_cancel_honors_explicit_mode() {
+    let dir = TempDir::new();
+    let oc_a_dir = dir.0.join("oc-a");
+    let log_a = dir.0.join("a.log");
+    let script_a = write_named_script(
+        &dir.0,
+        "a.json",
+        &json!({
+            "modes": true,
+            "models": [{ "id": "a/m1", "name": "A 1" }],
+            "default_model": "a/m1",
+            "turns": [
+                {
+                    "match": "Hold on A",
+                    "steps": [
+                        { "kind": "ask", "id": "ask-1", "title": "confirm", "raw_input": { "command": "true" } },
+                        { "kind": "text", "text": "A1 done" }
+                    ]
+                },
+                { "match": "Queued 1", "steps": [{ "kind": "text", "text": "Drained Q1 on A" }] },
+                { "match": "Cancel with ask-first", "steps": [{ "kind": "text", "text": "Drained cancel on A" }] }
+            ]
+        }),
+    );
+    let script_b = write_named_script(
+        &dir.0,
+        "b.json",
+        &json!({
+            "modes": false,
+            "models": [{ "id": "b/m1", "name": "B 1" }],
+            "default_model": "b/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "B1" }] }]
+        }),
+    );
+    let oc_a_on = opencode_instance("oc-a", "OC A", &oc_a_dir, &script_a, Some(&log_a), None, json!({}));
+    let mut oc_a_off = oc_a_on.clone();
+    oc_a_off["enabled"] = json!(false);
+    let acp_b_on = acp_instance("acp-b", "ACP B", &script_b, None);
+    let mut acp_b_off = acp_b_on.clone();
+    acp_b_off["enabled"] = json!(false);
+
+    let cfg_on = json!({
+        "version": 1,
+        "instances": [oc_a_on.clone(), acp_b_on.clone()]
+    });
+    let (settings_path, mut lever) = start_with_settings(&dir.0, &cfg_on, &[]);
+    let mut person = handshake(&lever.person);
+    let mut surface = handshake(&lever.surface);
+    wait_for_instances(&mut person, |r| {
+        r["instances"].as_array().is_some_and(|arr| {
+            arr.iter().any(|i| i["id"] == "oc-a" && i["state"] == "signed-in")
+                && arr.iter().any(|i| i["id"] == "acp-b" && i["state"] == "ready")
+        })
+    });
+
+    let (tid1, _) = send_req(
+        &mut person,
+        &json!({ "op": "send", "thread": null, "instance": "oc-a", "text": "Hold on A" }),
+    );
+    let req1 = read_until(&mut person, |f| f["event"] == "request" && f["thread"] == tid1)["request"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    write_frame(
+        &mut surface,
+        &json!({ "op": "send", "thread": tid1, "text": "Queued 1" }),
+    )
+    .unwrap();
+    assert_eq!(read_reply(&mut surface)["reply"], "queued");
+
+    let cfg_a_off = json!({
+        "version": 1,
+        "instances": [oc_a_off, acp_b_on]
+    });
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg_a_off).unwrap());
+    wait_for_instances(&mut surface, |r| {
+        r["instances"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|i| i["id"] == "oc-a" && i["state"] == "off"))
+    });
+    write_frame(
+        &mut person,
+        &json!({ "op": "answer", "thread": tid1, "request": req1, "answer": "once" }),
+    )
+    .unwrap();
+    assert_eq!(read_reply(&mut person)["reply"], "ok");
+    read_until(&mut person, |f| f["event"] == "done" && f["thread"] == tid1);
+
+    write_frame(
+        &mut surface,
+        &json!({
+            "op": "send",
+            "thread": tid1,
+            "instance": "acp-b",
+            "text": "Rescue with once share",
+            "shares": [{ "kind": "use_window", "target": "0x2", "scope": "once" }]
+        }),
+    )
+    .unwrap();
+    let refused = read_reply(&mut surface);
+    assert_eq!(refused["reply"], "error", "{refused}");
+    assert_eq!(refused["code"], "working", "{refused}");
+
+    std::thread::sleep(Duration::from_millis(150));
+    let still_a = resume(&mut surface, &tid1);
+    assert_eq!(
+        still_a["instance"], "oc-a",
+        "refused once-share queued rescue must not mutate target instance: {still_a}"
+    );
+    assert_eq!(still_a["session_instance"], "oc-a", "{still_a}");
+    assert!(still_a.get("pending_move").is_none(), "{still_a}");
+    assert_eq!(still_a["turns"].as_array().unwrap().len(), 1, "{still_a}");
+
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute(
+        "UPDATE threads SET harness_instance = 'acp-b', harness_name = 'ACP B', mode = 'ask-first', \
+         pre_move_harness_name = 'OC A', pre_move_mode = 'full-access', pending_mode_tightened = 1 \
+         WHERE id = ?1",
+        [&tid1],
+    )
+    .unwrap();
+
+    let cfg_b_off = json!({
+        "version": 1,
+        "instances": [oc_a_on, acp_b_off]
+    });
+    write_atomic(&settings_path, &serde_json::to_vec_pretty(&cfg_b_off).unwrap());
+    wait_for_instances(&mut surface, |r| {
+        r["instances"].as_array().is_some_and(|arr| {
+            arr.iter().any(|i| i["id"] == "oc-a" && i["state"] == "signed-in")
+                && arr.iter().any(|i| i["id"] == "acp-b" && i["state"] == "off")
+        })
+    });
+
+    write_frame(
+        &mut surface,
+        &json!({
+            "op": "send",
+            "thread": tid1,
+            "instance": "oc-a",
+            "mode": "ask-first",
+            "text": "Cancel with ask-first"
+        }),
+    )
+    .unwrap();
+    let cancel_reply = read_reply(&mut surface);
+    assert_eq!(cancel_reply["reply"], "queued", "{cancel_reply}");
+
+    wait_until("queued messages drain on A after cancel with explicit mode", || {
+        let r = resume(&mut surface, &tid1);
+        r["turns"]
+            .as_array()
+            .is_some_and(|t| t.len() >= 3 && t[2]["state"] == "done")
+    });
+    let after_cancel = resume(&mut surface, &tid1);
+    assert_eq!(
+        after_cancel["mode"], "ask-first",
+        "cancelling a pending move on a queued thread with explicit mode must honor ask-first rather than restoring full-access: {after_cancel}"
+    );
+    assert_eq!(after_cancel["turns"][1]["mode"], "ask-first", "{after_cancel}");
+    assert_eq!(after_cancel["turns"][2]["mode"], "ask-first", "{after_cancel}");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}

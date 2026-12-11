@@ -611,6 +611,7 @@ impl AgentState {
                     && self.thread_instance.as_deref() != Some(instance.as_str())
                 {
                     self.thread_instance.set_target(Some(instance));
+                    self.thread_commands = None;
                     instance_changed = true;
                     changed = true;
                 }

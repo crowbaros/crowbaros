@@ -613,7 +613,8 @@ impl AgentState {
 
     pub(super) fn apply_thread_moved(&mut self, moved: ThreadMoveWire) -> bool {
         let mut changed = false;
-        if !moved.failed {
+        let latest_turn = self.thread_instance.moves.iter().map(|m| m.turn).max().unwrap_or(0);
+        if !moved.failed && moved.turn >= latest_turn {
             if self
                 .thread_instance
                 .pending_move
