@@ -61,6 +61,19 @@ fn command_line(raw: &[u8]) -> String {
         .join(" ")
 }
 
+/// `path` with every link on the way resolved, as the kernel names a
+/// process's program: the path itself where it is there, its parent's
+/// otherwise, and the path as given where neither is.
+pub(crate) fn resolved(path: &Path) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    match (path.parent().map(std::fs::canonicalize), path.file_name()) {
+        (Some(Ok(parent)), Some(last)) => parent.join(last),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// Text as it may be shown at a terminal: each control character is `?`.
 pub(crate) fn printable(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { '?' } else { c }).collect()

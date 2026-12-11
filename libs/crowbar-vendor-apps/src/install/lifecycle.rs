@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::apply::{Preflight, classify_install_error, preflight_install, put_in_place};
 use super::{Context, check_home, refuse_systems_root, reported_version, run_before_removal, run_root_acts};
@@ -367,9 +367,10 @@ pub(crate) fn remove_app(
         ));
     }
     let folder = cx.home.app(name);
+    let real_folder = leftovers::resolved(&folder);
     cx.home.remove_app(name).map_err(ActionError::io)?;
     out.out_line(&format!("Removed {}.", cx.home.show(&folder)));
-    let (still_running, kept) = say_what_is_left(cx, name, &record, &folder, out);
+    let (still_running, kept) = say_what_is_left(cx, name, &record, [folder.clone(), real_folder], out);
     Ok(VendorAppRemoveResult {
         name: name.to_string(),
         removed_path: folder.display().to_string(),
@@ -389,7 +390,7 @@ fn say_what_is_left(
     cx: &Context,
     name: &str,
     record: &Record,
-    folder: &Path,
+    app_folders: [PathBuf; 2],
     out: &mut Output<'_>,
 ) -> (Vec<VendorAppProcess>, Vec<VendorAppKept>) {
     let keeps: &[String] = record.removal.as_ref().map_or(&[], |removal| &removal.keeps);
@@ -413,14 +414,10 @@ fn say_what_is_left(
             });
         }
     }
-    let real_home = std::fs::canonicalize(cx.home.root()).unwrap_or_else(|_| cx.home.root().to_path_buf());
-    let mut folders = vec![folder.to_path_buf()];
-    if let Ok(rest) = folder.strip_prefix(cx.home.root()) {
-        folders.push(real_home.join(rest));
-    }
-    for kept_path in named {
+    let mut folders = app_folders.to_vec();
+    for kept_path in &named {
         let path = cx.home.root().join(kept_path);
-        folders.push(std::fs::canonicalize(&path).unwrap_or_else(|_| real_home.join(kept_path)));
+        folders.push(leftovers::resolved(&path));
         folders.push(path);
     }
     let still_running = leftovers::running_from(&folders);
@@ -432,7 +429,7 @@ fn say_what_is_left(
         let pids: Vec<String> = still_running.iter().map(|p| p.pid.to_string()).collect();
         out.out_line(&format!("To stop them: kill {}", pids.join(" ")));
     }
-    if kept.is_empty() {
+    if named.is_empty() {
         out.out_line(&format!("{name}'s own settings and data in your home are kept."));
     } else {
         for k in &kept {

@@ -557,7 +557,13 @@ struct Daemon {
 
 impl Daemon {
     fn start(person: &Person) -> Daemon {
-        let bin = person.home().join(".codex/packages/app-server-daemon/bin");
+        Daemon::start_in(person, ".codex")
+    }
+
+    /// The same, with the copy and the process id under `kept`, a path
+    /// from the home.
+    fn start_in(person: &Person, kept: &str) -> Daemon {
+        let bin = person.home().join(kept).join("packages/app-server-daemon/bin");
         std::fs::create_dir_all(&bin).unwrap();
         let sleep = ["/usr/bin/sleep", "/bin/sleep"]
             .into_iter()
@@ -574,7 +580,7 @@ impl Daemon {
             })
             .unwrap();
         let pid = child.id();
-        std::fs::write(person.home().join(".codex/daemon.pid"), pid.to_string()).unwrap();
+        std::fs::write(person.home().join(kept).join("daemon.pid"), pid.to_string()).unwrap();
         let ended: Arc<std::sync::atomic::AtomicBool> = Arc::default();
         let reaped = ended.clone();
         std::thread::spawn(move || {
@@ -685,7 +691,46 @@ fn a_server_is_found_through_a_home_reached_by_a_link_and_after_its_folder_is_de
     );
     assert!(out.status.success(), "{said}");
     assert!(said.contains(&format!("To stop them: kill {}", daemon.pid)), "{said}");
-    assert!(said.contains("own settings and data in your home are kept"), "{said}");
+    assert!(!said.contains("rm -r"), "{said}");
+}
+
+#[test]
+fn a_server_is_found_after_its_folder_under_a_linked_config_is_deleted() {
+    let person = Person::new();
+    let recipe = person
+        .recipe()
+        .replace("keeps = [\".codex\"]", "keeps = [\".config/codex\"]");
+    person.write_recipe(&person.person_recipes(), &recipe);
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let config = person.home().join(".config");
+    let elsewhere = person.root.join("config-elsewhere");
+    std::fs::rename(&config, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &config).unwrap();
+    let daemon = Daemon::start_in(&person, ".config/codex");
+    std::fs::remove_dir_all(elsewhere.join("codex")).unwrap();
+    let out = person.ok(&["vendor-apps", "remove", "codex"]);
+    assert!(out.contains(&format!("To stop them: kill {}", daemon.pid)), "{out}");
+}
+
+#[test]
+fn a_record_that_keeps_more_than_the_app_s_own_is_not_followed_on_remove() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let record_path = person.app().join(".crowbar-install.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    record["removal"]["keeps"] = serde_json::json!([".ssh"]);
+    std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    std::fs::create_dir_all(person.home().join(".ssh")).unwrap();
+    let out = person.ok(&["vendor-apps", "remove", "codex"]);
+    assert!(
+        out.contains("record is not followed here, and the path is left"),
+        "{out}"
+    );
+    assert!(!out.contains("rm -r"), "{out}");
+    assert!(person.home().join(".ssh").is_dir());
 }
 
 #[test]

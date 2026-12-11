@@ -361,6 +361,14 @@ const PERSONS_OWN: &[&str] = &[
     ".zprofile",
     ".inputrc",
     ".gitconfig",
+    ".git-credentials",
+    ".netrc",
+    ".npmrc",
+    ".aws",
+    ".kube",
+    ".docker",
+    ".config/gh",
+    ".local/share/password-store",
 ];
 
 /// A path an app keeps of its own, from the home, as `remove.keeps` and an
