@@ -1464,15 +1464,18 @@ impl Service {
             let base_mode = meta
                 .pending_move
                 .as_ref()
+                .filter(|p| p.mode_tightened)
                 .and_then(|p| p.mode.as_deref())
                 .unwrap_or(&meta.mode);
             let (new_mode, mode_tightened) =
                 self.reconcile_mode_for_target(base_mode, instance_id, Some(&catalog.modes));
-            let base_effort = meta
-                .pending_move
-                .as_ref()
-                .and_then(|p| p.effort.as_deref())
-                .or(meta.effort.as_deref());
+            let base_effort = if current_target_id.as_deref() == Some(instance_id) {
+                meta.effort.as_deref()
+            } else {
+                meta.effort
+                    .as_deref()
+                    .or_else(|| meta.pending_move.as_ref().and_then(|p| p.effort.as_deref()))
+            };
             let reconciled_effort =
                 self.reconcile_effort_for_target(thread_id, instance_id, Some(model), base_effort, log);
             let from_cfg = self.instance_config(from_id);

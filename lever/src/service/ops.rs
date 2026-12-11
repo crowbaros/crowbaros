@@ -17,7 +17,8 @@ use crate::store::{HandoffKind, NewThread, PendingMoveUpdate, SameSessionTarget,
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
-    ErrorCode, Event as WireEvent, QueuedState, Reply as WireReply, SendShare, SubagentState, ThreadSummary, TurnState,
+    ErrorCode, Event as WireEvent, HarnessInstanceConfig, QueuedState, Reply as WireReply, SendShare, SubagentState,
+    ThreadSummary, TurnState,
 };
 use std::collections::HashSet;
 
@@ -74,6 +75,51 @@ impl<'a> ParsedSend<'a> {
             requested_effort: request.effort.as_deref(),
             shares: request.shares.clone(),
         }
+    }
+}
+
+struct ExistingSendPlan {
+    thread_id: String,
+    instance_id: String,
+    inst: HarnessInstanceConfig,
+    desired_model: Option<String>,
+    meta: ThreadMeta,
+    requested_different_target: bool,
+    shared_continuation_key: bool,
+    old_ck: Option<String>,
+    had_needs_history: bool,
+    woken: Option<u64>,
+}
+
+enum SendPlan {
+    New(Box<SendTarget>),
+    Existing(Box<ExistingSendPlan>),
+}
+
+impl SendPlan {
+    fn thread_id(&self) -> &str {
+        match self {
+            Self::New(target) => &target.thread_id,
+            Self::Existing(plan) => &plan.thread_id,
+        }
+    }
+
+    fn instance_id(&self) -> &str {
+        match self {
+            Self::New(target) => &target.instance_id,
+            Self::Existing(plan) => &plan.instance_id,
+        }
+    }
+
+    fn desired_model(&self) -> Option<&str> {
+        match self {
+            Self::New(target) => target.desired_model.as_deref(),
+            Self::Existing(plan) => plan.desired_model.as_deref(),
+        }
+    }
+
+    fn new_thread(&self) -> bool {
+        matches!(self, Self::New(_))
     }
 }
 
@@ -673,7 +719,7 @@ impl Service {
         }
     }
 
-    fn resolve_send_target(
+    fn plan_send_target(
         &mut self,
         origin: SendOrigin,
         request: &SendRequest,
@@ -681,7 +727,7 @@ impl Service {
         queued_share: Option<AttachedSharePayload>,
         pre_thread_id: Option<String>,
         log: &mut Log,
-    ) -> Result<SendTarget, RequestOutcome> {
+    ) -> Result<SendPlan, RequestOutcome> {
         let SendOrigin {
             peer_id,
             is_person,
@@ -733,7 +779,7 @@ impl Service {
                 .requested_mode
                 .map_or_else(|| self.default_mode(), str::to_string);
             let effort_changed = desired_effort.is_some();
-            return Ok(SendTarget {
+            return Ok(SendPlan::New(Box::new(SendTarget {
                 thread_id: tid,
                 instance_id,
                 harness_name: inst.name,
@@ -751,10 +797,10 @@ impl Service {
                 move_commit: None,
                 pre_turn_broadcasts: Vec::new(),
                 woken: None,
-            });
+            })));
         };
 
-        let mut meta = match self.recorded().meta(tid) {
+        let meta = match self.recorded().meta(tid) {
             Ok(Some(meta)) => meta,
             Ok(None) => {
                 return Err(error_outcome(
@@ -939,14 +985,61 @@ impl Service {
             ));
         }
 
-        let mut pre_turn_broadcasts = Vec::new();
-        if requested_different_target {
+        let desired_model = if requested_different_target {
             if meta.has_pending_move() && meta.session_instance.as_deref() == Some(instance_id.as_str()) {
-                let target_model = parsed
+                parsed
                     .requested_model
                     .map(str::to_string)
                     .or_else(|| meta.pending_move.as_ref().and_then(|p| p.model.clone()))
-                    .or_else(|| self.model_for_message(&instance_id, None, None));
+                    .or_else(|| self.model_for_message(&instance_id, None, None))
+            } else {
+                self.model_for_message(&instance_id, parsed.requested_model, None)
+            }
+        } else {
+            self.model_for_message(&instance_id, parsed.requested_model, meta.model.clone())
+        };
+
+        Ok(SendPlan::Existing(Box::new(ExistingSendPlan {
+            thread_id: tid.to_string(),
+            instance_id,
+            inst,
+            desired_model,
+            meta,
+            requested_different_target,
+            shared_continuation_key,
+            old_ck,
+            had_needs_history,
+            woken,
+        })))
+    }
+
+    fn apply_send_target(
+        &mut self,
+        plan: SendPlan,
+        parsed: &ParsedSend<'_>,
+        log: &mut Log,
+    ) -> Result<SendTarget, RequestOutcome> {
+        let ExistingSendPlan {
+            thread_id,
+            instance_id,
+            inst,
+            desired_model,
+            mut meta,
+            requested_different_target,
+            shared_continuation_key,
+            old_ck,
+            had_needs_history,
+            woken,
+        } = match plan {
+            SendPlan::New(target) => return Ok(*target),
+            SendPlan::Existing(plan) => *plan,
+        };
+        let tid = thread_id.as_str();
+
+        let mut pre_turn_broadcasts = Vec::new();
+        if requested_different_target {
+            if meta.has_pending_move() && meta.session_instance.as_deref() == Some(instance_id.as_str()) {
+                let target_model = desired_model;
                 let cand_effort = parsed
                     .requested_effort
                     .or_else(|| meta.pending_move.as_ref().and_then(|p| p.effort.as_deref()));
@@ -966,7 +1059,7 @@ impl Service {
                     ThreadChange {
                         instance: Some(instance_id.clone()),
                         harness_name: Some(inst.name.clone()),
-                        model: target_model.clone(),
+                        model: target_model,
                         mode: (restored_mode != meta.mode).then_some(restored_mode),
                         effort: (reconciled_effort != meta.effort).then_some(reconciled_effort),
                         pending_move: Some(None),
@@ -977,10 +1070,11 @@ impl Service {
                     meta = refreshed;
                 }
             } else if let Some(from_id) = meta.session_instance.as_deref().filter(|s| *s != instance_id.as_str()) {
-                let target_model = self.model_for_message(&instance_id, parsed.requested_model, None);
+                let target_model = desired_model;
                 let base_mode = meta
                     .pending_move
                     .as_ref()
+                    .filter(|p| p.mode_tightened)
                     .and_then(|p| p.mode.as_deref())
                     .unwrap_or(&meta.mode);
                 let (new_mode, mode_tightened) = match parsed.requested_mode {
@@ -989,8 +1083,8 @@ impl Service {
                 };
                 let base_effort = parsed
                     .requested_effort
-                    .or_else(|| meta.pending_move.as_ref().and_then(|p| p.effort.as_deref()))
-                    .or(meta.effort.as_deref());
+                    .or(meta.effort.as_deref())
+                    .or_else(|| meta.pending_move.as_ref().and_then(|p| p.effort.as_deref()));
                 let reconciled_effort =
                     self.reconcile_effort_for_target(tid, &instance_id, target_model.as_deref(), base_effort, log);
                 let from_cfg = self.instance_config(from_id).cloned();
@@ -1035,7 +1129,7 @@ impl Service {
                     },
                 ));
             } else {
-                let target_model = self.model_for_message(&instance_id, parsed.requested_model, None);
+                let target_model = desired_model;
                 let (new_mode, _) = match parsed.requested_mode {
                     Some(m) => (m.to_string(), false),
                     None => self.reconcile_mode_for_target(&meta.mode, &instance_id, None),
@@ -1101,7 +1195,9 @@ impl Service {
                     .and_then(|p| p.accent.clone())
                     .or_else(|| from_cfg.map(|c| c.accent.clone()).filter(|s| !s.is_empty()));
                 let from_model = snap.and_then(|p| p.model.clone());
-                let mode_changed_to = snap.is_some_and(|p| p.mode_tightened).then(|| mode.clone());
+                let mode_changed_to = snap
+                    .is_some_and(|p| p.mode_tightened && parsed.requested_mode.is_none())
+                    .then(|| mode.clone());
                 let commit = PendingMoveCommit {
                     from_instance: from_id.to_string(),
                     from_harness_name,
@@ -1128,7 +1224,7 @@ impl Service {
             };
 
         Ok(SendTarget {
-            thread_id: tid.to_string(),
+            thread_id,
             instance_id,
             harness_name: inst.name,
             cwd: meta.cwd,
@@ -1210,34 +1306,32 @@ impl Service {
             );
         }
 
-        let target = match self.resolve_send_target(origin, request, &parsed, queued_share.clone(), pre_thread_id, log)
-        {
-            Ok(target) => target,
+        let plan = match self.plan_send_target(origin, request, &parsed, queued_share.clone(), pre_thread_id, log) {
+            Ok(plan) => plan,
             Err(outcome) => return outcome,
         };
-        if self.any_free_models_stale_for(&target.instance_id) {
+        if self.any_free_models_stale_for(plan.instance_id()) {
             return error_outcome(
                 ErrorCode::Working,
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
-        if self.offers_no_model(&target.instance_id) {
+        if self.offers_no_model(plan.instance_id()) {
             return error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE);
         }
         if let Some(effort) = parsed.requested_effort
-            && let Err(outcome) = self.check_effort(Some(&target.instance_id), target.desired_model.as_deref(), effort)
+            && let Err(outcome) = self.check_effort(Some(plan.instance_id()), plan.desired_model(), effort)
         {
             return outcome;
         }
 
-        // Validate and fetch Shares before begin_turn so share failures do not record an unshared turn.
         let attached = if let Some(pre) = queued_share {
             pre
         } else if !is_person && !parsed.shares.is_empty() {
-            if let Err(outcome) = self.validate_send_shares(&parsed.shares, target.new_thread) {
+            if let Err(outcome) = self.validate_send_shares(&parsed.shares, plan.new_thread()) {
                 return outcome;
             }
-            match self.prepare_attached_shares(&target.thread_id, &parsed.shares, log) {
+            match self.prepare_attached_shares(plan.thread_id(), &parsed.shares, log) {
                 Ok(super::shares::PreparedAttachedShares::Ready(attached)) => attached,
                 Ok(super::shares::PreparedAttachedShares::NeedsVisuals {
                     pre_attached,
@@ -1250,7 +1344,7 @@ impl Service {
                             from_queue,
                         },
                         request.clone(),
-                        target.thread_id,
+                        plan.thread_id().to_string(),
                         pre_attached,
                         visual_shares,
                     );
@@ -1278,17 +1372,17 @@ impl Service {
             Vec::new()
         };
 
-        let thread_key = HarnessKey::Thread(target.thread_id.clone());
-        let needs_spawn = self.harness_would_start(&thread_key, &target.instance_id);
+        let thread_key = HarnessKey::Thread(plan.thread_id().to_string());
+        let needs_spawn = self.harness_would_start(&thread_key, plan.instance_id());
         let pre_resolved_cfg = if needs_spawn
             && self
-                .instance_config(&target.instance_id)
+                .instance_config(plan.instance_id())
                 .is_some_and(|inst| !inst.sensitive_env.is_empty())
         {
-            match self.resolve_harness_config(&target.instance_id) {
+            match self.resolve_harness_config(plan.instance_id()) {
                 Ok(cfg) => {
-                    if self.instances.keyring_was_locked(&target.instance_id) {
-                        self.apply_unlocked_secret_probe(&target.instance_id, &[], None);
+                    if self.instances.keyring_was_locked(plan.instance_id()) {
+                        self.apply_unlocked_secret_probe(plan.instance_id(), &[], None);
                         self.request_keyring_probe();
                     }
                     Some(cfg)
@@ -1303,6 +1397,11 @@ impl Service {
             }
         } else {
             None
+        };
+
+        let target = match self.apply_send_target(plan, &parsed, log) {
+            Ok(target) => target,
+            Err(outcome) => return outcome,
         };
 
         let now = unix_now();

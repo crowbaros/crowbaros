@@ -86,7 +86,10 @@ impl Store {
         }
         if let Some(mode) = mode {
             self.conn
-                .execute("UPDATE threads SET mode = ?1 WHERE id = ?2", params![mode, thread_id])
+                .execute(
+                    "UPDATE threads SET mode = ?1, pending_mode_tightened = 0 WHERE id = ?2",
+                    params![mode, thread_id],
+                )
                 .map_err(|e| format!("could not set thread mode: {e}"))?;
         }
         let turn = self.create_turn(thread_id, message, context, now)?;
@@ -114,7 +117,10 @@ impl Store {
         }
         if let Some(mode) = mode {
             self.conn
-                .execute("UPDATE threads SET mode = ?1 WHERE id = ?2", params![mode, thread_id])
+                .execute(
+                    "UPDATE threads SET mode = ?1, pending_mode_tightened = 0 WHERE id = ?2",
+                    params![mode, thread_id],
+                )
                 .map_err(|e| format!("could not set thread mode: {e}"))?;
         }
         let turn = self.create_turn(thread_id, message, None, now)?;

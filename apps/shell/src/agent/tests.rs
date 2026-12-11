@@ -6558,3 +6558,143 @@ fn instance_unusable_covers_all_seven_states_and_precedence() {
     assert_eq!(state.instance_unusable(), None);
     assert!(state.can_send());
 }
+
+#[test]
+fn move_tightens_mode_uses_current_mode_after_explicit_mode_change_on_pending_move() {
+    use crowbar_protocol::lever::{HarnessKind, InstanceState, PendingMoveWire};
+
+    let mode_info = |id: &str| ModeInfo {
+        id: id.into(),
+        name: id.into(),
+    };
+
+    let mut state = connected_state(true);
+    state.apply(
+        AgentEvent::Instances(instances_snapshot(vec![
+            instance_status(
+                "claude-code",
+                HarnessKind::ClaudeCode,
+                "Claude Code",
+                "#D97757",
+                true,
+                InstanceState::SignedIn,
+                false,
+            ),
+            instance_status(
+                "opencode",
+                HarnessKind::OpenCode,
+                "OpenCode",
+                "#49D7E8",
+                true,
+                InstanceState::SignedIn,
+                true,
+            ),
+            instance_status(
+                "opencode-2",
+                HarnessKind::OpenCode,
+                "OpenCode 2",
+                "#49D7E8",
+                true,
+                InstanceState::SignedIn,
+                false,
+            ),
+            instance_status(
+                "acp-only",
+                HarnessKind::Acp,
+                "ACP Only",
+                "#5D87A8",
+                true,
+                InstanceState::Ready,
+                false,
+            ),
+        ])),
+        true,
+    );
+
+    let mut oc2_offer = offer();
+    oc2_offer.instance = Some("opencode-2".into());
+    oc2_offer.modes = vec![mode_info("ask-first"), mode_info("plan"), mode_info("full-access")];
+    state.apply(AgentEvent::Offer(oc2_offer), true);
+
+    let mut acp_offer = offer();
+    acp_offer.instance = Some("acp-only".into());
+    acp_offer.modes = vec![mode_info("ask-first")];
+    state.apply(AgentEvent::Offer(acp_offer), true);
+
+    let tightened_pending = PendingMoveWire {
+        from_instance: "claude-code".into(),
+        from_harness_name: "Claude Code".into(),
+        from_kind: Some(HarnessKind::ClaudeCode),
+        from_accent: Some("#D97757".into()),
+        from_model: Some("default".into()),
+        to_instance: "opencode".into(),
+        to_harness_name: "OpenCode".into(),
+        to_kind: Some(HarnessKind::OpenCode),
+        to_accent: Some("#49D7E8".into()),
+        to_model: Some("acme/small".into()),
+        mode_changed_to: Some("ask-first".into()),
+        pre_pending_mode: Some("accept-edits".into()),
+    };
+
+    state.apply(
+        AgentEvent::Resumed(ResumedThread {
+            thread: "t-1".into(),
+            title: "Mode check".into(),
+            cwd: "/tmp".into(),
+            instance: Some("opencode".into()),
+            session_instance: Some("claude-code".into()),
+            harness_name: Some("OpenCode".into()),
+            model: Some("acme/small".into()),
+            effort: None,
+            mode: Some("ask-first".into()),
+            working: false,
+            pending_move: Some(tightened_pending.clone()),
+            moves: Vec::new(),
+            turns: Vec::new(),
+        }),
+        true,
+    );
+
+    assert!(state.move_tightens_mode("opencode-2"));
+    assert!(state.move_tightens_mode("acp-only"));
+
+    let mut explicit_pending = tightened_pending;
+    explicit_pending.mode_changed_to = None;
+    state.apply(
+        AgentEvent::ThreadUpdated {
+            thread: "t-1".into(),
+            title: None,
+            cwd: None,
+            instance: None,
+            session_instance: None,
+            harness_name: None,
+            mode: Some("plan".into()),
+            model: None,
+            effort: None,
+            pending_move: Some(Some(explicit_pending.clone())),
+        },
+        true,
+    );
+
+    assert!(!state.move_tightens_mode("opencode-2"));
+    assert!(state.move_tightens_mode("acp-only"));
+
+    state.apply(
+        AgentEvent::ThreadUpdated {
+            thread: "t-1".into(),
+            title: None,
+            cwd: None,
+            instance: None,
+            session_instance: None,
+            harness_name: None,
+            mode: Some("ask-first".into()),
+            model: None,
+            effort: None,
+            pending_move: Some(Some(explicit_pending)),
+        },
+        true,
+    );
+
+    assert!(!state.move_tightens_mode("opencode-2"));
+    assert!(!state.move_tightens_mode("acp-only"));
+}

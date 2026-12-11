@@ -576,6 +576,7 @@ impl AgentState {
             .thread_instance
             .pending_move
             .as_ref()
+            .filter(|pm| pm.mode_changed_to.is_some())
             .and_then(|pm| pm.pre_pending_mode.as_deref())
             .or(self.mode.as_deref());
         let Some(mode) = effective_mode else {

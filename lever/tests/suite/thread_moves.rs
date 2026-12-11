@@ -103,6 +103,15 @@ fn rpc_mode_sets(path: &Path) -> Vec<String> {
         .collect()
 }
 
+fn rpc_effort_sets(path: &Path) -> Vec<String> {
+    read_rpc_log(path)
+        .into_iter()
+        .filter(|v| v.get("method").and_then(Value::as_str) == Some("session/set_config_option"))
+        .filter(|v| v["params"]["configId"].as_str() == Some("effort"))
+        .filter_map(|v| v["params"]["value"].as_str().map(str::to_string))
+        .collect()
+}
+
 fn start_with_settings(dir: &Path, settings: &Value, extra_args: &[String]) -> (PathBuf, RunningLever) {
     let settings_path = dir.join("lever.json");
     write_atomic(&settings_path, &serde_json::to_vec_pretty(settings).unwrap());
@@ -180,6 +189,34 @@ fn opencode_instance(
         "config_dir": config_dir.to_str().unwrap(),
         "args": args,
         "env": Value::Object(env),
+    })
+}
+
+fn claude_instance(id: &str, name: &str, config_dir: &Path, script: &Path, log: Option<&Path>) -> Value {
+    write_atomic(
+        &config_dir.join("account.json"),
+        &serde_json::to_vec(&json!({
+            "tokenSource": "oauth",
+            "email": "person@example.org",
+            "apiProvider": "firstParty"
+        }))
+        .unwrap(),
+    );
+    let mut args = vec!["--script".to_string(), script.to_str().unwrap().to_string()];
+    if let Some(log) = log {
+        args.push("--log".to_string());
+        args.push(log.to_str().unwrap().to_string());
+    }
+    json!({
+        "id": id,
+        "kind": "claude-code",
+        "name": name,
+        "accent": "#d97757",
+        "enabled": true,
+        "program": stub_claude_bin(),
+        "config_dir": config_dir.to_str().unwrap(),
+        "args": args,
+        "env": {},
     })
 }
 
@@ -2137,6 +2174,664 @@ fn queued_messages_stay_quiet_while_off_and_drain_on_rescue_or_reenable() {
             .is_some_and(|t| t.len() >= 2 && t[1]["state"] == "done")
     });
     assert_eq!(resume(&mut other, &tid2)["turns"][1]["answer"], "Drained on A.");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn pending_move_set_model_preserves_explicit_mode_and_effort_and_never_touches_old_slot() {
+    let dir = TempDir::new();
+    let log_a = dir.0.join("a.log");
+    let script_a = write_named_script(
+        &dir.0,
+        "a.json",
+        &json!({
+            "modes": true,
+            "models": [{ "id": "a/m1", "name": "A 1", "efforts": ["low", "high"] }],
+            "default_model": "a/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "A1" }] }]
+        }),
+    );
+    let script_b = write_named_script(
+        &dir.0,
+        "b.json",
+        &json!({
+            "modes": true,
+            "models": [
+                { "id": "b/m1", "name": "B 1", "efforts": ["low", "high"] },
+                { "id": "b/m2", "name": "B 2", "efforts": ["low", "high"] }
+            ],
+            "default_model": "b/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "B1" }] }]
+        }),
+    );
+    let script_c = write_named_script(
+        &dir.0,
+        "c.json",
+        &json!({
+            "modes": true,
+            "models": [{ "id": "c/m1", "name": "C 1", "efforts": ["low", "high"] }],
+            "default_model": "c/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "C1" }] }]
+        }),
+    );
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, Some(&log_a), None, json!({})),
+            opencode_instance("oc-b", "OC B", &dir.0.join("oc-b"), &script_b, None, None, json!({})),
+            opencode_instance("oc-c", "OC C", &dir.0.join("oc-c"), &script_c, None, None, json!({}))
+        ]
+    });
+    let (_, mut lever) = start_with_settings(&dir.0, &cfg, &[]);
+    let mut peer = handshake(&lever.person);
+    wait_for_instances(&mut peer, |r| {
+        r["instances"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().filter(|i| i["state"] == "signed-in").count() == 3)
+    });
+
+    for (inst, model) in [("oc-b", "b/m1"), ("oc-b", "b/m2"), ("oc-c", "c/m1")] {
+        write_frame(&mut peer, &json!({ "op": "efforts", "instance": inst, "model": model })).unwrap();
+        assert_eq!(read_reply(&mut peer)["reply"], "efforts");
+    }
+
+    let (tid, _) = send_req(
+        &mut peer,
+        &json!({
+            "op": "send",
+            "thread": null,
+            "instance": "oc-a",
+            "mode": "full-access",
+            "effort": "high",
+            "text": "Start full-access high"
+        }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, 1)), "A1");
+
+    let effort_sets_before = rpc_effort_sets(&log_a).len();
+    let mode_sets_before = rpc_mode_sets(&log_a).len();
+
+    assert_eq!(
+        set_model_req(&mut peer, &tid, Some("oc-b"), "b/m1")["reply"],
+        "model-set"
+    );
+
+    write_frame(&mut peer, &json!({ "op": "set-mode", "thread": tid, "mode": "plan" })).unwrap();
+    let mode_reply = read_reply(&mut peer);
+    assert_eq!(mode_reply["reply"], "mode-set", "{mode_reply}");
+    assert_eq!(mode_reply["mode"], "plan", "{mode_reply}");
+
+    write_frame(
+        &mut peer,
+        &json!({ "op": "set-effort", "thread": tid, "effort": "low" }),
+    )
+    .unwrap();
+    let effort_reply = read_reply(&mut peer);
+    assert_eq!(effort_reply["reply"], "effort-set", "{effort_reply}");
+    assert_eq!(effort_reply["effort"], "low", "{effort_reply}");
+
+    assert_eq!(
+        rpc_mode_sets(&log_a).len(),
+        mode_sets_before,
+        "set-mode during pending move must not touch A's live slot"
+    );
+    assert_eq!(
+        rpc_effort_sets(&log_a).len(),
+        effort_sets_before,
+        "set-effort during pending move must not touch A's live slot"
+    );
+
+    let same_target = set_model_req(&mut peer, &tid, Some("oc-b"), "b/m2");
+    assert_eq!(same_target["reply"], "model-set", "{same_target}");
+    assert!(
+        same_target.get("mode").is_none(),
+        "switching model on pending target must never loosen mode: {same_target}"
+    );
+    let after_b2 = resume(&mut peer, &tid);
+    assert_eq!(after_b2["mode"], "plan", "{after_b2}");
+    assert_eq!(after_b2["effort"], "low", "{after_b2}");
+    assert_eq!(after_b2["model"], "b/m2", "{after_b2}");
+
+    let same_target_implicit = set_model_req(&mut peer, &tid, None, "b/m1");
+    assert_eq!(same_target_implicit["reply"], "model-set", "{same_target_implicit}");
+    let after_b1 = resume(&mut peer, &tid);
+    assert_eq!(after_b1["mode"], "plan", "{after_b1}");
+    assert_eq!(after_b1["effort"], "low", "{after_b1}");
+
+    let retarget_c = set_model_req(&mut peer, &tid, Some("oc-c"), "c/m1");
+    assert_eq!(retarget_c["reply"], "model-set", "{retarget_c}");
+    assert!(
+        retarget_c.get("mode").is_none(),
+        "retargeting after explicit set-mode must never loosen back to pre_move_mode: {retarget_c}"
+    );
+    let after_c = resume(&mut peer, &tid);
+    assert_eq!(after_c["mode"], "plan", "{after_c}");
+    assert_eq!(after_c["effort"], "low", "{after_c}");
+
+    let cancelled = set_model_req(&mut peer, &tid, Some("oc-a"), "a/m1");
+    assert_eq!(cancelled["reply"], "model-set", "{cancelled}");
+    assert_eq!(cancelled["mode"], "full-access", "{cancelled}");
+    let after_cancel = resume(&mut peer, &tid);
+    assert_eq!(after_cancel["mode"], "full-access", "{after_cancel}");
+    assert_eq!(after_cancel["effort"], "high", "{after_cancel}");
+    assert!(after_cancel.get("pending_move").is_none(), "{after_cancel}");
+
+    let (tid2, _) = send_req(
+        &mut peer,
+        &json!({
+            "op": "send",
+            "thread": null,
+            "instance": "oc-a",
+            "mode": "full-access",
+            "effort": "high",
+            "text": "Start full-access high two"
+        }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid2, 1)), "A1");
+    assert_eq!(
+        set_model_req(&mut peer, &tid2, Some("oc-b"), "b/m1")["reply"],
+        "model-set"
+    );
+    write_frame(&mut peer, &json!({ "op": "set-mode", "thread": tid2, "mode": "plan" })).unwrap();
+    assert_eq!(read_reply(&mut peer)["reply"], "mode-set");
+    write_frame(
+        &mut peer,
+        &json!({ "op": "set-effort", "thread": tid2, "effort": "low" }),
+    )
+    .unwrap();
+    assert_eq!(read_reply(&mut peer)["reply"], "effort-set");
+
+    let (_, t2) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": tid2, "instance": "oc-c", "text": "Retarget send to C" }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid2, t2)), "C1");
+    let after_send_c = resume(&mut peer, &tid2);
+    assert_eq!(after_send_c["session_instance"], "oc-c", "{after_send_c}");
+    assert_eq!(after_send_c["mode"], "plan", "{after_send_c}");
+    assert_eq!(after_send_c["effort"], "low", "{after_send_c}");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn pending_tightened_move_explicit_mode_on_set_model_and_send_clears_mode_changed_to() {
+    let dir = TempDir::new();
+    let claude_script = write_named_script(
+        &dir.0,
+        "claude.json",
+        &json!({
+            "rules": [{
+                "contains": "Start",
+                "steps": [{ "step": "text", "text": "Claude answer." }]
+            }]
+        }),
+    );
+    let script_b = write_named_script(
+        &dir.0,
+        "b.json",
+        &json!({
+            "modes": true,
+            "models": [
+                { "id": "b/m1", "name": "B 1" },
+                { "id": "b/m2", "name": "B 2" }
+            ],
+            "default_model": "b/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "OpenCode plan answer." }] }]
+        }),
+    );
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            claude_instance("claude-a", "Claude A", &dir.0.join("claude-a"), &claude_script, None),
+            opencode_instance("oc-b", "OC B", &dir.0.join("oc-b"), &script_b, None, None, json!({}))
+        ]
+    });
+    let (_, mut lever) = start_with_settings(&dir.0, &cfg, &[]);
+    let mut peer = handshake(&lever.person);
+    let mut watcher = handshake(&lever.person);
+    wait_for_instances(&mut peer, |r| {
+        r["instances"].as_array().is_some_and(|arr| {
+            arr.iter().any(|i| i["id"] == "claude-a" && i["state"] == "signed-in")
+                && arr.iter().any(|i| i["id"] == "oc-b" && i["state"] == "signed-in")
+        })
+    });
+
+    let (tid1, _) = send_req(
+        &mut peer,
+        &json!({
+            "op": "send",
+            "thread": null,
+            "instance": "claude-a",
+            "mode": "accept-edits",
+            "cwd": dir.0.to_str().unwrap(),
+            "text": "Start one"
+        }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid1, 1)), "Claude answer.");
+
+    let to_b1 = set_model_req(&mut peer, &tid1, Some("oc-b"), "b/m1");
+    assert_eq!(to_b1["reply"], "model-set", "{to_b1}");
+    assert_eq!(to_b1["mode"], "ask-first", "{to_b1}");
+    assert_eq!(resume(&mut peer, &tid1)["pending_move"]["mode_changed_to"], "ask-first");
+
+    write_frame(&mut peer, &json!({ "op": "set-mode", "thread": tid1, "mode": "plan" })).unwrap();
+    assert_eq!(read_reply(&mut peer)["reply"], "mode-set");
+
+    let to_b2 = set_model_req(&mut peer, &tid1, Some("oc-b"), "b/m2");
+    assert_eq!(to_b2["reply"], "model-set", "{to_b2}");
+    assert!(
+        to_b2.get("mode").is_none(),
+        "picking another model after explicit plan must not re-tighten to ask-first: {to_b2}"
+    );
+    let after_b2 = resume(&mut peer, &tid1);
+    assert_eq!(after_b2["mode"], "plan", "{after_b2}");
+    assert!(
+        after_b2["pending_move"].get("mode_changed_to").is_none(),
+        "mode_changed_to must remain cleared: {after_b2}"
+    );
+
+    let (tid2, _) = send_req(
+        &mut peer,
+        &json!({
+            "op": "send",
+            "thread": null,
+            "instance": "claude-a",
+            "mode": "accept-edits",
+            "cwd": dir.0.to_str().unwrap(),
+            "text": "Start two"
+        }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid2, 1)), "Claude answer.");
+
+    let to_b_tid2 = set_model_req(&mut peer, &tid2, Some("oc-b"), "b/m1");
+    assert_eq!(to_b_tid2["reply"], "model-set", "{to_b_tid2}");
+    assert_eq!(to_b_tid2["mode"], "ask-first", "{to_b_tid2}");
+    assert_eq!(resume(&mut peer, &tid2)["pending_move"]["mode_changed_to"], "ask-first");
+
+    write_frame(&mut watcher, &json!({ "op": "resume", "thread": tid2 })).unwrap();
+    let _ = read_reply(&mut watcher);
+
+    let (_, t2) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": tid2, "mode": "plan", "text": "Explicit plan on send" }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid2, t2)), "OpenCode plan answer.");
+
+    let moved_ev = read_until(&mut watcher, |f| f["event"] == "thread-moved" && f["thread"] == tid2);
+    assert!(
+        moved_ev.get("mode_changed_to").is_none(),
+        "explicit mode on send must not emit mode_changed_to: {moved_ev}"
+    );
+
+    let after_send = resume(&mut peer, &tid2);
+    assert_eq!(after_send["mode"], "plan", "{after_send}");
+    assert_eq!(after_send["session_instance"], "oc-b", "{after_send}");
+    assert!(
+        after_send["moves"][0].get("mode_changed_to").is_none(),
+        "committed move record must not mark explicit send mode as tightened: {after_send}"
+    );
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn refused_send_with_instance_leaves_sqlite_target_and_pending_move_untouched() {
+    let dir = TempDir::new();
+    let script_a = write_named_script(
+        &dir.0,
+        "a.json",
+        &json!({
+            "modes": true,
+            "models": [{ "id": "a/m1", "name": "A 1" }],
+            "default_model": "a/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "A1" }] }]
+        }),
+    );
+    let script_b = write_named_script(
+        &dir.0,
+        "b.json",
+        &json!({
+            "models": [{ "id": "b/m1", "name": "B 1" }],
+            "default_model": "b/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "B1" }] }]
+        }),
+    );
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
+            acp_instance("acp-b", "ACP B", &script_b, None),
+            {
+                "id": "secret-acp",
+                "kind": "acp",
+                "name": "Secret ACP",
+                "accent": "#49D7E8",
+                "enabled": true,
+                "program": stub_bin(),
+                "args": ["--script", script_b.to_str().unwrap()],
+                "sensitive_env": ["API_KEY"]
+            }
+        ]
+    });
+    let (_, mut lever) = start_with_settings(&dir.0, &cfg, &[]);
+    let mut peer = handshake(&lever.person);
+    wait_for_instances(&mut peer, |r| {
+        r["instances"].as_array().is_some_and(|arr| {
+            arr.iter().any(|i| i["id"] == "oc-a" && i["state"] == "signed-in")
+                && arr.iter().any(|i| i["id"] == "acp-b" && i["state"] == "ready")
+                && arr.iter().any(|i| i["id"] == "secret-acp" && i["state"] == "locked")
+        })
+    });
+
+    let (tid, _) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": null, "instance": "oc-a", "text": "Start on A" }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, 1)), "A1");
+
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let thread_row = |id: &str| -> (Option<String>, Option<String>, Option<String>) {
+        db.query_row(
+            "SELECT harness_instance, session_instance, pre_move_harness_name FROM threads WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    };
+
+    write_frame(
+        &mut peer,
+        &json!({
+            "op": "send",
+            "thread": tid,
+            "instance": "acp-b",
+            "text": "Bad attachment",
+            "images": [{ "mime_type": "image/jpeg", "data_base64": "AAAA" }]
+        }),
+    )
+    .unwrap();
+    let bad_img = read_reply(&mut peer);
+    assert_eq!(bad_img["reply"], "error", "{bad_img}");
+    assert_eq!(bad_img["code"], "invalid-request", "{bad_img}");
+    assert_eq!(thread_row(&tid), (Some("oc-a".into()), Some("oc-a".into()), None));
+    assert!(resume(&mut peer, &tid).get("pending_move").is_none());
+
+    write_frame(
+        &mut peer,
+        &json!({
+            "op": "send",
+            "thread": tid,
+            "instance": "secret-acp",
+            "text": "Locked keyring target"
+        }),
+    )
+    .unwrap();
+    let locked = read_reply(&mut peer);
+    assert_eq!(locked["reply"], "error", "{locked}");
+    assert_eq!(locked["code"], "locked", "{locked}");
+    assert_eq!(thread_row(&tid), (Some("oc-a".into()), Some("oc-a".into()), None));
+    assert!(resume(&mut peer, &tid).get("pending_move").is_none());
+
+    assert_eq!(
+        set_model_req(&mut peer, &tid, Some("acp-b"), "b/m1")["reply"],
+        "model-set"
+    );
+    assert_eq!(
+        thread_row(&tid),
+        (Some("acp-b".into()), Some("oc-a".into()), Some("OC A".into()))
+    );
+
+    write_frame(
+        &mut peer,
+        &json!({
+            "op": "send",
+            "thread": tid,
+            "instance": "oc-a",
+            "text": "Bad attachment cancel",
+            "images": [{ "mime_type": "image/jpeg", "data_base64": "AAAA" }]
+        }),
+    )
+    .unwrap();
+    let bad_cancel = read_reply(&mut peer);
+    assert_eq!(bad_cancel["reply"], "error", "{bad_cancel}");
+    assert_eq!(bad_cancel["code"], "invalid-request", "{bad_cancel}");
+    assert_eq!(
+        thread_row(&tid),
+        (Some("acp-b".into()), Some("oc-a".into()), Some("OC A".into()))
+    );
+    let still_pending = resume(&mut peer, &tid);
+    assert_eq!(still_pending["instance"], "acp-b", "{still_pending}");
+    assert_eq!(still_pending["pending_move"]["to_instance"], "acp-b", "{still_pending}");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn session_start_mirror_effort_reconciles_uncached_model_before_background_probe_finishes() {
+    let dir = TempDir::new();
+    let log_b = dir.0.join("b.log");
+    let log_c = dir.0.join("c.log");
+    let script_a = write_named_script(
+        &dir.0,
+        "a.json",
+        &json!({
+            "modes": true,
+            "models": [{ "id": "a/m1", "name": "A 1", "efforts": ["low", "high"] }],
+            "default_model": "a/m1",
+            "turns": [
+                { "steps": [{ "kind": "text", "text": "A1" }] },
+                { "steps": [{ "kind": "text", "text": "A2" }] }
+            ]
+        }),
+    );
+    let script_b = write_named_script(
+        &dir.0,
+        "b.json",
+        &json!({
+            "modes": true,
+            "new_session_delay_ms": 400,
+            "models": [{ "id": "b/low-only", "name": "B Low", "efforts": ["low"] }],
+            "default_model": "b/low-only",
+            "turns": [{ "steps": [{ "kind": "text", "text": "B1" }] }]
+        }),
+    );
+    let script_c = write_named_script(
+        &dir.0,
+        "c.json",
+        &json!({
+            "modes": true,
+            "new_session_delay_ms": 400,
+            "models": [{ "id": "c/no-efforts", "name": "C Plain" }],
+            "default_model": "c/no-efforts",
+            "turns": [{ "steps": [{ "kind": "text", "text": "C1" }] }]
+        }),
+    );
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
+            opencode_instance("oc-b", "OC B", &dir.0.join("oc-b"), &script_b, Some(&log_b), None, json!({})),
+            opencode_instance("oc-c", "OC C", &dir.0.join("oc-c"), &script_c, Some(&log_c), None, json!({}))
+        ]
+    });
+    let (_, mut lever) = start_with_settings(&dir.0, &cfg, &[]);
+    let mut peer = handshake(&lever.person);
+    wait_for_instances(&mut peer, |r| {
+        r["instances"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().filter(|i| i["state"] == "signed-in").count() == 3)
+    });
+
+    let (tid1, _) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": null, "instance": "oc-a", "effort": "high", "text": "Start high one" }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid1, 1)), "A1");
+
+    assert_eq!(
+        set_model_req(&mut peer, &tid1, Some("oc-b"), "b/low-only")["reply"],
+        "model-set"
+    );
+    let (_, t2) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": tid1, "text": "Start turn before probe finishes" }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid1, t2)), "B1");
+
+    let after_b = resume(&mut peer, &tid1);
+    assert_eq!(
+        after_b["effort"], "default",
+        "session-start mirror_effort must reconcile unsupported tentative effort: {after_b}"
+    );
+    assert!(
+        !rpc_effort_sets(&log_b).iter().any(|e| e == "high"),
+        "unsupported effort must never be sent to B: {:?}",
+        rpc_effort_sets(&log_b)
+    );
+
+    let (tid2, _) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": null, "instance": "oc-a", "effort": "high", "text": "Start high two" }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid2, 1)), "A1");
+
+    let (_, t2_c) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": tid2, "instance": "oc-c", "text": "Move straight to C" }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid2, t2_c)), "C1");
+
+    let after_c = resume(&mut peer, &tid2);
+    assert!(
+        after_c.get("effort").is_none(),
+        "session-start mirror_effort must clear effort when target offers none: {after_c}"
+    );
+    assert!(
+        rpc_effort_sets(&log_c).is_empty(),
+        "model without efforts must not receive effort config option: {:?}",
+        rpc_effort_sets(&log_c)
+    );
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn zero_turn_thread_cross_instance_set_model_skips_pending_move_and_handoff() {
+    let dir = TempDir::new();
+    let log_b = dir.0.join("b.log");
+    let script_a = write_named_script(
+        &dir.0,
+        "a.json",
+        &json!({
+            "modes": true,
+            "models": [{ "id": "a/m1", "name": "A 1" }],
+            "default_model": "a/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "A1" }] }]
+        }),
+    );
+    let script_b = write_named_script(
+        &dir.0,
+        "b.json",
+        &json!({
+            "modes": false,
+            "models": [{ "id": "b/m1", "name": "B 1" }],
+            "default_model": "b/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "First on B." }] }]
+        }),
+    );
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
+            acp_instance("acp-b", "ACP B", &script_b, Some(&log_b))
+        ]
+    });
+    let (_, mut lever) = start_with_settings(&dir.0, &cfg, &[]);
+    let mut peer = handshake(&lever.person);
+    let mut watcher = handshake(&lever.person);
+    wait_for_instances(&mut peer, |r| {
+        r["instances"].as_array().is_some_and(|arr| {
+            arr.iter().any(|i| i["id"] == "oc-a" && i["state"] == "signed-in")
+                && arr.iter().any(|i| i["id"] == "acp-b" && i["state"] == "ready")
+        })
+    });
+
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute(
+        "INSERT INTO threads (id, title, cwd, harness_instance, session_instance, harness_name, model, mode, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, 100, 100)",
+        rusqlite::params![
+            "t-zero-wire",
+            "Draft thread",
+            dir.0.to_str().unwrap(),
+            "oc-a",
+            "OC A",
+            "a/m1",
+            "full-access"
+        ],
+    )
+    .unwrap();
+    drop(db);
+
+    write_frame(&mut watcher, &json!({ "op": "resume", "thread": "t-zero-wire" })).unwrap();
+    let initial = read_reply(&mut watcher);
+    assert_eq!(initial["instance"], "oc-a", "{initial}");
+    assert!(initial.get("session_instance").is_none(), "{initial}");
+
+    let switched = set_model_req(&mut peer, "t-zero-wire", Some("acp-b"), "b/m1");
+    assert_eq!(switched["reply"], "model-set", "{switched}");
+    assert_eq!(switched["instance"], "acp-b", "{switched}");
+    assert_eq!(switched["mode"], "ask-first", "{switched}");
+
+    let after_switch = resume(&mut peer, "t-zero-wire");
+    assert_eq!(after_switch["instance"], "acp-b", "{after_switch}");
+    assert!(after_switch.get("session_instance").is_none(), "{after_switch}");
+    assert!(after_switch.get("pending_move").is_none(), "{after_switch}");
+    assert!(after_switch.get("moves").is_none(), "{after_switch}");
+
+    let (_, t1) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": "t-zero-wire", "text": "First real turn" }),
+    );
+    assert_eq!(t1, 1);
+    assert_eq!(text_of(&turn_events(&mut peer, "t-zero-wire", 1)), "First on B.");
+
+    let mut watcher_events = Vec::new();
+    loop {
+        let ev = read_frame(&mut watcher).unwrap();
+        let done = ev["event"] == "done" && ev["thread"] == "t-zero-wire" && ev["turn"] == 1;
+        watcher_events.push(ev);
+        if done {
+            break;
+        }
+    }
+    assert!(
+        !watcher_events.iter().any(|e| e["event"] == "thread-moved"),
+        "0-turn thread switch must not emit thread-moved: {watcher_events:?}"
+    );
+
+    let after_turn = resume(&mut peer, "t-zero-wire");
+    assert_eq!(after_turn["instance"], "acp-b", "{after_turn}");
+    assert_eq!(after_turn["session_instance"], "acp-b", "{after_turn}");
+    assert!(after_turn.get("pending_move").is_none(), "{after_turn}");
+    assert!(after_turn.get("moves").is_none(), "{after_turn}");
+
+    let prompts_b = rpc_prompts(&log_b);
+    assert!(
+        prompts_b.iter().any(|p| p.contains("First real turn")),
+        "expected first turn prompt on B: {prompts_b:?}"
+    );
+    assert!(
+        !prompts_b.iter().any(|p| p.contains("<thread-history>")),
+        "0-turn thread switch must not inject <thread-history>: {prompts_b:?}"
+    );
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
