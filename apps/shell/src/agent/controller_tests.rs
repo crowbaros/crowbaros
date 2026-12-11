@@ -7335,3 +7335,196 @@ fn unusable_instance_skips_fetch_syncs_placeholder_blocks_send_and_allows_model_
         "Ask the Agent. / for commands".into()
     )));
 }
+
+#[test]
+fn new_thread_sent_sets_session_instance_so_cancel_move_works() {
+    use crowbar_protocol::lever::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+        InstancesSnapshot, PendingMoveWire,
+    };
+
+    let make_inst = |id: &str, kind: HarnessKind, name: &str| HarnessInstanceStatus {
+        config: HarnessInstanceConfig {
+            id: id.into(),
+            kind,
+            name: name.into(),
+            accent: "#49D7E8".into(),
+            enabled: true,
+            program: id.into(),
+            config_dir: None,
+            args: Vec::new(),
+            env: Default::default(),
+            sensitive_env: Vec::new(),
+            free_hosted_models: id == "opencode",
+            models: InstanceModelsConfig::default(),
+            watch_paths: Vec::new(),
+        },
+        builtin: true,
+        installed: true,
+        state: InstanceState::SignedIn,
+        version: None,
+        signed_in_as: Some("person@example.org".into()),
+        state_detail: None,
+        sensitive_env_set: Vec::new(),
+        keyring_locked: false,
+    };
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![
+            make_inst("opencode", HarnessKind::OpenCode, "OpenCode"),
+            make_inst("claude-code", HarnessKind::ClaudeCode, "Claude Code"),
+        ],
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        titles: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }));
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-fresh".into(),
+        turn: 1,
+    });
+    assert_eq!(ctrl.state().thread_instance(), Some("opencode"));
+    assert_eq!(ctrl.state().session_instance(), Some("opencode"));
+
+    let _ = ctrl.handle_event(AgentEvent::Done {
+        thread: "t-fresh".into(),
+        turn: 1,
+    });
+    let _ = ctrl.handle_event(AgentEvent::ThreadUpdated {
+        thread: "t-fresh".into(),
+        title: None,
+        cwd: None,
+        instance: Some("claude-code".into()),
+        session_instance: None,
+        harness_name: Some("Claude Code".into()),
+        mode: Some("ask-first".into()),
+        model: Some("claude-sonnet-4-6".into()),
+        effort: None,
+        pending_move: Some(Some(PendingMoveWire {
+            from_instance: "opencode".into(),
+            from_harness_name: "OpenCode".into(),
+            from_kind: Some(HarnessKind::OpenCode),
+            from_accent: None,
+            from_model: Some("acme/large".into()),
+            to_instance: "claude-code".into(),
+            to_harness_name: "Claude Code".into(),
+            to_kind: Some(HarnessKind::ClaudeCode),
+            to_accent: None,
+            to_model: Some("claude-sonnet-4-6".into()),
+            mode_changed_to: None,
+            pre_pending_mode: Some("ask-first".into()),
+        })),
+    });
+    assert_eq!(ctrl.state().session_instance(), Some("opencode"));
+    assert_eq!(
+        ctrl.state().pending_move().map(|p| p.from_instance.as_str()),
+        Some("opencode")
+    );
+}
+
+#[test]
+fn ambiguous_slash_model_refuses_on_enter_until_user_navigates_menu() {
+    use crowbar_protocol::lever::{
+        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
+        InstancesSnapshot,
+    };
+
+    let make_inst = |id: &str, kind: HarnessKind, name: &str| HarnessInstanceStatus {
+        config: HarnessInstanceConfig {
+            id: id.into(),
+            kind,
+            name: name.into(),
+            accent: "#49D7E8".into(),
+            enabled: true,
+            program: id.into(),
+            config_dir: None,
+            args: Vec::new(),
+            env: Default::default(),
+            sensitive_env: Vec::new(),
+            free_hosted_models: id == "opencode",
+            models: InstanceModelsConfig::default(),
+            watch_paths: Vec::new(),
+        },
+        builtin: true,
+        installed: true,
+        state: InstanceState::SignedIn,
+        version: None,
+        signed_in_as: Some("person@example.org".into()),
+        state_detail: None,
+        sensitive_env_set: Vec::new(),
+        keyring_locked: false,
+    };
+
+    let mut ctrl = connected_controller();
+    let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
+    let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+        instances: vec![
+            make_inst("opencode", HarnessKind::OpenCode, "OpenCode"),
+            make_inst("claude-code", HarnessKind::ClaudeCode, "Claude Code"),
+        ],
+        new_thread: Default::default(),
+        last_pick: Default::default(),
+        titles: Default::default(),
+        settings_path: None,
+        settings_error: None,
+    }));
+    let _ = ctrl.handle_event(AgentEvent::Sent {
+        thread: "t-ambig".into(),
+        turn: 1,
+    });
+    let _ = ctrl.handle_event(AgentEvent::Done {
+        thread: "t-ambig".into(),
+        turn: 1,
+    });
+    let shared_model = ModelInfo {
+        id: "shared/opus".into(),
+        name: "Shared Opus".into(),
+        provider: Some("acme".into()),
+        provider_name: Some("Acme".into()),
+        starred: false,
+        added: false,
+    };
+    let _ = ctrl.handle_event(AgentEvent::Offer(Offer {
+        instance: Some("opencode".into()),
+        supported: true,
+        models: vec![shared_model.clone()],
+        default_model: Some("shared/opus".into()),
+        free_hosted_models: false,
+        modes: Vec::new(),
+        steering: true,
+    }));
+    let _ = ctrl.handle_event(AgentEvent::Offer(Offer {
+        instance: Some("claude-code".into()),
+        supported: true,
+        models: vec![shared_model],
+        default_model: Some("shared/opus".into()),
+        free_hosted_models: false,
+        modes: Vec::new(),
+        steering: true,
+    }));
+
+    let _ = ctrl.handle_intent(AgentIntent::DraftChanged("/model shared/opus".into()));
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        !has_command(&effects, |cmd| matches!(cmd, AgentCommand::SetModel { .. })),
+        "typing an ambiguous model ID and pressing Enter without navigating must refuse rather than silently picking row 0"
+    );
+    assert!(ctrl.state().error().is_some());
+
+    let _ = ctrl.handle_intent(AgentIntent::StepMenu(1));
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        has_command(&effects, |cmd| matches!(
+            cmd,
+            AgentCommand::SetModel {
+                thread,
+                instance: Some(_),
+                model,
+            } if thread == "t-ambig" && model == "shared/opus"
+        )),
+        "explicitly navigating the menu and pressing Enter must select the highlighted harness model: {effects:?}"
+    );
+}

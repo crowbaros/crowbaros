@@ -1082,7 +1082,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
             title: None,
             cwd: None,
             instance: Some("opencode".into()),
-            session_instance: Some("claude-code".into()),
+            session_instance: None,
             harness_name: Some("OpenCode".into()),
             mode: Some("ask-first".into()),
             model: Some("zen/big-pickle".into()),

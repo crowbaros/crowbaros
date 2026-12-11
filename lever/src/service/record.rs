@@ -8,7 +8,7 @@ use super::own_act::OwnAct;
 use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
     Broadcast, PeerReply, act_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event,
-    unix_now,
+    thread_moved, unix_now,
 };
 use crate::harness::SessionHistory;
 use crate::log::{Event, Log};
@@ -335,9 +335,13 @@ impl<'a> Recorded<'a> {
         self.store.get_thread(thread_id)
     }
 
-    /// The `(harness_instance, harness_session_id)` pairs a thread retired across all prior instances.
-    pub(super) fn retired_sessions(&self, thread_id: &str) -> Result<Vec<(String, String)>, String> {
-        self.store.retired_sessions_for_thread(thread_id)
+    /// The `(harness_instance, harness_session_id, continuation_key)` tuples a
+    /// thread retired across all prior instances.
+    pub(super) fn retired_sessions_with_keys(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<(String, String, Option<String>)>, String> {
+        self.store.retired_sessions_with_keys_for_thread(thread_id)
     }
 
     /// Executes the `read_thread` MCP tool against the thread store.
@@ -1052,8 +1056,10 @@ impl<'a> Recorder<'a> {
     }
 
     /// Notes that the harness took the history a thread's turn handed it,
-    /// once it acknowledges or answers that turn's prompt.
-    pub(super) fn handoff_delivered(&mut self, thread_id: &str, log: &mut Log) {
+    /// once it acknowledges or answers that turn's prompt, clearing any
+    /// earlier failed move marker once the handoff succeeds.
+    pub(super) fn handoff_delivered(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
         if let Some(active) = self.turns.working_turn_mut(thread_id)
             && active.handoff_pending
             && matches!(active.dispatch, TurnDispatch::PromptInFlight { .. })
@@ -1062,7 +1068,13 @@ impl<'a> Recorder<'a> {
             if let Err(err) = self.store.clear_needs_handoff(thread_id) {
                 store_failed(log, &err);
             }
+            match self.store.clear_failed_thread_move(thread_id) {
+                Ok(Some(rec)) => broadcasts.push(thread_moved(thread_id, rec.to_wire())),
+                Ok(None) => {}
+                Err(err) => store_failed(log, &err),
+            }
         }
+        broadcasts
     }
 
     /// Writes an act the harness reports of a turn, and gives its ID with

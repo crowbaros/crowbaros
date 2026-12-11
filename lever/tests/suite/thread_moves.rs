@@ -1292,6 +1292,15 @@ fn failed_and_stopped_first_turn_after_move_preserves_handoff_and_records_failur
         "retry after failed handoff turn must re-send <thread-history>: {}",
         prompts_post[1]
     );
+    let resumed_post_recovered = resume(&mut peer, &tid_post);
+    assert!(
+        resumed_post_recovered["moves"][0].get("failed").is_none(),
+        "successful retry delivering handoff must clear failed flag on committed move: {resumed_post_recovered}"
+    );
+    assert!(
+        resumed_post_recovered["moves"][0].get("error").is_none(),
+        "successful retry delivering handoff must clear error on committed move: {resumed_post_recovered}"
+    );
 
     let (tid_stop, _) = send_req(
         &mut peer,
@@ -2831,6 +2840,539 @@ fn zero_turn_thread_cross_instance_set_model_skips_pending_move_and_handoff() {
     assert!(
         !prompts_b.iter().any(|p| p.contains("<thread-history>")),
         "0-turn thread switch must not inject <thread-history>: {prompts_b:?}"
+    );
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn unexpected_harness_exit_during_move_records_failed_move_and_recovers() {
+    let dir = TempDir::new();
+    let log_claude = dir.0.join("claude_crash.log");
+    let script_a = write_named_script(
+        &dir.0,
+        "a.json",
+        &json!({
+            "models": [{ "id": "a/m1", "name": "A 1" }],
+            "default_model": "a/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "Seed context on A." }] }]
+        }),
+    );
+    let script_claude = write_named_script(
+        &dir.0,
+        "claude_crash.json",
+        &json!({
+            "rules": [
+                {
+                    "contains": "Continue after crash",
+                    "steps": [{ "step": "text", "text": "Recovered after crash." }]
+                },
+                {
+                    "contains": "Crash on B",
+                    "steps": [{ "step": "exit_mid_turn", "code": 1 }]
+                }
+            ]
+        }),
+    );
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
+            claude_instance("claude-b", "Claude B", &dir.0.join("claude-b"), &script_claude, Some(&log_claude))
+        ]
+    });
+    let (_, mut lever) = start_with_settings(&dir.0, &cfg, &[]);
+    let mut peer = handshake(&lever.person);
+    let mut watcher = handshake(&lever.person);
+    wait_for_instances(&mut peer, |r| {
+        r["instances"].as_array().is_some_and(|arr| {
+            arr.iter().any(|i| i["id"] == "oc-a" && i["state"] == "signed-in")
+                && arr.iter().any(|i| i["id"] == "claude-b" && i["state"] == "signed-in")
+        })
+    });
+
+    let (tid, _) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": null, "instance": "oc-a", "text": "Start on A" }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, 1)), "Seed context on A.");
+
+    write_frame(&mut watcher, &json!({ "op": "resume", "thread": tid })).unwrap();
+    let _ = read_reply(&mut watcher);
+
+    let (_, t2) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": tid, "instance": "claude-b", "text": "Crash on B" }),
+    );
+    let evs2 = turn_events(&mut peer, &tid, t2);
+    assert_eq!(evs2.last().unwrap()["event"], "interrupted", "{evs2:?}");
+
+    let moved_failed = read_until(&mut watcher, |f| {
+        f["event"] == "thread-moved" && f["thread"] == tid && f["failed"] == true
+    });
+    assert!(moved_failed["error"].as_str().is_some(), "{moved_failed}");
+    let after_crash = resume(&mut peer, &tid);
+    assert_eq!(after_crash["moves"][0]["failed"], true, "{after_crash}");
+
+    let (_, t3) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": tid, "text": "Continue after crash" }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, t3)), "Recovered after crash.");
+    let after_recover = resume(&mut peer, &tid);
+    assert!(
+        after_recover["moves"][0].get("failed").is_none(),
+        "successful retry must clear failed move status: {after_recover}"
+    );
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn send_with_instance_rescues_idle_thread_with_stuck_queued_messages_in_fifo_order() {
+    let dir = TempDir::new();
+    let log_b = dir.0.join("b.log");
+    let script_a = write_named_script(
+        &dir.0,
+        "a.json",
+        &json!({
+            "modes": true,
+            "models": [{ "id": "a/m1", "name": "A 1" }],
+            "default_model": "a/m1",
+            "turns": [
+                {
+                    "match": "Turn 1 on A",
+                    "steps": [
+                        { "kind": "ask", "id": "ask-1", "title": "Hold turn", "raw_input": { "command": "true" } },
+                        { "kind": "text", "text": "Working on A." }
+                    ]
+                }
+            ]
+        }),
+    );
+    let script_b = write_named_script(
+        &dir.0,
+        "b.json",
+        &json!({
+            "models": [{ "id": "b/m1", "name": "B 1" }],
+            "default_model": "b/m1",
+            "turns": [
+                { "steps": [{ "kind": "text", "text": "B handled first." }] },
+                { "steps": [{ "kind": "text", "text": "B handled second." }] }
+            ]
+        }),
+    );
+    let cfg_both = json!({
+        "version": 1,
+        "instances": [
+            opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
+            acp_instance("acp-b", "ACP B", &script_b, Some(&log_b))
+        ]
+    });
+    let (settings_path, mut lever) = start_with_settings(&dir.0, &cfg_both, &[]);
+    let mut peer = handshake(&lever.person);
+    wait_for_instances(&mut peer, |r| {
+        r["instances"].as_array().is_some_and(|arr| {
+            arr.iter().any(|i| i["id"] == "oc-a" && i["state"] == "signed-in")
+                && arr.iter().any(|i| i["id"] == "acp-b" && i["state"] == "ready")
+        })
+    });
+
+    let (tid, _) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": null, "instance": "oc-a", "text": "Turn 1 on A" }),
+    );
+    let req_ev = read_until(&mut peer, |f| f["event"] == "request" && f["thread"] == tid);
+    let req_id = req_ev["request"].as_str().unwrap().to_string();
+
+    write_frame(
+        &mut peer,
+        &json!({ "op": "send", "thread": tid, "text": "First queued message" }),
+    )
+    .unwrap();
+    let q1 = read_reply(&mut peer);
+    assert_eq!(q1["reply"], "queued", "{q1}");
+
+    let mut oc_a_off = opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({}));
+    oc_a_off["enabled"] = json!(false);
+    let cfg_a_off = json!({
+        "version": 1,
+        "instances": [oc_a_off, acp_instance("acp-b", "ACP B", &script_b, Some(&log_b))]
+    });
+    write_atomic(&settings_path, cfg_a_off.to_string().as_bytes());
+    wait_for_instances(&mut peer, |r| {
+        r["instances"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|i| i["id"] == "oc-a" && i["state"] == "off"))
+    });
+
+    write_frame(
+        &mut peer,
+        &json!({ "op": "answer", "thread": tid, "request": req_id, "answer": "once" }),
+    )
+    .unwrap();
+    assert_eq!(read_reply(&mut peer)["reply"], "ok");
+    read_until(&mut peer, |f| {
+        f["event"] == "done" && f["thread"] == tid && f["turn"] == 1
+    });
+
+    write_frame(
+        &mut peer,
+        &json!({
+            "op": "send",
+            "thread": tid,
+            "instance": "acp-b",
+            "model": "b/m1",
+            "text": "Second rescue message"
+        }),
+    )
+    .unwrap();
+    let rescue_reply = read_reply(&mut peer);
+    assert_eq!(
+        rescue_reply["reply"], "queued",
+        "Send with instance on idle thread with stuck queue must rescue and enqueue in FIFO order: {rescue_reply}"
+    );
+
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, 2)), "B handled first.");
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, 3)), "B handled second.");
+
+    let prompts_b = rpc_prompts(&log_b);
+    assert_eq!(prompts_b.len(), 2, "{prompts_b:?}");
+    assert!(prompts_b[0].contains("First queued message"), "{}", prompts_b[0]);
+    assert!(prompts_b[0].contains("<thread-history>"), "{}", prompts_b[0]);
+    assert!(prompts_b[1].contains("Second rescue message"), "{}", prompts_b[1]);
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn repointing_instance_preserves_persisted_session_continuation_key() {
+    let dir = TempDir::new();
+    let store_x = dir.0.join("store-x");
+    let store_y = dir.0.join("store-y");
+    let log_a = dir.0.join("a.log");
+    let log_b = dir.0.join("b.log");
+    let script_a = write_named_script(
+        &dir.0,
+        "a.json",
+        &json!({
+            "models": [{ "id": "shared/m1", "name": "Shared 1" }],
+            "default_model": "shared/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "Store X turn 1." }] }]
+        }),
+    );
+    let script_b = write_named_script(
+        &dir.0,
+        "b.json",
+        &json!({
+            "models": [{ "id": "shared/m1", "name": "Shared 1" }],
+            "default_model": "shared/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "Store X turn 2 via B." }] }]
+        }),
+    );
+    let cfg_initial = json!({
+        "version": 1,
+        "instances": [
+            opencode_instance("oc-a", "OC A", &store_x, &script_a, Some(&log_a), None, json!({})),
+            opencode_instance("oc-b", "OC B", &store_x, &script_b, Some(&log_b), None, json!({}))
+        ]
+    });
+    let (settings_path, mut lever) = start_with_settings(&dir.0, &cfg_initial, &[]);
+    let mut peer = handshake(&lever.person);
+    wait_for_instances(&mut peer, |r| {
+        r["instances"].as_array().is_some_and(|arr| {
+            arr.iter().any(|i| i["id"] == "oc-a" && i["state"] == "signed-in")
+                && arr.iter().any(|i| i["id"] == "oc-b" && i["state"] == "signed-in")
+        })
+    });
+
+    let (tid, _) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": null, "instance": "oc-a", "text": "First on X" }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, 1)), "Store X turn 1.");
+
+    let cfg_repointed = json!({
+        "version": 1,
+        "instances": [
+            opencode_instance("oc-a", "OC A", &store_y, &script_a, Some(&log_a), None, json!({})),
+            opencode_instance("oc-b", "OC B", &store_x, &script_b, Some(&log_b), None, json!({}))
+        ]
+    });
+    write_atomic(&settings_path, cfg_repointed.to_string().as_bytes());
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    wait_for_instances(&mut peer, |r| {
+        r["instances"].as_array().is_some_and(|arr| {
+            arr.iter().any(|i| i["id"] == "oc-a" && i["state"] == "signed-in")
+                && arr.iter().any(|i| i["id"] == "oc-b" && i["state"] == "signed-in")
+        })
+    });
+
+    let (_, t2) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": tid, "instance": "oc-b", "text": "Continue on X via B" }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, t2)), "Store X turn 2 via B.");
+
+    let loads_b = rpc_loads(&log_b);
+    assert!(
+        !loads_b.is_empty(),
+        "repointing A to store Y must not break shared-store resume on B (store X): {loads_b:?}"
+    );
+    let prompts_b = rpc_prompts(&log_b);
+    assert!(
+        !prompts_b.iter().any(|p| p.contains("<thread-history>")),
+        "shared-store resume must not inject <thread-history>: {prompts_b:?}"
+    );
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn send_with_invalid_cached_model_refuses_without_retiring_source_and_updates_last_pick_effort() {
+    let dir = TempDir::new();
+    let script_a = write_named_script(
+        &dir.0,
+        "a.json",
+        &json!({
+            "models": [{ "id": "a/m1", "name": "A 1" }],
+            "default_model": "a/m1",
+            "efforts": ["low", "high"],
+            "turns": [{ "steps": [{ "kind": "text", "text": "A1" }] }]
+        }),
+    );
+    let script_b = write_named_script(
+        &dir.0,
+        "b.json",
+        &json!({
+            "models": [{ "id": "b/m1", "name": "B 1" }],
+            "default_model": "b/m1",
+            "efforts": [],
+            "turns": [{ "steps": [{ "kind": "text", "text": "B1" }] }]
+        }),
+    );
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, None, None, json!({})),
+            acp_instance("acp-b", "ACP B", &script_b, None)
+        ]
+    });
+    let (_, mut lever) = start_with_settings(&dir.0, &cfg, &[]);
+    let mut peer = handshake(&lever.person);
+    wait_for_instances(&mut peer, |r| {
+        r["instances"].as_array().is_some_and(|arr| {
+            arr.iter().any(|i| i["id"] == "oc-a" && i["state"] == "signed-in")
+                && arr.iter().any(|i| i["id"] == "acp-b" && i["state"] == "ready")
+        })
+    });
+
+    write_frame(&mut peer, &json!({ "op": "models", "instance": "acp-b" })).unwrap();
+    let models_b = read_reply(&mut peer);
+    assert_eq!(models_b["reply"], "models", "{models_b}");
+
+    let (tid, _) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": null, "instance": "oc-a", "effort": "high", "text": "Start on A" }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, 1)), "A1");
+
+    write_frame(
+        &mut peer,
+        &json!({
+            "op": "send",
+            "thread": tid,
+            "instance": "acp-b",
+            "model": "b/does-not-exist",
+            "text": "Should fail"
+        }),
+    )
+    .unwrap();
+    let bad = read_reply(&mut peer);
+    assert_eq!(bad["reply"], "error", "{bad}");
+    assert_eq!(bad["code"], "invalid-model", "{bad}");
+
+    let after_bad = resume(&mut peer, &tid);
+    assert_eq!(after_bad["instance"], "oc-a", "{after_bad}");
+    assert_eq!(after_bad["session_instance"], "oc-a", "{after_bad}");
+    assert!(after_bad.get("pending_move").is_none(), "{after_bad}");
+
+    let (_, t2) = send_req(
+        &mut peer,
+        &json!({
+            "op": "send",
+            "thread": tid,
+            "instance": "acp-b",
+            "model": "b/m1",
+            "text": "Move to B"
+        }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, t2)), "B1");
+
+    write_frame(&mut peer, &json!({ "op": "instances" })).unwrap();
+    let snap = read_reply(&mut peer);
+    assert_eq!(snap["last_pick"]["instance"], "acp-b", "{snap}");
+    assert_eq!(snap["last_pick"]["model"], "b/m1", "{snap}");
+    assert!(
+        snap["last_pick"].get("effort").is_none() || snap["last_pick"]["effort"].is_null(),
+        "moving via Send onto an instance that clears effort must clear last_pick.effort: {snap}"
+    );
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn stop_during_move_session_startup_preserves_old_session_id() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new();
+    let hold_flag = dir.0.join("b_hold");
+    let marker = dir.0.join("b_session_started");
+    let release = dir.0.join("b_release");
+    let log_a = dir.0.join("a.log");
+    let script_a = write_named_script(
+        &dir.0,
+        "a.json",
+        &json!({
+            "models": [{ "id": "a/m1", "name": "A 1" }],
+            "default_model": "a/m1",
+            "turns": [
+                { "match": "First on A", "steps": [{ "kind": "text", "text": "A1" }] },
+                { "match": "Back on A", "steps": [{ "kind": "text", "text": "A2 resumed" }] }
+            ]
+        }),
+    );
+    let script_b = write_named_script(
+        &dir.0,
+        "b.json",
+        &json!({
+            "models": [{ "id": "b/m1", "name": "B 1" }],
+            "default_model": "b/m1",
+            "turns": [{ "steps": [{ "kind": "text", "text": "B1" }] }]
+        }),
+    );
+    let slow_wrapper = dir.0.join("slow-b.py");
+    let py_source = [
+        "#!/usr/bin/python3",
+        "import os, subprocess, sys, threading, time",
+        &format!(
+            "proc = subprocess.Popen([{:?}, '--script', {:?}] + sys.argv[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)",
+            stub_bin(),
+            script_b.to_str().unwrap(),
+        ),
+        "def pump_out():",
+        "    for line in proc.stdout:",
+        "        sys.stdout.write(line)",
+        "        sys.stdout.flush()",
+        "t = threading.Thread(target=pump_out, daemon=True)",
+        "t.start()",
+        "for line in sys.stdin:",
+        &format!(
+            "    if '\"session/new\"' in line and os.path.exists({:?}):",
+            hold_flag.to_str().unwrap(),
+        ),
+        &format!("        open({:?}, 'w').close()", marker.to_str().unwrap()),
+        "        for _ in range(100):",
+        &format!(
+            "            if os.path.exists({:?}):",
+            release.to_str().unwrap(),
+        ),
+        "                break",
+        "            time.sleep(0.05)",
+        "    proc.stdin.write(line)",
+        "    proc.stdin.flush()",
+        "proc.stdin.close()",
+        "proc.wait()",
+        "t.join(timeout=1)",
+    ]
+    .join("\n");
+    std::fs::write(&slow_wrapper, py_source).unwrap();
+    let mut perms = std::fs::metadata(&slow_wrapper).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&slow_wrapper, perms).unwrap();
+
+    let cfg = json!({
+        "version": 1,
+        "instances": [
+            opencode_instance("oc-a", "OC A", &dir.0.join("oc-a"), &script_a, Some(&log_a), None, json!({})),
+            {
+                "id": "acp-b",
+                "kind": "acp",
+                "name": "ACP B",
+                "accent": "#49D7E8",
+                "enabled": true,
+                "program": "/usr/bin/python3",
+                "args": ["-u", slow_wrapper.to_str().unwrap()]
+            }
+        ]
+    });
+    let (_, mut lever) = start_with_settings(&dir.0, &cfg, &[]);
+    let mut peer = handshake(&lever.person);
+    wait_for_instances(&mut peer, |r| {
+        r["instances"].as_array().is_some_and(|arr| {
+            arr.iter().any(|i| i["id"] == "oc-a" && i["state"] == "signed-in")
+                && arr.iter().any(|i| i["id"] == "acp-b" && i["state"] == "ready")
+        })
+    });
+
+    let (tid, _) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": null, "instance": "oc-a", "text": "First on A" }),
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, 1)), "A1");
+
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let original_sid: String = db
+        .query_row("SELECT harness_session_id FROM threads WHERE id = ?1", [&tid], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(!original_sid.is_empty());
+
+    let to_b = set_model_req(&mut peer, &tid, Some("acp-b"), "b/m1");
+    assert_eq!(to_b["reply"], "model-set", "{to_b}");
+
+    std::fs::write(&hold_flag, b"1").unwrap();
+    let (_, t2) = send_req(
+        &mut peer,
+        &json!({ "op": "send", "thread": tid, "text": "Start move then stop" }),
+    );
+    wait_until("B session/new in flight", || marker.exists());
+
+    write_frame(&mut peer, &json!({ "op": "stop", "thread": tid, "turn": t2 })).unwrap();
+    assert_eq!(read_reply(&mut peer)["reply"], "ok");
+    read_until(&mut peer, |f| f["event"] == "stopped" && f["thread"] == tid);
+
+    std::fs::write(&release, b"go").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(150));
+
+    let (sess_inst, sess_id): (Option<String>, Option<String>) = db
+        .query_row(
+            "SELECT session_instance, harness_session_id FROM threads WHERE id = ?1",
+            [&tid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(sess_inst.as_deref(), Some("oc-a"));
+    assert_eq!(
+        sess_id.as_deref(),
+        Some(original_sid.as_str()),
+        "stopping a move during B's session startup must not overwrite A's session ID"
+    );
+
+    let back_to_a = set_model_req(&mut peer, &tid, Some("oc-a"), "a/m1");
+    assert_eq!(back_to_a["reply"], "model-set", "{back_to_a}");
+    let (_, t3) = send_req(&mut peer, &json!({ "op": "send", "thread": tid, "text": "Back on A" }));
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, t3)), "A2 resumed");
+    assert!(
+        rpc_loads(&log_a).iter().any(|sid| sid == &original_sid),
+        "cancelling back to A after stopped move startup must resume A's original session {original_sid}: {:?}",
+        rpc_loads(&log_a)
     );
 
     lever.signal(libc::SIGTERM);

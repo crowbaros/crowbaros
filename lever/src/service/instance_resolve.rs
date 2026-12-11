@@ -1,7 +1,7 @@
 //! Harness instance resolution, configuration/secret loading, and status snapshots.
 
 use super::Service;
-use super::wire::{ACTIVITY, Broadcast, RequestOutcome, default_cwd, error_outcome};
+use super::wire::{ACTIVITY, Broadcast, RequestOutcome, error_outcome};
 use crate::factory;
 use crate::harness::{HarnessConfig, ModelCatalog};
 use crate::keyring::{KEYRING_LOCKED_DETAIL, KeyringError};
@@ -12,7 +12,6 @@ use crowbar_protocol::lever::{
     ErrorCode, HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, InstanceState, InstancesSnapshot, LastPick,
     ModelInfo, NewThreadStart, PendingMoveWire,
 };
-use std::path::PathBuf;
 
 impl Service {
     pub(super) fn refuse_if_settings_error(&self) -> Option<RequestOutcome> {
@@ -145,33 +144,40 @@ impl Service {
         self.instances.settings().instance(id)
     }
 
-    /// Computes the per-adapter continuation key for a configured instance.
+    /// Returns the cached per-adapter continuation key for a configured instance.
     pub(super) fn continuation_key_for_instance(&self, instance_id: &str) -> Option<String> {
-        let inst = self.instance_config(instance_id)?;
-        let home = PathBuf::from(default_cwd());
-        Some(factory::describe(inst.kind).continuation_key(inst, &home))
+        self.instances.continuation_key(instance_id).map(str::to_string)
     }
 
     /// Returns `(peer_instance_ids, continuation_key)` for all configured
     /// instances sharing `instance_id`'s continuation key (always including
     /// `instance_id` itself).
     pub(super) fn continuation_peers(&self, instance_id: &str) -> (Vec<String>, String) {
-        let Some(ck) = self.continuation_key_for_instance(instance_id) else {
-            return (vec![instance_id.to_string()], String::new());
+        self.instances.continuation_peers(instance_id)
+    }
+
+    /// Resolves a configured runnable instance whose current store matches
+    /// `expected_key`, preferring `preferred_id` when its current key matches.
+    pub(super) fn runnable_instance_for_continuation_key(
+        &self,
+        preferred_id: &str,
+        expected_key: Option<&str>,
+    ) -> Option<String> {
+        let Some(key) = expected_key.filter(|s| !s.is_empty()) else {
+            return self
+                .resolve_runnable_instance(preferred_id, true, None)
+                .ok()
+                .map(|_| preferred_id.to_string());
         };
-        let home = PathBuf::from(default_cwd());
-        let mut peers: Vec<String> = self
-            .instances
-            .settings()
-            .instances
-            .iter()
-            .filter(|inst| factory::describe(inst.kind).continuation_key(inst, &home) == ck)
-            .map(|inst| inst.id.clone())
-            .collect();
-        if !peers.iter().any(|p| p == instance_id) {
-            peers.push(instance_id.to_string());
+        if self.instances.continuation_key(preferred_id) == Some(key)
+            && self.resolve_runnable_instance(preferred_id, true, None).is_ok()
+        {
+            return Some(preferred_id.to_string());
         }
-        (peers, ck)
+        self.instances
+            .instances_matching_continuation_key(key)
+            .into_iter()
+            .find(|id| self.resolve_runnable_instance(id, true, None).is_ok())
     }
 
     /// Static fallback list of modes known to `instance_id`'s adapter kind.
@@ -191,12 +197,17 @@ impl Service {
     }
 
     /// Resolves the continuation key of `meta`'s owning session instance,
-    /// preferring live config and falling back to the persisted column when
-    /// the old instance was removed from settings.
+    /// treating the persisted column as authoritative for existing sessions so
+    /// repointing an instance later cannot misclassify which store owns the
+    /// session, and falling back to live config for legacy rows without one.
     pub(super) fn effective_session_continuation_key(&self, meta: &ThreadMeta) -> Option<String> {
-        self.resolve_session_instance(meta)
-            .and_then(|id| self.continuation_key_for_instance(&id))
-            .or_else(|| meta.session_continuation_key.clone())
+        meta.session_continuation_key
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                self.resolve_session_instance(meta)
+                    .and_then(|id| self.continuation_key_for_instance(&id))
+            })
     }
 
     /// Builds a wire [`PendingMoveWire`] from a persisted snapshot and target

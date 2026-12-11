@@ -156,7 +156,10 @@ pub(crate) fn picker_move_hint(
     if state.thread_instance() == Some(target_id) {
         return None;
     }
-    if state.pending_move().is_some() && state.session_instance() == Some(target_id) {
+    if state
+        .pending_move()
+        .is_some_and(|pm| pm.from_instance == target_id || state.session_instance() == Some(target_id))
+    {
         return Some(format!("Picking a Model keeps this thread on {target_name}"));
     }
     let mut text = format!("Picking a Model moves this thread to {target_name}");

@@ -284,7 +284,15 @@ impl AgentController {
         if let Some(menu) = self.menu()
             && !menu.items.is_empty()
         {
-            return self.take(&menu, effects);
+            let refuse_ambiguous_model = menu.kind == slash::MenuKind::Models
+                && !self.slash_menu.navigated
+                && matches!(
+                    slash::resolve(self.composer.current_draft.trim_end(), &self.state),
+                    Resolve::Refuse(_)
+                );
+            if !refuse_ambiguous_model {
+                return self.take(&menu, effects);
+            }
         }
         let resolved = slash::resolve(self.composer.current_draft.trim_end(), &self.state);
         match resolved {

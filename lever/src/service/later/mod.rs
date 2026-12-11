@@ -570,6 +570,9 @@ impl Service {
             }
             Err(err) => {
                 store_failed(log, &err);
+                self.later
+                    .start_retry
+                    .insert(id.to_string(), Instant::now() + START_RETRY);
                 return None;
             }
         };

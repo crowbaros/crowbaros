@@ -597,11 +597,18 @@ impl AgentState {
     }
 
     pub(super) fn apply_pending_move_update(&mut self, next_pending: Option<PendingMoveWire>) -> bool {
-        if self.thread_instance.pending_move == next_pending {
-            return false;
+        let mut changed = false;
+        if let Some(ref pm) = next_pending
+            && self.thread_instance.session.is_none()
+        {
+            self.thread_instance.session = Some(pm.from_instance.clone());
+            changed = true;
         }
-        self.thread_instance.pending_move = next_pending;
-        true
+        if self.thread_instance.pending_move != next_pending {
+            self.thread_instance.pending_move = next_pending;
+            changed = true;
+        }
+        changed
     }
 
     pub(super) fn apply_thread_moved(&mut self, moved: ThreadMoveWire) -> bool {

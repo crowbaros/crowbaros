@@ -5,7 +5,7 @@
 mod ops;
 
 use super::Service;
-use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, store_failed};
+use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, default_cwd, store_failed};
 use crate::factory;
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringError, KeyringSignal};
 use crate::log::{Event, Log};
@@ -47,6 +47,23 @@ pub(super) struct InstanceCoordinator {
     /// Optional off-loop synchronizer keeping read-only OS skill symlinks in
     /// sync with configured harness instances.
     skills_sync: Option<SkillsSyncWorker>,
+    /// Cached per-instance continuation keys refreshed whenever settings load
+    /// or change so hot-path ownership checks avoid filesystem syscalls.
+    continuation_keys: HashMap<String, String>,
+}
+
+fn compute_continuation_keys(settings: &LeverSettings) -> HashMap<String, String> {
+    let home = std::path::PathBuf::from(default_cwd());
+    settings
+        .instances
+        .iter()
+        .map(|inst| {
+            (
+                inst.id.clone(),
+                factory::describe(inst.kind).continuation_key(inst, &home),
+            )
+        })
+        .collect()
 }
 
 impl InstanceCoordinator {
@@ -84,6 +101,7 @@ impl InstanceCoordinator {
                 settings_probe_gen = requested_gen;
             }
         }
+        let continuation_keys = compute_continuation_keys(settings.settings());
         Self {
             settings,
             keyring,
@@ -98,6 +116,7 @@ impl InstanceCoordinator {
             last_pick,
             dynamic_discovery,
             skills_sync: None,
+            continuation_keys,
         }
     }
 
@@ -124,7 +143,45 @@ impl InstanceCoordinator {
     /// Makes `next` the settings Lever runs with and writes them to the
     /// settings file.
     pub(super) fn save_settings(&mut self, next: LeverSettings) -> Result<(), String> {
-        self.settings.save(next)
+        self.settings.save(next)?;
+        self.refresh_continuation_keys();
+        Ok(())
+    }
+
+    pub(super) fn refresh_continuation_keys(&mut self) {
+        self.continuation_keys = compute_continuation_keys(self.settings.settings());
+    }
+
+    pub(super) fn continuation_key(&self, instance_id: &str) -> Option<&str> {
+        self.continuation_keys.get(instance_id).map(String::as_str)
+    }
+
+    pub(super) fn continuation_peers(&self, instance_id: &str) -> (Vec<String>, String) {
+        let Some(ck) = self.continuation_keys.get(instance_id) else {
+            return (vec![instance_id.to_string()], String::new());
+        };
+        let mut peers: Vec<String> = self
+            .settings
+            .settings()
+            .instances
+            .iter()
+            .filter(|inst| self.continuation_keys.get(&inst.id).map(String::as_str) == Some(ck.as_str()))
+            .map(|inst| inst.id.clone())
+            .collect();
+        if !peers.iter().any(|p| p == instance_id) {
+            peers.push(instance_id.to_string());
+        }
+        (peers, ck.clone())
+    }
+
+    pub(super) fn instances_matching_continuation_key(&self, key: &str) -> Vec<String> {
+        self.settings
+            .settings()
+            .instances
+            .iter()
+            .filter(|inst| self.continuation_keys.get(&inst.id).map(String::as_str) == Some(key))
+            .map(|inst| inst.id.clone())
+            .collect()
     }
 
     /// What the person picked last: instance, Model, and effort.
@@ -539,6 +596,7 @@ impl Service {
         clean_removed_secrets: bool,
         log: &mut Log,
     ) -> Effects {
+        self.instances.refresh_continuation_keys();
         let next = self.instances.settings.settings().clone();
         let mut stale_ids: Vec<String> = Vec::new();
         let mut replies: Vec<PeerReply> = Vec::new();

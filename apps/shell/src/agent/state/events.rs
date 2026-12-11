@@ -239,8 +239,10 @@ impl AgentState {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     self.turns.clear();
                     self.title = None;
-                    self.thread_instance
-                        .set_target(self.pending_instance.take().or_else(|| self.default_instance.clone()));
+                    let target = self.pending_instance.take().or_else(|| self.default_instance.clone());
+                    self.thread_instance.clear();
+                    self.thread_instance.set_target(target.clone());
+                    self.thread_instance.session = target;
                     self.thread_harness_name = self
                         .thread_instance
                         .as_deref()

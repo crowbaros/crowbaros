@@ -800,7 +800,14 @@ fn truncate_head(text: &str, max_bytes: usize) -> String {
         return text.to_string();
     }
     let suffix = "...";
-    let budget = max_bytes.saturating_sub(suffix.len());
+    if max_bytes <= suffix.len() {
+        let mut end = max_bytes.min(text.len());
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return text[..end].to_string();
+    }
+    let budget = max_bytes - suffix.len();
     let mut end = budget.min(text.len());
     while end > 0 && !text.is_char_boundary(end) {
         end -= 1;

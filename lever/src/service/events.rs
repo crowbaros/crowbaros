@@ -19,7 +19,7 @@ use crowbar_protocol::lever::{
 impl Service {
     pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
         match event {
-            HarnessEvent::SessionDeleted { thread_id, result } => self.finish_delete(&thread_id, result, None, log),
+            HarnessEvent::SessionDeleted { thread_id, result } => self.finish_delete(&thread_id, result, log),
             HarnessEvent::SteerAnswered { steer, taken } => self.steer_answered(steer, taken, log),
             HarnessEvent::Initialized => self.on_initialized(key, log),
             HarnessEvent::InitializeFailed { message } => self.on_initialize_failed(key, &message, log),
@@ -82,10 +82,11 @@ impl Service {
                 answers,
                 questions,
             } => {
+                let mut handoff_broadcasts = Vec::new();
                 if harness_subagent_id.is_none() && !self.turns.deleting(&thread_id) {
-                    self.record().handoff_delivered(&thread_id, log);
+                    handoff_broadcasts = self.record().handoff_delivered(&thread_id, log);
                 }
-                self.record_request(
+                let mut effects = self.record_request(
                     super::requests::RecordedRequest {
                         thread_id: &thread_id,
                         harness_subagent_id: harness_subagent_id.as_deref(),
@@ -100,7 +101,12 @@ impl Service {
                         questions: &questions,
                     },
                     log,
-                )
+                );
+                if !handoff_broadcasts.is_empty() {
+                    handoff_broadcasts.extend(effects.broadcasts);
+                    effects.broadcasts = handoff_broadcasts;
+                }
+                effects
             }
             HarnessEvent::PermissionWithdrawn { handle } => self.on_permission_withdrawn(key, handle, log),
             HarnessEvent::SubagentUpdated {
@@ -507,6 +513,23 @@ impl Service {
             }
         } else {
             let (peers, ck) = self.continuation_peers(scope_instance);
+            if self.turns.turn_waiting_for_session(thread_id).is_none()
+                && let Ok(Some(meta)) = self.recorded().meta(thread_id)
+                && let Some(owner) = meta.session_instance.as_deref().filter(|s| !s.is_empty())
+            {
+                let same_owner = owner == scope_instance
+                    || meta
+                        .session_continuation_key
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .is_some_and(|saved_ck| !ck.is_empty() && saved_ck == ck);
+                if !same_owner {
+                    if let Some(harness) = self.thread_harness_mut(thread_id) {
+                        harness.forget_session(thread_id);
+                    }
+                    return effects;
+                }
+            }
             let peer_refs: Vec<&str> = peers.iter().map(String::as_str).collect();
             let ck_opt = (!ck.is_empty()).then_some(ck.as_str());
             if let Err(err) = self
@@ -1089,7 +1112,7 @@ impl Service {
         let Some(turn) = self.turn_for_session_update(thread_id, true, &mut broadcasts, log) else {
             return Effects::default();
         };
-        self.record().handoff_delivered(thread_id, log);
+        broadcasts.extend(self.record().handoff_delivered(thread_id, log));
         broadcasts.extend(self.record().answer_text(thread_id, turn, text, log));
         Effects {
             broadcasts,
@@ -1116,7 +1139,7 @@ impl Service {
         let Some(turn) = self.turn_for_session_update(thread_id, is_new, &mut broadcasts, log) else {
             return Effects::default();
         };
-        self.record().handoff_delivered(thread_id, log);
+        broadcasts.extend(self.record().handoff_delivered(thread_id, log));
         let call_key = (thread_id.to_string(), harness_call_id.to_string());
         if title.is_some_and(crate::fulcrum::is_input_tool_title) {
             self.turns.shares_mut().suppress_input_act(call_key);
@@ -1191,8 +1214,9 @@ impl Service {
         {
             return Effects::default();
         }
+        let mut handoff_broadcasts = Vec::new();
         if matches!(outcome, TurnOutcome::Done) {
-            self.record().handoff_delivered(thread_id, log);
+            handoff_broadcasts = self.record().handoff_delivered(thread_id, log);
         }
         let taken = self.turns.take_working_turn(thread_id);
         let unsaved = taken.as_ref().is_some_and(|active| active.unsaved);
@@ -1203,10 +1227,11 @@ impl Service {
             TurnOutcome::Done if unsaved => TurnOutcome::Failed(UNSAVED_MESSAGE.to_string()),
             other => other,
         };
-        let mut broadcasts = self.withdraw_waiting_shares(
+        let mut broadcasts = handoff_broadcasts;
+        broadcasts.extend(self.withdraw_waiting_shares(
             |w| w.thread_id == thread_id && w.turn == turn,
             "The turn ended before the share request was answered.",
-        );
+        ));
         self.cancel_terminal_reads(
             |r| r.thread_id == thread_id && r.turn == turn,
             "The turn ended before the terminal read finished.",

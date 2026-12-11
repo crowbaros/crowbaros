@@ -13,7 +13,7 @@ use super::{HarnessKey, Service};
 use crate::handoff;
 use crate::harness::{ModelCatalog, SessionHistory};
 use crate::log::Log;
-use crate::store::{HandoffKind, NewThread, PendingMoveUpdate, SameSessionTarget, ThreadMeta};
+use crate::store::{HandoffKind, NewThread, ThreadMeta};
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
@@ -266,7 +266,8 @@ impl Service {
         self.turns
             .threads_wanting_drain()
             .any(|tid| {
-                !self.turns.has_working_turn(tid)
+                !self.turns.is_drain_stuck(tid)
+                    && !self.turns.has_working_turn(tid)
                     && !self.turns.has_pending_steer(tid)
                     && !self.turns.has_waiting_subagent_request(tid)
                     && !self.session_change_pending(tid)
@@ -827,8 +828,9 @@ impl Service {
         } else {
             meta.working_turn.is_some() || self.thread_busy(tid)
         };
+        let steer_pending = !self.turns.has_working_turn(tid) && self.turns.has_pending_steer(tid);
         if requested_different_target
-            && (busy || self.recorded().session_at_work(tid) || (!from_queue && self.recorded().has_queued(tid)))
+            && (busy || self.recorded().session_at_work(tid) || (!from_queue && steer_pending))
         {
             return Err(error_outcome(
                 ErrorCode::Working,
@@ -913,8 +915,109 @@ impl Service {
             model: parsed.requested_model,
             effort: parsed.requested_effort,
         };
-        let steer_pending = !self.turns.has_working_turn(tid) && self.turns.has_pending_steer(tid);
         if !from_queue && (self.recorded().has_queued(tid) || steer_pending) {
+            if requested_different_target {
+                if self.any_free_models_stale_for(&instance_id) {
+                    return Err(error_outcome(
+                        ErrorCode::Working,
+                        "Lever is restarting the harness after its settings changed; try again when active turns finish.",
+                    ));
+                }
+                if self.offers_no_model(&instance_id) {
+                    return Err(error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE));
+                }
+                if let Some(model) = parsed.requested_model
+                    && let Err(outcome) = self.check_cached_model(&instance_id, model)
+                {
+                    return Err(outcome);
+                }
+                let desired_model =
+                    if meta.has_pending_move() && meta.session_instance.as_deref() == Some(instance_id.as_str()) {
+                        parsed
+                            .requested_model
+                            .map(str::to_string)
+                            .or_else(|| meta.pending_move.as_ref().and_then(|p| p.model.clone()))
+                            .or_else(|| self.model_for_message(&instance_id, None, None))
+                    } else {
+                        self.model_for_message(&instance_id, parsed.requested_model, None)
+                    };
+                if let Some(effort) = parsed.requested_effort
+                    && let Err(outcome) = self.check_effort(Some(&instance_id), desired_model.as_deref(), effort)
+                {
+                    return Err(outcome);
+                }
+                if !request.images.is_empty()
+                    && let Err(err) = crate::attachments::prepare_send_images(&request.images)
+                {
+                    return Err(error_outcome(ErrorCode::InvalidRequest, &err));
+                }
+                if !request.documents.is_empty()
+                    && let Err(err) = crate::attachments::prepare_send_documents(&request.documents)
+                {
+                    return Err(error_outcome(ErrorCode::InvalidRequest, &err));
+                }
+                if !inst.sensitive_env.is_empty() {
+                    match self.resolve_harness_config(&instance_id) {
+                        Ok(_) => {}
+                        Err(crate::keyring::KeyringError::Locked(msg)) => {
+                            self.request_keyring_probe();
+                            return Err(error_outcome(ErrorCode::Locked, &msg));
+                        }
+                        Err(crate::keyring::KeyringError::Failed(msg)) => {
+                            return Err(error_outcome(ErrorCode::KeyringError, &msg));
+                        }
+                    }
+                }
+                let transition = self.apply_target_instance_transition(
+                    super::catalog::TargetTransition {
+                        thread_id: tid,
+                        meta: &meta,
+                        instance_id: &instance_id,
+                        target_name: &inst.name,
+                        model: desired_model.as_deref(),
+                        requested_mode: parsed.requested_mode,
+                        requested_effort: parsed.requested_effort,
+                        known_modes: None,
+                    },
+                    log,
+                )?;
+                let (updated_meta, pre_broadcast) = match transition {
+                    Some(t) => {
+                        self.update_last_pick(
+                            Some(&instance_id),
+                            t.meta.model.as_deref(),
+                            Some(t.effective_effort.as_deref()),
+                            log,
+                        );
+                        (t.meta, Some(t.broadcast))
+                    }
+                    None => (meta, None),
+                };
+                let mut outcome = self.queue_message(
+                    peer_id,
+                    is_person,
+                    PendingTurnInput {
+                        request,
+                        thread_id: tid,
+                        meta: &updated_meta,
+                        text: parsed.text,
+                        shares: &parsed.shares,
+                        pre_attached: queued_share,
+                        wanted: Wanted {
+                            mode: None,
+                            model: None,
+                            effort: None,
+                        },
+                    },
+                    log,
+                );
+                if let Some(bc) = pre_broadcast {
+                    let mut all = vec![bc];
+                    all.extend(outcome.broadcasts);
+                    outcome.broadcasts = all;
+                }
+                return Err(outcome);
+            }
             return Err(self.queue_message(
                 peer_id,
                 is_person,
@@ -1037,137 +1140,23 @@ impl Service {
         let tid = thread_id.as_str();
 
         let mut pre_turn_broadcasts = Vec::new();
-        if requested_different_target {
-            if meta.has_pending_move() && meta.session_instance.as_deref() == Some(instance_id.as_str()) {
-                let target_model = desired_model;
-                let cand_effort = parsed
-                    .requested_effort
-                    .or_else(|| meta.pending_move.as_ref().and_then(|p| p.effort.as_deref()));
-                let reconciled_effort =
-                    self.reconcile_effort_for_target(tid, &instance_id, target_model.as_deref(), cand_effort, log);
-                let restored_mode = match self.record().cancel_pending_move(
-                    tid,
-                    &inst.name,
-                    target_model.as_deref(),
-                    reconciled_effort.as_deref(),
-                ) {
-                    Ok(m) => m,
-                    Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
-                };
-                pre_turn_broadcasts.push(thread_updated(
-                    tid,
-                    ThreadChange {
-                        instance: Some(instance_id.clone()),
-                        harness_name: Some(inst.name.clone()),
-                        model: target_model,
-                        mode: (restored_mode != meta.mode).then_some(restored_mode),
-                        effort: (reconciled_effort != meta.effort).then_some(reconciled_effort),
-                        pending_move: Some(None),
-                        ..ThreadChange::default()
-                    },
-                ));
-                if let Ok(Some(refreshed)) = self.recorded().meta(tid) {
-                    meta = refreshed;
-                }
-            } else if let Some(from_id) = meta.session_instance.as_deref().filter(|s| *s != instance_id.as_str()) {
-                let target_model = desired_model;
-                let base_mode = meta
-                    .pending_move
-                    .as_ref()
-                    .filter(|p| p.mode_tightened)
-                    .and_then(|p| p.mode.as_deref())
-                    .unwrap_or(&meta.mode);
-                let (new_mode, mode_tightened) = match parsed.requested_mode {
-                    Some(m) => (m.to_string(), false),
-                    None => self.reconcile_mode_for_target(base_mode, &instance_id, None),
-                };
-                let base_effort = parsed
-                    .requested_effort
-                    .or(meta.effort.as_deref())
-                    .or_else(|| meta.pending_move.as_ref().and_then(|p| p.effort.as_deref()));
-                let reconciled_effort =
-                    self.reconcile_effort_for_target(tid, &instance_id, target_model.as_deref(), base_effort, log);
-                let from_cfg = self.instance_config(from_id).cloned();
-                let from_name = self
-                    .resolve_thread_harness_name(Some(from_id), meta.harness_name.as_deref())
-                    .unwrap_or_else(|| from_id.to_string());
-                let update = PendingMoveUpdate {
-                    target_instance: &instance_id,
-                    target_harness_name: &inst.name,
-                    target_model: target_model.as_deref(),
-                    target_mode: &new_mode,
-                    target_effort: reconciled_effort.as_deref(),
-                    mode_tightened,
-                    pre_move_harness_name: Some(from_name.as_str()),
-                    pre_move_kind: from_cfg.as_ref().map(|c| c.kind),
-                    pre_move_accent: from_cfg.as_ref().map(|c| c.accent.as_str()).filter(|s| !s.is_empty()),
-                    pre_move_model: meta.model.as_deref(),
-                    pre_move_mode: Some(meta.mode.as_str()),
-                    pre_move_effort: meta.effort.as_deref(),
-                };
-                if let Err(err) = self.record().set_pending_move_target(tid, &update) {
-                    return Err(error_outcome(ErrorCode::StorageError, &err));
-                }
-                let prev_mode = meta.mode.clone();
-                let prev_effort = meta.effort.clone();
-                if let Ok(Some(refreshed)) = self.recorded().meta(tid) {
-                    meta = refreshed;
-                }
-                let pending_wire = meta.pending_move.as_ref().map(|snap| {
-                    self.pending_move_wire(snap, &instance_id, Some(&inst.name), meta.model.as_deref(), &meta.mode)
-                });
-                pre_turn_broadcasts.push(thread_updated(
-                    tid,
-                    ThreadChange {
-                        instance: Some(instance_id.clone()),
-                        harness_name: Some(inst.name.clone()),
-                        model: meta.model.clone(),
-                        mode: (meta.mode != prev_mode).then(|| meta.mode.clone()),
-                        effort: (meta.effort != prev_effort).then(|| meta.effort.clone()),
-                        pending_move: Some(pending_wire),
-                        ..ThreadChange::default()
-                    },
-                ));
-            } else {
-                let target_model = desired_model;
-                let (new_mode, _) = match parsed.requested_mode {
-                    Some(m) => (m.to_string(), false),
-                    None => self.reconcile_mode_for_target(&meta.mode, &instance_id, None),
-                };
-                let reconciled_effort = self.reconcile_effort_for_target(
-                    tid,
-                    &instance_id,
-                    target_model.as_deref(),
-                    parsed.requested_effort.or(meta.effort.as_deref()),
-                    log,
-                );
-                let same_target = SameSessionTarget {
-                    harness_instance: Some(&instance_id),
-                    harness_name: Some(&inst.name),
-                    model: target_model.as_deref(),
-                    mode: Some(&new_mode),
-                    effort: reconciled_effort.as_deref(),
-                };
-                if let Err(err) = self.record().set_thread_target_same_session(tid, &same_target) {
-                    return Err(error_outcome(ErrorCode::StorageError, &err));
-                }
-                let prev_mode = meta.mode.clone();
-                let prev_effort = meta.effort.clone();
-                if let Ok(Some(refreshed)) = self.recorded().meta(tid) {
-                    meta = refreshed;
-                }
-                pre_turn_broadcasts.push(thread_updated(
-                    tid,
-                    ThreadChange {
-                        instance: Some(instance_id.clone()),
-                        harness_name: Some(inst.name.clone()),
-                        model: meta.model.clone(),
-                        mode: (meta.mode != prev_mode).then(|| meta.mode.clone()),
-                        effort: (meta.effort != prev_effort).then(|| meta.effort.clone()),
-                        ..ThreadChange::default()
-                    },
-                ));
-            }
+        if requested_different_target
+            && let Some(transition) = self.apply_target_instance_transition(
+                super::catalog::TargetTransition {
+                    thread_id: tid,
+                    meta: &meta,
+                    instance_id: &instance_id,
+                    target_name: &inst.name,
+                    model: desired_model.as_deref(),
+                    requested_mode: parsed.requested_mode,
+                    requested_effort: parsed.requested_effort,
+                    known_modes: None,
+                },
+                log,
+            )?
+        {
+            meta = transition.meta;
+            pre_turn_broadcasts.push(transition.broadcast);
         }
 
         let mode_changed = parsed.requested_mode.is_some_and(|m| m != meta.mode);
@@ -1318,6 +1307,13 @@ impl Service {
         }
         if self.offers_no_model(plan.instance_id()) {
             return error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE);
+        }
+        if !plan.new_thread()
+            && parsed.requested_instance.is_some()
+            && let Some(model) = parsed.requested_model
+            && let Err(outcome) = self.check_cached_model(plan.instance_id(), model)
+        {
+            return outcome;
         }
         if let Some(effort) = parsed.requested_effort
             && let Err(outcome) = self.check_effort(Some(plan.instance_id()), plan.desired_model(), effort)
@@ -1554,12 +1550,12 @@ impl Service {
             } else {
                 parsed.requested_model
             };
-            self.update_last_pick(
-                Some(&target.instance_id),
-                pick_model,
-                parsed.requested_effort.map(Some),
-                log,
-            );
+            let pick_effort = if parsed.requested_instance.is_some() {
+                Some(target.desired_effort.as_deref())
+            } else {
+                parsed.requested_effort.map(Some)
+            };
+            self.update_last_pick(Some(&target.instance_id), pick_model, pick_effort, log);
         }
         broadcasts.push(Broadcast {
             thread_id: target.thread_id.clone(),

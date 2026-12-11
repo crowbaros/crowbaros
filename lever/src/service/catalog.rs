@@ -10,7 +10,7 @@ use super::{HarnessKey, Service};
 use crate::factory;
 use crate::harness::{self, EffortOption, EffortSelector, HarnessCommand, ModelCatalog};
 use crate::log::Log;
-use crate::store::{PendingMoveUpdate, SameSessionTarget};
+use crate::store::{PendingMoveUpdate, SameSessionTarget, ThreadMeta};
 use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, InstanceState, Reply as WireReply, STARTING_MODES};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -1356,6 +1356,273 @@ impl Service {
             broadcasts: Vec::new(),
         }
     }
+}
+
+pub(super) struct TargetTransition<'a> {
+    pub(super) thread_id: &'a str,
+    pub(super) meta: &'a ThreadMeta,
+    pub(super) instance_id: &'a str,
+    pub(super) target_name: &'a str,
+    pub(super) model: Option<&'a str>,
+    pub(super) requested_mode: Option<&'a str>,
+    pub(super) requested_effort: Option<&'a str>,
+    pub(super) known_modes: Option<&'a [String]>,
+}
+
+pub(super) struct TargetTransitionOutcome {
+    pub(super) meta: ThreadMeta,
+    pub(super) mode_changed: bool,
+    pub(super) effective_mode: String,
+    pub(super) effective_effort: Option<String>,
+    pub(super) broadcast: Broadcast,
+}
+
+impl Service {
+    pub(super) fn check_cached_model(&self, instance_id: &str, model: &str) -> Result<(), RequestOutcome> {
+        let Some(catalog) = self
+            .catalog
+            .instance(instance_id)
+            .and_then(|c| c.model_catalog.as_ref())
+        else {
+            return Ok(());
+        };
+        if !catalog.supported {
+            return Err(error_outcome(
+                ErrorCode::Unsupported,
+                "This harness does not offer Model selection.",
+            ));
+        }
+        let has_added = self
+            .instance_config(instance_id)
+            .is_some_and(|i| i.models.added.iter().any(|m| m.id == model));
+        if catalog.models.is_empty() && !has_added {
+            return Err(error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE));
+        }
+        if !catalog.models.iter().any(|m| m.id == model) && !has_added {
+            return Err(error_outcome(
+                ErrorCode::InvalidModel,
+                &format!("The harness does not offer Model {model}."),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn apply_target_instance_transition(
+        &mut self,
+        req: TargetTransition<'_>,
+        log: &mut Log,
+    ) -> Result<Option<TargetTransitionOutcome>, RequestOutcome> {
+        let TargetTransition {
+            thread_id,
+            meta,
+            instance_id,
+            target_name,
+            model,
+            requested_mode,
+            requested_effort,
+            known_modes,
+        } = req;
+        let current_target_id = self.resolve_thread_instance(meta);
+        let session_inst = meta.session_instance.as_deref();
+        let was_pending = meta.has_pending_move();
+
+        if was_pending && session_inst == Some(instance_id) {
+            let cand_effort = requested_effort.or_else(|| meta.pending_move.as_ref().and_then(|p| p.effort.as_deref()));
+            let reconciled_effort = self.reconcile_effort_for_target(thread_id, instance_id, model, cand_effort, log);
+            let restored_mode =
+                match self
+                    .record()
+                    .cancel_pending_move(thread_id, target_name, model, reconciled_effort.as_deref())
+                {
+                    Ok(mode) => mode,
+                    Err(err) => {
+                        store_failed(log, &err);
+                        return Err(error_outcome(ErrorCode::StorageError, &err));
+                    }
+                };
+            if reconciled_effort.is_some() {
+                self.catalog.pending_effort_threads.insert(thread_id.to_string());
+            } else {
+                self.catalog.forget_pending_effort(thread_id);
+            }
+            let mode_changed = restored_mode != meta.mode;
+            let effort_changed = reconciled_effort != meta.effort;
+            self.rearm_thread_for_runnable_instance(thread_id);
+            let updated_meta = self
+                .recorded()
+                .meta(thread_id)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| meta.clone());
+            let broadcast = thread_updated(
+                thread_id,
+                ThreadChange {
+                    instance: Some(instance_id.to_string()),
+                    harness_name: Some(target_name.to_string()),
+                    model: model.map(str::to_string),
+                    mode: mode_changed.then(|| restored_mode.clone()),
+                    effort: effort_changed.then(|| reconciled_effort.clone()),
+                    pending_move: Some(None),
+                    ..ThreadChange::default()
+                },
+            );
+            return Ok(Some(TargetTransitionOutcome {
+                meta: updated_meta,
+                mode_changed,
+                effective_mode: restored_mode,
+                effective_effort: reconciled_effort,
+                broadcast,
+            }));
+        }
+
+        if let Some(from_id) = session_inst
+            && from_id != instance_id
+        {
+            let base_mode = meta
+                .pending_move
+                .as_ref()
+                .filter(|p| p.mode_tightened)
+                .and_then(|p| p.mode.as_deref())
+                .unwrap_or(&meta.mode);
+            let (new_mode, mode_tightened) = match requested_mode {
+                Some(m) => (m.to_string(), false),
+                None => self.reconcile_mode_for_target(base_mode, instance_id, known_modes),
+            };
+            let base_effort = if let Some(eff) = requested_effort {
+                Some(eff)
+            } else if current_target_id.as_deref() == Some(instance_id) {
+                meta.effort.as_deref()
+            } else {
+                meta.effort
+                    .as_deref()
+                    .or_else(|| meta.pending_move.as_ref().and_then(|p| p.effort.as_deref()))
+            };
+            let reconciled_effort = self.reconcile_effort_for_target(thread_id, instance_id, model, base_effort, log);
+            let from_cfg = self.instance_config(from_id).cloned();
+            let from_name = self
+                .resolve_thread_harness_name(Some(from_id), meta.harness_name.as_deref())
+                .unwrap_or_else(|| from_id.to_string());
+            let update = PendingMoveUpdate {
+                target_instance: instance_id,
+                target_harness_name: target_name,
+                target_model: model,
+                target_mode: &new_mode,
+                target_effort: reconciled_effort.as_deref(),
+                mode_tightened,
+                pre_move_harness_name: Some(from_name.as_str()),
+                pre_move_kind: from_cfg.as_ref().map(|c| c.kind),
+                pre_move_accent: from_cfg.as_ref().map(|c| c.accent.as_str()).filter(|s| !s.is_empty()),
+                pre_move_model: meta.model.as_deref(),
+                pre_move_mode: Some(meta.mode.as_str()),
+                pre_move_effort: meta.effort.as_deref(),
+            };
+            if let Err(err) = self.record().set_pending_move_target(thread_id, &update) {
+                store_failed(log, &err);
+                return Err(error_outcome(ErrorCode::StorageError, &err));
+            }
+            if reconciled_effort.is_some() {
+                self.catalog.pending_effort_threads.insert(thread_id.to_string());
+            } else {
+                self.catalog.forget_pending_effort(thread_id);
+            }
+            let updated_meta = self
+                .recorded()
+                .meta(thread_id)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| meta.clone());
+            let pending_wire = updated_meta.pending_move.as_ref().map(|snap| {
+                self.pending_move_wire(
+                    snap,
+                    instance_id,
+                    Some(target_name),
+                    updated_meta.model.as_deref(),
+                    &updated_meta.mode,
+                )
+            });
+            let mode_changed = new_mode != meta.mode;
+            let effort_changed = reconciled_effort != meta.effort;
+            self.rearm_thread_for_runnable_instance(thread_id);
+            let broadcast = thread_updated(
+                thread_id,
+                ThreadChange {
+                    instance: Some(instance_id.to_string()),
+                    harness_name: Some(target_name.to_string()),
+                    model: updated_meta.model.clone(),
+                    mode: mode_changed.then(|| new_mode.clone()),
+                    effort: effort_changed.then(|| reconciled_effort.clone()),
+                    pending_move: Some(pending_wire),
+                    ..ThreadChange::default()
+                },
+            );
+            return Ok(Some(TargetTransitionOutcome {
+                meta: updated_meta,
+                mode_changed,
+                effective_mode: new_mode,
+                effective_effort: reconciled_effort,
+                broadcast,
+            }));
+        }
+
+        if session_inst.is_none() && current_target_id.as_deref() != Some(instance_id) {
+            let (new_mode, _) = match requested_mode {
+                Some(m) => (m.to_string(), false),
+                None => self.reconcile_mode_for_target(&meta.mode, instance_id, known_modes),
+            };
+            let reconciled_effort = self.reconcile_effort_for_target(
+                thread_id,
+                instance_id,
+                model,
+                requested_effort.or(meta.effort.as_deref()),
+                log,
+            );
+            let target = SameSessionTarget {
+                harness_instance: Some(instance_id),
+                harness_name: Some(target_name),
+                model,
+                mode: Some(&new_mode),
+                effort: reconciled_effort.as_deref(),
+            };
+            if let Err(err) = self.record().set_thread_target_same_session(thread_id, &target) {
+                store_failed(log, &err);
+                return Err(error_outcome(ErrorCode::StorageError, &err));
+            }
+            if reconciled_effort.is_some() {
+                self.catalog.pending_effort_threads.insert(thread_id.to_string());
+            } else {
+                self.catalog.forget_pending_effort(thread_id);
+            }
+            let updated_meta = self
+                .recorded()
+                .meta(thread_id)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| meta.clone());
+            let mode_changed = new_mode != meta.mode;
+            let effort_changed = reconciled_effort != meta.effort;
+            self.rearm_thread_for_runnable_instance(thread_id);
+            let broadcast = thread_updated(
+                thread_id,
+                ThreadChange {
+                    instance: Some(instance_id.to_string()),
+                    harness_name: Some(target_name.to_string()),
+                    model: updated_meta.model.clone(),
+                    mode: mode_changed.then(|| new_mode.clone()),
+                    effort: effort_changed.then(|| reconciled_effort.clone()),
+                    ..ThreadChange::default()
+                },
+            );
+            return Ok(Some(TargetTransitionOutcome {
+                meta: updated_meta,
+                mode_changed,
+                effective_mode: new_mode,
+                effective_effort: reconciled_effort,
+                broadcast,
+            }));
+        }
+
+        Ok(None)
+    }
 
     pub(super) fn finish_set_model_with_catalog(
         &mut self,
@@ -1405,193 +1672,43 @@ impl Service {
             .as_ref()
             .map_or_else(|| instance_id.to_string(), |c| c.name.clone());
 
-        if was_pending && session_inst == Some(instance_id) {
-            let cand_effort = meta.pending_move.as_ref().and_then(|p| p.effort.as_deref());
-            let reconciled_effort =
-                self.reconcile_effort_for_target(thread_id, instance_id, Some(model), cand_effort, log);
-            let restored_mode = match self.store.cancel_pending_move(
+        match self.apply_target_instance_transition(
+            TargetTransition {
                 thread_id,
-                &target_name,
-                Some(model),
-                reconciled_effort.as_deref(),
-                unix_now(),
-            ) {
-                Ok(mode) => mode,
-                Err(err) => {
-                    store_failed(log, &err);
-                    return error_outcome(ErrorCode::StorageError, &err);
-                }
-            };
-            if reconciled_effort.is_some() {
-                self.catalog.pending_effort_threads.insert(thread_id.to_string());
-            } else {
-                self.catalog.forget_pending_effort(thread_id);
-            }
-            let mode_changed = restored_mode != meta.mode;
-            let effort_changed = reconciled_effort != meta.effort;
-            self.update_last_pick(Some(instance_id), Some(model), Some(reconciled_effort.as_deref()), log);
-            self.rearm_thread_for_runnable_instance(thread_id);
-            return RequestOutcome {
-                reply: Some(
-                    WireReply::ModelSet {
-                        thread: thread_id.to_string(),
-                        model: model.to_string(),
-                        instance: Some(instance_id.to_string()),
-                        harness_name: Some(target_name.clone()),
-                        mode: mode_changed.then(|| restored_mode.clone()),
-                    }
-                    .into(),
-                ),
-                subscribe: None,
-                broadcasts: vec![thread_updated(
-                    thread_id,
-                    ThreadChange {
-                        instance: Some(instance_id.to_string()),
-                        harness_name: Some(target_name),
-                        model: Some(model.to_string()),
-                        mode: mode_changed.then_some(restored_mode),
-                        effort: effort_changed.then_some(reconciled_effort),
-                        pending_move: Some(None),
-                        ..ThreadChange::default()
-                    },
-                )],
-            };
-        }
-
-        if let Some(from_id) = session_inst
-            && from_id != instance_id
-        {
-            let base_mode = meta
-                .pending_move
-                .as_ref()
-                .filter(|p| p.mode_tightened)
-                .and_then(|p| p.mode.as_deref())
-                .unwrap_or(&meta.mode);
-            let (new_mode, mode_tightened) =
-                self.reconcile_mode_for_target(base_mode, instance_id, Some(&catalog.modes));
-            let base_effort = if current_target_id.as_deref() == Some(instance_id) {
-                meta.effort.as_deref()
-            } else {
-                meta.effort
-                    .as_deref()
-                    .or_else(|| meta.pending_move.as_ref().and_then(|p| p.effort.as_deref()))
-            };
-            let reconciled_effort =
-                self.reconcile_effort_for_target(thread_id, instance_id, Some(model), base_effort, log);
-            let from_cfg = self.instance_config(from_id);
-            let from_name = self
-                .resolve_thread_harness_name(Some(from_id), meta.harness_name.as_deref())
-                .unwrap_or_else(|| from_id.to_string());
-            let update = PendingMoveUpdate {
-                target_instance: instance_id,
-                target_harness_name: &target_name,
-                target_model: Some(model),
-                target_mode: &new_mode,
-                target_effort: reconciled_effort.as_deref(),
-                mode_tightened,
-                pre_move_harness_name: Some(from_name.as_str()),
-                pre_move_kind: from_cfg.map(|c| c.kind),
-                pre_move_accent: from_cfg.map(|c| c.accent.as_str()).filter(|s| !s.is_empty()),
-                pre_move_model: meta.model.as_deref(),
-                pre_move_mode: Some(meta.mode.as_str()),
-                pre_move_effort: meta.effort.as_deref(),
-            };
-            if let Err(err) = self.store.set_pending_move_target(thread_id, &update, unix_now()) {
-                store_failed(log, &err);
-                return error_outcome(ErrorCode::StorageError, &err);
-            }
-            if reconciled_effort.is_some() {
-                self.catalog.pending_effort_threads.insert(thread_id.to_string());
-            } else {
-                self.catalog.forget_pending_effort(thread_id);
-            }
-            let pending_wire = self.recorded().meta(thread_id).ok().flatten().and_then(|m| {
-                m.pending_move
-                    .as_ref()
-                    .map(|snap| self.pending_move_wire(snap, instance_id, Some(&target_name), Some(model), &new_mode))
-            });
-            let mode_changed = new_mode != meta.mode;
-            let effort_changed = reconciled_effort != meta.effort;
-            self.update_last_pick(Some(instance_id), Some(model), Some(reconciled_effort.as_deref()), log);
-            self.rearm_thread_for_runnable_instance(thread_id);
-            return RequestOutcome {
-                reply: Some(
-                    WireReply::ModelSet {
-                        thread: thread_id.to_string(),
-                        model: model.to_string(),
-                        instance: Some(instance_id.to_string()),
-                        harness_name: Some(target_name.clone()),
-                        mode: mode_changed.then(|| new_mode.clone()),
-                    }
-                    .into(),
-                ),
-                subscribe: None,
-                broadcasts: vec![thread_updated(
-                    thread_id,
-                    ThreadChange {
-                        instance: Some(instance_id.to_string()),
-                        harness_name: Some(target_name),
-                        model: Some(model.to_string()),
-                        mode: mode_changed.then_some(new_mode),
-                        effort: effort_changed.then_some(reconciled_effort),
-                        pending_move: Some(pending_wire),
-                        ..ThreadChange::default()
-                    },
-                )],
-            };
-        }
-
-        if session_inst.is_none() && current_target_id.as_deref() != Some(instance_id) {
-            let (new_mode, _) = self.reconcile_mode_for_target(&meta.mode, instance_id, Some(&catalog.modes));
-            let reconciled_effort =
-                self.reconcile_effort_for_target(thread_id, instance_id, Some(model), meta.effort.as_deref(), log);
-            let target = SameSessionTarget {
-                harness_instance: Some(instance_id),
-                harness_name: Some(&target_name),
+                meta: &meta,
+                instance_id,
+                target_name: &target_name,
                 model: Some(model),
-                mode: Some(&new_mode),
-                effort: reconciled_effort.as_deref(),
-            };
-            if let Err(err) = self
-                .store
-                .set_thread_target_same_session(thread_id, &target, unix_now())
-            {
-                store_failed(log, &err);
-                return error_outcome(ErrorCode::StorageError, &err);
+                requested_mode: None,
+                requested_effort: None,
+                known_modes: Some(&catalog.modes),
+            },
+            log,
+        ) {
+            Ok(Some(outcome)) => {
+                self.update_last_pick(
+                    Some(instance_id),
+                    Some(model),
+                    Some(outcome.effective_effort.as_deref()),
+                    log,
+                );
+                return RequestOutcome {
+                    reply: Some(
+                        WireReply::ModelSet {
+                            thread: thread_id.to_string(),
+                            model: model.to_string(),
+                            instance: Some(instance_id.to_string()),
+                            harness_name: Some(target_name),
+                            mode: outcome.mode_changed.then_some(outcome.effective_mode),
+                        }
+                        .into(),
+                    ),
+                    subscribe: None,
+                    broadcasts: vec![outcome.broadcast],
+                };
             }
-            if reconciled_effort.is_some() {
-                self.catalog.pending_effort_threads.insert(thread_id.to_string());
-            } else {
-                self.catalog.forget_pending_effort(thread_id);
-            }
-            let mode_changed = new_mode != meta.mode;
-            let effort_changed = reconciled_effort != meta.effort;
-            self.update_last_pick(Some(instance_id), Some(model), Some(reconciled_effort.as_deref()), log);
-            self.rearm_thread_for_runnable_instance(thread_id);
-            return RequestOutcome {
-                reply: Some(
-                    WireReply::ModelSet {
-                        thread: thread_id.to_string(),
-                        model: model.to_string(),
-                        instance: Some(instance_id.to_string()),
-                        harness_name: Some(target_name.clone()),
-                        mode: mode_changed.then(|| new_mode.clone()),
-                    }
-                    .into(),
-                ),
-                subscribe: None,
-                broadcasts: vec![thread_updated(
-                    thread_id,
-                    ThreadChange {
-                        instance: Some(instance_id.to_string()),
-                        harness_name: Some(target_name),
-                        model: Some(model.to_string()),
-                        mode: mode_changed.then_some(new_mode),
-                        effort: effort_changed.then_some(reconciled_effort),
-                        ..ThreadChange::default()
-                    },
-                )],
-            };
+            Ok(None) => {}
+            Err(outcome) => return outcome,
         }
 
         let (changes, saved) = self.save_model(thread_id, model);

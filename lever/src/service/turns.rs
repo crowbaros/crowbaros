@@ -212,6 +212,7 @@ impl Wanted<'_> {
 pub(super) struct DeleteTarget {
     pub(super) instance_id: String,
     pub(super) session_id: String,
+    pub(super) continuation_key: Option<String>,
     pub(super) retired: bool,
 }
 
@@ -605,6 +606,10 @@ impl TurnTracker {
 
     pub(super) fn clear_drain_stuck(&mut self, thread_id: &str) -> bool {
         self.drain_stuck.remove(thread_id)
+    }
+
+    pub(super) fn is_drain_stuck(&self, thread_id: &str) -> bool {
+        self.drain_stuck.contains(thread_id)
     }
 
     /// Notes that a thread has had a subagent in the harness now running.
@@ -1091,6 +1096,40 @@ impl Service {
             } else {
                 (TurnState::Interrupted, TurnEnd::Interrupted)
             };
+            if active.stop_asked.is_none()
+                && let Some(mc) = active.move_commit
+            {
+                let crash_msg = "The harness stopped unexpectedly.";
+                if !mc.committed {
+                    let failed_move = NewThreadMove {
+                        turn_number: active.turn,
+                        from_instance: &mc.from_instance,
+                        from_harness_name: &mc.from_harness_name,
+                        from_kind: mc.from_kind,
+                        from_accent: mc.from_accent.as_deref(),
+                        from_model: mc.from_model.as_deref(),
+                        to_instance: &mc.to_instance,
+                        to_harness_name: &mc.to_harness_name,
+                        to_kind: mc.to_kind,
+                        to_accent: mc.to_accent.as_deref(),
+                        to_model: mc.to_model.as_deref(),
+                        mode_changed_to: mc.mode_changed_to.as_deref(),
+                        continued_session: false,
+                        failed: true,
+                        error: Some(crash_msg),
+                    };
+                    match self.record().upsert_thread_move(tid, &failed_move) {
+                        Ok(rec) => broadcasts.push(thread_moved(tid, rec.to_wire())),
+                        Err(err) => store_failed(log, &err),
+                    }
+                } else if active.handoff_pending {
+                    match self.record().mark_thread_move_failed(tid, active.turn, crash_msg) {
+                        Ok(Some(rec)) => broadcasts.push(thread_moved(tid, rec.to_wire())),
+                        Ok(None) => {}
+                        Err(err) => store_failed(log, &err),
+                    }
+                }
+            }
             broadcasts.extend(self.end_turn(tid, active.turn, state, None, log));
             broadcasts.push(Broadcast {
                 thread_id: tid.to_string(),
@@ -1249,9 +1288,17 @@ impl Service {
             | TurnDispatch::WaitingForModel
             | TurnDispatch::WaitingForSubagentAnswer => {
                 let waiting_for_model = matches!(active.dispatch, TurnDispatch::WaitingForModel);
+                let stop_uncommitted_move = matches!(
+                    active.dispatch,
+                    TurnDispatch::WaitingForInit | TurnDispatch::WaitingForSession
+                ) && active.move_commit.as_ref().is_some_and(|mc| !mc.committed);
                 let desired_model = active.desired_model.clone().unwrap_or_default();
                 let turn = active.turn;
                 self.turns.take_working_turn(thread_id);
+                if stop_uncommitted_move {
+                    let key = HarnessKey::Thread(thread_id.to_string());
+                    self.stop_harness_slot(&key, "stopped while starting a cross-harness move", log);
+                }
                 if waiting_for_model {
                     // Keep the thread locked via pending_set_models until the in-flight set_config_option RPC settles.
                     let instance_id = self

@@ -13241,3 +13241,49 @@ fn in_process_document_fallback_and_unqueue_cleans_disk() {
     assert_eq!(std::fs::read_dir(&att_dir).unwrap().count(), 1);
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn stuck_queued_message_does_not_spin_poll_timeout_at_zero() {
+    let dir = TempDir::new();
+    let mut caps = full_capabilities();
+    caps.supports_steering = false;
+    let (mut svc, handle, mut log, _) = build_service(&dir, caps, None);
+
+    let out = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "first" }), &mut log);
+    let tid = out.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-stuck-q", "ask-first");
+
+    let queued = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({ "op": "send", "thread": tid, "text": "queued behind" }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(queued["reply"], "queued", "{queued}");
+
+    let _ = svc.handle_request(2, false, false, &json!({ "op": "models" }), &mut log);
+    handle.push_events([
+        HarnessEvent::Initialized,
+        HarnessEvent::ModelsProbed(Ok(ModelCatalog {
+            supported: true,
+            models: Vec::new(),
+            default_model: None,
+            modes: Vec::new(),
+        })),
+    ]);
+    svc.on_harness_readable(&mut log);
+
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+    svc.on_wake(&mut log);
+
+    assert_ne!(
+        svc.poll_timeout_ms(),
+        0,
+        "a refused queued send must mark drain_stuck and not spin poll_timeout_ms at 0"
+    );
+    svc.shutdown(&mut log).unwrap();
+}

@@ -374,6 +374,7 @@ impl AgentController {
             AgentIntent::HoverMenuRow(at) => {
                 if self.slash_menu.highlight != at {
                     self.slash_menu.highlight = at;
+                    self.slash_menu.navigated = true;
                     effects.push(AgentEffect::NotifyDrawer);
                 }
             }
@@ -382,6 +383,7 @@ impl AgentController {
                     let rows = menu.items.len() as isize;
                     if rows > 0 {
                         self.slash_menu.highlight = (self.slash_menu.highlight as isize + by).rem_euclid(rows) as usize;
+                        self.slash_menu.navigated = true;
                         effects.push(AgentEffect::NotifyDrawer);
                     }
                 }

@@ -266,10 +266,25 @@ impl Store {
     /// each harness to delete those transcripts. Excludes any session currently
     /// owned by a live thread in the same instance or `continuation_key`.
     pub fn retired_sessions_for_thread(&self, thread_id: &str) -> Result<Vec<(String, String)>, String> {
+        Ok(self
+            .retired_sessions_with_keys_for_thread(thread_id)?
+            .into_iter()
+            .map(|(inst, sid, _)| (inst, sid))
+            .collect())
+    }
+
+    /// Returns `(harness_instance, harness_session_id, continuation_key)` tuples
+    /// previously retired by `thread_id` across all prior instances, excluding
+    /// any session currently owned by a live thread in the same instance or
+    /// `continuation_key`.
+    pub fn retired_sessions_with_keys_for_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<(String, String, Option<String>)>, String> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT i.harness_instance, i.harness_session_id \
+                "SELECT i.harness_instance, i.harness_session_id, i.continuation_key \
                  FROM ignored_sessions i \
                  WHERE i.thread_id = ?1 AND i.harness_session_id <> '' \
                    AND NOT EXISTS ( \
@@ -291,7 +306,11 @@ impl Store {
             .map_err(|e| format!("could not prepare retired sessions query: {e}"))?;
         let rows = stmt
             .query_map(params![thread_id, OPENCODE_INSTANCE_ID], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
             })
             .map_err(|e| format!("could not query retired sessions: {e}"))?;
         rows.collect::<Result<_, _>>()
@@ -839,6 +858,42 @@ impl Store {
             )
             .optional()
             .map_err(|e| format!("could not read failed thread move: {e}"))
+    }
+
+    /// Clears `failed` and `error` on the most recent failed move row for
+    /// `thread_id` (used once a retried turn successfully delivers the move's
+    /// `<thread-history>` handoff), returning the updated record if any.
+    pub fn clear_failed_thread_move(&self, thread_id: &str) -> Result<Option<ThreadMoveRecord>, String> {
+        let turn_number: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT turn_number FROM thread_moves WHERE thread_id = ?1 AND failed = 1 \
+                 ORDER BY turn_number DESC LIMIT 1",
+                params![thread_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("could not query failed thread move: {e}"))?;
+        let Some(turn_number) = turn_number else {
+            return Ok(None);
+        };
+        self.conn
+            .execute(
+                "UPDATE thread_moves SET failed = 0, error = NULL WHERE thread_id = ?1 AND turn_number = ?2",
+                params![thread_id, turn_number],
+            )
+            .map_err(|e| format!("could not clear failed thread move: {e}"))?;
+        self.conn
+            .query_row(
+                "SELECT id, turn_number, from_instance, from_harness_name, from_kind, from_accent, from_model, \
+                        to_instance, to_harness_name, to_kind, to_accent, to_model, mode_changed_to, \
+                        continued_session, failed, error, created_at \
+                 FROM thread_moves WHERE thread_id = ?1 AND turn_number = ?2",
+                params![thread_id, turn_number],
+                row_to_thread_move,
+            )
+            .optional()
+            .map_err(|e| format!("could not read cleared thread move: {e}"))
     }
 
     /// Returns all recorded moves for `thread_id` in turn order.

@@ -108,14 +108,15 @@ impl Service {
             );
         }
         let mut sessions: VecDeque<DeleteTarget> = VecDeque::new();
-        match self.recorded().retired_sessions(thread) {
+        match self.recorded().retired_sessions_with_keys(thread) {
             Ok(retired) => {
-                for (inst_id, sid) in retired {
+                for (inst_id, sid, ck) in retired {
                     let owned_by_other = self.session_owned_by_other(&inst_id, thread, &sid);
                     if !owned_by_other && !sessions.iter().any(|t| t.instance_id == inst_id && t.session_id == sid) {
                         sessions.push_back(DeleteTarget {
                             instance_id: inst_id,
                             session_id: sid,
+                            continuation_key: ck,
                             retired: true,
                         });
                     }
@@ -135,9 +136,11 @@ impl Service {
                     .iter()
                     .any(|t| t.instance_id == session_inst && t.session_id == session)
             {
+                let active_ck = self.effective_session_continuation_key(&meta);
                 sessions.push_back(DeleteTarget {
                     instance_id: session_inst,
                     session_id: session.to_string(),
+                    continuation_key: active_ck,
                     retired: false,
                 });
             }
@@ -293,19 +296,15 @@ impl Service {
         }
     }
 
-    pub(super) fn finish_delete(
-        &mut self,
-        thread: &str,
-        result: Result<(), String>,
-        warning: Option<&str>,
-        log: &mut Log,
-    ) -> Effects {
+    pub(super) fn finish_delete(&mut self, thread: &str, result: Result<(), String>, log: &mut Log) -> Effects {
         let Some(i) = self.turns.pending_delete_position(thread) else {
             return Effects::default();
         };
-        if result.is_ok() && warning.is_none() {
+        if result.is_ok() {
             if let Some(deleted) = self.turns.pending_delete_at_mut(i).in_flight.take() {
-                let ck = self.continuation_key_for_instance(&deleted.instance_id);
+                let ck = deleted
+                    .continuation_key
+                    .or_else(|| self.continuation_key_for_instance(&deleted.instance_id));
                 if let Err(err) = self.record().session_deleted_for_instance(
                     thread,
                     &deleted.instance_id,
@@ -327,13 +326,12 @@ impl Service {
             }
             return self.advance_pending_delete(thread, log);
         }
-        if result.is_err()
-            && self
-                .turns
-                .pending_delete_at(i)
-                .in_flight
-                .as_ref()
-                .is_some_and(|t| t.retired)
+        if self
+            .turns
+            .pending_delete_at(i)
+            .in_flight
+            .as_ref()
+            .is_some_and(|t| t.retired)
         {
             let _ = self.turns.pending_delete_at_mut(i).in_flight.take();
             let _ = log.write(Event::Error, "could not delete a retired harness session");
@@ -345,9 +343,8 @@ impl Service {
             return self.advance_pending_delete(thread, log);
         }
         let pending = self.turns.remove_pending_delete(i);
-        let combined_warning = warning.or(pending.warning.as_deref());
         let outcome = match result {
-            Ok(()) => self.delete_record(thread, combined_warning, log),
+            Ok(()) => self.delete_record(thread, pending.warning.as_deref(), log),
             Err(e) => error_outcome(ErrorCode::HarnessError, &e),
         };
         self.refresh_idle_timers();
@@ -390,10 +387,9 @@ impl Service {
                         .collect(),
                 };
             };
-            if self.session_owned_by_other(&target.instance_id, thread, &target.session_id) {
-                continue;
-            }
-            if self.resolve_runnable_instance(&target.instance_id, true, None).is_err() {
+            let Some(dispatch_instance) =
+                self.runnable_instance_for_continuation_key(&target.instance_id, target.continuation_key.as_deref())
+            else {
                 let msg = if target.retired {
                     "An earlier harness instance is off or removed; its session copy may remain."
                 } else {
@@ -404,14 +400,17 @@ impl Service {
                     pending.warning = Some(msg.to_string());
                 }
                 continue;
+            };
+            if self.session_owned_by_other(&dispatch_instance, thread, &target.session_id) {
+                continue;
             }
             let thread_key = HarnessKey::Thread(thread.to_string());
-            let harness_key = if self.harnesses.instance_of(&thread_key) == Some(target.instance_id.as_str()) {
+            let harness_key = if self.harnesses.instance_of(&thread_key) == Some(dispatch_instance.as_str()) {
                 thread_key
             } else {
-                HarnessKey::Probe(target.instance_id.clone())
+                HarnessKey::Probe(dispatch_instance.clone())
             };
-            if let Err(err) = self.ensure_harness(harness_key.clone(), &target.instance_id, log) {
+            if let Err(err) = self.ensure_harness(harness_key.clone(), &dispatch_instance, log) {
                 if target.retired {
                     let _ = log.write(Event::Error, "could not start harness to delete a retired session");
                     let pending = self.turns.pending_delete_at_mut(i);

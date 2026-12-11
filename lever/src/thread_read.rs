@@ -787,7 +787,7 @@ fn fit_single_turn_in_cap(
         }
     }
 
-    let final_view = best_view.unwrap_or_else(|| {
+    let mut final_view = best_view.unwrap_or_else(|| {
         build_turn_view(
             turn,
             req.view,
@@ -799,8 +799,30 @@ fn fit_single_turn_in_cap(
         )
     });
     response.turns.clear();
-    response.turns.push(final_view);
+    response.turns.push(final_view.clone());
     apply_cursors(response, all_turns, &emitted, req);
+    if serialized_len(response)? > max_bytes {
+        if final_view.error.is_some() {
+            final_view.error = None;
+            final_view.text_truncated = true;
+        }
+        final_view.steered.clear();
+        if let Some(acts) = final_view.acts.as_mut() {
+            acts.clear();
+        }
+        if let Some(reqs) = final_view.requests.as_mut() {
+            reqs.clear();
+        }
+        if let Some(subs) = final_view.subagents.as_mut() {
+            subs.clear();
+        }
+        if let Some(notes) = final_view.notes.as_mut() {
+            notes.clear();
+        }
+        response.turns.clear();
+        response.turns.push(final_view);
+        apply_cursors(response, all_turns, &emitted, req);
+    }
     Ok(())
 }
 
@@ -913,11 +935,17 @@ fn build_turn_view(
                         view_act
                     })
                     .collect();
+                let sub_error = sub.error.as_deref().map(|err| {
+                    let clean = crate::fulcrum::strip_share_fences(err);
+                    let (sliced, t) = slice_chars(&clean, text_offset, max_chars);
+                    truncated |= t;
+                    sliced
+                });
                 SubagentView {
                     id: sub.id.clone(),
                     title: crate::fulcrum::strip_share_fences(&sub.title),
                     state: sub.state.clone(),
-                    error: sub.error.as_deref().map(crate::fulcrum::strip_share_fences),
+                    error: sub_error,
                     messages,
                     acts: sub_acts,
                 }
@@ -943,6 +971,12 @@ fn build_turn_view(
         (None, None, None, None)
     };
 
+    let error = turn.error.as_deref().map(|err| {
+        let clean = crate::fulcrum::strip_share_fences(err);
+        let (sliced, t) = slice_chars(&clean, text_offset, max_chars);
+        truncated |= t;
+        sliced
+    });
     let next_text_offset = truncated.then(|| text_offset.saturating_add(max_chars));
 
     TurnView {
@@ -952,7 +986,7 @@ fn build_turn_view(
         mode: turn.mode.clone(),
         started: turn.started,
         ended: turn.ended,
-        error: turn.error.as_deref().map(crate::fulcrum::strip_share_fences),
+        error,
         message,
         steered,
         images: summarize_images(&turn.images),
@@ -1403,6 +1437,39 @@ mod tests {
         let parsed2: Value = serde_json::from_str(&raw2).unwrap();
         let next_offset2 = parsed2["next_text_offset"].as_u64().unwrap() as usize;
         assert!(next_offset2 > next_offset, "second page must advance offset");
+    }
+
+    #[test]
+    fn read_thread_caps_oversized_turn_error_within_byte_limit() {
+        let ts = TempStore::new("huge-error");
+        let turn = ts
+            .store
+            .begin_turn_with_attachments(
+                "t-err",
+                Some(NewThread {
+                    title: "Error thread",
+                    cwd: "/home/person",
+                    harness_instance: Some("opencode"),
+                    harness_name: Some("OpenCode"),
+                    mode: "ask-first",
+                }),
+                "Run build",
+                Some("ask-first"),
+                TurnAttachments::default(),
+                100,
+            )
+            .unwrap();
+        let huge_error = "E".repeat(70_000);
+        ts.store
+            .finish_turn("t-err", turn, &TurnState::Failed, Some(&huge_error), 101)
+            .unwrap();
+
+        let cap = 2_048;
+        let raw = read_thread_with_cap(&ts.store, "t-err", &json!({ "turn": 1 }), cap).unwrap();
+        assert!(raw.len() <= cap, "serialized bytes {} exceeded cap {cap}", raw.len());
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["turns"].as_array().unwrap().len(), 1);
+        assert_eq!(parsed["turns"][0]["text_truncated"], true);
     }
 
     #[test]
