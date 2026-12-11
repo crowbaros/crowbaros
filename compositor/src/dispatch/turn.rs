@@ -87,6 +87,7 @@ impl State {
         self.agent_input_reconcile_owners();
         self.reconcile_capture_state();
         self.reconcile_trees();
+        self.pointer_follows_scene();
         self.tell_shell_of_changes();
         self.tell_agent_of_changes();
         self.run_due_draws();
@@ -97,6 +98,7 @@ impl State {
             self.agent_input_reconcile_owners();
             self.reconcile_capture_state();
             self.reconcile_trees();
+            self.pointer_follows_scene();
             self.tell_shell_of_changes();
             self.tell_agent_of_changes();
         }

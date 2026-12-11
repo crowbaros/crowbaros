@@ -472,3 +472,35 @@ fn screenshot_layer_stays_on_its_prepared_fractionally_scaled_output() {
         .unwrap();
     assert_eq!(overlay.size, (720, 480));
 }
+
+#[test]
+fn a_layer_that_maps_under_a_still_pointer_gets_the_pointer_and_its_click() {
+    const BTN_LEFT: u32 = 0x110;
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    shell.listen_to_pointer().unwrap();
+    compositor.pointer(600, 20);
+    assert!(shell.take_pointer_events().unwrap().is_empty());
+
+    shell.open_layer(bar("test-card"), 0xff20_4060).unwrap();
+    let names = |client: &mut Client| -> Vec<&'static str> {
+        client
+            .take_pointer_events()
+            .unwrap()
+            .into_iter()
+            .map(|event| event.name)
+            .collect()
+    };
+    assert_eq!(
+        names(&mut shell),
+        ["enter"],
+        "the new layer was not told the pointer is on it"
+    );
+
+    compositor.with(|state| state.pointer_button(BTN_LEFT, true, 1));
+    assert_eq!(
+        names(&mut shell),
+        ["button"],
+        "the click missed the layer under the pointer"
+    );
+}

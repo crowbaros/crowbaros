@@ -107,6 +107,18 @@ impl State {
         self.update_pointer_focus(time);
     }
 
+    /// Gives the pointer to what is under it when that changed with no
+    /// motion: a surface mapped, unmapped, moved or was restacked there.
+    pub(crate) fn pointer_follows_scene(&mut self) {
+        if self.ask_takes_pointer() || self.dragging() || self.grab.is_some() || self.seat.has_buttons_held() {
+            return;
+        }
+        let (x, y) = self.pointer_at();
+        if self.surface_under(x, y) != self.seat.pointer_focus() {
+            self.refresh_pointer_focus();
+        }
+    }
+
     /// Applies updated keyboard/pointer input settings live to all clients.
     pub(crate) fn apply_input_config(&mut self, next: InputConfig) -> Result<(), String> {
         let current = self.seat.input_config();
