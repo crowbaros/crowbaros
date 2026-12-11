@@ -169,6 +169,13 @@ impl State {
             crate::log::debug!("xdg-foreign: surface {child} would be its own ancestor; parent not set");
             return Ok(());
         }
+        if !self.xdg_surface(parent).is_some_and(|xdg| xdg.mapped) {
+            if let Some(xdg) = self.find_xdg_mut(child) {
+                xdg.toplevel.parent = None;
+            }
+            self.foreign.parent_changed(child);
+            return Ok(());
+        }
         let Some(xdg) = self.find_xdg_mut(child) else {
             return Ok(());
         };

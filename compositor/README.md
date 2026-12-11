@@ -74,9 +74,14 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   desktop (`com.crowbaros.LeverSettings` opens centred on that output instead
   of staggered). A dialog, a window with a parent, opens on its parent's
   workspace, centred over its parent, inside the usable area, and stays
-  above it: raising a window raises its dialogs with it. A dialog takes the
-  keyboard only if its parent has it. When a parent unmaps, its dialogs take
-  its own parent, or none, and it does not get them back when it maps again.
+  above it: raising a window raises its dialogs with it, and raising a
+  dialog raises the windows it belongs to beneath it. Moving a dialog or its
+  parent to another workspace moves them together, except that a window of
+  the shell's stays unless it is the one moved, and into an Agent's
+  workspace only what belongs to its thread goes, with the pickers over
+  it. A dialog takes the keyboard only if its parent has it. A parent that
+  is not mapped is no parent. When a parent unmaps, its dialogs take its
+  own parent, or none, and it does not get them back when it maps again.
 - **xdg-foreign**, version 1 of `zxdg_exporter_v2` and `zxdg_importer_v2`:
   one client exports a window and is sent a handle of 128 random bits.
   Another imports the handle and makes the window its dialog's parent, as a

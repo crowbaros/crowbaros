@@ -592,8 +592,48 @@ impl State {
         }
     }
 
-    /// Puts a window on top of the others, and its dialogs above it.
+    /// Puts a window on top of the others, and its dialogs above it. A
+    /// dialog brings the windows it belongs to up beneath it, so no other
+    /// window sits between them.
     pub(crate) fn raise(&mut self, surface: SurfaceId) {
+        let lineage: Vec<SurfaceId> = self
+            .lineage(surface)
+            .filter(|at| self.windows.iter().any(|window| window.surface == *at))
+            .collect();
+        let Some(&root) = lineage.last() else {
+            return;
+        };
+        self.raise_one(root);
+        if lineage.len() < 2 {
+            return;
+        }
+        let Some(at) = self.windows.iter().position(|window| window.surface == root) else {
+            return;
+        };
+        let rank: std::collections::HashMap<SurfaceId, usize> = lineage
+            .iter()
+            .enumerate()
+            .map(|(from_surface, member)| (*member, lineage.len() - from_surface))
+            .collect();
+        let depth = |state: &Self, window: SurfaceId| {
+            state
+                .lineage(window)
+                .find_map(|ancestor| rank.get(&ancestor).copied())
+                .unwrap_or(0)
+        };
+        let before: Vec<SurfaceId> = self.windows[at..].iter().map(|window| window.surface).collect();
+        let keys: Vec<usize> = before.iter().map(|window| depth(self, *window)).collect();
+        let mut keyed: Vec<_> = keys.into_iter().zip(self.windows.drain(at..)).collect();
+        keyed.sort_by_key(|(key, _)| *key);
+        self.windows.extend(keyed.into_iter().map(|(_, window)| window));
+        if self.windows[at..].iter().map(|window| window.surface).ne(before) {
+            for output in self.outputs_showing(surface) {
+                self.queue_redraw(output);
+            }
+        }
+    }
+
+    fn raise_one(&mut self, surface: SurfaceId) {
         let Some(index) = self.window_stack().iter().position(|window| window.surface == surface) else {
             return;
         };

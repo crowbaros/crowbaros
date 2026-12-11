@@ -38,14 +38,17 @@ impl State {
     }
 
     /// Moves a window to another workspace: one of the nine, or its
-    /// thread's Agent's workspace. The workspace showing stays. A window
-    /// that crosses between an Agent's workspace and the person's keeps its
-    /// place and size, kept inside where it lands, and a window in a mode
-    /// fills its mode there.
+    /// thread's Agent's workspace. The windows it belongs to and its dialogs
+    /// go with it, except the shell's, and into an Agent's workspace only
+    /// those that belong to its thread. The workspace showing stays. A
+    /// window that crosses between an Agent's workspace and the person's
+    /// keeps its place and size, kept inside where it lands, and a window in
+    /// a mode fills its mode there.
     pub(crate) fn move_to_workspace(&mut self, surface: SurfaceId, workspace: u32) {
         let agent = crate::agent_workspaces::is_agent_workspace(workspace);
+        let thread = self.window_thread(surface).map(str::to_string);
         if agent {
-            let Some(thread) = self.window_thread(surface) else {
+            let Some(thread) = thread.as_deref() else {
                 return;
             };
             if self.agent_workspace_of(thread) != Some(workspace) {
@@ -54,11 +57,59 @@ impl State {
         } else if !(1..=WORKSPACES).contains(&workspace) {
             return;
         }
+        let mut moved = false;
+        for member in self.moving_with(surface, workspace) {
+            moved |= self.move_one_to_workspace(member, workspace, agent);
+        }
+        if moved {
+            self.workspace_changed();
+        }
+    }
+
+    /// The windows that go with a window moved to a workspace: itself, and
+    /// those of its family that may go there.
+    pub(crate) fn moving_with(&self, surface: SurfaceId, workspace: u32) -> Vec<SurfaceId> {
+        let agent = crate::agent_workspaces::is_agent_workspace(workspace);
+        let thread = self.window_thread(surface);
+        self.window_family(surface)
+            .into_iter()
+            .filter(|member| {
+                *member == surface
+                    || (!self.is_shell_window(*member) && (!agent || self.belongs_to_thread(*member, thread)))
+            })
+            .collect()
+    }
+
+    fn is_shell_window(&self, surface: SurfaceId) -> bool {
+        self.is_agent_window(surface)
+            || self
+                .surface(surface)
+                .and_then(|surface| self.client(surface.client))
+                .is_some_and(|client| client.identity.is_shell())
+    }
+
+    /// Whether a window is the thread's own, or a dialog of no thread whose
+    /// nearest window of a thread is the thread's, as a portal's picker is.
+    fn belongs_to_thread(&self, surface: SurfaceId, thread: Option<&str>) -> bool {
+        match self.window_thread(surface) {
+            Some(own) => Some(own) == thread,
+            None => {
+                thread.is_some()
+                    && self
+                        .lineage(surface)
+                        .skip(1)
+                        .find_map(|ancestor| self.window_thread(ancestor))
+                        == thread
+            }
+        }
+    }
+
+    fn move_one_to_workspace(&mut self, surface: SurfaceId, workspace: u32, agent: bool) -> bool {
         let Some(window) = self.window_mut(surface) else {
-            return;
+            return false;
         };
         if window.workspace == workspace {
-            return;
+            return false;
         }
         let left = window.workspace;
         window.workspace = workspace;
@@ -69,7 +120,7 @@ impl State {
         if crate::agent_workspaces::is_agent_workspace(left) {
             self.forget_agent_workspace_if_empty(left);
         }
-        self.workspace_changed();
+        true
     }
 
     /// After what shows changed: the person's keyboard leaves a hidden window,

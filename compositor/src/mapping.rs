@@ -5,9 +5,11 @@
 //! on, inside the room the shell's layers leave, offset a little from the
 //! last. It opens above and takes the keyboard, as on any desktop. A dialog,
 //! a window with a parent, opens on its parent's workspace, centred over its
-//! parent, and stays above it: raising a window raises its dialogs with it.
-//! A parent that unmaps passes its dialogs to its own parent. The parent may be
-//! another client's window, named through xdg-foreign (`xdg_foreign.rs`).
+//! parent, and stays above it: raising a window raises its dialogs with it,
+//! and raising a dialog raises the windows it belongs to beneath it. A
+//! parent that is not mapped is no parent. A parent that unmaps passes its
+//! dialogs to its own parent. The parent may be another client's window,
+//! named through xdg-foreign (`xdg_foreign.rs`).
 //! A dialog takes the keyboard only if its parent has it. A window of the
 //! person's that maps while they type, soon after a thread said it was
 //! starting an app, opens beneath the window their keys go to and does not
@@ -124,8 +126,6 @@ impl State {
                 attention: false,
                 thread,
             });
-            // A parent that maps again goes back under its dialogs' feet.
-            self.lift_children(surface);
             if let Some(rect) = self.toplevel_mode_rect(surface, mode)
                 && let Some(window) = self.window_mut(surface)
             {
@@ -316,11 +316,15 @@ impl State {
 
     /// A toplevel unmapped: its children are managed as though its own
     /// parent, or none, were theirs, as xdg-shell has it. Mapping it again
-    /// does not bring them back, and no import holds their parent now.
+    /// does not bring them back. A parent that crossed between clients
+    /// through an import is still held by that import: the child's own, or
+    /// else the one that held the unmapped window's parent. A child that
+    /// would cross two imports to reach its new parent is left with none.
     fn pass_children_up(&mut self, surface: SurfaceId) {
         let Some(grandparent) = self.xdg_surface(surface).map(|xdg| xdg.toplevel.parent) else {
             return;
         };
+        let holders = self.foreign.given.get(&surface).cloned();
         let children: Vec<SurfaceId> = self
             .xdg
             .iter()
@@ -331,7 +335,21 @@ impl State {
             if let Some(xdg) = self.find_xdg_mut(child) {
                 xdg.toplevel.parent = grandparent;
             }
-            self.foreign.parent_changed(child);
+            let own = self.foreign.given.contains_key(&child);
+            match &holders {
+                _ if grandparent.is_none() => self.foreign.parent_changed(child),
+                Some(_) if own => {
+                    if let Some(xdg) = self.find_xdg_mut(child) {
+                        xdg.toplevel.parent = None;
+                    }
+                    self.foreign.parent_changed(child);
+                }
+                _ if own => {}
+                Some(holders) => {
+                    self.foreign.given.insert(child, holders.clone());
+                }
+                None => self.foreign.parent_changed(child),
+            }
         }
     }
 }

@@ -1150,3 +1150,40 @@ fn a_threads_focus_on_its_own_window_takes_the_person_there_unless_they_type() {
     assert_eq!(actions.focus_window(&page).unwrap().name(), "typing");
     assert!(snapshot(&mut control).contains(r#""visiting":null"#));
 }
+
+/// Another client's picker over a thread's window goes with that window to
+/// the person's workspace and back to its Agent's workspace.
+#[test]
+fn another_clients_dialog_goes_back_with_the_threads_window_it_belongs_to() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let (mut agents, window) = open_threads_window_and_toplevel(&mut harness, "t-agent", "Page");
+    let (_export, handle) = super::xdg_foreign::export(&mut agents, &window);
+    let mut person = compositor.app();
+    let imported = super::xdg_foreign::import(&mut person, &handle);
+    let _dialog = super::xdg_foreign::open_dialog(&mut person, imported, "Picker", (200, 150));
+    let page = id_of(&snapshot(&mut control), "Page");
+
+    assert_eq!(
+        reply(
+            &mut control,
+            &format!(r#"{{"op":"move_window","id":"{page}","workspace":1}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let moved = snapshot(&mut control);
+    assert!(entry(&moved, "Page").contains(r#""workspace":1"#), "{moved}");
+    assert!(entry(&moved, "Picker").contains(r#""workspace":1"#), "{moved}");
+
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"return_window","id":"{page}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    let back = snapshot(&mut control);
+    assert!(entry(&back, "Page").contains(r#""workspace":0"#), "{back}");
+    assert!(
+        entry(&back, "Picker").contains(r#""workspace":0"#),
+        "the picker was left behind: {back}"
+    );
+}
