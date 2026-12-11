@@ -129,6 +129,35 @@ pub fn remove_stale_socket(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Why [`lock_exclusive`] did not take its lock.
+#[derive(Debug)]
+pub enum LockError {
+    /// Another open file holds the lock.
+    Held,
+    /// Opening or locking the file failed.
+    Io(io::Error),
+}
+
+/// Opens `path` (mode `0600`, created if missing) and takes an exclusive
+/// `flock(2)` on it without waiting. The kernel releases it when the returned
+/// file is closed or the process dies.
+pub fn lock_exclusive(path: &Path) -> Result<std::fs::File, LockError> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+        .map_err(LockError::Io)?;
+    match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(file),
+        Err(rustix::io::Errno::WOULDBLOCK) => Err(LockError::Held),
+        Err(e) => Err(LockError::Io(e.into())),
+    }
+}
+
 /// Generates `bytes` of random data formatted as lowercase hex, for Lever's
 /// own thread IDs.
 pub fn random_hex(bytes: usize) -> String {
