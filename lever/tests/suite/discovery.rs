@@ -1558,6 +1558,20 @@ fn a_session_that_could_not_be_written_waits_through_a_failed_listing() {
     assert_eq!(lever.wait().code(), Some(0));
 }
 
+fn waits_between(at: &[u64]) -> Vec<u64> {
+    const DAY_MS: u64 = 24 * 3600 * 1000;
+    at.windows(2).map(|w| (w[1] + DAY_MS - w[0]) % DAY_MS).collect()
+}
+
+fn assert_waits_grow(at: &[u64]) {
+    let waits = waits_between(at);
+    assert!(waits.len() >= 2, "too few retries to compare their waits: {waits:?}");
+    assert!(
+        waits.windows(2).all(|w| w[1] * 2 >= w[0] * 3),
+        "waits between retries did not grow: {waits:?}"
+    );
+}
+
 fn storage_errors_at(lever: &RunningLever) -> Vec<u64> {
     lever
         .log_text()
@@ -1590,6 +1604,7 @@ fn a_listed_session_whose_thread_cannot_be_updated_is_listed_again_later_each_ti
         )
         .unwrap();
     let before = count_lines(&starts);
+    let errors_before = storage_errors_at(&lever).len();
     write_sessions_file(
         &dir.0.join("harness-store").join("sessions.json"),
         &json!([{
@@ -1603,6 +1618,7 @@ fn a_listed_session_whose_thread_cannot_be_updated_is_listed_again_later_each_ti
     std::thread::sleep(Duration::from_millis(6500));
     let tried = count_lines(&starts) - before;
     assert!((2..=4).contains(&tried), "listed {tried} times in 6.5 s");
+    assert_waits_grow(&storage_errors_at(&lever)[errors_before..]);
 
     let mut watcher = handshake(&lever.surface);
     watcher.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -1658,16 +1674,12 @@ fn discovery_that_cannot_read_levers_database_tries_again_later_each_time() {
     let failed_at = storage_errors_at(&lever);
     let failed_at = &failed_at[before..];
     assert!(
-        (2..=4).contains(&failed_at.len()),
+        (3..=4).contains(&failed_at.len()),
         "read {} times in 6.5 s: {}",
         failed_at.len(),
         lever.log_text()
     );
-    let waits: Vec<u64> = failed_at.windows(2).map(|w| w[1] - w[0]).collect();
-    assert!(
-        waits.windows(2).all(|w| w[1] * 2 >= w[0] * 3),
-        "waits between reads did not grow: {waits:?}"
-    );
+    assert_waits_grow(failed_at);
 
     rusqlite::Connection::open(&db_path)
         .unwrap()
@@ -1729,12 +1741,7 @@ fn a_running_harness_whose_listing_cannot_be_read_against_levers_database_lists_
     std::thread::sleep(Duration::from_millis(6500));
     let tried = count_lines(&listings) - before;
     assert!((2..=4).contains(&tried), "listed {tried} times in 6.5 s");
-    let failed_at = storage_errors_at(&lever);
-    let waits: Vec<u64> = failed_at[errors_before..].windows(2).map(|w| w[1] - w[0]).collect();
-    assert!(
-        waits.windows(2).all(|w| w[1] * 2 >= w[0] * 3),
-        "waits between listings did not grow: {waits:?}"
-    );
+    assert_waits_grow(&storage_errors_at(&lever)[errors_before..]);
 
     rusqlite::Connection::open(&db_path)
         .unwrap()
@@ -1791,6 +1798,11 @@ fn discovery_that_could_not_read_levers_database_waits_through_a_failed_listing(
     while storage_errors_at(&lever).len() < before + 2 && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
+    assert!(
+        storage_errors_at(&lever).len() >= before + 2,
+        "Lever did not fail to read its database twice: {}",
+        lever.log_text()
+    );
     assert_eq!(
         count_lines(&starts),
         0,
