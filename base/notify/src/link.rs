@@ -202,9 +202,12 @@ fn run(path: &Path, waiting: &Receiver<ToShell>, connected: &AtomicBool, open: &
                 retry = FIRST_RETRY;
                 connected.store(true, Ordering::Release);
                 serve(stream, waiting, on_closed);
-                connected.store(false, Ordering::Release);
+                {
+                    let mut open = open.lock().unwrap_or_else(PoisonError::into_inner);
+                    connected.store(false, Ordering::Release);
+                    open.clear();
+                }
                 drop_waiting(waiting, on_closed);
-                open.lock().unwrap_or_else(PoisonError::into_inner).clear();
                 log::info!("NOTIFY shell connected=false");
             }
             Err(error) => {
@@ -533,6 +536,7 @@ mod tests {
     fn a_close_that_cannot_go_may_be_asked_again() {
         let (link, waiting, _) = full_link();
         link.send(ToShell::Close { id: 1 });
+        assert!(link.open.lock().unwrap().contains(1));
         assert_eq!(waiting.try_recv().unwrap(), show(1));
         link.send(ToShell::Close { id: 1 });
         assert_eq!(waiting.try_recv().unwrap(), ToShell::Close { id: 1 });

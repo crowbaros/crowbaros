@@ -15,8 +15,8 @@ It then stays.
 - `CloseNotification` asks the shell to take the card down. A close for a
   card the service passed on and has not heard go always reaches the shell,
   once. Any other close may go 4 at once and then one a second, for all apps
-  together, so closes never crowd out the notifications the flood bounds let
-  through.
+  together. An app's closes are then bounded by the notifications the flood
+  bounds let it send.
 - `GetCapabilities` says `body`, and nothing more: no markup, no links, no
   icons, no actions.
 - `GetServerInformation` says `CrowbarOS`, `CrowbarOS`, its version, and
