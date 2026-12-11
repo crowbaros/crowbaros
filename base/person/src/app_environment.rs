@@ -39,10 +39,10 @@ pub const ACCESSIBILITY_ENVIRONMENT: [(&str, &str); 2] = [
 /// The desktop's names in `XDG_CURRENT_DESKTOP`, most particular first.
 ///
 /// `CrowbarOS` comes first, so the portal reads `crowbaros-portals.conf`.
-/// `GNOME` follows because Chromium, and every Electron app, picks its
-/// password store from a desktop it knows: with `GNOME` it keeps its key in
-/// the person's keyring through libsecret, and with `CrowbarOS` alone it
-/// keeps secrets in plain text.
+/// `GNOME` follows because Electron picks its password store from the first
+/// desktop it knows: with `GNOME` it keeps its key in the person's keyring
+/// through libsecret, and with `CrowbarOS` alone it uses its basic store,
+/// which reports encryption unavailable.
 pub const DESKTOP_NAMES: &str = "CrowbarOS:GNOME";
 
 /// The session bus's socket, in the person's runtime directory.
@@ -183,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn an_electron_app_that_names_no_password_store_finds_the_keyring() {
+    fn apps_are_told_a_desktop_electron_knows_after_crowbaros() {
         let env = environment(&person(Path::new("/home/alex")));
         let names: Vec<&str> = env["XDG_CURRENT_DESKTOP"].split(':').collect();
         assert_eq!(names, ["CrowbarOS", "GNOME"]);

@@ -2732,8 +2732,9 @@ class PortalChecks(unittest.TestCase):
         self.assertEqual(self.ini(f'{name}.service'), {'D-BUS Service': {
             'Name': name, 'Exec': '/usr/local/bin/crowbar-portal'}})
         self.assertIn('crowbar-portal', image.PROGRAMS)
-        self.assertIn(f'DESKTOP_NAMES: &str = "{boot_checks.DESKTOP_NAMES}"',
-                      (rootfs.ROOT / 'base/person/src/app_environment.rs').read_text())
+        environment = (rootfs.ROOT / 'base/person/src/app_environment.rs').read_text()
+        self.assertIn(f'DESKTOP_NAMES: &str = "{boot_checks.DESKTOP_NAMES}"', environment)
+        self.assertIn('("XDG_CURRENT_DESKTOP", DESKTOP_NAMES', environment)
 class KeyringChecks(unittest.TestCase):
     """The person's keyring, which the unlock helper unlocks."""
 

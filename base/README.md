@@ -558,13 +558,13 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   the two passwords ever differ, the desktop still unlocks, and the helper
   logs that the keyring stayed locked.
 - Apps are told the desktop is `CrowbarOS:GNOME` in `XDG_CURRENT_DESKTOP`.
-  Chromium, and every Electron app, picks its password store by the first
-  desktop it knows there, and knows `GNOME` but not `CrowbarOS`. So an app
-  that names no store with `--password-store` keeps its key in the person's
-  keyring through `libsecret`, as one that names `gnome-libsecret` does,
-  rather than its secrets in plain text. The shell matches an entry's
-  `OnlyShowIn` and `NotShowIn` against `CrowbarOS` alone, so it does not list
-  an entry shown only in GNOME.
+  Electron picks its password store by the first desktop it knows there, and
+  knows `GNOME` but not `CrowbarOS`. So an Electron app that names no store
+  with `--password-store` keeps its key in the person's keyring through
+  `libsecret`, as one that names `gnome-libsecret` does, rather than in its
+  basic store, which reports encryption unavailable. The shell and `crowbar
+  apps` match an entry's `OnlyShowIn` and `NotShowIn` against `CrowbarOS`
+  alone, with `crowbar-actions`, and do not read the list.
 
 Apps reach the compositor at one ordinary Wayland socket, in a directory only
 the compositor and the person's group may enter, and the compositor takes only

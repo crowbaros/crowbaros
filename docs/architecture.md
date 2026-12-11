@@ -785,15 +785,16 @@ record.
   is made in each place, and [a test](#bases-tests) fails until they agree.
 - **Apps are told the desktop is GNOME as well.** `XDG_CURRENT_DESKTOP` is
   `CrowbarOS:GNOME`, set in `crowbar_person::app_environment`. `CrowbarOS`
-  comes first, so the portal reads CrowbarOS's own backends file, and the
-  shell matches an entry's `OnlyShowIn` and `NotShowIn` against it alone.
-  `GNOME` follows because Chromium and Electron choose a password store only
-  for a desktop they know, and with `GNOME` choose the person's keyring; with
-  `CrowbarOS` alone they keep secrets in plain text. The cost: any library
-  that reads the list takes the desktop for GNOME. Qt picks its GNOME theme,
-  GLib shows an entry shown only in GNOME where it lists apps, as GTK's app
-  chooser does, and a program may look for a GNOME service, such as its
-  session manager, that CrowbarOS does not run.
+  comes first, so the portal reads CrowbarOS's own backends file. `GNOME`
+  follows because Electron chooses its password store by the first desktop
+  it knows, and for `GNOME` chooses the person's keyring; with `CrowbarOS`
+  alone it chooses its basic store, which reports encryption unavailable.
+  The cost: any library that reads the list takes the desktop for GNOME. Qt
+  picks its GNOME theme; GLib, where a program lists apps with it, shows an
+  entry with `OnlyShowIn=GNOME` and hides one with `NotShowIn=GNOME`, while
+  `crowbar-actions`, which the shell and `crowbar apps` list apps with,
+  matches those keys against `CrowbarOS` alone; and a program may look for a
+  GNOME service, such as its session manager, that CrowbarOS does not run.
 - **No pull request waits on a drawn desktop.** CI boots Base on `main` alone, and the lab's checks
   run when the person asks. The cost: a change that breaks what the desktop
   draws can merge, and is found after.
