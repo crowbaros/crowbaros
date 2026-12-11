@@ -200,7 +200,9 @@ mod tests {
             let text = format!(
                 r#"{{"schema_version":1,"theme":"{theme}","wallpaper":"signal-feather","studio":false,"reduced_motion":true}}"#
             );
-            std::fs::write(self.dir.join("crowbaros/appearance.json"), text).unwrap();
+            let saving = self.dir.join("crowbaros/appearance.json.saving");
+            std::fs::write(&saving, text).unwrap();
+            std::fs::rename(saving, self.dir.join("crowbaros/appearance.json")).unwrap();
         }
     }
 
