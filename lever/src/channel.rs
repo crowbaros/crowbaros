@@ -784,9 +784,12 @@ mod tests {
             why: wire::ClosedWhy::FellBehind,
             threads: Vec::new(),
         });
+        assert!(!peer.part(&closed));
+        assert!(!peer.is_parting());
+        drop(peer);
         assert!(
-            !peer.part(&closed),
-            "a first frame that states no version breaks the protocol"
+            frames::read_frame::<Value>(&mut client, SURFACE_MAX_FRAME).is_err(),
+            "a peer that broke the protocol reads no closed frame"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
