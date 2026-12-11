@@ -1,7 +1,7 @@
 //! Later-wait specs, schedule grid math, RFC 3339 timestamps, and event state.
 
 use super::super::waits::EventMatcher;
-use super::super::wire::{Broadcast, store_failed, unix_now};
+use super::super::wire::{Broadcast, WAITS_SUBSCRIPTION, store_failed, unix_now};
 use crate::log::Log;
 use crate::store::{Store, WaitRecord};
 use crate::sys::{self, PidFd};
@@ -35,9 +35,6 @@ pub(super) const START_RETRY: Duration = Duration::from_secs(5);
 /// How often Lever tries again to watch a wait's files when it could not.
 /// A wait whose folder went is tried again at once, then this often.
 pub(super) const FILES_RETRY: Duration = Duration::from_secs(5);
-
-/// The subscription a `waits` op with `watch` puts a peer under. No thread has it.
-pub(super) const WAITS_SUBSCRIPTION: &str = "*waits";
 
 /// What a held wait is held for.
 pub(super) const HELD_FOR_STOP: &str = "stop";

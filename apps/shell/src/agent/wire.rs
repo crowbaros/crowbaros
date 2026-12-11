@@ -387,7 +387,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             wait,
         }),
         WireEvent::ThreadMoved { thread, moved } => Some(AgentEvent::ThreadMoved { thread, moved }),
-        WireEvent::Unknown => None,
+        WireEvent::Closed { .. } | WireEvent::Unknown => None,
     }
 }
 

@@ -159,6 +159,14 @@ crowbar-agent status                   # Lever's status, what works, and what wa
 - **A client that goes away stops nothing.** When its terminal closes or its
   SSH connection drops, the turn goes on in Lever. `--list` shows it as
   `(working)`, `--resume ID` picks it up, and `--stop ID` or Ctrl-C stops it.
+- **A client that falls behind is let go, and the turn goes on.** Lever does
+  not hold the Agent back for a terminal that stops reading, as one paused
+  with Ctrl-S or Ctrl-Z during a long answer does. Once more than 4 MiB of
+  events wait for it, over and above the longest one, Lever sends the client
+  a last frame and closes the connection (`lever/README.md`, the `closed`
+  event). The client then says
+  that the thread goes on working, with the `--resume ID` that picks it up,
+  and exits with status 75.
 - **`status`, `harnesses`, `default-start`, `models`, `efforts`, `commands`,
   `free-models`, `default-mode`, and `login` are commands only as the first
   word.** A request that starts with one goes in quotes with the rest of
@@ -169,6 +177,7 @@ crowbar-agent status                   # Lever's status, what works, and what wa
 | 0 | The turn was answered, or the command was carried out |
 | 1 | The Agent gave no answer, the turn was interrupted, no harness is available, Lever refused the request, or Lever is not reachable |
 | 2 | The command line asks for nothing the client does |
+| 75 | Lever let the client go for falling behind, and the turn goes on: `--resume ID` picks it up |
 | 130 | Ctrl-C stopped the turn or left while waiting on Lever |
 
 ## Finding Lever

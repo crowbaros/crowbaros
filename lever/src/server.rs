@@ -17,7 +17,7 @@ use crate::store::Store;
 use crate::sys::{self, SignalPipe};
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::Event as WireEvent;
-use crowbar_protocol::lever::SubagentState;
+use crowbar_protocol::lever::{ClosedWhy, SubagentState};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
 use std::os::fd::AsRawFd;
@@ -79,11 +79,29 @@ fn accept_pending(
     next_peer_id: &mut u64,
     log: &mut Log,
 ) {
-    let mut open = peers.iter().filter(|peer| peer.is_on(channel)).count();
+    let mut open = peers
+        .iter()
+        .filter(|peer| peer.is_on(channel) && !peer.gave_way())
+        .count();
     for _ in 0..MAX_ACCEPTS {
         match listener.accept() {
             Ok((stream, _)) => match sys::peer_uid(&stream) {
                 Ok(uid) if uid == channel.uid => {
+                    if open >= MAX_PEERS
+                        && let Some(parting) = peers
+                            .iter_mut()
+                            .find(|peer| peer.is_on(channel) && peer.is_parting() && !peer.gave_way())
+                    {
+                        parting.give_way();
+                        open -= 1;
+                        let _ = log.write(
+                            Event::Connection,
+                            &format!(
+                                "closed a {} that had not read why it was closed, to make room",
+                                channel.peer
+                            ),
+                        );
+                    }
                     if open >= MAX_PEERS {
                         let _ = log.write(
                             Event::Connection,
@@ -227,6 +245,21 @@ fn deliver_broadcasts(broadcasts: &[Broadcast], peers: &mut [Peer], keep: &[bool
             peer.lose();
         }
     }
+}
+
+/// The last frame to a peer Lever closes for falling behind: it names the
+/// threads the peer watched, which go on working.
+fn closed_for_falling_behind(peer: &Peer) -> EventFrame {
+    let mut threads: Vec<String> = peer
+        .subscriptions()
+        .filter(|subscription| service::names_a_thread(subscription))
+        .map(str::to_string)
+        .collect();
+    threads.sort();
+    EventFrame::from(WireEvent::Closed {
+        why: ClosedWhy::FellBehind,
+        threads,
+    })
 }
 
 fn write_marker(marker: &Path, pid: u32) -> Result<(), String> {
@@ -883,10 +916,11 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             if revents & libc::POLLHUP != 0 && !peer.wants_read() {
                 alive = false;
             }
-            if !alive {
+            if !alive && !peer.is_parting() {
                 broadcasts.extend(peer.finish_requests(&mut service, log));
                 service.on_peer_gone(peer.id());
                 peer.on_gone(log);
+                alive = peer.part(&closed_for_falling_behind(peer));
             }
             keep[idx] = alive;
             let extra_replies = service.take_reply_frames();
@@ -916,6 +950,67 @@ mod tests {
     use super::*;
     use crowbar_protocol::lever::{TurnOrigin, WaitMessage};
     use serde_json::{Value, json};
+
+    #[test]
+    fn a_peer_still_to_read_why_it_was_closed_makes_room_for_a_new_connection() {
+        use std::os::unix::fs::MetadataExt;
+        use std::os::unix::net::UnixStream;
+
+        let base = Path::new("/tmp").join(format!("lever-parting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let mut log = Log::open(base.join("lever.log")).unwrap();
+        let channel = Channel {
+            peer: "person",
+            whose: "person",
+            uid: std::fs::metadata(&base).unwrap().uid(),
+            is_person: true,
+            is_tool: false,
+        };
+        let listener = UnixListener::bind(base.join("person")).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut clients = Vec::new();
+        let mut peers: Vec<Peer> = (0..MAX_PEERS as u64)
+            .map(|id| {
+                let (server, client) = UnixStream::pair().unwrap();
+                server.set_nonblocking(true).unwrap();
+                clients.push(client);
+                Peer::new(id, server, channel)
+            })
+            .collect();
+        let mut next_peer_id = MAX_PEERS as u64;
+
+        clients.push(UnixStream::connect(base.join("person")).unwrap());
+        accept_pending(&listener, channel, &mut peers, &mut next_peer_id, &mut log);
+        assert_eq!(peers.len(), MAX_PEERS, "no peer is parting, so the new one is refused");
+
+        let event = EventFrame::from(WireEvent::Text {
+            thread: "t-1".to_string(),
+            turn: 1,
+            text: "y".repeat(1024 * 1024),
+        });
+        let parting = &mut peers[0];
+        while parting.keeps_up(&mut log) {
+            parting.queue_event(&event);
+            assert!(parting.on_writable());
+        }
+        assert!(parting.part(&closed_for_falling_behind(parting)));
+
+        clients.push(UnixStream::connect(base.join("person")).unwrap());
+        accept_pending(&listener, channel, &mut peers, &mut next_peer_id, &mut log);
+        assert_eq!(peers.len(), MAX_PEERS + 1, "the new peer is taken");
+        assert!(peers[0].gave_way(), "the parting peer made room for it");
+        assert!(peers[1..].iter().all(|peer| !peer.gave_way()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_closed_frame_names_threads_and_no_other_subscription() {
+        for other in [service::THREAD_LIST_SUBSCRIPTION, "*activity", "*waits"] {
+            assert!(!service::names_a_thread(other), "{other}");
+        }
+        assert!(service::names_a_thread("t-01a2b3c4d5e6"));
+    }
 
     #[test]
     fn the_thread_list_goes_out_again_after_the_events_that_change_it_and_says_when_work_finished() {

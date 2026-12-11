@@ -78,6 +78,15 @@ macro_rules! wire_word {
 }
 
 wire_word! {
+    /// Why Lever closed a connection whose peer did nothing wrong: the `why`
+    /// of a `closed` event.
+    ClosedWhy {
+        /// The peer let more events wait than Lever keeps for it.
+        FellBehind => "fell-behind",
+    }
+}
+
+wire_word! {
     /// Why Lever refused a request: the `code` of an `error` or
     /// `thread-refused` reply.
     ErrorCode {

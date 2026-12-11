@@ -602,6 +602,32 @@ pub(crate) fn text_of(events: &[Value]) -> String {
         .collect()
 }
 
+/// A turn whose answer is longer than Lever keeps for a peer that does not
+/// read: eight pieces of a mebibyte each.
+pub(crate) fn long_answer_turn(message: &str) -> Value {
+    let piece = json!({ "kind": "text", "text": "x".repeat(1024 * 1024) });
+    json!({ "match": message, "steps": vec![piece; 8] })
+}
+
+/// Has a second peer on `socket` watch `thread` and read nothing while
+/// `peer` sends `message` to it and reads the turn to its end, then gives
+/// every frame the second peer reads, to the end of its connection.
+pub(crate) fn watch_without_reading(socket: &Path, peer: &mut UnixStream, thread: &str, message: &str) -> Vec<Value> {
+    let mut watcher = handshake(socket);
+    assert_eq!(resume(&mut watcher, thread)["reply"], "resumed");
+    let (_, turn) = send(peer, Some(thread), message);
+    let ended = turn_events(peer, thread, turn);
+    assert_eq!(ended.last().unwrap()["event"], "done");
+    let mut frames = Vec::new();
+    loop {
+        match read_frame(&mut watcher) {
+            Ok(frame) => frames.push(frame),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return frames,
+            Err(error) => panic!("the watcher's connection ended with {error}"),
+        }
+    }
+}
+
 pub(crate) fn resume(peer: &mut UnixStream, thread: &str) -> Value {
     write_frame(peer, &json!({ "op": "resume", "thread": thread })).unwrap();
     read_until(peer, |frame| frame.get("reply").is_some())

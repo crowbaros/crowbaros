@@ -14,7 +14,7 @@ use super::thread::{
     RequestWire, ResumedWire, SendDocument, SendImage, SteerWire, SubagentEventWire, ThreadMoveWire, ThreadSummary,
     WaitWire,
 };
-use super::words::{ErrorCode, TurnOrigin};
+use super::words::{ClosedWhy, ErrorCode, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -669,6 +669,14 @@ pub enum Event {
         wait: WaitWire,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
+    },
+    /// The last frame on a connection Lever closes though its peer did
+    /// nothing wrong. `threads` are the threads it watched, which go on
+    /// working; `resume` reads what it missed.
+    Closed {
+        why: ClosedWhy,
+        #[serde(default)]
+        threads: Vec<String>,
     },
     /// Any unrecognized future broadcast event tag, skipped cleanly by clients.
     #[serde(other)]
