@@ -626,6 +626,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(text.count('base-packages-'), 3)
 
     def run_prune(self, caches, env):
+        env = dict(env)
         with tempfile.TemporaryDirectory() as temporary:
             bin_dir = Path(temporary) / 'bin'
             bin_dir.mkdir()
@@ -639,7 +640,13 @@ class Changes(unittest.TestCase):
                 'here = sys.argv[0].rsplit("/bin/", 1)[0]\n'
                 'args = sys.argv[1:]\n'
                 'if args[:1] == ["api"]:\n'
-                '    print(open(here + "/tip").read())\n'
+                '    assert args[1] == "repos/o/r/git/ref/heads/main", args\n'
+                '    tip = open(here + "/tip").read()\n'
+                '    if not tip:\n'
+                '        sys.exit(1)\n'
+                '    sys.stdout.write(subprocess.run(["jq", "-r", args[args.index("--jq") + 1]],\n'
+                '                     input=json.dumps({"object": {"sha": tip}}), capture_output=True, text=True,\n'
+                '                     check=True).stdout)\n'
                 '    sys.exit(0)\n'
                 'if args[:2] == ["cache", "delete"]:\n'
                 '    open(here + "/deleted", "a").write(args[2] + "\\n")\n'
@@ -656,7 +663,8 @@ class Changes(unittest.TestCase):
             fake.chmod(0o755)
             ran = subprocess.run(['bash', '-eo', 'pipefail', '-c', step_script("Delete main's builds that newer ones replace")],
                                  capture_output=True, text=True,
-                                 env={'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'GITHUB_SHA': 'abc', **env})
+                                 env={'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'GITHUB_SHA': 'abc',
+                                      'GH_REPO': 'o/r', **env})
             deleted = sorted(int(line) for line in (Path(temporary) / 'deleted').read_text().split())
         return ran, deleted
 
@@ -678,8 +686,9 @@ class Changes(unittest.TestCase):
         for unusable in ({'ROOT_KEY': '', 'PACKAGES_KEY': ''},
                          {'ROOT_KEY': 'base-root-', 'PACKAGES_KEY': 'base-root-ddd-2026-W50'},
                          {'ROOT_KEY': 'base-root-fff-2026-W50', 'PACKAGES_KEY': 'base-packages-2026-W50-zzz'},
-                         {**keys, 'TIP': 'newer'}):
-            ran, deleted = self.run_prune(caches, dict(unusable))
+                         {**keys, 'TIP': 'newer'},
+                         {**keys, 'TIP': ''}):
+            ran, deleted = self.run_prune(caches, unusable)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertEqual(deleted, [], unusable)
         text = WORKFLOW.read_text()
@@ -687,8 +696,11 @@ class Changes(unittest.TestCase):
         self.assertIn('      packages-key: ${{ steps.packages.outputs.cache-primary-key }}\n', text)
         self.assertIn('          ROOT_KEY: ${{ needs.boot.outputs.root-key }}\n', text)
         self.assertIn('          PACKAGES_KEY: ${{ needs.boot.outputs.packages-key }}\n', text)
+        self.assertIn('      actions: write\n      contents: read\n', text)
 
         builds = [{'id': 10 + n, 'key': f'base-build-x-{n}', 'created_at': str(n)} for n in range(5)]
+        ran, deleted = self.run_prune(caches[:2] + builds, {**keys, 'TIP': 'newer'})
+        self.assertEqual(deleted, [10, 11, 12], 'a run that is no longer the tip still prunes old builds')
         ran, deleted = self.run_prune(caches[:2] + builds, keys)
         self.assertNotEqual(ran.returncode, 0, 'more than three builds left fails the step')
         self.assertIn(2, deleted, 'the Void caches are pruned before the build count fails the step')
