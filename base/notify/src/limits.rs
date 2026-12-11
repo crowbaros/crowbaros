@@ -20,15 +20,16 @@ const MAX_APPS: usize = 64;
 /// milliseconds and loses nothing to rounding.
 const TOKEN: u64 = 1000;
 
+/// Tokens that fill with time, up to a burst.
 #[derive(Clone, Copy, Debug)]
-struct Bucket {
+pub(crate) struct Bucket {
     /// Thousandths of a token.
     held: u64,
     at: Instant,
 }
 
 impl Bucket {
-    fn full(burst: u64, now: Instant) -> Self {
+    pub(crate) fn full(burst: u64, now: Instant) -> Self {
         Self {
             held: burst * TOKEN,
             at: now,
@@ -37,7 +38,7 @@ impl Bucket {
 
     /// Adds what the whole milliseconds since it last filled bring: at
     /// `per_second` tokens a second, `per_second` thousandths a millisecond.
-    fn fill(&mut self, burst: u64, per_second: u64, now: Instant) {
+    pub(crate) fn fill(&mut self, burst: u64, per_second: u64, now: Instant) {
         let ms = now
             .saturating_duration_since(self.at)
             .as_millis()
@@ -46,7 +47,11 @@ impl Bucket {
         self.at += Duration::from_millis(ms);
     }
 
-    fn take(&mut self) -> bool {
+    pub(crate) fn ready(&self) -> bool {
+        self.held >= TOKEN
+    }
+
+    pub(crate) fn take(&mut self) -> bool {
         if self.held < TOKEN {
             return false;
         }

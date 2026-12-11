@@ -3,16 +3,20 @@
 //! version 1, and sends each notification as a frame. The shell answers when
 //! a card goes away. When the shell is not there, the service tries again,
 //! from 200 ms up to every 5 s, and what apps send meanwhile is dropped: there
-//! is no history.
+//! is no history. A close for a card the service passed on and has not heard
+//! go always reaches the shell, once; any other close goes only while a small
+//! bucket of its own has tokens.
 
+use crate::limits::Bucket;
 use crowbar_ipc::frames::{FramedStream, VERSION_1};
 use crowbar_protocol::notifications::{CloseReason, MAX_FRAME, ToService, ToShell};
+use std::collections::VecDeque;
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The most notifications waiting to be written to the shell.
@@ -22,16 +26,77 @@ const DEADLINE: Duration = Duration::from_secs(2);
 /// The first and the longest pause between tries to reach the shell.
 const FIRST_RETRY: Duration = Duration::from_millis(200);
 const LAST_RETRY: Duration = Duration::from_secs(5);
+/// The most cards kept as open. The shell shows a few and says when each
+/// goes, so any beyond these are cards whose end was not heard.
+const MAX_OPEN: usize = 64;
+/// Closes for cards not known to be open may go this many at once, and then
+/// one a second, for all apps together.
+const STRAY_BURST: u64 = 4;
+const STRAY_PER_SECOND: u64 = 1;
 
 /// Called when a notification goes away: the shell said so, or it never
 /// reached the shell.
 pub(crate) type OnClosed = Arc<dyn Fn(u32, CloseReason) + Send + Sync>;
+
+/// The cards passed to the shell that have not gone, oldest last shown
+/// first. A close for one of these always goes; any other close takes a
+/// token from a small bucket of its own. Closes then never outnumber the
+/// notifications the flood limits let through by more than that bucket.
+#[derive(Debug)]
+struct Open {
+    ids: VecDeque<u32>,
+    strays: Bucket,
+}
+
+impl Open {
+    fn new(now: Instant) -> Self {
+        Self {
+            ids: VecDeque::new(),
+            strays: Bucket::full(STRAY_BURST, now),
+        }
+    }
+
+    fn shown(&mut self, id: u32) {
+        self.take(id);
+        if self.ids.len() >= MAX_OPEN {
+            self.ids.pop_front();
+        }
+        self.ids.push_back(id);
+    }
+
+    fn contains(&self, id: u32) -> bool {
+        self.ids.contains(&id)
+    }
+
+    fn clear(&mut self) {
+        self.ids.clear();
+    }
+
+    /// Whether `id` was open. It is not any more.
+    fn take(&mut self, id: u32) -> bool {
+        let Some(at) = self.ids.iter().position(|open| *open == id) else {
+            return false;
+        };
+        self.ids.remove(at);
+        true
+    }
+
+    /// Whether a close for a card not known to be open may go now.
+    fn stray_ready(&mut self, now: Instant) -> bool {
+        self.strays.fill(STRAY_BURST, STRAY_PER_SECOND, now);
+        self.strays.ready()
+    }
+}
 
 /// The service's end of the link.
 #[derive(Clone)]
 pub(crate) struct Link {
     queue: SyncSender<ToShell>,
     connected: Arc<AtomicBool>,
+    open: Arc<Mutex<Open>>,
+    /// Tells the app.
+    notify: OnClosed,
+    /// Tells the app, and forgets the card.
     on_closed: OnClosed,
 }
 
@@ -39,16 +104,29 @@ impl Link {
     /// Starts the link to the shell's socket at `path` on a thread of its own.
     pub(crate) fn start(path: PathBuf, on_closed: OnClosed) -> io::Result<Self> {
         let (queue, waiting) = sync_channel(QUEUE);
-        let connected = Arc::new(AtomicBool::new(false));
-        let link = Self {
-            queue,
-            connected: connected.clone(),
-            on_closed: on_closed.clone(),
-        };
+        let link = Self::new(queue, on_closed);
+        let connected = link.connected.clone();
+        let open = link.open.clone();
+        let on_closed = link.on_closed.clone();
         std::thread::Builder::new()
             .name("shell-link".into())
-            .spawn(move || run(&path, &waiting, &connected, &on_closed))?;
+            .spawn(move || run(&path, &waiting, &connected, &open, &on_closed))?;
         Ok(link)
+    }
+
+    fn new(queue: SyncSender<ToShell>, on_closed: OnClosed) -> Self {
+        let open = Arc::new(Mutex::new(Open::new(Instant::now())));
+        let gone = open.clone();
+        Self {
+            queue,
+            connected: Arc::new(AtomicBool::new(false)),
+            open,
+            notify: on_closed.clone(),
+            on_closed: Arc::new(move |id, reason| {
+                gone.lock().unwrap_or_else(PoisonError::into_inner).take(id);
+                on_closed(id, reason);
+            }),
+        }
     }
 
     /// Waits until the shell is connected, for at most `limit`, and returns
@@ -66,18 +144,37 @@ impl Link {
         true
     }
 
-    /// Passes a message to the shell. A notification that cannot go, as the
-    /// shell is not connected or too many wait, is closed at once.
+    /// Passes a message to the shell. A new notification that cannot go, as
+    /// the shell is not connected or too many wait, is closed at once; an
+    /// update that cannot go leaves its card as it was. A close for a card
+    /// not known to be open goes only while the bucket for those has tokens.
     pub(crate) fn send(&self, message: ToShell) {
-        if !self.connected.load(Ordering::Acquire) {
-            closed_unsent(&message, &self.on_closed);
+        self.send_at(message, Instant::now());
+    }
+
+    fn send_at(&self, message: ToShell, now: Instant) {
+        let (ToShell::Show { id, .. } | ToShell::Close { id }) = message;
+        let show = matches!(message, ToShell::Show { .. });
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let was_open = open.contains(id);
+        let stray = !show && !was_open;
+        if stray && !open.stray_ready(now) {
             return;
         }
-        match self.queue.try_send(message) {
-            Ok(()) => {}
-            Err(TrySendError::Full(message) | TrySendError::Disconnected(message)) => {
-                closed_unsent(&message, &self.on_closed);
+        let sent = self.connected.load(Ordering::Acquire) && self.queue.try_send(message).is_ok();
+        match (show, sent) {
+            (true, true) => open.shown(id),
+            (false, true) if stray => {
+                open.strays.take();
             }
+            (false, true) => {
+                open.take(id);
+            }
+            (true, false) if !was_open => {
+                drop(open);
+                (self.notify)(id, CloseReason::Undefined);
+            }
+            _ => {}
         }
     }
 }
@@ -100,7 +197,7 @@ fn next_retry(last: Duration) -> Duration {
     (last * 2).clamp(FIRST_RETRY, LAST_RETRY)
 }
 
-fn run(path: &Path, waiting: &Receiver<ToShell>, connected: &AtomicBool, on_closed: &OnClosed) {
+fn run(path: &Path, waiting: &Receiver<ToShell>, connected: &AtomicBool, open: &Mutex<Open>, on_closed: &OnClosed) {
     let mut retry = FIRST_RETRY;
     let mut said_waiting = false;
     loop {
@@ -113,7 +210,11 @@ fn run(path: &Path, waiting: &Receiver<ToShell>, connected: &AtomicBool, on_clos
                 retry = FIRST_RETRY;
                 connected.store(true, Ordering::Release);
                 serve(stream, waiting, on_closed);
-                connected.store(false, Ordering::Release);
+                {
+                    let mut open = open.lock().unwrap_or_else(PoisonError::into_inner);
+                    connected.store(false, Ordering::Release);
+                    open.clear();
+                }
                 drop_waiting(waiting, on_closed);
                 log::info!("NOTIFY shell connected=false");
             }
@@ -297,6 +398,7 @@ mod tests {
             )
             .unwrap();
             wait_for(|| seen.lock().unwrap().len() as u32 == round + 1);
+            assert!(!link.open.lock().unwrap().contains(10 + round));
             drop(peer);
             drop(listener);
             wait_for(|| !link.connected.load(Ordering::Acquire));
@@ -350,15 +452,145 @@ mod tests {
     fn a_full_queue_drops_and_closes_what_is_over() {
         let (queue, _waiting) = sync_channel(QUEUE);
         let (on_closed, seen) = recorder();
-        let link = Link {
-            queue,
-            connected: Arc::new(AtomicBool::new(true)),
-            on_closed,
-        };
+        let link = Link::new(queue, on_closed);
+        link.connected.store(true, Ordering::Release);
         for id in 0..(QUEUE as u32 + 5) {
             link.send(show(id));
         }
         let dropped: Vec<u32> = seen.lock().unwrap().iter().map(|(id, _)| *id).collect();
         assert_eq!(dropped, (QUEUE as u32..QUEUE as u32 + 5).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn only_an_open_card_is_closed_and_only_once() {
+        let (queue, waiting) = sync_channel(QUEUE);
+        let (on_closed, _) = recorder();
+        let link = Link::new(queue, on_closed);
+        link.connected.store(true, Ordering::Release);
+        let now = Instant::now();
+        for _ in 0..1000 {
+            link.send_at(ToShell::Close { id: 7 }, now);
+        }
+        link.send_at(show(1), now);
+        link.send_at(show(2), now);
+        (link.on_closed)(2, CloseReason::Expired);
+        for _ in 0..1000 {
+            link.send_at(ToShell::Close { id: 1 }, now);
+            link.send_at(ToShell::Close { id: 2 }, now);
+        }
+        let sent: Vec<ToShell> = waiting.try_iter().collect();
+        let mut expected = vec![ToShell::Close { id: 7 }; STRAY_BURST as usize];
+        expected.extend([show(1), show(2), ToShell::Close { id: 1 }]);
+        assert_eq!(sent, expected);
+        let later = now + Duration::from_secs(1);
+        for _ in 0..1000 {
+            link.send_at(ToShell::Close { id: 7 }, later);
+        }
+        assert_eq!(waiting.try_iter().collect::<Vec<_>>(), [ToShell::Close { id: 7 }]);
+    }
+
+    #[test]
+    fn a_stray_close_that_cannot_go_spends_no_token() {
+        let (queue, waiting) = sync_channel(QUEUE);
+        let (on_closed, _) = recorder();
+        let link = Link::new(queue, on_closed);
+        let now = Instant::now();
+        for _ in 0..10 {
+            link.send_at(ToShell::Close { id: 7 }, now);
+        }
+        link.connected.store(true, Ordering::Release);
+        for _ in 0..10 {
+            link.send_at(ToShell::Close { id: 7 }, now);
+        }
+        assert_eq!(waiting.try_iter().count(), STRAY_BURST as usize);
+    }
+
+    #[test]
+    fn a_card_never_sent_is_not_kept_as_open() {
+        let (on_closed, _) = recorder();
+        let link = Link::start(temp_sock("unsent"), on_closed).unwrap();
+        link.send(show(4));
+        assert!(!link.open.lock().unwrap().contains(4));
+    }
+
+    #[test]
+    fn a_close_after_an_earlier_showing_was_heard_to_end_goes_as_a_stray() {
+        let (queue, waiting) = sync_channel(QUEUE);
+        let (on_closed, _) = recorder();
+        let link = Link::new(queue, on_closed);
+        link.connected.store(true, Ordering::Release);
+        link.send(show(1));
+        link.send(show(1));
+        (link.on_closed)(1, CloseReason::Undefined);
+        link.send(ToShell::Close { id: 1 });
+        let sent: Vec<ToShell> = waiting.try_iter().collect();
+        assert_eq!(sent, [show(1), show(1), ToShell::Close { id: 1 }]);
+    }
+
+    #[test]
+    fn the_open_cards_kept_are_bounded_and_the_oldest_go_first() {
+        let mut open = Open::new(Instant::now());
+        for id in 0..(MAX_OPEN as u32 + 10) {
+            open.shown(id);
+        }
+        open.shown(10);
+        open.shown(MAX_OPEN as u32 + 10);
+        assert_eq!(open.ids.len(), MAX_OPEN);
+        assert!(!open.take(9));
+        assert!(!open.take(11));
+        assert!(open.take(10));
+        assert!(open.take(12));
+    }
+
+    fn full_link() -> (Link, Receiver<ToShell>, Seen) {
+        let (queue, waiting) = sync_channel(1);
+        let (on_closed, seen) = recorder();
+        let link = Link::new(queue, on_closed);
+        link.connected.store(true, Ordering::Release);
+        link.send(show(1));
+        link.send(show(2));
+        (link, waiting, seen)
+    }
+
+    #[test]
+    fn an_update_that_cannot_go_leaves_its_card_open_and_closable() {
+        let (link, waiting, seen) = full_link();
+        link.send(show(1));
+        assert!(link.open.lock().unwrap().contains(1));
+        assert_eq!(*seen.lock().unwrap(), [(2, CloseReason::Undefined)]);
+        assert_eq!(waiting.try_recv().unwrap(), show(1));
+        link.send(ToShell::Close { id: 1 });
+        assert_eq!(waiting.try_recv().unwrap(), ToShell::Close { id: 1 });
+    }
+
+    #[test]
+    fn a_close_that_cannot_go_may_be_asked_again() {
+        let (link, waiting, _) = full_link();
+        link.send(ToShell::Close { id: 1 });
+        assert!(link.open.lock().unwrap().contains(1));
+        assert_eq!(waiting.try_recv().unwrap(), show(1));
+        link.send(ToShell::Close { id: 1 });
+        assert_eq!(waiting.try_recv().unwrap(), ToShell::Close { id: 1 });
+    }
+
+    #[test]
+    fn the_cards_a_shell_went_away_with_are_not_open() {
+        let path = temp_sock("gone");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let (on_closed, _) = recorder();
+        let link = Link::start(path.clone(), on_closed).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let _ = read_frame_bytes(&mut peer, 64).unwrap();
+        write_frame(&mut peer, &json!({ "version": VERSION_1 })).unwrap();
+        wait_for(|| link.connected.load(Ordering::Acquire));
+        link.send(show(1));
+        assert_eq!(read_frame::<ToShell>(&mut peer, MAX_FRAME).unwrap(), show(1));
+        assert!(link.open.lock().unwrap().contains(1));
+        drop(peer);
+        drop(listener);
+        wait_for(|| !link.connected.load(Ordering::Acquire));
+        assert!(!link.open.lock().unwrap().contains(1));
+        let _ = std::fs::remove_file(&path);
     }
 }
