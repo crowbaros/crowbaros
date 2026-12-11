@@ -1563,6 +1563,144 @@ fn reconnect_generation_advances_on_connect_and_drop() {
 }
 
 #[test]
+fn the_pushed_context_is_read_without_asking_fulcrum_and_a_turn_ends_without_its_answer() {
+    let dir = std::env::temp_dir().join(format!(
+        "lever-wl-pushed-{}-{}",
+        std::process::id(),
+        crate::sys::random_hex(4)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mgr_path = dir.join("mgr");
+    let listener = UnixListener::bind(&mgr_path).unwrap();
+    let (go, step) = std::sync::mpsc::channel::<()>();
+    let (wrote, written) = std::sync::mpsc::channel::<()>();
+
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut conn = Connection::new(stream).unwrap();
+        let mut reg_id = 0u32;
+        let mut ctx_id = 0u32;
+        while let Some(msg) = next_msg(&mut conn) {
+            let mut reader = ArgReader::new(&msg.body, conn.fds());
+            let obj = msg.header.object;
+            if obj == 1 {
+                match wl_display::Request::decode(msg.header.opcode, &mut reader).unwrap() {
+                    wl_display::Request::Sync { callback } => {
+                        send_msg(&mut conn, callback.0, wl_callback::Event::Done { callback_data: 0 });
+                    }
+                    wl_display::Request::GetRegistry { registry } => {
+                        reg_id = registry.0;
+                        for (name, interface) in
+                            [(1, crowbar_agent_manager_v1::NAME), (2, crowbar_agent_context_v1::NAME)]
+                        {
+                            send_msg(
+                                &mut conn,
+                                reg_id,
+                                wl_registry::Event::Global {
+                                    name,
+                                    interface: interface.to_string(),
+                                    version: 1,
+                                },
+                            );
+                        }
+                    }
+                }
+            } else if obj == reg_id
+                && let Ok(wl_registry::Request::Bind { id, .. }) =
+                    wl_registry::Request::decode(msg.header.opcode, &mut reader)
+                && id.interface == crowbar_agent_context_v1::NAME
+            {
+                ctx_id = id.id;
+                send_msg(
+                    &mut conn,
+                    ctx_id,
+                    crowbar_agent_context_v1::Event::State {
+                        workspace: 3,
+                        active_window: Some("0x1".to_string()),
+                        locked: 0,
+                        pointer_display: None,
+                    },
+                );
+                send_msg(&mut conn, ctx_id, context_window("0x1", 3, None));
+                wrote.send(()).unwrap();
+                break;
+            }
+        }
+        step.recv().unwrap();
+        send_msg(&mut conn, ctx_id, crowbar_agent_context_v1::Event::Done);
+        step.recv().unwrap();
+        send_msg(&mut conn, ctx_id, context_window("0x2", 3, None));
+        wrote.send(()).unwrap();
+        step.recv().unwrap();
+        send_msg(&mut conn, ctx_id, crowbar_agent_context_v1::Event::Done);
+        step.recv().unwrap();
+    });
+
+    let mut mgr = FulcrumWaylandManager::new(mgr_path);
+    mgr.try_connect(Duration::from_secs(2));
+    assert!(mgr.is_connected());
+    let drained_until = |mgr: &mut FulcrumWaylandManager, met: &dyn Fn(&FulcrumWaylandManager) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            mgr.drain_events();
+            if met(mgr) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    };
+
+    written.recv().unwrap();
+    mgr.drain_events();
+    assert!(
+        mgr.cached_snapshot().is_none(),
+        "a context Fulcrum has not finished sending is not read"
+    );
+
+    go.send(()).unwrap();
+    assert!(drained_until(&mut mgr, &|m| m.cached_snapshot().is_some()));
+    let ctx = mgr.cached_snapshot().unwrap();
+    assert_eq!(ctx.workspace, 3);
+    assert_eq!(ctx.windows.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["0x1"]);
+
+    go.send(()).unwrap();
+    written.recv().unwrap();
+    mgr.drain_events();
+    assert_eq!(
+        mgr.cached_snapshot().unwrap().windows.len(),
+        1,
+        "a batch Fulcrum has not finished is not read"
+    );
+    go.send(()).unwrap();
+    assert!(drained_until(&mut mgr, &|m| {
+        m.cached_snapshot().is_some_and(|c| c.windows.len() == 2)
+    }));
+
+    let asked = Instant::now();
+    assert!(mgr.end_turn("thread-1", Duration::from_secs(2)));
+    assert!(
+        asked.elapsed() < Duration::from_millis(500),
+        "ending a turn waited on a Fulcrum that does not answer: {:?}",
+        asked.elapsed()
+    );
+    assert!(mgr.is_connected());
+
+    go.send(()).unwrap();
+    server.join().unwrap();
+    assert!(
+        mgr.cached_snapshot().is_none(),
+        "a connection Fulcrum closed gives no context"
+    );
+    mgr.shutdown();
+
+    let mut away = FulcrumWaylandManager::new(dir.join("missing"));
+    assert!(away.end_turn("thread-1", Duration::from_secs(2)));
+    assert!(!away.is_connected(), "ending a turn does not connect to Fulcrum");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn refresh_tree_watch_scales_emits_updated_watch_when_display_scale_changes() {
     let mut context = ContextCache::default();
     context.apply(crowbar_agent_context_v1::Event::Display {
