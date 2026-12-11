@@ -1109,11 +1109,6 @@ impl Service {
         Ok(())
     }
 
-    /// Whether a thread waits for its harness to load its history.
-    pub(super) fn loading_history_for(&self, thread_id: &str) -> bool {
-        self.discovery.is_loading_history(thread_id)
-    }
-
     pub(super) fn dispatch_history_load_for(&mut self, thread_id: &str) -> Effects {
         if self.discovery.dispatched_history.contains(thread_id) {
             return Effects::default();

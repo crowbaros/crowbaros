@@ -61,8 +61,8 @@ pub(super) enum Held {
         instance_id: String,
         config: Option<HarnessConfig>,
     },
-    /// Resume the thread's session for its turn, on the harness in its slot.
-    Resume,
+    /// Open the thread's session for its turn, on the harness in its slot.
+    Session,
 }
 
 /// A stopped harness that has ended, and how.
@@ -684,6 +684,9 @@ impl Service {
             );
             return Ok(());
         }
+        if let Some(tid) = key.thread_id() {
+            self.harnesses.held.remove(tid);
+        }
         let cfg = match pre_resolved {
             Some(cfg) => cfg,
             None => self
@@ -864,14 +867,14 @@ impl Service {
         self.note_departed(departed, log);
     }
 
-    /// Holds a thread's turn from resuming its session while a stopped
+    /// Holds a thread's turn from opening its session while a stopped
     /// harness of the thread has yet to end, and says whether it did.
-    pub(super) fn hold_resume_while_departing(&mut self, thread_id: &str) -> bool {
+    pub(super) fn hold_session_while_departing(&mut self, thread_id: &str) -> bool {
         let key = HarnessKey::Thread(thread_id.to_string());
         if !self.harnesses.gather_departing_of(&key) {
             return false;
         }
-        self.harnesses.held.entry(thread_id.to_string()).or_insert(Held::Resume);
+        self.harnesses.held.insert(thread_id.to_string(), Held::Session);
         true
     }
 
