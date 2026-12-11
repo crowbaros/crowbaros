@@ -1635,3 +1635,14 @@ fn a_models_name_drops_its_makers_where_room_is_short_and_another_word_follows()
     assert_eq!(short_model_name("claude-sonnet-5-5"), "claude-sonnet-5-5");
     assert_eq!(short_model_name("OpenCode"), "OpenCode");
 }
+
+#[test]
+fn the_words_beside_a_link_name_its_host_and_say_when_there_is_more() {
+    use super::link_place;
+
+    assert_eq!(link_place("https://example.org/a/very/long/path.html"), "example.org/…");
+    assert_eq!(link_place("https://example.org/"), "example.org");
+    assert_eq!(link_place("https://example.org"), "example.org");
+    assert_eq!(link_place("https://example.org?q=1"), "example.org/…");
+    assert_eq!(link_place("mailto:ana@example.org"), "mailto:ana@example.org");
+}

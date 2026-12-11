@@ -269,6 +269,17 @@ pub(crate) fn parse_bubble_blocks(text: &str) -> Vec<BubbleBlock> {
     blocks
 }
 
+/// Where a link goes, as the words beside it say: its host, and that there
+/// is more when there is. The whole destination is what a click copies.
+pub(crate) fn link_place(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    match rest.split_once(['/', '?', '#']) {
+        Some((host, more)) if !host.is_empty() && !more.is_empty() => format!("{host}/…"),
+        Some((host, _)) if !host.is_empty() => host.to_string(),
+        _ => rest.to_string(),
+    }
+}
+
 struct StyledLineSpec<'a> {
     scope: &'a str,
     line: &'a markdown::Line,
@@ -352,7 +363,7 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
         let label_end = display.len();
         if let Some(url) = &span.look.link {
             if chunk != url.as_str() {
-                let suffix = format!(" ({url})");
+                let suffix = format!(" ({})", link_place(url));
                 display.push_str(&suffix);
                 runs.push(TextRun {
                     len: suffix.len(),
@@ -535,7 +546,6 @@ fn quote_source(
             d.child(
                 div()
                     .w_full()
-                    .pl(px(19.))
                     .flex()
                     .flex_col()
                     .gap(px(1.))
@@ -1122,7 +1132,7 @@ pub(super) fn answer_blocks_at(
                 .w_full()
                 .pl(px(12.))
                 .border_l_2()
-                .border_color(rgb(p.line))
+                .border_color(rgb(p.muted))
                 .text_color(rgb(p.muted))
                 .child(styled_selectable(
                     StyledLineSpec {

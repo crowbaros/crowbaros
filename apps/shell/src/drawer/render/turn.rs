@@ -1004,6 +1004,35 @@ impl AgentSurface {
             }
             turn_col = turn_col.child(header);
         }
+        for (note_ix, note) in turn.notes.iter().enumerate() {
+            turn_col = turn_col.child(
+                div()
+                    .w_full()
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(style::RADIUS_M))
+                    .bg(rgb(style::mix(p.canvas, p.warning(), 0.07)))
+                    .border_1()
+                    .border_color(rgb(style::mix(style::hairline(p), p.warning(), 0.35)))
+                    .flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(div().flex_none().pt(px(2.)).child(icon("alert", p.warning(), 16.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(style::UI))
+                            .line_height(px(20.))
+                            .text_color(rgb(p.text))
+                            .child(sel.selectable_plain(
+                                &format!("turn-note-{}-{note_ix}", turn.turn),
+                                note.text.clone(),
+                                "",
+                            )),
+                    ),
+            );
+        }
         if has_context_or_shares && context_open {
             let mut lines = div()
                 .w_full()
@@ -1167,35 +1196,6 @@ impl AgentSurface {
         for req in turn.share_requests.iter().filter(|req| !is_active_share(req)) {
             turn_col = turn_col.child(self.share_request_card(controller, &turn.state, req, p));
         }
-        for (note_ix, note) in turn.notes.iter().enumerate() {
-            turn_col = turn_col.child(
-                div()
-                    .w_full()
-                    .px(px(12.))
-                    .py(px(8.))
-                    .rounded(px(style::RADIUS_M))
-                    .bg(rgb(style::mix(p.canvas, p.warning(), 0.07)))
-                    .border_1()
-                    .border_color(rgb(style::mix(style::hairline(p), p.warning(), 0.35)))
-                    .flex()
-                    .items_start()
-                    .gap(px(8.))
-                    .child(div().flex_none().pt(px(2.)).child(icon("alert", p.warning(), 16.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(style::UI))
-                            .line_height(px(20.))
-                            .text_color(rgb(p.text))
-                            .child(sel.selectable_plain(
-                                &format!("turn-note-{}-{note_ix}", turn.turn),
-                                note.text.clone(),
-                                "",
-                            )),
-                    ),
-            );
-        }
         for (part_ix, part) in parts.answer.into_iter().enumerate() {
             turn_col = turn_col.child(match part {
                 agent::AnswerPart::Text(text) if part_ix == 0 => {
@@ -1342,7 +1342,15 @@ impl AgentSurface {
         sel: &SelectionRenderCtx<'_>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut col = div().w_full().flex().flex_col().gap(px(6.));
+        let mut col = div().w_full().flex().flex_col().gap(px(6.)).child(
+            div()
+                .w_full()
+                .flex()
+                .justify_end()
+                .text_size(px(style::META))
+                .text_color(rgb(p.muted))
+                .child("Sent while the Agent worked"),
+        );
         if let Some(thumbs) = self.attachment_thumbnails_row(thread_id, &steer.images, p, cx) {
             col = col.child(thumbs);
         }
@@ -1424,7 +1432,7 @@ impl AgentSurface {
                 .when_some(render, |el, r| {
                     el.child(img(r).size_full().rounded(px(radius)).object_fit(ObjectFit::Fill))
                 })
-                .child(super::quotes::picture_edge(p, radius));
+                .child(style::picture_edge(p, radius));
             row = row.child(card);
         }
         Some(row)

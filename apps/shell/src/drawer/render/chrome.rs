@@ -334,7 +334,7 @@ impl AgentSurface {
                             .line_height(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_ellipsis()
-                            .when(folder.is_none(), |d| d.line_clamp(2))
+                            .line_clamp(2)
                             .child(title),
                     )
                     .when_some(folder, |d, folder| {
@@ -1009,7 +1009,10 @@ impl AgentSurface {
         let today = chrono::Local::now().date_naive();
         let folded = controller.waits_folded;
         let held = waits.iter().filter(|wait| wait.held.is_some()).count();
-        let heading = format!("Waiting for {}", waits.len());
+        let heading = match waits.len() {
+            1 => "1 wait".to_string(),
+            n => format!("{n} waits"),
+        };
         let rows = waits
             .into_iter()
             .enumerate()
@@ -1087,7 +1090,7 @@ impl AgentSurface {
                         .py(px(4.))
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(6.))
                         .cursor_pointer()
                         .text_size(px(style::SMALL))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -1095,11 +1098,11 @@ impl AgentSurface {
                         .hover(move |s| s.text_color(rgb(p.text)))
                         .child(div().flex_none().child(heading))
                         .when(held > 0, |row| {
-                            row.child(
+                            row.child(div().flex_none().child("·")).child(
                                 div()
                                     .flex_none()
                                     .text_color(rgb(p.warning()))
-                                    .child(format!("·  {held} held")),
+                                    .child(format!("{held} held")),
                             )
                         })
                         .child(div().flex_1())
@@ -1362,8 +1365,13 @@ impl AgentSurface {
                     div()
                         .w_full()
                         .rounded(px(style::RADIUS_L))
-                        .bg(rgb(field_fill(p)))
+                        .bg(rgb(if state.instance_unusable().is_some() {
+                            style::mix(field_fill(p), p.canvas, 0.6)
+                        } else {
+                            field_fill(p)
+                        }))
                         .border_1()
+                        .when(state.instance_unusable().is_some(), gpui::Styled::border_dashed)
                         .border_color(rgb(
                             if focused
                                 && self.reachable
@@ -1405,7 +1413,7 @@ impl AgentSurface {
                                 .pb(px(8.))
                                 .flex()
                                 .items_center()
-                                .gap(px(4.))
+                                .gap(px(if column < 520. { 2. } else { 4. }))
                                 .child(self.settings(state, column < 520., p, cx))
                                 .when_some(self.composer_action_buttons(controller, p, cx), |row, btns| {
                                     row.child(btns).child(
@@ -1449,7 +1457,7 @@ impl AgentSurface {
                     .id("composer-attach-files")
                     .relative()
                     .flex_none()
-                    .size(px(26.))
+                    .size(px(24.))
                     .rounded(px(style::RADIUS_S))
                     .flex()
                     .items_center()

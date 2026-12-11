@@ -170,21 +170,6 @@ pub(crate) fn quote_writing_takes_keys(writing: bool, lightbox: bool) -> bool {
     writing && !lightbox
 }
 
-/// A hairline drawn over a picture's edge, so a picture the colour of the
-/// tray still has one.
-pub(super) fn picture_edge(p: Palette, radius: f32) -> Div {
-    div()
-        .absolute()
-        .inset_0()
-        .rounded(px(radius))
-        .border_1()
-        .border_color(if p.is_dark() {
-            rgba(0xffff_ff24)
-        } else {
-            rgba(0x0000_0038)
-        })
-}
-
 /// A fill over the message box's own, towards the theme's line colour.
 fn tray_fill(p: Palette, strength: f32) -> u32 {
     style::mix(field_fill(p), p.line, (strength * 3.5).min(1.))
@@ -760,7 +745,7 @@ impl AgentSurface {
             .when_some(render, |tile, r| {
                 tile.child(img(r).size_full().rounded(px(4.)).object_fit(ObjectFit::Fill))
             })
-            .child(picture_edge(p, 4.))
+            .child(style::picture_edge(p, 4.))
             .when(pictures > 1, |tile| {
                 tile.child(
                     div()
@@ -953,7 +938,7 @@ impl AgentSurface {
                                 )
                             }),
                     )
-                    .child(picture_edge(p, style::RADIUS_S))
+                    .child(style::picture_edge(p, style::RADIUS_S))
                     .when(removable, |picture| {
                         picture.child(
                             div()

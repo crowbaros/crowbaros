@@ -1511,6 +1511,7 @@ pub(super) fn scene(name: &str) -> Scene {
             events: vec![
                 connected(Some(waits_thread())),
                 home(),
+                instances(),
                 threads_with_site("done"),
                 offer(),
                 efforts(),

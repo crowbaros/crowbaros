@@ -413,8 +413,8 @@ historical behavior evidence, not a current Fedora workflow.
   (`unqueue`), and goes as its own turn when the turns before it end. A Stop
   drops what waits, which then shows as not sent.
 - An answer shows as the Markdown it is: paragraphs, headings, lists, quotes,
-  strong and emphasised words, links (with destinations shown beside titled
-  links; clicking copies the URL to the clipboard since the shell runs as its
+  strong and emphasised words, links (with the destination's host shown beside titled
+  links; clicking copies the whole URL to the clipboard since the shell runs as its
   own account), inline code, fenced code in the
   mono face, and tables as rows of cells, read again as each piece arrives.
   A block of fenced code says the language its fence named and is coloured

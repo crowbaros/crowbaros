@@ -669,7 +669,7 @@ impl AgentSurface {
         }
         if let Some(effort) = state.shown_effort().filter(|effort| effort != "default") {
             let label = state.effort_label(model.as_deref(), &effort);
-            let compact_label = if compact && runs_on.chars().count() > 14 {
+            let compact_label = if compact && runs_on.chars().count() > 9 {
                 match label.as_str() {
                     "Medium" => "Med",
                     "Minimal" => "Min",
@@ -699,7 +699,7 @@ impl AgentSurface {
                 .border_color(transparent_black())
                 .flex()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(if compact { 3. } else { 4. }))
                 .tab_index(0)
                 .cursor_pointer()
                 .text_size(px(style::SMALL))
@@ -734,9 +734,11 @@ impl AgentSurface {
                         c.child(thread_list::harness_icon(&mark, 14., fill, p))
                     })
                     .child(div().min_w_0().text_ellipsis().child(runs_on))
-                    .when(!compact, |c| {
-                        c.child(div().flex_none().child(icon("chevron-down", p.muted, 12.)))
-                    }),
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(icon("chevron-down", p.muted, if compact { 9. } else { 12. })),
+                    ),
             )
             .when_some(mode, |row, mode| {
                 let name = agent::mode_name(&mode, state.modes());
@@ -756,9 +758,11 @@ impl AgentSurface {
                         .text_color(rgb(p.muted))
                         .hover(move |s| s.text_color(rgb(p.text)))
                         .child(name)
-                        .when(!compact, |c| {
-                            c.child(div().flex_none().child(icon("chevron-down", p.muted, 12.)))
-                        })
+                        .child(
+                            div()
+                                .flex_none()
+                                .child(icon("chevron-down", p.muted, if compact { 9. } else { 12. })),
+                        )
                 })
             })
     }
