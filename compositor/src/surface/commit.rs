@@ -297,6 +297,9 @@ impl State {
         );
         let object = surface.object;
         let scale = state.scale.unwrap_or(surface.current.scale);
+        let next_transform = state.transform.unwrap_or(surface.current.transform);
+        let next_source = state.source.unwrap_or(surface.current.source);
+        let next_destination = state.destination.unwrap_or(surface.current.destination);
         let mut content = None;
         if let Some(buffer) = state.buffer {
             content = Some(match buffer.filter(|buffer| self.buffers.contains_key(buffer)) {
@@ -309,22 +312,50 @@ impl State {
                             message: format!("a {width}x{height} buffer is not a multiple of its scale {scale}"),
                         });
                     }
+                    let on_gpu = self.on_gpu(buffer);
                     let held = &self.surfaces[&id];
+                    let client_id = held.client;
                     let replaced = pixel_bytes(held.current.content.as_ref());
-                    let bytes = if self.on_gpu(buffer) {
+                    let bytes = if on_gpu {
                         0
                     } else {
                         (width.max(0) as usize)
                             .saturating_mul(height.max(0) as usize)
                             .saturating_mul(4)
                     };
-                    self.may_hold_pixels(held.client, replaced, bytes)
+                    self.may_hold_pixels(client_id, replaced, bytes)
                         .map_err(|over| ProtocolError {
                             object: 1,
                             code: wl_display::error::NO_MEMORY,
                             message: format!("wl_surface#{object} cannot show its buffer: {over}"),
                         })?;
-                    let mut content = self.take_content(buffer)?;
+                    let can_reuse = !on_gpu
+                        && (!surface_damage.is_empty() || !buffer_damage.is_empty())
+                        && held.current.transform == 0
+                        && next_transform == 0
+                        && scale == held.current.scale
+                        && held.current.source.is_none()
+                        && held.current.destination.is_none()
+                        && next_source.is_none()
+                        && next_destination.is_none()
+                        && held
+                            .current
+                            .content
+                            .as_ref()
+                            .and_then(Content::image)
+                            .is_some_and(|image| (image.width, image.height) == (width, height));
+                    let mut content = if can_reuse
+                        && let Some(Content::Copied(prev, prev_format)) = self.surface_mut(id).current.content.take()
+                    {
+                        let taken_bytes = prev.pixels.len() * 4;
+                        if let Some(client) = self.client_mut(client_id) {
+                            client.pixel_bytes = client.pixel_bytes.saturating_sub(taken_bytes);
+                        }
+                        let damage = damage_in_buffer(&surface_damage, &buffer_damage, scale, (width, height));
+                        self.take_content(buffer, Some((prev, prev_format, &damage)))?
+                    } else {
+                        self.take_content(buffer, None)?
+                    };
                     if let Content::Gpu(gpu) = &mut content {
                         gpu.release = release.take();
                     }
@@ -336,8 +367,8 @@ impl State {
         let Some(surface) = self.surface(id) else {
             return Ok(());
         };
-        let source = state.source.unwrap_or(surface.current.source);
-        let destination = state.destination.unwrap_or(surface.current.destination);
+        let source = next_source;
+        let destination = next_destination;
         let shown = match &content {
             Some(content) => content.as_ref(),
             None => surface.current.content.as_ref(),
@@ -412,7 +443,7 @@ impl State {
         if let Some(input) = state.input {
             surface.current.input = input;
         }
-        surface.current.transform = state.transform.unwrap_or(surface.current.transform);
+        surface.current.transform = next_transform;
         surface.current.scale = scale;
         surface.commits += 1;
         let after = (
@@ -506,6 +537,35 @@ impl State {
     }
 }
 
+fn damage_in_buffer(surface_damage: &[Rect], buffer_damage: &[Rect], scale: i32, buffer: (i32, i32)) -> Vec<Rect> {
+    let bounds = Rect::new(0, 0, buffer.0, buffer.1);
+    surface_damage
+        .iter()
+        .map(|rect| scale_and_clip(*rect, scale, bounds))
+        .chain(buffer_damage.iter().map(|rect| rect.intersection(&bounds)))
+        .filter(|rect| !rect.is_empty())
+        .collect()
+}
+
+fn scale_and_clip(rect: Rect, scale: i32, bounds: Rect) -> Rect {
+    if rect.is_empty() || bounds.is_empty() {
+        return Rect::default();
+    }
+    let scale = i64::from(scale.max(1));
+    let left = i64::from(rect.x).saturating_mul(scale).max(0);
+    let top = i64::from(rect.y).saturating_mul(scale).max(0);
+    let right = (i64::from(rect.x) + i64::from(rect.width))
+        .saturating_mul(scale)
+        .min(i64::from(bounds.width));
+    let bottom = (i64::from(rect.y) + i64::from(rect.height))
+        .saturating_mul(scale)
+        .min(i64::from(bounds.height));
+    if right <= left || bottom <= top {
+        return Rect::default();
+    }
+    Rect::new(left as i32, top as i32, (right - left) as i32, (bottom - top) as i32)
+}
+
 /// Buffer damage as whole surface pixels, cut to the buffer first so a
 /// client's `i32::MAX` cannot overflow: the near edges round down, the far up.
 fn in_surface_units(damaged: &Rect, scale: i32, buffer: (i32, i32)) -> Rect {
@@ -549,5 +609,18 @@ mod tests {
     fn damage_outside_the_buffer_is_none() {
         let damaged = Rect::new(300, 0, 10, 10);
         assert!(in_surface_units(&damaged, 1, (200, 100)).is_empty());
+    }
+
+    #[test]
+    fn surface_damage_scales_and_clips_without_overflow() {
+        let bounds = Rect::new(0, 0, 200, 100);
+        assert_eq!(
+            scale_and_clip(Rect::new(-10, 5, i32::MAX, 20), 2, bounds),
+            Rect::new(0, 10, 200, 40)
+        );
+        assert_eq!(
+            damage_in_buffer(&[Rect::new(5, 5, 10, 10)], &[Rect::new(50, 50, 20, 20)], 2, (200, 100),),
+            vec![Rect::new(10, 10, 20, 20), Rect::new(50, 50, 20, 20)]
+        );
     }
 }
