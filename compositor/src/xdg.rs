@@ -106,6 +106,7 @@ impl State {
                         sent: Vec::new(),
                         configured: false,
                         initial_commit: false,
+                        sent_activated: None,
                         mapped: false,
                     },
                 );
@@ -308,6 +309,7 @@ impl State {
                 self.forget_foreign_toplevel(surface);
                 if let Some(xdg) = self.find_xdg_mut(surface) {
                     xdg.role = XdgRole::None;
+                    xdg.sent_activated = None;
                 }
             }
             xdg_toplevel::Request::SetParent { parent } => {

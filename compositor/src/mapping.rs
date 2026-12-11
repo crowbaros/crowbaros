@@ -23,7 +23,7 @@ use crate::{
     geometry::Rect,
     identity::Identity,
     model::{ids::SurfaceId, windows::Window, xdg::XdgRole},
-    windows::{LEVER_SETTINGS_APP_ID, NEW_WINDOW_OFFSET, clamp_location, fit_axis},
+    windows::{LEVER_SETTINGS_APP_ID, NEW_WINDOW_OFFSET, NewWindowFocus, clamp_location, fit_axis},
 };
 
 impl State {
@@ -145,11 +145,15 @@ impl State {
         self.update_outputs_of(surface);
         self.queue_redraw_for(surface);
         self.focus_new_window(surface);
-        if self
+        let needs_size_configure = self
             .windows
             .iter()
-            .any(|window| window.surface == surface && window.restore.is_some())
-        {
+            .any(|window| window.surface == surface && window.restore.is_some());
+        let needs_focus_configure = self.xdg_surface(surface).is_some_and(|xdg| {
+            matches!(xdg.role, XdgRole::Toplevel { .. })
+                && xdg.sent_activated != Some(self.keyboard_focus_surface() == Some(surface))
+        });
+        if needs_size_configure || needs_focus_configure {
             self.configure(surface);
         }
         self.window_shown(surface);
@@ -242,21 +246,15 @@ impl State {
     /// it opens from the window the person is using. While the session is
     /// locked, no new window does.
     fn focus_new_window(&mut self, surface: SurfaceId) {
-        if self.locked() || !self.windows.iter().any(|window| window.surface == surface) {
-            return;
-        }
-        // Keep hidden windows from stealing keyboard focus from what the person is currently viewing.
-        if !self.window_is_shown(surface) {
-            return;
-        }
-        let takes = match self.xdg_surface(surface).and_then(|xdg| xdg.toplevel.parent) {
-            // Thread windows open in their agent workspace and never steal the human keyboard (`agent_workspaces.rs`).
-            None if self.window_thread(surface).is_some() => {
+        match self.new_window_focus(surface) {
+            NewWindowFocus::TakeKeyboard => {
                 self.raise(surface);
-                false
+                self.set_keyboard_focus(Some(surface));
             }
-            // Protect ongoing typing after `starting_app` by leaving newly mapped windows beneath the active window.
-            None if self.holds_keyboard_for_a_starting_app() => {
+            NewWindowFocus::RaiseOnly => {
+                self.raise(surface);
+            }
+            NewWindowFocus::YieldToTyping => {
                 if let Some(typed_in) = self
                     .desktop_keyboard_focus()
                     .and_then(|focus| self.window_of_focus(focus))
@@ -266,17 +264,8 @@ impl State {
                     );
                     self.raise(typed_in);
                 }
-                false
             }
-            None => true,
-            Some(parent) => self
-                .desktop_keyboard_focus()
-                .map(|focus| self.root_of(focus))
-                .is_some_and(|root| root == parent || self.toplevel_of(root) == Some(parent)),
-        };
-        if takes {
-            self.raise(surface);
-            self.set_keyboard_focus(Some(surface));
+            NewWindowFocus::None => {}
         }
     }
 
@@ -292,6 +281,7 @@ impl State {
         let outputs = self.outputs_showing(surface);
         if let Some(xdg) = self.find_xdg_mut(surface) {
             xdg.mapped = false;
+            xdg.sent_activated = None;
         }
         let thread = self.window_thread(surface).map(str::to_string);
         let workspace = self.workspace_of(surface);

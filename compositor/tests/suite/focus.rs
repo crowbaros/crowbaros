@@ -3,8 +3,15 @@
 
 use crate::common;
 
-use common::{Compositor, control::Control};
+use std::time::Duration;
+
+use common::{
+    Compositor,
+    control::Control,
+    windows::{Answer, WindowsClient},
+};
 use crowbar_compositor::{
+    FRAME_FOCUSED, FRAME_UNFOCUSED, NEW_WINDOW_OFFSET,
     agent::{AGENT_APP_ID, AGENT_NAMESPACE},
     lock::LOCK_NAMESPACE,
 };
@@ -130,20 +137,64 @@ fn tap(compositor: &Compositor, key: u32) {
     compositor.key(key, false);
 }
 
-fn last_activated(client: &mut Client, toplevel: u32) -> bool {
-    let mut last = None;
+fn configure_activated_states(client: &mut Client, toplevel: u32) -> Vec<bool> {
+    let mut results = Vec::new();
     while let Some(event) = client.take_event(toplevel, "configure") {
-        last = Some(event);
+        let [_, _, Arg::Array(states)] = event.args.as_slice() else {
+            panic!("{event:?}");
+        };
+        let activated = states
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|state| u32::from_ne_bytes(*state) == xdg_toplevel::state::ACTIVATED);
+        results.push(activated);
     }
-    let event = last.expect("no configure");
-    let [_, _, Arg::Array(states)] = event.args.as_slice() else {
-        panic!("{event:?}");
-    };
-    states
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .any(|state| u32::from_ne_bytes(*state) == xdg_toplevel::state::ACTIVATED)
+    results
+}
+
+fn last_activated(client: &mut Client, toplevel: u32) -> bool {
+    configure_activated_states(client, toplevel)
+        .into_iter()
+        .last()
+        .expect("no configure")
+}
+
+fn commit_unmapped_toplevel(client: &mut Client, parent: Option<&Toplevel>) -> Toplevel {
+    use fulcrum_wire::protocol::xdg_shell::xdg_wm_base;
+    let wm_base = client.bind(xdg_wm_base::NAME, 6).unwrap();
+    let surface = client.create_surface().unwrap();
+    let xdg = client.new_id(xdg_surface::NAME);
+    client
+        .request(
+            wm_base,
+            xdg_wm_base::Request::GetXdgSurface {
+                id: xdg,
+                surface: ObjectId(surface),
+            },
+        )
+        .unwrap();
+    let toplevel = client.new_id(xdg_toplevel::NAME);
+    client
+        .request(xdg.0, xdg_surface::Request::GetToplevel { id: toplevel })
+        .unwrap();
+    if let Some(parent) = parent {
+        client
+            .request(
+                toplevel.0,
+                xdg_toplevel::Request::SetParent {
+                    parent: Some(ObjectId(parent.toplevel)),
+                },
+            )
+            .unwrap();
+    }
+    client.request(surface, wl_surface::Request::Commit).unwrap();
+    client.roundtrip().unwrap();
+    Toplevel {
+        surface,
+        xdg_surface: xdg.0,
+        toplevel: toplevel.0,
+    }
 }
 
 #[test]
@@ -567,5 +618,250 @@ fn closing_a_window_leaves_layer_surfaces_and_lock_screen_unchanged() {
         common::keys_heard(&mut a),
         [KEY_A, KEY_A],
         "A did not get keyboard after unlock when D closed while locked"
+    );
+}
+
+#[test]
+fn a_new_window_is_activated_in_its_first_configure_with_no_second_configure_at_map() {
+    let compositor = Compositor::start();
+    let mut a = compositor.app();
+    let first = a.open_toplevel("first", "test.first", (120, 80), 0xffc0_2020).unwrap();
+    assert_eq!(
+        configure_activated_states(&mut a, first.toplevel),
+        [true],
+        "new window should receive one configure with ACTIVATED and none at map"
+    );
+    compositor.wait_until_still();
+    let (x, y) = NEW_WINDOW_OFFSET;
+    assert_eq!(
+        compositor.screen(0).pixel(x - 1, y),
+        Some(FRAME_FOCUSED),
+        "new window's frame colour should still be focused without a second configure"
+    );
+
+    let mut b = compositor.app();
+    let second = b
+        .open_toplevel("second", "test.second", (120, 80), 0xff20_20c0)
+        .unwrap();
+    assert_eq!(
+        configure_activated_states(&mut b, second.toplevel),
+        [true],
+        "second window should receive one configure with ACTIVATED and none at map"
+    );
+    a.roundtrip().unwrap();
+    assert_eq!(
+        configure_activated_states(&mut a, first.toplevel),
+        [false],
+        "previous window should be deactivated when the new window takes focus"
+    );
+    compositor.wait_until_still();
+    assert_eq!(compositor.screen(0).pixel(x - 1, y), Some(FRAME_UNFOCUSED));
+    assert_eq!(compositor.screen(0).pixel(x + 31, y + 32), Some(FRAME_FOCUSED));
+
+    compositor.click(x + 10, y + 10);
+    a.roundtrip().unwrap();
+    b.roundtrip().unwrap();
+    assert_eq!(configure_activated_states(&mut a, first.toplevel), [true]);
+    assert_eq!(configure_activated_states(&mut b, second.toplevel), [false]);
+}
+
+#[test]
+fn a_window_that_will_not_take_the_keyboard_has_no_activated_in_its_first_configure() {
+    let compositor = Compositor::start();
+
+    compositor.with(|state| state.lock("test"));
+    let mut locked_app = compositor.app();
+    let locked_win = locked_app
+        .open_toplevel("locked", "test.locked", (120, 80), 0xffc0_2020)
+        .unwrap();
+    assert_eq!(
+        configure_activated_states(&mut locked_app, locked_win.toplevel),
+        [false],
+        "a window opened while locked must not get ACTIVATED"
+    );
+    compositor.with(crowbar_compositor::State::unlock);
+
+    let mut lever = compositor.lever_wayland();
+    let thread_socket = lever.create_thread_socket("t-1").unwrap();
+    let mut thread_app = Client::connect(&thread_socket.path).unwrap();
+    let thread_win = thread_app
+        .open_toplevel("thread", "test.thread", (120, 80), 0xff20_c020)
+        .unwrap();
+    assert_eq!(
+        configure_activated_states(&mut thread_app, thread_win.toplevel),
+        [false],
+        "a thread's window must not get ACTIVATED"
+    );
+
+    let mut parent_app = compositor.app();
+    let parent = parent_app
+        .open_toplevel("parent", "test.parent", (200, 140), 0xff20_4080)
+        .unwrap();
+    let mut other_app = compositor.app();
+    let _other = other_app
+        .open_toplevel("other", "test.other", (200, 140), 0xff80_4020)
+        .unwrap();
+    parent_app.roundtrip().unwrap();
+
+    let unfocused_dialog = open_child(&mut parent_app, &parent);
+    assert_eq!(
+        configure_activated_states(&mut parent_app, unfocused_dialog.toplevel),
+        [false],
+        "a dialog whose parent lacks the keyboard must not get ACTIVATED"
+    );
+
+    let (x, y) = NEW_WINDOW_OFFSET;
+    compositor.click(x + 40, y + 40);
+    parent_app.roundtrip().unwrap();
+    let _ = configure_activated_states(&mut parent_app, parent.toplevel);
+    let focused_dialog = open_child(&mut parent_app, &parent);
+    assert_eq!(
+        configure_activated_states(&mut parent_app, focused_dialog.toplevel),
+        [true],
+        "a dialog whose parent has the keyboard should get ACTIVATED in its first configure"
+    );
+
+    let mut shell = compositor.shell();
+    let exclusive = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "test-exclusive",
+                layer: OVERLAY,
+                anchor: TOP | LEFT,
+                size: (100, 100),
+                exclusive_zone: 0,
+                keyboard: EXCLUSIVE,
+            },
+            0xff20_4060,
+        )
+        .unwrap();
+    let mut behind_layer = compositor.app();
+    let behind_win = behind_layer
+        .open_toplevel("behind", "test.behind", (120, 80), 0xff40_6020)
+        .unwrap();
+    assert_eq!(
+        configure_activated_states(&mut behind_layer, behind_win.toplevel),
+        [false],
+        "a window opened while an exclusive layer holds the keyboard must not get ACTIVATED"
+    );
+    shell
+        .request(exclusive.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
+        .unwrap();
+    shell.roundtrip().unwrap();
+    behind_layer.roundtrip().unwrap();
+    assert_eq!(
+        configure_activated_states(&mut behind_layer, behind_win.toplevel),
+        [true],
+        "the window should be activated once the exclusive layer closes"
+    );
+
+    compositor.with(|state| {
+        state.set_typing_quiet(Duration::from_millis(600));
+        state.set_starting_app_hold(Duration::from_millis(1500));
+    });
+    let mut thread_actions = WindowsClient::connect(&thread_socket.path).unwrap();
+    assert_eq!(thread_actions.starting_app().unwrap(), Answer::Done);
+    compositor.key(KEY_A, true);
+    let mut held_app = compositor.app();
+    let held_win = held_app
+        .open_toplevel("held", "test.held", (120, 80), 0xff60_2040)
+        .unwrap();
+    compositor.key(KEY_A, false);
+    assert_eq!(
+        configure_activated_states(&mut held_app, held_win.toplevel),
+        [false],
+        "a window opened during a typing hold must not get ACTIVATED"
+    );
+}
+
+#[test]
+fn a_window_whose_activation_prediction_fails_at_map_is_configured_inactive() {
+    let compositor = Compositor::start();
+
+    let mut locked_mid_flight = compositor.app();
+    let win_a = commit_unmapped_toplevel(&mut locked_mid_flight, None);
+    assert_eq!(
+        configure_activated_states(&mut locked_mid_flight, win_a.toplevel),
+        [true],
+        "initial configure while unlocked should predict ACTIVATED"
+    );
+    compositor.with(|state| state.lock("test"));
+    locked_mid_flight.redraw(&win_a, (120, 80), 0xffc0_2020).unwrap();
+    assert_eq!(
+        configure_activated_states(&mut locked_mid_flight, win_a.toplevel),
+        [false],
+        "locking before map must send a configure without ACTIVATED"
+    );
+    compositor.with(crowbar_compositor::State::unlock);
+
+    compositor.with(|state| state.lock("test"));
+    let mut unlocked_mid_flight = compositor.app();
+    let win_c = commit_unmapped_toplevel(&mut unlocked_mid_flight, None);
+    assert_eq!(
+        configure_activated_states(&mut unlocked_mid_flight, win_c.toplevel),
+        [false],
+        "initial configure while locked should predict inactive"
+    );
+    compositor.with(crowbar_compositor::State::unlock);
+    unlocked_mid_flight.redraw(&win_c, (120, 80), 0xff20_8040).unwrap();
+    assert_eq!(
+        configure_activated_states(&mut unlocked_mid_flight, win_c.toplevel),
+        [true],
+        "unlocking before map must activate the window at map"
+    );
+
+    compositor.with(|state| {
+        state.set_typing_quiet(Duration::from_millis(600));
+        state.set_starting_app_hold(Duration::from_millis(1500));
+    });
+    let mut typer = compositor.app();
+    typer.listen_to_keyboard().unwrap();
+    let _typer_win = typer
+        .open_toplevel("typer", "test.typer", (200, 120), 0xff20_4080)
+        .unwrap();
+
+    let mut typed_mid_flight = compositor.app();
+    let win_b = commit_unmapped_toplevel(&mut typed_mid_flight, None);
+    assert_eq!(
+        configure_activated_states(&mut typed_mid_flight, win_b.toplevel),
+        [true],
+        "initial configure before typing starts should predict ACTIVATED"
+    );
+    let mut lever = compositor.lever_wayland();
+    let socket = lever.create_thread_socket("t-1").unwrap();
+    let mut thread_actions = WindowsClient::connect(&socket.path).unwrap();
+    assert_eq!(thread_actions.starting_app().unwrap(), Answer::Done);
+    compositor.key(KEY_A, true);
+    typed_mid_flight.redraw(&win_b, (120, 80), 0xff40_2080).unwrap();
+    compositor.key(KEY_A, false);
+    assert_eq!(
+        configure_activated_states(&mut typed_mid_flight, win_b.toplevel),
+        [false],
+        "starting a typing hold before map must send a configure without ACTIVATED"
+    );
+}
+
+#[test]
+fn unmapping_and_remapping_a_window_keeps_single_activated_configure() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let window = app
+        .open_toplevel("remap", "test.remap", (120, 80), 0xff20_c080)
+        .unwrap();
+    assert_eq!(configure_activated_states(&mut app, window.toplevel), [true]);
+
+    app.show(window.surface, None).unwrap();
+    app.roundtrip().unwrap();
+    assert_eq!(configure_activated_states(&mut app, window.toplevel), []);
+
+    app.request(window.surface, wl_surface::Request::Commit).unwrap();
+    app.roundtrip().unwrap();
+    assert_eq!(configure_activated_states(&mut app, window.toplevel), [true]);
+
+    app.redraw(&window, (120, 80), 0xff20_c080).unwrap();
+    assert_eq!(
+        configure_activated_states(&mut app, window.toplevel),
+        [],
+        "remapping should not send a redundant second configure"
     );
 }

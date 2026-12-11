@@ -89,5 +89,6 @@ pub(crate) struct XdgSurface {
     pub(crate) configured: bool,
     /// The first commit, with no buffer, has happened.
     pub(crate) initial_commit: bool,
+    pub(crate) sent_activated: Option<bool>,
     pub mapped: bool,
 }
