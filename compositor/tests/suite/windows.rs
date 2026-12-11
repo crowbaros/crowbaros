@@ -266,8 +266,8 @@ fn the_xdg_shell_errors() {
             .unwrap();
     });
     refused(&compositor, xdg_toplevel::error::INVALID_PARENT, |client| {
-        let a = bare_toplevel(client);
-        let b = bare_toplevel(client);
+        let a = client.open_toplevel("a", "test.a", (50, 50), RED).unwrap();
+        let b = client.open_toplevel("b", "test.b", (50, 50), RED).unwrap();
         client
             .request(
                 a.toplevel,

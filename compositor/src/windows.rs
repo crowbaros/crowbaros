@@ -592,8 +592,19 @@ impl State {
         }
     }
 
-    /// Puts a window on top of the others, and its dialogs above it.
+    /// Puts a window on top of the others, and its dialogs above it. A
+    /// dialog brings the windows it belongs to up beneath it, so no other
+    /// window sits between them.
     pub(crate) fn raise(&mut self, surface: SurfaceId) {
+        if let Some(root) = self.lineage(surface).last()
+            && root != surface
+        {
+            self.raise_one(root);
+        }
+        self.raise_one(surface);
+    }
+
+    fn raise_one(&mut self, surface: SurfaceId) {
         let Some(index) = self.window_stack().iter().position(|window| window.surface == surface) else {
             return;
         };

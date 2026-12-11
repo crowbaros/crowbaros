@@ -38,14 +38,16 @@ impl State {
     }
 
     /// Moves a window to another workspace: one of the nine, or its
-    /// thread's Agent's workspace. The workspace showing stays. A window
-    /// that crosses between an Agent's workspace and the person's keeps its
-    /// place and size, kept inside where it lands, and a window in a mode
-    /// fills its mode there.
+    /// thread's Agent's workspace. The windows it belongs to and its dialogs
+    /// go with it. The workspace showing stays. A window that crosses
+    /// between an Agent's workspace and the person's keeps its place and
+    /// size, kept inside where it lands, and a window in a mode fills its
+    /// mode there.
     pub(crate) fn move_to_workspace(&mut self, surface: SurfaceId, workspace: u32) {
         let agent = crate::agent_workspaces::is_agent_workspace(workspace);
+        let thread = self.window_thread(surface).map(str::to_string);
         if agent {
-            let Some(thread) = self.window_thread(surface) else {
+            let Some(thread) = thread.as_deref() else {
                 return;
             };
             if self.agent_workspace_of(thread) != Some(workspace) {
@@ -54,11 +56,24 @@ impl State {
         } else if !(1..=WORKSPACES).contains(&workspace) {
             return;
         }
+        let mut moved = false;
+        for member in self.window_family(surface) {
+            if agent && self.window_thread(member) != thread.as_deref() {
+                continue;
+            }
+            moved |= self.move_one_to_workspace(member, workspace, agent);
+        }
+        if moved {
+            self.workspace_changed();
+        }
+    }
+
+    fn move_one_to_workspace(&mut self, surface: SurfaceId, workspace: u32, agent: bool) -> bool {
         let Some(window) = self.window_mut(surface) else {
-            return;
+            return false;
         };
         if window.workspace == workspace {
-            return;
+            return false;
         }
         let left = window.workspace;
         window.workspace = workspace;
@@ -69,7 +84,7 @@ impl State {
         if crate::agent_workspaces::is_agent_workspace(left) {
             self.forget_agent_workspace_if_empty(left);
         }
-        self.workspace_changed();
+        true
     }
 
     /// After what shows changed: the person's keyboard leaves a hidden window,

@@ -304,8 +304,8 @@ impl State {
         };
         match request {
             xdg_toplevel::Request::Destroy => {
-                self.forget_foreign_toplevel(surface);
                 self.unmap_xdg(surface);
+                self.forget_foreign_toplevel(surface);
                 if let Some(xdg) = self.find_xdg_mut(surface) {
                     xdg.role = XdgRole::None;
                 }
@@ -328,6 +328,7 @@ impl State {
                     crate::log::debug!("surface {surface} would be its own ancestor; parent not set");
                     return Ok(());
                 }
+                let parent = parent.filter(|parent| self.xdg_surface(*parent).is_some_and(|xdg| xdg.mapped));
                 self.xdg_mut(surface).toplevel.parent = parent;
                 self.foreign.parent_changed(surface);
                 if let Some(parent) = parent {
@@ -534,8 +535,8 @@ impl State {
     /// The xdg surfaces of a client that is gone, or a surface destroyed:
     /// their windows and popups go, and child popups are told they are done.
     pub(crate) fn forget_xdg(&mut self, surface: SurfaceId) {
-        self.forget_foreign_toplevel(surface);
         self.unmap_xdg(surface);
+        self.forget_foreign_toplevel(surface);
         self.popups.retain(|popup| *popup != surface);
         self.xdg.remove(&surface);
         self.forget_popups_of(surface);

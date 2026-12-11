@@ -5,8 +5,9 @@
 //! on, inside the room the shell's layers leave, offset a little from the
 //! last. It opens above and takes the keyboard, as on any desktop. A dialog,
 //! a window with a parent, opens on its parent's workspace, centred over its
-//! parent, and stays above it: raising a window raises its dialogs with it.
-//! A parent that unmaps passes its dialogs to its own parent. The parent may be
+//! parent, and stays above it: raising a window raises its dialogs with it,
+//! and raising a dialog raises the windows it belongs to beneath it. A
+//! parent that is not mapped is no parent. A parent that unmaps passes its dialogs to its own parent. The parent may be
 //! another client's window, named through xdg-foreign (`xdg_foreign.rs`).
 //! A dialog takes the keyboard only if its parent has it. A window of the
 //! person's that maps while they type, soon after a thread said it was
@@ -316,11 +317,13 @@ impl State {
 
     /// A toplevel unmapped: its children are managed as though its own
     /// parent, or none, were theirs, as xdg-shell has it. Mapping it again
-    /// does not bring them back, and no import holds their parent now.
+    /// does not bring them back. The imports that held its parent hold
+    /// theirs now.
     fn pass_children_up(&mut self, surface: SurfaceId) {
         let Some(grandparent) = self.xdg_surface(surface).map(|xdg| xdg.toplevel.parent) else {
             return;
         };
+        let holders = self.foreign.given.get(&surface).cloned();
         let children: Vec<SurfaceId> = self
             .xdg
             .iter()
@@ -331,7 +334,12 @@ impl State {
             if let Some(xdg) = self.find_xdg_mut(child) {
                 xdg.toplevel.parent = grandparent;
             }
-            self.foreign.parent_changed(child);
+            match &holders {
+                Some(holders) => {
+                    self.foreign.given.insert(child, holders.clone());
+                }
+                None => self.foreign.parent_changed(child),
+            }
         }
     }
 }
