@@ -136,6 +136,47 @@ impl State {
         }
     }
 
+    /// A client's new `wl_pointer` is entered on the client's surface the
+    /// person's pointer is already on, unless an Agent's pointer holds the
+    /// client.
+    pub(crate) fn enter_new_pointer(&mut self, client_id: ClientId, pointer: u32, version: u32) {
+        if self.ask_takes_pointer() {
+            return;
+        }
+        let Some((surface, origin)) = self.seat.pointer_focus() else {
+            return;
+        };
+        let Some(object) = self
+            .surface(surface)
+            .filter(|s| s.client == client_id)
+            .map(|s| s.object)
+        else {
+            return;
+        };
+        if self.agent_holds_pointer_of(Some((surface, origin))) {
+            return;
+        }
+        let (x, y) = self.pointer_at();
+        let serial = self.next_serial();
+        self.agent_input.record_human_serial(serial);
+        if let Some(client) = self.clients.get_mut(&client_id) {
+            client.send(
+                pointer,
+                wl_pointer::Event::Enter {
+                    serial,
+                    surface: ObjectId(object),
+                    surface_x: Fixed::from_f64(x - origin.0),
+                    surface_y: Fixed::from_f64(y - origin.1),
+                },
+            );
+            if version >= 5 {
+                client.send(pointer, wl_pointer::Event::Frame);
+            }
+        }
+        self.agent_input
+            .set_pointer_focus(client_id, surface, crate::model::agent_input::FocusHolder::Human);
+    }
+
     fn agent_holds_pointer_of(&self, under: Option<(SurfaceId, (f64, f64))>) -> bool {
         under
             .and_then(|(surface, _)| self.surface(surface))
@@ -280,13 +321,9 @@ impl State {
             }
             self.seat.set_pointer_focus(under);
             if let Some((surface, origin)) = under {
-                if let Some(client_id) = self.surface(surface).map(|s| s.client) {
+                let client_id = self.surface(surface).map(|s| s.client);
+                if let Some(client_id) = client_id {
                     self.leave_client_pointer(client_id);
-                    self.agent_input.set_pointer_focus(
-                        client_id,
-                        surface,
-                        crate::model::agent_input::FocusHolder::Human,
-                    );
                 }
                 let (sx, sy) = (Fixed::from_f64(x - origin.0), Fixed::from_f64(y - origin.1));
                 let entered = self.send_pointer(surface, |serial, surface| wl_pointer::Event::Enter {
@@ -295,10 +332,14 @@ impl State {
                     surface_x: sx,
                     surface_y: sy,
                 });
-                if entered.is_none()
-                    && let Some(client_id) = self.surface(surface).map(|s| s.client)
+                if entered.is_some()
+                    && let Some(client_id) = client_id
                 {
-                    self.agent_input.take_pointer_focus(client_id);
+                    self.agent_input.set_pointer_focus(
+                        client_id,
+                        surface,
+                        crate::model::agent_input::FocusHolder::Human,
+                    );
                 }
             }
         } else if let Some((surface, origin)) = under {

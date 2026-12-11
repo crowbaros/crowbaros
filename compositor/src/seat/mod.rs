@@ -181,7 +181,9 @@ impl State {
                     Some(&wl_pointer::INFO),
                     version,
                     ObjectKind::Pointer,
-                )
+                )?;
+                self.enter_new_pointer(client_id, id.0, version);
+                Ok(())
             }
             wl_seat::Request::GetTouch { .. } => Err(ProtocolError {
                 object,

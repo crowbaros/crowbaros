@@ -98,13 +98,15 @@ impl State {
             self.agent_input_reconcile_owners();
             self.reconcile_capture_state();
             self.reconcile_trees();
-            self.pointer_follows_scene();
             self.tell_shell_of_changes();
             self.tell_agent_of_changes();
         }
         if disconnected || self.redraws.any_due() {
             self.run_due_draws();
             self.run_due_offscreen_draws();
+            if disconnected {
+                self.pointer_follows_scene();
+            }
             let _ = self.flush_clients();
         }
         self.answer_locks_shown();

@@ -548,7 +548,7 @@ fn a_layer_that_unmaps_under_a_still_pointer_gives_the_pointer_to_what_is_below(
 }
 
 #[test]
-fn a_client_that_asks_for_its_pointer_after_mapping_under_it_is_entered_before_its_click() {
+fn a_client_that_asks_for_its_pointer_after_mapping_under_it_is_entered() {
     const BTN_LEFT: u32 = 0x110;
     let compositor = Compositor::start();
     let mut shell = compositor.shell();
@@ -560,13 +560,16 @@ fn a_client_that_asks_for_its_pointer_after_mapping_under_it_is_entered_before_i
         state.pointer_button(BTN_LEFT, false, 2);
     });
     shell.listen_to_pointer().unwrap();
+    let names = |client: &mut Client| -> Vec<&'static str> {
+        client
+            .take_pointer_events()
+            .unwrap()
+            .into_iter()
+            .map(|event| event.name)
+            .collect()
+    };
+    assert_eq!(names(&mut shell), ["enter"], "the new pointer was not entered");
 
     compositor.with(|state| state.pointer_button(BTN_LEFT, true, 3));
-    let names: Vec<_> = shell
-        .take_pointer_events()
-        .unwrap()
-        .into_iter()
-        .map(|event| event.name)
-        .collect();
-    assert_eq!(names, ["enter", "button"], "the click came with no enter");
+    assert_eq!(names(&mut shell), ["button"]);
 }
