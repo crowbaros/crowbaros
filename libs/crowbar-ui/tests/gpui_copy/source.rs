@@ -317,9 +317,6 @@ fn nothing_is_hovered_once_the_pointer_leaves_the_window() {
     assert!(prepaint.contains("&& !window.pointer_left()"));
 }
 
-/// `patches/gpui-pre-0.3.15-layer-shell-map.patch`: a Wayland layer-shell
-/// window can unmap its surface (null buffer, no keyboard interactivity) and
-/// map it again without recreating its surface or GPU swapchain (#759).
 #[test]
 fn a_layer_window_can_unmap_and_remap_without_recreating_its_surface() {
     let platform = source("gpui/src/platform.rs");
