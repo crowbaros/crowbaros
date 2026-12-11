@@ -326,7 +326,7 @@ fn append_log(path: Option<&Path>, entry: &Value) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(p) {
-        let _ = writeln!(f, "{entry}");
+        let _ = f.write_all(format!("{entry}\n").as_bytes());
     }
 }
 
