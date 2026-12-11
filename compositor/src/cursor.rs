@@ -29,11 +29,29 @@ pub(crate) enum PointerImage {
     Composited,
 }
 
+/// Scales a logical coordinate to physical pixels at `scale_120`, clamping
+/// safely into `i32`.
+pub(crate) fn scale_coord(logical: i32, scale_120: u32) -> i32 {
+    (i64::from(logical) * i64::from(scale_120) + 60)
+        .div_euclid(120)
+        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
 impl State {
-    /// The theme's image of a shape as loaded, or else the arrow's. `None`
-    /// where the theme has neither.
+    /// The theme's image of a shape as loaded at scale 1, or else the arrow's.
+    /// `None` where the theme has neither.
     pub(crate) fn cursor_image(&self, shape: u32) -> Option<std::rc::Rc<crate::xcursor::CursorImage>> {
         self.cursor_theme.image(shape)
+    }
+
+    /// The theme's image of a shape as loaded at `scale_120`, or else the
+    /// arrow's. `None` where the theme has neither.
+    pub(crate) fn cursor_image_at_scale(
+        &self,
+        shape: u32,
+        scale_120: u32,
+    ) -> Option<std::rc::Rc<crate::xcursor::CursorImage>> {
+        self.cursor_theme.image_at_scale(shape, scale_120)
     }
 
     /// The pointer on one output, as a cursor plane would show it.
@@ -52,10 +70,11 @@ impl State {
         };
         let cursor = self.cursor_theme.image_or_square_at_scale(shape, output.scale_120);
         let (x, y) = self.pointer_at();
-        let px = |logical: i32| (i64::from(logical) * i64::from(output.scale_120) + 60).div_euclid(120) as i32;
         let at = (
-            px((x as i32).saturating_sub(output.position.0)).saturating_sub(cursor.hotspot.0),
-            px((y as i32).saturating_sub(output.position.1)).saturating_sub(cursor.hotspot.1),
+            scale_coord((x as i32).saturating_sub(output.position.0), output.scale_120)
+                .saturating_sub(cursor.hotspot.0),
+            scale_coord((y as i32).saturating_sub(output.position.1), output.scale_120)
+                .saturating_sub(cursor.hotspot.1),
         );
         let rect = Rect::new(at.0, at.1, cursor.image.width, cursor.image.height);
         let (width, height) = output.size;

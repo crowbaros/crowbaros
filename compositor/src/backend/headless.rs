@@ -35,7 +35,7 @@ pub struct PlaneLog {
     pub frames_drawn: u64,
     pub plane_commits: u64,
     pub plane_uploads: u64,
-    pub showing: Option<PlaneCursor>,
+    pub showing: HashMap<u64, PlaneCursor>,
 }
 
 type CursorShown = (Rc<CursorImage>, (i32, i32));
@@ -142,11 +142,18 @@ impl Backend for Headless {
             if uploaded {
                 log.plane_uploads += 1;
             }
-            log.showing = wanted.as_ref().map(|(c, at)| PlaneCursor {
-                image: c.image.clone(),
-                hotspot: c.hotspot,
-                at: *at,
-            });
+            if let Some((c, at)) = wanted.as_ref() {
+                log.showing.insert(
+                    output,
+                    PlaneCursor {
+                        image: c.image.clone(),
+                        hotspot: c.hotspot,
+                        at: *at,
+                    },
+                );
+            } else {
+                log.showing.remove(&output);
+            }
             plane.showing.insert(output, wanted);
         }
         Drawn::Sent

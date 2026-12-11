@@ -103,7 +103,7 @@ fn parse_entry(bytes: &[u8], size: u32) -> Option<(u32, CursorImage)> {
     ))
 }
 
-fn scale_size(size: u32, scale_120: u32) -> u32 {
+pub(crate) fn scale_size(size: u32, scale_120: u32) -> u32 {
     let scaled = (u64::from(size) * u64::from(scale_120.max(1)) + 60) / 120;
     scaled.clamp(1, u64::from(MAX_SIDE)) as u32
 }
@@ -216,11 +216,7 @@ pub(crate) struct CursorTheme {
     path: Vec<PathBuf>,
     name: String,
     size: u32,
-    /// Each shape's image per output scale in 120ths, once looked for:
-    /// None if the theme has none.
     loaded: HashMap<(u32, u32), Option<Rc<CursorImage>>>,
-    /// The compositor's own pointer where there is no theme, per output
-    /// scale in 120ths.
     squares: HashMap<u32, Rc<CursorImage>>,
 }
 
@@ -343,7 +339,7 @@ impl CursorTheme {
             .iter()
             .find_map(|name| self.find(&self.name, name, target, &mut Vec::new()))
             .map(|(nominal, image)| {
-                if scale_120 != SCALE_ONE && nominal != target {
+                if nominal != target {
                     Rc::new(scale_cursor(&image, target, nominal))
                 } else {
                     Rc::new(image)
@@ -608,6 +604,18 @@ mod tests {
         let uneven_scaled = scale_cursor(&uneven, 36, 24);
         assert_eq!((uneven_scaled.image.width, uneven_scaled.image.height), (36, 36));
         assert_eq!(uneven_scaled.hotspot, (5, 2));
+
+        put(&dir, "Only32", "default", &file_for_tests(&[(32, 0xff55_6677)]));
+        let mut only_32 = CursorTheme::new(vec![dir.clone()], "Only32", 24);
+        let at_one = only_32.shape_at_scale(DEFAULT_SHAPE, SCALE_ONE).unwrap();
+        let at_quarter = only_32.shape_at_scale(DEFAULT_SHAPE, 150).unwrap();
+        let at_half = only_32.shape_at_scale(DEFAULT_SHAPE, 180).unwrap();
+        assert_eq!((at_one.image.width, at_one.image.height), (24, 24));
+        assert_eq!(at_one.hotspot, (12, 12));
+        assert_eq!((at_quarter.image.width, at_quarter.image.height), (30, 30));
+        assert_eq!(at_quarter.hotspot, (15, 15));
+        assert_eq!((at_half.image.width, at_half.image.height), (36, 36));
+        assert_eq!(at_half.hotspot, (18, 18));
         let _ = std::fs::remove_dir_all(dir);
     }
 

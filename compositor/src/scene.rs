@@ -374,16 +374,16 @@ impl State {
                 );
             }
         }
-        let mut scene = Scene {
+        let scene = Scene {
             size: output.logical_size(),
             background: self.theme_colors[2],
             elements,
         };
-        if paint_cursors {
-            let cursor = self.cursor_elements(number, &scene);
-            scene.elements.extend(cursor);
-        }
-        let pixel_scene = self.in_pixels(number, scene);
+        let pixel_scene = if paint_cursors {
+            self.with_output_cursor_in_pixels(number, scene)
+        } else {
+            self.in_pixels(number, scene)
+        };
         (pixel_scene.size.0 > 0 && pixel_scene.size.1 > 0).then_some(pixel_scene)
     }
 
@@ -598,10 +598,20 @@ impl State {
     /// What an output shows, with the pointer's image above it, for a
     /// backend that draws the pointer.
     pub(crate) fn scene_with_cursor(&self, number: u64) -> Option<Scene> {
-        let mut scene = self.logical_scene(number)?;
-        let cursor = self.cursor_elements(number, &scene);
-        scene.elements.extend(cursor);
-        Some(self.in_pixels(number, scene))
+        let scene = self.logical_scene(number)?;
+        Some(self.with_output_cursor_in_pixels(number, scene))
+    }
+
+    fn with_output_cursor_in_pixels(&self, number: u64, mut scene: Scene) -> Scene {
+        let (logical_cursor, own_shape) = self.output_cursor_parts(number, &scene);
+        scene.elements.extend(logical_cursor);
+        let mut pixel_scene = self.in_pixels(number, scene);
+        if let Some(shape) = own_shape
+            && let Some(element) = self.own_pointer_in_pixels(number, shape)
+        {
+            pixel_scene.elements.push(element);
+        }
+        pixel_scene
     }
 
     /// An output's frame with the pointer, drawn by the CPU renderer.
@@ -655,8 +665,8 @@ impl State {
                     }
                 }
                 Element::Solid { rect, colour } => image.fill(*rect, *colour),
-                Element::Cursor { shape, rect } => {
-                    if let Some(cursor) = self.cursor_image(*shape) {
+                Element::Cursor { shape, scale_120, rect } => {
+                    if let Some(cursor) = self.cursor_image_at_scale(*shape, *scale_120) {
                         image.draw_scaled(&cursor.image, *rect);
                     }
                 }
@@ -681,6 +691,7 @@ impl State {
         match self.cursor_image(shape) {
             Some(cursor) => Element::Cursor {
                 shape,
+                scale_120: crate::model::output::SCALE_ONE,
                 rect: Rect::new(
                     at.0.saturating_sub(cursor.hotspot.0),
                     at.1.saturating_sub(cursor.hotspot.1),
@@ -695,10 +706,37 @@ impl State {
         }
     }
 
-    /// The pointer's image on an output, to draw after `scene`.
-    pub(crate) fn cursor_elements(&self, output: u64, scene: &Scene) -> Vec<Element> {
+    fn own_pointer_in_pixels(&self, number: u64, shape: u32) -> Option<Element> {
+        let output = self.outputs().iter().find(|o| o.number == number)?;
+        let (x, y) = self.pointer_at();
+        let px = (
+            crate::cursor::scale_coord((x as i32).saturating_sub(output.position.0), output.scale_120),
+            crate::cursor::scale_coord((y as i32).saturating_sub(output.position.1), output.scale_120),
+        );
+        Some(match self.cursor_image_at_scale(shape, output.scale_120) {
+            Some(cursor) => Element::Cursor {
+                shape,
+                scale_120: output.scale_120,
+                rect: Rect::new(
+                    px.0.saturating_sub(cursor.hotspot.0),
+                    px.1.saturating_sub(cursor.hotspot.1),
+                    cursor.image.width,
+                    cursor.image.height,
+                ),
+            },
+            None => {
+                let side = crate::xcursor::scale_size(POINTER_SIZE as u32, output.scale_120) as i32;
+                Element::Solid {
+                    rect: Rect::new(px.0, px.1, side, side),
+                    colour: POINTER_COLOUR,
+                }
+            }
+        })
+    }
+
+    fn output_cursor_parts(&self, output: u64, scene: &Scene) -> (Vec<Element>, Option<u32>) {
         let Some(position) = self.outputs().iter().find(|o| o.number == output).map(|o| o.position) else {
-            return Vec::new();
+            return (Vec::new(), None);
         };
         let (x, y) = self.pointer_at();
         let at = (
@@ -767,10 +805,7 @@ impl State {
                     .copied(),
             );
         }
-        if let Some(shape) = own_shape {
-            elements.push(self.own_pointer(at, shape));
-        }
-        elements
+        (elements, own_shape)
     }
 
     /// The person's pointer image in a window's logical coordinates, for
