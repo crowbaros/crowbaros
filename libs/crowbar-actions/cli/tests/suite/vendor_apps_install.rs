@@ -552,7 +552,7 @@ fn remove_deletes_the_files_and_the_link_and_keeps_the_app_s_own_data() {
 /// reaped as soon as it ends, and its process id in `~/.codex/daemon.pid`.
 struct Daemon {
     pid: u32,
-    ended: std::sync::mpsc::Receiver<()>,
+    ended: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Daemon {
@@ -575,21 +575,32 @@ impl Daemon {
             .unwrap();
         let pid = child.id();
         std::fs::write(person.home().join(".codex/daemon.pid"), pid.to_string()).unwrap();
-        let (send, ended) = std::sync::mpsc::channel();
+        let ended: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+        let reaped = ended.clone();
         std::thread::spawn(move || {
             let _ = child.wait();
-            let _ = send.send(());
+            reaped.store(true, Ordering::SeqCst);
         });
         Daemon { pid, ended }
     }
 
     fn has_ended(&self) -> bool {
-        self.ended.recv_timeout(std::time::Duration::from_secs(5)).is_ok()
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !self.ended.load(Ordering::SeqCst) {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        true
     }
 }
 
 impl Drop for Daemon {
     fn drop(&mut self) {
+        if self.ended.load(Ordering::SeqCst) {
+            return;
+        }
         let _ = Command::new("kill")
             .arg(self.pid.to_string())
             .stderr(Stdio::null())
@@ -696,7 +707,10 @@ fn the_result_of_removing_codex_names_what_still_runs_and_what_it_keeps() {
         result["still_running"],
         serde_json::json!([{ "pid": daemon.pid, "command": format!("{} 300", program.display()) }])
     );
-    let bytes = std::fs::metadata(&program).unwrap().len() + 7;
+    let bytes = std::fs::metadata(&program).unwrap().len()
+        + std::fs::metadata(person.home().join(".codex/daemon.pid"))
+            .unwrap()
+            .len();
     assert_eq!(
         result["kept"],
         serde_json::json!([{ "path": ".codex", "bytes": bytes }])

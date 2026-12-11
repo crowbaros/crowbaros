@@ -189,8 +189,9 @@ pub struct InstallStep {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Removal {
-    /// A command run as the person before anything is removed, such as one
-    /// that stops the app's own background server. Its first word is a
+    /// A command run as the person before the app's files are removed, and
+    /// after any `[root]` removal acts, such as one that stops the app's own
+    /// background server. Its first word is a
     /// program the app links, or one its install step makes in
     /// `~/.local/bin`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

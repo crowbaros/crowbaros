@@ -346,12 +346,35 @@ pub fn check_creates(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What a home holds of the person's own, which no app keeps as its own.
+const PERSONS_OWN: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".pki",
+    ".password-store",
+    ".local/share/keyrings",
+    ".bashrc",
+    ".bash_profile",
+    ".bash_logout",
+    ".profile",
+    ".zshrc",
+    ".zprofile",
+    ".inputrc",
+    ".gitconfig",
+];
+
 /// A path an app keeps of its own, from the home, as `remove.keeps` and an
 /// install's record name it: written as `install.creates` is, a dot folder
 /// or file of the home or a path under one, and not a folder other apps
 /// share.
 pub fn check_keeps(path: &str) -> Result<(), String> {
     check_own_path("remove.keeps", path)?;
+    let under = |folder: &str| path == folder || path.starts_with(&format!("{folder}/"));
+    if PERSONS_OWN.iter().any(|folder| under(folder)) {
+        return Err(format!(
+            "`remove.keeps` names {path}, which holds the person's own keys or settings, not an app's"
+        ));
+    }
     if !path.starts_with('.') {
         return Err(format!(
             "`remove.keeps` names {path}: what an app keeps of its own is a dot folder or file of the home, \

@@ -69,7 +69,8 @@ crowbar vendor-apps save --json --input -    # validate and write a custom recip
   up is left as it then is.
 - **Remove.** The app's folder and its links go, with what its vendor's
   install step made, and its launcher entry and icons. A recipe's
-  `remove.before` runs first, as the person, such as Codex's
+  `remove.before` runs first, as the person (after any `[[root.remove]]`
+  acts), such as Codex's
   `codex app-server daemon stop`, which stops the background server Codex
   runs from its own copy of itself in `~/.codex`. A step that fails, or does
   not end within 30 seconds, is said, and the app is removed all the same.
@@ -217,7 +218,7 @@ Every key:
 | `links.<program>` | without `[install]`, but for an AppImage | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. An AppImage's recipe links none: it starts from its launcher entry. |
 | `[install]` | no, and never for a `.deb` | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
 | `[desktop]` | no | What the app's launcher entry and icons are made from, for an app with a window. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. `desktop.icons`: for a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. |
-| `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before anything is removed, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is and never a folder other apps share. Removing the app leaves them and says how large each is and how to delete it. |
+| `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before the app's files are removed, and after any `[[root.remove]]` acts, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is, never a folder other apps share, and never one that holds the person's keys or shell settings, such as `.ssh`, `.gnupg`, `.local/share/keyrings`, or `.bashrc`. Removing the app leaves them and says how large each is and how to delete it. |
 | `[signature]` | no | The place for a signature the release carries. It is read, and not checked yet: the install says so. |
 
 `{version}` stands for the release's version, its tag on GitHub, in the

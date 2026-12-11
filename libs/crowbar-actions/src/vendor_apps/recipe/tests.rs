@@ -379,6 +379,16 @@ fn removal_runs_a_program_the_app_has_and_keeps_only_the_app_s_own_dot_paths() {
         ),
         ("keeps = [\".config/crowbaros\"]", "holds more than this app's files"),
         ("keeps = [\"Documents\"]", "a dot folder or file of the home"),
+        ("keeps = [\".ssh\"]", "the person's own keys or settings"),
+        (
+            "keeps = [\".gnupg/private-keys-v1.d\"]",
+            "the person's own keys or settings",
+        ),
+        (
+            "keeps = [\".local/share/keyrings\"]",
+            "the person's own keys or settings",
+        ),
+        ("keeps = [\".bashrc\"]", "the person's own keys or settings"),
         ("keeps = [\"../elsewhere\"]", "written plainly"),
         ("keeps = [\"/etc\"]", "written plainly"),
         ("keeps = [\".codex/\"]", "written plainly"),

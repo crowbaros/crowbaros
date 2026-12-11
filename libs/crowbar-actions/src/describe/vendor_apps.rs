@@ -218,7 +218,7 @@ fn vendor_app_save_input_schema() -> Value {
                                 "type": "array",
                                 "minItems": 1,
                                 "items": { "type": "string" },
-                                "description": "Command run as the person before anything is removed, such as one that stops the app's own background server. Its first word is a program in links, or one install.creates makes in .local/bin."
+                                "description": "Command run as the person before the app's files are removed (after any root.remove acts), such as one that stops the app's own background server. Its first word is a program in links, or one install.creates makes in .local/bin."
                             },
                             "keeps": {
                                 "type": "array",
