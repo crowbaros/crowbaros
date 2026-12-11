@@ -216,7 +216,7 @@ fn confirm(op: Change, name: &str) -> Result<()> {
 }
 
 // An update may have removed the kernel or matching initramfs from the per-root menu.
-fn boot_version(menu: &str) -> Result<&str> {
+pub(crate) fn boot_version(menu: &str) -> Result<&str> {
     let version = menu
         .lines()
         .map(str::trim)

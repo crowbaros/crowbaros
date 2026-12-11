@@ -49,6 +49,7 @@ mod tests;
 mod yolo;
 mod yolo_link;
 
+use crate::boot_kernel;
 use crate::root_password;
 use crate::snapshots;
 use crate::sys;
@@ -327,6 +328,12 @@ impl Backend for SystemBackend {
             ResolvedAct::Core(core) => exec::copy_core(core, Path::new(CORES_DIR), &|command| {
                 sys::run_as_alone(command, &self.person)
             }),
+            ResolvedAct::Software(_) => {
+                let result = exec::run_root_act(act, caller_gone, on_output)?;
+                boot_kernel::after_packages(Path::new("/"), &mut |text| on_output(OutputStream::Stdout, text))
+                    .map_err(|message| (RootErrorCode::IoError, message))?;
+                Ok(result)
+            }
             _ => exec::run_root_act(act, caller_gone, on_output),
         }
     }

@@ -76,6 +76,7 @@ install -m 644 "$REPO_ROOT/base/system/05-crowbar-machine-id.sh" "$R/etc/runit/c
 install -D -m 755 "$REPO_ROOT/base/system/keep-panic-records" "$R/usr/local/sbin/crowbar-keep-panic-records"
 install -m 644 "$REPO_ROOT/base/system/98-crowbar-diagnostics.sh" "$R/etc/runit/core-services/98-crowbar-diagnostics.sh"
 install -D -m 755 "$REPO_ROOT/base/system/keep-core" "$R/usr/local/sbin/crowbar-keep-core"
+install -D -m 755 "$REPO_ROOT/base/system/kernel-boot-menu" "$R/etc/kernel.d/post-install/90-crowbar-boot-menu"
 install -D -m 644 "$REPO_ROOT/base/system/sysctl.conf" "$R/etc/sysctl.d/30-crowbaros.conf"
 install -D -m 644 "$REPO_ROOT/base/system/gitconfig" "$R/etc/gitconfig"
 
@@ -96,7 +97,7 @@ for path in "$@"; do install -D -m 755 "$path" "$R/usr/local/bin/$(basename "$pa
 install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"
 install -d "$R/usr/share/crowbaros/recipes"
 install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.toml "$R/usr/share/crowbaros/recipes/"
-for helper in unlock shell-connect ctrl-alt-del snapshots root-helper; do
+for helper in unlock shell-connect ctrl-alt-del snapshots root-helper boot-kernel; do
   ln -sfn crowbar-helpers "$R/usr/local/bin/crowbar-$helper"
 done
 install -D -m 644 "$DESKTOP/org.freedesktop.Notifications.service" \
