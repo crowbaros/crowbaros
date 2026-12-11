@@ -367,6 +367,9 @@ fn run(options: Options) -> Result<(), String> {
             .map_err(|e| format!("could not open {path}: {e}"))?;
         writeln!(file, "started").map_err(|e| format!("could not write {path}: {e}"))?;
     }
+    if let Some(path) = &script.pid_file {
+        std::fs::write(path, std::process::id().to_string()).map_err(|e| format!("could not write {path}: {e}"))?;
+    }
     if let Some(env_path) = &options.env_out {
         let snapshot = json!({
             "OPENCODE_CONFIG_CONTENT": std::env::var("OPENCODE_CONFIG_CONTENT").ok(),
@@ -1350,6 +1353,11 @@ fn run(options: Options) -> Result<(), String> {
 
     for worker in workers {
         let _ = worker.join();
+    }
+    if script.linger_after_close {
+        loop {
+            std::thread::park();
+        }
     }
     Ok(())
 }

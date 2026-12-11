@@ -22,6 +22,11 @@ const READ_BUDGET: usize = 256 * 1024;
 /// otherwise keep all of it in memory.
 const MAX_LINE: usize = 16 * 1024 * 1024;
 const LONG_LINE: &str = "wrote a line longer than 16 MiB";
+/// How long a stopped harness has to end once its input closes, before Lever
+/// sends it `SIGTERM`.
+const CLOSE_PATIENCE: Duration = Duration::from_millis(200);
+/// How long a stopped harness has to end after `SIGTERM`, before Lever kills it.
+const TERM_PATIENCE: Duration = Duration::from_millis(500);
 
 pub(crate) struct HarnessProcess {
     child: Child,
@@ -218,36 +223,198 @@ impl HarnessProcess {
         }
     }
 
-    /// Closes the harness's stdin and waits for it to end on its own, then
-    /// asks it to with `SIGTERM`, then kills it.
-    pub(crate) fn stop(mut self) {
+    /// Closes the harness's stdin and hands back the process to be seen to
+    /// its end on Lever's later wakes, or nothing when it has already ended.
+    pub(crate) fn stop(mut self) -> Option<Departing> {
         self.stdin.take();
-        if self.exited {
-            return;
+        if self.exited || matches!(self.child.try_wait(), Ok(Some(_)) | Err(_)) {
+            return None;
         }
-        if self.wait_exit(Duration::from_millis(200)) {
-            self.exited = true;
-            return;
+        Some(Departing {
+            child: self.child,
+            stdout: self.stdout,
+            asked_to_end: false,
+            deadline: Instant::now() + CLOSE_PATIENCE,
+        })
+    }
+}
+
+/// How a harness Lever stopped came to its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    /// It ended once its input closed.
+    Closed,
+    /// It ended once sent `SIGTERM`.
+    Terminated,
+    /// It was killed, having not ended after `SIGTERM`.
+    Killed,
+    /// Something else waited for it, so how it ended is not known.
+    Unknown,
+}
+
+impl Ending {
+    /// How the harness ended, as Lever's log tells it.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Closed => "ended once its input closed",
+            Self::Terminated => "ended once sent SIGTERM",
+            Self::Killed => "was killed, having not ended after SIGTERM",
+            Self::Unknown => "is gone",
         }
-        sys::signal_pid(self.child.id(), libc::SIGTERM);
-        if self.wait_exit(Duration::from_millis(500)) {
-            self.exited = true;
-            return;
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        self.exited = true;
+    }
+}
+
+/// A harness whose input Lever has closed, and that Lever sees to its end
+/// without waiting on it: each [`Departing::advance`] sends `SIGTERM` or
+/// kills it once its time is up, and reaps it once it has ended.
+pub struct Departing {
+    child: Child,
+    /// Read and thrown away, so a harness that writes as it ends is not held
+    /// on a full pipe, and is not ended early by a closed one.
+    stdout: ChildStdout,
+    asked_to_end: bool,
+    deadline: Instant,
+}
+
+impl Departing {
+    pub(crate) fn pid(&self) -> u32 {
+        self.child.id()
     }
 
-    fn wait_exit(&mut self, patience: Duration) -> bool {
-        let deadline = Instant::now() + patience;
+    /// When Lever next has to act on this harness if it has not ended.
+    pub(crate) fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    /// Reaps the harness if it has ended, or signals it if its time is up.
+    /// Returns how it ended once it has.
+    pub(crate) fn advance(&mut self, now: Instant) -> Option<Ending> {
+        self.discard_output();
+        match self.child.try_wait() {
+            Ok(Some(_)) => return Some(self.ending_so_far()),
+            Err(_) => return Some(Ending::Unknown),
+            Ok(None) => {}
+        }
+        if now < self.deadline {
+            return None;
+        }
+        if !self.asked_to_end {
+            sys::signal_pid(self.child.id(), libc::SIGTERM);
+            self.asked_to_end = true;
+            self.deadline = now + TERM_PATIENCE;
+            return None;
+        }
+        let _ = self.child.kill();
+        Some(match self.child.wait() {
+            Ok(_) => Ending::Killed,
+            Err(_) => Ending::Unknown,
+        })
+    }
+
+    /// Kills the harness and reaps it.
+    pub(crate) fn kill(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    /// Waits for the harness to end, as Lever does on its own way out.
+    pub(crate) fn finish(mut self) -> Ending {
         loop {
-            match self.child.try_wait() {
-                Ok(Some(_)) => return true,
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-                Ok(None) => return false,
-                Err(_) => return true,
+            let now = Instant::now();
+            if let Some(ending) = self.advance(now) {
+                return ending;
+            }
+            std::thread::sleep(
+                self.deadline
+                    .saturating_duration_since(now)
+                    .min(Duration::from_millis(10)),
+            );
+        }
+    }
+
+    fn ending_so_far(&self) -> Ending {
+        if self.asked_to_end {
+            Ending::Terminated
+        } else {
+            Ending::Closed
+        }
+    }
+
+    fn discard_output(&mut self) {
+        let mut buf = [0u8; 16384];
+        for _ in 0..READ_BUDGET / buf.len() {
+            match self.stdout.read(&mut buf) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    fn stopped(script: &str) -> Departing {
+        let child = Command::new("sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        HarnessProcess::from_child("test", child)
+            .ok()
+            .unwrap()
+            .stop()
+            .expect("the harness is still running")
+    }
+
+    fn run_out(mut departing: Departing) -> (Ending, Duration) {
+        let started = Instant::now();
+        loop {
+            if let Some(ending) = departing.advance(Instant::now()) {
+                return (ending, started.elapsed());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_harness_that_ends_when_its_input_closes_is_told_so() {
+        let (ending, _) = run_out(stopped("cat >/dev/null"));
+        assert_eq!(ending, Ending::Closed);
+    }
+
+    #[test]
+    fn stopping_returns_before_a_harness_that_lingers_has_ended() {
+        let mut departing = stopped("trap '' TERM; while :; do sleep 0.05; done");
+        let now = Instant::now();
+        assert_eq!(departing.advance(now), None);
+        assert!(departing.deadline() > now);
+        let (ending, took) = run_out(departing);
+        assert_eq!(ending, Ending::Killed);
+        assert!(took < Duration::from_secs(2), "took {took:?}");
+    }
+
+    #[test]
+    fn a_harness_that_ignores_its_input_closing_is_sent_sigterm() {
+        let (ending, took) = run_out(stopped("while :; do sleep 0.05; done"));
+        assert_eq!(ending, Ending::Terminated);
+        assert!(took >= CLOSE_PATIENCE, "took {took:?}");
+    }
+
+    #[test]
+    fn a_harness_that_writes_as_it_ends_is_not_held_on_a_full_pipe() {
+        let (ending, _) = run_out(stopped("cat >/dev/null; head -c 1000000 /dev/zero"));
+        assert_eq!(ending, Ending::Closed);
+    }
+
+    #[test]
+    fn finishing_waits_for_the_harness_to_be_gone() {
+        let departing = stopped("while :; do sleep 0.05; done");
+        let pid = departing.pid();
+        assert_eq!(departing.finish(), Ending::Terminated);
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
     }
 }

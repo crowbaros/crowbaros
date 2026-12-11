@@ -13,6 +13,8 @@ use std::os::fd::RawFd;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+pub use crate::harness_process::{Departing, Ending};
+
 /// The mode a thread starts in when the person has chosen none.
 pub const STARTING_MODE: &str = "ask-first";
 
@@ -484,8 +486,14 @@ pub trait Harness {
     /// Ends the harness and every descendant process at once without touching
     /// PIDs in `keep_pids` (other active harnesses).
     fn kill_tree(self: Box<Self>, keep_pids: &[u32]);
-    /// Gracefully stops and reaps the harness.
-    fn stop(self: Box<Self>);
+    /// Closes the harness's input and returns at once with what has yet to
+    /// end, for Lever to see to its end on later wakes.
+    fn stop(self: Box<Self>) -> Vec<Departing>;
+    /// Harness processes this connection let go of on its own and that have
+    /// yet to end.
+    fn take_departing(&mut self) -> Vec<Departing> {
+        Vec::new()
+    }
 
     /// Whether the harness handshake has completed.
     fn is_initialized(&self) -> bool;

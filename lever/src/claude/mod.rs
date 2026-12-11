@@ -14,8 +14,8 @@ mod tests;
 use crate::actions::ActionPermission;
 use crate::discovery::SessionDiscoverer;
 use crate::harness::{
-    EffortOption, EffortSelector, FirstTitleTiming, Harness, HarnessCapabilities, HarnessCommand, HarnessConfig,
-    HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError, ModelCatalog, TurnOutcome,
+    Departing, EffortOption, EffortSelector, FirstTitleTiming, Harness, HarnessCapabilities, HarnessCommand,
+    HarnessConfig, HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError, ModelCatalog, TurnOutcome,
 };
 use crate::keyring::Keyring;
 use crate::mcp::McpServerSpec;
@@ -236,6 +236,8 @@ pub(crate) struct ClaudeHarness {
     plans_dir: PathBuf,
     is_probe_slot: bool,
     transport: Option<ClaudeTransport>,
+    /// Earlier processes of this harness that were stopped and have yet to end.
+    departing: Vec<Departing>,
     in_cgroup: bool,
     initialized: bool,
     pending_events: VecDeque<HarnessEvent>,
@@ -289,6 +291,10 @@ pub(crate) struct ClaudeHarness {
 }
 
 impl ClaudeHarness {
+    fn depart(&mut self, transport: ClaudeTransport) {
+        self.departing.extend(transport.stop());
+    }
+
     pub(crate) fn spawn_with_options(
         config: &HarnessConfig,
         options: HarnessLaunchOptions,
@@ -325,6 +331,7 @@ impl ClaudeHarness {
             plans_dir,
             is_probe_slot,
             transport: None,
+            departing: Vec::new(),
             in_cgroup,
             initialized: !is_probe_slot,
             pending_events: VecDeque::new(),
@@ -512,15 +519,22 @@ impl Harness for ClaudeHarness {
     }
 
     fn kill_tree(self: Box<Self>, keep_pids: &[u32]) {
+        for departing in self.departing {
+            departing.kill();
+        }
         if let Some(transport) = self.transport {
             transport.kill_tree(keep_pids);
         }
     }
 
-    fn stop(self: Box<Self>) {
-        if let Some(transport) = self.transport {
-            transport.stop();
-        }
+    fn stop(self: Box<Self>) -> Vec<Departing> {
+        let mut departing = self.departing;
+        departing.extend(self.transport.and_then(ClaudeTransport::stop));
+        departing
+    }
+
+    fn take_departing(&mut self) -> Vec<Departing> {
+        std::mem::take(&mut self.departing)
     }
 
     fn is_initialized(&self) -> bool {
@@ -661,7 +675,7 @@ impl Harness for ClaudeHarness {
         self.pending_session = None;
         self.reset_thread_ephemeral();
         if let Some(transport) = self.transport.take() {
-            transport.stop();
+            self.depart(transport);
         }
     }
 

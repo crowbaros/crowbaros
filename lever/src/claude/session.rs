@@ -111,7 +111,7 @@ impl ClaudeHarness {
         };
         self.retried_fresh = true;
         if let Some(old) = self.transport.take() {
-            old.stop();
+            self.depart(old);
         }
         let fresh_sid = new_uuid_v4();
         if let Err(err) = self.spawn_thread_process(&spawn, fresh_sid, false, true) {

@@ -37,8 +37,8 @@ pub(crate) mod testing {
 
 use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
-    EffortSelector, ExternalSession, FirstTitleTiming, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent,
-    HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
+    Departing, EffortSelector, ExternalSession, FirstTitleTiming, Harness, HarnessCapabilities, HarnessConfig,
+    HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
 };
 use crate::keyring::Keyring;
 use crate::mcp::McpServerSpec;
@@ -516,8 +516,8 @@ impl Harness for AcpHarness {
         self.transport.process.kill_tree(keep_pids);
     }
 
-    fn stop(self: Box<Self>) {
-        self.transport.process.stop();
+    fn stop(self: Box<Self>) -> Vec<Departing> {
+        self.transport.process.stop().into_iter().collect()
     }
 
     fn is_initialized(&self) -> bool {

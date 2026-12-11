@@ -2,7 +2,7 @@
 //! config management for Claude Code.
 
 use crate::cgroup;
-use crate::harness::HarnessSpawnError;
+use crate::harness::{Departing, HarnessSpawnError};
 use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
 use crate::runtime_dir;
@@ -341,7 +341,7 @@ impl ClaudeTransport {
         self.process.kill_tree(keep_pids);
     }
 
-    pub(crate) fn stop(self) {
-        self.process.stop();
+    pub(crate) fn stop(self) -> Option<Departing> {
+        self.process.stop()
     }
 }

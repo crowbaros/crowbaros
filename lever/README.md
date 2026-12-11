@@ -222,6 +222,13 @@ change on that thread, and stopping a short-lived query harness after at most
 thread whose harness stopped, Lever starts a fresh harness for that thread and
 picks the session up again via `session/load`.
 
+Stopping a harness closes its standard input and returns to Lever's loop at
+once, so no peer waits on it. Lever sees the harness to its end on later wakes:
+it sends `SIGTERM` if the harness has not ended 200 ms after its input closed,
+kills it 500 ms after that, and logs which of the three ended it. A fresh
+harness for the same thread starts only once the one before it has gone, and
+Lever told to stop exits only once every harness it stopped has gone.
+
 Each thread's harness is spawned into its own Linux v2 control group
 `<cgroup-dir>/threads/<thread_id>` (default `--cgroup-dir` is
 `/sys/fs/cgroup/crowbar-lever`) and its own POSIX process group (`setpgid`),
@@ -294,7 +301,7 @@ gracefully for being idle is left to run until the thread is archived or
 deleted.
 
 Told to stop (`SIGTERM` or `SIGINT`), Lever closes its peer connections, stops
-any running harness child, marks any turn still working `interrupted`, removes
+any running harness child and waits for it to be gone, marks any turn still working `interrupted`, removes
 its sockets and `running` marker, closes its database cleanly, logs the stop,
 and exits with status `0`.
 

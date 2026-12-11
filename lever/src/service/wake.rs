@@ -34,10 +34,22 @@ impl Service {
         let later_timeout = self.later_next_timeout();
         let queue_drain = self.queue_drain_next_timeout();
         let capture_expiry = self.next_capture_expiry();
-        match [idle, own, machine_timeout, later_timeout, queue_drain, capture_expiry]
-            .into_iter()
-            .flatten()
-            .min()
+        let departure = self
+            .harnesses
+            .next_departure_deadline()
+            .map(|at| at.saturating_duration_since(std::time::Instant::now()));
+        match [
+            idle,
+            own,
+            machine_timeout,
+            later_timeout,
+            queue_drain,
+            capture_expiry,
+            departure,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
         {
             None => -1,
             // Round sub-millisecond waits up so poll does not busy-spin.
@@ -45,8 +57,8 @@ impl Service {
         }
     }
 
-    /// What Lever does each time it wakes: tears down any exited harness, reaps
-    /// ended orphans, saves the ends of turns the database did not take before,
+    /// What Lever does each time it wakes: tears down any exited harness, sees
+    /// a stopped harness on towards its end, reaps ended orphans, saves the ends of turns the database did not take before,
     /// carries out a Stop a harness did not, stops harnesses whose environment
     /// changed once idle, and stops any harness that has been idle for its
     /// timeout.
@@ -56,6 +68,7 @@ impl Service {
             replies: self.drain_peer_replies(),
         };
         effects.extend(self.reap_harnesses(log));
+        self.advance_departures(log);
         effects.extend(self.apply_pending_harness_events(log));
         effects.broadcasts.extend(self.process_titles(log));
         self.harvest_reaped_orphans();
@@ -109,6 +122,7 @@ impl Service {
         self.stop_capture_worker();
         self.close_fulcrum();
         self.stop_harness_slots("on Lever stop", log);
+        self.finish_departures(None, log);
         self.stop_title_runs();
         self.close_record(log)
     }

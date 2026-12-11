@@ -43,7 +43,7 @@ impl ClaudeHarness {
             PendingControl::InitializeProbe => {
                 if !ok {
                     if let Some(t) = self.transport.take() {
-                        t.stop();
+                        self.depart(t);
                     }
                     events.push(HarnessEvent::InitializeFailed {
                         message: err_msg.to_string(),
@@ -52,7 +52,7 @@ impl ClaudeHarness {
                 }
                 if let Some(msg) = check_claude_version(body) {
                     if let Some(t) = self.transport.take() {
-                        t.stop();
+                        self.depart(t);
                     }
                     events.push(HarnessEvent::InitializeFailed { message: msg });
                     return;
@@ -86,7 +86,7 @@ impl ClaudeHarness {
                     self.pending_session = None;
                     self.resuming_existing = false;
                     if let Some(t) = self.transport.take() {
-                        t.stop();
+                        self.depart(t);
                     }
                     let message = self.redact_for_thread(Some(&thread_id), err_msg);
                     events.push(HarnessEvent::SessionFailed {
@@ -101,7 +101,7 @@ impl ClaudeHarness {
                     self.pending_session = None;
                     self.resuming_existing = false;
                     if let Some(t) = self.transport.take() {
-                        t.stop();
+                        self.depart(t);
                     }
                     events.push(HarnessEvent::SessionFailed {
                         thread_id,

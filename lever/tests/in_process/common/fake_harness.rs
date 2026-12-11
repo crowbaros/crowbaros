@@ -5,8 +5,8 @@
 use crowbar_fs::dir_watcher::Target;
 use crowbar_lever::discovery::{Listing, SessionDiscoverer};
 use crowbar_lever::harness::{
-    EffortSelector, ExternalSession, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent, HarnessFactory,
-    HarnessLaunchOptions, HarnessSpawnError,
+    Departing, EffortSelector, ExternalSession, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent,
+    HarnessFactory, HarnessLaunchOptions, HarnessSpawnError,
 };
 use crowbar_lever::mcp::McpServerSpec;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -514,8 +514,9 @@ impl Harness for FakeHarness {
         self.handle.inner.lock().unwrap().calls.push(RecordedCall::KilledTree);
     }
 
-    fn stop(self: Box<Self>) {
+    fn stop(self: Box<Self>) -> Vec<Departing> {
         self.handle.inner.lock().unwrap().calls.push(RecordedCall::Stopped);
+        Vec::new()
     }
 
     fn is_initialized(&self) -> bool {
