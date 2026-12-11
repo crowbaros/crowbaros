@@ -6139,7 +6139,7 @@ fn staged_quotes_compose_markdown_send_without_composer_text_and_survive_thread_
     let snap = ctrl.render_snapshot();
     assert_eq!(snap.staged_quotes.len(), 2);
     assert!(snap.draft_threads.contains("t-1"));
-    assert_eq!(ctrl.composer_placeholder(), "Add an optional note, or hit Send…");
+    assert_eq!(ctrl.composer_placeholder(), "Add a message, or send the quotes…");
 
     let q1_id = snap.staged_quotes[0].id;
     let _ = ctrl.handle_intent(AgentIntent::UpdateQuote {

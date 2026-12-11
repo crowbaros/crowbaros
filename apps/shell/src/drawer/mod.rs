@@ -1215,10 +1215,37 @@ impl AgentSurface {
         if staged.len() <= render::TRAY_ROWS {
             self.quotes.tray_unfolded = false;
         }
+        if staged.len() < 2 {
+            self.quotes.clear_armed = false;
+        }
     }
 
     pub(crate) fn toggle_quote_tray(&mut self, cx: &mut Context<Self>) {
         self.quotes.tray_unfolded = !self.quotes.tray_unfolded;
+        cx.notify();
+    }
+
+    /// Clears every staged quote on the second press of Clear all: the first
+    /// asks, and the question lapses after a few seconds.
+    pub(crate) fn press_clear_quotes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quotes.clear_armed {
+            self.quotes.clear_armed = false;
+            self.quotes.clear_disarm = None;
+            self.dispatch_intent(AgentIntent::ClearQuotes, window, cx);
+        } else {
+            self.arm_clear_quotes(cx);
+        }
+    }
+
+    pub(crate) fn arm_clear_quotes(&mut self, cx: &mut Context<Self>) {
+        self.quotes.clear_armed = true;
+        self.quotes.clear_disarm = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(4)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.quotes.clear_armed = false;
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -1300,6 +1327,28 @@ impl AgentSurface {
             }
         }
         cache.insert(cache_key.to_string(), render.clone());
+        Some(render)
+    }
+
+    /// A staged picture's thumbnail, cut to fill a frame `width` by `height`.
+    pub(crate) fn cached_thumbnail_shaped(
+        &self,
+        image: &agent::StagedImage,
+        (width, height): (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> Option<std::sync::Arc<RenderImage>> {
+        let key = format!("staged-{}-{}x{}", image.id, width.round(), height.round());
+        if let Some(img) = self.quotes.thumb_cache.borrow().get(&key) {
+            return Some(img.clone());
+        }
+        let render = selection::decode_png_thumbnail_shaped(&image.data_base64, width / height)?;
+        let mut cache = self.quotes.thumb_cache.borrow_mut();
+        if cache.len() >= 128 {
+            for (_, old) in cache.drain() {
+                cx.drop_image(old, None);
+            }
+        }
+        cache.insert(key, render.clone());
         Some(render)
     }
 

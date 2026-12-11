@@ -1369,6 +1369,12 @@ fn a_staged_quotes_row_says_what_it_quotes_then_the_comment_and_names_a_picture_
     assert!(!picture_removable(&picture));
     picture.comment.clear();
     assert_eq!(quote_lines(&picture), (from, None));
+    let mut several = staged_quote("", "", 3);
+    several.source.clone_from(&picture.source);
+    assert_eq!(
+        quote_lines(&several).0,
+        QuoteLine::Source("Chrome · images - Google Search · 3 images".into())
+    );
 
     let mut words = staged_quote("Chrome registers\n itself", "Does this need a restart?", 0);
     let excerpt = QuoteLine::Excerpt("\u{201c}Chrome registers itself\u{201d}".into());
@@ -1392,20 +1398,24 @@ fn a_staged_quotes_row_says_what_it_quotes_then_the_comment_and_names_a_picture_
 }
 
 #[test]
-fn a_quotes_tile_has_room_for_four_pictures() {
-    use super::{picture_size, tile_cells};
+fn an_open_quotes_picture_keeps_its_shape_and_the_tray_stops_growing_under_a_third_of_the_surface() {
+    use super::{picture_column, picture_size, tray_height};
+    use crate::drawer::selection::crop_to_shape;
 
-    assert!(tile_cells(0).is_empty());
-    assert_eq!(tile_cells(1), vec![(0., 0., 40., 40.)]);
-    assert_eq!(tile_cells(2), vec![(0., 0., 19., 40.), (21., 0., 19., 40.)]);
-    assert_eq!(
-        tile_cells(3),
-        vec![(0., 0., 19., 40.), (21., 0., 19., 19.), (21., 21., 19., 19.)]
-    );
-    assert_eq!(tile_cells(6).len(), 4);
+    assert_eq!(picture_column(339., 3), 109.);
+    assert_eq!(picture_column(339., 1), 339.);
+    assert_eq!(picture_column(339., 9), picture_column(339., 4));
+    assert_eq!(crop_to_shape(320, 240, 1.), (40, 0, 240, 240));
+    assert_eq!(crop_to_shape(320, 240, 2.), (0, 40, 320, 160));
+    assert_eq!(crop_to_shape(320, 240, 4. / 3.), (0, 0, 320, 240));
+    assert_eq!(crop_to_shape(0, 240, 1.), (0, 0, 0, 240));
 
     assert_eq!(picture_size(400, 300, 120.), (160., 120.));
     assert_eq!(picture_size(4000, 100, 120.), (288., 120.));
     assert_eq!(picture_size(100, 4000, 120.), (72., 120.));
     assert_eq!(picture_size(100, 0, 120.), (120., 120.));
+
+    assert_eq!(tray_height(1000., false), 300.);
+    assert_eq!(tray_height(1000., true), 500.);
+    assert_eq!(tray_height(400., false), 200.);
 }

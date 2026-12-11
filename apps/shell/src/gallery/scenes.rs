@@ -46,7 +46,14 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(request_act_thread()),
             then: Vec::new(),
         },
-        "quotes-one" | "quotes-mixed" | "quotes-many" | "quotes-all" | "quote-edit" | "quote-edit-pictures" => {
+        "quotes-one"
+        | "quotes-mixed"
+        | "quotes-many"
+        | "quotes-all"
+        | "quotes-clear"
+        | "quote-edit"
+        | "quote-edit-words"
+        | "quote-edit-pictures" => {
             let thread = settled();
             let id = thread.thread.clone();
             let chrome = || from_window("google-chrome", "images - Google Search - Google Chrome");
@@ -88,6 +95,8 @@ pub(super) fn scene(name: &str) -> Scene {
             }
             match name {
                 "quote-edit" => then.push(Then::EditQuote(0)),
+                "quote-edit-words" => then.push(Then::EditQuote(1)),
+                "quotes-clear" => then.push(Then::AskClearQuotes),
                 "quote-edit-pictures" => then.push(Then::EditQuote(3)),
                 "quotes-all" => then.push(Then::UnfoldQuotes),
                 _ => {}

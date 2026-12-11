@@ -58,13 +58,15 @@ pub(crate) use bar::run_bar;
 #[cfg(test)]
 use bar::{BAR_SCENES, bar_options, bar_snapshot, bar_theme_catalog};
 
-pub(crate) const SCENES: [&str; 48] = [
+pub(crate) const SCENES: [&str; 50] = [
     "thread",
     "quotes-one",
     "quotes-mixed",
     "quotes-many",
     "quotes-all",
+    "quotes-clear",
     "quote-edit",
+    "quote-edit-words",
     "quote-edit-pictures",
     "request",
     "request-act",
@@ -134,6 +136,8 @@ pub(super) enum Then {
     EditQuote(usize),
     /// Show every staged quote, not the newest few.
     UnfoldQuotes,
+    /// Press Clear all once, so it asks.
+    AskClearQuotes,
 }
 
 pub(super) struct Scene {
@@ -399,6 +403,9 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                 Then::UnfoldQuotes => {
                     let _ = window.update(cx, |view, _, cx| view.toggle_quote_tray(cx));
                 }
+                Then::AskClearQuotes => {
+                    let _ = window.update(cx, |view, _, cx| view.arm_clear_quotes(cx));
+                }
             }
         }
         cx.refresh_windows();
@@ -470,6 +477,13 @@ mod tests {
                         assert!(
                             controller.render_snapshot().staged_quotes.len() > crate::drawer::TRAY_ROWS,
                             "{name}: more quotes are staged than the tray shows"
+                        );
+                        continue;
+                    }
+                    Then::AskClearQuotes => {
+                        assert!(
+                            controller.render_snapshot().staged_quotes.len() > 1,
+                            "{name}: several quotes are staged"
                         );
                         continue;
                     }
@@ -591,7 +605,7 @@ mod tests {
                 }
                 "delete" => assert!(controller.confirm_delete(), "{name}"),
                 "quotes-one" => assert_eq!(controller.render_snapshot().staged_quotes.len(), 1, "{name}"),
-                "quotes-mixed" | "quote-edit" => {
+                "quotes-mixed" | "quotes-clear" | "quote-edit" | "quote-edit-words" => {
                     assert_eq!(controller.render_snapshot().staged_quotes.len(), 3, "{name}");
                 }
                 "quotes-many" | "quotes-all" | "quote-edit-pictures" => {
