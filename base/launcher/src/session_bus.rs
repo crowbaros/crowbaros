@@ -10,6 +10,7 @@
 
 use super::{BusTiming, app};
 use crate::sys::{self, Account};
+use crowbar_ipc::frames::{DEFAULT_MAX_FRAME, FrameError, FramedStream};
 use crowbar_person::app_environment::bus_address_at as address_at;
 pub(super) use crowbar_person::app_environment::{session_bus_address as address, session_bus_socket as socket};
 use std::io;
@@ -34,12 +35,20 @@ pub(super) fn daemon_command(socket: &Path, person: &Account, locale: &str) -> C
     command
 }
 
-/// Whether `pid` answers at `socket`: it takes a connection, and the process
-/// that listens there is `pid`, not an older bus that has not gone yet.
-fn answers(socket: &Path, pid: u32) -> bool {
-    UnixStream::connect(socket)
-        .and_then(|stream| crowbar_ipc::peer_cred(&stream).map(|cred| cred.pid))
-        .is_ok_and(|listener| listener == pid)
+/// A connection to `socket`, given up on at `deadline`, so a bus that
+/// stopped accepting connections and whose backlog is full holds no one up.
+fn connect_before(socket: &Path, deadline: Instant) -> Result<UnixStream, FrameError> {
+    FramedStream::connect_before(socket, DEFAULT_MAX_FRAME, deadline).map(FramedStream::into_inner)
+}
+
+/// Whether `pid` answers at `socket` by `deadline`: it takes a connection,
+/// and the process that listens there is `pid`, not an older bus that has
+/// not gone yet.
+fn answers(socket: &Path, pid: u32, deadline: Instant) -> bool {
+    connect_before(socket, deadline)
+        .ok()
+        .and_then(|stream| crowbar_ipc::peer_cred(&stream).ok())
+        .is_some_and(|cred| cred.pid == pid)
 }
 
 /// Waits until `child` answers at `socket`, while it still runs.
@@ -50,7 +59,7 @@ fn wait_until_it_answers(child: &mut Child, socket: &Path, timeout: Duration) ->
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             return Err(format!("The session bus exited before it answered: {status}"));
         }
-        if answers(socket, pid) {
+        if answers(socket, pid, deadline) {
             return Ok(());
         }
         if Instant::now() >= deadline {
@@ -69,12 +78,12 @@ fn wait_until_it_answers(child: &mut Child, socket: &Path, timeout: Duration) ->
 /// old bus shuts down, has gone and taken its socket with it. On its way out
 /// it deletes its socket, so a new bus that bound there first would lose its
 /// own. A socket nothing answers at is a gone bus's, and a new one replaces
-/// it at once.
+/// it at once. One that takes no connection by the deadline still listens.
 fn wait_for_an_older_bus_to_go(socket: &Path, timeout: Duration) {
-    if UnixStream::connect(socket).is_err() {
+    let deadline = Instant::now() + timeout;
+    if matches!(connect_before(socket, deadline), Err(FrameError::Io(_))) {
         return;
     }
-    let deadline = Instant::now() + timeout;
     while socket.exists() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -107,7 +116,7 @@ fn watch(child: &mut Child, socket: &Path, timing: BusTiming) -> String {
         std::thread::sleep(timing.check);
         match child.try_wait() {
             Ok(Some(status)) => return format!("The session bus, process {pid}, exited: {status}"),
-            Ok(None) if answers(socket, pid) => {}
+            Ok(None) if answers(socket, pid, Instant::now() + timing.answer) => {}
             Ok(None) => {
                 let _ = child.kill();
                 let status = child.wait().map_or_else(|e| e.to_string(), |s| s.to_string());
@@ -303,7 +312,7 @@ mod tests {
             "the new bus started while the older one answered"
         );
         let mut bus = started.unwrap();
-        assert!(answers(&path, bus.id()));
+        assert!(answers(&path, bus.id(), Instant::now() + QUICK.answer));
         let _ = bus.kill();
         let _ = bus.wait();
     }
@@ -410,6 +419,91 @@ mod tests {
         assert!(logged[1].contains("started again"), "{logged:?}");
         last.kill().unwrap();
         last.wait().unwrap();
+    }
+
+    /// An older bus that stopped accepting connections and kept its socket:
+    /// a listener that accepts nothing, whose backlog is full.
+    fn a_wedged_bus(path: &Path) -> (UnixListener, Vec<UnixStream>) {
+        let listener = UnixListener::bind(path).unwrap();
+        rustix::net::listen(&listener, 0).unwrap();
+        let mut queued = Vec::new();
+        for _ in 0..64 {
+            let deadline = Instant::now() + Duration::from_millis(30);
+            match FramedStream::connect_before(path, DEFAULT_MAX_FRAME, deadline) {
+                Ok(stream) => queued.push(stream.into_inner()),
+                Err(FrameError::TimedOut) => return (listener, queued),
+                Err(other) => panic!("{other:?}"),
+            }
+        }
+        panic!("the stand-in's backlog never filled");
+    }
+
+    fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(work());
+        });
+        result
+            .recv_timeout(limit)
+            .unwrap_or_else(|_| panic!("blocked past {limit:?} on a bus that accepts no connection"))
+    }
+
+    #[test]
+    fn a_bus_is_started_and_given_up_on_in_time_while_a_wedged_older_one_keeps_its_socket() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bus");
+        let _wedged = a_wedged_bus(&path);
+        let timing = BusTiming {
+            answer: Duration::from_millis(300),
+            ..QUICK
+        };
+        let spawned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let result = within(Duration::from_secs(5), {
+            let spawned = spawned.clone();
+            move || {
+                start(
+                    &mut || {
+                        spawned.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Command::new("/bin/sleep").arg("30").spawn()
+                    },
+                    &path,
+                    timing,
+                )
+            }
+        });
+        assert!(spawned.load(std::sync::atomic::Ordering::SeqCst));
+        let error = result.unwrap_err();
+        assert!(error.contains("did not answer"), "{error}");
+    }
+
+    #[test]
+    fn a_running_bus_whose_socket_accepts_no_connection_is_stopped_in_time() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("bus");
+        let _wedged = a_wedged_bus(&path);
+        let timing = BusTiming {
+            answer: Duration::from_millis(300),
+            ..QUICK
+        };
+        let running = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        let pid = running.id();
+        let logged = within(Duration::from_secs(5), move || {
+            let mut logged = Vec::new();
+            keep_running(
+                Some(running),
+                &mut || Command::new("/nonexistent/dbus-daemon").spawn(),
+                &path,
+                timing,
+                &mut |line| logged.push(line.to_string()),
+                Some(1),
+            );
+            logged
+        });
+        assert!(
+            logged[0].starts_with(&format!("The session bus, process {pid}, no longer answered at")),
+            "{logged:?}"
+        );
+        assert!(!Path::new(&format!("/proc/{pid}")).exists());
     }
 
     #[test]
