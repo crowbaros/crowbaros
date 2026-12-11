@@ -394,48 +394,41 @@ class AgentSurface(unittest.TestCase):
 
 
 class LockScreen(unittest.TestCase):
-    """The password is typed only once the lock screen is drawn: keys sent
-    while the session is locked and it is not yet up reach nothing."""
+    """The password is typed only once Fulcrum has shown the lock screen:
+    keys sent while the session is locked and it is not yet up reach
+    nothing."""
 
-    @staticmethod
-    def screen(ground, field=None):
-        rows = [bytearray(bytes(ground) * 1280) for _ in range(960)]
-        for x, y in desktop_session.LOCK_FIELD_INSIDE if field else ():
-            rows[y][3 * x:3 * x + 3] = bytes(field)
-        return 1280, 960, rows
+    LOCKED = 'INFO crowbar_compositor: session locked by=authority\n'
+    SHOWN = 'INFO crowbar_compositor: lock screen shown\n'
 
-    def make_session(self, pressed):
+    def make_session(self, responder, pressed):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        session = desktop_session.DesktopSession(
-            FakeGuest(temporary.name, lambda user, command: (1, '', '')), qmp=FakeQmp(pressed.append))
+        session = desktop_session.DesktopSession(FakeGuest(temporary.name, responder), qmp=FakeQmp(pressed.append))
         self.addCleanup(session.close)
         return session
 
-    def test_the_password_waits_for_the_lock_screen_and_not_the_blank_ground_before_it(self):
+    def test_the_password_waits_for_the_lock_screen_to_be_shown(self):
         pressed = []
-        session = self.make_session(pressed)
-        blank = self.screen((0x03, 0x0b, 0x13))
-        drawn = self.screen((0x03, 0x0b, 0x13), desktop_session.LOCK_FIELD)
-        typed_while_blank = []
+        typed_before_shown = []
 
-        def screens(path):
-            typed_while_blank.append(len(pressed))
-            return blank if len(typed_while_blank) < 3 else drawn
+        def responder(user, command):
+            typed_before_shown.append(len(pressed))
+            log = self.SHOWN + self.LOCKED + (self.SHOWN if len(typed_before_shown) >= 3 else '')
+            return 0, log, ''
 
-        with patch.object(session, 'capture'), patch.object(guest, 'png_pixels', side_effect=screens), \
-                patch.object(desktop_session.time, 'sleep'):
+        session = self.make_session(responder, pressed)
+        with patch.object(desktop_session.time, 'sleep'):
             session.unlock()
-        self.assertEqual(typed_while_blank, [0, 0, 0])
+        self.assertEqual(typed_before_shown, [0, 0, 0])
         self.assertEqual(pressed, [*'crowbar', 'ret'])
+        self.assertIn("grep -e 'session locked by=' -e 'lock screen shown'", session.guest.calls[0][1])
 
-    def test_a_window_the_colour_of_the_field_is_not_the_lock_screen(self):
-        session = self.make_session([])
-        with patch.object(session, 'capture'), patch.object(guest, 'png_pixels') as pixels:
-            pixels.return_value = self.screen(desktop_session.LOCK_FIELD)
-            self.assertFalse(session.lock_screen_shown())
-            pixels.return_value = self.screen((0x03, 0x0b, 0x13), desktop_session.LOCK_FIELD)
-            self.assertTrue(session.lock_screen_shown())
+    def test_only_a_lock_screen_shown_since_the_last_lock_counts(self):
+        for log, shown in (('', False), (self.LOCKED, False), (self.SHOWN + self.LOCKED, False),
+                           (self.LOCKED + self.SHOWN, True), (self.SHOWN, True)):
+            session = self.make_session(lambda user, command, log=log: (0 if log else 1, log, ''), [])
+            self.assertEqual(session.lock_screen_shown(), shown, log)
 
 
 class EvidenceAndStubSession(unittest.TestCase):
