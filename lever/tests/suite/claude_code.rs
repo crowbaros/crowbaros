@@ -106,12 +106,30 @@ fn send_to(
 }
 
 fn read_log_entries(path: &Path) -> Vec<Value> {
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
+    let bytes = std::fs::read(path).unwrap_or_default();
+    let complete = bytes
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(&[][..], |end| &bytes[..end]);
+    std::str::from_utf8(complete)
+        .unwrap()
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap())
         .collect()
+}
+
+#[test]
+fn read_log_entries_leaves_out_a_last_line_still_being_written() {
+    let dir = TempDir::new();
+    let log_path = dir.0.join("stub.log");
+    let mut torn = b"{\"event\":\"spawn\"}\n{\"event\":\"steer_queued\",\"text\":\"".to_vec();
+    torn.extend_from_slice(&"\u{e9}".as_bytes()[..1]);
+    std::fs::write(&log_path, torn).unwrap();
+
+    let entries = read_log_entries(&log_path);
+
+    assert_eq!(entries, vec![json!({"event": "spawn"})]);
 }
 
 fn assert_no_claude_internals(value: &Value, forbidden: &[&str]) {
