@@ -17,6 +17,7 @@ tag.
 | `compositor_check.py` | The check of the [compositor](../../compositor/README.md) on a TTY in Base's image |
 | `desktop_check.py` | Thin CLI orchestrator for the desktop check and Base boot checks, on a fresh copy of Base's image, with retained diagnostics |
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
+| `launch_timing.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` log lines, writing `launch-timing.json` |
 | `scenarios/` | Domain-organized desktop check scenarios: `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `default_apps.py`, `launcher_entries.py`, `lever_settings.py`, `screenshot.py`, and `snapshots.py` |
 | `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar vendor-apps install claude-code` and driving Lever against `stub_model.py` |
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by the checks |

@@ -215,7 +215,10 @@ impl State {
                 self.unlock();
                 Ok(ok_reply())
             }),
-            "launching" => only(&[], &request).map(|()| ok_reply()),
+            "launching" => only(&[], &request).map(|()| {
+                self.note_launching();
+                ok_reply()
+            }),
             "configure_output" => only(&["name", "width", "height", "refresh", "x", "y", "scale"], &request)
                 .and_then(|()| self.configure_output(&request))
                 .map(|()| ok_reply()),

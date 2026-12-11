@@ -235,7 +235,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   take it. A new window that does not get it,
   as one that maps while the session is locked, wants attention, which the
   shell's snapshot shows.
-  The shell's `launching` request is still answered, and changes nothing.
+  The shell's `launching` request records when the shell started an app, so
+  Fulcrum logs how long until the first new window's first frame reaches a
+  display (within 60 s).
   The pointer follows what
   is under it, by input region, and stays with its surface while a button is
   held.
@@ -509,7 +511,7 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"return_window","id":"0x2"}` | Sends a thread's window back to its Agent's workspace. Refused for a window no thread opened, and while locked |
 | `{"op":"focus_agent"}` | Gives the Agent's surface the keyboard. The shell asks as it makes the surface, so one not shown yet takes the keyboard when it shows. Where the surface is a window, its workspace is shown and it is raised. Refused while the desktop is locked |
 | `{"op":"unfocus_agent"}` | Takes the keyboard from the Agent's surface, or from nothing where the surface has just gone, and gives it to the window that had it when the surface took it, if that window is still on the workspace that shows. A keyboard that is in a window stays there. Refused while the desktop is locked |
-| `{"op":"launching"}` | Says the person just started an app from the shell. It changes nothing, since every new window takes the keyboard |
+| `{"op":"launching"}` | Says the person just started an app from the shell; marks the start time used for the next new window's `first frame shown:` log line (consumed by the first window shown, or dropped after 60 s) |
 | `{"op":"lock"}` | Locks the desktop. It is answered once every display shows it locked, or after a second where one shows nothing, and the connection is sent nothing in between |
 | `{"op":"unlock"}` | Unlocks the desktop. Refused where an unlock authority listens |
 | `{"op":"outputs"}` | Lists each display with its modes. Its reply: `{"reply":"outputs","outputs":[{"name":"HDMI-A-1","identity":"DEL DELL U2723QE ABC1234","width":3840,"height":2160,"refresh":60000,"x":0,"y":0,"scale":150,"modes":[{"width":3840,"height":2160,"refresh":60000}]}]}`. `refresh` is in millihertz and `scale` in 120ths, as fractional scale counts |

@@ -75,6 +75,9 @@ impl State {
         }
         let shown = self.send_frames(number);
         self.wait_for_presentation(number, &shown);
+        if drawn != Drawn::Nothing {
+            self.note_first_draws(number, &shown);
+        }
         if drawn != Drawn::Flip {
             // No display will say when the frame was shown, either.
             self.present(number, crate::presentation::Shown::now());
@@ -84,10 +87,24 @@ impl State {
         }
     }
 
-    /// A backend says the display showed the frame it was sent, or that it
-    /// never will, as after the session was paused.
+    /// A backend says the display showed the frame it was sent.
     pub fn frame_shown(&mut self, number: u64) {
         self.frame_shown_at(number, crate::presentation::Shown::now());
+    }
+
+    /// A backend says the flip in flight will never reach the display, as when
+    /// another virtual terminal takes over. Advances the output's lock wait,
+    /// discards waiting presentation feedback, and drops queued first-frame
+    /// entries without logging them so they log once a real frame shows them.
+    pub fn frame_cancelled(&mut self, number: u64) {
+        if let Some(output) = self.outputs.iter_mut().find(|output| output.number == number)
+            && let Some(draw) = output.flipping.take()
+        {
+            output.presented = draw;
+        }
+        self.discard_output_presentation(number);
+        self.forget_output_first_draws(number);
+        self.wait_over(number, None);
     }
 
     /// A backend says the display showed the frame it was sent, and when.

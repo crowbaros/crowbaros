@@ -129,6 +129,7 @@ impl State {
         let presenting = std::mem::take(&mut output.presenting);
         // The time between frames, in nanoseconds.
         let refresh = u32::try_from(1_000_000_000_000u64 / u64::from(output.refresh.max(1) as u32)).unwrap_or(0);
+        self.log_first_frames(number);
         for (client_id, feedback) in presenting {
             let Some(client) = self.client_mut(client_id) else {
                 continue;
@@ -154,6 +155,18 @@ impl State {
                 },
             );
             client.destroy(feedback);
+        }
+    }
+
+    /// An output's in-flight flip was cancelled: its waiting feedback is
+    /// discarded rather than presented.
+    pub(crate) fn discard_output_presentation(&mut self, number: u64) {
+        let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
+            return;
+        };
+        let presenting = std::mem::take(&mut output.presenting);
+        for (client_id, feedback) in presenting {
+            self.discard_feedback(client_id, vec![feedback]);
         }
     }
 
