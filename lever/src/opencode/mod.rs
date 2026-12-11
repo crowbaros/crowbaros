@@ -195,10 +195,9 @@ pub(crate) fn discoverer(
             &sensitive_env,
         )));
     }
-    let specs = watch_specs_for(config);
     let lister = Box::new(acp::make_discoverer(
         config,
-        specs.clone(),
+        watch_specs_for(config),
         Box::new(OpenCodeAcpDialect::default()),
         keyring.as_ref(),
         &sensitive_env,
