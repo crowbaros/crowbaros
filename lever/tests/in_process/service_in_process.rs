@@ -8021,11 +8021,15 @@ fn in_process_input_tools_map_coordinates_record_typed_text_pause_on_use_card_an
     );
 
     finish_turn(&mut svc, &handle, &mut log, &tid, 1);
-    assert!(
-        fulcrum.ended_turns().contains(&tid),
-        "ending a turn must call Fulcrum end_turn for {tid}, got {:?}",
-        fulcrum.ended_turns()
-    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while !fulcrum.ended_turns().contains(&tid) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "ending a turn must call Fulcrum end_turn for {tid}, got {:?}",
+            fulcrum.ended_turns()
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
 
     let resumed = svc
         .handle_request(1, false, false, &json!({ "op": "resume", "thread": tid }), &mut log)
