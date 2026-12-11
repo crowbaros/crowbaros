@@ -1590,7 +1590,7 @@ class LeverChecks(unittest.TestCase):
             'idle-before none',
             'refused-rc 1',
             'refused-err crowbar-agent: The Agent gave no answer: No Model is available.',
-            'refused-threads 0',
+            'refused-threads 0 0',
             'models-rc 0',
             'models-out stub/stub-1  Stub One  (default)',
             'models-out stub/stub-2  Stub Two',
@@ -1610,12 +1610,16 @@ class LeverChecks(unittest.TestCase):
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('thread-cgroup yes', 'thread-cgroup no')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('idle-before none', 'idle-before running')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('refused-rc 1', 'refused-rc 0')))
-        self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('refused-threads 0', 'refused-threads 1')))
+        self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('refused-threads 0 0', 'refused-threads 0 1')))
+        self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('refused-threads 0 0', 'refused-threads 1 0')))
+        self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('refused-threads 0 0', 'refused-threads 0')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('config-unchanged yes', 'config-unchanged no')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('idle-after none', 'idle-after running')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('request-asked [request] Run: id -un && id -u\n', '')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('answer-rc 0', 'answer-rc 1')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('opencode-working 2 450000', 'opencode-working 0 0')))
+        self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('opencode-working 2 450000', 'opencode-working 2 0')))
+        self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('opencode-working 2 450000', 'opencode-working 2 big')))
         self.assertFalse(boot_checks.opencode_stub_turn_ok(stub_ok.replace('opencode-working 2 450000\n', '')))
 
     def test_opencode_stub_check_samples_opencode_while_the_turn_waits(self):

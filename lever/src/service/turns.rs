@@ -1304,7 +1304,7 @@ impl Service {
                     let instance_id = self
                         .slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
                         .unwrap_or_default();
-                    let revert_to = self.session_model(thread_id);
+                    let revert_to = self.model_to_go_back_to(thread_id, &desired_model);
                     self.catalog
                         .hold_for_set_model(instance_id, thread_id, desired_model, revert_to);
                 }
@@ -1321,11 +1321,23 @@ impl Service {
         broadcasts
     }
 
-    /// The Model a thread's session is on, as its harness last said.
-    fn session_model(&self, thread_id: &str) -> Option<String> {
-        let harness = self.thread_harness(thread_id)?;
-        let session_id = harness.session_for_thread(thread_id)?;
-        harness.session_current_model(session_id).map(str::to_string)
+    /// The Model a thread's session goes back to if a change to
+    /// `switching_to` lands after the turn that asked for it stopped: the
+    /// thread's saved Model, or else the one its session is on.
+    fn model_to_go_back_to(&self, thread_id: &str, switching_to: &str) -> Option<String> {
+        let saved = self
+            .recorded()
+            .meta(thread_id)
+            .ok()
+            .flatten()
+            .and_then(|meta| meta.model);
+        saved
+            .or_else(|| {
+                let harness = self.thread_harness(thread_id)?;
+                let session_id = harness.session_for_thread(thread_id)?;
+                harness.session_current_model(session_id).map(str::to_string)
+            })
+            .filter(|model| model != switching_to)
     }
 
     pub(super) fn dispatch_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
@@ -1789,13 +1801,10 @@ impl Service {
                     let instance_id = self
                         .slot_instance_id(&HarnessKey::Thread(thread_id.to_string()))
                         .unwrap_or_default();
-                    let revert_to = self.session_model(thread_id);
-                    self.catalog.hold_for_set_model(
-                        instance_id,
-                        thread_id,
-                        active.desired_model.clone().unwrap_or_default(),
-                        revert_to,
-                    );
+                    let desired_model = active.desired_model.clone().unwrap_or_default();
+                    let revert_to = self.model_to_go_back_to(thread_id, &desired_model);
+                    self.catalog
+                        .hold_for_set_model(instance_id, thread_id, desired_model, revert_to);
                 }
                 _ => {}
             }

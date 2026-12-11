@@ -256,10 +256,10 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
         WireEvent::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
         WireEvent::Threads { threads, finished } => Some(AgentEvent::Threads { threads, finished }),
         WireEvent::TitleFailed { thread, message } => Some(AgentEvent::RowRefused { thread, message }),
-        WireEvent::Deleted { thread } => Some(AgentEvent::Lifecycle {
+        WireEvent::Deleted { thread, warning } => Some(AgentEvent::Lifecycle {
             thread,
             deleted: true,
-            warning: None,
+            warning,
         }),
         WireEvent::Archived { thread, archived } => archived.then_some(AgentEvent::Lifecycle {
             thread,

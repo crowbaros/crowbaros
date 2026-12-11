@@ -919,11 +919,12 @@ def opencode_stub_turn_ok(out):
     person = only(lines, "person") or ""
     working = (only(lines, "opencode-working") or "").split()
     return (bool(person)
-            and len(working) == 2 and working[0].isdigit() and int(working[0]) >= 1
+            and len(working) == 2
+            and all(field.isdigit() and int(field) >= 1 for field in working)
             and only(lines, "idle-before") == "none"
             and only(lines, "refused-rc") == "1"
             and "No Model is available" in (only(lines, "refused-err") or "")
-            and only(lines, "refused-threads") == "0"
+            and only(lines, "refused-threads") == "0 0"
             and only(lines, "models-rc") == "0"
             and "stub/stub-1" in " ".join(lines.get("models-out", []))
             and "stub/stub-2" in " ".join(lines.get("models-out", []))

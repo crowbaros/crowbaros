@@ -519,6 +519,9 @@ pub enum Event {
     },
     Deleted {
         thread: String,
+        /// Why Lever deleted the thread, or what of it could not be deleted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
     },
     ThreadUpdated {
         thread: String,

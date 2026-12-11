@@ -101,7 +101,9 @@ refused_err=$(su -s /bin/sh "$u" -c '/usr/local/bin/crowbar-agent "hello" >/dev/
 rc=$?
 echo "refused-rc $rc"
 echo "refused-err $(printf '%s' "$refused_err" | tr '\n' ' ')"
-echo "refused-threads $(su -s /bin/sh "$u" -c '/usr/local/bin/crowbar-agent --list' 2>/dev/null | grep -c .)"
+refused_list=$(su -s /bin/sh "$u" -c '/usr/local/bin/crowbar-agent --list' 2>/dev/null)
+list_rc=$?
+echo "refused-threads $list_rc $(printf '%s' "$refused_list" | grep -c .)"
 
 cat > "$tmp/script.json" <<'SCRIPT'
 {

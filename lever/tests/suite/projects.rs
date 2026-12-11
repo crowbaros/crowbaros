@@ -1586,6 +1586,72 @@ fn mcp_make_project_rejected_after_stop_leaves_folder_and_thread_unchanged() {
 }
 
 #[test]
+fn a_session_left_in_the_old_folder_does_not_set_the_new_folders_models() {
+    let dir = TempDir::new();
+    let home = dir.0.join("lever-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "models": [{ "id": "stub/model-a", "name": "Model A" }],
+            "default_model": "stub/model-a",
+            "turns": [
+                {
+                    "match": "move-mid-turn",
+                    "steps": [
+                        {
+                            "kind": "mcp_call",
+                            "id": "call_mid_move",
+                            "tool": "make_project",
+                            "arguments": { "name": "proj-old-session" },
+                            "reply": "MOVED={mcp_result}"
+                        },
+                        { "kind": "mode_change", "mode": "build" },
+                        { "kind": "text", "text": "Moved." }
+                    ]
+                }
+            ]
+        }),
+    );
+
+    let uid = unsafe { libc::geteuid() };
+    let rpc_log_path = dir.0.join("rpc.jsonl");
+    let mut lever = RunningLever::start_with_stub(&dir.0, uid, &script, Some(&rpc_log_path), None);
+    let mut client = handshake(&lever.person);
+    client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+
+    write_frame(
+        &mut client,
+        &json!({ "op": "send", "text": "move-mid-turn", "mode": "full-access" }),
+    )
+    .unwrap();
+    let _ = read_frame(&mut client).unwrap();
+    let _ = read_until(&mut client, |f| f["event"] == "done" && f["turn"] == 1);
+
+    let project = home.join("Projects").join("proj-old-session");
+    write_frame(
+        &mut client,
+        &json!({ "op": "models", "cwd": project.to_str().unwrap() }),
+    )
+    .unwrap();
+    let models = read_until(&mut client, |f| f.get("reply").is_some());
+    assert_eq!(models["reply"], "models", "{models}");
+    let opened_there = std::fs::read_to_string(&rpc_log_path)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|rpc| rpc["method"] == "session/new" && rpc["params"]["cwd"] == project.to_str().unwrap());
+    assert!(
+        opened_there,
+        "the new folder's Models are read there, not taken from the session left in the old one"
+    );
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn failed_delete_and_rejected_model_preserve_pending_session_reset() {
     let dir = TempDir::new();
     let home = dir.0.join("lever-home");

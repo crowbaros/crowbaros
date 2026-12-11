@@ -224,6 +224,7 @@ impl Service {
             thread_id: thread.into(),
             message: WireEvent::Deleted {
                 thread: thread.to_string(),
+                warning: warning.map(str::to_string),
             }
             .into(),
         });

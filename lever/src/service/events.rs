@@ -321,8 +321,13 @@ impl Service {
                 self.apply_model_catalog(&instance_id, dir, catalog, true, log, &mut effects);
             }
             Err(msg) => {
-                self.catalog
-                    .refuse_models_waiters(&instance_id, ErrorCode::HarnessError, &msg, &mut effects.replies);
+                self.catalog.refuse_models_waiters_in(
+                    &instance_id,
+                    dir,
+                    &ErrorCode::HarnessError,
+                    &msg,
+                    &mut effects.replies,
+                );
             }
         }
         effects
@@ -355,6 +360,7 @@ impl Service {
         let live_catalog_modes = catalog.as_ref().map(|c| c.modes.clone());
         if let Some(cat) = catalog
             && !slot_stale
+            && !self.recorded().holds_old_session(thread_id)
             && let Some(ref inst_id) = instance_id
         {
             let dir = self.thread_models_dir(thread_id, inst_id);
@@ -596,7 +602,9 @@ impl Service {
                 }
             } else {
                 if let Some(ref model) = current_model {
-                    if let Some(ref inst_id) = instance_id {
+                    if let Some(ref inst_id) = instance_id
+                        && self.thread_models_dir(thread_id, inst_id) == default_cwd()
+                    {
                         self.note_provider_models_seen(inst_id, true, log);
                     }
                     match self.save_model(thread_id, model) {
@@ -690,16 +698,20 @@ impl Service {
         if never_began {
             effects
                 .broadcasts
-                .extend(self.delete_record(thread_id, None, log).broadcasts);
+                .extend(self.delete_record(thread_id, Some(NO_MODEL_MESSAGE), log).broadcasts);
         }
         effects
     }
 
-    /// Whether `turn` is the first of a thread that has no harness session
-    /// and nothing waiting behind it: a thread that never began, which a
+    /// Whether `turn`, still working, is the first of a thread that has no
+    /// harness session and nothing waiting behind it: a thread that never began, which a
     /// turn that could not start leaves nothing of.
     fn thread_never_began(&self, thread_id: &str, turn: u64) -> bool {
         turn == 1
+            && self
+                .turns
+                .working_turn(thread_id)
+                .is_some_and(|active| active.turn == turn)
             && !self.recorded().has_queued(thread_id)
             && self
                 .recorded()
@@ -720,6 +732,7 @@ impl Service {
         let mut effects = Effects::default();
         let instance_id = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()));
         if let Some(cat) = catalog
+            && !self.recorded().holds_old_session(thread_id)
             && let Some(ref inst_id) = instance_id
         {
             let dir = self.thread_models_dir(thread_id, inst_id);
@@ -731,7 +744,7 @@ impl Service {
                 .working_turn(thread_id)
                 .is_some_and(|active| active.turn == t && matches!(active.dispatch, TurnDispatch::WaitingForModel));
             if !still_waiting {
-                self.revert_stopped_model_switch(thread_id, t, model);
+                self.revert_stopped_model_switch(thread_id, t, model, log);
                 return effects;
             }
         }
@@ -790,20 +803,21 @@ impl Service {
     }
 
     /// Sends a thread's session back to the Model its stopped turn found it
-    /// on, when the turn's change of Model lands after the stop: the harness
-    /// keeps the Model with the session, and a session loaded again would
-    /// otherwise give the thread a Model the person never chose for it.
-    fn revert_stopped_model_switch(&mut self, thread_id: &str, turn: u64, model: &str) {
-        let Some((instance_id, revert_to)) = self.catalog.forget_unwatched_set_model(thread_id) else {
+    /// on, when the turn's change of Model lands after the stop.
+    fn revert_stopped_model_switch(&mut self, thread_id: &str, turn: u64, model: &str, log: &mut Log) {
+        let Some(hold) = self.catalog.forget_unwatched_set_model(thread_id) else {
             return;
         };
-        let saved = self
-            .recorded()
-            .meta(thread_id)
-            .ok()
-            .flatten()
-            .and_then(|meta| meta.model);
-        let Some(back_to) = saved.or(revert_to).filter(|back_to| back_to != model) else {
+        if hold.reverting {
+            if hold.model != model {
+                let _ = log.write(
+                    Event::Error,
+                    "the harness did not take a thread's session back to its Model after a stopped change of Model",
+                );
+            }
+            return;
+        }
+        let Some(back_to) = hold.revert_to.filter(|back_to| back_to != model) else {
             return;
         };
         let Some(session_id) = self
@@ -816,7 +830,7 @@ impl Service {
         if let Some(harness) = self.thread_harness_mut(thread_id) {
             harness.set_session_model(thread_id, Some(turn), &session_id, &back_to);
         }
-        self.catalog.hold_for_set_model(instance_id, thread_id, back_to, None);
+        self.catalog.hold_for_model_revert(hold.instance_id, thread_id, back_to);
     }
 
     fn on_model_set_failed(&mut self, thread_id: &str, turn: Option<u64>, message: &str, log: &mut Log) -> Effects {
@@ -829,7 +843,16 @@ impl Service {
             {
                 effects.broadcasts.extend(self.fail_turn(thread_id, t, message, log));
             } else {
-                let _ = self.catalog.forget_unwatched_set_model(thread_id);
+                if self
+                    .catalog
+                    .forget_unwatched_set_model(thread_id)
+                    .is_some_and(|hold| hold.reverting)
+                {
+                    let _ = log.write(
+                        Event::Error,
+                        "the harness refused to take a thread's session back to its Model after a stopped change of Model",
+                    );
+                }
             }
         } else if let Some(item) = self.catalog.take_set_model_on_session(thread_id)
             && let Some(peer_id) = item.peer_id
@@ -868,6 +891,7 @@ impl Service {
         }
         let slot_stale = self.harnesses.is_env_stale(&thread_key);
         if !slot_stale
+            && !self.recorded().holds_old_session(thread_id)
             && let Some(catalog) = catalog
             && let Some(ref inst_id) = instance_id
         {

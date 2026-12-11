@@ -171,6 +171,10 @@ pub(super) struct Script {
     /// `session/new` fails with OpenCode's `CatalogNotReady` error.
     #[serde(default)]
     pub(super) no_models_when_free_disabled: bool,
+    /// The one working directory whose `session/new` offers Models: in any
+    /// other, it fails with OpenCode's `CatalogNotReady` error.
+    #[serde(default)]
+    pub(super) models_only_in: Option<String>,
     /// If true, sends an `available_commands_update` notification right after `session/new`.
     #[serde(default)]
     pub(super) emit_available_commands: bool,

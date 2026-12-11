@@ -301,15 +301,21 @@ fn stopping_turn_during_model_switch_locks_thread_and_preserves_saved_model() {
     let rec = resume(&mut peer, &tid);
     assert!(rec.get("model").is_none(), "stopped switch must not persist: {rec}");
 
-    wait_until("the harness to take the session back to stub/stub-1", || {
-        std::fs::read_to_string(&rpc_log)
-            .unwrap_or_default()
-            .matches("session/set_config_option")
-            .count()
-            >= 2
-    });
-    std::thread::sleep(Duration::from_millis(550));
-    let (_, turn2) = send(&mut peer, Some(&tid), "after settle");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let turn2 = loop {
+        write_frame(
+            &mut peer,
+            &json!({ "op": "send", "thread": tid, "text": "after settle" }),
+        )
+        .unwrap();
+        let reply = read_until(&mut peer, |f| f.get("reply").is_some());
+        if reply["reply"] == "sent" {
+            break reply["turn"].as_u64().unwrap();
+        }
+        assert_eq!(reply["code"], "working", "{reply}");
+        assert!(Instant::now() < deadline, "the thread stayed held");
+        std::thread::sleep(Duration::from_millis(50));
+    };
     let evs = turn_events(&mut peer, &tid, turn2);
     assert_eq!(text_of(&evs), "reply on stub/stub-1");
 

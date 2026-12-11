@@ -1128,6 +1128,26 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 }
 
 #[test]
+fn a_directory_with_its_own_models_is_not_sent_through_the_choice_of_models() {
+    let mut lab = Lab::empty();
+    let here = lab.directory.to_str().unwrap().to_string();
+    lab.start_lever(
+        uid(),
+        Some(&json!({
+            "models_only_in": here,
+            "models": [{ "id": "local/coder", "name": "Coder" }],
+            "default_model": "local/coder",
+            "turns": [{ "steps": [{ "kind": "text", "text": "Reply from {model}" }] }]
+        })),
+    );
+
+    let piped = lab.run(&[], "Hello\n");
+    assert_eq!(piped.status, 0, "{piped:?}");
+    assert_eq!(piped.out, "Reply from local/coder\n", "{piped:?}");
+    assert!(!piped.err.contains("No Model is available"), "{piped:?}");
+}
+
+#[test]
 fn choice_of_free_models_model_selection_and_login_work_from_the_terminal() {
     let lab = Lab::with_script(json!({
         "no_models_when_free_disabled": true,

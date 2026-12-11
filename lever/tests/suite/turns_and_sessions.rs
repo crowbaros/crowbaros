@@ -2379,6 +2379,13 @@ fn a_first_message_before_any_model_is_known_fails_and_leaves_no_thread() {
     );
     let deleted = read_until(&mut peer, |f| f["event"] == "deleted");
     assert_eq!(deleted["thread"], tid);
+    assert!(
+        deleted["warning"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("No Model is available"),
+        "{deleted}"
+    );
 
     let list = ask_lever(&mut peer, json!({ "op": "list" }));
     assert_eq!(list["threads"], json!([]), "{list}");

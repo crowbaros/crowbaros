@@ -1666,8 +1666,11 @@ Replies and events:
 ```
 
 ```json
-{"event":"deleted","thread":"t-example"}
+{"event":"deleted","thread":"t-example","warning":"Could not delete an earlier session on the harness; its copy may remain."}
 ```
+
+The `deleted` event carries the reply's `warning` when there is one, and
+leaves it out otherwise.
 
 Archive hides the thread from ordinary lists, replies `archived`, and when
 archiving (`archived: true`), ends that thread's harness and every process in
@@ -1828,7 +1831,8 @@ Request:
   to `$HOME`). Once Lever knows the harness offers no Model there, `send` is
   refused with `no-model` and starts no thread. Before it knows, a new
   thread's first turn that finds no Model fails with that message, and the
-  thread, which never began, is deleted with a `deleted` event.
+  thread, which never began, is deleted with a `deleted` event whose
+  `warning` is that message.
 - `model`: optional Model ID to select for the thread before sending the turn.
 - `effort`: optional effort for the thread from this turn on, one of the
   levels `efforts` gives for its Model.

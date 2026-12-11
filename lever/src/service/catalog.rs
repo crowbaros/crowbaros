@@ -48,7 +48,10 @@ pub(super) struct PendingSetModel {
     pub(super) requested_instance: bool,
     /// The Model the session goes back to if the change lands after the turn
     /// that asked for it was stopped.
-    revert_to: Option<String>,
+    pub(super) revert_to: Option<String>,
+    /// The change takes the session back to its thread's Model after a
+    /// stopped change of Model.
+    pub(super) reverting: bool,
 }
 
 /// Cached catalog state for one harness instance.
@@ -273,6 +276,44 @@ impl CatalogState {
         self.pending_set_models = remaining;
     }
 
+    /// Refuses each peer that waits for an instance's Models in `dir`, or to
+    /// set a thread's Model once they are read.
+    pub(super) fn refuse_models_waiters_in(
+        &mut self,
+        instance_id: &str,
+        dir: &str,
+        code: &ErrorCode,
+        message: &str,
+        replies: &mut Vec<PeerReply>,
+    ) {
+        let mut refused: Vec<u64> = self
+            .take_models_waiters(instance_id, dir)
+            .into_iter()
+            .map(|(peer_id, _)| peer_id)
+            .collect();
+        let mut remaining = Vec::new();
+        for item in std::mem::take(&mut self.pending_set_models) {
+            if !item.in_flight_on_session && item.instance_id == instance_id && item.dir == dir {
+                refused.extend(item.peer_id);
+            } else {
+                remaining.push(item);
+            }
+        }
+        self.pending_set_models = remaining;
+        replies.extend(refused.into_iter().map(|peer_id| PeerReply {
+            peer_id,
+            message: error_reply(code.clone(), message),
+            subscribe: None,
+        }));
+    }
+
+    /// Forgets the Models read for an instance in every directory.
+    pub(super) fn forget_model_catalogs(&mut self, instance_id: &str) {
+        if let Some(cat) = self.by_instance.get_mut(instance_id) {
+            cat.model_catalogs.clear();
+        }
+    }
+
     /// Takes the peers that wait for an instance's Models in `dir`, each with
     /// whether it asked for the hidden ones too.
     pub(super) fn take_models_waiters(&mut self, instance_id: &str, dir: &str) -> Vec<(u64, bool)> {
@@ -317,15 +358,29 @@ impl CatalogState {
     }
 
     /// Lets go of a change of Model on its way to a thread's session that
-    /// no peer waits on, and gives back the instance and the Model the
-    /// session is to go back to, if any.
-    pub(super) fn forget_unwatched_set_model(&mut self, thread_id: &str) -> Option<(String, Option<String>)> {
+    /// no peer waits on, and gives it back.
+    pub(super) fn forget_unwatched_set_model(&mut self, thread_id: &str) -> Option<PendingSetModel> {
         let pos = self
             .pending_set_models
             .iter()
             .position(|p| p.in_flight_on_session && p.peer_id.is_none() && p.thread_id == thread_id)?;
-        let item = self.pending_set_models.remove(pos);
-        Some((item.instance_id, item.revert_to))
+        Some(self.pending_set_models.remove(pos))
+    }
+
+    /// Keeps a thread held until its session, sent back to `model` after a
+    /// stopped change of Model, answers.
+    pub(super) fn hold_for_model_revert(&mut self, instance_id: String, thread_id: &str, model: String) {
+        self.pending_set_models.push(PendingSetModel {
+            peer_id: None,
+            instance_id,
+            thread_id: thread_id.to_string(),
+            model,
+            dir: String::new(),
+            in_flight_on_session: true,
+            requested_instance: false,
+            revert_to: None,
+            reverting: true,
+        });
     }
 
     /// Keeps a thread held until its session answers a change of Model that
@@ -347,6 +402,7 @@ impl CatalogState {
             in_flight_on_session: true,
             requested_instance: false,
             revert_to,
+            reverting: false,
         });
     }
 
@@ -1390,6 +1446,7 @@ impl Service {
                 in_flight_on_session: true,
                 requested_instance: requested_instance.is_some(),
                 revert_to: None,
+                reverting: false,
             });
             return RequestOutcome {
                 reply: None,
@@ -1425,6 +1482,7 @@ impl Service {
             in_flight_on_session: false,
             requested_instance: requested_instance.is_some(),
             revert_to: None,
+            reverting: false,
         });
         if let Some(harness) = self.probe_harness_mut(&target_id)
             && harness.is_initialized()
@@ -1865,6 +1923,7 @@ impl Service {
     /// offers again, after a sign-in.
     pub(super) fn refresh_models_after_sign_in(&mut self, key: &HarnessKey, instance_id: &str, log: &mut Log) {
         self.catalog.instance_mut(instance_id).models_refresh_pending = false;
+        self.catalog.forget_model_catalogs(instance_id);
         self.stop_harness_slot(key, "to refresh Models after sign-in", log);
         self.read_what_the_harness_offers(instance_id, log);
     }
