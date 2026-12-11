@@ -78,7 +78,9 @@ impl Service {
 
     /// Tells the bridge what Fulcrum asked of it, and gives Fulcrum what the
     /// bridge has.
-    pub(super) fn pump_tree_bridge(&mut self) {
+    /// Hands the tree bridge what Fulcrum asked of it, without writing to
+    /// Fulcrum.
+    pub(super) fn forward_tree_events(&mut self) {
         let events = self.fulcrum.take_tree_events();
         if !events.is_empty()
             && let Some(bridge) = self.tree_bridge()
@@ -91,6 +93,10 @@ impl Service {
                 });
             }
         }
+    }
+
+    pub(super) fn pump_tree_bridge(&mut self) {
+        self.forward_tree_events();
         let outputs = self.trees.handle.as_ref().map_or_default(BridgeHandle::drain);
         let mut lost = Vec::new();
         for output in &outputs {

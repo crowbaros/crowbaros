@@ -12,6 +12,7 @@ impl Service {
     /// any in-turn waits woken by desktop window events.
     pub(super) fn fulcrum_wayland_readable(&mut self) -> wire::Effects {
         let desktop_unlocked = self.take_fulcrum_input();
+        self.pump_tree_bridge();
         let effects = self.process_waits();
         if desktop_unlocked && self.any_keyring_locked() {
             self.request_keyring_probe();
@@ -21,10 +22,11 @@ impl Service {
 
     /// Takes what Fulcrum sent on Lever's own connection, both from the socket
     /// and what a call that waited on Fulcrum read past its answer, which
-    /// `poll(2)` cannot see, and says whether the desktop was unlocked.
+    /// `poll(2)` cannot see, and says whether the desktop was unlocked. It
+    /// writes nothing to Fulcrum, so it never waits on it.
     fn take_fulcrum_input(&mut self) -> bool {
         self.drain_fulcrum_events();
-        self.pump_tree_bridge();
+        self.forward_tree_events();
         let desktop_locked = self.desktop_locked();
         self.note_desktop_locked(desktop_locked)
     }
