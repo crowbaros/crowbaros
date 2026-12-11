@@ -39,7 +39,8 @@ impl State {
 
     /// Moves a window to another workspace: one of the nine, or its
     /// thread's Agent's workspace. The windows it belongs to and its dialogs
-    /// go with it. The workspace showing stays. A window that crosses
+    /// go with it, except the shell's, and into an Agent's workspace only
+    /// those that belong to its thread. The workspace showing stays. A window that crosses
     /// between an Agent's workspace and the person's keeps its place and
     /// size, kept inside where it lands, and a window in a mode fills its
     /// mode there.
@@ -58,13 +59,34 @@ impl State {
         }
         let mut moved = false;
         for member in self.window_family(surface) {
-            if agent && self.window_thread(member) != thread.as_deref() {
-                continue;
+            let goes = member == surface
+                || (!self.is_shell_window(member) && (!agent || self.belongs_to_thread(member, thread.as_deref())));
+            if goes {
+                moved |= self.move_one_to_workspace(member, workspace, agent);
             }
-            moved |= self.move_one_to_workspace(member, workspace, agent);
         }
         if moved {
             self.workspace_changed();
+        }
+    }
+
+    fn is_shell_window(&self, surface: SurfaceId) -> bool {
+        self.is_agent_window(surface)
+            || self
+                .surface(surface)
+                .and_then(|surface| self.client(surface.client))
+                .is_some_and(|client| client.identity.is_shell())
+    }
+
+    /// Whether a window is the thread's own, or a dialog of no thread over
+    /// one of the thread's windows, as a portal's picker is.
+    fn belongs_to_thread(&self, surface: SurfaceId, thread: Option<&str>) -> bool {
+        match self.window_thread(surface) {
+            Some(own) => Some(own) == thread,
+            None => self
+                .lineage(surface)
+                .skip(1)
+                .any(|ancestor| thread.is_some() && self.window_thread(ancestor) == thread),
         }
     }
 

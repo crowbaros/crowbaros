@@ -769,3 +769,34 @@ fn a_close_whose_answer_object_is_destroyed_answers_no_later_object_with_its_id(
 
     assert_eq!(person.answer(asked).unwrap(), Answer::StillOpen { dialog: None });
 }
+
+/// Moving a dialog takes the window it belongs to along, so a thread may not
+/// move the dialog of the window the person types in.
+#[test]
+fn a_thread_never_moves_the_dialog_of_the_window_the_person_types_in() {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.set_typing_quiet(QUIET));
+    let mut app = compositor.app();
+    let editor = app.open_toplevel("editor", "editor", (400, 300), 0xff40_2080).unwrap();
+    let _dialog = open_child(&mut app, &editor);
+    app.roundtrip().unwrap();
+    let mut lever = compositor.lever_wayland();
+    let socket = lever.create_thread_socket("t-1").unwrap();
+    let mut thread = WindowsClient::connect(&socket.path).unwrap();
+    let mut person = person(&compositor);
+    let editor_id = id_of(&mut person, "editor");
+    let dialog_id = listed(&mut person)
+        .1
+        .into_iter()
+        .find(|window| window.id != editor_id)
+        .expect("the dialog is listed")
+        .id;
+    assert_eq!(person.focus_window(&editor_id).unwrap(), Answer::Done);
+    assert!(window(&mut person, "editor").focused);
+
+    compositor.key(KEY_A, true);
+    assert!(compositor.with(|state| state.person_is_typing()));
+    assert_eq!(thread.move_window(&dialog_id, 2).unwrap().name(), "typing");
+    assert!(window(&mut person, "editor").focused, "the keyboard moved");
+    compositor.key(KEY_A, false);
+}

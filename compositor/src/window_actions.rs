@@ -275,9 +275,10 @@ impl State {
                     || (workspace != self.workspace()
                         && keyboard.iter().any(|window| self.workspace_of(*window).is_some()))
             }
-            Action::Move(window, workspace) => {
-                keyboard.contains(&window) && self.workspace_of(window) != Some(workspace)
-            }
+            Action::Move(window, workspace) => self
+                .window_family(window)
+                .iter()
+                .any(|member| keyboard.contains(member) && self.workspace_of(*member) != Some(workspace)),
             Action::Focus(window) => self.keyboard_focus_surface().map(|focus| self.root_of(focus)) != Some(window),
             Action::Close(_) => true,
             Action::Minimize(window) => {

@@ -976,3 +976,63 @@ fn raising_a_dialog_raises_its_parent_beneath_it() {
     assert_eq!(titles(&compositor), ["other", "main", "dialog"]);
     assert!(served(&mut app));
 }
+
+/// A picker whose parent is another client's dialog takes that dialog's own
+/// parent when the dialog goes, and lets go of it when its import goes.
+#[test]
+fn a_parent_passed_up_across_an_import_goes_with_the_import() {
+    for destroy in [false, true] {
+        let compositor = Compositor::start();
+        let mut app = compositor.app();
+        let main = app.open_toplevel("main", "test.main", (600, 400), 0xff80_0000).unwrap();
+        let settings = app
+            .open_toplevel_then("settings", "test.main", (400, 300), 0xff00_8000, set_parent(main))
+            .unwrap();
+        let (_, handle) = export(&mut app, &settings);
+        let mut portal = compositor.app();
+        let imported = import(&mut portal, &handle);
+        open_dialog(&mut portal, imported, "picker", (300, 200));
+
+        if destroy {
+            app.request(settings.toplevel, xdg_toplevel::Request::Destroy).unwrap();
+        } else {
+            app.show(settings.surface, None).unwrap();
+        }
+        app.roundtrip().unwrap();
+        assert!(served(&mut portal));
+        if !destroy {
+            assert!(has_parent(&compositor, "picker"));
+        }
+
+        portal.request(imported, zxdg_imported_v2::Request::Destroy).unwrap();
+        assert!(served(&mut portal));
+        assert!(
+            !has_parent(&compositor, "picker"),
+            "the other client's window stayed the parent with no import holding it (destroy: {destroy})"
+        );
+    }
+}
+
+/// A dialog over a window of the shell's moves without it.
+#[test]
+fn moving_a_dialog_leaves_the_shells_window_where_it_is() {
+    const KEY_SUPER: u32 = 125;
+    const KEY_SHIFT: u32 = 42;
+    const KEY_1: u32 = 2;
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    let panel = shell
+        .open_toplevel("panel", "test.panel", (600, 400), 0xff80_0000)
+        .unwrap();
+    let (_, handle) = export(&mut shell, &panel);
+    let mut portal = compositor.app();
+    let imported = import(&mut portal, &handle);
+    open_dialog(&mut portal, imported, "picker", (300, 200));
+    assert!(has_parent(&compositor, "picker"));
+    let picker = rect_of(&compositor, "picker");
+    compositor.click(centre(picker).0, centre(picker).1);
+
+    compositor.chord(&[KEY_SUPER, KEY_SHIFT, KEY_1 + 2]);
+    assert_eq!(compositor.with(|state| state.window_rects()).len(), 1);
+    assert!(served(&mut shell));
+}

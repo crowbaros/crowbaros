@@ -317,8 +317,9 @@ impl State {
 
     /// A toplevel unmapped: its children are managed as though its own
     /// parent, or none, were theirs, as xdg-shell has it. Mapping it again
-    /// does not bring them back. The imports that held its parent hold
-    /// theirs now.
+    /// does not bring them back. A parent that crossed between clients
+    /// through an import is still held by that import: the child's own, or
+    /// else the one that held the unmapped window's parent.
     fn pass_children_up(&mut self, surface: SurfaceId) {
         let Some(grandparent) = self.xdg_surface(surface).map(|xdg| xdg.toplevel.parent) else {
             return;
@@ -334,7 +335,10 @@ impl State {
             if let Some(xdg) = self.find_xdg_mut(child) {
                 xdg.toplevel.parent = grandparent;
             }
+            let own = self.foreign.given.contains_key(&child);
             match &holders {
+                _ if grandparent.is_none() => self.foreign.parent_changed(child),
+                _ if own => {}
                 Some(holders) => {
                     self.foreign.given.insert(child, holders.clone());
                 }
