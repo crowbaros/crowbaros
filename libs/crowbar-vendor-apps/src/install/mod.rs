@@ -127,22 +127,24 @@ fn installed_program(cx: &Context, name: &str, record: &Record, program: &str) -
 /// folder, and a program in `~/.local/bin` only where that folder is not a
 /// link to storage elsewhere.
 fn removal_program(cx: &Context, name: &str, record: &Record, program: &str) -> Result<PathBuf, String> {
+    crowbar_actions::vendor_apps::recipe::check_name(program)?;
     let plain = |path: &Path| path.components().all(|c| matches!(c, std::path::Component::Normal(_)));
     if let Some(target) = record.links.get(program) {
-        if !plain(Path::new(target)) {
+        if target.is_empty() || !plain(Path::new(target)) {
             return Err(format!(
                 "its link {program} points at {target:?}, outside the app's folder"
             ));
         }
         apply::check_program(&cx.home.app(name), target)?;
     }
+    let path = installed_program(cx, name, record, program).ok_or_else(|| format!("{name} does not link {program}"))?;
     if std::fs::symlink_metadata(cx.home.bin()).is_ok_and(|meta| meta.file_type().is_symlink()) {
         return Err(format!(
             "{} is a link to storage elsewhere",
             cx.home.show(&cx.home.bin())
         ));
     }
-    installed_program(cx, name, record, program).ok_or_else(|| format!("{name} does not link {program}"))
+    Ok(path)
 }
 
 /// How long the app's own step before removal may take.
@@ -165,7 +167,8 @@ pub(super) fn run_before_removal(cx: &Context, name: &str, record: &Record, out:
         Ok(path) => path,
         Err(why) => {
             out.err_line(&format!(
-                "crowbar vendor-apps: {name}'s step before removal, {shown}, is not run: {why}"
+                "crowbar vendor-apps: {name}'s step before removal, {shown}, is not run: {}",
+                crate::leftovers::printable(&why)
             ));
             return;
         }

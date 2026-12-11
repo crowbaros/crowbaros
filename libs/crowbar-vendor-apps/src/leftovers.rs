@@ -17,11 +17,10 @@ const DELETED: &[u8] = b" (deleted)";
 /// Each process this person can see whose program is in one of `folders`,
 /// this one aside, in the order of their ids.
 pub(crate) fn running_from(folders: &[PathBuf]) -> Vec<VendorAppProcess> {
-    running_from_in(Path::new(PROC), folders)
+    running_from_in(Path::new(PROC), std::process::id(), folders)
 }
 
-fn running_from_in(proc: &Path, folders: &[PathBuf]) -> Vec<VendorAppProcess> {
-    let own = std::process::id();
+fn running_from_in(proc: &Path, own: u32, folders: &[PathBuf]) -> Vec<VendorAppProcess> {
     let mut found: Vec<VendorAppProcess> = std::fs::read_dir(proc)
         .into_iter()
         .flatten()
@@ -165,6 +164,7 @@ mod tests {
             b"codex\0",
         );
         process(p, 9, "/usr/bin/bash", b"bash\0");
+        process(p, 99, "/home/alex/.codex/bin/codex", b"this one\0");
         process(p, 8, "/home/alex/.codex/bin/codex", b"codex\0\x1b[2Jhidden\0");
         process(p, 11, "/home/alex/.codexes/bin/other", b"other\0");
         process(p, 12, "/home/alex/.codex/bin/codex", b"");
@@ -174,7 +174,7 @@ mod tests {
             PathBuf::from("/home/alex/.codex"),
         ];
         assert_eq!(
-            running_from_in(p, &folders),
+            running_from_in(p, 99, &folders),
             [
                 VendorAppProcess {
                     pid: 7,

@@ -775,6 +775,22 @@ fn a_program_in_the_app_s_folder_that_links_elsewhere_is_not_run_before_removal(
 }
 
 #[test]
+fn a_record_whose_step_before_removal_names_a_path_runs_nothing() {
+    let person = Person::new();
+    person.write_recipe(&person.person_recipes(), &person.recipe());
+    person.stand_in.publish("0.1.0", None, None);
+    person.ok(&["vendor-apps", "install", "codex"]);
+    let record_path = person.app().join(".crowbar-install.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    record["removal"]["before"] = serde_json::json!(["../../../bin/sh", "-c", "exit 0"]);
+    record["creates"] = serde_json::json!([".local/bin/../../../bin/sh"]);
+    std::fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let out = person.ok(&["vendor-apps", "remove", "codex"]);
+    assert!(out.contains("is not run:"), "{out}");
+    assert!(!out.contains("Running codex's own step before removal"), "{out}");
+}
+
+#[test]
 fn a_server_codex_does_not_stop_is_named_with_how_to_stop_it_and_codex_is_removed_all_the_same() {
     let person = Person::new();
     person.write_recipe(&person.person_recipes(), &person.recipe());
