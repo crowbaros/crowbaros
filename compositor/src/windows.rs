@@ -27,6 +27,14 @@ pub const NEW_WINDOW_OFFSET: (i32, i32) = (48, 48);
 /// drawer away, so the window is never under it.
 pub const LEVER_SETTINGS_APP_ID: &str = "com.crowbaros.LeverSettings";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NewWindowFocus {
+    TakeKeyboard,
+    RaiseOnly,
+    YieldToTyping,
+    Leave,
+}
+
 impl State {
     /// Where the surface with the given xdg role draws its window geometry's
     /// corner on the desktop: a window's location, or a popup's place next
@@ -288,10 +296,72 @@ impl State {
         }
     }
 
+    pub(crate) fn new_window_focus(&self, surface: SurfaceId) -> NewWindowFocus {
+        if self.locked() {
+            return NewWindowFocus::Leave;
+        }
+        let Some(xdg) = self.xdg_surface(surface) else {
+            return NewWindowFocus::Leave;
+        };
+        if !matches!(xdg.role, XdgRole::Toplevel { .. }) {
+            return NewWindowFocus::Leave;
+        }
+        let parent = xdg.toplevel.parent;
+        let is_thread = self.window_thread(surface).is_some() || self.thread_of_surface_client(surface).is_some();
+        if xdg.mapped {
+            if !self.windows.iter().any(|window| window.surface == surface) || !self.window_is_shown(surface) {
+                return NewWindowFocus::Leave;
+            }
+        } else if let Some(parent) = parent {
+            let Some(parent_workspace) = self.workspace_of(parent) else {
+                return NewWindowFocus::Leave;
+            };
+            if !self.workspace_is_showing(parent_workspace)
+                || !self
+                    .parent_output(surface)
+                    .is_some_and(|output| self.workspace_on_output(output) == parent_workspace)
+            {
+                return NewWindowFocus::Leave;
+            }
+        } else if !is_thread
+            && !self
+                .output_for_new_window()
+                .is_some_and(|output| self.workspace_on_output(output) == self.workspace())
+        {
+            return NewWindowFocus::Leave;
+        }
+        match parent {
+            None if is_thread => NewWindowFocus::RaiseOnly,
+            None if self.holds_keyboard_for_a_starting_app() => NewWindowFocus::YieldToTyping,
+            None => NewWindowFocus::TakeKeyboard,
+            Some(parent) => {
+                let parent_has_keyboard = self
+                    .desktop_keyboard_focus()
+                    .map(|focus| self.root_of(focus))
+                    .is_some_and(|root| root == parent || self.toplevel_of(root) == Some(parent));
+                if parent_has_keyboard {
+                    NewWindowFocus::TakeKeyboard
+                } else {
+                    NewWindowFocus::Leave
+                }
+            }
+        }
+    }
+
+    fn will_take_keyboard_at_map(&self, surface: SurfaceId) -> bool {
+        if self.xdg_surface(surface).is_none_or(|xdg| xdg.mapped) {
+            return false;
+        }
+        if self.exclusive_layer_keyboard_focus().is_some() || (self.ask_live() && !self.ask_is_threads()) {
+            return false;
+        }
+        self.new_window_focus(surface) == NewWindowFocus::TakeKeyboard
+    }
+
     /// Sends a configure for the surface's role, then its serial.
     pub(crate) fn configure(&mut self, surface: SurfaceId) {
         let serial = self.next_serial();
-        let activated = self.keyboard_focus_surface() == Some(surface);
+        let activated = self.keyboard_focus_surface() == Some(surface) || self.will_take_keyboard_at_map(surface);
         let size = if matches!(
             self.xdg_surface(surface).map(|xdg| xdg.role),
             Some(XdgRole::Toplevel { .. })
@@ -329,6 +399,9 @@ impl State {
         let xdg = self.xdg_mut(surface);
         xdg.sent.push(serial);
         let (client, object, role) = (xdg.client, xdg.object, xdg.role);
+        if matches!(role, XdgRole::Toplevel { .. }) {
+            xdg.record_sent_configure(activated, pending_mode, size);
+        }
         let Some(client) = self.client_mut(client) else {
             return;
         };

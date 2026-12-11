@@ -2,7 +2,10 @@ use fulcrum_wire::protocol::xdg_shell::xdg_positioner;
 
 use crate::{
     geometry::Rect,
-    model::ids::{ClientId, SurfaceId},
+    model::{
+        ids::{ClientId, SurfaceId},
+        modes::Mode,
+    },
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -89,5 +92,25 @@ pub(crate) struct XdgSurface {
     pub(crate) configured: bool,
     /// The first commit, with no buffer, has happened.
     pub(crate) initial_commit: bool,
+    /// Whether the last toplevel configure included `ACTIVATED`.
+    pub(crate) sent_activated: Option<bool>,
+    /// The window mode sent in the last toplevel configure.
+    pub(crate) sent_mode: Option<Mode>,
+    /// The size sent in the last toplevel configure.
+    pub(crate) sent_size: Option<(i32, i32)>,
     pub mapped: bool,
+}
+
+impl XdgSurface {
+    pub(crate) fn record_sent_configure(&mut self, activated: bool, mode: Mode, size: (i32, i32)) {
+        self.sent_activated = Some(activated);
+        self.sent_mode = Some(mode);
+        self.sent_size = Some(size);
+    }
+
+    pub(crate) fn clear_sent_configure(&mut self) {
+        self.sent_activated = None;
+        self.sent_mode = None;
+        self.sent_size = None;
+    }
 }
