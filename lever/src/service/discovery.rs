@@ -590,14 +590,12 @@ impl Service {
             }
         }
         let applied = self.apply_discovered_sessions(instance_id, found.sessions, log);
-        if applied.read_failed {
-            self.discovery.pass_finished(instance_id, false, PassEnd::Failed);
-            return applied.effects;
-        }
         let write_failed = applied.write_failed || quiet_failed;
-        self.discovery_writes_done(instance_id, write_failed);
-        let settled = applied.settled || (!found.quiet.is_empty() && !quiet_failed);
-        let more = found.more && !write_failed;
+        if !applied.read_failed {
+            self.discovery_writes_done(instance_id, write_failed);
+        }
+        let settled = !applied.read_failed && (applied.settled || (!found.quiet.is_empty() && !quiet_failed));
+        let more = found.more && !write_failed && !applied.read_failed;
         self.discovery.pass_finished(
             instance_id,
             rescan || more,
@@ -745,7 +743,7 @@ impl Service {
             .is_some_and(DiscoveryRunner::needs_classification);
         if needs_classify {
             let Some(known) = self.known_sessions_for_discovery(&instance_id, log) else {
-                self.discovery.pass_finished(&instance_id, false, PassEnd::Failed);
+                self.discovery.pass_finished(&instance_id, rescan, PassEnd::Failed);
                 return Effects::default();
             };
             let has_unseen = sessions.iter().any(|s| known.unseen(s));
