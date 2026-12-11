@@ -257,3 +257,24 @@ fn two_monitors_that_report_one_identity_keep_a_place_each() {
         [Rect::new(0, 0, 3840, 2160), Rect::new(0, 2160, 3840, 2160)]
     );
 }
+
+#[test]
+fn a_monitor_already_shown_keeps_its_key_and_another_on_its_connector_does_not() {
+    let compositor = twins(layout_file("twins-keys"));
+
+    let keys = compositor.with(|state| {
+        let first = state.outputs()[0].number;
+        state.remove_output(first);
+        (
+            state.layout_key(DENSE, "DP-2"),
+            state.layout_key(MONITOR, "DP-2"),
+            state.layout_key(DENSE, "DP-1"),
+        )
+    });
+
+    assert_eq!(
+        keys,
+        (format!("{DENSE} DP-2"), MONITOR.to_owned(), DENSE.to_owned()),
+        "the second keeps its key once the first is gone, a different monitor on its connector has its own, and the first comes back to its own"
+    );
+}
