@@ -98,6 +98,7 @@ SCRIPT_TEST_SOURCES = {
     b"apps/shell/src/notifications/link.rs",
     b"apps/shell/src/quote_intake.rs",
     b"apps/shell/src/unlock.rs",
+    b"base/helpers/src/boot_kernel.rs",
     b"base/helpers/src/ctrl_alt_del.rs",
     b"base/helpers/src/root_helper/mod.rs",
     b"base/helpers/src/shell_connect.rs",

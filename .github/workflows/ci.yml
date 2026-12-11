@@ -89,6 +89,7 @@ jobs:
           sh -n base/system/log-mounts
           sh -n base/system/grow-root
           sh -n base/system/snapshot-mounts
+          sh -n base/system/kernel-boot-menu
           sh -n base/desktop/crowbar-session.sh
           sh -n base/desktop/chromium-wrapper
           sh -n base/desktop/compositor-finish
