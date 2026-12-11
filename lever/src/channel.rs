@@ -162,6 +162,8 @@ pub struct Peer {
     frame_end: u64,
     /// The peer let more events wait than Lever keeps for it.
     fell_behind: bool,
+    /// Lever closed the peer for what it sent.
+    broke_protocol: bool,
     /// Lever is sending this peer the rest of the frame it is partway
     /// through and the frame that says why it closes, and nothing more.
     parting: bool,
@@ -206,6 +208,7 @@ impl Peer {
             taken: 0,
             frame_end: 0,
             fell_behind: false,
+            broke_protocol: false,
             parting: false,
             held: false,
             waiting_reply: false,
@@ -353,10 +356,11 @@ impl Peer {
     /// Returns whether the peer is still to take them; `false` for a peer
     /// that did not fall behind.
     pub fn part(&mut self, last: &EventFrame) -> bool {
-        if !self.fell_behind || self.parting {
+        if !self.fell_behind || self.parting || self.broke_protocol {
             return false;
         }
         self.parting = true;
+        let _ = self.stream.shutdown(std::net::Shutdown::Read);
         self.lost = false;
         self.subscriptions.clear();
         let begun = usize::try_from(self.frame_end.saturating_sub(self.taken)).unwrap_or(usize::MAX);
@@ -411,7 +415,10 @@ impl Peer {
                     continue;
                 }
                 Ok(None) => {}
-                Err(_) => break,
+                Err(_) => {
+                    self.broke_protocol = true;
+                    break;
+                }
             }
             if self.input_ended || reads == MOST_READS {
                 break;
@@ -441,6 +448,7 @@ impl Peer {
             self.closed_logged = true;
             let _ = log.write(Event::Connection, &format!("closed, {why}"));
         }
+        self.broke_protocol = true;
         self.closing = true;
     }
 
@@ -751,6 +759,39 @@ mod tests {
     }
 
     #[test]
+    fn a_peer_that_fell_behind_and_broke_the_protocol_is_told_nothing() {
+        let (server, mut client) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        let mut peer = Peer::new(5, server, test_channel());
+        let (mut log, dir) = test_log("broke");
+        let event = EventFrame::from(wire::Event::Text {
+            thread: "t-1".to_string(),
+            turn: 1,
+            text: "y".repeat(WAITING_MARK),
+        });
+        while peer.keeps_up(&mut log) {
+            peer.queue_event(&event);
+        }
+        client
+            .write_all(&frames::encode_frame(&json!({ "op": "status" })))
+            .unwrap();
+        let mut dispatcher = FakeDispatcher {
+            seen: Vec::new(),
+            reply_payload: wire::Reply::Ok.into(),
+        };
+        peer.finish_requests(&mut dispatcher, &mut log);
+        let closed = EventFrame::from(wire::Event::Closed {
+            why: wire::ClosedWhy::FellBehind,
+            threads: Vec::new(),
+        });
+        assert!(
+            !peer.part(&closed),
+            "a first frame that states no version breaks the protocol"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_peer_that_fell_behind_reads_the_frame_it_was_partway_through_then_why_it_was_closed() {
         let (server, mut client) = UnixStream::pair().unwrap();
         server.set_nonblocking(true).unwrap();
@@ -787,6 +828,11 @@ mod tests {
             threads: vec!["t-1".to_string()],
         });
         assert!(peer.part(&closed), "the peer has the closing frame still to take");
+        assert_eq!(
+            client.write(b"more").map_err(|error| error.kind()).err(),
+            Some(io::ErrorKind::BrokenPipe),
+            "a peer writing to Lever is not left blocked"
+        );
         assert!(!peer.wants_read());
         assert!(!peer.is_subscribed("t-1"));
         assert!(!peer.part(&closed), "a peer is parted once");
