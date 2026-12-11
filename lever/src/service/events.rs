@@ -262,14 +262,13 @@ impl Service {
     pub(super) fn release_held(&mut self, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
         for (tid, held) in self.take_released_holds() {
+            let key = HarnessKey::Thread(tid.clone());
             if let Held::Start { instance_id, config } = held {
-                let turn = self.turns.working_turn_number(&tid);
-                if turn.is_none() && !self.loading_history(&tid) {
+                if !self.slot_has_active_work(&key) {
                     continue;
                 }
-                let key = HarnessKey::Thread(tid.clone());
                 if let Err(err) = self.ensure_harness_with_config(key.clone(), &instance_id, config, log) {
-                    if let Some(turn) = turn {
+                    if let Some(turn) = self.turns.working_turn_number(&tid) {
                         effects.broadcasts.extend(self.fail_turn(&tid, turn, &err, log));
                     }
                     effects.replies.extend(self.fail_pending_peer_requests_for(&key, &err));
@@ -281,6 +280,7 @@ impl Service {
                 .is_some_and(crate::harness::Harness::is_initialized)
             {
                 effects.extend(self.dispatch_held_for_harness(&tid, log));
+                effects.extend(self.dispatch_deletes_for(&key, log));
             }
         }
         effects

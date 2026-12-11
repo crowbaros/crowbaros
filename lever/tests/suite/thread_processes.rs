@@ -1168,6 +1168,7 @@ fn archiving_a_thread_whose_message_waits_for_its_lingering_harness_ends_the_tur
     });
 
     let (_, turn) = send(&mut peer, Some(&thread), "hello");
+    assert!(alive(old), "the stopped harness had gone before the message was sent");
     let mut other = handshake(&lever.person);
     assert_eq!(
         ask_lever(&mut other, json!({ "op": "archive", "thread": thread }))["reply"],
