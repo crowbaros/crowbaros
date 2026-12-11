@@ -347,7 +347,7 @@ class DesktopSession:
         return self.guest.ssh(service_log('shell'), check=False).stdout
 
     def app_log(self):
-        return self.guest.ssh('cat /var/log/crowbar-apps.log', check=False).stdout
+        return self.guest.ssh(service_log('apps'), check=False).stdout
 
     def compositor_log(self):
         return self.run(service_log('compositor'))
@@ -522,7 +522,7 @@ print(base64.b64encode(result.stdout).decode('ascii'))
             'launcher.log': service_log('launcher'),
             'unlock.log': service_log('unlock'),
             'lever.log': service_log('lever'),
-            'apps.log': 'cat /var/log/crowbar-apps.log',
+            'apps.log': service_log('apps'),
             'kernel.log': 'dmesg | tail -200',
         }
         for name, command in commands.items():

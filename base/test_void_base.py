@@ -1276,7 +1276,7 @@ class DesktopServicesCheck(unittest.TestCase):
     def test_the_check_asks_about_every_service_of_the_desktop(self):
         script = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn(
-            'for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status; do',
+            'for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps; do',
             script,
         )
         self.assertIn('ln -sfn /etc/sv/seatd "$SV/seatd"', script)
@@ -4062,7 +4062,8 @@ class StatedInSeveralPlaces(unittest.TestCase):
                 ('base/image.py (PERSON_UID)', {str(image.PERSON_UID)}),
                 said('base/person/src/account.rs', r'pub const PERSON_UID: u32 = (\d+);'),
                 *(said(f'base/desktop/{name}', r'^PERSON_UID=(\d+)$')
-                  for name in ('compositor-run', 'launcher-run', 'lever-run', 'pipewire-run', 'root-helper-run')),
+                  for name in ('compositor-run', 'launcher-run', 'lever-run', 'pipewire-run', 'root-helper-run',
+                               'apps-run')),
                 said(compositor_run, r'--apps-uid (\d+)'),
                 said(shell_run, r'getent passwd (\d+)'),
                 said(shell_run, r'CROWBAR_DISPLAY_UID=(\d+)'),
@@ -4070,6 +4071,15 @@ class StatedInSeveralPlaces(unittest.TestCase):
                 said(shell_run, r'CROWBAR_QUOTE_UID=(\d+)'),
                 *(said(f'base/checks/{name}', default_uid)
                   for name in ('keyring_check.sh', 'lever_sensitive_env_check.sh', 'opencode_stub_check.sh')),
+            ],
+            "the apps' pipe": [
+                const('libs/crowbar-actions/src/apps/output.rs', 'APPS_OUTPUT'),
+                said('base/desktop/apps-run', r'^fifo=(\S+)$'),
+                said('base/boot_checks.py', r'> (/run/crowbar-apps-output)'),
+            ],
+            "the apps' log": [
+                const('libs/crowbar-actions/src/apps/output.rs', 'APPS_LOG'),
+                said('base/boot_checks.py', r'(/var/log/crowbar-apps/current)'),
             ],
             "the shell's Wayland socket": [
                 said(compositor_run, r'--shell-socket (\S+)'),

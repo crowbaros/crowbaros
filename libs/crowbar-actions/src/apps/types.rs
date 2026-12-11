@@ -119,11 +119,13 @@ impl Caller {
 
 /// What `apps start` reaches: Base's launcher service for the person's apps,
 /// Fulcrum's `crowbar_windows_v1` on the thread's socket, the `gio` that
-/// starts a thread's app, and the log its output goes to.
+/// starts a thread's app, where its output goes, and the log that output is
+/// kept in.
 pub struct Launch<'a> {
     pub launcher_socket: &'a Path,
     pub windows: &'a dyn WindowsPort,
     pub gio: &'a Path,
+    pub apps_output: &'a Path,
     pub apps_log: &'a Path,
 }
 

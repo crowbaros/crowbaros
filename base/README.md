@@ -278,8 +278,8 @@ credentials to `gh` with `user.name` and `user.email` unset, and the root-owned
 `crowbaros` OS skill linked into `~/.agents/skills/crowbaros` and
 `~/.config/opencode/skills/crowbaros`, that svlogd keeps each desktop service's
 log, timestamped, with the size and number of files it rotates at, that the
-person reads each but the root helper's, the apps' log, and the kernel's
-messages from the boot, that a program of the person's and a service as root,
+person reads each but the root helper's, and the kernel's messages from the
+boot, that a line written into the apps' pipe reaches the apps' log, that a program of the person's and a service as root,
 each sent `SIGABRT`, leave a core dump only root reads and the `socklog` group, the person among it, lists,
 with a line in the system's log, that over SSH the person takes a core with
 their password at the terminal, the act naming the core, its program, where
@@ -315,7 +315,7 @@ the system's root, and says so.
 | What | Where | Who reads it |
 | --- | --- | --- |
 | Each desktop service's output | `/var/log/crowbar-<service>/current`, and the files svlogd rotated out beside it, oldest first by name. Each line starts with its time in UTC (`svlogd -tt`). svlogd starts a new file at 4 MiB and keeps ten ([`desktop/log-run`](desktop/log-run)) | The `socklog` group, which the person is in. Lever's and PipeWire's, which may hold the person's session, the person's group alone. The root helper's, its record of every act as root, root alone |
-| The apps' output | `/var/log/crowbar-apps.log`, which the launcher service and a thread's `apps start` write, and which is not rotated | The person |
+| The apps' output | `/var/log/crowbar-apps/current`, rotated as each desktop service's is. The launcher service and a thread's `apps start` give each app the pipe `/run/crowbar-apps-output` for its output, which the `crowbar-apps` service ([`desktop/apps-run`](desktop/apps-run)) holds open and hands to svlogd. An app started while nothing reads the pipe writes nowhere | The person's group |
 | The system's log and the kernel's messages | `/var/log/socklog`, as above | The `socklog` group |
 | The kernel's messages from this boot | `/var/log/dmesg.log`, which Void writes at the end of stage 1 | The `socklog` group. Void makes it root's alone, as `kernel.dmesg_restrict` is set, and Base opens it to the group that already reads the kernel's messages in `socklog/kernel` |
 | The last kernel messages before a panic | `/var/log/crowbar-pstore/<time>/`, one directory for each boot that found records, the newest twenty kept. A directory may hold an oops the kernel recorded as well as the panic | The `socklog` group |

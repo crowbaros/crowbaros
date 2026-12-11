@@ -416,9 +416,9 @@ whoever calls it, and its `for` input says whose app it is:
   workspace, where the thread uses them with no share, and never take the
   person's keyboard.
   The app outlives the thread's harness going idle. Deleting the thread, or a
-  stop Lever has to force, ends it, as it ends anything else the thread runs. Its output goes to `/var/log/crowbar-apps.log`,
-  as the person's apps' does, and `gio`'s own line there is the error's message
-  when the launch fails. A thread with no socket of its own starts nothing
+  stop Lever has to force, ends it, as it ends anything else the thread runs. Its output goes into the apps' pipe,
+  as the person's apps' does, and `gio`'s own line in the apps' log
+  (`/var/log/crowbar-apps/current`) is the error's message when the launch fails. A thread with no socket of its own starts nothing
   (`unavailable`). The answer has `"for": "agent"`.
 - **The person's app, when a thread passes `for: "person"`** (`--for person`),
   for an app the person is to use, such as Files at their Downloads. It goes

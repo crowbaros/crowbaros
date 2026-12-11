@@ -8,6 +8,4 @@ test -n "$PERSON" || { echo "no account has user ID $PERSON_UID"; exit 1; }
 install -d -o "$PERSON" -g "$PERSON" -m 0700 "/run/user/$PERSON_UID"
 ln -sfn /run/crowbar-apps/wayland-0 "/run/user/$PERSON_UID/wayland-0"
 install -d -o root -g crowbar-shell -m 0750 /run/crowbar-launch
-touch /var/log/crowbar-apps.log
-chown "$PERSON:$PERSON" /var/log/crowbar-apps.log
 exec /usr/local/bin/crowbar-launcher

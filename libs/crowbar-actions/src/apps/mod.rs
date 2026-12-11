@@ -27,6 +27,7 @@
 mod catalog;
 mod desktop_entry;
 mod launch;
+mod output;
 mod terminal;
 #[cfg(test)]
 mod tests;
@@ -47,9 +48,10 @@ pub use desktop_entry::{
 #[cfg(test)]
 pub(crate) use launch::start_with;
 pub use launch::{
-    APPS_LOG, ENV_LAUNCH_SOCKET, LaunchEnd, MAX_START_ARG_BYTES, MAX_START_ARGS, default_launcher_socket_path,
-    launch_desktop_at, read_launch_diagnostic, start, start_as, wait_for_launch,
+    ENV_LAUNCH_SOCKET, LaunchEnd, MAX_START_ARG_BYTES, MAX_START_ARGS, default_launcher_socket_path, launch_desktop_at,
+    start, start_as, wait_for_launch,
 };
+pub use output::{APPS_LOG, APPS_OUTPUT, DIAGNOSTIC_WAIT, LogMark, open_apps_output};
 pub use terminal::{
     FALLBACK_TERMINAL, PERSONAL_MIMEAPPS, SYSTEM_MIMEAPPS, TERMINAL_HANDLER, default_apps_for, default_terminal,
 };

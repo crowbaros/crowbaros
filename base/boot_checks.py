@@ -141,7 +141,7 @@ def compositor_restarted(out):
 # Require >= STAYED_UP seconds uptime because crash-looping runit services briefly report 'run' every second.
 DESKTOP_SERVICES = ("seatd", "crowbar-compositor", "crowbar-shell", "crowbar-launcher",
                     "crowbar-unlock", "crowbar-root-helper", "crowbar-lever", "crowbar-pipewire",
-                    "crowbar-monitor-status")
+                    "crowbar-monitor-status", "crowbar-apps")
 STAYED_UP = 3
 assert isinstance(STAYED_UP, int) and 0 <= STAYED_UP <= 9
 # Service starts as crowbar-shell-connect while awaiting compositor sockets before exec'ing SHELL_PROGRAM.
@@ -1471,7 +1471,7 @@ def crowbaros_skill_installed(out):
 
 
 LOGGED_SERVICES = ("compositor", "shell", "launcher", "unlock", "ctrl-alt-del", "root-helper",
-                   "lever", "pipewire", "monitor-status")
+                   "lever", "pipewire", "monitor-status", "apps")
 LOG_SIZE = "s4194304"
 LOG_FILES = "n10"
 LOG_FILES_ON_A_FULL_DISK = "N1"
@@ -1482,8 +1482,9 @@ def desktop_logs_kept(out):
     """Whether svlogd keeps every desktop service's log, with the size and
     number of files to rotate at, each line timestamped, Fulcrum's too, which
     reaches it from Fulcrum's own virtual terminal; the person reads
-    every one but the root helper's, the apps' log, and the kernel's messages
-    from the boot; and no service still writes a log of its own."""
+    every one but the root helper's, and the kernel's messages from the boot;
+    what an app writes into the apps' pipe reaches the apps' log; and no
+    service still writes a log of its own."""
     lines = labelled(out)
     first = only(lines, "first") or ""
     return (set(lines.get("reads", [])) == set(LOGGED_SERVICES) - {"root-helper"}
@@ -1491,7 +1492,7 @@ def desktop_logs_kept(out):
             and set(lines.get("svlogd", [])) == set(LOGGED_SERVICES)
             and only(lines, "config") == f"{LOG_SIZE} {LOG_FILES} {LOG_FILES_ON_A_FULL_DISK}"
             and SVLOGD_STAMP.match(first) is not None
-            and only(lines, "apps") == "0" and only(lines, "dmesg") == "0"
+            and only(lines, "apps") == "1" and only(lines, "dmesg") == "0"
             and only(lines, "old") == "")
 
 
@@ -2142,9 +2143,11 @@ CHECKS = [
      "pgrep -x -f \"svlogd -tt /var/log/crowbar-$s\" >/dev/null && echo \"svlogd $s\"; done; "
      "echo \"config $(tr '\\n' ' ' < /var/log/crowbar-shell/config | sed 's/ $//')\"; "
      "echo \"first $(head -n 1 /var/log/crowbar-compositor/current)\"; "
-     "cat /var/log/crowbar-apps.log >/dev/null; echo \"apps $?\"; "
+     "p=apps-probe-$$; timeout 5 sh -c \"echo $p > /run/crowbar-apps-output\"; "
+     + wait_in_guest("grep -q \"$p\" /var/log/crowbar-apps/current", 10)
+     + "echo \"apps $(grep -c \"$p\" /var/log/crowbar-apps/current)\"; "
      "cat /var/log/dmesg.log >/dev/null; echo \"dmesg $?\"; "
-     "echo \"old $(ls /var/log/crowbar-*.log | grep -v '^/var/log/crowbar-apps.log$' | xargs)\"",
+     "echo \"old $(ls /var/log/crowbar-*.log 2>/dev/null | xargs)\"",
      lambda out: desktop_logs_kept(out), "person"),
     ("a crash leaves a core dump only root reads",
      PERSON_IN_GUEST

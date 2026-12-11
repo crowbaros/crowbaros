@@ -45,7 +45,7 @@ Later:
 - **`commits so far: … frames=N` lines.** With nothing moving for ten seconds, N stays the same: a still desktop draws nothing. Moving the pointer adds frames that only move the cursor plane, and then N stops again.
 - **No `could not show a frame`.**
 
-The shell's log is `/var/log/crowbar-shell/current`, the apps' `/var/log/crowbar-apps.log`, and the system's, with the kernel's messages, `/var/log/socklog/everything/current`.
+The shell's log is `/var/log/crowbar-shell/current`, the apps' `/var/log/crowbar-apps/current`, and the system's, with the kernel's messages, `/var/log/socklog/everything/current`.
 
 Then each row:
 

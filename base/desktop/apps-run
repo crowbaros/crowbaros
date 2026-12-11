@@ -1,0 +1,12 @@
+#!/bin/sh
+# The apps' output: every app the person or a thread starts writes into this pipe, which this service holds open and hands to its log service, so svlogd keeps the apps' log as it keeps each desktop service's.
+set -eu
+exec 2>&1
+PERSON_UID=1003
+PERSON=$(getent passwd "$PERSON_UID" | cut -d: -f1)
+test -n "$PERSON" || { echo "no account has user ID $PERSON_UID"; exit 1; }
+fifo=/run/crowbar-apps-output
+[ -p "$fifo" ] || { rm -f "$fifo"; mkfifo "$fifo"; }
+chown "root:$PERSON" "$fifo"
+chmod 0620 "$fifo"
+exec chpst -u nobody cat <> "$fifo"
