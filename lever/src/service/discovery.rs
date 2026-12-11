@@ -76,6 +76,7 @@ struct InstanceDiscovery {
     listing_retry: Duration,
     export_retry_pending: bool,
     write_retry_pending: bool,
+    read_retry_pending: bool,
     deferred_until_unlock: bool,
 }
 
@@ -110,6 +111,7 @@ impl InstanceDiscovery {
             listing_retry: DISCOVERY_READ_RETRY,
             export_retry_pending: false,
             write_retry_pending: false,
+            read_retry_pending: false,
             deferred_until_unlock: false,
         }
     }
@@ -618,6 +620,9 @@ impl Service {
     }
 
     fn discovery_writes_done(&mut self, instance_id: &str, failed: bool) {
+        if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
+            d.read_retry_pending = false;
+        }
         if failed {
             self.discovery_write_failed(instance_id);
         } else if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
@@ -761,9 +766,11 @@ impl Service {
             d.export_retry_pending = false;
         }
         let applied = self.apply_discovered_sessions(&instance_id, sessions, log);
-        if !applied.read_failed {
-            self.discovery_writes_done(&instance_id, applied.write_failed);
+        if applied.read_failed {
+            self.discovery.pass_finished(&instance_id, false, PassEnd::Failed);
+            return applied.effects;
         }
+        self.discovery_writes_done(&instance_id, applied.write_failed);
         self.discovery.pass_finished(
             &instance_id,
             rescan,
@@ -819,7 +826,7 @@ impl Service {
         self.discovery.pass_finished(instance_id, rescan, PassEnd::Failed);
         let _ = log.write(Event::Error, "could not list external harness sessions");
         if let Some(d) = self.discovery.by_instance.get_mut(instance_id)
-            && (d.export_retry_pending || d.write_retry_pending)
+            && (d.export_retry_pending || d.write_retry_pending || d.read_retry_pending)
         {
             d.schedule.request_followup(Instant::now() + d.listing_retry);
             d.listing_retry = (d.listing_retry * 2).min(DISCOVERY_READ_RETRY_MAX);
@@ -829,7 +836,8 @@ impl Service {
     fn discovery_read_failed(&mut self, instance_id: &str, err: &str, log: &mut Log) {
         store_failed(log, err);
         if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
-            d.schedule.request(Instant::now() + d.read_retry);
+            d.read_retry_pending = true;
+            d.schedule.request_followup(Instant::now() + d.read_retry);
             d.read_retry = (d.read_retry * 2).min(DISCOVERY_READ_RETRY_MAX);
         }
     }
@@ -916,7 +924,10 @@ impl Service {
                                 ));
                             }
                             Ok(false) => {}
-                            Err(err) => store_failed(log, &err),
+                            Err(err) => {
+                                store_failed(log, &err);
+                                create_failed = true;
+                            }
                         }
                     }
                 }
