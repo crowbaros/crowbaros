@@ -387,6 +387,7 @@ impl Peer {
             return false;
         }
         self.parting = true;
+        self.stalled_since = None;
         let _ = self.stream.shutdown(std::net::Shutdown::Read);
         self.lost = false;
         self.subscriptions.clear();
@@ -651,7 +652,8 @@ impl Peer {
         if now < due {
             return Some(due);
         }
-        if !self.closed_logged {
+        let only_left = self.input_ended && !self.broke_protocol && !self.parting;
+        if !self.closed_logged || only_left {
             self.closed_logged = true;
             let _ = log.write(Event::Connection, &format!("closed, {why}"));
         }
@@ -663,7 +665,7 @@ impl Peer {
     }
 
     fn span(span: Duration) -> String {
-        if span.subsec_millis() == 0 {
+        if span.subsec_nanos() == 0 {
             format!("{} s", span.as_secs())
         } else {
             format!("{} ms", span.as_millis())
@@ -1215,6 +1217,13 @@ mod tests {
         assert_eq!(peer.clock(ended, deadlines, &mut log), Some(ended + deadlines.stall));
         assert_eq!(peer.clock(ended + deadlines.stall, deadlines, &mut log), None);
         assert!(peer.is_lost());
+        let lines = log_lines(&dir);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].ends_with("connection: person left"), "{lines:?}");
+        assert!(
+            lines[1].ends_with("connection: closed, person took nothing of what waits for it for 30 s"),
+            "{lines:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
         drop(client);
     }
