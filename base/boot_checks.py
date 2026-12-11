@@ -19,6 +19,14 @@ def root_fills_disk(out):
     return disk > image_sectors and disk - start - size <= 4096 and 0 <= size * 512 - filesystem < 4096
 
 
+def machine_has_its_own_id(out):
+    """Whether `/etc/machine-id` holds one ID of 32 lowercase hex digits and
+    D-Bus's machine ID file reads the same."""
+    ids = dict(line.split(" ", 1) for line in out.splitlines() if " " in line)
+    return (set(ids) == {"etc", "dbus"} and ids["etc"] == ids["dbus"]
+            and re.fullmatch(r"[0-9a-f]{32}", ids["etc"]) is not None)
+
+
 # Commands formerly covered by NOPASSWD rules; verified to require a password (#567).
 POWER_COMMANDS = ("/usr/bin/reboot", "/usr/bin/poweroff", "/usr/bin/zzz")
 
@@ -1556,6 +1564,9 @@ CHECKS = [
      lambda out: "btrfs" in out and "rw" in out),
     ("booted with UEFI", "test -d /sys/firmware/efi && echo efi", lambda out: "efi" in out),
     ("hostname", "hostname", lambda out: out.strip() == rootfs.CFG["hostname"]),
+    ("the machine has an ID of its own, and D-Bus reads it",
+     "echo \"etc $(cat /etc/machine-id)\"; echo \"dbus $(cat /var/lib/dbus/machine-id)\"",
+     machine_has_its_own_id),
     ("runit is PID 1", "cat /proc/1/comm", lambda out: out.strip() == "runit"),
     ("services are up", "sv status /var/service/*",
      lambda out: all(f"run: /var/service/{s}:" in out

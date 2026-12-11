@@ -2576,6 +2576,77 @@ class YoloBootCleanup(unittest.TestCase):
         self.assertEqual(subprocess.run(['sh', '-n', str(self.SCRIPT)]).returncode, 0)
 
 
+
+class MachineIdAtBoot(unittest.TestCase):
+    """A boot gives a machine with no ID a random one of its own, keeps an ID
+    once written, and points D-Bus at it."""
+    SCRIPT = rootfs.HERE / 'system/05-crowbar-machine-id.sh'
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.root / 'etc').mkdir()
+
+    def boot(self):
+        run = subprocess.run(['sh', '-c', 'msg() { printf "%s\\n" "$*"; }; '
+                              'msg_warn() { printf "warn %s\\n" "$*"; }; . "$1"', 'sh', str(self.SCRIPT)],
+                             env={**os.environ, 'CROWBAR_MACHINE_ID_ROOT': str(self.root)},
+                             text=True, capture_output=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn('warn', run.stdout)
+        machine_id = (self.root / 'etc/machine-id').read_text()
+        self.assertRegex(machine_id, r'\A[0-9a-f]{32}\n\Z')
+        self.assertEqual(os.readlink(self.root / 'var/lib/dbus/machine-id'), '/etc/machine-id')
+        return machine_id, run.stdout
+
+    def test_a_first_boot_writes_an_id_and_links_dbus_to_it(self):
+        _, said = self.boot()
+        self.assertIn("this machine's ID", said)
+
+    def test_a_later_boot_keeps_the_id(self):
+        first, _ = self.boot()
+        self.assertEqual(self.boot(), (first, ''))
+
+    def test_two_machines_get_different_ids(self):
+        first, _ = self.boot()
+        (self.root / 'etc/machine-id').unlink()
+        self.assertNotEqual(self.boot()[0], first)
+
+    def test_an_empty_or_damaged_id_is_replaced(self):
+        for written in ('', '\n', 'not-an-id\n', 'A' * 32 + '\n', '0' * 31 + '\n', ('0' * 32 + '\n') * 2):
+            with self.subTest(written=written):
+                (self.root / 'etc/machine-id').unlink(missing_ok=True)
+                (self.root / 'etc/machine-id').write_text(written)
+                machine_id, said = self.boot()
+                self.assertNotEqual(machine_id, written)
+                self.assertIn("this machine's ID", said)
+
+    def test_an_id_dbus_wrote_in_its_own_place_gives_way_to_a_link(self):
+        dbus = self.root / 'var/lib/dbus'
+        dbus.mkdir(parents=True)
+        (dbus / 'machine-id').write_text('0' * 32 + '\n')
+        self.boot()
+
+    def test_the_image_installs_it_as_a_core_service_and_ships_no_id(self):
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('install -m 644 "$REPO_ROOT/base/system/05-crowbar-machine-id.sh" '
+                      '"$R/etc/runit/core-services/05-crowbar-machine-id.sh"', image_sh)
+        self.assertNotIn('CROWBAR_MACHINE_ID_ROOT=', image_sh)
+        removed = '\nrm -f "$R/etc/machine-id" "$R/var/lib/dbus/machine-id"\n'
+        self.assertIn(removed, image_sh)
+        at = image_sh.index(removed)
+        self.assertGreater(at, image_sh.rindex('chroot "$R"'))
+        self.assertLess(at, image_sh.index('mkfs.btrfs'))
+        self.assertEqual(subprocess.run(['sh', '-n', str(self.SCRIPT)]).returncode, 0)
+
+    def test_the_boot_check_wants_one_id_in_both_places(self):
+        check = boot_checks.machine_has_its_own_id
+        good = 'etc 0123456789abcdef0123456789abcdef\ndbus 0123456789abcdef0123456789abcdef\n'
+        self.assertTrue(check(good))
+        self.assertFalse(check(good.replace('dbus 0123', 'dbus 9123')))
+        self.assertFalse(check('etc \ndbus \n'))
+        self.assertFalse(check(good.replace('0123456789abcdef', '0123456789ABCDEF')))
+        self.assertFalse(check(''))
+
 class ImageScriptCheck(unittest.TestCase):
     def test_image_script_unsets_host_tmpdir_before_chroot_grub(self):
         script = (Path(__file__).resolve().parent / 'host/image.sh').read_text()
