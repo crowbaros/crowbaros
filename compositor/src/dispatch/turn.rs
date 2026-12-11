@@ -29,6 +29,11 @@ impl State {
     /// is ready, handles it, and sends what is queued.
     pub fn turn(&mut self, limit: Option<Duration>) -> io::Result<()> {
         let (ready, timers) = self.event_loop.wait(limit)?;
+        let turn_start = if !ready.is_empty() || !timers.is_empty() {
+            crate::timing::begin_turn()
+        } else {
+            None
+        };
         self.serial = self.serial.wrapping_add(1);
         for (token, readiness) in ready {
             match token {
@@ -94,6 +99,7 @@ impl State {
         self.pointer_follows_scene();
         // Reconcile shares, captures, and draws before sleeping if flushing disconnected any client.
         let disconnected = self.flush_clients();
+        crate::timing::note_clients_flushed(turn_start);
         if disconnected {
             self.agent_input_reconcile_owners();
             self.reconcile_capture_state();
@@ -110,6 +116,7 @@ impl State {
             let _ = self.flush_clients();
         }
         self.answer_locks_shown();
+        crate::timing::end_turn(turn_start);
         Ok(())
     }
 

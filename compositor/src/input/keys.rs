@@ -25,6 +25,7 @@ impl State {
     /// human input device or synthetic Agent input.
     pub fn handle_key_from(&mut self, source: InputSource, key: u32, pressed: bool, time: u32) {
         if source == InputSource::Human {
+            crate::timing::note_input();
             self.input_seen();
             // Record human key release before any early return below can drop it.
             if !pressed {

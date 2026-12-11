@@ -11,6 +11,8 @@ pub mod nested;
 pub mod session;
 pub mod tty;
 pub mod uevent;
+#[cfg(any(test, feature = "test-support"))]
+pub mod vblank;
 
 pub use crate::state::{Backend, Drawn};
 pub use crate::xcursor::{POINTER_COLOUR, POINTER_SIZE};

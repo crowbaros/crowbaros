@@ -76,6 +76,7 @@ mod state;
 mod surface;
 mod text;
 mod thread_sockets;
+mod timing;
 mod trees;
 mod viewporter;
 mod virtual_input;
@@ -99,6 +100,12 @@ pub use scene::{CAPTURE_OUTLINE_INNER, FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WID
 pub use shm::MAX_POOL_SIZE;
 pub use state::State;
 pub use surface::MAX_SUBSURFACE_DEPTH;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use timing::{
+    enable_capture_for_tests as timing_enable_capture_for_tests,
+    take_captured_lines_for_tests as timing_take_captured_lines_for_tests,
+};
 pub use virtual_input::MAX_QUEUED_VIRTUAL_EVENTS;
 pub use window_actions::thread_of_cgroup;
 pub use windows::{BACKGROUND, LEVER_SETTINGS_APP_ID, NEW_WINDOW_OFFSET};

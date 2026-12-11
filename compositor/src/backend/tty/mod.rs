@@ -326,7 +326,7 @@ impl Backend for Tty {
                         _ => 0,
                     };
                     let damage = monitor.damage.damage(state, &scene, age);
-                    gpu.renderer.draw(state, &scene, &buffer.target, &damage);
+                    gpu.renderer.draw_frame(state, &scene, &buffer.target, &damage);
                     monitor.frames += 1;
                     buffer.holds = Some(monitor.frames);
                     Some(buffer.framebuffer)
@@ -354,8 +354,10 @@ impl Backend for Tty {
         if changes.is_empty() {
             return Drawn::Nothing;
         }
+        let commit_start = crate::timing::start();
         match self.device.commit(&changes, monitor.needs_modeset, false) {
             Ok(()) => {
+                crate::timing::record_kms_commit(commit_start, framebuffer.is_some());
                 if framebuffer.is_some() {
                     monitor.front = back;
                 }

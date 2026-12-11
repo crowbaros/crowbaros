@@ -16,6 +16,7 @@ impl State {
     }
 
     pub fn pointer_moved_at(&mut self, x: f64, y: f64, time: u32) {
+        crate::timing::note_input();
         self.input_seen();
         let (x, y) = self.clamp_to_outputs(x, y);
         self.pointer = (x, y);
@@ -54,6 +55,7 @@ impl State {
     /// real human pointer or synthetic Agent input.
     pub fn pointer_button_from(&mut self, source: InputSource, button: u32, pressed: bool, time: u32) {
         if source == InputSource::Human {
+            crate::timing::note_input();
             self.input_seen();
             // Record human button release before drag or grab early returns can drop it.
             if !pressed {
@@ -196,6 +198,7 @@ impl State {
     /// real human input device or synthetic/virtual input.
     pub fn pointer_axis_from(&mut self, source: InputSource, horizontal: f64, vertical: f64, time: u32) {
         if source == InputSource::Human {
+            crate::timing::note_input();
             self.input_seen();
         }
         if self.ask_takes_pointer() {
