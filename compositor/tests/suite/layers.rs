@@ -592,10 +592,11 @@ fn a_pointer_asked_for_with_a_surface_that_covers_it_enters_only_that_surface() 
     let (held_tx, held_rx) = mpsc::channel();
     let (go_tx, go_rx) = mpsc::channel::<()>();
     std::thread::scope(|scope| {
+        let release = go_tx;
         scope.spawn(|| {
             compositor.with(move |_| {
                 held_tx.send(()).unwrap();
-                go_rx.recv().unwrap();
+                let _ = go_rx.recv();
             });
         });
         held_rx.recv().unwrap();
@@ -604,7 +605,7 @@ fn a_pointer_asked_for_with_a_surface_that_covers_it_enters_only_that_surface() 
         let pointer = app.new_id(wayland::wl_pointer::NAME);
         app.request(seat, wayland::wl_seat::Request::GetPointer { id: pointer })
             .unwrap();
-        go_tx.send(()).unwrap();
+        release.send(()).unwrap();
     });
 
     let entered: Vec<_> = app
