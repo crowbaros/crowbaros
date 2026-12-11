@@ -40,10 +40,10 @@ impl State {
     /// Moves a window to another workspace: one of the nine, or its
     /// thread's Agent's workspace. The windows it belongs to and its dialogs
     /// go with it, except the shell's, and into an Agent's workspace only
-    /// those that belong to its thread. The workspace showing stays. A window that crosses
-    /// between an Agent's workspace and the person's keeps its place and
-    /// size, kept inside where it lands, and a window in a mode fills its
-    /// mode there.
+    /// those that belong to its thread. The workspace showing stays. A
+    /// window that crosses between an Agent's workspace and the person's
+    /// keeps its place and size, kept inside where it lands, and a window in
+    /// a mode fills its mode there.
     pub(crate) fn move_to_workspace(&mut self, surface: SurfaceId, workspace: u32) {
         let agent = crate::agent_workspaces::is_agent_workspace(workspace);
         let thread = self.window_thread(surface).map(str::to_string);
