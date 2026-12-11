@@ -216,13 +216,18 @@ impl State {
                 let Some(h) = self.wlr_toplevels.handles.get_mut(&handle) else {
                     continue;
                 };
-                let (title, app_id, state) = (h.title != m.title, h.app_id != m.app_id, h.activated != activated);
+                let (title, app_id, state) = (
+                    h.title != m.title,
+                    h.app_id != m.app_id,
+                    h.activated != activated || h.minimized != m.minimized,
+                );
                 if !(title || app_id || state) {
                     continue;
                 }
                 h.title.clone_from(&m.title);
                 h.app_id.clone_from(&m.app_id);
                 h.activated = activated;
+                h.minimized = m.minimized;
                 let (cid, obj) = (h.client, h.object);
                 if let Some(client) = self.client_mut(cid) {
                     if title {
@@ -243,7 +248,7 @@ impl State {
                         client.send(
                             obj,
                             zwlr_foreign_toplevel_handle_v1::Event::State {
-                                state: state_array(activated),
+                                state: state_array(activated, m.minimized),
                             },
                         );
                     }
@@ -276,6 +281,7 @@ impl State {
                     title: m.title.clone(),
                     app_id: m.app_id.clone(),
                     activated,
+                    minimized: m.minimized,
                 },
             );
             if let Some(manager) = self.wlr_toplevels.managers.get_mut(&manager_id) {
@@ -301,7 +307,7 @@ impl State {
                 client.send(
                     object,
                     zwlr_foreign_toplevel_handle_v1::Event::State {
-                        state: state_array(activated),
+                        state: state_array(activated, m.minimized),
                     },
                 );
                 client.send(object, zwlr_foreign_toplevel_handle_v1::Event::Done);
@@ -310,12 +316,13 @@ impl State {
     }
 }
 
-/// A handle's state: `activated` while its window has the thread's Agent's
-/// keyboard, and nothing else.
-fn state_array(activated: bool) -> Vec<u8> {
+fn state_array(activated: bool, minimized: bool) -> Vec<u8> {
+    let mut states = Vec::new();
     if activated {
-        zwlr_foreign_toplevel_handle_v1::state::ACTIVATED.to_ne_bytes().to_vec()
-    } else {
-        Vec::new()
+        states.extend_from_slice(&zwlr_foreign_toplevel_handle_v1::state::ACTIVATED.to_ne_bytes());
     }
+    if minimized {
+        states.extend_from_slice(&zwlr_foreign_toplevel_handle_v1::state::MINIMIZED.to_ne_bytes());
+    }
+    states
 }

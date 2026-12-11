@@ -108,6 +108,25 @@ impl State {
         self.drop_focus(surface, true);
     }
 
+    pub(crate) fn focus_after_minimize(&mut self, hidden: &[SurfaceId]) -> Option<SurfaceId> {
+        let desktop = self
+            .seat
+            .desktop_keyboard_focus()
+            .and_then(|focus| self.window_of_focus(focus));
+        if !desktop.is_some_and(|window| hidden.contains(&window)) {
+            return None;
+        }
+        let old = self.seat.keyboard_focus().and_then(|focus| self.window_of_focus(focus));
+        let next = self.previous_focused_window();
+        let agent = self.agent_surface();
+        self.agent
+            .keyboard_goes_to(next, agent, self.seat.desktop_keyboard_focus());
+        self.seat.set_desktop_keyboard_focus(next);
+        self.record_keyboard_history(next);
+        self.refresh_keyboard_focus();
+        old.filter(|window| hidden.contains(window))
+    }
+
     fn drop_focus(&mut self, surface: SurfaceId, restore_window: bool) {
         self.seat.remove_from_keyboard_history(surface);
         if self.seat.desktop_keyboard_focus() == Some(surface) {

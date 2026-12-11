@@ -75,6 +75,7 @@ impl State {
         for w in self.window_stack() {
             w.surface.hash(&mut h);
             w.workspace.hash(&mut h);
+            w.minimized.hash(&mut h);
             let rect = self.window_rect(w);
             rect.x.hash(&mut h);
             rect.y.hash(&mut h);

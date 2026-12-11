@@ -100,7 +100,7 @@ impl State {
         let showing: Vec<&Window> = self
             .window_stack()
             .iter()
-            .filter(|window| window.workspace == on_output)
+            .filter(|window| window.workspace == on_output && !window.minimized)
             .collect();
         let split = showing
             .iter()
@@ -333,7 +333,9 @@ impl State {
             .window_stack()
             .iter()
             .filter(|window| {
-                window.workspace == self.workspace_on_output(number) && !self.is_agent_window(window.surface)
+                window.workspace == self.workspace_on_output(number)
+                    && !window.minimized
+                    && !self.is_agent_window(window.surface)
             })
             .collect();
         let split = showing

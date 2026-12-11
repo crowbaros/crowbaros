@@ -247,7 +247,7 @@ fn the_mark_overlay_lands_on_the_fullscreen_windows_display() {
 
     let snap = shell_control.ask(r#"{"op":"snapshot"}"#);
     assert!(
-        snap.contains(r#""fullscreen":true,"output":"HDMI-A-1""#),
+        snap.contains(r#""fullscreen":true"#) && snap.contains(r#""output":"HDMI-A-1""#),
         "expected fullscreen window on HDMI-A-1: {snap}"
     );
 

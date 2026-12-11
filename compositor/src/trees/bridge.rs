@@ -379,6 +379,7 @@ impl State {
         for w in self.window_stack() {
             w.surface.hash(&mut h);
             w.workspace.hash(&mut h);
+            w.minimized.hash(&mut h);
             let rect = self.window_rect(w);
             (rect.x, rect.y, rect.width, rect.height).hash(&mut h);
             if self.trees.watches(w.surface) {

@@ -255,7 +255,8 @@ fn a_client_is_told_it_may_ask_to_maximize_and_go_fullscreen() {
         capabilities,
         Some(vec![
             xdg_toplevel::wm_capabilities::MAXIMIZE,
-            xdg_toplevel::wm_capabilities::FULLSCREEN
+            xdg_toplevel::wm_capabilities::FULLSCREEN,
+            xdg_toplevel::wm_capabilities::MINIMIZE,
         ])
     );
 }

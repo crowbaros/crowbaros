@@ -33,6 +33,7 @@ impl State {
         }
         if let XdgRole::Toplevel { .. } = role {
             if let Some(parent) = self.xdg[&surface].toplevel.parent {
+                self.auto_restore_for_prompt(parent);
                 self.closing_window_opened(parent, surface);
             }
             let thread = self.thread_of_surface_client(surface);
@@ -115,6 +116,7 @@ impl State {
                 location,
                 workspace,
                 mode: crate::model::modes::Mode::Floating,
+                minimized: false,
                 floating: None,
                 restore,
                 fitted: None,

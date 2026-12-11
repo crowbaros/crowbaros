@@ -355,6 +355,9 @@ impl State {
             .clear_drag_presses_where(|thread, window| !is_owned(thread, window));
         self.cancel_pending_input_waits(|p| !is_owned(&p.thread, p.surface), "locked", "the desktop is locked");
         for surface in affected_hidden {
+            if self.is_minimized(surface) && !self.is_window_offscreen_active(surface) {
+                self.configure(surface);
+            }
             self.update_outputs_of_window_tree(surface);
         }
         let mut owned_windows: Vec<SurfaceId> = owned.into_iter().map(|(_, surface)| surface).collect();
@@ -392,14 +395,17 @@ impl State {
             .filter(|&workspace| self.workspace_is_showing(workspace))
             .collect();
         for &workspace in &showing {
-            self.clear_offscreen_workspace(workspace);
+            if !self.offscreen_allowed(workspace) {
+                self.clear_offscreen_workspace(workspace);
+            }
         }
-        self.redraws.retain_nudges(|s| {
-            !self
-                .windows
-                .iter()
-                .any(|w| w.surface == s && showing.contains(&w.workspace))
-        });
+        let shown_surfaces: Vec<SurfaceId> = self
+            .windows
+            .iter()
+            .filter(|w| self.window_is_shown(w.surface))
+            .map(|w| w.surface)
+            .collect();
+        self.redraws.retain_nudges(|s| !shown_surfaces.contains(&s));
         let active_hidden: Vec<SurfaceId> = self
             .agent_input
             .active_surfaces()

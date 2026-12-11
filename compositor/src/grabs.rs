@@ -226,4 +226,19 @@ impl State {
         self.refresh_pointer_focus();
         true
     }
+
+    pub(crate) fn cancel_grab_for(&mut self, surface: SurfaceId) {
+        let Some(grab) = self.grab else {
+            return;
+        };
+        if grab.window() != surface {
+            return;
+        }
+        self.grab = None;
+        if let Grab::Resize { .. } = grab
+            && let Some(entry) = self.window_mut(surface)
+        {
+            entry.requested = None;
+        }
+    }
 }

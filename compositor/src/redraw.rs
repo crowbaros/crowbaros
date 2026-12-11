@@ -26,7 +26,7 @@ impl State {
         }
         if let Some(drag_window) = self.agent_drag_window_for_icon(root) {
             if let Some(workspace) = self.workspace_of(drag_window) {
-                if self.workspace_is_showing(workspace) {
+                if self.window_is_shown(drag_window) {
                     self.queue_redraw_all();
                 } else if self.is_window_offscreen_active(drag_window) {
                     self.queue_offscreen_redraw(workspace);
@@ -36,7 +36,7 @@ impl State {
         }
         let toplevel = self.toplevel_of(root).unwrap_or(root);
         if let Some(workspace) = self.workspace_of(toplevel)
-            && (!self.workspace_is_showing(workspace) || self.is_window_offscreen_active(toplevel))
+            && (!self.window_is_shown(toplevel) || self.is_window_offscreen_active(toplevel))
         {
             if self.xdg_surface(root).is_some_and(|xdg| xdg.mapped) {
                 self.update_outputs_of(root);
@@ -143,6 +143,9 @@ impl State {
         if !self.is_window_offscreen_active(surface) {
             return;
         }
+        if self.is_minimized(surface) {
+            self.configure(surface);
+        }
         self.update_outputs_of_window_tree(surface);
         self.queue_offscreen_redraw_if_pending(surface);
     }
@@ -153,6 +156,9 @@ impl State {
     pub(crate) fn deactivate_offscreen_window_if_inactive(&mut self, surface: SurfaceId) {
         if !self.window_is_shown(surface) && !self.is_window_offscreen_active(surface) {
             self.redraws.take_nudge(surface);
+            if self.is_minimized(surface) {
+                self.configure(surface);
+            }
             self.update_outputs_of_window_tree(surface);
         }
     }

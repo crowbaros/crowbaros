@@ -144,11 +144,25 @@ fn windows_and_workspaces(contract: &mut Contract) {
         &Json::Number(3)
     );
 
+    answered(contract, &mut control, "minimize_window");
+    assert_eq!(
+        window(&snapshot(&mut control), PERSONS_WINDOW).field("minimized"),
+        &Json::Bool(true)
+    );
+
     answered(contract, &mut control, "focus_window");
     let now = snapshot(&mut control);
     assert_eq!(
-        (now.field("workspace"), now.field("active")),
-        (&Json::Number(3), &Json::String(PERSONS_WINDOW.into()))
+        (
+            now.field("workspace"),
+            now.field("active"),
+            window(&now, PERSONS_WINDOW).field("minimized")
+        ),
+        (
+            &Json::Number(3),
+            &Json::String(PERSONS_WINDOW.into()),
+            &Json::Bool(false)
+        )
     );
 
     answered(contract, &mut control, "show_agent_workspace");

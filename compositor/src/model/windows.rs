@@ -7,6 +7,7 @@ pub(crate) struct Window {
     /// The workspace it is on, from 1 to 9.
     pub workspace: u32,
     pub mode: crate::model::modes::Mode,
+    pub minimized: bool,
     /// Where it floated, to go back to when it leaves its mode.
     pub floating: Option<Rect>,
     /// The size to tell it once, as it goes back to floating.

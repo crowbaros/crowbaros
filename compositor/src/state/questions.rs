@@ -213,6 +213,26 @@ impl State {
         self.lineage(surface).any(|at| at == ancestor)
     }
 
+    fn family_root(&self, surface: SurfaceId) -> SurfaceId {
+        self.lineage(surface).last().unwrap_or(surface)
+    }
+
+    pub(crate) fn window_family(&self, surface: SurfaceId) -> Vec<SurfaceId> {
+        let root = self.family_root(surface);
+        self.windows
+            .iter()
+            .map(|window| window.surface)
+            .filter(|candidate| self.family_root(*candidate) == root)
+            .collect()
+    }
+
+    pub(crate) fn is_minimized(&self, surface: SurfaceId) -> bool {
+        self.windows
+            .iter()
+            .find(|window| window.surface == surface)
+            .is_some_and(|window| window.minimized)
+    }
+
     /// The workspace each window is on, as the shell is told it.
     pub(crate) fn workspace_of(&self, surface: SurfaceId) -> Option<u32> {
         self.windows

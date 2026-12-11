@@ -50,6 +50,7 @@ pub(crate) struct ContextWindow {
     pub height: i32,
     pub attention: bool,
     pub thread: Option<String>,
+    pub minimized: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -115,6 +116,7 @@ impl ContextState {
                 height,
                 attention,
                 thread,
+                minimized,
             } => {
                 self.windows.insert(
                     id.clone(),
@@ -131,6 +133,7 @@ impl ContextState {
                         height,
                         attention: attention != 0,
                         thread,
+                        minimized: minimized != 0,
                     },
                 );
                 false
@@ -175,7 +178,7 @@ impl ContextWatcher {
                 break;
             }
         }
-        let context_id = raw.bind_global(crowbar_agent_context_v1::NAME, 1)?;
+        let context_id = raw.bind_global(crowbar_agent_context_v1::NAME, crowbar_agent_context_v1::VERSION)?;
         let mut watcher = Self {
             raw,
             context_id,
@@ -356,7 +359,7 @@ impl ThreadOpsClient {
             }
         }
         let ops_id = raw.bind_global(crowbar_agent_ops_v1::NAME, 1)?;
-        let context_id = raw.bind_global(crowbar_agent_context_v1::NAME, 1)?;
+        let context_id = raw.bind_global(crowbar_agent_context_v1::NAME, crowbar_agent_context_v1::VERSION)?;
         let mut client = Self {
             raw,
             ops_id,

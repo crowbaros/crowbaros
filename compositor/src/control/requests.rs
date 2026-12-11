@@ -106,7 +106,24 @@ impl State {
             }),
             "close_window" => only(&["id"], &request).and_then(|()| {
                 let surface = self.control_window_argument(&request)?;
+                let watch = self.is_minimized(surface);
                 self.close_toplevel(surface);
+                if watch {
+                    self.watch_minimized_close(surface);
+                }
+                Ok(ok_reply())
+            }),
+            "minimize_window" => only(&["id"], &request).and_then(|()| {
+                if self.locked() {
+                    return Err("the desktop is locked".to_string());
+                }
+                let surface = match request.get("id") {
+                    Some(Value::String(id)) => parse_window_id(id),
+                    _ => None,
+                }
+                .filter(|surface| self.window_stack().iter().any(|window| window.surface == *surface))
+                .ok_or_else(|| "no such window".to_string())?;
+                self.minimize_window(surface);
                 Ok(ok_reply())
             }),
             "focus_window" => only(&["id"], &request).and_then(|()| {
@@ -286,7 +303,7 @@ impl State {
             .window_stack()
             .iter()
             .rev()
-            .filter(|w| w.workspace == self.workspace_on_output(number))
+            .filter(|w| w.workspace == self.workspace_on_output(number) && !w.minimized)
             .map(|w| self.window_rect(w).intersection(&bounds))
             .filter(|r| !r.is_empty())
             .map(|r| format!("[{},{},{},{}]", r.x - bounds.x, r.y - bounds.y, r.width, r.height))
@@ -314,7 +331,7 @@ impl State {
             .filter(|root| {
                 self.window_stack()
                     .iter()
-                    .any(|window| window.surface == *root && self.workspace_is_showing(window.workspace))
+                    .any(|window| window.surface == *root && self.window_is_shown(window.surface))
             })
             .map_or_else(|| "null".to_string(), |root| quote(&window_id(root)));
         let windows: Vec<String> = self.window_stack().iter()
@@ -325,13 +342,14 @@ impl State {
                     .and_then(|number| self.outputs.iter().find(|output| output.number == number))
                     .map_or("", |output| output.name.as_str());
                 format!(
-                    r#"{{"id":{},"app_id":{},"title":{},"workspace":{},"attention":{},"fullscreen":{},"output":{},"thread":{}}}"#,
+                    r#"{{"id":{},"app_id":{},"title":{},"workspace":{},"attention":{},"fullscreen":{},"minimized":{},"output":{},"thread":{}}}"#,
                     quote(&window_id(window.surface)),
                     quote(requests.map_or("", |requests| requests.app_id.as_str())),
                     quote(requests.map_or("", |requests| requests.title.as_str())),
                     crate::agent_workspaces::wire_workspace(window.workspace),
                     window.attention,
-                    window.mode == crate::model::modes::Mode::Fullscreen,
+                    window.mode == crate::model::modes::Mode::Fullscreen && !window.minimized,
+                    window.minimized,
                     quote(output),
                     window.thread.as_deref().map_or_else(|| "null".to_string(), quote)
                 )

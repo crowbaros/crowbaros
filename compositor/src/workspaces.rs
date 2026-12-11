@@ -106,21 +106,38 @@ impl State {
         self.queue_redraw_all();
     }
 
-    /// Shows a window's workspace, raises the window, and gives it the
-    /// keyboard.
+    /// Shows a window's workspace, unminimizes it if minimized, raises the
+    /// window, and gives it the keyboard.
     pub(crate) fn focus_window(&mut self, surface: SurfaceId) {
-        // Leave an already-visible window on its current display rather than moving an agent visit.
-        if let Some(workspace) = self.workspace_of(surface).filter(|_| !self.window_is_shown(surface)) {
-            match self.agent_workspace_thread(workspace).map(str::to_string) {
-                Some(thread) => {
-                    // Ignore refusal while locked because focus changes are no-ops when locked anyway.
-                    let _ = self.show_agent_workspace(&thread);
-                }
-                _ => self.show_workspace(workspace),
-            }
+        if self.locked() {
+            return;
+        }
+        if let Some(workspace) = self.workspace_of(surface)
+            && !self.workspace_is_showing(workspace)
+        {
+            self.switch_to_window_workspace(workspace);
+        }
+        let unminimized = self.unminimize_window_for_focus(surface);
+        if let Some(workspace) = self.workspace_of(surface)
+            && !self.window_is_shown(surface)
+        {
+            self.switch_to_window_workspace(workspace);
         }
         self.raise(surface);
+        let before_focus = self.keyboard_focus_surface();
         self.set_keyboard_focus(Some(surface));
+        if unminimized && (before_focus == Some(surface) || self.keyboard_focus_surface() != Some(surface)) {
+            self.configure(surface);
+        }
+    }
+
+    fn switch_to_window_workspace(&mut self, workspace: u32) {
+        match self.agent_workspace_thread(workspace).map(str::to_string) {
+            Some(thread) => {
+                let _ = self.show_agent_workspace(&thread);
+            }
+            None => self.show_workspace(workspace),
+        }
     }
 
     /// The person goes to `thread`'s Agent's workspace, on the display the

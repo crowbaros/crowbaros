@@ -819,4 +819,5 @@ pub(crate) struct WindowVisMeta {
     pub(crate) disp_ws: Option<(String, u32)>,
     pub(crate) app_id: String,
     pub(crate) title: String,
+    pub(crate) minimized: bool,
 }

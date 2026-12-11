@@ -18,7 +18,7 @@ use crate::{
     },
 };
 
-pub(crate) const AGENT_CONTEXT_VERSION: u32 = 1;
+pub(crate) const AGENT_CONTEXT_VERSION: u32 = 2;
 
 /// Backpressure ceiling for spontaneous `crowbar_agent_context_v1` pushes.
 /// Well below `fulcrum_wire::MAX_BYTES_OUT` (1 MiB) so a momentarily busy
@@ -97,6 +97,7 @@ impl State {
                         .thread
                         .as_deref()
                         .map(|thread| cap_utf8(thread, MAX_CONTEXT_LABEL_BYTES)),
+                    minimized: window.minimized,
                 },
             );
         }
@@ -155,6 +156,7 @@ impl State {
                     height: w.height,
                     attention: u32::from(w.attention),
                     thread: w.thread.clone(),
+                    minimized: u32::from(w.minimized),
                 },
             );
         }
@@ -255,6 +257,7 @@ impl State {
                     height: w.height,
                     attention: u32::from(w.attention),
                     thread: w.thread.clone(),
+                    minimized: u32::from(w.minimized),
                 },
             );
         }

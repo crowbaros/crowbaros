@@ -46,6 +46,7 @@ pub(crate) struct ContextWindowSnapshot {
     pub(crate) height: i32,
     pub(crate) attention: bool,
     pub(crate) thread: Option<String>,
+    pub(crate) minimized: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

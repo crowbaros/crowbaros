@@ -64,7 +64,7 @@ impl State {
         let fitted: Vec<(SurfaceId, Mode)> = self
             .window_stack()
             .iter()
-            .filter(|window| window.mode != Mode::Floating)
+            .filter(|window| window.mode != Mode::Floating && !window.minimized)
             .filter(|window| !crate::agent_workspaces::is_agent_workspace(window.workspace))
             .map(|window| (window.surface, window.mode))
             .collect();

@@ -24,6 +24,7 @@ pub(crate) struct Handle {
     pub(crate) title: String,
     pub(crate) app_id: String,
     pub(crate) activated: bool,
+    pub(crate) minimized: bool,
 }
 
 #[derive(Default)]

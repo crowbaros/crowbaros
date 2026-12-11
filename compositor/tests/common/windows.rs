@@ -29,6 +29,7 @@ pub(crate) struct ListedWindow {
     pub workspace: u32,
     pub display: Option<String>,
     pub focused: bool,
+    pub minimized: bool,
 }
 
 /// What a list answered.
@@ -136,6 +137,7 @@ impl WindowsClient {
                     workspace,
                     display,
                     focused,
+                    minimized,
                 } => windows.push(ListedWindow {
                     id,
                     app_id,
@@ -143,6 +145,7 @@ impl WindowsClient {
                     workspace,
                     display,
                     focused: focused != 0,
+                    minimized: minimized != 0,
                 }),
                 crowbar_windows_list_v1::Event::Done { workspace } => {
                     self.raw.send(id, crowbar_windows_list_v1::Request::Destroy)?;
@@ -253,6 +256,30 @@ impl WindowsClient {
         let id = self.raw.alloc_id();
         self.raw
             .send(self.windows, crowbar_windows_v1::Request::StartingApp { id: NewId(id) })?;
+        self.answer(id)
+    }
+
+    pub(crate) fn minimize_window(&mut self, window: &str) -> Result<Answer, WireFailure> {
+        let id = self.raw.alloc_id();
+        self.raw.send(
+            self.windows,
+            crowbar_windows_v1::Request::MinimizeWindow {
+                id: NewId(id),
+                window: window.to_string(),
+            },
+        )?;
+        self.answer(id)
+    }
+
+    pub(crate) fn unminimize_window(&mut self, window: &str) -> Result<Answer, WireFailure> {
+        let id = self.raw.alloc_id();
+        self.raw.send(
+            self.windows,
+            crowbar_windows_v1::Request::UnminimizeWindow {
+                id: NewId(id),
+                window: window.to_string(),
+            },
+        )?;
         self.answer(id)
     }
 }
