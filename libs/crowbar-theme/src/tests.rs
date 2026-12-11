@@ -670,4 +670,16 @@ fn apply_theme_leaves_a_linked_or_unreadable_gtk_settings_file_alone() {
     fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
 
     assert_eq!(fs::read(&path).unwrap(), b"[Settings]\ngtk-font-name=Caf\xe9 11\n");
+
+    fs::write(&path, "[Settings]\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = fs::read(&path).is_err();
+
+    let applied = fx.store.apply_theme("nullkeel-light", None, Some(false));
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    applied.unwrap();
+    if unreadable {
+        assert_eq!(fs::read_to_string(&path).unwrap(), "[Settings]\n");
+    }
 }

@@ -215,14 +215,12 @@ impl ThemeStore {
     fn write_gtk_settings(&self, prefer_dark: bool) -> Result<(), String> {
         let path = self.xdg_config_dir.join("gtk-3.0/settings.ini");
         let existing = match fs::symlink_metadata(&path) {
-            Ok(meta) if !meta.file_type().is_file() => return Ok(()),
-            Ok(_) => match fs::read_to_string(&path) {
+            Ok(meta) if meta.file_type().is_file() => match fs::read_to_string(&path) {
                 Ok(text) => text,
-                Err(e) if e.kind() == ErrorKind::InvalidData => return Ok(()),
-                Err(e) => return Err(format!("Failed to read '{}': {e}", path.display())),
+                Err(_) => return Ok(()),
             },
             Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(format!("Failed to read '{}': {e}", path.display())),
+            _ => return Ok(()),
         };
         crowbar_fs::write_atomic_preserving_mode(
             &path,
