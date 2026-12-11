@@ -1080,3 +1080,416 @@ fn crowbar_windows_v4_and_agent_context_v2_report_and_guard_minimize() {
     assert_eq!(person.minimize_window(&one_id).unwrap().name(), "locked");
     assert_eq!(person.unminimize_window(&two_id).unwrap().name(), "locked");
 }
+
+#[test]
+fn legacy_windows_v3_and_agent_context_v1_clients_decode_cleanly_while_v4_and_v2_see_minimized() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut lever = compositor.lever_wayland();
+    let thread_socket = lever.create_thread_socket("t-compat").unwrap();
+
+    let mut app = compositor.app();
+    let win = app.open_toplevel("compat", "test.compat", (220, 140), COLOR_A).unwrap();
+    app.roundtrip().unwrap();
+    let win_id = snap_id(&mut control, "compat");
+
+    let mut win_v3 = WindowsClient::connect_at(&compositor.person_actions_socket(), 3).unwrap();
+    let mut win_v4 = WindowsClient::connect_at(&compositor.person_actions_socket(), 4).unwrap();
+    let mut ctx_v1 = ContextWatcher::connect_at(&thread_socket.path, 1).unwrap();
+    let mut ctx_v2 = ContextWatcher::connect_at(&thread_socket.path, 2).unwrap();
+
+    assert!(!ctx_v1.state.window_by_title("compat").unwrap().minimized);
+    assert!(!ctx_v2.state.window_by_title("compat").unwrap().minimized);
+
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"minimize_window","id":"{win_id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+
+    let (_, v3_wins) = listed(&mut win_v3);
+    assert_eq!(v3_wins.len(), 1);
+    assert_eq!(v3_wins[0].id, win_id);
+    assert!(!v3_wins[0].minimized);
+
+    let (_, v4_wins) = listed(&mut win_v4);
+    assert_eq!(v4_wins.len(), 1);
+    assert_eq!(v4_wins[0].id, win_id);
+    assert!(v4_wins[0].minimized);
+
+    ctx_v1.refresh().unwrap();
+    ctx_v2.refresh().unwrap();
+    assert!(!ctx_v1.state.window_by_title("compat").unwrap().minimized);
+    assert!(ctx_v2.state.window_by_title("compat").unwrap().minimized);
+
+    app.request(
+        win.toplevel,
+        xdg_toplevel::Request::SetTitle {
+            title: "compat-renamed".to_string(),
+        },
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+    ctx_v2.refresh().unwrap();
+    assert!(ctx_v2.state.window_by_title("compat-renamed").unwrap().minimized);
+
+    assert_eq!(win_v4.unminimize_window(&win_id).unwrap(), Answer::Done);
+    ctx_v2.refresh().unwrap();
+    assert!(!ctx_v2.state.window_by_title("compat-renamed").unwrap().minimized);
+}
+
+#[test]
+fn partly_offscreen_floating_window_preserves_position_on_restore_when_display_remains() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut app = compositor.app();
+    let _win = app.open_toplevel("float", "test.float", (240, 160), COLOR_A).unwrap();
+    app.roundtrip().unwrap();
+    let id = snap_id(&mut control, "float");
+
+    compositor.pointer(100, 100);
+    compositor.key(KEY_SUPER, true);
+    compositor.with(|s| s.pointer_button(BTN_LEFT, true, 0));
+    compositor.pointer(OUTPUT_SIZE.0 - 40, OUTPUT_SIZE.1 - 40);
+    compositor.with(|s| s.pointer_button(BTN_LEFT, false, 0));
+    compositor.key(KEY_SUPER, false);
+
+    let before = compositor.with(|s| s.window_rects()[0]);
+    assert!(
+        before.x + before.width > OUTPUT_SIZE.0,
+        "expected partly off-screen: {before:?}"
+    );
+
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"minimize_window","id":"{id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"focus_window","id":"{id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    let after = compositor.with(|s| s.window_rects()[0]);
+    assert_eq!((after.x, after.y), (before.x, before.y));
+}
+
+#[test]
+fn held_button_and_cancelled_grab_do_not_leak_pointer_events_across_minimize() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut bottom_app = compositor.app();
+    bottom_app.listen_to_pointer().unwrap();
+    let _bottom = bottom_app
+        .open_toplevel("bottom", "test.bottom", (400, 300), COLOR_A)
+        .unwrap();
+    let mut top_app = compositor.app();
+    top_app.listen_to_pointer().unwrap();
+    let _top = top_app.open_toplevel("top", "test.top", (400, 300), COLOR_B).unwrap();
+    bottom_app.roundtrip().unwrap();
+    top_app.roundtrip().unwrap();
+    let top_id = snap_id(&mut control, "top");
+
+    compositor.pointer(160, 160);
+    compositor.with(|s| s.pointer_button(BTN_LEFT, true, 0));
+    top_app.take_pointer_events().unwrap();
+    bottom_app.take_pointer_events().unwrap();
+
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"minimize_window","id":"{top_id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    compositor.pointer(180, 180);
+    compositor.with(|s| s.pointer_button(BTN_LEFT, false, 0));
+
+    let top_events = top_app.take_pointer_events().unwrap();
+    assert!(
+        top_events.iter().any(|e| e.name == "leave"),
+        "minimized window should lose pointer focus: {top_events:?}"
+    );
+    assert!(
+        !top_events.iter().any(|e| e.name == "motion" || e.name == "button"),
+        "minimized window received pointer events while minimized: {top_events:?}"
+    );
+    let bottom_events = bottom_app.take_pointer_events().unwrap();
+    assert!(
+        !bottom_events.iter().any(|e| e.name == "button"),
+        "exposed window received unpaired release: {bottom_events:?}"
+    );
+
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"focus_window","id":"{top_id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    compositor.pointer(160, 160);
+    compositor.key(KEY_SUPER, true);
+    compositor.with(|s| s.pointer_button(BTN_LEFT, true, 0));
+    compositor.pointer(190, 190);
+    bottom_app.take_pointer_events().unwrap();
+
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"minimize_window","id":"{top_id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    compositor.with(|s| s.pointer_button(BTN_LEFT, false, 0));
+    compositor.key(KEY_SUPER, false);
+
+    let bottom_after_grab = bottom_app.take_pointer_events().unwrap();
+    assert!(
+        !bottom_after_grab.iter().any(|e| e.name == "button"),
+        "exposed window received unpaired release after cancelled grab: {bottom_after_grab:?}"
+    );
+}
+
+#[test]
+fn readonly_window_share_capture_clears_suspended_and_drives_offscreen_frames_while_minimized() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut app = compositor.app();
+    let win = app.open_toplevel("ro-cap", "test.rocap", (240, 160), COLOR_A).unwrap();
+    app.roundtrip().unwrap();
+    let win_id = snap_id(&mut control, "ro-cap");
+
+    let mut lever = compositor.lever_wayland();
+    let sock = lever.create_thread_socket("t-ro").unwrap();
+    let _drawer = open_drawer(&compositor, &mut control);
+    grant_share(&compositor, &mut control, "t-ro", "window", &win_id);
+    assert_eq!(reply(&mut control, r#"{"op":"unfocus_agent"}"#), r#"{"reply":"ok"}"#);
+
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"minimize_window","id":"{win_id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    let (_, _, idle_states) = last_configure(&mut app, &win);
+    assert!(idle_states.contains(&xdg_toplevel::state::SUSPENDED), "{idle_states:?}");
+
+    let mut cap = ThreadWayland::connect(&sock.path).unwrap();
+    let mut session = cap.open_window_session(&win_id).unwrap();
+    let (_, _, active_states) = last_configure(&mut app, &win);
+    assert!(
+        !active_states.contains(&xdg_toplevel::state::SUSPENDED),
+        "active capture session should clear SUSPENDED: {active_states:?}"
+    );
+
+    let cb = app.new_id("wl_callback");
+    app.request(win.surface, wl_surface::Request::Frame { callback: cb })
+        .unwrap();
+    app.redraw(&win, (240, 160), COLOR_B).unwrap();
+    assert!(wait_for(Duration::from_secs(2), || {
+        app.roundtrip().unwrap();
+        app.callback_done(cb.0)
+    }));
+
+    let frame = cap.take_frame(&mut session).unwrap();
+    assert_eq!(frame.pixel_rgba(20, 20), argb_to_rgba(COLOR_B));
+
+    cap.close_session(&session).unwrap();
+    let (_, _, back_idle_states) = last_configure(&mut app, &win);
+    assert!(
+        back_idle_states.contains(&xdg_toplevel::state::SUSPENDED),
+        "closing capture session should return SUSPENDED: {back_idle_states:?}"
+    );
+}
+
+#[test]
+fn multi_display_minimize_focus_fallback_stays_on_minimized_windows_workspace() {
+    let compositor = Compositor::start();
+    compositor.with(|s| {
+        s.add_output("HDMI-A-1", OUTPUT_SIZE, 60_000);
+    });
+    let mut control = Control::connect(&compositor);
+    let mut lever = compositor.lever_wayland();
+    let sock = lever.create_thread_socket("t-multi").unwrap();
+
+    let mut app_ws1 = compositor.app();
+    let _w1 = app_ws1
+        .open_toplevel("ws1-only", "test.ws1", (240, 160), COLOR_A)
+        .unwrap();
+    app_ws1.roundtrip().unwrap();
+    let w1_id = snap_id(&mut control, "ws1-only");
+
+    let mut thread_app = common::connect(&sock.path).unwrap();
+    let _tw = thread_app
+        .open_toplevel("agent-ws", "test.agent", (240, 160), COLOR_B)
+        .unwrap();
+    thread_app.roundtrip().unwrap();
+    let tw_id = snap_id(&mut control, "agent-ws");
+
+    compositor.pointer(OUTPUT_SIZE.0 + 100, 100);
+    assert_eq!(
+        reply(&mut control, r#"{"op":"show_agent_workspace","thread":"t-multi"}"#),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"focus_window","id":"{tw_id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"focus_window","id":"{w1_id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"minimize_window","id":"{w1_id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        snapshot(&mut control).field("active"),
+        &Json::Null,
+        "focus must not jump across workspaces to the other display's Agent workspace"
+    );
+
+    let _w1_second = app_ws1
+        .open_toplevel("ws1-second", "test.ws1b", (240, 160), COLOR_A)
+        .unwrap();
+    app_ws1.roundtrip().unwrap();
+    let w1_second_id = snap_id(&mut control, "ws1-second");
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"focus_window","id":"{tw_id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        reply(
+            &mut control,
+            &format!(r#"{{"op":"focus_window","id":"{w1_second_id}"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"focus_window","id":"{w1_id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"minimize_window","id":"{w1_id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        snapshot(&mut control).field("active"),
+        &Json::String(w1_second_id),
+        "focus should fall back to the previous visible window on the same workspace"
+    );
+}
+
+#[test]
+fn reparenting_mapped_windows_keeps_family_minimized_state_consistent() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut app = compositor.app();
+    let parent = app.open_toplevel("re-parent", "test.p", (300, 200), COLOR_A).unwrap();
+    let child = app.open_toplevel("re-child", "test.c", (200, 140), COLOR_B).unwrap();
+    app.roundtrip().unwrap();
+    let parent_id = snap_id(&mut control, "re-parent");
+    let child_id = snap_id(&mut control, "re-child");
+
+    assert_eq!(
+        reply(
+            &mut control,
+            &format!(r#"{{"op":"minimize_window","id":"{parent_id}"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    app.request(
+        child.toplevel,
+        xdg_toplevel::Request::SetParent {
+            parent: Some(ObjectId(parent.toplevel)),
+        },
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+    let snap = snapshot(&mut control);
+    assert_eq!(snap_window(&snap, "re-parent").field("minimized"), &Json::Bool(true));
+    assert_eq!(snap_window(&snap, "re-child").field("minimized"), &Json::Bool(true));
+
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"focus_window","id":"{parent_id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    app.request(child.toplevel, xdg_toplevel::Request::SetParent { parent: None })
+        .unwrap();
+    app.roundtrip().unwrap();
+    assert_eq!(
+        reply(
+            &mut control,
+            &format!(r#"{{"op":"minimize_window","id":"{child_id}"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    assert_eq!(
+        snap_window(&snapshot(&mut control), "re-child").field("minimized"),
+        &Json::Bool(true)
+    );
+    app.request(
+        child.toplevel,
+        xdg_toplevel::Request::SetParent {
+            parent: Some(ObjectId(parent.toplevel)),
+        },
+    )
+    .unwrap();
+    app.roundtrip().unwrap();
+    let snap = snapshot(&mut control);
+    assert_eq!(snap_window(&snap, "re-parent").field("minimized"), &Json::Bool(false));
+    assert_eq!(snap_window(&snap, "re-child").field("minimized"), &Json::Bool(false));
+
+    let mut foreign_app = compositor.app();
+    let foreign_child = foreign_app
+        .open_toplevel("re-foreign", "test.f", (180, 120), COLOR_B)
+        .unwrap();
+    foreign_app.roundtrip().unwrap();
+    assert_eq!(
+        reply(
+            &mut control,
+            &format!(r#"{{"op":"minimize_window","id":"{parent_id}"}}"#)
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let (_exported, handle) = export(&mut app, &parent);
+    let imported = import(&mut foreign_app, &handle);
+    foreign_app
+        .request(
+            imported,
+            fulcrum_wire::protocol::xdg_foreign_unstable_v2::zxdg_imported_v2::Request::SetParentOf {
+                surface: ObjectId(foreign_child.surface),
+            },
+        )
+        .unwrap();
+    foreign_app.roundtrip().unwrap();
+    let snap = snapshot(&mut control);
+    assert_eq!(snap_window(&snap, "re-parent").field("minimized"), &Json::Bool(true));
+    assert_eq!(snap_window(&snap, "re-foreign").field("minimized"), &Json::Bool(true));
+}
+
+#[test]
+fn minimizing_window_under_exclusive_launcher_still_sends_suspended_configure() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut app = compositor.app();
+    let win = app
+        .open_toplevel("behind-launcher", "test.bl", (240, 160), COLOR_A)
+        .unwrap();
+    app.roundtrip().unwrap();
+    let win_id = snap_id(&mut control, "behind-launcher");
+
+    let mut shell = compositor.shell();
+    shell.listen_to_keyboard().unwrap();
+    let _launcher = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "launcher",
+                layer: OVERLAY,
+                anchor: TOP,
+                size: (400, 300),
+                exclusive_zone: 0,
+                keyboard: EXCLUSIVE,
+            },
+            0xff11_1111,
+        )
+        .unwrap();
+    shell.roundtrip().unwrap();
+
+    app.events.clear();
+    assert_eq!(
+        reply(&mut control, &format!(r#"{{"op":"minimize_window","id":"{win_id}"}}"#)),
+        r#"{"reply":"ok"}"#
+    );
+    let (_, _, states) = last_configure(&mut app, &win);
+    assert!(
+        states.contains(&xdg_toplevel::state::SUSPENDED),
+        "minimizing while launcher holds focus must still send SUSPENDED: {states:?}"
+    );
+}

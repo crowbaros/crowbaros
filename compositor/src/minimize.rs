@@ -1,27 +1,37 @@
-use crate::{State, model::ids::SurfaceId, windows::clamp_location};
+use crate::{
+    State,
+    geometry::Rect,
+    model::ids::SurfaceId,
+    windows::{clamp_location, fit_axis},
+};
 
 impl State {
     pub(crate) fn minimize_window(&mut self, surface: SurfaceId) {
-        let family = self.window_family(surface);
-        if family.is_empty() || family.iter().all(|member| self.is_minimized(*member)) {
+        let newly_hidden: Vec<SurfaceId> = self
+            .window_family(surface)
+            .into_iter()
+            .filter(|member| !self.is_minimized(*member))
+            .collect();
+        if newly_hidden.is_empty() {
             return;
         }
         let mut affected_outputs = Vec::new();
-        for &member in &family {
+        for &member in &newly_hidden {
             for output in self.outputs_showing(member) {
                 if !affected_outputs.contains(&output) {
                     affected_outputs.push(output);
                 }
             }
         }
-        for &member in &family {
+        for &member in &newly_hidden {
             self.cancel_grab_for(member);
             if let Some(window) = self.window_mut(member) {
                 window.minimized = true;
             }
         }
-        let configured_by_focus = self.focus_after_minimize(&family);
-        for &member in &family {
+        let configured_by_focus = self.focus_after_minimize(&newly_hidden);
+        self.end_pointer_focus_if_in(&newly_hidden);
+        for &member in &newly_hidden {
             if configured_by_focus != Some(member) {
                 self.configure(member);
             }
@@ -35,7 +45,7 @@ impl State {
         for output in affected_outputs {
             self.queue_redraw(output);
         }
-        crate::log::debug!("window minimized surface={surface} family_len={}", family.len());
+        crate::log::debug!("window minimized surface={surface} newly_hidden={}", newly_hidden.len());
     }
 
     pub(crate) fn unminimize_window(&mut self, surface: SurfaceId) -> bool {
@@ -48,22 +58,29 @@ impl State {
 
     fn unminimize_family(&mut self, surface: SurfaceId, skip_configure: Option<SurfaceId>) -> bool {
         let family = self.window_family(surface);
-        if family.is_empty() || !family.iter().any(|member| self.is_minimized(*member)) {
+        let newly_shown: Vec<SurfaceId> = family
+            .iter()
+            .copied()
+            .filter(|member| self.is_minimized(*member))
+            .collect();
+        if newly_shown.is_empty() {
             return false;
         }
-        for &member in &family {
+        for &member in &newly_shown {
             if let Some(window) = self.window_mut(member) {
                 window.minimized = false;
             }
             self.refit_restored_window(member);
         }
-        if let Some(&root) = family.first() {
+        if let Some(&root) = family.first()
+            && newly_shown.contains(&root)
+        {
             self.raise(root);
         }
-        if family.first() != Some(&surface) {
+        if newly_shown.contains(&surface) && family.first() != Some(&surface) {
             self.raise(surface);
         }
-        for &member in &family {
+        for &member in &newly_shown {
             if skip_configure != Some(member) {
                 self.configure(member);
             }
@@ -72,8 +89,16 @@ impl State {
         }
         self.refresh_pointer_focus();
         self.shares_agent_surface_check();
-        crate::log::debug!("window unminimized surface={surface} family_len={}", family.len());
+        crate::log::debug!("window unminimized surface={surface} newly_shown={}", newly_shown.len());
         true
+    }
+
+    pub(crate) fn sync_reparented_minimized(&mut self, child: SurfaceId, parent: SurfaceId) {
+        if self.is_minimized(parent) && !self.is_minimized(child) {
+            self.minimize_window(child);
+        } else if !self.is_minimized(parent) && self.is_minimized(child) {
+            self.unminimize_window(child);
+        }
     }
 
     pub(crate) fn auto_restore_for_prompt(&mut self, surface: SurfaceId) {
@@ -114,8 +139,12 @@ impl State {
         let (min, max) = self
             .xdg_surface(surface)
             .map_or(((0, 0), (0, 0)), |xdg| (xdg.toplevel.min_size, xdg.toplevel.max_size));
-        let on_any_output = self.outputs().iter().any(|o| o.rect().contains(location.0, location.1));
         let base_size = restore.unwrap_or((size.width, size.height));
+        let current_rect = Rect::new(location.0, location.1, base_size.0.max(1), base_size.1.max(1));
+        let on_any_output = self
+            .outputs()
+            .iter()
+            .any(|o| !o.rect().intersection(&current_rect).is_empty());
         let fitted_size = (
             fit_axis(base_size.0, bounds.width, min.0, max.0),
             fit_axis(base_size.1, bounds.height, min.1, max.1),
@@ -138,23 +167,10 @@ impl State {
                 if fitted_size != base_size {
                     window.restore = Some(fitted_size);
                 }
-                let fits_in_bounds = on_any_output
-                    && location.0 >= bounds.x
-                    && location.1 >= bounds.y
-                    && location.0 + fitted_size.0 <= bounds.x + bounds.width
-                    && location.1 + fitted_size.1 <= bounds.y + bounds.height;
-                if !fits_in_bounds {
+                if !on_any_output {
                     window.location = clamp_location(location, fitted_size, bounds);
                 }
             }
         }
     }
-}
-
-fn fit_axis(dim: i32, limit: i32, min: i32, max: i32) -> i32 {
-    if dim <= limit {
-        return dim;
-    }
-    let fitted = if max > 0 { limit.min(max) } else { limit };
-    fitted.max(min).max(1).min(dim)
 }

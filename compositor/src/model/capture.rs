@@ -173,6 +173,23 @@ impl Captures {
             .map(|s| (s.thread_socket, s.source))
     }
 
+    pub(crate) fn has_active_window_session(&self, surface: SurfaceId) -> bool {
+        self.sessions
+            .values()
+            .any(|s| !s.stopped && s.session_alive && s.source == CaptureSourceKind::Window(surface))
+    }
+
+    pub(crate) fn active_window_sessions_of(&self, client_id: ClientId) -> Vec<SurfaceId> {
+        self.sessions
+            .values()
+            .filter(|s| s.client == client_id && !s.stopped && s.session_alive)
+            .filter_map(|s| match s.source {
+                CaptureSourceKind::Window(surface) => Some(surface),
+                CaptureSourceKind::Output(_) | CaptureSourceKind::Closed => None,
+            })
+            .collect()
+    }
+
     /// Whether any capture session currently holds an open stream outline.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn has_open_stream(&self) -> bool {

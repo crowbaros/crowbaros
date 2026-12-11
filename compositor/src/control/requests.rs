@@ -117,22 +117,12 @@ impl State {
                 if self.locked() {
                     return Err("the desktop is locked".to_string());
                 }
-                let surface = match request.get("id") {
-                    Some(Value::String(id)) => parse_window_id(id),
-                    _ => None,
-                }
-                .filter(|surface| self.window_stack().iter().any(|window| window.surface == *surface))
-                .ok_or_else(|| "no such window".to_string())?;
+                let surface = self.control_window_id(&request)?;
                 self.minimize_window(surface);
                 Ok(ok_reply())
             }),
             "focus_window" => only(&["id"], &request).and_then(|()| {
-                let surface = match request.get("id") {
-                    Some(Value::String(id)) => parse_window_id(id),
-                    _ => None,
-                }
-                .filter(|surface| self.window_stack().iter().any(|window| window.surface == *surface))
-                .ok_or_else(|| "no such window".to_string())?;
+                let surface = self.control_window_id(&request)?;
                 self.focus_window(surface);
                 Ok(ok_reply())
             }),
@@ -272,18 +262,25 @@ impl State {
         }
     }
 
-    /// The app's window a request's `id` names, or why not.
-    fn control_window_argument(&self, request: &BTreeMap<String, Value>) -> Result<SurfaceId, String> {
-        if self.locked() {
-            return Err("the desktop is locked".to_string());
-        }
+    fn control_window_id(&self, request: &BTreeMap<String, Value>) -> Result<SurfaceId, String> {
         match request.get("id") {
             Some(Value::String(id)) => parse_window_id(id),
             _ => None,
         }
         .filter(|surface| self.window_stack().iter().any(|window| window.surface == *surface))
-        .filter(|surface| !self.is_agent_window(*surface))
         .ok_or_else(|| "no such window".to_string())
+    }
+
+    /// The app's window a request's `id` names, or why not.
+    fn control_window_argument(&self, request: &BTreeMap<String, Value>) -> Result<SurfaceId, String> {
+        if self.locked() {
+            return Err("the desktop is locked".to_string());
+        }
+        let surface = self.control_window_id(request)?;
+        if self.is_agent_window(surface) {
+            return Err("no such window".to_string());
+        }
+        Ok(surface)
     }
 
     /// Pin the new overlay to the captured output even if the pointer moves

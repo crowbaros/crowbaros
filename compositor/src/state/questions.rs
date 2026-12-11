@@ -106,6 +106,10 @@ impl State {
         self.captures.open_stream_targets(self.outputs())
     }
 
+    pub(crate) fn has_active_window_capture(&self, surface: SurfaceId) -> bool {
+        self.captures.has_active_window_session(surface)
+    }
+
     /// Where the person's pointer is on the desktop.
     pub(crate) fn pointer_at(&self) -> (f64, f64) {
         self.pointer

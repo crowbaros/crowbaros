@@ -307,6 +307,9 @@ impl State {
                 );
                 self.captures.request_reconcile();
                 if let Some((w, h)) = initial_size {
+                    if let CaptureSourceKind::Window(surface) = source_kind {
+                        self.activate_offscreen_window(surface);
+                    }
                     self.send_session_constraints(client_id, session.0, w as u32, h as u32);
                 } else if let Some(client) = self.client_mut(client_id) {
                     client.send(session.0, ext_image_copy_capture_session_v1::Event::Stopped);

@@ -222,6 +222,7 @@ impl ManagerClient {
                 self.windows.remove(&id);
                 false
             }
+            crowbar_agent_context_v1::Event::WindowMinimized { .. } => false,
             crowbar_agent_context_v1::Event::Done => true,
         }
     }

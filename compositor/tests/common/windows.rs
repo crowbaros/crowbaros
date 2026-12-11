@@ -137,7 +137,6 @@ impl WindowsClient {
                     workspace,
                     display,
                     focused,
-                    minimized,
                 } => windows.push(ListedWindow {
                     id,
                     app_id,
@@ -145,8 +144,13 @@ impl WindowsClient {
                     workspace,
                     display,
                     focused: focused != 0,
-                    minimized: minimized != 0,
+                    minimized: false,
                 }),
+                crowbar_windows_list_v1::Event::WindowMinimized { id, minimized } => {
+                    if let Some(window) = windows.iter_mut().find(|w| w.id == id) {
+                        window.minimized = minimized != 0;
+                    }
+                }
                 crowbar_windows_list_v1::Event::Done { workspace } => {
                     self.raw.send(id, crowbar_windows_list_v1::Request::Destroy)?;
                     return Ok(Listed::Windows { workspace, windows });

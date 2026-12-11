@@ -331,8 +331,8 @@ impl State {
                 self.xdg_mut(surface).toplevel.parent = parent;
                 self.foreign.parent_changed(surface);
                 if let Some(parent) = parent {
-                    if self.xdg_surface(surface).is_some_and(|xdg| xdg.mapped) && !self.is_minimized(surface) {
-                        self.auto_restore_for_prompt(parent);
+                    if self.xdg_surface(surface).is_some_and(|xdg| xdg.mapped) {
+                        self.sync_reparented_minimized(surface, parent);
                     }
                     self.lift_children(parent);
                 }

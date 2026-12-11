@@ -495,7 +495,9 @@ impl State {
         if self.locked() || self.agent_input_stopped() || self.window_is_shown(surface) {
             return false;
         }
-        self.window_owner(surface).is_some() || self.agent_op_pending_on(surface)
+        self.window_owner(surface).is_some()
+            || self.agent_op_pending_on(surface)
+            || self.has_active_window_capture(surface)
     }
 
     /// The outputs a surface should consider itself entered on: the visible
@@ -604,6 +606,17 @@ impl State {
         }
         self.lift_children(surface);
     }
+}
+
+/// Shrinks `dim` to `limit` when it overflows, honouring the client's `min`
+/// and `max` hints and never growing a dimension that already fits or exceeds
+/// `dim`.
+pub(crate) fn fit_axis(dim: i32, limit: i32, min: i32, max: i32) -> i32 {
+    if dim <= limit {
+        return dim;
+    }
+    let fitted = if max > 0 { limit.min(max) } else { limit };
+    fitted.max(min).max(1).min(dim)
 }
 
 /// Keeps a window of `size` inside `bounds`. On an axis where the window is

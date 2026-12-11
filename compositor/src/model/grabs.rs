@@ -9,6 +9,9 @@ pub(crate) enum Grab {
         /// Where the pointer and the window were when it started.
         from: (f64, f64),
         location: (i32, i32),
+        /// True while waiting for pointer motion past the drag threshold
+        /// before floating a non-floating window.
+        pending_float: bool,
     },
     Resize {
         window: SurfaceId,

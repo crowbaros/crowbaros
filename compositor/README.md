@@ -656,9 +656,9 @@ Fulcrum listens for Lever's persistent Wayland manager connection (accepting
 - **`crowbar_agent_context_v1`** (version 2): delivers desktop context (the workspace that
   shows, the window with the keyboard or the one that had it when the Agent's
   surface took it, lock state, `pointer_display`, every display, and every
-  window by workspace with `display`, `mode`, `rect`, `attention`, `thread`,
-  and `minimized`, excluding the Agent's surface; never window contents),
-  pushed on change and on explicit `refresh`.
+  window by workspace with `display`, `mode`, `rect`, `attention`, and
+  `thread`, plus version-2 `window_minimized` events, excluding the Agent's
+  surface; never window contents), pushed on change and on explicit `refresh`.
 
 - **`crowbar_agent_tree_bridge_v1`** (`src/trees/bridge.rs`, #530): Lever's bridge
   from the accessibility bus. At most one is bound. Fulcrum sends `watch`
@@ -958,7 +958,7 @@ or `invalid_request`. From version 3, a close that is not refused answers
 
 | Request | What it does |
 | --- | --- |
-| `list` | Sends a `window` event for each window, with its ID (`0x...`), app ID, title, workspace, display (or null), whether it has the person's keyboard, and whether it is minimized, then `done` with the workspace that shows. Never what a window holds |
+| `list` | Sends a `window` event for each window, with its ID (`0x...`), app ID, title, workspace, display (or null), and whether it has the person's keyboard, plus a version-4 `window_minimized` event (0 or 1) when bound at version 4 or newer, then `done` with the workspace that shows. Never what a window holds |
 | `show_workspace(workspace)` | Shows a workspace, from 1 to 9 |
 | `move_window(window, workspace)` | Moves a window to a workspace, keeping its minimized state. The workspace that shows stays |
 | `focus_window(window)` | Shows the window's workspace, unminimizes it if minimized, raises it, and gives it the keyboard, as the shell's `focus_window` does |

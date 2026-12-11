@@ -64,6 +64,7 @@ pub(crate) const WINDOWS_VERSION: u32 = 4;
 /// The version from which a close is answered with what became of the
 /// window.
 const CLOSE_ANSWER_VERSION: u32 = 3;
+const MINIMIZE_VERSION: u32 = 4;
 
 /// The most bytes of an app ID or a title a list gives.
 const MAX_LABEL_BYTES: usize = 512;
@@ -484,27 +485,33 @@ impl State {
             return Ok(());
         }
         let keyboard = self.keyboard_window();
-        let events: Vec<crowbar_windows_list_v1::Event> = self
+        let mut events = Vec::new();
+        for window in self
             .window_stack()
             .iter()
             .filter(|window| self.reachable_window(window.surface))
-            .map(|window| {
-                let requests = self.xdg_surface(window.surface).map(|xdg| &xdg.toplevel);
-                let display = self
-                    .display_of_window(window.surface)
-                    .and_then(|number| self.outputs().iter().find(|output| output.number == number))
-                    .map(|output| cap(&output.name));
-                crowbar_windows_list_v1::Event::Window {
-                    id: window_id(window.surface),
-                    app_id: cap(requests.map_or("", |requests| requests.app_id.as_str())),
-                    title: cap(requests.map_or("", |requests| requests.title.as_str())),
-                    workspace: crate::agent_workspaces::wire_workspace(window.workspace),
-                    display,
-                    focused: u32::from(keyboard == Some(window.surface)),
+        {
+            let requests = self.xdg_surface(window.surface).map(|xdg| &xdg.toplevel);
+            let display = self
+                .display_of_window(window.surface)
+                .and_then(|number| self.outputs().iter().find(|output| output.number == number))
+                .map(|output| cap(&output.name));
+            let win_id = window_id(window.surface);
+            events.push(crowbar_windows_list_v1::Event::Window {
+                id: win_id.clone(),
+                app_id: cap(requests.map_or("", |requests| requests.app_id.as_str())),
+                title: cap(requests.map_or("", |requests| requests.title.as_str())),
+                workspace: crate::agent_workspaces::wire_workspace(window.workspace),
+                display,
+                focused: u32::from(keyboard == Some(window.surface)),
+            });
+            if version >= MINIMIZE_VERSION {
+                events.push(crowbar_windows_list_v1::Event::WindowMinimized {
+                    id: win_id,
                     minimized: u32::from(window.minimized),
-                }
-            })
-            .collect();
+                });
+            }
+        }
         let workspace = self.workspace();
         if let Some(client) = self.client_mut(client_id) {
             for event in events {

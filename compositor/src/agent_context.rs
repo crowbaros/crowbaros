@@ -19,6 +19,7 @@ use crate::{
 };
 
 pub(crate) const AGENT_CONTEXT_VERSION: u32 = 2;
+const CONTEXT_MINIMIZED_VERSION: u32 = 2;
 
 /// Backpressure ceiling for spontaneous `crowbar_agent_context_v1` pushes.
 /// Well below `fulcrum_wire::MAX_BYTES_OUT` (1 MiB) so a momentarily busy
@@ -118,6 +119,7 @@ impl State {
         let Some(client) = self.client_mut(client_id) else {
             return;
         };
+        let version = client.objects.get(&object_id).map_or(1, |object| object.version);
         client.send(
             object_id,
             crowbar_agent_context_v1::Event::State {
@@ -156,9 +158,17 @@ impl State {
                     height: w.height,
                     attention: u32::from(w.attention),
                     thread: w.thread.clone(),
-                    minimized: u32::from(w.minimized),
                 },
             );
+            if version >= CONTEXT_MINIMIZED_VERSION {
+                client.send(
+                    object_id,
+                    crowbar_agent_context_v1::Event::WindowMinimized {
+                        id: id.clone(),
+                        minimized: u32::from(w.minimized),
+                    },
+                );
+            }
         }
         client.send(object_id, crowbar_agent_context_v1::Event::Done);
     }
@@ -171,6 +181,10 @@ impl State {
         curr: &ContextSnapshot,
         force_done: bool,
     ) -> bool {
+        let version = self
+            .client(client_id)
+            .and_then(|client| client.objects.get(&object_id))
+            .map_or(1, |object| object.version);
         let state_changed = prev.state != curr.state;
         let removed_displays: Vec<&String> = prev
             .displays
@@ -190,14 +204,24 @@ impl State {
         let changed_windows: Vec<(&String, &ContextWindowSnapshot)> = curr
             .windows
             .iter()
-            .filter(|(id, w)| prev.windows.get(*id) != Some(*w))
+            .filter(|(id, w)| prev.windows.get(*id).is_none_or(|p| !p.same_v1(w)))
             .collect();
+        let changed_minimized: Vec<(&String, bool)> = if version >= CONTEXT_MINIMIZED_VERSION {
+            curr.windows
+                .iter()
+                .filter(|(id, w)| prev.windows.get(*id).is_none_or(|p| p.minimized != w.minimized))
+                .map(|(id, w)| (id, w.minimized))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let any_change = state_changed
             || !removed_displays.is_empty()
             || !changed_displays.is_empty()
             || !removed_windows.is_empty()
-            || !changed_windows.is_empty();
+            || !changed_windows.is_empty()
+            || !changed_minimized.is_empty();
 
         if !any_change && !force_done {
             return false;
@@ -257,7 +281,15 @@ impl State {
                     height: w.height,
                     attention: u32::from(w.attention),
                     thread: w.thread.clone(),
-                    minimized: u32::from(w.minimized),
+                },
+            );
+        }
+        for (id, minimized) in changed_minimized {
+            client.send(
+                object_id,
+                crowbar_agent_context_v1::Event::WindowMinimized {
+                    id: id.clone(),
+                    minimized: u32::from(minimized),
                 },
             );
         }

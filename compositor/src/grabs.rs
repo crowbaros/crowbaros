@@ -17,6 +17,8 @@ use crate::{
     model::{grabs::Grab, ids::SurfaceId, modes::Mode},
 };
 
+const MOVE_DRAG_THRESHOLD: f64 = 4.0;
+
 impl State {
     fn take_pointer_for_grab(&mut self) {
         self.end_pointer_focus();
@@ -25,11 +27,9 @@ impl State {
     }
 
     /// Starts moving a window, held by `button`. A window in a mode floats
-    /// again, under the pointer.
+    /// again once the pointer drags past the move threshold.
     pub(crate) fn start_move(&mut self, window: SurfaceId, button: u32) {
-        if self.mode_of(window) != Mode::Floating {
-            self.set_mode(window, Mode::Floating);
-        }
+        let pending_float = self.mode_of(window) != Mode::Floating;
         let Some(location) = self
             .window_stack()
             .iter()
@@ -44,6 +44,7 @@ impl State {
             button,
             from: self.pointer_at(),
             location,
+            pending_float,
         });
     }
 
@@ -107,8 +108,35 @@ impl State {
         let (x, y) = self.pointer_at();
         match grab {
             Grab::Move {
-                window, from, location, ..
+                window,
+                button,
+                from,
+                mut location,
+                pending_float,
             } => {
+                if pending_float {
+                    if (x - from.0).hypot(y - from.1) < MOVE_DRAG_THRESHOLD {
+                        return;
+                    }
+                    self.set_mode(window, Mode::Floating);
+                    let Some(floated_location) = self
+                        .window_stack()
+                        .iter()
+                        .find(|w| w.surface == window)
+                        .map(|w| w.location)
+                    else {
+                        self.grab = None;
+                        return;
+                    };
+                    location = floated_location;
+                    self.grab = Some(Grab::Move {
+                        window,
+                        button,
+                        from,
+                        location,
+                        pending_float: false,
+                    });
+                }
                 let before = self.outputs_showing(window);
                 let mut to = (
                     location.0 + (x - from.0).round() as i32,
@@ -235,6 +263,7 @@ impl State {
             return;
         }
         self.grab = None;
+        self.withhold_button(grab.button());
         if let Grab::Resize { .. } = grab
             && let Some(entry) = self.window_mut(surface)
         {

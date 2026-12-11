@@ -371,7 +371,9 @@ impl LeverWayland {
         if let Some(ctx_id) = self.context_id {
             self.raw.send(ctx_id, crowbar_agent_context_v1::Request::Refresh)?;
         } else {
-            let ctx_id = self.raw.bind_global(crowbar_agent_context_v1::NAME, 1)?;
+            let ctx_id = self
+                .raw
+                .bind_global(crowbar_agent_context_v1::NAME, crowbar_agent_context_v1::VERSION)?;
             self.context_id = Some(ctx_id);
         }
         self.roundtrip()?;

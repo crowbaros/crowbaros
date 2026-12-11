@@ -116,8 +116,8 @@ impl ContextState {
                 height,
                 attention,
                 thread,
-                minimized,
             } => {
+                let minimized = self.windows.get(&id).is_some_and(|w| w.minimized);
                 self.windows.insert(
                     id.clone(),
                     ContextWindow {
@@ -133,9 +133,15 @@ impl ContextState {
                         height,
                         attention: attention != 0,
                         thread,
-                        minimized: minimized != 0,
+                        minimized,
                     },
                 );
+                false
+            }
+            crowbar_agent_context_v1::Event::WindowMinimized { id, minimized } => {
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.minimized = minimized != 0;
+                }
                 false
             }
             crowbar_agent_context_v1::Event::WindowClosed { id } => {
@@ -162,6 +168,10 @@ pub(crate) struct ContextWatcher {
 
 impl ContextWatcher {
     pub(crate) fn connect(path: &Path) -> Result<Self, WireFailure> {
+        Self::connect_at(path, crowbar_agent_context_v1::VERSION)
+    }
+
+    pub(crate) fn connect_at(path: &Path, version: u32) -> Result<Self, WireFailure> {
         let mut raw = RawWayland::connect(path)?;
         let sync_id = raw.alloc_id();
         raw.send(
@@ -178,7 +188,7 @@ impl ContextWatcher {
                 break;
             }
         }
-        let context_id = raw.bind_global(crowbar_agent_context_v1::NAME, crowbar_agent_context_v1::VERSION)?;
+        let context_id = raw.bind_global(crowbar_agent_context_v1::NAME, version)?;
         let mut watcher = Self {
             raw,
             context_id,

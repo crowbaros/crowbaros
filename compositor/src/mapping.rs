@@ -21,7 +21,7 @@ use crate::{
     geometry::Rect,
     identity::Identity,
     model::{ids::SurfaceId, windows::Window, xdg::XdgRole},
-    windows::{LEVER_SETTINGS_APP_ID, NEW_WINDOW_OFFSET, clamp_location},
+    windows::{LEVER_SETTINGS_APP_ID, NEW_WINDOW_OFFSET, clamp_location, fit_axis},
 };
 
 impl State {
@@ -334,15 +334,4 @@ impl State {
             self.foreign.parent_changed(child);
         }
     }
-}
-
-/// Shrinks `dim` to `limit` when it overflows, honouring the client's `min`
-/// and `max` hints and never growing a dimension that already fits or exceeds
-/// `dim`.
-fn fit_axis(dim: i32, limit: i32, min: i32, max: i32) -> i32 {
-    if dim <= limit {
-        return dim;
-    }
-    let fitted = if max > 0 { limit.min(max) } else { limit };
-    fitted.max(min).max(1).min(dim)
 }

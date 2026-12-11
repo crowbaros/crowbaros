@@ -181,8 +181,8 @@ impl State {
         if !holders.contains(&import) {
             holders.push(import);
         }
-        if self.xdg_surface(child).is_some_and(|xdg| xdg.mapped) && !self.is_minimized(child) {
-            self.auto_restore_for_prompt(parent);
+        if self.xdg_surface(child).is_some_and(|xdg| xdg.mapped) {
+            self.sync_reparented_minimized(child, parent);
         }
         self.lift_children(parent);
         Ok(())
