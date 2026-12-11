@@ -471,7 +471,9 @@ jobs:
         id: name
         run: |
           digest=$(python3 base/void_base.py root key)
-          echo "root=$digest-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+          week=$(date -u +%G-W%V)
+          echo "root=$digest-$week" >> "$GITHUB_OUTPUT"
+          echo "week=$week" >> "$GITHUB_OUTPUT"
 
       - name: Restore the Void root
         id: root
@@ -489,8 +491,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/crowbaros/void
-          key: base-packages-${{ hashFiles('base/config.json') }}
-          restore-keys: base-packages-
+          key: base-packages-${{ steps.name.outputs.week }}-${{ hashFiles('base/config.json') }}
+          restore-keys: base-packages-${{ steps.name.outputs.week }}-
 
       - name: Restore the desktop's build
         id: build

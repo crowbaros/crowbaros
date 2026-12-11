@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 
@@ -606,6 +607,21 @@ class Changes(unittest.TestCase):
     def test_what_ships_is_linted_without_the_features_a_test_turns_on(self):
         self.assertEqual(WORKFLOW.read_text().count('          cargo clippy --locked $args -- -D warnings\n'), 2)
         self.assertIn('        run: cargo clippy --locked -- -D warnings\n', COMPOSITOR_WORKFLOW.read_text())
+
+    def test_the_void_package_cache_starts_again_each_week(self):
+        text = WORKFLOW.read_text()
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / 'output'
+            subprocess.run(['bash', '-e', '-c', step_script('Name the Void root')], cwd=REPO_ROOT, check=True,
+                           env={'PATH': os.environ['PATH'], 'GITHUB_OUTPUT': str(output)})
+            named = dict(line.split('=', 1) for line in output.read_text().splitlines())
+        week = time.strftime('%G-W%V', time.gmtime())
+        self.assertEqual(named['week'], week)
+        self.assertTrue(named['root'].endswith(f'-{week}'))
+        self.assertIn("key: base-packages-${{ steps.name.outputs.week }}-${{ hashFiles('base/config.json') }}\n",
+                      text)
+        self.assertIn('restore-keys: base-packages-${{ steps.name.outputs.week }}-\n', text)
+        self.assertEqual(text.count('base-packages-'), 2)
 
     def test_compositor_nested_test_runs_nested_module_only_and_caches(self):
         text = COMPOSITOR_WORKFLOW.read_text()
