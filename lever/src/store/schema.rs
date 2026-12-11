@@ -1,25 +1,63 @@
 //! SQLite schema definition, incremental migrations, and startup crash recovery.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
 pub(super) const SCHEMA_VERSION: u32 = 14;
 
-pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(), String> {
-    let prev_schema_version: Option<u32> = conn
-        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .ok()
-        .and_then(|v| v.parse().ok());
-    if let Some(stored) = prev_schema_version.filter(|&v| v > SCHEMA_VERSION) {
-        return Err(format!(
+fn stored_text(conn: &Connection) -> Option<String> {
+    conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
+        r.get::<_, String>(0)
+    })
+    .ok()
+}
+
+fn stored_version(conn: &Connection) -> Option<u32> {
+    stored_text(conn).and_then(|v| v.parse().ok())
+}
+
+/// Refuses a database at `path` that a newer Lever wrote, reading it without
+/// changing it.
+pub(super) fn refuse_newer(path: &Path) -> Result<(), String> {
+    let unreadable =
+        |e: rusqlite::Error| format!("could not read the schema version of database {}: {e}", path.display());
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(unreadable)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(unreadable)?;
+    let has_meta = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(unreadable)?;
+    if !has_meta {
+        return Ok(());
+    }
+    let text = match conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
+        r.get::<_, String>(0)
+    }) {
+        Ok(text) => text,
+        Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(()),
+        Err(e) => return Err(unreadable(e)),
+    };
+    match text.parse::<u32>() {
+        Ok(stored) if stored <= SCHEMA_VERSION => Ok(()),
+        Ok(stored) => Err(format!(
             "database {} has schema version {stored}, newer than this Lever's {SCHEMA_VERSION}; it was written by a newer Lever",
             path.display()
-        ));
+        )),
+        Err(_) => Err(format!(
+            "database {} has a schema version this Lever cannot read: {text:?}",
+            path.display()
+        )),
     }
+}
+
+pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(), String> {
+    let prev_schema_version = stored_version(conn);
 
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;\n\

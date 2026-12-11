@@ -11,7 +11,8 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::os::fd::RawFd;
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 pub use crate::departing::Departing;
 
@@ -463,6 +464,57 @@ pub struct OffProtocol {
     pub tail: String,
 }
 
+/// Where a harness process's writes outside its protocol are kept, to be read
+/// once the process has ended.
+pub struct OffProtocolTail {
+    pub(crate) said: Arc<Mutex<Said>>,
+}
+
+pub(crate) const SAID_TAIL: usize = 4 * 1024;
+const SAID_WAIT: Duration = Duration::from_millis(100);
+
+#[derive(Default)]
+pub(crate) struct Said {
+    tail: VecDeque<u8>,
+    bytes: u64,
+    stderr_read: bool,
+}
+
+impl Said {
+    pub(crate) fn stderr_closed(&mut self) {
+        self.stderr_read = true;
+    }
+
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        self.bytes += bytes.len() as u64;
+        let keep = &bytes[bytes.len().saturating_sub(SAID_TAIL)..];
+        let over = (self.tail.len() + keep.len()).saturating_sub(SAID_TAIL);
+        self.tail.drain(..over);
+        self.tail.extend(keep);
+    }
+}
+
+impl OffProtocolTail {
+    /// What the harness wrote outside its protocol, once its standard error
+    /// has closed or a short wait has passed, or nothing when it wrote none.
+    pub(crate) fn collect(self) -> Option<OffProtocol> {
+        let deadline = Instant::now() + SAID_WAIT;
+        loop {
+            let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+            if said.stderr_read || Instant::now() >= deadline {
+                let (front, back) = said.tail.as_slices();
+                let tail = String::from_utf8_lossy(&[front, back].concat()).trim().to_string();
+                return (said.bytes > 0).then_some(OffProtocol {
+                    bytes: said.bytes,
+                    tail,
+                });
+            }
+            drop(said);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
 /// Narrow, protocol-agnostic port for a live harness connection driven by
 /// Lever's single-threaded `poll(2)` loop.
 pub trait Harness {
@@ -487,7 +539,7 @@ pub trait Harness {
     fn fault(&self) -> Option<&'static str>;
     /// What the harness process wrote outside its protocol, when it wrote
     /// anything.
-    fn off_protocol(&self) -> Option<OffProtocol> {
+    fn off_protocol(&self) -> Option<OffProtocolTail> {
         None
     }
     /// Non-blocking check for whether the underlying harness process itself has

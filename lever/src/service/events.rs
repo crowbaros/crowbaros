@@ -500,7 +500,7 @@ impl Service {
                 }
                 Err(err) => {
                     store_failed(log, &err);
-                    self.dispute_session(&mc.to_instance, session_id);
+                    self.dispute_session(thread_id, &mc.to_instance, session_id);
                     if let Some(harness) = self.thread_harness_mut(thread_id) {
                         harness.forget_session(thread_id);
                     }
@@ -539,7 +539,7 @@ impl Service {
                 .harness_session_for_peers(thread_id, session_id, &peer_refs, ck_opt)
             {
                 store_failed(log, &err);
-                self.dispute_session(scope_instance, session_id);
+                self.dispute_session(thread_id, scope_instance, session_id);
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
                     harness.forget_session(thread_id);
                 }

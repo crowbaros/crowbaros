@@ -5,6 +5,7 @@ use super::{HarnessKey, HarnessPollFd, Service};
 use crate::departing::Ending;
 use crate::harness::{
     Departing, Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions, HarnessSpawnError, OffProtocol,
+    OffProtocolTail,
 };
 use crate::log::{Event, Log};
 use std::collections::{BTreeMap, HashSet};
@@ -87,8 +88,6 @@ fn advance(departures: &mut Vec<Departure>, now: Instant) -> Vec<Departed> {
 pub(super) struct HarnessSlots {
     slots: BTreeMap<HarnessKey, ManagedHarness>,
     departures: Vec<Departure>,
-    /// Sessions, by instance, a harness gave a thread whose ownership the
-    /// database did not take. None is loaded until a write gives it an owner.
     disputed_sessions: HashSet<(String, String)>,
 }
 
@@ -468,10 +467,21 @@ impl Service {
             .any(|(inst, sid)| sid == session_id && peers.contains(inst))
     }
 
-    pub(super) fn dispute_session(&mut self, instance_id: &str, session_id: &str) {
-        self.harnesses
-            .disputed_sessions
-            .insert((instance_id.to_string(), session_id.to_string()));
+    /// Holds `session_id` back from every thread when the database did not
+    /// take it as `thread_id`'s, unless the record already has it as that
+    /// thread's.
+    pub(super) fn dispute_session(&mut self, thread_id: &str, instance_id: &str, session_id: &str) {
+        let own = self
+            .recorded()
+            .meta(thread_id)
+            .ok()
+            .flatten()
+            .is_some_and(|meta| meta.harness_session_id.as_deref() == Some(session_id));
+        if !own {
+            self.harnesses
+                .disputed_sessions
+                .insert((instance_id.to_string(), session_id.to_string()));
+        }
     }
 
     pub(super) fn settle_session(&mut self, instance_id: &str, session_id: &str) {
@@ -928,9 +938,10 @@ impl Service {
         if let Some(slot) = self.harnesses.slots.remove(key) {
             let pid = slot.harness.pid();
             let fault = slot.harness.fault();
-            off_protocol = slot.harness.off_protocol();
+            let tail = slot.harness.off_protocol();
             let inst_id = slot.instance_id;
             slot.harness.kill_tree(&keep);
+            off_protocol = tail.and_then(OffProtocolTail::collect);
             if let Some(tid) = key.thread_id() {
                 self.cgroups.kill_thread_group(tid, &keep);
             }

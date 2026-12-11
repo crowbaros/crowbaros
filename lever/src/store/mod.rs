@@ -464,6 +464,9 @@ impl Store {
     /// Any turn left in `working` state by a prior Lever process is marked
     /// `interrupted`.
     pub fn open(path: &Path, now: i64) -> Result<Self, String> {
+        if path.exists() {
+            schema::refuse_newer(path)?;
+        }
         let file = OpenOptions::new()
             .create(true)
             .write(true)

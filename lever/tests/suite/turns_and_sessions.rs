@@ -2739,7 +2739,7 @@ fn what_a_harness_wrote_before_it_exited_is_shown_in_its_thread_and_not_logged()
     assert_eq!(events.last().unwrap()["event"], "interrupted", "{events:?}");
     let note = events.iter().find(|event| event["event"] == "note").expect("a note");
     assert_eq!(
-        note["text"], "The harness exited. The last it wrote:\nError: no provider is configured",
+        note["text"], "The harness ended. The last it wrote:\nError: no provider is configured",
         "{note}"
     );
     let record = resume(&mut peer, &thread);
@@ -2750,4 +2750,40 @@ fn what_a_harness_wrote_before_it_exited_is_shown_in_its_thread_and_not_logged()
     let logged = lever.log_text();
     assert!(logged.contains("bytes outside its protocol"), "{logged}");
     assert!(!logged.contains("no provider"), "{logged}");
+}
+
+#[test]
+fn a_thread_whose_own_session_was_not_saved_once_loads_it_again() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "turns": [
+                { "match": "restart the harness", "crash": true },
+                { "match": "A one", "steps": [{ "kind": "text", "text": "A1." }] },
+                { "match": "A two", "steps": [{ "kind": "text", "text": "Never." }] },
+                { "match": "A three", "steps": [{ "kind": "text", "text": "A3." }] }
+            ]
+        }),
+    );
+    let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, None, None);
+    let mut peer = handshake(&lever.person);
+    let (a, turn) = send(&mut peer, None, "A one");
+    assert_eq!(text_of(&turn_events(&mut peer, &a, turn)), "A1.");
+    end_thread_harness(&mut peer, &a);
+
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    refuse_writes(&db, "UPDATE OF harness_session_id ON threads");
+    let (_, turn) = send(&mut peer, Some(&a), "A two");
+    let end = turn_events(&mut peer, &a, turn).pop().unwrap();
+    assert_eq!(end["event"], "failed", "{end}");
+    db.execute_batch("DROP TRIGGER refused").unwrap();
+
+    let (_, turn) = send(&mut peer, Some(&a), "A three");
+    let events = turn_events(&mut peer, &a, turn);
+    assert_eq!(text_of(&events), "A3.", "{events:?}");
+    assert!(events.iter().all(|event| event["event"] != "note"), "{events:?}");
+
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
 }

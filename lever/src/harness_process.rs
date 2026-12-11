@@ -4,10 +4,9 @@
 //! own protocol's messages on top.
 
 use crate::departing::Departing;
-use crate::harness::{HarnessSpawnError, OffProtocol};
+use crate::harness::{HarnessSpawnError, OffProtocolTail, Said};
 use crate::sys;
 use serde_json::Value;
-use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
@@ -25,42 +24,17 @@ const READ_BUDGET: usize = 256 * 1024;
 /// otherwise keep all of it in memory.
 const MAX_LINE: usize = 16 * 1024 * 1024;
 const LONG_LINE: &str = "wrote a line longer than 16 MiB";
-/// The most Lever keeps of what a harness wrote outside its protocol: the
-/// end of its standard error and the lines on its standard output that are
-/// not a message.
-const SAID_TAIL: usize = 4 * 1024;
-/// How long Lever waits, once a harness has ended, for the last of its
-/// standard error.
-const SAID_WAIT: Duration = Duration::from_millis(100);
-
-/// The end of what a harness wrote outside its protocol, shared with the
-/// thread that reads its standard error.
-#[derive(Default)]
-struct Said {
-    tail: VecDeque<u8>,
-    bytes: u64,
-}
-
-impl Said {
-    fn push(&mut self, bytes: &[u8]) {
-        self.bytes += bytes.len() as u64;
-        let keep = &bytes[bytes.len().saturating_sub(SAID_TAIL)..];
-        let over = (self.tail.len() + keep.len()).saturating_sub(SAID_TAIL);
-        self.tail.drain(..over);
-        self.tail.extend(keep);
-    }
-}
 
 fn keep_said(said: &Arc<Mutex<Said>>, bytes: &[u8]) {
     said.lock().unwrap_or_else(PoisonError::into_inner).push(bytes);
 }
 
-fn read_stderr(mut stderr: ChildStderr, said: Arc<Mutex<Said>>) {
+fn read_stderr(mut stderr: ChildStderr, said: &Arc<Mutex<Said>>) {
     let mut buf = [0u8; 4096];
     loop {
         match stderr.read(&mut buf) {
             Ok(0) => return,
-            Ok(n) => keep_said(&said, &buf[..n]),
+            Ok(n) => keep_said(said, &buf[..n]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(_) => return,
         }
@@ -84,7 +58,6 @@ pub(crate) struct HarnessProcess {
     /// Whether `child` has already been reaped via `try_wait`.
     exited: bool,
     said: Arc<Mutex<Said>>,
-    stderr_reader: Option<std::thread::JoinHandle<()>>,
 }
 
 impl HarnessProcess {
@@ -108,15 +81,19 @@ impl HarnessProcess {
             )));
         }
         let said = Arc::new(Mutex::new(Said::default()));
-        let mut stderr_reader = None;
-        if let Some(stderr) = child.stderr.take() {
-            let reader_said = Arc::clone(&said);
-            match std::thread::Builder::new()
-                .name("harness-stderr".to_string())
-                .spawn(move || read_stderr(stderr, reader_said))
-            {
-                Ok(reader) => stderr_reader = Some(reader),
-                Err(e) => {
+        match child.stderr.take() {
+            Some(stderr) => {
+                let reader_said = Arc::clone(&said);
+                let reader = std::thread::Builder::new()
+                    .name("harness-stderr".to_string())
+                    .spawn(move || {
+                        read_stderr(stderr, &reader_said);
+                        reader_said
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .stderr_closed();
+                    });
+                if let Err(e) = reader {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(HarnessSpawnError::Harness(format!(
@@ -124,6 +101,7 @@ impl HarnessProcess {
                     )));
                 }
             }
+            None => said.lock().unwrap_or_else(PoisonError::into_inner).stderr_closed(),
         }
         let started = sys::start_time(child.id()).unwrap_or(0);
         Ok(Self {
@@ -137,7 +115,6 @@ impl HarnessProcess {
             fault: None,
             exited: false,
             said,
-            stderr_reader,
         })
     }
 
@@ -178,25 +155,12 @@ impl HarnessProcess {
         self.fault
     }
 
-    /// What the harness wrote on its standard error, and the lines on its
-    /// standard output that were not a message, or nothing when it wrote
-    /// none.
-    pub(crate) fn off_protocol(&self) -> Option<OffProtocol> {
-        if self.exited
-            && let Some(reader) = &self.stderr_reader
-        {
-            let deadline = Instant::now() + SAID_WAIT;
-            while !reader.is_finished() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+    /// Where what the harness writes on its standard error, and the lines
+    /// on its standard output that are not a message, are kept.
+    pub(crate) fn off_protocol(&self) -> OffProtocolTail {
+        OffProtocolTail {
+            said: Arc::clone(&self.said),
         }
-        let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
-        let (front, back) = said.tail.as_slices();
-        let tail = String::from_utf8_lossy(&[front, back].concat()).trim().to_string();
-        (said.bytes > 0).then_some(OffProtocol {
-            bytes: said.bytes,
-            tail,
-        })
     }
 
     /// Queues one message as a line for the child's stdin. Nothing is
@@ -237,6 +201,11 @@ impl HarnessProcess {
             match self.stdout.read(&mut buf) {
                 Ok(0) => {
                     self.drain_lines(&mut on_message);
+                    if !self.read_buf.is_empty() {
+                        keep_said(&self.said, &self.read_buf);
+                        self.read_buf.clear();
+                        self.scanned = 0;
+                    }
                     return true;
                 }
                 Ok(n) => {
@@ -349,13 +318,18 @@ mod tests {
 
     #[test]
     fn what_a_harness_writes_outside_its_protocol_is_kept() {
-        let mut process =
-            harness(r#"echo 'Starting up'; echo '{"jsonrpc":"2.0"}'; echo 'no provider configured' >&2; exit 1"#);
+        let mut process = harness(
+            r#"echo 'Starting up'; echo '{"jsonrpc":"2.0"}'; echo 'no provider configured' >&2; printf 'last words'; exit 1"#,
+        );
         let messages = run_out(&mut process);
         assert_eq!(messages, vec![serde_json::json!({ "jsonrpc": "2.0" })]);
-        let said = process.off_protocol().expect("the harness wrote outside its protocol");
+        let said = process
+            .off_protocol()
+            .collect()
+            .expect("the harness wrote outside its protocol");
         assert!(said.tail.contains("Starting up"), "{}", said.tail);
         assert!(said.tail.contains("no provider configured"), "{}", said.tail);
+        assert!(said.tail.contains("last words"), "{}", said.tail);
         assert!(!said.tail.contains("jsonrpc"), "{}", said.tail);
     }
 
@@ -363,9 +337,9 @@ mod tests {
     fn only_the_end_of_a_long_standard_error_is_kept() {
         let mut process = harness("head -c 100000 /dev/zero | tr '\\0' a >&2; echo ' the end' >&2");
         run_out(&mut process);
-        let said = process.off_protocol().unwrap();
+        let said = process.off_protocol().collect().unwrap();
         assert_eq!(said.bytes, 100_009);
-        assert!(said.tail.len() <= SAID_TAIL, "{}", said.tail.len());
+        assert!(said.tail.len() <= crate::harness::SAID_TAIL, "{}", said.tail.len());
         assert!(said.tail.ends_with("the end"), "{}", said.tail);
     }
 
@@ -373,6 +347,6 @@ mod tests {
     fn a_harness_that_writes_nothing_else_has_nothing_kept() {
         let mut process = harness(r#"echo '{"jsonrpc":"2.0"}'"#);
         run_out(&mut process);
-        assert!(process.off_protocol().is_none());
+        assert!(process.off_protocol().collect().is_none());
     }
 }

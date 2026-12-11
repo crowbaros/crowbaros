@@ -401,8 +401,9 @@ ACP today:
   back across the harness's restarts, until Lever itself stops.
 - **What a harness writes outside its protocol.** Lever keeps the last 4 KiB
   of what a harness writes on standard error, and of the lines on its standard
-  output that are not a message. When the harness exits on its own, a thread's
-  harness shows that in the thread as a note; Lever's log has only how many
+  output that are not a message. When a thread's harness exits on its own, or
+  Lever stops it for breaking its protocol, that is shown in the thread as a
+  note; Lever's log has only how many
   bytes it wrote.
 - **How a turn ends.** `end_turn` is `done`. `cancelled`, or the JSON-RPC
   error for a cancelled request (`-32800`), is `stopped`. Any other stop
@@ -2308,7 +2309,7 @@ which the examples below leave out:
 - **`note`** — an update Lever shows as neither text nor an act, kept as JSON
   in SQLite and shown plainly (also taken if it arrives after a turn ended).
   A note can also be Lever's own, as when a thread's harness began a new
-  session for it, or exited having written something outside its protocol:
+  session for it, or ended having written something outside its protocol:
 
   ```json
   {"event":"note","thread":"t-01a2b3c4d5e6","turn":1,"note":"note-01a2b3c4d5e6","text":"Cache warm"}
@@ -2496,7 +2497,7 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
   started turns), `root_asks` (a thread's acts as root that wait on the
   person's answer), and the starting mode. Its `meta` table keeps the schema's
   version; Lever does not open a database whose version is newer than its own,
-  and leaves it as it is.
+  or that it cannot read, and leaves it as it is.
   A request that waits when Lever starts is withdrawn, as any turn or subagent
   that was still working is interrupted. A write the database does not take is
   logged as an `error` that names what could not be done and nothing a thread

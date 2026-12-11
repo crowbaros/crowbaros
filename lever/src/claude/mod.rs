@@ -490,8 +490,8 @@ impl Harness for ClaudeHarness {
         self.transport.as_ref().and_then(|t| t.process.fault())
     }
 
-    fn off_protocol(&self) -> Option<crate::harness::OffProtocol> {
-        self.transport.as_ref().and_then(|t| t.process.off_protocol())
+    fn off_protocol(&self) -> Option<crate::harness::OffProtocolTail> {
+        self.transport.as_ref().map(|t| t.process.off_protocol())
     }
 
     fn has_exited(&mut self) -> bool {

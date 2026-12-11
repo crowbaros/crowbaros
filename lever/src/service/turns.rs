@@ -1719,13 +1719,13 @@ impl Service {
     }
 
     /// Shows in a thread what its harness wrote outside its protocol before
-    /// it exited.
+    /// it ended.
     pub(super) fn note_harness_exit(&mut self, thread_id: &str, tail: &str, log: &mut Log) -> Vec<Broadcast> {
         if tail.is_empty() {
             return Vec::new();
         }
         let after_turn = !self.turns.has_working_turn(thread_id);
-        let text = format!("The harness exited. The last it wrote:\n{tail}");
+        let text = format!("The harness ended. The last it wrote:\n{tail}");
         self.record_note(thread_id, HARNESS_EXITED_SOURCE, &text, after_turn, log)
     }
 
