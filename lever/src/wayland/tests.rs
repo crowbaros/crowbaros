@@ -1554,6 +1554,7 @@ fn the_pushed_context_is_read_without_asking_fulcrum_and_a_turn_ends_without_its
         send_msg(&mut conn, ctx_id, crowbar_agent_context_v1::Event::Done);
         step.recv().unwrap();
         send_msg(&mut conn, ctx_id, context_window("0x2", 3, None));
+        step.recv().unwrap();
         send_msg(&mut conn, ctx_id, crowbar_agent_context_v1::Event::Done);
         step.recv().unwrap();
     });
@@ -1586,6 +1587,14 @@ fn the_pushed_context_is_read_without_asking_fulcrum_and_a_turn_ends_without_its
     assert_eq!(ctx.workspace, 3);
     assert_eq!(ctx.windows.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["0x1"]);
 
+    go.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    mgr.drain_events();
+    assert_eq!(
+        mgr.cached_snapshot().unwrap().windows.len(),
+        1,
+        "a batch Fulcrum has not finished is not read"
+    );
     go.send(()).unwrap();
     assert!(drained_until(&mut mgr, &|m| {
         m.cached_snapshot().is_some_and(|c| c.windows.len() == 2)

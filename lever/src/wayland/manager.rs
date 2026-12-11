@@ -40,6 +40,9 @@ pub(super) struct ContextCache {
     displays: BTreeMap<String, DesktopDisplay>,
     windows: BTreeMap<String, DesktopWindow>,
     received_done: bool,
+    /// The context as of Fulcrum's last `done`, so a read never sees a batch
+    /// Fulcrum has not finished sending.
+    settled: Option<DesktopContext>,
     batch_opened: Vec<String>,
     batch_closed: Vec<DesktopWindow>,
     pending_events: VecDeque<WindowEvent>,
@@ -148,6 +151,7 @@ impl ContextCache {
                 }
             }
             crowbar_agent_context_v1::Event::Done => {
+                self.settled = Some(self.to_desktop_context());
                 if !self.received_done {
                     self.received_done = true;
                     self.batch_opened.clear();
@@ -599,8 +603,8 @@ impl FulcrumWaylandManager {
     pub(crate) fn cached_snapshot(&self) -> Option<DesktopContext> {
         self.conn
             .as_ref()
-            .filter(|c| c.context_id.is_some() && c.context.received_done)
-            .map(|c| c.context.to_desktop_context())
+            .filter(|c| c.context_id.is_some())
+            .and_then(|c| c.context.settled.clone())
     }
 
     /// Fetches a fresh desktop context snapshot over `crowbar_agent_context_v1`

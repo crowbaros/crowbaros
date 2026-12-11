@@ -51,6 +51,8 @@ pub(crate) struct FakeFulcrumState {
     /// When true, Lever's manager connection is neither read nor answered,
     /// as when Fulcrum hangs, and no change is pushed on it.
     pub stall_manager: bool,
+    /// The `version` Lever's manager connection was last told.
+    pub manager_told_version: u64,
     /// When true, thread sockets are bound with backlog=1 and `serve_thread_socket`
     /// stops calling `accept()` while `pause_thread_accept` is set.
     pub small_thread_backlog: bool,
@@ -112,6 +114,7 @@ impl FakeFulcrum {
             stall_thread_handshake: false,
             stalled_handshakes: 0,
             stall_manager: false,
+            manager_told_version: 0,
             small_thread_backlog: false,
             fill_new_thread_queues: false,
             pause_thread_accept: false,
@@ -208,6 +211,13 @@ impl FakeFulcrum {
     pub(crate) fn wait_stalled_handshake(&self) {
         wait_until("stalled thread handshake", || {
             self.state.lock().unwrap().stalled_handshakes >= 1
+        });
+    }
+
+    pub(crate) fn wait_manager_told(&self) {
+        wait_until("the change pushed to Lever", || {
+            let st = self.state.lock().unwrap();
+            st.manager_told_version >= st.version
         });
     }
 
@@ -444,6 +454,7 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                         );
                         emit_context_batch(&mut conn, id, &mut sent_windows, &wins);
                         last_ver = ver;
+                        state.lock().unwrap().manager_told_version = ver;
                     }
                 }
             } else if manager_id == Some(obj) {
@@ -507,6 +518,7 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
             if ver != last_ver {
                 emit_context_batch(&mut conn, ctx_id, &mut sent_windows, &wins);
                 last_ver = ver;
+                state.lock().unwrap().manager_told_version = ver;
             }
         }
         let _ = conn.flush();

@@ -763,7 +763,7 @@ fn a_drawer_send_while_fulcrum_stalls_holds_no_other_thread_and_carries_what_ful
     turn_events(&mut person, &other_tid, warm);
 
     fulcrum.open_window("0x2", "org.gnome.TextEditor", "notes", 1);
-    std::thread::sleep(Duration::from_millis(300));
+    fulcrum.wait_manager_told();
     fulcrum.set_stall_manager(true);
 
     let (_, long_turn) = send(&mut person, Some(&other_tid), "long");
