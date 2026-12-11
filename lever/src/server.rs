@@ -3,11 +3,11 @@
 //! harnesses, watchers, and signals over `poll(2)`.
 
 pub use crate::cgroup::DEFAULT_CGROUP_DIR;
-pub use crate::channel::Deadlines as PeerDeadlines;
+pub use crate::channel::Deadlines;
 pub use crate::service::{DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT, DEFAULT_WAKE_QUIET};
 
 use crate::cgroup::CgroupManager;
-use crate::channel::{Broadcast, Channel, Deadlines, Effects, EventFrame, Peer, PeerReply};
+use crate::channel::{Broadcast, Channel, Effects, EventFrame, Peer, PeerReply};
 use crate::factory::{ALL_HARNESS_SPECS, ProductionHarnessFactory};
 use crate::keyring::{Keyring, KeyringSignal, SecretServiceKeyring};
 use crate::log::{Event, Log};

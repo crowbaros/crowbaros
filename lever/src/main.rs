@@ -6,7 +6,7 @@
 use crowbar_lever::mcp;
 use crowbar_lever::server::{
     self, DEFAULT_CGROUP_DIR, DEFAULT_DISCOVERY_DEBOUNCE, DEFAULT_IDLE_TIMEOUT, DEFAULT_STOP_TIMEOUT,
-    DEFAULT_WAKE_QUIET, Options, PeerDeadlines,
+    DEFAULT_WAKE_QUIET, Deadlines, Options,
 };
 use crowbar_lever::terminal_pipe;
 use std::path::PathBuf;
@@ -102,9 +102,9 @@ fn parse_options(args: &[String]) -> Option<Options> {
         wake_quiet: wake_quiet.unwrap_or(DEFAULT_WAKE_QUIET),
         discovery_debounce: discovery_debounce.unwrap_or(DEFAULT_DISCOVERY_DEBOUNCE),
         discovery_timeout,
-        peer_deadlines: PeerDeadlines {
-            version: version_deadline.unwrap_or(PeerDeadlines::DEFAULT.version),
-            stall: stall_deadline.unwrap_or(PeerDeadlines::DEFAULT.stall),
+        peer_deadlines: Deadlines {
+            version: version_deadline.unwrap_or(Deadlines::DEFAULT.version),
+            stall: stall_deadline.unwrap_or(Deadlines::DEFAULT.stall),
         },
     })
 }

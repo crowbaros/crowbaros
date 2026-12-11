@@ -610,7 +610,7 @@ impl Peer {
     /// one has run out, with one line in the log saying why. Returns when the
     /// next one runs out, if any runs.
     pub fn clock(&mut self, now: Instant, deadlines: Deadlines, log: &mut Log) -> Option<Instant> {
-        if self.lost || self.parting {
+        if self.lost {
             return None;
         }
         if self.stalled_since.is_some_and(|since| since + deadlines.stall <= now) && !self.on_writable() {
@@ -1079,8 +1079,9 @@ mod tests {
         let deadlines = Deadlines::DEFAULT;
 
         let big = json!({ "reply": "ok", "pad": "x".repeat(WAITING_MARK) });
-        peer.queue(&big);
-        peer.queue(&big);
+        for _ in 0..4 {
+            peer.queue(&big);
+        }
         assert!(peer.on_writable());
         assert!(!peer.wants_read());
 
@@ -1116,8 +1117,9 @@ mod tests {
         let deadlines = Deadlines::DEFAULT;
 
         let big = json!({ "reply": "ok", "pad": "x".repeat(WAITING_MARK) });
-        peer.queue(&big);
-        peer.queue(&big);
+        for _ in 0..4 {
+            peer.queue(&big);
+        }
         assert!(peer.on_writable());
         let full = Instant::now();
         assert!(peer.clock(full, deadlines, &mut log).is_some());
@@ -1161,5 +1163,59 @@ mod tests {
         );
         assert!(!peer.is_lost());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_peer_that_fell_behind_and_takes_nothing_more_is_given_up_after_the_stall_deadline() {
+        let (server, _client) = UnixStream::pair().unwrap();
+        server.set_nonblocking(true).unwrap();
+        let mut peer = Peer::new(13, server, test_channel());
+        peer.handshaked = true;
+        let (mut log, dir) = test_log("parting-stall");
+        let deadlines = Deadlines::DEFAULT;
+
+        let event = EventFrame::from(wire::Event::Text {
+            thread: "t-1".to_string(),
+            turn: 1,
+            text: "y".repeat(WAITING_MARK),
+        });
+        while peer.keeps_up(&mut log) {
+            peer.queue_event(&event);
+            assert!(peer.on_writable());
+        }
+        let closed = EventFrame::from(wire::Event::Closed {
+            why: wire::ClosedWhy::FellBehind,
+            threads: Vec::new(),
+        });
+        assert!(peer.part(&closed));
+
+        let parted = Instant::now();
+        assert_eq!(peer.clock(parted, deadlines, &mut log), Some(parted + deadlines.stall));
+        assert_eq!(peer.clock(parted + deadlines.stall, deadlines, &mut log), None);
+        assert!(peer.gave_way());
+        let lines = log_lines(&dir);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("left more than"), "{lines:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_peer_that_closed_its_sending_side_and_reads_nothing_is_closed_after_the_stall_deadline() {
+        let (mut peer, client, mut dispatcher) = versioned_peer(14);
+        let (mut log, dir) = test_log("half-closed");
+        let deadlines = Deadlines::DEFAULT;
+
+        peer.queue(&json!({ "reply": "ok", "pad": "x".repeat(WAITING_MARK) }));
+        assert!(peer.on_writable());
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(peer.on_readable(&mut dispatcher, &mut log).0);
+        assert!(peer.closing && !peer.write_buf.is_empty());
+
+        let ended = Instant::now();
+        assert_eq!(peer.clock(ended, deadlines, &mut log), Some(ended + deadlines.stall));
+        assert_eq!(peer.clock(ended + deadlines.stall, deadlines, &mut log), None);
+        assert!(peer.is_lost());
+        let _ = std::fs::remove_dir_all(&dir);
+        drop(client);
     }
 }

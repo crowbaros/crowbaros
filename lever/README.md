@@ -1279,8 +1279,9 @@ Each socket keeps up to 64 connections open, counted apart, so the person's
 clients cannot use up the shell's. One more is closed at once without a reply.
 While 1 MiB of replies wait for a peer, Lever reads no more from it and
 answers no more of what it has read from it: a peer that reads slowly, or not
-at all, finds its own writes stall, and loses nothing it sent. Lever answers
-the rest as the peer takes its replies. A peer that closes its sending side
+at all, finds its own writes stall, and loses nothing it sent until the stall
+deadline below closes it. Lever answers the rest as the peer takes its
+replies. A peer that closes its sending side
 still gets the replies to what it sent before Lever closes the connection, and
 what a peer sent whole before it went away altogether is still carried out.
 
