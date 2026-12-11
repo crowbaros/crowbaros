@@ -129,15 +129,7 @@ fn agent_window_options() -> WindowOptions {
 /// person last gave it or a third of the display, or the window if the
 /// person popped the surface out.
 pub(super) fn show_agent_surface(model: &Entity<Model>, summon: &compositor::Summon, cx: &mut App) {
-    let place = {
-        let keeper = model.read(cx).drawer_place_keeper.clone();
-        if !keeper.is_saving()
-            && let Some(latest) = keeper.try_read()
-        {
-            model.update(cx, |m, _| m.drawer_place = latest);
-        }
-        model.read(cx).drawer_place
-    };
+    let place = model.read(cx).drawer_place;
     let surface = model.clone();
     let output = summon.output.clone();
     let display_width = summon.width;
@@ -175,6 +167,7 @@ pub(super) fn show_agent_surface(model: &Entity<Model>, summon: &compositor::Sum
         }
         Err(e) => log::error!("Summoning the Agent's surface: {e}"),
     }
+    spawn_sync_external_drawer_place(model, cx);
 }
 
 /// Polls `~/.config/crowbaros/drawer.json` (via the launcher service) on a
@@ -413,5 +406,93 @@ pub(crate) fn trigger_in_drawer_quote(model: &Entity<Model>, cx: &mut App) {
                 surface.open_quote_popover_from_selection(window, cx);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::show_agent_surface;
+    use crate::{
+        agent::{AgentController, AgentViewSnapshot},
+        compositor::{CompositorClient, Summon},
+        drawer_place, events,
+        launcher_client::LauncherClient,
+        model::{Model, ModelInit},
+        theme::before_any_is_read,
+        unlock::UnlockClient,
+    };
+    use gpui::AppContext;
+    use std::io::ErrorKind;
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    };
+
+    struct TempSocketDir(PathBuf);
+
+    impl TempSocketDir {
+        fn new(prefix: &str) -> (Self, PathBuf) {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let dir = PathBuf::from("/tmp").join(format!(
+                "crowbaros-shell-{prefix}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let socket = dir.join("launcher.sock");
+            (Self(dir), socket)
+        }
+    }
+
+    impl Drop for TempSocketDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[gpui::test]
+    fn show_agent_surface_does_no_synchronous_launcher_io(cx: &mut gpui::TestAppContext) {
+        let (_dir, socket) = TempSocketDir::new("show-agent");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let (tx, _rx) = events::channel();
+        let controller = AgentController::new(false);
+        let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
+            state: controller.state().clone(),
+            ..Default::default()
+        }));
+        let launcher = LauncherClient::with_socket(socket);
+        let model = cx.new(|_| {
+            Model::new(ModelInit {
+                preferences: before_any_is_read(),
+                agent: controller,
+                agent_tx: None,
+                agent_view,
+                tx,
+                compositor: CompositorClient::disconnected(),
+                launcher_client: launcher,
+                unlock_client: UnlockClient::default(),
+                notify_link: None,
+                agent_surface_moved: |_, _| {},
+                person: "crowbar".into(),
+            })
+        });
+        model.update(cx, |m, _| {
+            m.drawer_place_keeper = drawer_place::Keeper::for_shell(&m.launcher_client);
+        });
+
+        let summon = Summon {
+            output: "Virtual-1".into(),
+            width: 1280.,
+            keyboard: false,
+        };
+        cx.update(|cx| show_agent_surface(&model, &summon, cx));
+
+        assert!(model.read_with(cx, |m, _| m.agent_window.is_some()));
+        assert!(matches!(listener.accept(), Err(err) if err.kind() == ErrorKind::WouldBlock));
+        assert!(model.read_with(cx, |m, _| m.drawer_place_polling.load(Ordering::Acquire)));
     }
 }

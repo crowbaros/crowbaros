@@ -342,13 +342,36 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
     refresh
 }
 
-/// Looks at the clock and the saved appearance. True if either changed what
-/// the shell shows.
-fn tick(model: &Entity<Model>, prefs: Option<theme::Preferences>, cx: &mut App) -> bool {
+/// Applies a saved appearance read from the launcher service. True if it
+/// changed what the shell shows.
+fn apply_appearance(model: &Entity<Model>, prefs: Option<theme::Preferences>, cx: &mut App) -> bool {
+    let Some(prefs) = prefs else {
+        return false;
+    };
+    let changed = model.update(cx, |m, _| {
+        if prefs == m.preferences {
+            return false;
+        }
+        log::info!(
+            "SHELL appearance theme={:?} wallpaper={:?}",
+            prefs.theme,
+            prefs.wallpaper
+        );
+        m.preferences = prefs;
+        true
+    });
+    if changed {
+        sync_drawer_palette(model, cx);
+    }
+    changed
+}
+
+/// Advances the clock, quick timer, dock state, and periodic background syncs.
+/// True if anything changed what the shell shows.
+fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
     let now = ClockDisplay::now();
-    let (refresh, appearance_changed, timer_changed, calendar_handle) = model.update(cx, |m, _| {
+    let (refresh, timer_changed, calendar_handle) = model.update(cx, |m, _| {
         let mut refresh = false;
-        let mut appearance_changed = false;
         if !m.dock_launching.is_empty() && model::reconcile_dock(m) {
             refresh = true;
         }
@@ -358,25 +381,10 @@ fn tick(model: &Entity<Model>, prefs: Option<theme::Preferences>, cx: &mut App) 
             m.lock_date = now.lock_date;
             refresh = true;
         }
-        if let Some(prefs) = prefs
-            && prefs != m.preferences
-        {
-            log::info!(
-                "SHELL appearance theme={:?} wallpaper={:?}",
-                prefs.theme,
-                prefs.wallpaper
-            );
-            m.preferences = prefs;
-            refresh = true;
-            appearance_changed = true;
-        }
         let timer_changed = m.timer.tick_one_second();
         let calendar_handle = m.popover::<calendar::CalendarPopover>();
-        (refresh, appearance_changed, timer_changed, calendar_handle)
+        (refresh, timer_changed, calendar_handle)
     });
-    if appearance_changed {
-        sync_drawer_palette(model, cx);
-    }
     if timer_changed && let Some(w) = calendar_handle {
         let _ = w.update(cx, |_, _, cx| cx.notify());
     }
@@ -385,14 +393,14 @@ fn tick(model: &Entity<Model>, prefs: Option<theme::Preferences>, cx: &mut App) 
     refresh
 }
 
-async fn tick_once(model: &Entity<Model>, cx: &mut AsyncApp) {
+async fn poll_appearance_once(model: &Entity<Model>, cx: &mut AsyncApp) {
     let launcher = cx.update(|cx| model.read(cx).launcher_client.clone());
     let prefs = cx
         .background_executor()
         .spawn(async move { launcher.appearance() })
         .await;
     cx.update(|cx| {
-        if tick(model, prefs, cx) {
+        if apply_appearance(model, prefs, cx) {
             cx.refresh_windows();
         }
     });
@@ -618,10 +626,23 @@ fn run() -> anyhow::Result<()> {
         })
         .detach();
 
+        let tick_model = model.clone();
         cx.spawn(async move |cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                tick_once(&model, cx).await;
+                cx.update(|cx| {
+                    if tick(&tick_model, cx) {
+                        cx.refresh_windows();
+                    }
+                });
+            }
+        })
+        .detach();
+
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                poll_appearance_once(&model, cx).await;
             }
         })
         .detach();
@@ -635,7 +656,7 @@ fn run() -> anyhow::Result<()> {
 mod tests {
     use super::{
         AgentController, AgentViewSnapshot, CompositorClient, Entity, LauncherClient, Model, ModelInit, UnlockClient,
-        events, theme, tick, tick_once,
+        apply_appearance, events, poll_appearance_once, theme, tick,
     };
     use gpui::AppContext;
     use std::io::{BufRead, BufReader, ErrorKind, Write};
@@ -685,7 +706,7 @@ mod tests {
                 tx,
                 compositor: CompositorClient::disconnected(),
                 launcher_client,
-                unlock_client: UnlockClient::from_env(),
+                unlock_client: UnlockClient::default(),
                 notify_link: None,
                 agent_surface_moved: |_, _| {},
                 person: "crowbar".into(),
@@ -694,20 +715,33 @@ mod tests {
     }
 
     #[gpui::test]
-    fn tick_does_no_launcher_io(cx: &mut gpui::TestAppContext) {
+    fn tick_advances_timer_without_launcher_io(cx: &mut gpui::TestAppContext) {
         let (_dir, socket) = TempSocketDir::new("tick-no-io");
         let listener = UnixListener::bind(&socket).unwrap();
         listener.set_nonblocking(true).unwrap();
 
         let model = test_model(LauncherClient::with_socket(socket), cx);
+        model.update(cx, |m, _| {
+            m.timer.select_preset(10);
+            m.timer.toggle();
+        });
 
-        let started = Instant::now();
-        cx.update(|cx| tick(&model, None, cx));
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "tick blocked on silent launcher socket for {:?}",
-            started.elapsed()
-        );
+        cx.update(|cx| tick(&model, cx));
+        cx.update(|cx| tick(&model, cx));
+
+        assert_eq!(model.read_with(cx, |m, _| m.timer.remaining_secs), 8);
+        assert!(matches!(listener.accept(), Err(err) if err.kind() == ErrorKind::WouldBlock));
+    }
+
+    #[gpui::test]
+    fn apply_appearance_updates_model_without_launcher_io(cx: &mut gpui::TestAppContext) {
+        let (_dir, socket) = TempSocketDir::new("apply-appearance");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let model = test_model(LauncherClient::with_socket(socket), cx);
+
+        assert!(!cx.update(|cx| apply_appearance(&model, None, cx)));
         assert!(matches!(listener.accept(), Err(err) if err.kind() == ErrorKind::WouldBlock));
 
         let updated = theme::Preferences {
@@ -715,22 +749,17 @@ mod tests {
             wallpaper: theme::Wallpaper::Nightwatch,
             ..theme::before_any_is_read()
         };
-        let started = Instant::now();
-        let refreshed = cx.update(|cx| tick(&model, Some(updated.clone()), cx));
-        assert!(refreshed);
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "tick blocked on silent launcher socket for {:?}",
-            started.elapsed()
-        );
+        assert!(cx.update(|cx| apply_appearance(&model, Some(updated.clone()), cx)));
         assert_eq!(model.read_with(cx, |m, _| m.preferences.clone()), updated);
+        assert!(!cx.update(|cx| apply_appearance(&model, Some(updated), cx)));
         assert!(matches!(listener.accept(), Err(err) if err.kind() == ErrorKind::WouldBlock));
     }
 
     #[gpui::test]
-    fn tick_once_reads_appearance_from_launcher_and_updates_model(cx: &mut gpui::TestAppContext) {
-        let (_dir, socket) = TempSocketDir::new("tick-once");
+    fn poll_appearance_once_reads_appearance_from_launcher_and_updates_model(cx: &mut gpui::TestAppContext) {
+        let (_dir, socket) = TempSocketDir::new("poll-appearance");
         let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
         let expected = theme::Preferences {
             theme: theme::Theme::Light,
             wallpaper: theme::Wallpaper::Nightwatch,
@@ -738,7 +767,19 @@ mod tests {
         };
         let reply_prefs = serde_json::to_value(&expected).unwrap();
         let peer = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(err) if err.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(err) => panic!("expected launcher appearance connection: {err}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
             let mut line = String::new();
             BufReader::new(stream.try_clone().unwrap())
                 .read_line(&mut line)
@@ -759,7 +800,7 @@ mod tests {
         let model = test_model(LauncherClient::with_socket(socket), cx);
         let task_model = model.clone();
         let task = cx.spawn(async move |mut cx| {
-            tick_once(&task_model, &mut cx).await;
+            poll_appearance_once(&task_model, &mut cx).await;
         });
         cx.run_until_parked();
         drop(task);
