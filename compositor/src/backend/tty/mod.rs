@@ -246,6 +246,8 @@ impl Tty {
                     }
                     if std::mem::take(&mut monitor.flip_pending) {
                         state.frame_cancelled(monitor.output);
+                    } else {
+                        state.clear_output_pacing_phase(monitor.output);
                     }
                 }
                 if let Err(error) = self.session.borrow_mut().acknowledge_disable() {
@@ -264,6 +266,7 @@ impl Tty {
                 }
                 for monitor in &mut self.monitors {
                     monitor.needs_modeset = true;
+                    state.clear_output_pacing_phase(monitor.output);
                 }
                 self.scan(state);
                 state.queue_redraw_all();
@@ -372,7 +375,11 @@ impl Backend for Tty {
                 }
                 monitor.needs_modeset = false;
                 monitor.flip_pending = true;
-                Drawn::Flip
+                if framebuffer.is_some() {
+                    Drawn::Flip
+                } else {
+                    Drawn::CursorFlip
+                }
             }
             Err(error) => {
                 log::warning!("could not show a frame on {}: {error}", monitor.name);

@@ -252,10 +252,10 @@ fn commit_after_pointer_motion_coalesces_into_same_refresh() {
     let mut client = compositor.app();
     let presentation = client.bind(wp_presentation::NAME, 2).unwrap();
     let window = client
-        .open_toplevel("pointer-coalesce", "test.pointer-coalesce", (480, 320), 0xff20_4080)
+        .open_toplevel("pointer-coalesce", "test.pointer-coalesce", (64, 64), 0xff20_4080)
         .unwrap();
-    let buf_a = client.shm_buffer((480, 320), 0xff80_4020).unwrap();
-    let buf_b = client.shm_buffer((480, 320), 0xff20_8040).unwrap();
+    let buf_a = client.shm_buffer((64, 64), 0xff80_4020).unwrap();
+    let buf_b = client.shm_buffer((64, 64), 0xff20_8040).unwrap();
 
     let (_, last_vblank_ns, _, _, _) = commit_and_wait_presented(&mut client, presentation, &window, &buf_a);
     sleep_until_monotonic(last_vblank_ns + 2 * PERIOD_60HZ_NS + 2_000_000);
@@ -651,18 +651,15 @@ fn key_in_same_turn_as_due_draw_reaches_client_before_draw_finishes() {
         .open_toplevel("input-flush", "test.input_flush", (200, 120), 0xff20_4080)
         .unwrap();
     let buf = client.shm_buffer((200, 120), 0xff40_8020).unwrap();
-    let (_, last_vblank_ns, _, _, _) = commit_and_wait_presented(&mut client, presentation, &window, &buf);
+    commit_and_wait_presented(&mut client, presentation, &window, &buf);
     compositor.wait_until_still();
     let _ = client.take_keys().unwrap();
     client.events.clear();
 
-    let now_ns = monotonic_ns();
-    let next_blank = last_vblank_ns + (now_ns.saturating_sub(last_vblank_ns) / PERIOD_60HZ_NS + 1) * PERIOD_60HZ_NS;
-    sleep_until_monotonic(next_blank + PERIOD_60HZ_NS * 3 / 4);
-
     compositor.with(|_| timing_enable_capture_for_tests(Duration::ZERO));
     let sent_at = compositor.with(|state| {
         let output = state.outputs()[0].number;
+        state.frame_cancelled(output);
         state.resize_output(output, (OUTPUT_SIZE.0, OUTPUT_SIZE.1 + 1));
         let now = Instant::now();
         state.handle_key(30, true, 0);

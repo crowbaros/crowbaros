@@ -22,7 +22,10 @@ use rustix::time::{Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, 
 use crate::{
     State,
     cursor::PointerImage,
-    model::damage::DamageTracker,
+    model::{
+        damage::DamageTracker,
+        redraw::{monotonic_ns, output_period_ns},
+    },
     presentation::Shown,
     state::{Backend, Drawn},
     xcursor::CursorImage,
@@ -58,7 +61,7 @@ impl Vblank {
             TimerfdClockId::Monotonic,
             TimerfdFlags::CLOEXEC | TimerfdFlags::NONBLOCK,
         )?;
-        let period_ns = period_from_mhz(refresh_mhz);
+        let period_ns = output_period_ns(refresh_mhz);
         let arm_ns = monotonic_ns();
         arm_periodic(&timer, arm_ns, period_ns)?;
         state.watch(timer.as_fd(), SOURCE_VBLANK)?;
@@ -78,7 +81,7 @@ impl Vblank {
 
 impl Backend for Vblank {
     fn set_mode(&mut self, state: &mut State, output: u64, mode: (i32, i32, i32)) -> Result<(), String> {
-        let period_ns = period_from_mhz(mode.2);
+        let period_ns = output_period_ns(mode.2);
         let arm_ns = monotonic_ns();
         arm_periodic(&self.timer, arm_ns, period_ns).map_err(|err| err.to_string())?;
         self.arm_ns = arm_ns;
@@ -125,7 +128,7 @@ impl Backend for Vblank {
         }
         entry.cursor = wanted;
         entry.flip_pending_ns = Some(monotonic_ns());
-        Drawn::Flip
+        if scene_changed { Drawn::Flip } else { Drawn::CursorFlip }
     }
 
     fn ready(&mut self, state: &mut State, source: u64) {
@@ -166,11 +169,6 @@ impl Backend for Vblank {
     }
 }
 
-fn period_from_mhz(refresh_mhz: i32) -> u64 {
-    let mhz = u64::from(refresh_mhz.max(1_000) as u32);
-    (1_000_000_000_000u64 / mhz).max(1)
-}
-
 fn timespec_from_ns(ns: u64) -> Timespec {
     Timespec {
         tv_sec: (ns / 1_000_000_000) as _,
@@ -186,13 +184,6 @@ fn arm_periodic(timer: &OwnedFd, arm_ns: u64, period_ns: u64) -> io::Result<()> 
     };
     rustix::time::timerfd_settime(timer, TimerfdTimerFlags::ABSTIME, &spec)?;
     Ok(())
-}
-
-fn monotonic_ns() -> u64 {
-    let ts = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-    let secs = u64::try_from(ts.tv_sec).unwrap_or(0);
-    let nsec = u64::try_from(ts.tv_nsec).unwrap_or(0);
-    secs.saturating_mul(1_000_000_000).saturating_add(nsec)
 }
 
 fn cursor_matches(current: Option<&CursorShown>, wanted: Option<&CursorShown>) -> bool {

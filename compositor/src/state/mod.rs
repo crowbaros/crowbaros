@@ -32,9 +32,12 @@ mod seat;
 /// What became of one request to draw an output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drawn {
-    /// A frame is on its way to the display, and the backend will call
-    /// [`State::frame_shown`] when the display shows it.
+    /// A rendered frame is on its way to the display, and the backend will
+    /// call [`State::frame_shown`] when the display shows it.
     Flip,
+    /// Only the cursor plane updated and is on its way to the display, and the
+    /// backend will call [`State::frame_shown`] when the display shows it.
+    CursorFlip,
     /// A frame went to the display, and the backend will not hear when it is
     /// shown.
     Sent,
