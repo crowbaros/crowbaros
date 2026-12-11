@@ -113,9 +113,10 @@ fn decoded(frame: &[u8]) -> Result<ServerMessage> {
             why: ClosedWhy::FellBehind,
             threads,
         }) => Err(Error::new(ErrorKind::ConnectionAborted, FellBehind { threads })),
-        ServerMessage::Event(Event::Closed { .. }) => {
-            Err(Error::new(ErrorKind::ConnectionAborted, "Lever closed the connection"))
-        }
+        ServerMessage::Event(Event::Closed { why, .. }) => Err(Error::new(
+            ErrorKind::ConnectionAborted,
+            format!("Lever closed the connection ({})", plain(why.as_str())),
+        )),
         message => Ok(message),
     }
 }
@@ -178,7 +179,27 @@ impl Connection {
 
     fn write_request(&mut self, request: &ClientRequest) -> Result<()> {
         let frame = encode_frame(request);
-        self.stream.write_all(&frame)
+        self.stream.write_all(&frame).map_err(|error| self.why_closed(error))
+    }
+
+    /// Lever closed the connection while a request went out: the reason its
+    /// last frame gave, read from what it sent before it closed, or `error`
+    /// when it gave none.
+    fn why_closed(&mut self, error: Error) -> Error {
+        if !matches!(error.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) {
+            return error;
+        }
+        loop {
+            match self.take_decoded() {
+                Err(why) => return why,
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    if self.receive().is_err() {
+                        return error;
+                    }
+                }
+            }
+        }
     }
 
     fn receive(&mut self) -> Result<()> {
@@ -439,6 +460,29 @@ mod tests {
             let _ = theirs.read(&mut length);
         });
         (Connection::over(ours, quiet.as_raw_fd()), [quiet, kept])
+    }
+
+    #[test]
+    fn a_request_lever_closed_the_connection_before_gives_the_reason_its_last_frame_gave() {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let (quiet, _kept) = UnixStream::pair().unwrap();
+        let closed = br#"{"event":"closed","why":"fell-behind","threads":["t-1"]}"#;
+        theirs
+            .write_all(&[&(closed.len() as u32).to_be_bytes(), &closed[..]].concat())
+            .unwrap();
+        drop(theirs);
+        let mut lever = Connection::over(ours, quiet.as_raw_fd());
+        let error = lever
+            .send(&ClientRequest::Stop {
+                thread: "t-1".to_string(),
+                turn: Some(1),
+            })
+            .unwrap_err();
+        let behind = error.get_ref().and_then(|why| why.downcast_ref::<FellBehind>());
+        assert_eq!(
+            behind.map(|behind| behind.threads.clone()),
+            Some(vec!["t-1".to_string()])
+        );
     }
 
     #[test]

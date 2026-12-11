@@ -366,7 +366,20 @@ impl Peer {
         self.closing = false;
         self.queue(last);
         self.closing = true;
+        self.write_buf.shrink_to_fit();
+        self.reader = FrameDecoder::new(SURFACE_MAX_FRAME);
         self.on_writable()
+    }
+
+    /// Gives up on a parting peer that has not taken why it was closed, to
+    /// make room for a new connection. Lever drops it at its next turn.
+    pub fn give_way(&mut self) {
+        self.lost = true;
+    }
+
+    /// Whether a parting peer was given up on.
+    pub fn gave_way(&self) -> bool {
+        self.parting && self.lost
     }
 
     /// Drops what is queued for this peer from `kept` bytes on. `kept` is

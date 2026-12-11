@@ -422,6 +422,9 @@ fn watch(
         };
         let msg = match lever.next(now).inspect_err(|_| {
             let _ = answer.end();
+            if asking.is_some() {
+                eprintln!();
+            }
         })? {
             Happening::Server(msg) => *msg,
             Happening::Interrupt if stopping => return Ok(Some(Ended::Stopped)),

@@ -1283,8 +1283,10 @@ Lever's log says why. One event longer than that still reaches a peer that
 reads, and a peer that is still taking a long reply is given that much more
 room. Lever then drops every frame it has not begun to send the peer, sends
 the rest of the frame it is partway through, and ends with a [`closed`](#events) event
-that says why. It reads nothing more from the peer and sends it nothing else,
-and closes the connection once the peer has taken them. The record has what a
+that says why. It carries out what the peer sent whole, reads nothing more
+from it, sends it nothing else, and closes the connection once the peer has
+taken them. A peer that has not taken them when its socket is at its limit of
+connections is closed to make room for a new one. The record has what a
 closed peer missed: it connects again and reads it with `resume`.
 
 Every thread ID, turn number, act ID, and note ID on both sockets is Lever's

@@ -14,7 +14,7 @@ use super::thread::{
     RequestWire, ResumedWire, SendDocument, SendImage, SteerWire, SubagentEventWire, ThreadMoveWire, ThreadSummary,
     WaitWire,
 };
-use super::words::{ErrorCode, TurnOrigin};
+use super::words::{ClosedWhy, ErrorCode, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -454,17 +454,6 @@ pub struct WaitMessage {
     pub context: Option<DesktopContext>,
     pub origin: TurnOrigin,
     pub wait: String,
-}
-
-/// Why Lever closed a connection whose peer did nothing wrong.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ClosedWhy {
-    /// The peer let more events wait than Lever keeps for it.
-    FellBehind,
-    /// A reason this client does not know.
-    #[serde(other)]
-    Unknown,
 }
 
 /// Every Lever-to-client broadcast event frame (`{"event": ...}`).
