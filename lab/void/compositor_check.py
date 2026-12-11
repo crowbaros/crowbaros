@@ -197,7 +197,7 @@ def stop_desktop_services(ev):
                  and not vm.ssh("pidof crowbar-compositor crowbaros-shell", check=False).stdout.strip()),
     )
     if not stopped:
-        raise RuntimeError("Base's boot-time compositor or shell did not stop")
+        raise RuntimeError("Base's boot-time desktop services did not stop")
     ev.run("rm -rf /run/crowbar-trusted /run/crowbar-apps /run/crowbar-launch "
            "/run/crowbar-displays /run/crowbar-unlock /run/crowbar-ctrl-alt-del "
            f"/run/user/1000 /run/user/{SHELL_UID} /run/user/{PERSON_UID}")
