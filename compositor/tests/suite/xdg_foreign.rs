@@ -887,30 +887,40 @@ fn a_parent_that_is_not_mapped_is_no_parent() {
 /// when its own parent unmaps, lets go of that window when the import goes.
 #[test]
 fn a_parent_passed_up_from_an_imported_dialog_goes_with_the_import() {
-    let compositor = Compositor::start();
-    let mut app = compositor.app();
-    let editor = app
-        .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
-        .unwrap();
-    let (_, handle) = export(&mut app, &editor);
-    let mut portal = compositor.app();
-    let imported = import(&mut portal, &handle);
-    let picker = open_dialog(&mut portal, imported, "picker", (300, 200));
-    portal
-        .open_toplevel_then("confirm", "test.dialog", (150, 80), 0xff00_0080, set_parent(picker))
-        .unwrap();
+    for destroy in [false, true] {
+        let compositor = Compositor::start();
+        let mut app = compositor.app();
+        let editor = app
+            .open_toplevel("editor", "test.editor", (600, 400), 0xff80_0000)
+            .unwrap();
+        let (_, handle) = export(&mut app, &editor);
+        let mut portal = compositor.app();
+        let imported = import(&mut portal, &handle);
+        let picker = open_dialog(&mut portal, imported, "picker", (300, 200));
+        portal
+            .open_toplevel_then("confirm", "test.dialog", (150, 80), 0xff00_0080, set_parent(picker))
+            .unwrap();
 
-    portal.show(picker.surface, None).unwrap();
-    portal.roundtrip().unwrap();
-    assert!(has_parent(&compositor, "confirm"));
+        if destroy {
+            portal.request(picker.toplevel, xdg_toplevel::Request::Destroy).unwrap();
+            portal
+                .request(picker.xdg_surface, xdg_surface::Request::Destroy)
+                .unwrap();
+            portal.request(picker.surface, wl_surface::Request::Destroy).unwrap();
+        } else {
+            portal.show(picker.surface, None).unwrap();
+        }
+        portal.roundtrip().unwrap();
+        assert!(has_parent(&compositor, "confirm"), "destroy: {destroy}");
 
-    portal.request(imported, zxdg_imported_v2::Request::Destroy).unwrap();
-    assert!(served(&mut portal));
-    assert!(
-        !has_parent(&compositor, "confirm"),
-        "the other client's window stayed the parent with no import holding it"
-    );
-    assert_eq!(compositor.with(|state| state.foreign_counts()), (1, 0, 0));
+        portal.request(imported, zxdg_imported_v2::Request::Destroy).unwrap();
+        assert!(served(&mut portal));
+        assert!(
+            !has_parent(&compositor, "confirm"),
+            "the other client's window stayed the parent with no import holding it (destroy: {destroy})"
+        );
+        assert_eq!(compositor.with(|state| state.foreign_counts()), (1, 0, 0));
+    }
 }
 
 /// A picker moved to another workspace takes the window it belongs to
