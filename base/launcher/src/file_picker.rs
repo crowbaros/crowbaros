@@ -355,32 +355,48 @@ fn pick_files_in_new_process_within(
     let mut child = command
         .spawn()
         .map_err(|e| format!("Could not start the file picker: {e}"))?;
-    let stdout = child.stdout.take().map(|out| read_bounded(out, MAX_REPLY_BYTES as u64));
-    let stderr = child.stderr.take().map(|err| read_bounded(err, MAX_ERROR_BYTES));
+    let answer = child.stdout.take().map(|out| read_bounded(out, MAX_REPLY_BYTES as u64));
+    let error = child.stderr.take().map(|err| read_prefix(err, MAX_ERROR_BYTES));
     let ends_at = Instant::now() + deadline;
+    let mut read_answer = None;
     let status = loop {
+        if read_answer.is_none()
+            && let Some(Ok(read)) = answer.as_ref().map(mpsc::Receiver::try_recv)
+        {
+            if read.is_none() {
+                end(&mut child);
+                return Err(TOO_LONG.into());
+            }
+            read_answer = read;
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < ends_at => std::thread::sleep(Duration::from_millis(50)),
             Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("File picker timed out".into());
+                end(&mut child);
+                return Err(TIMED_OUT.into());
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                end(&mut child);
                 return Err(format!("Could not wait for the file picker: {e}"));
             }
         }
     };
-    let collect =
-        |reader: Option<std::thread::JoinHandle<Option<Vec<u8>>>>| reader.and_then(|r| r.join().ok().flatten());
-    let stdout = collect(stdout).ok_or("The file picker's answer was too long")?;
-    let stderr = collect(stderr).unwrap_or_default();
+    let left = || ends_at.saturating_duration_since(Instant::now());
+    let answer = match (read_answer, answer) {
+        (Some(bytes), _) => bytes,
+        (None, Some(answer)) => answer
+            .recv_timeout(left())
+            .map_err(|_| TIMED_OUT.to_string())?
+            .ok_or(TOO_LONG)?,
+        (None, None) => Vec::new(),
+    };
     if !status.success() {
-        let stderr = String::from_utf8_lossy(&stderr);
-        let error = stderr.trim();
+        let error = error
+            .and_then(|error| error.recv_timeout(left()).ok())
+            .unwrap_or_default();
+        let error = String::from_utf8_lossy(&error);
+        let error = error.trim();
         let error = error.strip_prefix("crowbar-launcher: ").unwrap_or(error);
         return Err(if error.is_empty() {
             "The file picker ended without an answer".into()
@@ -388,17 +404,40 @@ fn pick_files_in_new_process_within(
             error.to_string()
         });
     }
-    serde_json::from_slice(&stdout).map_err(|e| format!("Could not read the file picker's answer: {e}"))
+    serde_json::from_slice(&answer).map_err(|e| format!("Could not read the file picker's answer: {e}"))
 }
 
-/// Reads at most `limit` bytes from `from` on a thread of its own, or None
-/// when there are more, and then stops reading.
-fn read_bounded(from: impl Read + Send + 'static, limit: u64) -> std::thread::JoinHandle<Option<Vec<u8>>> {
+const TIMED_OUT: &str = "File picker timed out";
+const TOO_LONG: &str = "The file picker's answer was too long";
+
+fn end(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Reads at most `limit` bytes from `from` on a thread of its own, and sends
+/// them, or None when there are more, and then stops reading.
+fn read_bounded(from: impl Read + Send + 'static, limit: u64) -> mpsc::Receiver<Option<Vec<u8>>> {
+    let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        from.take(limit + 1).read_to_end(&mut bytes).ok()?;
-        (bytes.len() as u64 <= limit).then_some(bytes)
-    })
+        let read = from.take(limit + 1).read_to_end(&mut bytes).ok();
+        let _ = tx.send(read.and_then(|_| (bytes.len() as u64 <= limit).then_some(bytes)));
+    });
+    rx
+}
+
+/// Reads all of `from` on a thread of its own, and sends its first `limit`
+/// bytes.
+fn read_prefix(mut from: impl Read + Send + 'static, limit: u64) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = (&mut from).take(limit).read_to_end(&mut bytes);
+        let _ = io::copy(&mut from, &mut io::sink());
+        let _ = tx.send(bytes);
+    });
+    rx
 }
 
 /// `crowbar-launcher pick-files ADDRESS single|multiple`: asks the portal on
@@ -511,6 +550,42 @@ mod tests {
             pick_files_in_new_process_within(&picker, "unix:path=/x", true, Duration::from_secs(10)).unwrap_err(),
             "The file picker's answer was too long"
         );
+    }
+
+    #[test]
+    fn a_picker_whose_output_outlives_it_is_not_waited_for_past_its_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let picker = stub_picker(dir.path(), "sleep 30 &");
+        let started = Instant::now();
+        assert_eq!(
+            pick_files_in_new_process_within(&picker, "unix:path=/x", true, Duration::from_millis(300)).unwrap_err(),
+            "File picker timed out"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_picker_that_says_too_much_and_waits_is_ended_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let picker = stub_picker(dir.path(), "trap '' PIPE; head -c 70000 /dev/zero; exec sleep 30");
+        let started = Instant::now();
+        assert_eq!(
+            pick_files_in_new_process_within(&picker, "unix:path=/x", true, Duration::from_secs(20)).unwrap_err(),
+            "The file picker's answer was too long"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_long_error_keeps_its_beginning() {
+        let dir = tempfile::tempdir().unwrap();
+        let picker = stub_picker(
+            dir.path(),
+            "echo 'crowbar-launcher: Could not open file picker' >&2; head -c 10000 /dev/zero | tr '\\0' x >&2; exit 1",
+        );
+        let error = pick_files_in_new_process(&picker, "unix:path=/x", true).unwrap_err();
+        assert!(error.starts_with("Could not open file picker\nxxx"), "{error}");
+        assert!(error.len() < 4200, "{}", error.len());
     }
 
     #[test]

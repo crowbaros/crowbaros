@@ -160,6 +160,8 @@ fn pick_files_is_answered_by_a_portal_that_refuses_the_launcher_itself() {
 
     let output = Command::new(env!("CARGO_BIN_EXE_crowbar-launcher"))
         .args(["pick-files", &bus.address(), "multiple"])
+        .env_clear()
+        .current_dir("/")
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
