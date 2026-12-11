@@ -71,8 +71,8 @@ use shares::{initial_visual_share_row, visual_share_scroll_child_index};
 use turn::{TurnView, act_outcomes, title_adds_to_path};
 #[cfg(test)]
 use turn::{
-    acts_folded, can_offer_send_again, context_label, offers_send_again, turn_context_label, turn_contexts,
-    turn_header_context_label, work_shown,
+    acts_folded, can_offer_send_again, context_label, offers_send_again, settled_status, turn_context_label,
+    turn_contexts, turn_header_context_label, work_shown,
 };
 
 impl Render for AgentSurface {

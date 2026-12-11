@@ -261,6 +261,23 @@ pub(crate) fn subagents_line(stands: &[SubagentStands]) -> Vec<(String, Subagent
     .collect()
 }
 
+/// What a turn that has ended says on its status line: how it ended, how
+/// long it took, and how many acts it took.
+pub(crate) fn settled_status(state: &agent::TurnState, elapsed: Option<&str>, acts: Option<&str>) -> String {
+    let (ended, bare) = match state {
+        agent::TurnState::Stopped => ("Stopped after", "Stopped"),
+        agent::TurnState::Failed(_) => ("Failed after", "Failed"),
+        _ if acts.is_some() => ("Worked for", "Worked"),
+        _ => ("Answered in", "Answered"),
+    };
+    match (elapsed, acts) {
+        (Some(elapsed), Some(acts)) => format!("{ended} {elapsed}  ·  {acts}"),
+        (Some(elapsed), None) => format!("{ended} {elapsed}"),
+        (None, Some(acts)) => acts.to_string(),
+        (None, None) => bare.to_string(),
+    }
+}
+
 fn turn_status(label: String, color: u32) -> Div {
     div()
         .flex()
@@ -963,16 +980,7 @@ impl AgentSurface {
                 .gap_x(px(12.))
                 .gap_y(px(4.));
             if let Some(acts) = &acts {
-                let label = match (&turn.state, &elapsed) {
-                    (agent::TurnState::Stopped, Some(elapsed)) => {
-                        format!("Stopped after {elapsed}  ·  {acts}")
-                    }
-                    (agent::TurnState::Failed(_), Some(elapsed)) => {
-                        format!("Failed after {elapsed}  ·  {acts}")
-                    }
-                    (_, Some(elapsed)) => format!("Worked for {elapsed}  ·  {acts}"),
-                    (_, None) => acts.clone(),
-                };
+                let label = settled_status(&turn.state, elapsed.as_deref(), Some(acts));
                 header = header.child(div().flex_none().child(self.toggle(
                     label,
                     controller.opened_turns.contains(&turn.turn),
@@ -993,12 +1001,7 @@ impl AgentSurface {
                         .py(px(2.))
                         .text_size(px(style::SMALL))
                         .text_color(rgb(p.muted))
-                        .child(match (&turn.state, &elapsed) {
-                            (agent::TurnState::Stopped, Some(elapsed)) => format!("Stopped after {elapsed}"),
-                            (agent::TurnState::Stopped, None) => "Stopped".to_string(),
-                            (_, Some(elapsed)) => format!("Answered in {elapsed}"),
-                            (_, None) => "Answered".to_string(),
-                        }),
+                        .child(settled_status(&turn.state, elapsed.as_deref(), None)),
                 );
             }
             if let Some(ct) = context_toggle {

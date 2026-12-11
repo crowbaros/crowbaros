@@ -14,20 +14,20 @@ fn bubble_fill(p: Palette) -> u32 {
 
 /// Which of a sent message's pictures belong to each of its quotes, in the
 /// quotes' order, and where the pictures sent on their own begin. A picture
-/// carries the name of the place it was quoted from, and a message's
-/// pictures come in its quotes' order, so each quote takes the pictures at
-/// the front that bear its name; of quotes from one place in a row, each
-/// that quotes no words keeps at least one.
+/// carries the name of the place it was quoted from, or that place's window
+/// title alone, and a message's pictures come in its quotes' order, so each
+/// quote takes the pictures at the front that bear its name; of quotes from
+/// one place in a row, each that quotes no words keeps at least one.
 pub(crate) fn quote_pictures(
     blocks: &[BubbleBlock],
     labels: &[Option<String>],
 ) -> (Vec<std::ops::Range<usize>>, usize) {
+    let alike = |a: &str, b: &str| a == b || (a.len().min(b.len()) >= 4 && (a.starts_with(b) || b.starts_with(a)));
     let named = |label: &str, picture: &Option<String>| {
-        let (label, picture) = (
-            label.trim_end_matches('…'),
-            picture.as_deref().unwrap_or_default().trim_end_matches('…'),
-        );
-        !picture.is_empty() && (label.starts_with(picture) || picture.starts_with(label))
+        let label = label.trim_end_matches('…');
+        let picture = picture.as_deref().unwrap_or_default().trim().trim_end_matches('…');
+        !picture.is_empty()
+            && (alike(label, picture) || label.split_once(" · ").is_some_and(|(_, title)| alike(title, picture)))
     };
     let sources: Vec<(&str, bool)> = blocks
         .iter()

@@ -1568,6 +1568,11 @@ fn a_sent_quotes_pictures_are_the_ones_that_bear_its_places_name() {
     );
     assert_eq!(quote_pictures(&mixed, &named(&["", ""])), (vec![0..0, 0..0], 0));
     assert_eq!(
+        quote_pictures(&two, &named(&["images - Chromium", "images"])),
+        (vec![0..1, 1..2], 2)
+    );
+    assert_eq!(quote_pictures(&two, &named(&["im", "Chromium"])), (vec![0..0, 0..0], 0));
+    assert_eq!(
         quote_pictures(&parse_bubble_blocks("just words"), &named(&["a.png"])),
         (Vec::new(), 0)
     );
@@ -1645,4 +1650,28 @@ fn the_words_beside_a_link_name_its_host_and_say_when_there_is_more() {
     assert_eq!(link_place("https://example.org"), "example.org");
     assert_eq!(link_place("https://example.org?q=1"), "example.org/…");
     assert_eq!(link_place("mailto:ana@example.org"), "mailto:ana@example.org");
+}
+
+#[test]
+fn a_turn_that_has_ended_says_how_it_ended_on_its_status_line() {
+    use super::settled_status;
+
+    let failed = TurnState::Failed("The Model stopped answering.".into());
+    assert_eq!(
+        settled_status(&failed, Some("30s"), Some("1 act")),
+        "Failed after 30s  ·  1 act"
+    );
+    assert_eq!(settled_status(&failed, Some("30s"), None), "Failed after 30s");
+    assert_eq!(settled_status(&failed, None, None), "Failed");
+    assert_eq!(
+        settled_status(&TurnState::Done, Some("23s"), Some("3 acts")),
+        "Worked for 23s  ·  3 acts"
+    );
+    assert_eq!(settled_status(&TurnState::Done, Some("19s"), None), "Answered in 19s");
+    assert_eq!(settled_status(&TurnState::Done, None, Some("3 acts")), "3 acts");
+    assert_eq!(
+        settled_status(&TurnState::Stopped, Some("1h 01m"), Some("14 acts")),
+        "Stopped after 1h 01m  ·  14 acts"
+    );
+    assert_eq!(settled_status(&TurnState::Stopped, None, None), "Stopped");
 }
