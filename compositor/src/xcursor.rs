@@ -36,6 +36,7 @@ const MAX_DEPTH: usize = 8;
 
 const MAGIC: &[u8; 4] = b"Xcur";
 const IMAGE_TYPE: u32 = 0xfffd_0002;
+const SCALE_ONE: u32 = 120;
 
 /// A cursor's image, and the point of it that is the pointer's position.
 #[derive(Debug, PartialEq)]
@@ -46,7 +47,12 @@ pub(crate) struct CursorImage {
 
 /// The image of the nominal size nearest `size` in an XCursor file, or None
 /// if the file is not one.
+#[cfg(test)]
 pub(crate) fn parse(bytes: &[u8], size: u32) -> Option<CursorImage> {
+    parse_entry(bytes, size).map(|(_, cursor)| cursor)
+}
+
+fn parse_entry(bytes: &[u8], size: u32) -> Option<(u32, CursorImage)> {
     let word = |at: usize| -> Option<u32> {
         let bytes = bytes.get(at..at.checked_add(4)?)?;
         Some(u32::from_le_bytes(bytes.try_into().ok()?))
@@ -61,7 +67,7 @@ pub(crate) fn parse(bytes: &[u8], size: u32) -> Option<CursorImage> {
         let at = header.checked_add(index.checked_mul(12)?)?;
         Some((word(at)?, word(at + 4)?, word(at + 8)? as usize))
     });
-    let (_, _, position) = entries
+    let (_, nominal, position) = entries
         .filter(|(kind, _, _)| *kind == IMAGE_TYPE)
         .min_by_key(|(_, nominal, _)| nominal.abs_diff(size))?;
     // Image chunk header fields: size, type, nominal size, version, w, h, hotspot, delay.
@@ -83,14 +89,74 @@ pub(crate) fn parse(bytes: &[u8], size: u32) -> Option<CursorImage> {
         .iter()
         .map(|pixel| u32::from_le_bytes(*pixel))
         .collect();
-    Some(CursorImage {
-        image: Image {
-            width: width as i32,
-            height: height as i32,
-            pixels,
+    let nominal = if nominal == 0 { width.max(height) } else { nominal };
+    Some((
+        nominal,
+        CursorImage {
+            image: Image {
+                width: width as i32,
+                height: height as i32,
+                pixels,
+            },
+            hotspot: (hotspot.0.min(width - 1) as i32, hotspot.1.min(height - 1) as i32),
         },
-        hotspot: (hotspot.0.min(width - 1) as i32, hotspot.1.min(height - 1) as i32),
-    })
+    ))
+}
+
+pub(crate) fn scale_size(size: u32, scale_120: u32) -> u32 {
+    let scaled = (u64::from(size) * u64::from(scale_120.max(1)) + 60) / 120;
+    scaled.clamp(1, u64::from(MAX_SIDE)) as u32
+}
+
+fn fallback_square(scale_120: u32) -> CursorImage {
+    let side = scale_size(POINTER_SIZE as u32, scale_120) as i32;
+    CursorImage {
+        image: Image {
+            width: side,
+            height: side,
+            pixels: vec![POINTER_COLOUR; (side * side) as usize],
+        },
+        hotspot: (0, 0),
+    }
+}
+
+fn scale_cursor(cursor: &CursorImage, target_size: u32, source_size: u32) -> CursorImage {
+    let source = u64::from(source_size.max(1));
+    let target = u64::from(target_size.max(1));
+    let scale_dim = |value: i32| -> i32 {
+        let scaled = (u64::from(value.max(1) as u32) * target + source / 2) / source;
+        scaled.clamp(1, u64::from(MAX_SIDE)) as i32
+    };
+    let width = scale_dim(cursor.image.width);
+    let height = scale_dim(cursor.image.height);
+    if width == cursor.image.width && height == cursor.image.height {
+        return CursorImage {
+            image: cursor.image.clone(),
+            hotspot: cursor.hotspot,
+        };
+    }
+    let mut image = Image::new(width, height);
+    for y in 0..height {
+        let from_y = (i64::from(y) * i64::from(cursor.image.height) / i64::from(height)) as i32;
+        for x in 0..width {
+            let from_x = (i64::from(x) * i64::from(cursor.image.width) / i64::from(width)) as i32;
+            image.pixels[(y * width + x) as usize] =
+                cursor.image.pixels[(from_y * cursor.image.width + from_x) as usize];
+        }
+    }
+    let scale_hotspot = |value: i32, from: i32, to: i32| -> i32 {
+        let from = u64::from(from.max(1) as u32);
+        let to = u64::from(to.max(1) as u32);
+        let scaled = (u64::from(value.max(0) as u32) * to + from / 2) / from;
+        scaled.min(to - 1) as i32
+    };
+    CursorImage {
+        image,
+        hotspot: (
+            scale_hotspot(cursor.hotspot.0, cursor.image.width, width),
+            scale_hotspot(cursor.hotspot.1, cursor.image.height, height),
+        ),
+    }
 }
 
 /// The names a theme may give a shape, the CSS name first. The shapes are
@@ -150,27 +216,20 @@ pub(crate) struct CursorTheme {
     path: Vec<PathBuf>,
     name: String,
     size: u32,
-    /// Each shape's image, once looked for: None if the theme has none.
-    loaded: HashMap<u32, Option<Rc<CursorImage>>>,
-    /// The compositor's own pointer where there is no theme.
-    square: Rc<CursorImage>,
+    loaded: HashMap<(u32, u32), Option<Rc<CursorImage>>>,
+    squares: HashMap<u32, Rc<CursorImage>>,
 }
 
 impl CursorTheme {
     pub(crate) fn new(path: Vec<PathBuf>, name: &str, size: u32) -> CursorTheme {
+        let mut squares = HashMap::new();
+        squares.insert(SCALE_ONE, Rc::new(fallback_square(SCALE_ONE)));
         CursorTheme {
             path,
             name: name.to_owned(),
             size: size.clamp(8, 256),
             loaded: HashMap::new(),
-            square: Rc::new(CursorImage {
-                image: Image {
-                    width: POINTER_SIZE,
-                    height: POINTER_SIZE,
-                    pixels: vec![POINTER_COLOUR; (POINTER_SIZE * POINTER_SIZE) as usize],
-                },
-                hotspot: (0, 0),
-            }),
+            squares,
         }
     }
 
@@ -206,57 +265,106 @@ impl CursorTheme {
     /// arrow's. None if the theme has neither.
     #[cfg(test)]
     pub(crate) fn shape(&mut self, shape: u32) -> Option<Rc<CursorImage>> {
-        self.load(shape);
-        self.image(shape)
+        self.shape_at_scale(shape, SCALE_ONE)
     }
 
-    /// A shape's image as loaded, or else the arrow's, without reading a
-    /// file: for drawing, once [`CursorTheme::load`] has read it.
+    /// A shape's image at an output scale in 120ths.
+    #[cfg(test)]
+    pub(crate) fn shape_at_scale(&mut self, shape: u32, scale_120: u32) -> Option<Rc<CursorImage>> {
+        self.load_at_scale(shape, scale_120);
+        self.image_at_scale(shape, scale_120)
+    }
+
+    /// A shape's image as loaded at scale 1, or else the arrow's, without
+    /// reading a file: for drawing, once [`CursorTheme::load_at_scale`] has
+    /// read it.
     pub(crate) fn image(&self, shape: u32) -> Option<Rc<CursorImage>> {
-        let loaded = |shape| self.loaded.get(&shape).cloned().flatten();
+        self.image_at_scale(shape, SCALE_ONE)
+    }
+
+    /// A shape's image as loaded at `scale_120`, or else the arrow's, without
+    /// reading a file.
+    pub(crate) fn image_at_scale(&self, shape: u32, scale_120: u32) -> Option<Rc<CursorImage>> {
+        let loaded = |shape| self.loaded.get(&(shape, scale_120)).cloned().flatten();
         loaded(shape).or_else(|| loaded(DEFAULT_SHAPE))
     }
 
-    /// A shape's image, or the white square where the theme has neither it
-    /// nor the arrow.
-    pub(crate) fn image_or_square(&self, shape: u32) -> Rc<CursorImage> {
-        self.image(shape).unwrap_or_else(|| self.square.clone())
+    /// A shape's image at `scale_120`, or the scaled white square where the
+    /// theme has neither it nor the arrow.
+    pub(crate) fn image_or_square_at_scale(&self, shape: u32, scale_120: u32) -> Rc<CursorImage> {
+        self.image_at_scale(shape, scale_120)
+            .unwrap_or_else(|| self.square_at_scale(scale_120))
     }
 
-    /// Reads a shape's image, and the arrow's, if they have not been.
-    pub(crate) fn load(&mut self, shape: u32) {
-        self.read_shape(DEFAULT_SHAPE);
-        self.read_shape(shape);
+    fn square_at_scale(&self, scale_120: u32) -> Rc<CursorImage> {
+        self.squares
+            .get(&scale_120)
+            .cloned()
+            .unwrap_or_else(|| Rc::new(fallback_square(scale_120)))
     }
 
-    fn read_shape(&mut self, shape: u32) -> Option<Rc<CursorImage>> {
-        if let Some(loaded) = self.loaded.get(&shape) {
+    fn ensure_square(&mut self, scale_120: u32) {
+        self.squares
+            .entry(scale_120)
+            .or_insert_with(|| Rc::new(fallback_square(scale_120)));
+    }
+
+    /// Reads a shape's image, and the arrow's, at `scale_120` if they have
+    /// not been.
+    pub(crate) fn load_at_scale(&mut self, shape: u32, scale_120: u32) {
+        self.ensure_square(scale_120);
+        self.read_shape(DEFAULT_SHAPE, scale_120);
+        self.read_shape(shape, scale_120);
+    }
+
+    /// Reads the arrow and every previously requested shape at `scale_120` if
+    /// they have not been.
+    pub(crate) fn load_scale(&mut self, scale_120: u32) {
+        self.ensure_square(scale_120);
+        let mut shapes: Vec<u32> = self.loaded.keys().map(|(shape, _)| *shape).collect();
+        shapes.push(DEFAULT_SHAPE);
+        shapes.sort_unstable();
+        shapes.dedup();
+        for shape in shapes {
+            self.read_shape(shape, scale_120);
+        }
+    }
+
+    fn read_shape(&mut self, shape: u32, scale_120: u32) -> Option<Rc<CursorImage>> {
+        if let Some(loaded) = self.loaded.get(&(shape, scale_120)) {
             return loaded.clone();
         }
+        let target = scale_size(self.size, scale_120);
         let found = names_of(shape)
             .iter()
-            .find_map(|name| self.find(&self.name, name, &mut Vec::new()))
-            .map(Rc::new);
-        self.loaded.insert(shape, found.clone());
+            .find_map(|name| self.find(&self.name, name, target, &mut Vec::new()))
+            .map(|(nominal, image)| {
+                if nominal != target {
+                    Rc::new(scale_cursor(&image, target, nominal))
+                } else {
+                    Rc::new(image)
+                }
+            });
+        self.loaded.insert((shape, scale_120), found.clone());
         found
     }
 
     /// A cursor in a theme or a theme it inherits.
-    fn find(&self, theme: &str, cursor: &str, seen: &mut Vec<String>) -> Option<CursorImage> {
+    fn find(&self, theme: &str, cursor: &str, size: u32, seen: &mut Vec<String>) -> Option<(u32, CursorImage)> {
         if seen.len() >= MAX_DEPTH || seen.iter().any(|seen| seen == theme) || !plain(theme) || !plain(cursor) {
             return None;
         }
         seen.push(theme.to_owned());
         for dir in &self.path {
             if let Some(image) =
-                read(&dir.join(theme).join("cursors").join(cursor)).and_then(|bytes| parse(&bytes, self.size))
+                read(&dir.join(theme).join("cursors").join(cursor)).and_then(|bytes| parse_entry(&bytes, size))
             {
                 return Some(image);
             }
         }
         self.inherits(theme)
             .into_iter()
-            .find_map(|parent| self.find(&parent, cursor, seen))
+            .find_map(|parent| self.find(&parent, cursor, size, seen))
     }
 
     /// The themes a theme inherits, as the first `index.theme` found says.
@@ -425,5 +533,107 @@ mod tests {
         assert!(CursorTheme::new(vec![dir.clone()], "A", 24).shape(1).is_none());
         assert!(CursorTheme::new(vec![dir.clone()], "../etc", 24).shape(1).is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_shape_at_a_scale_uses_the_themes_matching_size_when_available() {
+        let dir = theme_dir("scaled-match");
+        put(
+            &dir,
+            "Scaled",
+            "default",
+            &file_for_tests(&[(16, 0xff11_1111), (24, 0xff22_2222), (32, 0xff33_3333)]),
+        );
+        let mut theme = CursorTheme::new(vec![dir.clone()], "Scaled", 16);
+
+        let one = theme.shape_at_scale(DEFAULT_SHAPE, SCALE_ONE).unwrap();
+        assert_eq!((one.image.width, one.image.height), (16, 16));
+        assert_eq!(one.image.pixels[0], 0xff11_1111);
+        assert_eq!(one.hotspot, (8, 8));
+
+        let one_and_half = theme.shape_at_scale(DEFAULT_SHAPE, 180).unwrap();
+        assert_eq!((one_and_half.image.width, one_and_half.image.height), (24, 24));
+        assert_eq!(one_and_half.image.pixels[0], 0xff22_2222);
+        assert_eq!(one_and_half.hotspot, (12, 12));
+        assert!(Rc::ptr_eq(
+            &one_and_half,
+            &theme.image_at_scale(DEFAULT_SHAPE, 180).unwrap()
+        ));
+
+        let two = theme.shape_at_scale(DEFAULT_SHAPE, 240).unwrap();
+        assert_eq!((two.image.width, two.image.height), (32, 32));
+        assert_eq!(two.image.pixels[0], 0xff33_3333);
+        assert_eq!(two.hotspot, (16, 16));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_shape_at_a_scale_scales_the_nearest_image_and_hotspot_when_that_size_is_missing() {
+        let dir = theme_dir("scaled-fallback");
+        put(&dir, "Single", "default", &file_for_tests(&[(16, 0xff11_2233)]));
+        put(
+            &dir,
+            "Multi",
+            "default",
+            &file_for_tests(&[(24, 0xff11_1111), (32, 0xff22_2222), (48, 0xff33_3333)]),
+        );
+
+        let mut single = CursorTheme::new(vec![dir.clone()], "Single", 16);
+        let one_and_half = single.shape_at_scale(DEFAULT_SHAPE, 180).unwrap();
+        assert_eq!((one_and_half.image.width, one_and_half.image.height), (24, 24));
+        assert_eq!(one_and_half.image.pixels[0], 0xff11_2233);
+        assert_eq!(one_and_half.hotspot, (12, 12));
+        let quarter = single.shape_at_scale(DEFAULT_SHAPE, 150).unwrap();
+        assert_eq!((quarter.image.width, quarter.image.height), (20, 20));
+        assert_eq!(quarter.hotspot, (10, 10));
+
+        let mut multi = CursorTheme::new(vec![dir.clone()], "Multi", 24);
+        let scaled = multi.shape_at_scale(DEFAULT_SHAPE, 180).unwrap();
+        assert_eq!((scaled.image.width, scaled.image.height), (36, 36));
+        assert_eq!(scaled.image.pixels[0], 0xff22_2222);
+        assert_eq!(scaled.hotspot, (18, 18));
+
+        let uneven = CursorImage {
+            image: Image {
+                width: 24,
+                height: 24,
+                pixels: vec![0xff44_5566; 24 * 24],
+            },
+            hotspot: (3, 1),
+        };
+        let uneven_scaled = scale_cursor(&uneven, 36, 24);
+        assert_eq!((uneven_scaled.image.width, uneven_scaled.image.height), (36, 36));
+        assert_eq!(uneven_scaled.hotspot, (5, 2));
+
+        put(&dir, "Only32", "default", &file_for_tests(&[(32, 0xff55_6677)]));
+        let mut only_32 = CursorTheme::new(vec![dir.clone()], "Only32", 24);
+        let at_one = only_32.shape_at_scale(DEFAULT_SHAPE, SCALE_ONE).unwrap();
+        let at_quarter = only_32.shape_at_scale(DEFAULT_SHAPE, 150).unwrap();
+        let at_half = only_32.shape_at_scale(DEFAULT_SHAPE, 180).unwrap();
+        assert_eq!((at_one.image.width, at_one.image.height), (24, 24));
+        assert_eq!(at_one.hotspot, (12, 12));
+        assert_eq!((at_quarter.image.width, at_quarter.image.height), (30, 30));
+        assert_eq!(at_quarter.hotspot, (15, 15));
+        assert_eq!((at_half.image.width, at_half.image.height), (36, 36));
+        assert_eq!(at_half.hotspot, (18, 18));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fallback_square_scales_with_output_scale_and_stays_cached() {
+        let mut theme = CursorTheme::none();
+        theme.load_scale(180);
+        let one = theme.image_or_square_at_scale(DEFAULT_SHAPE, SCALE_ONE);
+        assert_eq!((one.image.width, one.image.height), (POINTER_SIZE, POINTER_SIZE));
+        assert_eq!(one.hotspot, (0, 0));
+
+        let one_and_half = theme.image_or_square_at_scale(DEFAULT_SHAPE, 180);
+        assert_eq!((one_and_half.image.width, one_and_half.image.height), (18, 18));
+        assert_eq!(one_and_half.image.pixels[0], POINTER_COLOUR);
+        assert_eq!(one_and_half.hotspot, (0, 0));
+        assert!(Rc::ptr_eq(
+            &one_and_half,
+            &theme.image_or_square_at_scale(DEFAULT_SHAPE, 180)
+        ));
     }
 }

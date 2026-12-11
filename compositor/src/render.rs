@@ -48,15 +48,16 @@ impl Renderer {
                 .is_some_and(|surface| matches!(surface.current.content, Some(Content::Copied(..))))
         });
         for element in &scene.elements {
-            let Element::Cursor { shape, .. } = element else {
+            let Element::Cursor { shape, scale_120, .. } = element else {
                 continue;
             };
-            let Some(image) = state.cursor_image(*shape) else {
+            let Some(image) = state.cursor_image_at_scale(*shape, *scale_120) else {
                 continue;
             };
+            let key = (*shape, *scale_120);
             if self
                 .cursors
-                .get(shape)
+                .get(&key)
                 .is_some_and(|(uploaded, _)| Rc::ptr_eq(uploaded, &image))
             {
                 continue;
@@ -66,7 +67,7 @@ impl Renderer {
                 .upload(image.image.width, image.image.height, &image.image.pixels)
             {
                 Ok(texture) => {
-                    self.cursors.insert(*shape, (image, texture));
+                    self.cursors.insert(key, (image, texture));
                 }
                 Err(error) => crate::log::warning!("could not upload a cursor: {error}"),
             }
@@ -209,8 +210,10 @@ impl Renderer {
                         let inside = rect.intersection(clip);
                         frame.clear((inside.x, inside.y, inside.width, inside.height), *colour);
                     }
-                    Element::Cursor { shape, rect } => {
-                        let Some((_, texture)) = self.cursors.get(shape).filter(|_| rect.overlaps(clip)) else {
+                    Element::Cursor { shape, scale_120, rect } => {
+                        let Some((_, texture)) =
+                            self.cursors.get(&(*shape, *scale_120)).filter(|_| rect.overlaps(clip))
+                        else {
                             continue;
                         };
                         frame.draw(

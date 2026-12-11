@@ -275,6 +275,7 @@ impl State {
                 f64::from(scale_120) / 120.0
             ));
         }
+        self.load_cursors_for_scale(scale_120);
         self.reshape_output(number, |output| {
             output.scale_120 = scale_120;
             output.scale = scale_120.div_ceil(SCALE_ONE) as i32;

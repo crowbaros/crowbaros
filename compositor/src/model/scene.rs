@@ -18,9 +18,9 @@ pub enum Element {
     Surface { surface: SurfaceId, rect: Rect },
     /// A rectangle of one opaque colour: part of a frame.
     Solid { rect: Rect, colour: u32 },
-    /// The cursor theme's image of a shape, drawn into `rect` (see
-    /// `xcursor.rs`).
-    Cursor { shape: u32, rect: Rect },
+    /// The cursor theme's image of a shape at `scale_120`, drawn into `rect`
+    /// (see `xcursor.rs`).
+    Cursor { shape: u32, scale_120: u32, rect: Rect },
     /// The compositor-drawn Agent's pointer sprite, tinted with `accent`.
     AgentPointer { rect: Rect, accent: u32 },
     /// A semi-transparent premultiplied backdrop scrim (for trusted asks).
