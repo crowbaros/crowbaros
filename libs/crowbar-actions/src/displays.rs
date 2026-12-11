@@ -51,6 +51,23 @@ impl OutputDraft {
             && self.scale == output.scale
     }
 
+    /// This draft's changes from `before`, made again on `now`: each of the
+    /// mode, the place, and the scale this draft changed is taken from it,
+    /// and the rest from `now`.
+    pub fn carried_onto(&self, before: &OutputInfo, now: &OutputInfo) -> Self {
+        let mut carried = Self::from_output(now);
+        if self.width != before.width || self.height != before.height || self.refresh != before.refresh {
+            (carried.width, carried.height, carried.refresh) = (self.width, self.height, self.refresh);
+        }
+        if self.x != before.x || self.y != before.y {
+            (carried.x, carried.y) = (self.x, self.y);
+        }
+        if self.scale != before.scale {
+            carried.scale = self.scale;
+        }
+        carried
+    }
+
     /// The mode this draft asks for.
     pub fn mode(&self) -> DisplayMode {
         DisplayMode {
@@ -223,6 +240,41 @@ mod tests {
             [contract!("outputs.request"), contract!("configure_output.request")]
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_draft_carried_onto_a_newer_reading_keeps_only_the_parts_it_changed() {
+        let before = OutputInfo {
+            name: "DP-2".into(),
+            identity: "EDID-DP-2".into(),
+            width: 1920,
+            height: 1080,
+            refresh: 60000,
+            x: 1920,
+            y: 0,
+            scale: 120,
+            modes: vec![],
+        };
+        let now = OutputInfo {
+            x: 960,
+            y: 40,
+            scale: 150,
+            ..before.clone()
+        };
+        let mut draft = OutputDraft::from_output(&before);
+        draft.width = 1280;
+        draft.height = 720;
+
+        let carried = draft.carried_onto(&before, &now);
+
+        assert_eq!(carried.mode(), mode(1280, 720, 60000));
+        assert_eq!((carried.x, carried.y, carried.scale), (960, 40, 150));
+        draft.y = 10;
+        assert_eq!(
+            (draft.carried_onto(&before, &now).x, draft.carried_onto(&before, &now).y),
+            (1920, 10),
+            "a place is carried whole"
+        );
     }
 
     #[test]

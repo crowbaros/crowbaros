@@ -51,11 +51,10 @@ impl DisplaysData {
         self.outputs.get(self.selected).map(|o| o.name.clone())
     }
 
-    fn draft_for(&self, name: &str) -> Option<&OutputDraft> {
-        self.outputs
-            .iter()
-            .position(|o| o.name == name)
-            .and_then(|i| self.drafts.get(i))
+    fn edit_of(&self, output: &OutputInfo) -> Option<(&OutputInfo, &OutputDraft)> {
+        self.outputs.iter().zip(&self.drafts).find(|(before, draft)| {
+            before.name == output.name && before.identity == output.identity && !draft.matches_output(before)
+        })
     }
 
     fn settle_after_failed_apply(&mut self, outputs: Vec<OutputInfo>, previous_name: Option<&str>) -> String {
@@ -64,41 +63,77 @@ impl DisplaysData {
         let drafts = outputs
             .iter()
             .map(|output| {
-                let Some(draft) = self.draft_for(&output.name) else {
+                let Some((before, draft)) = self.edit_of(output) else {
                     return OutputDraft::from_output(output);
                 };
-                let wanted_change = self
-                    .outputs
-                    .iter()
-                    .find(|o| o.name == output.name)
-                    .is_some_and(|before| !draft.matches_output(before));
-                if draft.matches_output(output) {
-                    if wanted_change {
-                        took.push(output.name.clone());
-                    }
+                let kept = draft.carried_onto(before, output);
+                if kept.matches_output(output) {
+                    took.push(output.name.clone());
                 } else {
                     pending.push(output.name.clone());
                 }
-                draft.clone()
+                kept
             })
+            .collect();
+        let gone: Vec<String> = self
+            .outputs
+            .iter()
+            .zip(&self.drafts)
+            .filter(|(before, draft)| {
+                !draft.matches_output(before)
+                    && !outputs
+                        .iter()
+                        .any(|o| o.name == before.name && o.identity == before.identity)
+            })
+            .map(|(before, _)| before.name.clone())
             .collect();
         let mut settled = Self::from_outputs(outputs, previous_name);
         settled.drafts = drafts;
         *self = settled;
-        if took.is_empty() {
-            "Display changes not applied.".into()
-        } else if pending.is_empty() {
-            format!("Applied to {}.", took.join(", "))
-        } else {
-            format!("Applied to {}. Not applied to {}.", took.join(", "), pending.join(", "))
+        if took.is_empty() && gone.is_empty() {
+            return "Display changes not applied.".into();
         }
+        let mut said = Vec::new();
+        if !took.is_empty() {
+            said.push(format!("Applied to {}.", took.join(", ")));
+        }
+        if !pending.is_empty() {
+            said.push(format!("Not applied to {}.", pending.join(", ")));
+        }
+        if !gone.is_empty() {
+            said.push(format!("No longer connected: {}.", gone.join(", ")));
+        }
+        said.join(" ")
+    }
+
+    fn settle_after_unread_apply(&mut self, applied: &[String]) -> String {
+        for (output, draft) in self.outputs.iter_mut().zip(&self.drafts) {
+            if applied.contains(&output.name) {
+                output.width = draft.width;
+                output.height = draft.height;
+                output.refresh = draft.refresh;
+                output.x = draft.x;
+                output.y = draft.y;
+                output.scale = draft.scale;
+            }
+        }
+        format!(
+            "Applied to {}, but the displays could not be read again.",
+            applied.join(", ")
+        )
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ApplyFailure {
-    pub(crate) error: DisplayError,
-    pub(crate) outputs: Option<Vec<OutputInfo>>,
+pub(crate) enum ApplyFailure {
+    Apply {
+        error: DisplayError,
+        outputs: Option<Vec<OutputInfo>>,
+    },
+    Reread {
+        applied: Vec<String>,
+        error: DisplayError,
+    },
 }
 
 /// Pure, GPUI-independent state machine for the Displays page.
@@ -227,12 +262,29 @@ impl DisplaysState {
                 );
                 Ok(applied)
             }
-            Err(ApplyFailure { error, outputs }) => {
-                let msg = error.message().to_string();
-                let status = match (outputs, self.async_state.value_mut()) {
-                    (Some(outputs), Some(data)) => data.settle_after_failed_apply(outputs, previous_name),
-                    _ => "Could not read the displays again to tell which changes took.".into(),
+            Err(failure) => {
+                let data = self.async_state.value_mut();
+                let (error, status) = match (failure, data) {
+                    (
+                        ApplyFailure::Apply {
+                            error,
+                            outputs: Some(outputs),
+                        },
+                        Some(data),
+                    ) => {
+                        let status = data.settle_after_failed_apply(outputs, previous_name);
+                        (error, status)
+                    }
+                    (ApplyFailure::Reread { applied, error }, Some(data)) => {
+                        let status = data.settle_after_unread_apply(&applied);
+                        (error, status)
+                    }
+                    (ApplyFailure::Apply { error, .. } | ApplyFailure::Reread { error, .. }, _) => (
+                        error,
+                        "Could not read the displays again to tell which changes took.".into(),
+                    ),
                 };
+                let msg = error.message().to_string();
                 self.async_state.finish_mutation_err(msg.clone(), status);
                 Err(msg)
             }
@@ -287,14 +339,16 @@ fn run_apply_outputs(
     live: &[OutputInfo],
     drafts: &[OutputDraft],
 ) -> Result<(Vec<String>, Vec<OutputInfo>), ApplyFailure> {
-    let applied = fulcrum.apply_outputs(live, drafts).map_err(|error| ApplyFailure {
-        error,
-        outputs: fulcrum.fetch_outputs().ok(),
-    })?;
-    let refreshed = fulcrum
-        .fetch_outputs()
-        .map_err(|error| ApplyFailure { error, outputs: None })?;
-    Ok((applied, refreshed))
+    let applied = fulcrum
+        .apply_outputs(live, drafts)
+        .map_err(|error| ApplyFailure::Apply {
+            error,
+            outputs: fulcrum.fetch_outputs().ok(),
+        })?;
+    match fulcrum.fetch_outputs() {
+        Ok(refreshed) => Ok((applied, refreshed)),
+        Err(error) => Err(ApplyFailure::Reread { applied, error }),
+    }
 }
 
 impl SettingsPage for DisplaysPage {
@@ -865,7 +919,7 @@ mod tests {
         fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, DisplayError> {
             let mut applied = Vec::new();
             let mut guard = self.outputs.lock().unwrap();
-            for (i, (o, d)) in live.iter().zip(drafts).enumerate() {
+            for (o, d) in live.iter().zip(drafts) {
                 if d.matches_output(o) {
                     continue;
                 }
@@ -873,18 +927,30 @@ mod tests {
                     return Err(DisplayError::Failed("mode rejected".into()));
                 }
                 applied.push(o.name.clone());
-                if let Ok(list) = guard.as_mut()
-                    && let Some(slot) = list.get_mut(i)
-                {
-                    slot.width = d.width;
-                    slot.height = d.height;
-                    slot.refresh = d.refresh;
-                    slot.x = d.x;
-                    slot.y = d.y;
-                    slot.scale = d.scale;
+                if let Ok(list) = guard.as_mut() {
+                    reshape(list, &o.name, d);
                 }
             }
             Ok(applied)
+        }
+    }
+
+    fn reshape(list: &mut [OutputInfo], name: &str, draft: &OutputDraft) {
+        let Some(slot) = list.iter_mut().find(|o| o.name == name) else {
+            return;
+        };
+        let (old_width, _) = logical_size(slot.width, slot.height, slot.scale);
+        let old_right = slot.x + old_width;
+        slot.width = draft.width;
+        slot.height = draft.height;
+        slot.refresh = draft.refresh;
+        slot.x = draft.x;
+        slot.y = draft.y;
+        slot.scale = draft.scale;
+        let (new_width, _) = logical_size(slot.width, slot.height, slot.scale);
+        let shift = new_width - old_width;
+        for other in list.iter_mut().filter(|o| o.name != name && o.x >= old_right) {
+            other.x += shift;
         }
     }
 
@@ -1043,6 +1109,86 @@ mod tests {
         assert_eq!(state.footer_status(), "Display changes not applied.");
         let data = state.async_state.value().unwrap();
         assert_eq!((data.drafts[0].scale, data.drafts[1].scale), (150, 180));
+    }
+
+    fn at(mut output: OutputInfo, x: i32) -> OutputInfo {
+        output.x = x;
+        output
+    }
+
+    #[test]
+    fn a_failed_apply_keeps_only_what_the_person_changed_where_fulcrum_moved_the_rest() {
+        let fulcrum = FakeFulcrum {
+            outputs: Mutex::new(Ok(vec![
+                at(output("DP-1", 120), 0),
+                at(output("DP-2", 120), 1920),
+                at(output("HDMI-1", 120), 3840),
+            ])),
+            refuses: Some("DP-2"),
+        };
+        let mut state = loaded(&fulcrum);
+        assert!(state.set_scale(0, 240));
+        let smaller = DisplayMode {
+            width: 1280,
+            height: 720,
+            refresh: 60000,
+        };
+        assert!(state.set_mode(1, smaller));
+
+        let (live, drafts, sel_name) = state.begin_apply().unwrap();
+        let result = run_apply_outputs(&fulcrum, &live, &drafts);
+        assert!(state.finish_apply(result, sel_name.as_deref()).is_err());
+
+        assert_eq!(state.footer_status(), "Applied to DP-1. Not applied to DP-2.");
+        let data = state.async_state.value().unwrap();
+        assert_eq!((data.outputs[1].x, data.outputs[2].x), (960, 2880));
+        assert_eq!(data.drafts[1].mode(), smaller);
+        assert_eq!(data.drafts[1].x, 960, "the place Fulcrum gave it, not the old one");
+        assert!(
+            data.drafts[2].matches_output(&data.outputs[2]),
+            "HDMI-1 was not changed"
+        );
+    }
+
+    #[test]
+    fn a_failed_apply_names_a_changed_display_that_is_no_longer_connected() {
+        let mut state = loaded(&FakeFulcrum {
+            outputs: Mutex::new(Ok(vec![output("DP-1", 120), at(output("HDMI-1", 120), 1920)])),
+            refuses: None,
+        });
+        assert!(state.set_scale(0, 150));
+        assert!(state.set_scale(1, 180));
+        let (_, _, sel_name) = state.begin_apply().unwrap();
+        let failure = ApplyFailure::Apply {
+            error: DisplayError::Failed("mode rejected".into()),
+            outputs: Some(vec![output("DP-1", 150)]),
+        };
+
+        assert!(state.finish_apply(Err(failure), sel_name.as_deref()).is_err());
+        assert_eq!(state.footer_status(), "Applied to DP-1. No longer connected: HDMI-1.");
+        assert!(!state.dirty());
+    }
+
+    #[test]
+    fn an_apply_that_took_but_cannot_be_read_again_says_it_took() {
+        let fulcrum = FakeFulcrum {
+            outputs: Mutex::new(Ok(vec![output("DP-1", 120), at(output("HDMI-1", 120), 1920)])),
+            refuses: None,
+        };
+        let mut state = loaded(&fulcrum);
+        assert!(state.set_scale(1, 180));
+        let (live, drafts, sel_name) = state.begin_apply().unwrap();
+        *fulcrum.outputs.lock().unwrap() = Err(DisplayError::Unavailable("gone".into()));
+
+        let result = run_apply_outputs(&fulcrum, &live, &drafts);
+        assert!(matches!(result, Err(ApplyFailure::Reread { .. })));
+        assert_eq!(state.finish_apply(result, sel_name.as_deref()), Err("gone".to_string()));
+        assert_eq!(
+            state.footer_status(),
+            "Applied to HDMI-1, but the displays could not be read again."
+        );
+        assert!(!state.dirty());
+        assert_eq!(state.async_state.value().unwrap().outputs[1].scale, 180);
     }
 
     #[test]
