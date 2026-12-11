@@ -95,6 +95,13 @@ pub(super) struct Script {
     /// writes to its own store whenever it opens it.
     #[serde(default)]
     pub(super) touch_on_start: Option<String>,
+    /// A file the stub writes its process ID to as it starts.
+    #[serde(default)]
+    pub(super) pid_file: Option<String>,
+    /// If true, the stub goes on running once its input closes, and through
+    /// `SIGTERM`, as a harness that has work to put away, until it is killed.
+    #[serde(default)]
+    pub(super) linger_after_close: bool,
     /// If set, the process that starts this many times (as
     /// `touch_on_start` counts) fails every `session/list`.
     #[serde(default)]
