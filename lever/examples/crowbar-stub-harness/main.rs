@@ -1355,6 +1355,7 @@ fn run(options: Options) -> Result<(), String> {
         let _ = worker.join();
     }
     if script.linger_after_close {
+        let _held = crowbar_lever::sys::SignalPipe::install().map_err(|e| format!("could not hold SIGTERM: {e}"))?;
         loop {
             std::thread::park();
         }

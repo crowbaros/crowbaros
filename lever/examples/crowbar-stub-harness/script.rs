@@ -98,8 +98,8 @@ pub(super) struct Script {
     /// A file the stub writes its process ID to as it starts.
     #[serde(default)]
     pub(super) pid_file: Option<String>,
-    /// If true, the stub goes on running once its input closes, as a
-    /// harness that has work to put away, until it is signalled.
+    /// If true, the stub goes on running once its input closes, and through
+    /// `SIGTERM`, as a harness that has work to put away, until it is killed.
     #[serde(default)]
     pub(super) linger_after_close: bool,
     /// If set, the process that starts this many times (as

@@ -1050,12 +1050,12 @@ fn a_stopped_harness_that_lingers_holds_back_no_peer_and_is_gone_within_its_dead
 
     wait_until("the stopped harness is gone", || !alive(harness));
     assert!(
-        stopped.elapsed() < Duration::from_secs(2),
+        stopped.elapsed() < Duration::from_millis(1500),
         "took {:?}",
         stopped.elapsed()
     );
     wait_until("Lever's log says how the harness ended", || {
-        logged_ending(&lever.log_text(), harness, "ended once sent SIGTERM")
+        logged_ending(&lever.log_text(), harness, "was killed, having not ended after SIGTERM")
     });
 }
 
@@ -1073,7 +1073,11 @@ fn lever_told_to_stop_leaves_only_once_its_lingering_harness_is_gone() {
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
     assert!(!alive(harness), "Lever left its harness running");
-    assert!(logged_ending(&lever.log_text(), harness, "ended once sent SIGTERM"));
+    assert!(logged_ending(
+        &lever.log_text(),
+        harness,
+        "was killed, having not ended after SIGTERM"
+    ));
 }
 
 #[test]

@@ -21,11 +21,6 @@ impl ClaudeHarness {
         resume: bool,
         afresh: bool,
     ) -> Result<(), HarnessSpawnError> {
-        if resume {
-            for departing in std::mem::take(&mut self.departing) {
-                departing.finish();
-            }
-        }
         self.session_initialized = false;
         self.pending_controls.clear();
         self.permissions.clear();

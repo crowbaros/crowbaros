@@ -110,23 +110,11 @@ impl Departing {
 
     /// Kills the harness and reaps it.
     pub(crate) fn kill(mut self) {
+        if !matches!(self.child.try_wait(), Ok(None)) {
+            return;
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
-    }
-
-    /// Waits for the harness to end, as Lever does on its own way out.
-    pub(crate) fn finish(mut self) -> Ending {
-        loop {
-            let now = Instant::now();
-            if let Some(ending) = self.advance(now) {
-                return ending;
-            }
-            std::thread::sleep(
-                self.deadline
-                    .saturating_duration_since(now)
-                    .min(Duration::from_millis(10)),
-            );
-        }
     }
 
     fn ending_so_far(&self) -> Ending {
@@ -187,6 +175,7 @@ mod tests {
     #[test]
     fn stopping_returns_before_a_harness_that_lingers_has_ended() {
         let mut departing = stopped("trap '' TERM; while :; do sleep 0.05; done");
+        let pid = departing.pid();
         let now = Instant::now();
         assert_eq!(departing.advance(now), None);
         assert!(departing.deadline() > now);
@@ -194,6 +183,7 @@ mod tests {
         assert_eq!(ending, Ending::Killed);
         assert!(took >= CLOSE_PATIENCE + TERM_PATIENCE, "took {took:?}");
         assert!(took < Duration::from_secs(2), "took {took:?}");
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
     }
 
     #[test]
@@ -207,13 +197,5 @@ mod tests {
     fn what_a_harness_writes_as_it_ends_is_read_and_thrown_away() {
         let (ending, _) = run_out(stopped("cat >/dev/null; head -c 1000000 /dev/zero"));
         assert_eq!(ending, Ending::Closed);
-    }
-
-    #[test]
-    fn finishing_waits_for_the_harness_to_be_gone() {
-        let departing = stopped("while :; do sleep 0.05; done");
-        let pid = departing.pid();
-        assert_eq!(departing.finish(), Ending::Terminated);
-        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
     }
 }
