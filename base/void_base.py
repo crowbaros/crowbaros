@@ -224,6 +224,8 @@ def installed_packages():
         result = ssh("xbps-query -l", timeout=60)
     except subprocess.TimeoutExpired:
         return ["(xbps-query -l did not finish in 60s)"]
+    except (OSError, ValueError) as error:
+        return [f"(xbps-query -l could not run: {error})"]
     if result.returncode != 0:
         return [f"(xbps-query -l failed with status {result.returncode}: {result.stderr.strip()})"]
     return result.stdout.splitlines()

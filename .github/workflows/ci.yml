@@ -7,7 +7,7 @@ on:
   push:
     branches: [main]
   schedule:
-    # Runs Monday shortly after the Void root cache week key rolls (UTC).
+    # Runs Monday shortly after the week in the Void root and package cache keys rolls (UTC).
     - cron: "7 0 * * 1"
 
 permissions:
@@ -466,7 +466,7 @@ jobs:
           ln -s "$RUNNER_TEMP/lab" .lab/base
           df -h / .lab/base/
 
-      # Cache the Void root by rootfs inputs and week; void_base.py preserves userns owners/groups.
+      # Cache the Void root by rootfs inputs and week, and its packages by week; void_base.py preserves userns owners/groups.
       - name: Name the Void root
         id: name
         run: |
@@ -600,6 +600,13 @@ jobs:
           left=$(gh cache list --ref refs/heads/main --key base-build- --limit 100 --json id --jq length)
           echo "Builds main keeps: $left"
           [ "$left" -le 3 ]
+          for kind in base-packages- base-root-; do
+            old=$(gh cache list --ref refs/heads/main --key "$kind" --sort created_at \
+              --order desc --limit 100 --json id --jq '.[1:][].id')
+            for id in $old; do
+              gh cache delete "$id" || echo "$kind cache $id was not deleted."
+            done
+          done
 
   gate:
     name: CI passed

@@ -610,18 +610,22 @@ class Changes(unittest.TestCase):
 
     def test_the_void_package_cache_starts_again_each_week(self):
         text = WORKFLOW.read_text()
+        before = time.strftime('%G-W%V', time.gmtime())
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / 'output'
             subprocess.run(['bash', '-e', '-c', step_script('Name the Void root')], cwd=REPO_ROOT, check=True,
                            env={'PATH': os.environ['PATH'], 'GITHUB_OUTPUT': str(output)})
             named = dict(line.split('=', 1) for line in output.read_text().splitlines())
-        week = time.strftime('%G-W%V', time.gmtime())
-        self.assertEqual(named['week'], week)
-        self.assertTrue(named['root'].endswith(f'-{week}'))
+        after = time.strftime('%G-W%V', time.gmtime())
+        self.assertIn(named['week'], {before, after})
+        self.assertTrue(named['root'].endswith(f'-{named["week"]}'))
         self.assertIn("key: base-packages-${{ steps.name.outputs.week }}-${{ hashFiles('base/config.json') }}\n",
                       text)
         self.assertIn('restore-keys: base-packages-${{ steps.name.outputs.week }}-\n', text)
-        self.assertEqual(text.count('base-packages-'), 2)
+        self.assertEqual(text.count('base-packages-${{'), 2)
+        prune = step_script("Delete main's builds that newer ones replace")
+        self.assertIn('for kind in base-packages- base-root-; do', prune)
+        self.assertIn("--jq '.[1:][].id'", prune)
 
     def test_compositor_nested_test_runs_nested_module_only_and_caches(self):
         text = COMPOSITOR_WORKFLOW.read_text()
