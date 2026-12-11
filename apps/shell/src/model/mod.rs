@@ -7,7 +7,8 @@
 mod dock_apps;
 
 pub(crate) use dock_apps::{
-    LAUNCH_PULSE, activate_app, launch_app, move_app, pin_app, quit_app, reconcile_dock, unpin_app,
+    LAUNCH_PULSE, activate_app, close_window, focus_window, launch_app, minimize_window, move_app, pin_app, quit_app,
+    reconcile_dock, unpin_app,
 };
 
 use gpui::*;

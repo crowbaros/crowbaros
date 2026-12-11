@@ -231,6 +231,7 @@ fn a_snapshot_reply_becomes_the_shells_snapshot() {
         workspace: Workspace { id: 2 },
         attention: false,
         fullscreen: false,
+        minimized: false,
         output: String::new(),
         thread: None,
     };
@@ -246,6 +247,7 @@ fn a_snapshot_reply_becomes_the_shells_snapshot() {
                     workspace: Workspace { id: 1 },
                     attention: false,
                     fullscreen: false,
+                    minimized: false,
                     output: String::new(),
                     thread: None,
                 },
@@ -681,6 +683,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
         let _ = compositor.prepare_screenshot();
         compositor.focus_workspace(2).unwrap();
         compositor.focus_window("0x1").unwrap();
+        compositor.minimize_window("0x1").unwrap();
         compositor.move_window("0x1", 3).unwrap();
         compositor.close_window("0x1").unwrap();
         compositor.show_agent_workspace("t-1").unwrap();
@@ -785,6 +788,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
             r#"{"op":"prepare_screenshot"}"#,
             r#"{"op":"focus_workspace","id":2}"#,
             r#"{"op":"focus_window","id":"0x1"}"#,
+            r#"{"op":"minimize_window","id":"0x1"}"#,
             r#"{"op":"move_window","id":"0x1","workspace":3}"#,
             r#"{"op":"close_window","id":"0x1"}"#,
             r#"{"op":"show_agent_workspace","thread":"t-1"}"#,
@@ -1184,7 +1188,7 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
     );
     covered.insert("error.reply.json".to_string());
 
-    let ack_cases: [(&str, ReplyCall); 25] = [
+    let ack_cases: [(&str, ReplyCall); 26] = [
         ("ask_root_allowance.reply.json", |c| {
             c.ask_root_allowance("t-0123456789ab").map(|()| String::new())
         }),
@@ -1223,6 +1227,9 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
         }),
         ("launching.reply.json", |c| c.launching().map(|()| String::new())),
         ("lock.reply.json", |c| c.lock(true).map(|()| String::new())),
+        ("minimize_window.reply.json", |c| {
+            c.minimize_window("0x1").map(|()| String::new())
+        }),
         ("move_window.reply.json", |c| {
             c.move_window("0x1", 2).map(|()| String::new())
         }),
@@ -1698,4 +1705,74 @@ fn outputs_and_list_shares_replies_keep_their_lenient_reading() {
     wait_for_a_display_on(&compositor, || pauses += 1).unwrap();
     assert_eq!(pauses, 4);
     peer.join().unwrap();
+}
+
+#[test]
+fn minimize_window_uses_the_compositors_wire_format_and_snapshot_reads_minimized() {
+    let (compositor, peer) = scripted(vec![
+        (r#"{"op":"minimize_window","id":"0x1f"}"#, &[r#"{"reply":"ok"}"#]),
+        (
+            r#"{"op":"snapshot"}"#,
+            &[concat!(
+                r#"{"reply":"snapshot","workspace":1,"active":"0x1","locked":false,"windows":["#,
+                r#"{"id":"0x1","app_id":"foot","title":"~","workspace":1,"minimized":false},"#,
+                r#"{"id":"0x2","app_id":"com.crowbaros.Files","title":"Files","workspace":2,"minimized":true}]}"#,
+            )],
+        ),
+    ]);
+
+    compositor.minimize_window("0x1f").unwrap();
+    let snapshot = compositor.snapshot().unwrap();
+    peer.join().unwrap();
+
+    assert!(!snapshot.clients[0].minimized);
+    assert!(snapshot.clients[1].minimized);
+}
+
+#[test]
+fn minimize_order_appends_newly_minimized_windows_and_prunes_unminimized_or_closed() {
+    let make = |id: &str, minimized: bool| Client {
+        address: id.into(),
+        minimized,
+        ..Default::default()
+    };
+    let mut order = Vec::new();
+    assert!(!update_minimized_order(
+        &mut order,
+        &[make("0x1", false), make("0x2", false)]
+    ));
+    assert!(order.is_empty());
+
+    assert!(update_minimized_order(
+        &mut order,
+        &[make("0x1", false), make("0x2", true)]
+    ));
+    assert_eq!(order, vec!["0x2"]);
+
+    assert!(update_minimized_order(
+        &mut order,
+        &[make("0x1", true), make("0x2", true)]
+    ));
+    assert_eq!(order, vec!["0x2", "0x1"]);
+
+    assert!(!update_minimized_order(
+        &mut order,
+        &[make("0x1", true), make("0x2", true)]
+    ));
+    assert_eq!(order, vec!["0x2", "0x1"]);
+
+    assert!(update_minimized_order(
+        &mut order,
+        &[make("0x1", true), make("0x2", false)]
+    ));
+    assert_eq!(order, vec!["0x1"]);
+
+    assert!(update_minimized_order(
+        &mut order,
+        &[make("0x1", true), make("0x2", true)]
+    ));
+    assert_eq!(order, vec!["0x1", "0x2"]);
+
+    assert!(update_minimized_order(&mut order, &[make("0x2", true)]));
+    assert_eq!(order, vec!["0x2"]);
 }

@@ -157,6 +157,9 @@ fn format_window_summary(win: &crowbar_protocol::lever::DesktopWindow) -> String
     if let Some(rect) = &win.rect {
         extras.push(format!("{}x{} at {},{}", rect.width, rect.height, rect.x, rect.y));
     }
+    if win.minimized {
+        extras.push("minimized".to_string());
+    }
     if win.attention {
         extras.push("attention".to_string());
     }
@@ -240,6 +243,22 @@ pub(crate) fn format_context_summary(ctx: &DesktopContext) -> Vec<String> {
                 })
                 .collect();
             lines.push(format!("Retitled: {}", items.join(" · ")));
+        }
+        if !delta.minimized.is_empty() {
+            let items: Vec<String> = delta
+                .minimized
+                .iter()
+                .map(|w| format!("W{}: {}", w.workspace, format_window_summary(w)))
+                .collect();
+            lines.push(format!("Minimized: {}", items.join(" · ")));
+        }
+        if !delta.unminimized.is_empty() {
+            let items: Vec<String> = delta
+                .unminimized
+                .iter()
+                .map(|w| format!("W{}: {}", w.workspace, format_window_summary(w)))
+                .collect();
+            lines.push(format!("Unminimized: {}", items.join(" · ")));
         }
         if lines.is_empty() {
             lines.push(format!("Workspace {}", ctx.workspace));

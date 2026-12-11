@@ -124,6 +124,7 @@ pub(super) fn window(id: &str, app_id: &str, title: &str, workspace: i32) -> Des
         mode: None,
         rect: None,
         attention: false,
+        minimized: false,
         thread: None,
     }
 }

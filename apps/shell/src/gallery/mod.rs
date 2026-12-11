@@ -41,6 +41,7 @@ use crate::{
 };
 
 mod bar;
+mod dock;
 mod fixtures;
 mod scenes;
 
@@ -57,6 +58,9 @@ pub(crate) use bar::run_bar;
 /// The scenes, by name.
 #[cfg(test)]
 use bar::{BAR_SCENES, bar_options, bar_snapshot, bar_theme_catalog};
+pub(crate) use dock::run_dock;
+#[cfg(test)]
+use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 
 pub(crate) const SCENES: [&str; 57] = [
     "thread",
@@ -291,6 +295,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                 workspace: Workspace { id: 1 },
                 attention: false,
                 fullscreen: false,
+                minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
             };
@@ -446,7 +451,10 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::scenes::scene;
-    use super::{BAR_SCENES, SCENES, Then, bar_options, bar_snapshot, bar_theme_catalog, options};
+    use super::{
+        BAR_SCENES, DOCK_SCENES, SCENES, Then, bar_options, bar_snapshot, bar_theme_catalog, dock_apps, dock_options,
+        dock_snapshot, options,
+    };
     use crate::{
         agent::{AgentController, AgentIntent, ThreadAction},
         theme::Theme,
@@ -674,6 +682,26 @@ mod tests {
             assert_eq!(catalog.active.theme_id, id);
             assert_eq!(catalog.active.background.as_deref(), Some("signal-feather.png"));
         }
+    }
+
+    #[test]
+    fn each_dock_scene_parses_and_populates_expected_windows() {
+        for name in DOCK_SCENES {
+            let ok = dock_options(vec![name.into(), "--theme".into(), "light".into()]).unwrap();
+            assert_eq!(ok.scene, name);
+            assert_eq!(ok.theme, Theme::Light);
+            let snapshot = dock_snapshot(name);
+            let apps = dock_apps();
+            let mut dock = crate::dock::Dock::default();
+            dock.reconcile(&apps, &snapshot.clients);
+            assert!(!dock.minimized_order.is_empty(), "{name}");
+            if name == "overflow" {
+                assert!(dock.minimized_order.len() > crate::dock::MAX_SHELF_ICONS);
+            }
+        }
+        assert!(dock_options(vec![]).is_err());
+        assert!(dock_options(vec!["nowhere".into()]).is_err());
+        assert!(dock_options(vec!["shelf".into(), "--display-width".into(), "1280".into()]).is_ok());
     }
 
     #[test]

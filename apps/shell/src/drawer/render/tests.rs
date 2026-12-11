@@ -285,6 +285,7 @@ fn a_folded_desktop_context_says_how_many_windows_or_changes_it_named() {
         mode: None,
         rect: None,
         attention: false,
+        minimized: false,
         thread: None,
     };
     ctx.windows.push(window.clone());
@@ -1674,4 +1675,74 @@ fn a_turn_that_has_ended_says_how_it_ended_on_its_status_line() {
         "Stopped after 1h 01m  ·  14 acts"
     );
     assert_eq!(settled_status(&TurnState::Stopped, None, None), "Stopped");
+}
+
+#[gpui::test]
+fn popped_out_agent_window_exposes_minimize_maximize_and_close_controls(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        agent::{AgentController, AgentViewSnapshot},
+        compositor::CompositorClient,
+        events,
+        launcher_client::LauncherClient,
+        model::{Model, ModelInit},
+        theme::before_any_is_read,
+        unlock::UnlockClient,
+    };
+    use gpui::AppContext;
+    use std::sync::{Arc, Mutex};
+
+    let make_model = |cx: &mut gpui::TestAppContext| {
+        let (tx, _rx) = events::channel();
+        let controller = AgentController::new(true);
+        let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
+            state: controller.state().clone(),
+            ..Default::default()
+        }));
+        cx.new(|_| {
+            Model::new(ModelInit {
+                preferences: before_any_is_read(),
+                agent: controller,
+                agent_tx: None,
+                agent_view,
+                tx,
+                compositor: CompositorClient::disconnected(),
+                launcher_client: LauncherClient::default(),
+                unlock_client: UnlockClient::from_env(),
+                notify_link: None,
+                agent_surface_moved: |_, _| {},
+                person: "crowbar".into(),
+            })
+        })
+    };
+
+    let buttons = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
+        let update = cx.activate_a11y().expect("AccessKit tree update");
+        update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == gpui::Role::Button)
+            .filter_map(|(_, node)| node.label().map(str::to_string))
+            .collect()
+    };
+
+    let popped_model = make_model(cx);
+    let (_, popped_cx) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(popped_model, "Virtual-1".into(), 0., 1280., true, cx));
+    popped_cx.run_until_parked();
+    let popped_buttons = buttons(popped_cx);
+    for label in ["Back to the drawer (Ctrl+O)", "Minimize", "Maximize", "Close"] {
+        assert!(
+            popped_buttons.iter().any(|b| b == label),
+            "popped-out Agent window missing button {label:?}; buttons: {popped_buttons:?}"
+        );
+    }
+
+    let drawer_model = make_model(cx);
+    let (_, drawer_cx) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(drawer_model, "Virtual-1".into(), 850., 1280., false, cx));
+    drawer_cx.run_until_parked();
+    let drawer_buttons = buttons(drawer_cx);
+    assert!(!drawer_buttons.iter().any(|b| b == "Minimize"));
+    assert!(!drawer_buttons.iter().any(|b| b == "Maximize"));
+    assert!(drawer_buttons.iter().any(|b| b == "Pop out into a window (Ctrl+O)"));
 }

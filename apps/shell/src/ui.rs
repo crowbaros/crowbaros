@@ -43,6 +43,10 @@ impl AssetSource for Assets {
             "display" => include_bytes!("../assets/display.svg"),
             "search" => include_bytes!("../assets/search.svg"),
             "close" => include_bytes!("../assets/close.svg"),
+            "window-close" => include_bytes!("../assets/window-close.svg"),
+            "minimize" => include_bytes!("../assets/minimize.svg"),
+            "maximize" => include_bytes!("../assets/maximize.svg"),
+            "restore" => include_bytes!("../assets/restore.svg"),
             "arrow" => include_bytes!("../assets/arrow.svg"),
             "user" => include_bytes!("../assets/user.svg"),
             "copy" => include_bytes!("../assets/copy.svg"),
@@ -180,6 +184,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", Close, Some("QuickSettings")),
         KeyBinding::new("escape", Close, Some("Calendar")),
         KeyBinding::new("escape", Close, Some("DockMenu")),
+        KeyBinding::new("escape", Close, Some("AgentWindowMenu")),
         KeyBinding::new("escape", Close, Some("Yolo")),
         KeyBinding::new("left", PrevMonth, Some("Calendar")),
         KeyBinding::new("right", NextMonth, Some("Calendar")),
@@ -207,6 +212,7 @@ mod key_tests {
             "QuickSettings",
             "Calendar",
             "DockMenu",
+            "AgentWindowMenu",
             "Yolo",
         ] {
             let contexts = [KeyContext::parse(context).unwrap()];

@@ -59,12 +59,12 @@ pub(crate) fn fullscreen_mark_overlay_output(
     if (mark == Mark::Idle && root_sign.is_none()) || drawer_up || snapshot.locked || !snapshot.connected {
         return None;
     }
-    if snapshot.active.fullscreen && snapshot.active.workspace.id == snapshot.workspace {
+    if snapshot.active.fullscreen && !snapshot.active.minimized && snapshot.active.workspace.id == snapshot.workspace {
         return Some(snapshot.active.output.clone());
     }
     snapshot
         .clients
         .iter()
-        .find(|c| c.fullscreen && c.workspace.id == snapshot.workspace)
+        .find(|c| c.fullscreen && !c.minimized && c.workspace.id == snapshot.workspace)
         .map(|c| c.output.clone())
 }

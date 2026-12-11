@@ -408,6 +408,8 @@ fn run() -> anyhow::Result<()> {
         Some("--drawer-gallery") => return gallery::run(std::env::args().skip(2).collect()),
         #[cfg(feature = "gallery")]
         Some("--bar-gallery") => return gallery::run_bar(std::env::args().skip(2).collect()),
+        #[cfg(feature = "gallery")]
+        Some("--dock-gallery") => return gallery::run_dock(std::env::args().skip(2).collect()),
         Some(_) => {
             anyhow::bail!("Use --version, --launcher or --quit")
         }

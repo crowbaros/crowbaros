@@ -44,10 +44,27 @@ Its scenes are `plain`, the person's terminal on workspace 1 and no thread's
 window; `agent-workspaces`, the same with two threads' chips, the second with
 the Agent's pointer at work; `visiting`, with the person looking at the first
 thread's Agent's workspace; `menu`, with the first chip's menu of windows
-open, one in the Agent's workspace and one on workspace 2; `themes`, the
-same desktop as `agent-workspaces` with the Quick Theme Switcher open over the
-built-in themes, the one `--theme` names active; and `yolo`, the plain
-desktop with YOLO mode on until the person turns it off.
+open, one visible in the Agent's workspace and one minimized on workspace 2;
+`themes`, the same desktop as `agent-workspaces` with the Quick Theme Switcher
+open over the built-in themes, the one `--theme` names active; `yolo`, the
+plain desktop with YOLO mode on until the person turns it off; and `minimized`,
+showing a workspace whose windows are all minimized (3 px hollow ring and muted
+number) alongside a minimized workspace that wants attention.
+
+The dock gallery shows the real dock from a fixed snapshot, built the same way:
+
+```sh
+cargo run --release --locked --features gallery -- --dock-gallery shelf \
+  [--theme light] [--display-width 1280]
+```
+
+Its scenes are `shelf`, with an all-minimized pinned app (4 px hollow ring) and
+the right-hand minimized shelf showing an app icon, a non-`.desktop` window's
+generic icon, and a thread window's Agent mark; `overflow`, with seven
+minimized windows collapsed past five into a `+2` pill and its overflow popover
+open; and `menu`, with a running app's right-click window menu
+(`crowbaros-dock-menu`) listing visible and minimized windows alongside its app
+actions.
 
 The shell builds on our copy of GPUI, `gpui-pre` 0.3.15 with our patches,
 which `third_party/gpui/packaging/prepare-gpui.py` makes in
@@ -93,16 +110,31 @@ historical behavior evidence, not a current Fedora workflow.
   pulses after a start from the dock until its window comes, the start
   fails, or 12 seconds pass. The pulse steps eight times a second, and the
   dock draws nothing for it while no app is starting. Only a window
-  whose app has a launcher entry is shown, and never a thread's window. A
-  click brings forward one of the app's windows, the one on the workspace in
-  front first and the next one on each click, or starts the app; a middle
-  click starts a new window. A right click opens the app's menu (layer
-  `crowbaros-dock-menu`): New Window and Quit while it runs, which asks each
-  of its windows to close through the compositor's `close_window`, and Keep
-  in Dock or Remove from Dock. An unpinned app that runs stays until its last
-  window closes. Dragging an app to another slot moves it there and pins it.
-  On a display too narrow for every slot, the slots and their icons shrink,
-  and Escape closes the app's menu.
+  whose app has a launcher entry is shown in the main slots, and never a
+  thread's window. An app whose windows are all minimized shows a 4 px hollow
+  ring instead of a filled running dot (keeping its accent attention indicator
+  if any window wants attention). A click cycles visible windows first (the
+  current workspace before others) or restores a minimized window when none is
+  visible, and never minimizes an already-focused window; when no window runs,
+  it starts the app, and a middle click starts a new window. A right click
+  opens the app's menu (layer `crowbaros-dock-menu`), listing each window of
+  that app (title, workspace when not current, and minimized state, with
+  left-click to focus or restore and a subtle Minimize control on visible
+  windows) alongside New Window, Keep in Dock or Remove from Dock, and Quit
+  (which asks each window to close via `close_window`). To the right of a 1 px
+  vertical `line` divider — omitted entirely when zero windows are minimized —
+  the dock's minimized shelf lists every minimized window across all workspaces
+  in minimize order (including multi-window apps, windows without a `.desktop`
+  entry with the generic window icon, and thread windows with the Agent mark)
+  at ~65% opacity with a hollow dot underneath and a hover tooltip
+  (`"<Title> · Workspace N"` or the thread's title). Left-clicking a shelf icon
+  restores it (`focus_window`); right-clicking opens a menu offering Restore
+  and Close (`close_window`). Once more than five windows are minimized, extras
+  collapse into a `+N` pill that opens a popover listing the remaining
+  minimized windows to restore or close. An unpinned app that runs stays until
+  its last window closes. Dragging an app to another slot moves it there and
+  pins it. On a display too narrow for every slot, the slots and their icons
+  shrink, and Escape closes the dock's popovers.
   A right click on an app in the launcher keeps it in the dock or removes it.
   The pins are kept in `~/.config/crowbaros/dock.json`, which Base's launcher
   service writes and reads for the shell (`save_dock_pins`, `dock_pins`),
@@ -150,7 +182,10 @@ historical behavior evidence, not a current Fedora workflow.
   stays as it was last read.
 - Workspace and window focus requests go over the compositor's control
   channel, and the compositor tells the shell of each change to the windows
-  and workspaces as it happens, so the bar shows it at once.
+  and workspaces as it happens, so the bar shows it at once. A numbered
+  workspace chip whose windows are all minimized shows a 3 px hollow ring and
+  muted number instead of a filled occupied dot, while keeping the accent
+  attention underline when any window on it wants attention.
 - A window a thread's program opens is that thread's, and opens in the
   thread's Agent's workspace, not on the person's. After the numbered
   workspaces and a thin divider, the bar shows a chip for each thread that
@@ -163,12 +198,13 @@ historical behavior evidence, not a current Fedora workflow.
   numbered chip, or Super+1 to 9, brings them back. A thread with a window
   has a button in its header in the Agent's surface that goes there too.
 - Right-clicking a thread's chip opens a menu of its windows, wherever they
-  are (`crowbaros-agent-window-menu`). A window in the Agent's workspace has
-  **Bring here**, which moves it to the person's workspace (`move_window`)
-  and, if the person is looking at the Agent's workspace, shows their own
-  workspace so they see it arrive. A window on one of the person's
-  workspaces says which, and has **Send back**, which returns it to the
-  thread's Agent's workspace (`return_window`). The keys do the same:
+  are (`crowbaros-agent-window-menu`). Each row shows its workspace when on
+  one of the person's workspaces and whether it is minimized, offers
+  **Minimize** (`minimize_window`) or **Restore** (`focus_window`), and
+  offers **Bring here** (for a window in the Agent's workspace, via
+  `move_window`, also showing the person's workspace if they are visiting the
+  Agent's) or **Send back** (for a window on a person workspace, via
+  `return_window`). The keys do the same:
   Super+Shift+1 to 9 move the window with the keyboard to that workspace,
   and Super+Shift+0 sends a thread's window back. A window keeps its place
   and size where it lands, does not take the keyboard, and stays the
@@ -199,7 +235,9 @@ historical behavior evidence, not a current Fedora workflow.
   double click on the edge goes back to a third. The drawer's pop-out
   control, or Ctrl+O, moves the surface into a window of its own, app ID
   `com.crowbaros.Agent`, which the compositor lays out with the person's
-  other windows and takes for the Agent's surface; the same control there
+  other windows and takes for the Agent's surface; the popped-out header adds
+  **Minimize** and **Maximize/Restore** controls beside **Dock** and **Close**,
+  with single-click drag and double-click maximize, and the same Dock control
   moves it back. What the surface shows stays through the move, and the
   surface does not move while the project form is open. The widest the
   drawer goes is from its display as it is now, so a display that changed
@@ -512,7 +550,7 @@ historical behavior evidence, not a current Fedora workflow.
   display's logical pixels, for checks to click: `answer:<request>:<answer>`,
   `acts:<turn>`, `act:<id>`, `subagent:<id>`, `subagents:<turn>`, `waits`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
-  `close`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
+  `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
   `send-again:<turn>`, `filter`, the list's filter field, `copy:<block>` and
   `wrap:<block>` of a block of code, `picker` and `mode`, which bring up the
   picker, and in it `picker-harness:<instance>`, `picker-provider:<id>`,

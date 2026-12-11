@@ -292,6 +292,20 @@ impl CompositorClient {
             });
         }
     }
+
+    /// Asks the compositor to minimize a window in-place on its workspace.
+    pub(crate) fn minimize_window(&self, address: String) {
+        if is_window_address(&address) {
+            let Some(adapter) = self.adapter.clone() else {
+                return;
+            };
+            std::thread::spawn(move || {
+                if let Err(e) = adapter.minimize_window(&address) {
+                    log::warn!("Minimize: {e}");
+                }
+            });
+        }
+    }
 }
 
 /// A window's address as the compositor gives it: `0x` and hex digits.

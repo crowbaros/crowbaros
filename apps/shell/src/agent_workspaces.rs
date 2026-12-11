@@ -96,6 +96,22 @@ impl WindowAction {
     }
 }
 
+/// Whether a thread window's menu entry offers Minimize or Restore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VisibilityAction {
+    Minimize,
+    Restore,
+}
+
+impl VisibilityAction {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            VisibilityAction::Minimize => "Minimize",
+            VisibilityAction::Restore => "Restore",
+        }
+    }
+}
+
 /// One of a thread's windows, as its chip's menu lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MenuEntry {
@@ -104,7 +120,29 @@ pub(crate) struct MenuEntry {
     /// The person's workspace it is on, or none while it is in the Agent's
     /// workspace.
     pub(crate) on: Option<i32>,
+    pub(crate) minimized: bool,
     pub(crate) action: WindowAction,
+}
+
+impl MenuEntry {
+    pub(crate) fn visibility_action(&self) -> VisibilityAction {
+        if self.minimized {
+            VisibilityAction::Restore
+        } else {
+            VisibilityAction::Minimize
+        }
+    }
+}
+
+/// Secondary line for a thread window row naming its workspace and/or
+/// minimized state when applicable.
+pub(crate) fn entry_subtitle(entry: &MenuEntry) -> Option<String> {
+    match (entry.on, entry.minimized) {
+        (Some(on), true) => Some(format!("Workspace {on} · Minimized")),
+        (Some(on), false) => Some(format!("Workspace {on}")),
+        (None, true) => Some("Minimized".into()),
+        (None, false) => None,
+    }
 }
 
 /// A thread's windows, wherever they are.
@@ -125,6 +163,7 @@ pub(crate) fn menu_entries(snapshot: &Snapshot, thread: &str) -> Vec<MenuEntry> 
                 window: client.address.clone(),
                 label,
                 on,
+                minimized: client.minimized,
                 action: if on.is_some() {
                     WindowAction::SendBack
                 } else {
@@ -133,6 +172,18 @@ pub(crate) fn menu_entries(snapshot: &Snapshot, thread: &str) -> Vec<MenuEntry> 
             }
         })
         .collect()
+}
+
+/// What a row's Minimize or Restore control asks of the compositor.
+pub(crate) fn visibility_requests_for(entry: &MenuEntry) -> Vec<Request> {
+    match entry.visibility_action() {
+        VisibilityAction::Minimize => vec![Request::Minimize {
+            window: entry.window.clone(),
+        }],
+        VisibilityAction::Restore => vec![Request::Focus {
+            window: entry.window.clone(),
+        }],
+    }
 }
 
 /// What a menu entry asks, in order. Bringing a window here moves it to the
@@ -211,7 +262,7 @@ impl Render for WindowMenu {
         let compositor = m.compositor.clone();
         let mut panel = div()
             .id("agent-window-menu")
-            .w(px(320.))
+            .w(px(368.))
             .p(px(8.))
             .flex()
             .flex_col()
@@ -238,43 +289,91 @@ impl Render for WindowMenu {
         }
         for (index, entry) in entries.into_iter().enumerate() {
             let requests = requests_for(&entry, &snapshot);
-            let compositor = compositor.clone();
+            let visibility_action = entry.visibility_action();
+            let visibility_requests = visibility_requests_for(&entry);
+            let subtitle = entry_subtitle(&entry);
+            let vis_compositor = compositor.clone();
+            let move_compositor = compositor.clone();
+            let vis_window = entry.window.clone();
+            let move_window = entry.window.clone();
             panel = panel.child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
                     .px(px(6.))
-                    .py(px(3.))
-                    .child(div().flex_1().min_w_0().text_ellipsis().child(entry.label.clone()))
-                    .when_some(entry.on, |d, on| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .text_size(px(11.))
-                                .text_color(rgb(p.muted))
-                                .child(format!("on {on}")),
-                        )
-                    })
+                    .py(px(4.))
                     .child(
                         div()
-                            .id(("agent-window-action", index))
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .text_ellipsis()
+                                    .text_color(rgb(if entry.minimized { p.muted } else { p.text }))
+                                    .child(entry.label.clone()),
+                            )
+                            .when_some(subtitle, |d, sub| {
+                                d.child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(p.muted))
+                                        .text_ellipsis()
+                                        .child(sub),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
                             .flex_none()
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(5.))
-                            .bg(rgb(p.surface))
-                            .border_1()
-                            .border_color(rgb(p.line))
-                            .cursor_pointer()
-                            .hover(|s| s.opacity(0.85))
-                            .text_size(px(11.))
-                            .child(entry.action.label())
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                log::info!("SHELL agent window {:?} window={}", entry.action, entry.window);
-                                compositor.agent_workspace_requests(requests.clone());
-                                this.close(w, cx);
-                            })),
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .id(("agent-window-visibility", index))
+                                    .flex_none()
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(5.))
+                                    .bg(rgb(p.surface))
+                                    .border_1()
+                                    .border_color(rgb(p.line))
+                                    .cursor_pointer()
+                                    .hover(|s| s.opacity(0.85))
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text))
+                                    .child(visibility_action.label())
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        log::info!("SHELL agent window {visibility_action:?} window={vis_window}");
+                                        vis_compositor.agent_workspace_requests(visibility_requests.clone());
+                                        this.close(w, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id(("agent-window-action", index))
+                                    .flex_none()
+                                    .px(px(8.))
+                                    .py(px(3.))
+                                    .rounded(px(5.))
+                                    .bg(rgb(p.surface))
+                                    .border_1()
+                                    .border_color(rgb(p.line))
+                                    .cursor_pointer()
+                                    .hover(|s| s.opacity(0.85))
+                                    .text_size(px(11.))
+                                    .text_color(rgb(p.text))
+                                    .child(entry.action.label())
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        log::info!("SHELL agent window {:?} window={move_window}", entry.action);
+                                        move_compositor.agent_workspace_requests(requests.clone());
+                                        this.close(w, cx);
+                                    })),
+                            ),
                     ),
             );
         }
@@ -337,8 +436,9 @@ pub(crate) fn toggle_menu(model: Entity<Model>, thread: String, left: f32, cx: &
 #[cfg(test)]
 mod tests {
     use super::{
-        AGENT_WORKSPACE, ActiveWindowUse, AgentChip, MenuEntry, Request, Snapshot, ThreadSummary, WindowAction,
-        agent_chips, menu_entries, numbered_chip_selected, requests_for, thread_has_windows,
+        AGENT_WORKSPACE, ActiveWindowUse, AgentChip, MenuEntry, Request, Snapshot, ThreadSummary, VisibilityAction,
+        WindowAction, agent_chips, entry_subtitle, menu_entries, numbered_chip_selected, requests_for,
+        thread_has_windows, visibility_requests_for,
     };
     use crate::compositor::{Client, Workspace};
 
@@ -452,33 +552,64 @@ mod tests {
 
     #[test]
     fn the_menu_lists_a_threads_windows_wherever_they_are() {
+        let mut minimized = window("0x3", "", 2, Some("t-a"));
+        minimized.minimized = true;
         let snap = snapshot(
             2,
             None,
             vec![
                 window("0x2", "Bank sign-in", AGENT_WORKSPACE, Some("t-a")),
-                window("0x3", "", 2, Some("t-a")),
+                minimized,
                 window("0x4", "other", AGENT_WORKSPACE, Some("t-b")),
                 window("0x5", "notes", 2, None),
             ],
         );
+        let entries = menu_entries(&snap, "t-a");
         assert_eq!(
-            menu_entries(&snap, "t-a"),
+            entries,
             vec![
                 MenuEntry {
                     window: "0x2".into(),
                     label: "foot — Bank sign-in".into(),
                     on: None,
+                    minimized: false,
                     action: WindowAction::BringHere,
                 },
                 MenuEntry {
                     window: "0x3".into(),
                     label: "foot".into(),
                     on: Some(2),
+                    minimized: true,
                     action: WindowAction::SendBack,
                 },
             ]
         );
+        assert_eq!(entries[0].visibility_action(), VisibilityAction::Minimize);
+        assert_eq!(entries[0].visibility_action().label(), "Minimize");
+        assert_eq!(entry_subtitle(&entries[0]), None);
+        assert_eq!(
+            visibility_requests_for(&entries[0]),
+            vec![Request::Minimize { window: "0x2".into() }]
+        );
+
+        assert_eq!(entries[1].visibility_action(), VisibilityAction::Restore);
+        assert_eq!(entries[1].visibility_action().label(), "Restore");
+        assert_eq!(entry_subtitle(&entries[1]).as_deref(), Some("Workspace 2 · Minimized"));
+        assert_eq!(
+            visibility_requests_for(&entries[1]),
+            vec![Request::Focus { window: "0x3".into() }]
+        );
+
+        let visible_on_ws = MenuEntry {
+            minimized: false,
+            ..entries[1].clone()
+        };
+        assert_eq!(entry_subtitle(&visible_on_ws).as_deref(), Some("Workspace 2"));
+        let minimized_in_agent_ws = MenuEntry {
+            minimized: true,
+            ..entries[0].clone()
+        };
+        assert_eq!(entry_subtitle(&minimized_in_agent_ws).as_deref(), Some("Minimized"));
     }
 
     #[test]
@@ -487,6 +618,7 @@ mod tests {
             window: "0x2".into(),
             label: "foot".into(),
             on: None,
+            minimized: false,
             action: WindowAction::BringHere,
         };
         assert_eq!(
@@ -514,6 +646,7 @@ mod tests {
             window: "0x3".into(),
             label: "foot".into(),
             on: Some(2),
+            minimized: false,
             action: WindowAction::SendBack,
         };
         assert_eq!(
@@ -547,6 +680,8 @@ mod tests {
             ),
             (r#"{"id":3,"op":"focus_workspace"}"#, &[r#"{"reply":"ok"}"#]),
             (r#"{"id":"0x2","op":"return_window"}"#, &[r#"{"reply":"ok"}"#]),
+            (r#"{"id":"0x2","op":"focus_window"}"#, &[r#"{"reply":"ok"}"#]),
+            (r#"{"id":"0x2","op":"minimize_window"}"#, &[r#"{"reply":"ok"}"#]),
         ]);
         for request in [
             Request::Show { thread: "t-a".into() },
@@ -556,6 +691,8 @@ mod tests {
             },
             Request::FocusWorkspace(3),
             Request::Return { window: "0x2".into() },
+            Request::Focus { window: "0x2".into() },
+            Request::Minimize { window: "0x2".into() },
         ] {
             request.send(&compositor).unwrap();
         }

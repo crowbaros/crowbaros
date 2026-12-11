@@ -202,6 +202,10 @@ impl Adapter for Compositor {
         self.request(&ControlRequest::FocusWindow { id: address }).map(drop)
     }
 
+    fn minimize_window(&self, address: &str) -> Result<()> {
+        self.request(&ControlRequest::MinimizeWindow { id: address }).map(drop)
+    }
+
     fn show_agent_workspace(&self, thread: &str) -> Result<()> {
         self.request(&ControlRequest::ShowAgentWorkspace { thread }).map(drop)
     }

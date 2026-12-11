@@ -89,3 +89,21 @@ pub(crate) fn quit_app(model: &Entity<Model>, id: &str, cx: &mut App) {
     log::info!("SHELL dock quit app={id} windows={}", windows.len());
     m.compositor.close_windows(windows);
 }
+
+/// Focuses (and restores if minimized) a single window by address.
+pub(crate) fn focus_window(model: &Entity<Model>, address: &str, cx: &mut App) {
+    log::info!("SHELL dock focus window={address}");
+    model.read(cx).compositor.focus_window(address.to_string());
+}
+
+/// Minimizes a single window by address.
+pub(crate) fn minimize_window(model: &Entity<Model>, address: &str, cx: &mut App) {
+    log::info!("SHELL dock minimize window={address}");
+    model.read(cx).compositor.minimize_window(address.to_string());
+}
+
+/// Asks a single window to close by address.
+pub(crate) fn close_window(model: &Entity<Model>, address: &str, cx: &mut App) {
+    log::info!("SHELL dock close window={address}");
+    model.read(cx).compositor.close_windows(vec![address.to_string()]);
+}
