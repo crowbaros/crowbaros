@@ -151,7 +151,8 @@ impl State {
 
     /// Names the monitor an output shows on, the modes it can show, and its
     /// physical size in millimetres, where (0, 0) is none reported. It gives
-    /// the output the scale and place the layout keeps for the monitor, and
+    /// the output the scale and place the layout keeps for the monitor (see
+    /// [`State::layout_key`]), and
     /// where the layout keeps no scale, one picked from its density (see
     /// `default_scale.rs`). That one is not kept: only what the person sets
     /// is.
@@ -162,16 +163,24 @@ impl State {
         modes: Vec<(i32, i32, i32)>,
         physical_mm: (u32, u32),
     ) {
+        let Some(name) = self
+            .outputs
+            .iter()
+            .find(|output| output.number == number)
+            .map(|o| o.name.clone())
+        else {
+            return;
+        };
+        let key = self.layout_key(identity, &name);
         let Some(output) = self.outputs.iter_mut().find(|output| output.number == number) else {
             return;
         };
-        identity.clone_into(&mut output.identity);
+        output.identity.clone_from(&key);
         if !modes.is_empty() {
             output.modes = modes;
         }
-        let name = output.name.clone();
         let default = crate::default_scale::default_scale_120(output.size, physical_mm);
-        let placement = self.layout.get(identity).cloned().unwrap_or_default();
+        let placement = self.layout.get(&key).cloned().unwrap_or_default();
         let mut kept = false;
         if let Some(scale) = placement.scale_120 {
             match self.set_output_scale(number, scale) {
@@ -194,10 +203,26 @@ impl State {
         }
     }
 
-    /// The mode the layout keeps for a monitor, for a backend to light it
-    /// in.
-    pub fn saved_mode(&self, identity: &str) -> Option<(i32, i32, i32)> {
-        self.layout.get(identity)?.mode
+    /// What the layout keeps a monitor by, on the connector `name`: its
+    /// identity, or, where another output already shows a monitor of that
+    /// identity, its identity and the connector's name, so that two
+    /// monitors reporting one identity keep two places.
+    pub fn layout_key(&self, identity: &str, name: &str) -> String {
+        let shared = self
+            .outputs
+            .iter()
+            .any(|output| output.name != name && output.identity == identity);
+        if shared {
+            format!("{identity} {name}")
+        } else {
+            identity.to_owned()
+        }
+    }
+
+    /// The mode the layout keeps under `key` (see [`State::layout_key`]),
+    /// for a backend to light a monitor in.
+    pub fn saved_mode(&self, key: &str) -> Option<(i32, i32, i32)> {
+        self.layout.get(key)?.mode
     }
 
     /// Keeps the layout of displays in a file, and reads what it holds.
