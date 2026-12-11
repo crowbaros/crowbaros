@@ -219,7 +219,9 @@ impl ThemeStore {
             match crowbar_fs::open_regular_beneath_nofollow(&self.xdg_config_dir, relative, Some(MAX_JSON_BYTES)) {
                 Ok((file, _)) => {
                     let mut text = String::new();
-                    if file.take(MAX_JSON_BYTES).read_to_string(&mut text).is_err() {
+                    if file.take(MAX_JSON_BYTES + 1).read_to_string(&mut text).is_err()
+                        || text.len() as u64 > MAX_JSON_BYTES
+                    {
                         return Ok(());
                     }
                     text

@@ -644,7 +644,7 @@ fn render_gtk_settings_adds_the_preference_where_it_is_missing() {
     );
     assert_eq!(
         render_gtk_settings(
-            "[Settings]\ngtk-application-prefer-dark-theme=1\ngtk-application-prefer-dark-theme=1\n",
+            "[Settings]\ngtk-application-prefer-dark-theme=1\ngtk_application_prefer_dark_theme=1\n",
             false
         ),
         "[Settings]\ngtk-application-prefer-dark-theme=false\n"

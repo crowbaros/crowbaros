@@ -142,5 +142,6 @@ pub fn render_gtk_settings(existing: &str, prefer_dark: bool) -> String {
 }
 
 fn is_gtk_key(line: &str, key: &str) -> bool {
-    line.split_once('=').is_some_and(|(k, _)| k.trim() == key)
+    line.split_once('=')
+        .is_some_and(|(k, _)| k.trim().replace('_', "-") == key)
 }
