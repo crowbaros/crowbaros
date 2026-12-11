@@ -599,6 +599,7 @@ impl Service {
                 }
                 if let Some(active) = self.turns.working_turn_mut(thread_id) {
                     active.dispatch = TurnDispatch::WaitingForModel;
+                    active.model_before_switch.clone_from(&current_model);
                 }
             } else {
                 if let Some(ref model) = current_model {
@@ -703,9 +704,9 @@ impl Service {
         effects
     }
 
-    /// Whether `turn`, still working, is the first of a thread that has no
-    /// harness session and nothing waiting behind it: a thread that never began, which a
-    /// turn that could not start leaves nothing of.
+    /// Whether `turn`, still working, is the first of a thread with no
+    /// harness session, nothing queued, and no change of Model or effort
+    /// waiting, so the thread never began.
     fn thread_never_began(&self, thread_id: &str, turn: u64) -> bool {
         turn == 1
             && self
@@ -713,6 +714,8 @@ impl Service {
                 .working_turn(thread_id)
                 .is_some_and(|active| active.turn == turn)
             && !self.recorded().has_queued(thread_id)
+            && !self.set_model_pending(thread_id)
+            && !self.catalog.has_pending_effort(thread_id)
             && self
                 .recorded()
                 .meta(thread_id)

@@ -801,7 +801,7 @@ impl Service {
         let empty_cached = self
             .model_catalog(&instance_id, &dir)
             .is_some_and(|c| c.supported && c.models.is_empty());
-        if (refresh || empty_cached) && !self.slot_has_active_work(&probe_key) {
+        if refresh && !self.slot_has_active_work(&probe_key) {
             if self.probe_harness(&instance_id).is_some() {
                 self.stop_harness_slot(&probe_key, "to refresh Models", log);
             }
@@ -811,6 +811,8 @@ impl Service {
             }
         } else if refresh && self.probe_harness(&instance_id).is_some() {
             self.catalog.instance_mut(&instance_id).models_refresh_pending = true;
+        } else if empty_cached {
+            self.catalog.instance_mut(&instance_id).model_catalogs.remove(&dir);
         }
         if !refresh
             && !empty_cached
@@ -1117,6 +1119,22 @@ impl Service {
             self.model_catalog(instance_id, &self.models_dir(instance_id, Some(cwd)))
                 .and_then(|c| c.default_model.clone())
         })
+    }
+
+    /// A Model a message takes without asking for it, or, when the Models
+    /// read for `cwd` do not offer it, the default there.
+    pub(super) fn inherited_model(&self, instance_id: &str, cwd: &str, model: Option<String>) -> Option<String> {
+        let model = model?;
+        let Some(catalog) = self.model_catalog(instance_id, &self.models_dir(instance_id, Some(cwd))) else {
+            return Some(model);
+        };
+        let added = self
+            .instance_config(instance_id)
+            .is_some_and(|inst| inst.models.added.iter().any(|m| m.id == model));
+        if !catalog.supported || catalog.models.is_empty() || added || catalog.models.iter().any(|m| m.id == model) {
+            return Some(model);
+        }
+        catalog.default_model.clone()
     }
 
     /// Whether an instance's harness, for a thread in `cwd`, offers a choice

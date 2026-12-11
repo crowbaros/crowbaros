@@ -193,11 +193,13 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             thread,
             deleted: false,
             warning: None,
+            announced: false,
         }),
         WireReply::Deleted { thread, warning } => Some(AgentEvent::Lifecycle {
             thread,
             deleted: true,
             warning,
+            announced: false,
         }),
         WireReply::ProjectMade { thread, cwd, created } => Some(AgentEvent::ProjectMade { thread, cwd, created }),
         WireReply::Dirs(listing) => Some(AgentEvent::Dirs(listing)),
@@ -260,11 +262,13 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             thread,
             deleted: true,
             warning,
+            announced: true,
         }),
         WireEvent::Archived { thread, archived } => archived.then_some(AgentEvent::Lifecycle {
             thread,
             deleted: false,
             warning: None,
+            announced: true,
         }),
         WireEvent::Commands {
             thread,

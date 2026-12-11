@@ -887,15 +887,16 @@ impl Service {
             let nt = self.new_thread_start().clone();
             let lp = self.last_pick().clone();
             let nt_matches_instance = nt.instance.is_none() || nt.instance.as_deref() == Some(&instance_id);
+            let cwd = parsed.requested_cwd.map_or_else(default_cwd, str::to_string);
+            let inherited = nt_matches_instance.then(|| nt.model.clone()).flatten().or_else(|| {
+                (lp.instance.as_deref() == Some(&instance_id))
+                    .then(|| lp.model.clone())
+                    .flatten()
+            });
             let desired_model = parsed
                 .requested_model
                 .map(str::to_string)
-                .or_else(|| nt_matches_instance.then(|| nt.model.clone()).flatten())
-                .or_else(|| {
-                    (lp.instance.as_deref() == Some(&instance_id))
-                        .then(|| lp.model.clone())
-                        .flatten()
-                });
+                .or_else(|| self.inherited_model(&instance_id, &cwd, inherited));
             let desired_effort = parsed
                 .requested_effort
                 .map(str::to_string)
@@ -910,7 +911,6 @@ impl Service {
                         .flatten()
                 });
             let tid = pre_thread_id.unwrap_or_else(|| format!("t-{}", sys::random_hex(6)));
-            let cwd = parsed.requested_cwd.map_or_else(default_cwd, str::to_string);
             let mode = parsed
                 .requested_mode
                 .map_or_else(|| self.default_mode(), str::to_string);
@@ -1335,7 +1335,8 @@ impl Service {
         let effort_changed = parsed
             .requested_effort
             .is_some_and(|e| meta.effort.as_deref() != Some(e));
-        let model = self.model_for_message(&instance_id, &meta.cwd, parsed.requested_model, meta.model.clone());
+        let of_thread = self.inherited_model(&instance_id, &meta.cwd, meta.model.clone());
+        let model = self.model_for_message(&instance_id, &meta.cwd, parsed.requested_model, of_thread);
         let effort = parsed.requested_effort.map(str::to_string).or(meta.effort.clone());
         let mode = parsed.requested_mode.map(str::to_string).unwrap_or(meta.mode.clone());
 
@@ -1808,6 +1809,7 @@ impl Service {
                 cwd: target.cwd,
                 existing_session_id: target.existing_session_id,
                 desired_model: target.desired_model,
+                model_before_switch: None,
                 desired_effort: target.desired_effort,
                 mode: target.mode,
                 dispatch: TurnDispatch::WaitingForInit,
