@@ -89,23 +89,16 @@ impl State {
                 TimerKey::YoloDeadline => self.yolo_deadline_timer(),
             }
         }
-        self.agent_input_reconcile_owners();
-        self.reconcile_capture_state();
-        self.reconcile_trees();
-        self.tell_shell_of_changes();
-        self.tell_agent_of_changes();
+        self.pointer_follows_scene();
+        let _ = self.flush_clients();
+        crate::timing::note_clients_flushed(turn_start);
+        self.reconcile_turn();
         self.run_due_draws();
         self.run_due_offscreen_draws();
         self.pointer_follows_scene();
-        // Reconcile shares, captures, and draws before sleeping if flushing disconnected any client.
         let disconnected = self.flush_clients();
-        crate::timing::note_clients_flushed(turn_start);
         if disconnected {
-            self.agent_input_reconcile_owners();
-            self.reconcile_capture_state();
-            self.reconcile_trees();
-            self.tell_shell_of_changes();
-            self.tell_agent_of_changes();
+            self.reconcile_turn();
         }
         if disconnected || self.redraws.any_due() {
             self.run_due_draws();
@@ -118,6 +111,14 @@ impl State {
         self.answer_locks_shown();
         crate::timing::end_turn(turn_start);
         Ok(())
+    }
+
+    fn reconcile_turn(&mut self) {
+        self.agent_input_reconcile_owners();
+        self.reconcile_capture_state();
+        self.reconcile_trees();
+        self.tell_shell_of_changes();
+        self.tell_agent_of_changes();
     }
 
     pub(crate) fn client_ready(&mut self, id: ClientId, readiness: Readiness) {

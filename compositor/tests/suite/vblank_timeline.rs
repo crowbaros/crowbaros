@@ -2,12 +2,14 @@
 //! ignored refresh-timeline benchmarks for Fulcrum.
 
 use std::{
-    sync::mpsc,
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
 use crowbar_compositor::{
-    backend::vblank::Vblank, timing_enable_capture_for_tests, timing_take_captured_lines_for_tests,
+    State,
+    backend::{Backend, Drawn, headless::Headless, vblank::Vblank},
+    timing_enable_capture_for_tests, timing_take_captured_lines_for_tests,
 };
 use crowbar_probe::{
     Client, ShmBuffer, Toplevel,
@@ -17,7 +19,7 @@ use fulcrum_wire::{
     Arg, ObjectId,
     protocol::{
         presentation_time::{wp_presentation, wp_presentation_feedback},
-        wayland::wl_surface,
+        wayland::{wl_keyboard, wl_surface},
     },
 };
 
@@ -557,6 +559,180 @@ fn timing_summary_logs_when_busy_and_stays_silent_when_still() {
     assert!(
         still_lines.is_empty(),
         "expected no timing_us lines while desktop is still, got {still_lines:?}"
+    );
+}
+
+#[test]
+fn key_in_same_turn_as_due_draw_reaches_client_before_draw_finishes() {
+    let draw_cost = Duration::from_millis(20);
+    let compositor = start_vblank(REFRESH_60HZ_MHZ, draw_cost);
+    let mut client = compositor.app();
+    client.listen_to_keyboard().unwrap();
+    let presentation = client.bind(wp_presentation::NAME, 2).unwrap();
+    let window = client
+        .open_toplevel("input-flush", "test.input_flush", (200, 120), 0xff20_4080)
+        .unwrap();
+    let buf = client.shm_buffer((200, 120), 0xff40_8020).unwrap();
+    commit_and_wait_presented(&mut client, presentation, &window, &buf);
+    compositor.wait_until_still();
+    let _ = client.take_keys().unwrap();
+    client.events.clear();
+
+    compositor.with(|_| timing_enable_capture_for_tests(Duration::ZERO));
+    let sent_at = compositor.with(|state| {
+        let output = state.outputs()[0].number;
+        state.resize_output(output, (OUTPUT_SIZE.0, OUTPUT_SIZE.1 + 1));
+        let now = Instant::now();
+        state.handle_key(30, true, 0);
+        now
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let key_elapsed = loop {
+        client.wait_for_events(Duration::from_millis(50)).unwrap();
+        let saw_key = std::mem::take(&mut client.events).into_iter().any(|event| {
+            event.interface == "wl_keyboard"
+                && event.name == "key"
+                && matches!(
+                    event.args.as_slice(),
+                    [_, _, Arg::Uint(30), Arg::Uint(state)]
+                        if *state == wl_keyboard::key_state::PRESSED
+                )
+        });
+        if saw_key {
+            break sent_at.elapsed();
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for key press event");
+    };
+
+    let timing_lines = compositor.with(|_| timing_take_captured_lines_for_tests());
+
+    let parse_max_us = |metric: &str| -> u64 {
+        timing_lines
+            .iter()
+            .find(|line| line.contains(&format!("metric={metric} ")))
+            .and_then(|line| line.split("max=").nth(1))
+            .and_then(|val| val.parse().ok())
+            .unwrap_or_else(|| panic!("missing {metric} in {timing_lines:?}"))
+    };
+    let input_to_flush_us = parse_max_us("input_to_flush");
+    let draw_us = parse_max_us("draw");
+    assert!(
+        draw_us >= 20_000,
+        "expected draw >= 20000 us, got {draw_us} us ({timing_lines:?})"
+    );
+    assert!(
+        key_elapsed < draw_cost / 2,
+        "key reached client in {key_elapsed:?}, expected < {:?} (draw_us={draw_us})",
+        draw_cost / 2
+    );
+    assert!(
+        input_to_flush_us < 10_000,
+        "expected input_to_flush < 10000 us, got {input_to_flush_us} us ({timing_lines:?})"
+    );
+}
+
+#[derive(Default)]
+struct RecordedState {
+    headless: Headless,
+    control: Option<common::control::Control>,
+    draws: Vec<(usize, Vec<String>)>,
+}
+
+#[derive(Clone, Default)]
+struct RecordingBackend {
+    inner: Arc<Mutex<RecordedState>>,
+}
+
+impl Backend for RecordingBackend {
+    fn draw(&mut self, state: &State, output: u64) -> Drawn {
+        let mut inner = self.inner.lock().unwrap();
+        let drawn = inner.headless.draw(state, output);
+        if drawn != Drawn::Nothing {
+            let mut frames = Vec::new();
+            if let Some(control) = inner.control.as_mut() {
+                while let Some(frame) = control.frame_within(Duration::from_millis(10)) {
+                    frames.push(frame);
+                }
+            }
+            inner.draws.push((state.window_rects().len(), frames));
+        }
+        drawn
+    }
+}
+
+#[test]
+fn disconnect_found_by_pre_draw_flush_is_reconciled_before_drawing() {
+    let recorder = RecordingBackend::default();
+    let installed = recorder.clone();
+    let compositor = Compositor::start_with(common::own_uid(), common::own_uid(), move |state| {
+        state.add_output("TEST-1", OUTPUT_SIZE, REFRESH_60HZ_MHZ);
+        state.set_backend(installed);
+    });
+    let mut control = common::control::Control::connect(&compositor);
+    let mut client = compositor.app();
+    let window = client
+        .open_toplevel("doomed", "test.doomed", (200, 120), 0xff20_4080)
+        .unwrap();
+    let buf = client.shm_buffer((200, 120), 0xff80_4020).unwrap();
+    compositor.wait_until_still();
+
+    let mut saw_doomed = false;
+    while let Some(frame) = control.frame_within(Duration::from_millis(50)) {
+        if frame.starts_with(r#"{"event":"snapshot","#) && frame.contains(r#""title":"doomed""#) {
+            saw_doomed = true;
+        }
+    }
+    assert!(saw_doomed, "expected initial snapshot event containing doomed window");
+
+    {
+        let mut inner = recorder.inner.lock().unwrap();
+        inner.draws.clear();
+        inner.control = Some(control);
+    }
+
+    client
+        .queue(
+            window.surface,
+            wl_surface::Request::Attach {
+                buffer: Some(ObjectId(buf.buffer)),
+                x: 0,
+                y: 0,
+            },
+        )
+        .unwrap();
+    client
+        .queue(
+            window.surface,
+            wl_surface::Request::DamageBuffer {
+                x: 0,
+                y: 0,
+                width: buf.size.0,
+                height: buf.size.1,
+            },
+        )
+        .unwrap();
+    client.queue(window.surface, wl_surface::Request::Commit).unwrap();
+    let invalid_display_opcode: Vec<u8> = [1u32, (8u32 << 16) | 99u32]
+        .iter()
+        .flat_map(|word| word.to_ne_bytes())
+        .collect();
+    client.send_raw(invalid_display_opcode, Vec::new()).unwrap();
+
+    compositor.wait_until_still();
+    let draws = recorder.inner.lock().unwrap().draws.clone();
+    let counts: Vec<usize> = draws.iter().map(|(count, _)| *count).collect();
+    assert_eq!(
+        counts,
+        vec![0],
+        "doomed client must be disconnected and reconciled before drawing: {counts:?}"
+    );
+    let frames_at_draw = &draws[0].1;
+    assert!(
+        frames_at_draw
+            .iter()
+            .any(|frame| frame.starts_with(r#"{"event":"snapshot","#) && frame.contains(r#""windows":[]"#)),
+        "expected reconciled empty snapshot event before draw, got {frames_at_draw:?}"
     );
 }
 
