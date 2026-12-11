@@ -1735,7 +1735,7 @@ impl Service {
             } else {
                 parsed.requested_model
             };
-            let pick_effort = if parsed.requested_instance.is_some() {
+            let pick_effort = if parsed.requested_instance.is_some() && !target.model_gave_way {
                 Some(target.desired_effort.as_deref())
             } else {
                 parsed.requested_effort.map(Some)

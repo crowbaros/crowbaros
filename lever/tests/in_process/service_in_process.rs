@@ -14495,7 +14495,7 @@ fn a_model_a_new_thread_gave_way_from_is_still_the_persons_pick() {
             1,
             true,
             false,
-            &json!({ "op": "set-last-pick", "last_pick": { "instance": "fake", "model": "home/a" } }),
+            &json!({ "op": "set-last-pick", "last_pick": { "instance": "fake", "model": "home/a", "effort": "high" } }),
             &mut log,
         );
         if warm {
@@ -14547,6 +14547,10 @@ fn a_model_a_new_thread_gave_way_from_is_still_the_persons_pick() {
             .unwrap();
         assert_eq!(
             instances["last_pick"]["model"], "home/a",
+            "warm {warm}, named {named}: {instances}"
+        );
+        assert_eq!(
+            instances["last_pick"]["effort"], "high",
             "warm {warm}, named {named}: {instances}"
         );
     }
