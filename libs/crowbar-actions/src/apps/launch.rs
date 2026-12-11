@@ -342,7 +342,7 @@ fn launch_for_thread(
         command.current_dir(home);
     }
     let mut mark = None;
-    if let Some(err_file) = open_apps_output(apps_output)
+    if let Ok(err_file) = open_apps_output(apps_output)
         && let Ok(out) = err_file.try_clone()
     {
         mark = Some(LogMark::now(apps_log));

@@ -96,14 +96,14 @@ pub(super) fn run_launch(command: &mut Command) -> Result<(), String> {
 
 fn run_launch_with_log(command: &mut Command, output: &Path, log_path: &Path) -> Result<(), String> {
     let mark = match open_apps_output(output) {
-        Some(out) => {
+        Ok(out) => {
             let mark = LogMark::now(log_path);
             command.stdout(out.try_clone().map_err(|e| e.to_string())?).stderr(out);
             Some(mark)
         }
-        None => {
+        Err(error) => {
             eprintln!(
-                "crowbar-launcher: {} cannot be opened, so the app's output goes nowhere",
+                "crowbar-launcher: {} cannot be opened ({error}), so the app's output goes nowhere",
                 output.display()
             );
             command.stdout(Stdio::null()).stderr(Stdio::null());

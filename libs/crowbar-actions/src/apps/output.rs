@@ -26,18 +26,16 @@ const MAX_DIAGNOSTIC_SCAN_BYTES: u64 = 4096;
 const MAX_DIAGNOSTIC_BYTES: usize = 256;
 
 /// Opens `path` for an app's standard output and error: the apps' pipe, or a
-/// plain file. None when it cannot be opened, or is a pipe nothing reads, so
-/// opening it never waits. The app gets a blocking descriptor, as it would
-/// from a terminal.
-pub fn open_apps_output(path: &Path) -> Option<File> {
+/// plain file. A pipe nothing reads is an error, so opening it never waits.
+/// The app gets a blocking descriptor, as it would from a terminal.
+pub fn open_apps_output(path: &Path) -> std::io::Result<File> {
     let file = OpenOptions::new()
         .append(true)
         .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .ok()?;
-    let flags = fcntl_getfl(&file).ok()?;
-    fcntl_setfl(&file, flags.difference(OFlags::NONBLOCK)).ok()?;
-    Some(file)
+        .open(path)?;
+    let flags = fcntl_getfl(&file)?;
+    fcntl_setfl(&file, flags.difference(OFlags::NONBLOCK))?;
+    Ok(file)
 }
 
 /// Where the apps' log ended before a launch, so that what `gio` writes after
@@ -106,11 +104,8 @@ fn gio_line(bytes: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(whole);
     let chosen = text
         .lines()
-        .filter_map(|line| {
-            let line = without_stamp(line.trim());
-            line.find("gio:").map(|at| &line[at..])
-        })
-        .next()?;
+        .map(|line| without_stamp(line.trim()))
+        .find(|line| line.starts_with("gio:"))?;
     let cleaned: String = chosen.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
@@ -180,10 +175,6 @@ mod tests {
         let mark = LogMark::now(&log);
         append(&log, "gio: plain\n");
         assert_eq!(mark.launch_diagnostic(Duration::ZERO).as_deref(), Some("gio: plain"));
-
-        let mark = LogMark::now(&log);
-        append(&log, "2026-12-11_10:00:02.00001 an app wrote no newline gio: joined\n");
-        assert_eq!(mark.launch_diagnostic(Duration::ZERO).as_deref(), Some("gio: joined"));
     }
 
     #[test]
@@ -255,7 +246,7 @@ mod tests {
         File::from(read).read_to_string(&mut got).unwrap();
         assert_eq!(got, "before\nafter\n");
         assert!(
-            open_apps_output(&link).is_none(),
+            open_apps_output(&link).is_err(),
             "a link to an ended process names nothing"
         );
     }
@@ -266,7 +257,7 @@ mod tests {
         let fifo = dir.path().join("output");
         rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::from_raw_mode(0o600)).unwrap();
         assert!(
-            open_apps_output(&fifo).is_none(),
+            open_apps_output(&fifo).is_err(),
             "opening a pipe nothing reads must not wait"
         );
 

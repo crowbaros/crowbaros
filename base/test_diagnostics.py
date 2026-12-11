@@ -357,14 +357,18 @@ class AppsRun(unittest.TestCase):
             calls = root / 'calls'
             tool(tools, 'getent', '[ "$1 $2" = "passwd 1003" ] && echo "jim:x:1003:1003::/home/jim:/bin/bash"\n')
             tool(tools, 'chpst', f'printf "chpst %s\\n" "$*" >> {calls}\n')
-            tool(tools, 'id', '[ "$1 $2" = "-Gn jim" ] && echo "jim wheel socklog"\n')
+            tool(tools, 'id', 'case "$1 $2" in "-Gn jim") echo "jim wheel socklog" ;; "-gn jim") echo jim ;; esac\n')
+            for name in ('chgrp', 'chmod'):
+                tool(tools, name, f'printf "{name} %s\\n" "$*" >> {calls}\n')
             run = (HERE / 'desktop/apps-run').read_text().replace('/run/', f'{root}/')
             result = subprocess.run(['sh', '-c', run + '\n'], text=True, capture_output=True,
                                     env=dict(os.environ, PATH=f'{tools}{os.pathsep}{os.environ["PATH"]}'))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             link = root / 'crowbar-apps-output'
-            self.assertRegex(os.readlink(link), r'^/proc/\d+/fd/1$')
-            self.assertEqual(calls.read_text(), 'chpst -u jim:jim:wheel:socklog sleep infinity\n')
+            output = os.readlink(link)
+            self.assertRegex(output, r'^/proc/\d+/fd/1$')
+            self.assertEqual(calls.read_text(), f'chgrp jim {output}\nchmod 0620 {output}\n'
+                                                'chpst -u jim:jim:wheel:socklog sleep infinity\n')
 
             finish = (HERE / 'desktop/apps-finish').read_text().replace('/run/', f'{root}/')
             subprocess.run(['sh', '-c', finish], check=True)
