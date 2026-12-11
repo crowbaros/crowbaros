@@ -1743,6 +1743,139 @@ class LeverChecks(unittest.TestCase):
         self.assertFalse(boot_checks.lever_cgroup_ready(good.replace(f'owner {uid} {cg}/threads\n', '')))
 
 
+class LeverMemoryLimitsCheck(unittest.TestCase):
+    NAME = "the agent's memory stays below the desktop's"
+    SCRIPT = rootfs.HERE / 'desktop/lever-run'
+    GIB = 1024 * 1024 * 1024
+    MIB = 1024 * 1024
+
+    def setUp(self):
+        checks = {name: (user, command, ok) for name, user, command, ok in boot_checks.boot_checks()}
+        self.user, self.command, self.passes = checks[self.NAME]
+
+    def run_lever(self, mem_kib, with_memory_files=True, with_meminfo=True):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        cgroup = root / 'sys/fs/cgroup'
+        lever_cg = cgroup / 'crowbar-lever'
+        (lever_cg / 'lever').mkdir(parents=True)
+        (cgroup / 'cgroup.controllers').write_text('cpu memory pids\n')
+        (cgroup / 'cgroup.subtree_control').write_text('')
+        for rel in (
+            'cgroup.procs',
+            'cgroup.subtree_control',
+            'cgroup.threads',
+            'lever/cgroup.procs',
+        ):
+            (lever_cg / rel).write_text('')
+        if with_memory_files:
+            (lever_cg / 'memory.high').write_text('max\n')
+            (lever_cg / 'memory.max').write_text('max\n')
+
+        meminfo = root / 'proc/meminfo'
+        if with_meminfo:
+            meminfo.parent.mkdir(parents=True)
+            meminfo.write_text(f'MemTotal:       {mem_kib} kB\nMemFree: 1 kB\n')
+
+        tools = root / 'bin'
+        tools.mkdir()
+        chown_log = root / 'chown.log'
+        exec_log = root / 'exec.log'
+
+        def stub(name, body):
+            path = tools / name
+            path.write_text('#!/bin/sh\n' + body)
+            path.chmod(0o755)
+
+        stub('getent', 'echo "crowbar:x:1003:1003::/home/crowbar:/bin/bash"\n')
+        stub('id', 'if [ "$1" = "-u" ]; then echo 1001; else echo "crowbar wheel"; fi\n')
+        stub('install', 'exit 0\n')
+        stub('chown', f'printf "%s\\n" "$@" >> {shlex.quote(str(chown_log))}\n')
+        stub('chpst', f'printf "%s\\n" "$*" > {shlex.quote(str(exec_log))}\n')
+
+        script = root / 'lever-run'
+        script.write_text(
+            self.SCRIPT.read_text()
+            .replace('/sys/fs/cgroup', str(cgroup))
+            .replace('/proc/meminfo', str(meminfo))
+        )
+        env = dict(os.environ, PATH=f'{tools}{os.pathsep}{os.environ["PATH"]}')
+        result = subprocess.run(['sh', str(script)], env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(exec_log.exists(), result.stdout + result.stderr)
+        return (
+            lever_cg,
+            meminfo,
+            chown_log.read_text().splitlines() if chown_log.exists() else [],
+            result.stdout,
+        )
+
+    def test_sets_exact_limits_for_4_gib_and_32_gib_and_keeps_them_root_owned(self):
+        cases = [
+            (4 * 1024 * 1024, 3 * self.GIB, 3 * self.GIB + 512 * self.MIB),
+            (32 * 1024 * 1024, 24 * self.GIB, 31 * self.GIB + 512 * self.MIB),
+            (4005904, 4005904 * 1024 - self.GIB, 4005904 * 1024 - 512 * self.MIB),
+        ]
+        for mem_kib, expected_high, expected_max in cases:
+            with self.subTest(mem_kib=mem_kib):
+                lever_cg, meminfo, chowned, out = self.run_lever(mem_kib)
+                self.assertEqual((lever_cg / 'memory.high').read_text().strip(), str(expected_high))
+                self.assertEqual((lever_cg / 'memory.max').read_text().strip(), str(expected_max))
+                self.assertNotIn(str(lever_cg / 'memory.high'), chowned)
+                self.assertNotIn(str(lever_cg / 'memory.max'), chowned)
+                self.assertNotIn('could not', out)
+                self.assertTrue((lever_cg / 'lever/cgroup.procs').read_text().strip().isdigit())
+
+                check_cmd = (
+                    self.command
+                    .replace(boot_checks.LEVER_CGROUP, str(lever_cg))
+                    .replace('/proc/meminfo', str(meminfo))
+                )
+                check_run = subprocess.run(['sh', '-c', check_cmd], text=True, capture_output=True)
+                self.assertEqual(check_run.returncode, 0, check_run.stderr)
+                self.assertTrue(self.passes(check_run.stdout), check_run.stdout)
+
+    def test_missing_memory_controller_or_small_ram_or_missing_meminfo_warns_and_continues(self):
+        lever_cg, _, _, out = self.run_lever(4 * 1024 * 1024, with_memory_files=False)
+        self.assertIn('could not set', out)
+        self.assertFalse((lever_cg / 'memory.high').exists())
+        self.assertFalse((lever_cg / 'memory.max').exists())
+
+        lever_cg, _, _, out = self.run_lever(512 * 1024)
+        self.assertIn('could not compute memory limits', out)
+        self.assertEqual((lever_cg / 'memory.high').read_text().strip(), 'max')
+        self.assertEqual((lever_cg / 'memory.max').read_text().strip(), 'max')
+
+        lever_cg, _, _, out = self.run_lever(0, with_meminfo=False)
+        self.assertIn('could not read MemTotal', out)
+        self.assertEqual((lever_cg / 'memory.high').read_text().strip(), 'max')
+        self.assertEqual((lever_cg / 'memory.max').read_text().strip(), 'max')
+
+    def test_boot_check_validates_formula_within_a_page_and_rejects_bad_values(self):
+        self.assertEqual(self.user, 'root')
+        mem_kib = 16000004
+        ram = mem_kib * 1024
+        exact_high = ram - max(self.GIB, ram // 4)
+        exact_max = ram - 512 * self.MIB
+        rounded_high = exact_high - (exact_high % boot_checks.PAGE_BYTES)
+        rounded_max = exact_max - (exact_max % boot_checks.PAGE_BYTES)
+
+        good = f'high {rounded_high}\nmax {rounded_max}\nmemtotal {mem_kib}\n'
+        self.assertTrue(self.passes(good))
+        self.assertTrue(self.passes(f'high {exact_high}\nmax {exact_max}\nmemtotal {mem_kib}\n'))
+        self.assertTrue(self.passes(f'high {exact_high - 4096}\nmax {exact_max - 4096}\nmemtotal {mem_kib}\n'))
+
+        self.assertFalse(self.passes(f'high {exact_high - 4097}\nmax {exact_max}\nmemtotal {mem_kib}\n'))
+        self.assertFalse(self.passes(f'high {exact_high}\nmax {exact_max + 4097}\nmemtotal {mem_kib}\n'))
+        self.assertFalse(self.passes(f'high max\nmax {exact_max}\nmemtotal {mem_kib}\n'))
+        self.assertFalse(self.passes(f'high {exact_high}\nmax max\nmemtotal {mem_kib}\n'))
+        self.assertFalse(self.passes(f'high {exact_max}\nmax {exact_high}\nmemtotal {mem_kib}\n'))
+        self.assertFalse(self.passes(f'high {exact_high}\nmemtotal {mem_kib}\n'))
+        self.assertFalse(self.passes(f'max {exact_max}\nmemtotal {mem_kib}\n'))
+        self.assertFalse(self.passes(f'high {exact_high}\nmax {exact_max}\n'))
+        self.assertFalse(self.passes(good + f'high {rounded_high}\n'))
+        self.assertFalse(self.passes(''))
+
+
 class PersonPathChecks(unittest.TestCase):
     """A login at a console or over SSH, and an app the launcher started,
     have the person's `~/.local/bin` first on one PATH (issue #462)."""

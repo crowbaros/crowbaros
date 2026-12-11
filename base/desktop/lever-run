@@ -27,6 +27,27 @@ if [ -r /sys/fs/cgroup/cgroup.controllers ]; then
       "$CGROUP_ROOT/lever" \
       "$CGROUP_ROOT/lever/cgroup.procs"
   ); then
+    mem_kib=$(awk '/^MemTotal:/ && $2 ~ /^[0-9]+$/ { print $2; exit }' /proc/meminfo 2>/dev/null || true)
+    if [ -n "$mem_kib" ]; then
+      ram_bytes=$((mem_kib * 1024))
+      reserve_high=$((ram_bytes / 4))
+      min_reserve=$((1024 * 1024 * 1024))
+      if [ "$reserve_high" -lt "$min_reserve" ]; then
+        reserve_high=$min_reserve
+      fi
+      mem_high=$((ram_bytes - reserve_high))
+      mem_max=$((ram_bytes - 512 * 1024 * 1024))
+      if [ "$mem_high" -gt 0 ] && [ "$mem_max" -gt 0 ]; then
+        { [ -w "$CGROUP_ROOT/memory.high" ] && printf '%s\n' "$mem_high" > "$CGROUP_ROOT/memory.high"; } || \
+          echo "crowbar-lever: could not set $CGROUP_ROOT/memory.high"
+        { [ -w "$CGROUP_ROOT/memory.max" ] && printf '%s\n' "$mem_max" > "$CGROUP_ROOT/memory.max"; } || \
+          echo "crowbar-lever: could not set $CGROUP_ROOT/memory.max"
+      else
+        echo "crowbar-lever: could not compute memory limits for $CGROUP_ROOT"
+      fi
+    else
+      echo "crowbar-lever: could not read MemTotal; starting without memory limits"
+    fi
     printf '%s\n' "$$" > "$CGROUP_ROOT/lever/cgroup.procs" || \
       echo "crowbar-lever: could not move into $CGROUP_ROOT/lever; starting without control groups"
   else
