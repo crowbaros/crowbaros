@@ -18,5 +18,5 @@ state, keyboard focus, destructive confirmation, and minimum window size
 are part of the surface. The image-to-palette-to-desktop change is the
 signature interaction, shown by native captures in Dark and Light.
 
-The current vision and ADRs govern behavior. DESIGN.md and PRODUCT.md retain
+The current vision governs behavior. DESIGN.md and PRODUCT.md retain
 older substrate wording; it is pre-existing drift, outside this task.

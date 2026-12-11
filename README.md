@@ -11,7 +11,8 @@ anywhere, and out of the way until the person asks.
 
 1. [Vision](docs/VISION.md): the plan of record.
 2. [Glossary](GLOSSARY.md): the words this project uses, and the ones it avoids.
-3. [Decision records](docs/adr/).
+3. [Architecture guide](docs/architecture.md): how it is built, and where a
+   change goes.
 4. [Design system](DESIGN.md) and [product brief](PRODUCT.md): how CrowbarOS
    looks and what its interfaces must do.
 
@@ -42,7 +43,6 @@ The substrate vision before it is archived, and its code is at the
 | [`lab/`](lab/) | The Void lab: the compositor check and the desktop check, both on Base's image |
 | [`third_party/gpui/`](third_party/gpui/patches/README.md) | Our copy of GPUI, which every interface builds on: the [patches](third_party/gpui/patches/README.md) to `gpui-pre`, and the script that makes the patched source from the checked crates.io archives |
 | [`docs/VISION.md`](docs/VISION.md) | The vision, the plan of record |
-| [`docs/adr/`](docs/adr/) | Decision records |
 | [`docs/research/`](docs/research/) | Prior-art research and compositor records |
 | [`docs/branding/`](docs/branding/) | The approved brand kit and the rounds that led to it |
 | [`docs/development/`](docs/development/) | Current Void build and run guidance, and dated validation records |
@@ -72,7 +72,8 @@ how to build and run the GPUI apps.
   pull requests, merging, and checks.
 - Use the terms in the [glossary](GLOSSARY.md). When a term is missing or wrong,
   change the glossary first.
-- A decision that is hard to reverse gets a [decision record](docs/adr/).
+- A decision that is hard to reverse amends the [vision](docs/VISION.md) or the
+  [architecture guide](docs/architecture.md).
 - [`docs/archive/`](docs/archive/) is history. Where it disagrees with the
   vision, the vision is right.
 - CrowbarOS is [MIT](LICENSE). Third-party parts keep their own terms: the GPUI

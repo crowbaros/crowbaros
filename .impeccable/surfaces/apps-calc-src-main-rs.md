@@ -21,5 +21,5 @@ No decorative animation, invented icon system, or new palette.
 Verify on Fulcrum in Dark and Light, including keyboard input and copying,
 all modes, pointer controls/history, empty/error states, and the compact
 window. Native screenshots are the visual evidence; the HTML/CSS detector
-has no applicable targets. The vision and current ADRs govern behavior;
+has no applicable targets. The vision governs behavior;
 PRODUCT.md and DESIGN.md's older substrate wording is pre-existing drift.
