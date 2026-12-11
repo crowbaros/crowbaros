@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CrowbarOS Quote",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Quote selected text and images into the CrowbarOS Agent.",
   "permissions": [
     "contextMenus",
@@ -11,8 +11,20 @@
   "host_permissions": [
     "<all_urls>"
   ],
+  "icons": {
+    "16": "icons/crowbaros-16.png",
+    "32": "icons/crowbaros-32.png",
+    "48": "icons/crowbaros-48.png",
+    "128": "icons/crowbaros-128.png"
+  },
   "action": {
-    "default_title": "CrowbarOS Quote"
+    "default_title": "CrowbarOS Quote",
+    "default_icon": {
+      "16": "icons/crowbaros-16.png",
+      "32": "icons/crowbaros-32.png",
+      "48": "icons/crowbaros-48.png",
+      "128": "icons/crowbaros-128.png"
+    }
   },
   "background": {
     "service_worker": "background.js"

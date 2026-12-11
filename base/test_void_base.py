@@ -5470,6 +5470,12 @@ class StatedInSeveralPlaces(unittest.TestCase):
         self.assertIn('contextMenus', manifest['permissions'])
         self.assertIn('nativeMessaging', manifest['permissions'])
         self.assertIn('scripting', manifest['permissions'])
+        self.assertEqual(manifest['action']['default_icon'], manifest['icons'])
+        self.assertEqual(set(manifest['icons']), {'16', '32', '48', '128'})
+        for size, rel in manifest['icons'].items():
+            png = (ext_dir / rel).read_bytes()
+            self.assertEqual(png[:8], b'\x89PNG\r\n\x1a\n', rel)
+            self.assertEqual(struct.unpack('>II', png[16:24]), (int(size), int(size)), rel)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -5480,7 +5486,18 @@ class StatedInSeveralPlaces(unittest.TestCase):
             crx_bytes = (root / 'usr/share/crowbaros/chromium-quote/extension.crx').read_bytes()
             verified_id, names = mod.verify_crx3(crx_bytes)
             self.assertEqual(verified_id, ext_id)
-            self.assertEqual(names, {'manifest.json', 'background.js', 'content.js'})
+            self.assertEqual(
+                names,
+                {
+                    'manifest.json',
+                    'background.js',
+                    'content.js',
+                    'icons/crowbaros-16.png',
+                    'icons/crowbaros-32.png',
+                    'icons/crowbaros-48.png',
+                    'icons/crowbaros-128.png',
+                },
+            )
 
             tampered = bytearray(crx_bytes)
             tampered[-1] ^= 0x01
