@@ -402,7 +402,7 @@ mod tests {
             .into_iter()
             .find(|theme| Path::new("/usr/share/icons").join(theme).join("cursors").is_dir())
         else {
-            eprintln!("no cursor theme: skipped");
+            fulcrum_sys::skip::skipped("no cursor theme");
             return;
         };
         let mut theme = CursorTheme::new(vec![PathBuf::from("/usr/share/icons")], theme, 24);

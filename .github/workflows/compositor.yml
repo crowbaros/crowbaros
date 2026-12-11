@@ -107,10 +107,17 @@ jobs:
           cargo test --locked --features nested --test suite nested:: 2>&1 | tee -a "$RUNNER_TEMP/test.log"
 
       - name: Count the skipped tests
-        if: always()
+        if: ${{ !cancelled() }}
+        working-directory: .
         run: |
-          echo "Skipped tests: $(grep -c 'skipped: ' "$RUNNER_TEMP/test.log" 2>/dev/null || true)"
-          grep -o 'skipped: .*' "$RUNNER_TEMP/test.log" 2>/dev/null | sort | uniq -c || true
+          log="$RUNNER_TEMP/test.log"
+          if [ ! -f "$log" ]; then
+            echo "No tests ran, so none were skipped."
+            exit 0
+          fi
+          count=$(grep -c 'skipped: ' "$log" || true)
+          echo "Skipped tests: $count" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -o 'skipped: .*' "$log" | sort | uniq -c | tee -a "$GITHUB_STEP_SUMMARY" || true
 
       - name: Record cache revision
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'

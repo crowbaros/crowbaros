@@ -3,7 +3,8 @@
 //!
 //! Each test keeps one target from frame to frame, as a display's buffer
 //! does, and holds each frame beside the same scene drawn whole. Where EGL
-//! cannot be loaded at all, a test says so and passes.
+//! cannot be loaded at all, a test is skipped, unless `FULCRUM_REQUIRE_EGL`
+//! says it must load.
 
 use crate::common;
 
