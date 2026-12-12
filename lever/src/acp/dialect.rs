@@ -8,7 +8,7 @@
 
 use crate::harness::{HarnessConfig, HarnessLaunchOptions};
 use crate::mcp::McpServerSpec;
-use agent_client_protocol_schema::v1::ToolKind;
+use agent_client_protocol_schema::v1::{Error as AcpError, ToolKind};
 use serde_json::{Map, Value};
 
 /// Generic ACP mode pass-through: Lever canonical mode IDs.
@@ -155,6 +155,10 @@ pub(crate) trait AcpDialect: Send + Sync {
     /// Detects an endless provider transport retry loop from a raw update payload.
     fn extract_transport_retry_failure(&self, _raw_update: &Value) -> Option<String> {
         None
+    }
+
+    fn new_session_error_message(&self, error: AcpError) -> String {
+        error.message
     }
 
     /// Whether a JSON-RPC error from `session/new` means the harness has no

@@ -96,7 +96,15 @@ impl AcpHarness {
     fn handle_error_response(&mut self, pending: PendingRpc, err_val: &Value, events: &mut Vec<HarnessEvent>) {
         let error = serde_json::from_value::<AcpError>(err_val.clone()).ok();
         let cancelled = error.as_ref().is_some_and(|e| e.code == ErrorCode::RequestCancelled);
-        let raw_msg = error.map_or_else(|| "The harness reported an error.".to_string(), |e| e.message);
+        let raw_msg = match error {
+            Some(error) => match &pending {
+                PendingRpc::NewSession { .. }
+                | PendingRpc::ProbeModels { .. }
+                | PendingRpc::ProbeEffortSession { .. } => self.dialect.new_session_error_message(error),
+                _ => error.message,
+            },
+            None => "The harness reported an error.".to_string(),
+        };
         let no_models = self.dialect.is_no_models_error(err_val, &raw_msg);
 
         match pending {

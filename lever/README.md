@@ -152,8 +152,11 @@ Harness instances are never passed on Lever's command line.
   instance's ID if it differs. Both run `agy acp --login` with the same
   folder as a turn. Lever can use an existing CLI sign-in. Starting a new
   sign-in through Lever has been checked up to the browser link.
-  **Installed** means Lever found the program. Antigravity handles sign-in
-  and can still ask for authentication when Lever requests Models.
+  **Installed** means Lever found the program. Antigravity checks sign-in
+  when it opens a session. If it asks for authentication, run the login
+  command Lever shows for that instance or choose **Sign in** in Lever
+  Settings. Refresh Models and retry the message in the same thread.
+  See the [sign-in recovery checks](../docs/development/antigravity-sign-in-2026-12-12.md).
 - **Antigravity folders.** The built-in uses the CLI's usual folder. Each
   added instance defaults to `~/.config/crowbaros/harnesses/<id>`. Lever
   passes the folder as `--gemini-dir`. The folders keep separate session
