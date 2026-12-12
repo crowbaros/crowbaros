@@ -195,8 +195,12 @@ pub(super) fn list_themes(person: &Account) -> Value {
     let store = appearance_paths(person).theme_store();
     let mut active = store.load_active();
     active.background_path = None;
-    let themes: Vec<_> = store
-        .list_themes()
+    let catalog = store.list_themes();
+    let shipped_backgrounds = catalog
+        .iter()
+        .find(|theme| theme.id == active.theme_id)
+        .map_or_else(Vec::new, |theme| store.shipped_backgrounds(theme));
+    let themes: Vec<_> = catalog
         .into_iter()
         .take(128)
         .map(|mut theme| {
@@ -204,7 +208,12 @@ pub(super) fn list_themes(person: &Account) -> Value {
             theme
         })
         .collect();
-    Reply::Accepted(Themes { active, themes }).to_value()
+    Reply::Accepted(Themes {
+        active,
+        themes,
+        shipped_backgrounds,
+    })
+    .to_value()
 }
 
 /// Applies a theme the shell names, through the appearance

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{SYSTEM_THEMES_DIR, ThemeStore, atomic_write, contained, read_bounded};
-use crate::{Theme, slugify, validate_filename, validate_slug};
+use crate::{Theme, preferences::Wallpaper, slugify, validate_filename, validate_slug};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -10,6 +10,20 @@ use std::{
 const SUPPORTED_IMAGE_EXTS: [&str; 8] = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"];
 
 impl ThemeStore {
+    /// Names in this theme that resolve to the shell's own built-in artwork.
+    pub fn shipped_backgrounds(&self, theme: &Theme) -> Vec<String> {
+        Wallpaper::ALL
+            .into_iter()
+            .map(Wallpaper::background_filename)
+            .filter(|name| theme.backgrounds.iter().any(|entry| entry == name))
+            .filter(|name| {
+                builtin_background_path(name, ShellAssetName::Shipped)
+                    .is_some_and(|shipped| self.resolve_background_path(theme, Some(name)).as_ref() == Some(&shipped))
+            })
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// Resolve a background filename for `theme` to an existing file on disk, if available.
     ///
     /// Search order:

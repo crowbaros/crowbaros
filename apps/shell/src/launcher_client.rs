@@ -1197,6 +1197,7 @@ mod tests {
             Ok(ThemeCatalog {
                 active,
                 themes: vec![crowbar_theme::Theme { builtin: false, ..nord }],
+                shipped_backgrounds: Vec::new(),
             })
         );
         assert_eq!(told(client.themes()), Err("missing field `active`".to_string()));
@@ -1399,13 +1400,15 @@ mod tests {
                 .map(|bytes| wallpaper::read_header(&bytes[..wallpaper::HEADER_LEN], bytes.len() as u64).unwrap());
             let (client, asked) = answering(vec![
                 line(json!({"ok": true, "preferences": case.preferences})),
-                line(json!({"ok": true, "active": case.active, "themes": []})),
+                line(
+                    json!({"ok": true, "active": case.active, "themes": [], "shipped_backgrounds": case.shipped_backgrounds}),
+                ),
                 line(json!({"ok": true, "wallpaper": header})),
             ]);
             let saved = client.appearance().unwrap();
-            let active = client.themes().unwrap().active;
+            let catalog = client.themes().unwrap();
             let info = client.wallpaper_info().unwrap();
-            let identity = saved.identity(&active, info.as_ref());
+            let identity = saved.identity(&catalog.active, info.as_ref(), &catalog.shipped_backgrounds);
             assert_eq!(identity, case.expected, "{}", case.name);
             assert_eq!(identity.selected_background(), case.selected, "{}", case.name);
             let requests = asked.join().unwrap();

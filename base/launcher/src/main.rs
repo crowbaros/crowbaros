@@ -1068,7 +1068,17 @@ mod tests {
             assert_eq!(themes["active"], json!(case.active), "{}", case.name);
             let (reply, _) = ask(b"{\"op\":\"wallpaper_info\"}\n", SHELL_UID, &person);
             let expected = match case.expected.wallpaper {
-                WallpaperSource::BuiltIn(_) => Value::Null,
+                WallpaperSource::BuiltIn { choice, in_theme } => {
+                    assert_eq!(
+                        themes["shipped_backgrounds"]
+                            .as_array()
+                            .is_some_and(|names| names.iter().any(|name| name == choice.background_filename())),
+                        in_theme,
+                        "{}",
+                        case.name
+                    );
+                    Value::Null
+                }
                 WallpaperSource::Pixels(info) => json!(info),
             };
             assert_eq!(reply, json!({"ok": true, "wallpaper": expected}), "{}", case.name);

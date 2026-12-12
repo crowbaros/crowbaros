@@ -605,6 +605,30 @@ fn studio_mode_preserves_the_revision_that_identifies_the_selected_background() 
 }
 
 #[test]
+fn restoring_the_builtin_wallpaper_cannot_select_custom_art_with_its_name() {
+    let fx = Fixture::new("wallpaper-name-collision");
+    let name = Wallpaper::SignalFeather.background_filename();
+    let image = fx.root.join(name);
+    fs::write(&image, ONE_BLUE_PIXEL_PNG).unwrap();
+    fx.paths
+        .theme_store()
+        .save_custom_theme(
+            "Harbor",
+            crowbar_theme::builtin::nord().colors,
+            crowbar_theme::Appearance::Dark,
+            &[image],
+        )
+        .unwrap();
+    apply_theme(&fx.paths, "harbor", Some(name)).unwrap();
+    assert_eq!(load_identity(&fx.paths).unwrap().selected_background(), Some(name));
+    fs::remove_file(fx.paths.custom_wallpaper_path()).unwrap();
+    let restored = load_identity(&fx.paths).unwrap();
+    assert_eq!(restored.theme_id, "harbor");
+    assert_eq!(restored.background.as_deref(), Some(name));
+    assert_eq!(restored.selected_background(), None);
+}
+
+#[test]
 fn a_theme_only_save_cannot_claim_another_themes_wallpaper() {
     let fx = Fixture::new("retained-bundle");
     save_own_themes(&fx);

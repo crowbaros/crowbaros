@@ -218,7 +218,7 @@ pub struct AppearanceIdentity {
 /// A pixel file carries its own origin and revision, never a personal path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WallpaperSource {
-    BuiltIn(Wallpaper),
+    BuiltIn { choice: Wallpaper, in_theme: bool },
     Pixels(wallpaper::Info),
 }
 
@@ -226,7 +226,7 @@ impl AppearanceIdentity {
     /// The background to mark as selected in a list of theme backgrounds.
     pub fn selected_background(&self) -> Option<&str> {
         match &self.wallpaper {
-            WallpaperSource::BuiltIn(choice) => Some(choice.background_filename()),
+            WallpaperSource::BuiltIn { choice, in_theme } => in_theme.then(|| choice.background_filename()),
             WallpaperSource::Pixels(info) => match info.origin {
                 wallpaper::Origin::Bundled if self.background_revision.as_ref() == Some(&info.revision) => {
                     self.background.as_deref()
@@ -289,14 +289,25 @@ pub struct Leniency {
 
 impl AppearancePreferences {
     /// Combine the active catalog selection with the wallpaper the desktop uses.
-    pub fn identity(&self, active: &ActiveTheme, pixels: Option<&wallpaper::Info>) -> AppearanceIdentity {
+    pub fn identity(
+        &self,
+        active: &ActiveTheme,
+        pixels: Option<&wallpaper::Info>,
+        shipped_backgrounds: &[String],
+    ) -> AppearanceIdentity {
         AppearanceIdentity {
             theme_id: active.theme_id.clone(),
             background: active.background.clone(),
             background_revision: active.background_revision.clone(),
-            wallpaper: pixels
-                .cloned()
-                .map_or(WallpaperSource::BuiltIn(self.wallpaper), WallpaperSource::Pixels),
+            wallpaper: pixels.cloned().map_or_else(
+                || WallpaperSource::BuiltIn {
+                    choice: self.wallpaper,
+                    in_theme: shipped_backgrounds
+                        .iter()
+                        .any(|name| name == self.wallpaper.background_filename()),
+                },
+                WallpaperSource::Pixels,
+            ),
         }
     }
 

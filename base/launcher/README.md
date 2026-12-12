@@ -58,6 +58,11 @@ only `launch`. When `gio launch` fails, the refusal carries the bounded line
 
 ## What it serves the shell
 
+The `themes` reply omits background paths. Its optional `shipped_backgrounds`
+lists the active theme's background names that resolve to the artwork the
+shell ships. If this list is absent the switcher leaves built-in wallpaper
+choices unmarked.
+
 The launcher serves `wallpaper.rgba` through `wallpaper_info` (revision,
 dimensions and origin when recorded) and `wallpaper_data` (pixels for that
 revision). Viewer marks personal pictures and catalog apply marks bundled

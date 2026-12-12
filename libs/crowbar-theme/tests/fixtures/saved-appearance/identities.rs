@@ -14,6 +14,7 @@ pub struct Case {
     pub pixels: Option<Vec<u8>>,
     pub expected: AppearanceIdentity,
     pub selected: Option<&'static str>,
+    pub shipped_backgrounds: Vec<String>,
 }
 
 impl Case {
@@ -42,7 +43,10 @@ impl Case {
                 height: 1,
                 origin,
             }),
-            None => WallpaperSource::BuiltIn(Wallpaper::SignalFeather),
+            None => WallpaperSource::BuiltIn {
+                choice: Wallpaper::SignalFeather,
+                in_theme: selected.is_some(),
+            },
         };
         let background_revision = matches!(header, Some((_, Origin::Bundled))).then(|| "ab".repeat(16));
         let expected = AppearanceIdentity {
@@ -50,6 +54,11 @@ impl Case {
             background: Some(background.into()),
             background_revision: background_revision.clone(),
             wallpaper,
+        };
+        let shipped_backgrounds = if theme.id == "harbor" {
+            Vec::new()
+        } else {
+            theme.backgrounds.clone()
         };
         let mut active = ActiveTheme::from_theme(theme, false, Some(background.into()));
         active.background_revision = background_revision;
@@ -60,11 +69,21 @@ impl Case {
             pixels,
             expected,
             selected,
+            shipped_backgrounds,
         }
     }
 
     pub fn install(&self, store: &ThemeStore) -> io::Result<()> {
         fs::create_dir_all(store.config_dir())?;
+        if self.active.theme_id == "harbor" {
+            let mut theme = builtin::nord();
+            theme.id = "harbor".into();
+            theme.backgrounds = vec!["signal-feather.png".into()];
+            let folder = store.user_themes_dir().join(&theme.id);
+            fs::create_dir_all(folder.join("backgrounds"))?;
+            fs::write(folder.join("theme.json"), serde_json::to_vec(&theme)?)?;
+            fs::write(folder.join("backgrounds/signal-feather.png"), b"other artwork")?;
+        }
         fs::write(store.appearance_path(), serde_json::to_vec(&self.preferences)?)?;
         let mut current = self.active.clone();
         let private = store.config_dir().join("private.png");
@@ -78,7 +97,7 @@ impl Case {
     }
 }
 
-pub fn cases() -> [Case; 7] {
+pub fn cases() -> [Case; 8] {
     let bundle = Some((b"CBWPBG02", Origin::Bundled));
     let mut retained = Case::new(
         "Retained bundle from a different theme",
@@ -92,7 +111,16 @@ pub fn cases() -> [Case; 7] {
         .expected
         .background_revision
         .clone_from(&retained.active.background_revision);
+    let mut harbor = builtin::nord();
+    harbor.id = "harbor".into();
     [
+        Case::new(
+            "Custom artwork with a built-in name",
+            harbor,
+            "signal-feather.png",
+            None,
+            None,
+        ),
         retained,
         Case::new(
             "Nord",

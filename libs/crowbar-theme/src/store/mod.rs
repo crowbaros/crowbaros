@@ -177,7 +177,13 @@ impl ThemeStore {
     pub fn identity_for(&self, preferences: &AppearancePreferences) -> io::Result<AppearanceIdentity> {
         let active = self.load_active();
         let pixels = self.wallpaper_info()?;
-        Ok(preferences.identity(&active, pixels.as_ref()))
+        let shipped = if pixels.is_none() {
+            self.get_theme(&active.theme_id)
+                .map_or_else(Vec::new, |theme| self.shipped_backgrounds(&theme))
+        } else {
+            Vec::new()
+        };
+        Ok(preferences.identity(&active, pixels.as_ref(), &shipped))
     }
 
     fn wallpaper_info(&self) -> io::Result<Option<wallpaper::Info>> {

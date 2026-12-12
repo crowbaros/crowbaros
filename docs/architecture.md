@@ -421,6 +421,9 @@ of the displayed pixels. Viewer marks a personal picture and the catalog
 marks a bundled image. Catalog apply saves the bundled image's revision
 as the optional `background_revision` in `current-theme.json`. A bundled
 background is selected only while that revision matches the pixels.
+When there are no separate pixels, the launcher reports which background
+names in the active theme resolve to the shell's built-in artwork. A theme
+can use one of those names for a picture of its own.
 An unmarked image stays private until the person
 chooses what to do with it. The launcher gives the shell the header and
 bounded pixels for the same revision. It keeps personal paths out of both

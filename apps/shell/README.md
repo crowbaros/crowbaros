@@ -220,6 +220,10 @@ historical behavior evidence, not a current Fedora workflow.
   already-decoded pixels only when it changes. Studio Mode keeps its neutral
   background. Choosing and saving a built-in wallpaper in Studio Settings
   restores that wallpaper; changing only the theme preserves the custom image.
+- The theme switcher marks bundled artwork when the displayed pixels match
+  the revision saved for that background. For a built-in wallpaper it checks
+  which entries the launcher identified as the shell's own artwork. Personal
+  and unmarked pictures keep their pixels without selecting a catalog entry.
 - Super tapped alone toggles the launcher, an app the shell launches takes the
   keyboard with its first window, and the bar and dock mark a window that
   wants attention.

@@ -18,6 +18,7 @@ bytes. Only the header's first eight bytes identify their origin.
 | `nord` | `quiet-signal.png` | `CBWPPH02` | Personal | None |
 | `nord` | `quiet-signal.png` | `CBWPRG01` | Ambiguous | None |
 | `nord` | `quiet-signal.png` | No file | Built-in preference | Signal Feather |
+| `harbor` | `signal-feather.png` | No file | Built-in preference, custom art has the same name | None |
 
 The active ID and the theme's own background come from `load_active`, with
 its existing preference for a newer `appearance.json`. The wallpaper is a
@@ -26,8 +27,12 @@ bundled background. Catalog apply records the pixel revision in
 `current-theme.json` as `background_revision`. A theme-only switch can keep
 the displayed pixels. The switcher marks a bundled background only when
 its saved revision matches the header. A missing or malformed revision
-leaves the background unmarked. An earlier writer could have put either in an unmarked
-file. The readers leave those pixels in place for the person to keep across
+leaves the background unmarked. With no pixel file, the switcher checks
+which entries resolve to the shell's own artwork. A custom image with a
+built-in filename gets no mark when Viewer restores the built-in wallpaper.
+
+An earlier writer could have put either source in an unmarked file.
+The readers leave those pixels in place for the person to keep across
 themes or replace by following the theme. Neither the header nor a matching
 name gives permission to export an image.
 

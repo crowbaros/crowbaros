@@ -153,9 +153,11 @@ impl Render for ThemeSwitcher {
                     .child("Themes"),
             );
         if let Some(catalog) = catalog {
-            let identity = m
-                .preferences
-                .identity(&catalog.active, m.wallpaper.as_ref().map(|w| &w.info));
+            let identity = m.preferences.identity(
+                &catalog.active,
+                m.wallpaper.as_ref().map(|w| &w.info),
+                &catalog.shipped_backgrounds,
+            );
             let mut list = div()
                 .id("theme-list")
                 .max_h(px(380.))
