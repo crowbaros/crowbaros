@@ -84,7 +84,7 @@ impl Drop for Staged {
 #[test]
 fn a_failed_restore_keeps_the_last_good_copy() {
     let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("appearance.json");
+    let target = dir.path().join(crowbar_theme::store::APPEARANCE_FILE_NAME);
     fs::write(&target, b"saved").unwrap();
     let backup = {
         let staged = Staged::new(dir.path(), target.clone(), b"new").unwrap();
@@ -124,7 +124,5 @@ pub(super) fn publish(
             })
         })
     };
-    install().map_err(|e| ActionError::io(format!("Could not apply the theme: {e}")))?;
-    crowbar_fs::sync_parent_dir(&picture)
-        .map_err(|e| ActionError::io(format!("Theme applied, but saving the folder to disk failed: {e}")))
+    install().map_err(|e| ActionError::io(format!("Could not apply the theme: {e}")))
 }

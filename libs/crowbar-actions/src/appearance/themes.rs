@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT
 
+mod catalog;
+
+pub use catalog::{delete_custom_theme, save_custom_theme};
+
 use super::{
     AppearanceError, AppearanceField, AppearanceIdentity, AppearancePaths, AppearanceRevision, WallpaperOrigin,
     load_for_edit, load_preferences, pictures, publication, revision,
 };
 use crate::error::ActionError;
-use crowbar_theme::{ActiveTheme, Appearance, Theme, ThemeColors, ThemeStore, images, wallpaper};
+use crowbar_theme::{ActiveTheme, Theme, ThemeStore, images, wallpaper};
 use sha2::{Digest, Sha256};
 use std::{io::ErrorKind, path::PathBuf};
 
@@ -36,77 +40,6 @@ pub fn apply_theme(
 /// Advance from the starting background and refuse to overwrite a concurrent choice.
 pub fn cycle_background(paths: &AppearancePaths) -> Result<ActiveTheme, AppearanceError> {
     PreparedTheme::stage(paths, None, None)?.commit(paths)
-}
-
-/// Reserve a new catalog name and save its files. An optional activation
-/// belongs to the selection in effect before the copies were made.
-pub fn save_custom_theme(
-    paths: &AppearancePaths,
-    name: &str,
-    colors: ThemeColors,
-    mode: Appearance,
-    sources: &[PathBuf],
-    apply: bool,
-) -> Result<Theme, AppearanceError> {
-    let store = paths.theme_store();
-    let lock = revision::lock(paths)?;
-    let start = apply.then(|| revision::read_locked(paths)).transpose()?;
-    let id = crowbar_theme::slugify(name.trim());
-    if store.get_theme(&id).is_some() {
-        return Err(ActionError::conflict("That theme name is already used. Choose another name.").into());
-    }
-    let theme = store
-        .save_custom_theme(name, colors, mode, sources)
-        .map_err(ActionError::io)?;
-    drop(lock);
-    if let Some((expected, _)) = start {
-        let background = theme
-            .backgrounds
-            .first()
-            .map(|name| Background::stage(&store, &theme, name.clone()))
-            .transpose()?;
-        PreparedTheme {
-            expected,
-            theme: theme.clone(),
-            background,
-        }
-        .commit(paths)?;
-    }
-    Ok(theme)
-}
-
-/// Remove a personal design, switching to the default only when that
-/// design is still active and its replacement can be published.
-pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), AppearanceError> {
-    let store = paths.theme_store();
-    let target = store
-        .get_theme(id)
-        .filter(|theme| !theme.builtin && theme.root_dir.as_ref() == Some(&store.user_themes_dir().join(id)))
-        .ok_or_else(|| ActionError::invalid_input("Choose an installed custom theme."))?;
-    let (expected, active) = load_for_edit(paths)?;
-    let fallback = (active.theme_id == id)
-        .then(|| PreparedTheme::stage(paths, Some("nullkeel-dark"), None))
-        .transpose()?;
-    let lock = revision::lock(paths)?;
-    let (current, before) = revision::read_locked(paths)?;
-    if store.get_theme(id).as_ref() != Some(&target) || (current.theme_id() == id) != fallback.is_some() {
-        return Err(AppearanceError::Conflict {
-            fields: vec![AppearanceField::Theme],
-            latest: Box::new(current),
-        });
-    }
-    let reload = if let Some(fallback) = fallback {
-        expected.check(&current, &[AppearanceField::Theme, AppearanceField::Wallpaper])?;
-        fallback.commit_locked(paths, &current)?.colors != before.colors
-    } else {
-        false
-    };
-    store.delete_custom_theme(id).map_err(ActionError::io)?;
-    drop(lock);
-    if reload {
-        super::ghostty::reload(paths);
-    }
-    Ok(())
 }
 
 struct Background {
@@ -165,10 +98,21 @@ impl PreparedTheme {
                 "Active theme is missing."
             })
         })?;
+        Self::prepare(&store, expected, active, theme, background, id.is_none())
+    }
+
+    fn prepare(
+        store: &ThemeStore,
+        expected: AppearanceRevision,
+        active: ActiveTheme,
+        theme: Theme,
+        background: Option<&str>,
+        cycle: bool,
+    ) -> Result<Self, AppearanceError> {
         let current = active
             .background
             .filter(|bg| theme.id == active.theme_id && theme.backgrounds.contains(bg));
-        let selected = if id.is_some() {
+        let selected = if !cycle {
             background
                 .map(str::to_owned)
                 .or(current)
@@ -184,7 +128,7 @@ impl PreparedTheme {
             Some(theme.backgrounds[next].clone())
         };
         let background = selected
-            .map(|name| Background::stage(&store, &theme, name))
+            .map(|name| Background::stage(store, &theme, name))
             .transpose()?;
         Ok(Self {
             expected,
@@ -197,11 +141,7 @@ impl PreparedTheme {
         let lock = revision::lock(paths)?;
         let (current, before) = revision::read_locked(paths)?;
         let active = self.commit_locked(paths, &current)?;
-        drop(lock);
-        if before.colors != active.colors {
-            super::ghostty::reload(paths);
-        }
-        Ok(active)
+        finish(paths, lock, &before, active)
     }
 
     fn commit_locked(
@@ -233,11 +173,27 @@ impl PreparedTheme {
             .prepare_selection(&self.theme.id, background.map(|bg| bg.name.as_str()), None, revision)
             .map_err(ActionError::io)?;
         publication::publish(paths, &saved, &active, pixels)?;
-        store.write_app_files(&active).map_err(|error| {
-            ActionError::io(format!(
-                "Theme applied, but application files could not be synced: {error}"
-            ))
-        })?;
         Ok(active)
     }
+}
+
+fn finish(
+    paths: &AppearancePaths,
+    lock: std::fs::File,
+    before: &ActiveTheme,
+    active: ActiveTheme,
+) -> Result<ActiveTheme, AppearanceError> {
+    let sync = crowbar_fs::sync_parent_dir(&paths.appearance_path());
+    let files = paths.theme_store().write_app_files(&active);
+    drop(lock);
+    if before.colors != active.colors {
+        super::ghostty::reload(paths);
+    }
+    sync.map_err(|e| ActionError::io(format!("Theme applied, but saving the folder to disk failed: {e}")))?;
+    files.map_err(|error| {
+        ActionError::io(format!(
+            "Theme applied, but application files could not be synced: {error}"
+        ))
+    })?;
+    Ok(active)
 }

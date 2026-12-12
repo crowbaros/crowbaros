@@ -852,6 +852,74 @@ fn deleting_an_inactive_theme_cannot_overwrite_a_newer_choice_in_preferences() {
 }
 
 #[test]
+fn a_failed_creation_leaves_no_partial_catalog_entry_or_overwritten_directory() {
+    let fx = Fixture::new("staged-create");
+    let store = fx.paths.theme_store();
+    let folder = store.user_themes_dir().join("new");
+    let first = fx.root.join("first.png");
+    let second = fx.root.join("second.png");
+    fs::write(&first, ONE_BLUE_PIXEL_PNG).unwrap();
+    fs::write(&second, b"broken").unwrap();
+    let create = |images: &[PathBuf]| {
+        save_custom_theme(
+            &fx.paths,
+            "New",
+            crowbar_theme::builtin::nord().colors,
+            crowbar_theme::Appearance::Dark,
+            images,
+            true,
+        )
+    };
+    assert!(create(&[first.clone(), second]).is_err());
+    assert!(!folder.exists());
+    fs::create_dir(fx.paths.custom_wallpaper_path()).unwrap();
+    assert!(create(std::slice::from_ref(&first)).is_err());
+    assert!(!folder.exists());
+    assert!(!fx.paths.appearance_path().exists());
+    fs::remove_dir(fx.paths.custom_wallpaper_path()).unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    let damaged = folder.join("theme.json");
+    fs::write(&damaged, b"partial").unwrap();
+    assert_eq!(create(&[first]).unwrap_err().kind(), ErrorKind::Conflict);
+    assert_eq!(fs::read(damaged).unwrap(), b"partial");
+}
+
+#[test]
+fn unsuccessful_active_removal_restores_the_original_folder_and_selection() {
+    let fx = Fixture::new("remove-publication-failure");
+    save_own_themes(&fx);
+    let store = fx.paths.theme_store();
+    apply_theme(&fx.paths, "fixture", None).unwrap();
+    let picture = fx.paths.custom_wallpaper_path();
+    fs::remove_file(&picture).unwrap();
+    fs::create_dir(&picture).unwrap();
+    let before = revision(&fx);
+    let original = store.get_theme("fixture").unwrap();
+    assert!(delete_custom_theme(&fx.paths, "fixture").is_err());
+    assert!(store.get_theme("fixture") == Some(original));
+    assert_eq!(revision(&fx), before);
+}
+
+#[test]
+fn removing_an_active_design_stays_committed_when_an_app_file_cannot_sync() {
+    let fx = Fixture::new("remove-app-failure");
+    save_own_themes(&fx);
+    let store = fx.paths.theme_store();
+    apply_theme(&fx.paths, "fixture", None).unwrap();
+    let css = fx.paths.xdg_config_dir().join("gtk-4.0/colors.css");
+    fs::remove_file(&css).unwrap();
+    fs::create_dir(css).unwrap();
+    let error = delete_custom_theme(&fx.paths, "fixture").unwrap_err();
+    assert!(error.to_string().contains("Theme applied"));
+    assert!(store.get_theme("fixture").is_none());
+    assert_eq!(store.load_active().theme_id, "nullkeel-dark");
+    assert_eq!(
+        load_identity(&fx.paths).unwrap().selected_background(),
+        Some("signal-feather.png")
+    );
+}
+
+#[test]
 fn studio_creation_reserves_a_name_and_deletion_moves_only_the_active_choice() {
     let fx = Fixture::new("studio-catalog");
     let image = fx.root.join("signal.png");

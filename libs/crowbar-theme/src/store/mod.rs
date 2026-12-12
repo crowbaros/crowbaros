@@ -122,12 +122,7 @@ impl ThemeStore {
         self.config_dir.join("themes")
     }
 
-    /// List all available themes: embedded built-ins merged with `system_dir` and user
-    /// overrides/custom themes in `<config_dir>/themes/<slug>/theme.json`.
-    ///
-    /// Built-in themes appear first in canonical order, followed by extra system themes
-    /// and custom themes sorted alphabetically by name.
-    pub fn list_themes(&self) -> Vec<Theme> {
+    fn installed(&self) -> BTreeMap<String, Theme> {
         let mut by_id: BTreeMap<String, Theme> = BTreeMap::new();
 
         for theme in builtin_themes() {
@@ -138,7 +133,21 @@ impl ThemeStore {
             theme.builtin = true;
             by_id.insert(theme.id.clone(), theme);
         }
+        by_id
+    }
 
+    /// Look up the system or embedded design revealed by removing a personal override.
+    pub fn installed_theme(&self, id: &str) -> Option<Theme> {
+        self.installed().remove(id)
+    }
+
+    /// List all available themes: embedded built-ins merged with `system_dir` and user
+    /// overrides/custom themes in `<config_dir>/themes/<slug>/theme.json`.
+    ///
+    /// Built-in themes appear first in canonical order, followed by extra system themes
+    /// and custom themes sorted alphabetically by name.
+    pub fn list_themes(&self) -> Vec<Theme> {
+        let mut by_id = self.installed();
         for theme in scan_theme_dir(&self.user_themes_dir()) {
             by_id.insert(theme.id.clone(), theme);
         }

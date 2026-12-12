@@ -77,9 +77,6 @@ pub fn command(args: &[String], store: &ThemeStore) -> Result<String, String> {
                 .chain(args[4..].iter())
                 .map(PathBuf::from)
                 .collect();
-            for path in &backgrounds {
-                images::load(path)?;
-            }
             let theme = crowbar_actions::appearance::save_custom_theme(
                 &AppearancePaths::from(store),
                 &args[2],
