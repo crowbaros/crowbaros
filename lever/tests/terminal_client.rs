@@ -1142,18 +1142,39 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 }
 
 #[test]
-fn reviewers_show_missing_sign_in_without_a_prompt() {
+fn reviewers_include_project_models_without_a_global_sign_in() {
+    check_reviewers(false);
+}
+
+#[test]
+fn reviewers_include_free_hosted_models_without_a_global_sign_in() {
+    check_reviewers(true);
+}
+
+fn check_reviewers(free: bool) {
     let lab = Lab::with_script(json!({
-        "modes":true,
+        "modes":true, "no_models_when_free_disabled":free,
         "models":[{"id":"work/one","name":"One","efforts":["low","high"]}],
         "turns":[{"steps":[{"kind":"text","text":"done"}]}]
     }));
+    if free {
+        assert_eq!(lab.run(&["free-models", "on"], "").status, 0);
+    }
     assert_eq!(lab.run(&["--mode", "full-access", "hello"], "").status, 0);
     let thread = only_thread(&lab);
+    assert_eq!(lab.run(&["models"], "").status, 0);
+    assert_eq!(lab.run(&["efforts", "work/one"], "").status, 0);
     let before = lab.rpc_messages();
     let result = lab.run(&["reviewers", &thread, "--harness", "opencode"], "");
     assert_eq!(result.status, 0, "{result:?}");
-    for part in ["Full access", "Read only", "opencode", "sign-in required"] {
+    for part in [
+        "Full access",
+        "Read only",
+        "opencode",
+        "work/one",
+        "unverified",
+        "low, high",
+    ] {
         assert!(result.out.contains(part), "{result:?}");
     }
     assert_eq!(only_thread(&lab), thread);
