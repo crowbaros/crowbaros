@@ -86,6 +86,27 @@ _Avoid_: Trigger, hook, subscription
 **Subagent**:
 A helper that a thread's harness starts for part of the thread's work. It belongs to the thread, and the person reaches it through the thread.
 
+**Turn**:
+One stretch of work in a thread. The person's message, the harness, a wait, a task or the results of other threads' work can start one.
+
+**Delegation**:
+One thread handing part of its work to another through Lever. The thread giving the work is the parent. The thread taking it is the child. A child has its own harness session, record and access. A subagent works within its thread.
+
+**Task**:
+One assignment from a parent to a child. It names the turn that gave the work and the work the child did for it. A later assignment to the same child is another task.
+
+**Result**:
+How a task ended, with the child's answer or the reason it could not finish, and links to the work behind it.
+
+**Task group**:
+Tasks a parent gives out together for one purpose, such as several independent reviews of the same change.
+
+**Role**:
+Instructions for one kind of work, such as reviewing a change. Different harnesses and Models can take the same role.
+
+**Team**:
+A named set of roles and the choices of harness and Model for them, kept for reuse. Each time a team takes work it gets new tasks.
+
 **Project**:
 A thread, or several, tied to the folder where their work is kept. A thread becomes one when its work needs a place; none is set up beforehand.
 
@@ -220,7 +241,7 @@ A switch for the whole machine, a shield in the bar left of the clock, apart fro
 The Base service that carries out acts as root for the person's account: typed OS actions, explicit commands, or an ordered list of them, plus read-only root queries with no ask. On the desktop it acts only on the compositor's word: the person's yes to that exact act, a live root allowance for that thread, or YOLO mode being on. It sends the compositor each act in its own words, a title, a sentence, and rows of label and value, whose titles and labels are fixed phrases and never a caller's text, and a yes counts only when the compositor echoes every word back unchanged. Lever's word is never enough. Off the desktop — at a text console, over SSH, or when the compositor is absent — a non-thread caller authenticates with the person's password instead, unless YOLO mode is on. It keeps YOLO mode's record, the sudoers rule that lets `sudo` take no password.
 
 **Agent's home**:
-The folder in the person's home that holds what the person has given the Agent: their instructions, its skills, and its tool servers, sorted by where they apply. That is everywhere, one machine, one harness, or one project. It is the same on every machine of the fleet.
+The folder in the person's home that holds what the person has given the Agent: their instructions, skills, roles, teams and tool servers, sorted by where they apply. That is everywhere, one machine, one harness, or one project. It is the same on every machine of the fleet.
 _Avoid_: Config, dotfiles, profile
 
 **Fleet**:

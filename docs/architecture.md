@@ -609,6 +609,43 @@ the protocol code `fulcrum-codegen` writes from the XML in
 `fulcrum-sys`. [Fulcrum's README](../compositor/README.md#layout) and
 [Lever's](../lever/README.md) say what each module holds.
 
+### Delegation between threads
+
+Design for [threads working together](VISION.md#when-threads-work-together).
+The [delivery plan](development/lever-delegation.md) separates the proposed
+work from what [Lever supports today](../lever/README.md).
+
+- **Lever owns the assignment.** A task connects a particular parent turn
+  to work in an ordinary child thread. The child has its own record, harness
+  session and process group. A task's origin stays fixed even if the child
+  becomes independent. A harness owns its subagents as before. They stay
+  in the owning thread's record.
+- **One part decides what may run.** A private part of Lever checks ownership,
+  limits, access and readiness. The steps above the parts start turns, apply
+  Stop and publish results. The part never calls back up to dispatch. The
+  person and surface sockets and the `crowbar` MCP bridge use the same
+  operations with different caller authority. The parent and its skill
+  decide whom to ask and what the answers mean.
+- **Access follows the assignment.** Lever verifies the caller on the
+  connection. A delegation tool call also needs a live turn. The adapter
+  must show that the child's effective access fits the parent's for that
+  folder. A requested mode alone is insufficient. An automatic turn
+  cannot choose
+  access, lift a Stop, change the person's defaults or carry another
+  thread's allowances. The [trust model](#what-is-not-separated) still
+  applies.
+- **The record determines delivery.** Lever commits the task and child
+  turn together before sending a prompt. It commits the claim on the
+  results and the parent's return turn together. A return turn has its
+  own origin. The person's queued messages go first. A stopped parent
+  keeps the results without waking. A restart cannot establish that an
+  external program never acted, so uncertain work needs the person to
+  resume it.
+- **Clients read the same record.** Parent events and history carry
+  bounded task summaries keyed by task ID. Opening a child reads its
+  thread. A client never has to infer relationships from tool text or
+  subscribe to every child's output to know what needs attention.
+
 ## Patterns to follow
 
 Each pattern is the rule, an example in the code, and the check that holds
