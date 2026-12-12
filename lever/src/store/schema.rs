@@ -280,6 +280,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "turns", "context", "TEXT")?;
     ensure_column(conn, "threads", "mode", "TEXT")?;
     ensure_column(conn, "turns", "continuation_ref", "TEXT")?;
+    ensure_column(conn, "turns", "import_pending", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "threads", "access_config", "TEXT")?;
     ensure_column(conn, "threads", "access_cwd", "TEXT")?;
     ensure_column(conn, "turns", "mode", "TEXT")?;

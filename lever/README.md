@@ -160,6 +160,9 @@ Harness instances are never passed on Lever's command line.
 - **Terminal sessions.** Enabled instances list top-level Codex CLI sessions
   for the current account. Opening one reads its history without loading it
   for work. Close a competing writer and choose access before continuing.
+  The Codex daemon may keep a session open after the terminal closes. Wait
+  for it to release the session or, once all its other work has finished,
+  run `codex app-server daemon stop` with that instance’s `CODEX_HOME`.
   If a session is missing, verify the account before accepting a new session
   with history. Archiving hides a thread. Deleting its Lever record leaves
   the native Codex history in place.

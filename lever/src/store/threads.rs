@@ -1335,22 +1335,78 @@ impl Store {
         Ok(())
     }
 
-    fn imported_prefix(&self, thread_id: &str, history: &SessionHistory) -> Result<(i64, usize), String> {
-        let (last,reference):(i64,Option<String>)=self.conn.query_row(
-            "SELECT COALESCE(MAX(turn_number),0), (SELECT continuation_ref FROM turns WHERE thread_id=?1 AND continuation_ref IS NOT NULL ORDER BY turn_number DESC LIMIT 1) FROM turns WHERE thread_id=?1",
-            [thread_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|e|format!("Could not read the last turn reference: {e}"))?;
-        if last == 0 {
-            return Ok((last, 0));
+    fn history_updates<'a>(
+        &self,
+        thread_id: &str,
+        history: &'a SessionHistory,
+    ) -> Result<Vec<(i64, &'a crate::harness::ImportedTurn)>, String> {
+        let last: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(turn_number),0) FROM turns WHERE thread_id=?1",
+                [thread_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("Could not read the last turn: {e}"))?;
+        let mut pending = HashMap::new();
+        let mut reference = None;
+        if last > 0 {
+            let mut statement = self
+                .conn
+                .prepare(
+                    "SELECT turn_number, continuation_ref, import_pending FROM turns
+                 WHERE thread_id=?1 AND continuation_ref IS NOT NULL
+                   AND (import_pending OR turn_number=(SELECT MAX(turn_number) FROM turns
+                        WHERE thread_id=?1 AND continuation_ref IS NOT NULL))
+                 ORDER BY turn_number",
+                )
+                .map_err(|e| format!("Could not prepare turn references: {e}"))?;
+            let rows = statement
+                .query_map([thread_id], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))
+                })
+                .map_err(|e| format!("Could not read turn references: {e}"))?;
+            for row in rows {
+                let (number, id, incomplete) = row.map_err(|e| format!("Could not read turn reference: {e}"))?;
+                if incomplete {
+                    pending.insert(id.clone(), number);
+                }
+                reference = Some(id);
+            }
         }
-        let skip = reference
-            .and_then(|id| {
-                history
-                    .turns
-                    .iter()
-                    .rposition(|turn| turn.reference.as_ref() == Some(&id))
-            })
-            .map_or(history.turns.len(), |at| at + 1);
-        Ok((last, skip))
+        let skip = if last == 0 {
+            0
+        } else {
+            reference
+                .and_then(|id| {
+                    history
+                        .turns
+                        .iter()
+                        .rposition(|turn| turn.reference.as_ref() == Some(&id))
+                })
+                .map_or(history.turns.len(), |at| at + 1)
+        };
+        let mut updates = Vec::new();
+        for turn in &history.turns[..skip] {
+            if let Some(number) = turn.reference.as_ref().and_then(|id| pending.remove(id)) {
+                self.conn
+                    .execute(
+                        "DELETE FROM notes WHERE thread_id=?1 AND turn_number=?2 AND after_turn=0",
+                        params![thread_id, number],
+                    )
+                    .map_err(|e| format!("Could not refresh incomplete turn notes: {e}"))?;
+                updates.push((number, turn));
+            }
+        }
+        updates.extend(
+            history
+                .turns
+                .iter()
+                .skip(skip)
+                .enumerate()
+                .map(|(i, t)| (last + i as i64 + 1, t)),
+        );
+        Ok(updates)
     }
 
     /// Atomically writes an imported [`SessionHistory`] into a discovered
@@ -1390,15 +1446,17 @@ impl Store {
             let mut sub_seq: i64 = 0;
 
             let subagent_instance = self.thread_instance_scope(thread_id)?;
-            let (last, skip) = self.imported_prefix(thread_id, history)?;
-            for (idx, turn) in history.turns.iter().skip(skip).enumerate() {
-                let turn_number = last + (idx + 1) as i64;
+            for (turn_number, turn) in self.history_updates(thread_id, history)? {
                 let safe_message = super::strip_base64_png_payloads(&turn.message);
                 let safe_answer = super::strip_base64_png_payloads(&turn.answer);
                 self.conn
                     .execute(
-                        "INSERT INTO turns (thread_id, turn_number, message, context, answer, state, mode, origin, created_at, ended_at, continuation_ref) \
-                         VALUES (?1, ?2, ?3, NULL, ?4, 'done', NULL, ?5, ?6, ?7, ?8)",
+                        "INSERT INTO turns (thread_id, turn_number, message, context, answer, state, mode, origin, created_at, ended_at, continuation_ref, import_pending)
+                         VALUES (?1, ?2, ?3, NULL, ?4, 'done', NULL, ?5, ?6, ?7, ?8, ?9)
+                         ON CONFLICT(thread_id, turn_number) DO UPDATE SET
+                            message=excluded.message, answer=excluded.answer, ended_at=excluded.ended_at,
+                            import_pending=excluded.import_pending
+                         WHERE turns.import_pending AND turns.continuation_ref=excluded.continuation_ref",
                         params![
                             thread_id,
                             turn_number,
@@ -1408,11 +1466,12 @@ impl Store {
                             created_at,
                             turn_time,
                             turn.reference,
+                            turn.in_progress,
                         ],
                     )
                     .map_err(|e| format!("could not insert imported turn: {e}"))?;
 
-                for act in &turn.acts {
+                for act in turn.acts.iter().filter(|_| !turn.in_progress) {
                     act_seq += 1;
                     let act_id = format!("act-{}", sys::random_hex(6));
                     let safe_title = super::strip_base64_png_payloads(&act.title);
@@ -1458,7 +1517,7 @@ impl Store {
                         .map_err(|e| format!("could not insert imported note: {e}"))?;
                 }
 
-                for sub in &turn.subagents {
+                for sub in turn.subagents.iter().filter(|_| !turn.in_progress) {
                     sub_seq += 1;
                     let sub_id = format!("sub-{}", sys::random_hex(6));
                     let safe_sub_title = super::strip_base64_png_payloads(&sub.title);

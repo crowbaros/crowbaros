@@ -256,6 +256,7 @@ pub struct ImportedSubagent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedTurn {
     pub reference: Option<String>,
+    pub in_progress: bool,
     pub message: String,
     pub answer: String,
     pub acts: Vec<ImportedAct>,

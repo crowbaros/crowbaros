@@ -96,7 +96,7 @@ impl Codex {
         if let Some(error) = error {
             let msg = error["message"].as_str().unwrap_or_default();
             if matches!(task, Pending::Open) && msg.contains("already has an active writer") {
-                return Err("This session is open in another Codex client. Close it there, then send again.".into());
+                return Err("Close this session in the other Codex client, then send again. If the Codex daemon still holds it, wait for it to release the session.".into());
             }
             if matches!(task, Pending::Open)
                 && self.protocol.loading.is_some()

@@ -102,6 +102,7 @@ fn resume_busy_and_missing_sessions_never_silently_fork() {
     let (_, n) = send(&mut peer, Some(&tid), "next");
     let events = turn_events(&mut peer, &tid, n);
     assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert!(events.last().unwrap()["message"].as_str().unwrap().contains("daemon"));
     std::fs::remove_file(dir.0.join("busy")).unwrap();
     std::fs::write(dir.0.join("missing"), "").unwrap();
     let _ = send(&mut peer, Some(&tid), "again");
@@ -615,6 +616,7 @@ fn shared_tool_arguments_never_enter_confirmation_history() {
 fn a_new_terminal_turn_refreshes_the_readable_record_without_a_second_session() {
     let dir = TempDir::new();
     let index = dir.0.join("session_index.jsonl");
+    std::fs::write(dir.0.join("in-progress"), "").unwrap();
     std::fs::write(&index, "{}\n").unwrap();
     let lever = start(&dir.0);
     let mut peer = handshake(&lever.surface);
@@ -626,7 +628,10 @@ fn a_new_terminal_turn_refreshes_the_readable_record_without_a_second_session() 
         });
     }
     let tid = list["threads"][0]["thread"].as_str().unwrap();
-    assert_eq!(resume(&mut peer, tid)["turns"].as_array().unwrap().len(), 2);
+    let initial = resume(&mut peer, tid);
+    assert_eq!(initial["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(initial["turns"][1]["answer"], "partial");
+    assert!(initial.to_string().contains("still working"));
     std::fs::write(dir.0.join("new-turn"), "").unwrap();
     std::fs::write(&index, "{}\n{}\n").unwrap();
     crate::common::wait_until("later CLI work", || {
@@ -634,6 +639,8 @@ fn a_new_terminal_turn_refreshes_the_readable_record_without_a_second_session() 
     });
     let turns = resume(&mut peer, tid)["turns"].clone();
     assert_eq!(turns[0]["answer"], "first");
+    assert_eq!(turns[1]["answer"], "second");
+    assert!(!turns.to_string().contains("still working"));
     assert_eq!(turns[2]["answer"], "third");
     assert!(!dir.0.join("opened").exists());
 }

@@ -926,6 +926,7 @@ fn in_process_external_session_discovery_and_on_demand_history_import() {
         history: SessionHistory {
             turns: vec![ImportedTurn {
                 reference: None,
+                in_progress: false,
                 message: "hello from terminal".into(),
                 answer: "hello back".into(),
                 acts: Vec::new(),

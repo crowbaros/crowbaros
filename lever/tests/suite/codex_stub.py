@@ -106,6 +106,9 @@ for line in sys.stdin:
         result = {"nextCursor": None if second else "more", "data": [{"id": "two" if second else "one", "status": "completed", "items": [
             {"type": "userMessage", "content": [{"type": "text", "text": "hello"}]},
             {"type": "agentMessage", "text": "second" if second else "first"}]}]}
+        if second and (home/"in-progress").exists() and not (home/"new-turn").exists():
+            result["data"][0]["status"] = "inProgress"
+            result["data"][0]["items"][-1]["text"] = "partial"
         if second and (home/"new-turn").exists():
             result["data"].append({"id":"three","status":"completed","items":[
                 {"type":"userMessage","content":[{"type":"text","text":"another"}]},

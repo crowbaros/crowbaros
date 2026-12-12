@@ -223,6 +223,7 @@ impl Turn {
     fn imported(self) -> Option<ImportedTurn> {
         let mut turn = ImportedTurn {
             reference: self.id.as_deref().map(turn_reference),
+            in_progress: self.status == "inProgress",
             message: String::new(),
             answer: String::new(),
             acts: Vec::new(),
