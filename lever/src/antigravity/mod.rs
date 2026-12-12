@@ -13,6 +13,7 @@ use crowbar_protocol::lever::{
     ANTIGRAVITY_INHERITED_ENV, ANTIGRAVITY_INSTANCE_ID, DEFAULT_ANTIGRAVITY_PROGRAM, HarnessInstanceConfig,
     HarnessKind, expand_tilde_from,
 };
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -82,6 +83,14 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
 pub(crate) struct AntigravityDialect {
     instance_id: Option<String>,
     store_key: Option<String>,
+}
+
+fn named(action: &str, label: &Value) -> String {
+    let label = label
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_alphanumeric() || " ._-".contains(c)));
+    label.map_or_else(|| action.to_owned(), |label| format!("{action} · {label}"))
 }
 
 impl AcpDialect for AntigravityDialect {
@@ -157,6 +166,37 @@ impl AcpDialect for AntigravityDialect {
         ["message", "title"]
             .into_iter()
             .find_map(|key| warning.get(key)?.as_str().map(str::trim).filter(|s| !s.is_empty()))
+    }
+
+    fn tool_description<'a>(&self, update: &'a Value) -> Option<(String, Option<&'a str>)> {
+        if update["kind"] != "other" || update["_meta"].get("is_mcp_tool_call").is_some_and(|v| v != false) {
+            return None;
+        }
+        let name = update["name"].as_str()?;
+        if update["title"].as_str()?.strip_prefix("Run ")? != name {
+            return None;
+        }
+        let input = &update["rawInput"];
+        let description = match name {
+            "invoke_subagent" => (named("Start subagent", &input["Role"]), input["Prompt"].as_str()),
+            "swarm" => match input["action"].as_str()? {
+                "add" => {
+                    let action = match input["count"].as_u64() {
+                        Some(n) if n > 1 => format!("Add {n} Swarm workers"),
+                        _ => "Add Swarm worker".to_owned(),
+                    };
+                    (named(&action, &input["name"]), input["brief"].as_str())
+                }
+                "kill" => (named("Stop Swarm worker", &input["name"]), None),
+                "status" => ("Check Swarm status".into(), None),
+                _ => return None,
+            },
+            "post_message" => ("Post to the Swarm board".into(), None),
+            "read_board" => ("Read the Swarm board".into(), None),
+            "swarm_wait" => ("Wait for the Swarm board".into(), None),
+            _ => return None,
+        };
+        Some(description)
     }
 
     fn mode_pairs(&self) -> &'static [(&'static str, &'static str)] {

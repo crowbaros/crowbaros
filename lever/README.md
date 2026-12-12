@@ -192,6 +192,13 @@ Harness instances are never passed on Lever's command line.
   It cancels URL requests, unsupported forms and ambiguous choices, including
   multi-select labels containing commas. See the
   [question checks](../docs/development/antigravity-questions-2026-12-12.md).
+- **Antigravity workers.** The thread shows when the CLI starts a
+  subagent, adds or stops a Swarm worker, checks Swarm status, or reads,
+  posts to or waits for the board. Open a launch act to read the
+  assignment. A completed launch means the CLI finished starting the
+  worker. The worker can still be busy. The CLI replays launches when
+  Lever imports a terminal session and can omit the worker's own acts.
+  See the [worker checks](../docs/development/antigravity-workers-2026-12-12.md).
 - **Codex.** Use Codex CLI 0.177.x. The protocol and experimental features
   were checked against 0.177.1 and 0.177.3 using the generated app-server
   schemas. The install recipe selects 0.177.3. Update

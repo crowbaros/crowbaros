@@ -4,7 +4,7 @@
 use super::dialect::ChildUpdateBody;
 use super::format::{
     content_block_text, extract_model_catalog, harness_commands, map_tool_kind, map_tool_status, request_detail,
-    tool_detail,
+    session_update, tool_detail,
 };
 use super::{AcpHarness, PendingRequest, PendingRpc, PendingSubagentCall, Permission, PromptFrom, QuestionCall};
 use crate::format::redact_ids;
@@ -576,7 +576,7 @@ impl AcpHarness {
             .map(str::to_string)
             .or_else(|| self.child_titles.get(child_sid).cloned());
 
-        match serde_json::from_value::<SessionUpdate>(raw_update.clone()) {
+        match session_update(raw_update, self.dialect.as_ref()) {
             Ok(SessionUpdate::AgentMessageChunk(chunk)) => {
                 if let Some(text) = content_block_text(&chunk.content) {
                     events.push(HarnessEvent::SubagentMessage {
@@ -784,7 +784,7 @@ impl AcpHarness {
             }
         }
 
-        match serde_json::from_value::<SessionUpdate>(raw_update.clone()) {
+        match session_update(raw_update, self.dialect.as_ref()) {
             Ok(SessionUpdate::AgentMessageChunk(chunk)) => {
                 if let Some(text) = content_block_text(&chunk.content) {
                     events.push(HarnessEvent::TextChunk { thread_id, text });
