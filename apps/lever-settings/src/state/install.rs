@@ -18,38 +18,45 @@ pub(crate) struct InstallRun {
 
 struct InstallTarget {
     recipe: &'static str,
+    command: &'static str,
     program: String,
 }
 
 fn install_target(config: &HarnessInstanceConfig) -> Option<InstallTarget> {
     let recipe = config.kind.install_recipe()?;
     let default = config.kind.default_program()?;
+    let command = default.rsplit('/').next()?;
     let path = if default.contains('/') {
         default.to_string()
     } else {
         format!("~/{PERSONAL_BIN}/{default}")
     };
-    let program = if config.program.trim() == default {
+    let configured = config.program.trim();
+    let program = if configured == default {
         path
-    } else if expand_tilde(&config.program) == expand_tilde(&path) {
-        config.program.clone()
+    } else if configured.rsplit('/').next() == Some(command) && expand_tilde(configured) == expand_tilde(&path) {
+        configured.to_string()
     } else {
         return None;
     };
-    Some(InstallTarget { recipe, program })
+    Some(InstallTarget {
+        recipe,
+        command,
+        program,
+    })
 }
 
-pub(super) fn missing_recipe(inst: &HarnessInstanceStatus) -> Option<&'static str> {
+fn missing_target(inst: &HarnessInstanceStatus) -> Option<InstallTarget> {
     if inst.installed && inst.state != InstanceState::NotInstalled {
         return None;
     }
-    Some(install_target(&inst.config)?.recipe)
+    install_target(&inst.config)
 }
 
 /// Whether the window offers Install: a recipe installs the instance's
 /// program and the program was not found at Lever's last look.
 pub(crate) fn can_install(inst: &HarnessInstanceStatus) -> bool {
-    missing_recipe(inst).is_some()
+    missing_target(inst).is_some()
 }
 
 /// Whether the instance has a sign-in to offer: it is on, installed, and
@@ -192,18 +199,23 @@ impl LeverSettingsState {
     /// the origin the confirm names. None while another install runs, or
     /// when the instance has nothing to install.
     pub(crate) fn request_install(&mut self, instance_id: &str) -> Option<String> {
-        if !self.require_connected() || self.install.is_some() || self.install_lookup || self.confirm.is_some() {
+        if !self.require_connected()
+            || self.install.is_some()
+            || self.install_lookup.is_some()
+            || self.confirm.is_some()
+        {
             return None;
         }
-        let recipe = missing_recipe(self.instance(instance_id)?)?;
+        let inst = self.instance(instance_id)?;
+        let target = missing_target(inst)?;
+        self.install_lookup = Some(Box::new(inst.config.clone()));
         self.refusal_error = None;
-        self.install_lookup = true;
-        Some(recipe.to_string())
+        Some(target.recipe.to_string())
     }
 
     /// Whether Install waits on `vendor-apps show`.
     pub(crate) fn install_lookup_pending(&self) -> bool {
-        self.install_lookup
+        self.install_lookup.is_some()
     }
 
     /// What an instance's row says of it: its state, or that it installs.
@@ -217,7 +229,9 @@ impl LeverSettingsState {
     /// Asks the person to confirm an install, naming where it downloads
     /// from, once `vendor-apps show` has said.
     pub(crate) fn apply_install_details(&mut self, instance_id: &str, res: Result<VendorAppDetails, BackendError>) {
-        self.install_lookup = false;
+        let Some(expected) = self.install_lookup.take() else {
+            return;
+        };
         let shown = self.page == PageId::Harnesses
             && self.add_wizard.is_none()
             && self.selected_id.as_deref() == Some(instance_id);
@@ -227,20 +241,22 @@ impl LeverSettingsState {
         let Some(inst) = self.instance(instance_id) else {
             return;
         };
-        let Some(recipe) = missing_recipe(inst) else {
+        let Some(target) = missing_target(inst).filter(|_| inst.config == *expected) else {
             return;
         };
-        let name = inst.config.name.clone();
+        let recipe = target.recipe;
+        let name = &expected.name;
         match res {
             Ok(details) => {
                 if details.name != recipe {
+                    self.refusal_error = Some(format!("Could not confirm the {recipe} recipe. Choose Install again."));
                     return;
                 }
                 let Some(toml) = details.toml.as_deref() else {
                     self.refusal_error = Some(format!("The {recipe} recipe is missing. Check it before installing."));
                     return;
                 };
-                let command = inst.config.program.trim().rsplit('/').next().unwrap_or_default();
+                let command = target.command;
                 if !details.links.contains_key(command) && !makes_program(&details.creates, command) {
                     self.refusal_error = Some(format!(
                         "The {recipe} recipe does not install {command} in ~/{PERSONAL_BIN}."
@@ -252,7 +268,7 @@ impl LeverSettingsState {
                     None => format!("the address in the {} recipe", details.name),
                 });
                 self.confirm = Some(PendingConfirm::Install {
-                    expected: Box::new(inst.config.clone()),
+                    expected,
                     recipe: details.name,
                     revision: RecipeRevision::of(toml),
                     origin,
@@ -321,7 +337,17 @@ impl LeverSettingsState {
         next.program = target.program;
         next.enabled = true;
         match backend.save_instance(next, Some(run.expected)) {
-            Ok(status) => self.upsert_status(status, false),
+            Ok(status) => {
+                if self.selected_id.as_deref() == Some(status.config.id.as_str())
+                    && let (Some(draft), Some(base)) = (&mut self.draft, &mut self.draft_base)
+                {
+                    if draft.program == base.program {
+                        draft.program.clone_from(&status.config.program);
+                    }
+                    base.program.clone_from(&status.config.program);
+                }
+                self.upsert_status(status, false);
+            }
             Err(err) => {
                 self.handle_backend_error(err);
                 self.notice = Some(if was_enabled {

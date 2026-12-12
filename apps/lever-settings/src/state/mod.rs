@@ -173,8 +173,7 @@ pub(crate) struct LeverSettingsState {
     pub(crate) install: Option<InstallRun>,
     /// Whether a look was asked for while another ran.
     pub(crate) queued_look: bool,
-    /// Whether `vendor-apps show` is being asked about a recipe.
-    pub(crate) install_lookup: bool,
+    install_lookup: Option<Box<HarnessInstanceConfig>>,
 }
 
 impl Default for LeverSettingsState {
@@ -210,7 +209,7 @@ impl LeverSettingsState {
             confirm: None,
             install: None,
             queued_look: false,
-            install_lookup: false,
+            install_lookup: None,
         }
     }
 
@@ -271,13 +270,7 @@ impl LeverSettingsState {
             false
         };
 
-        if let Some(PendingConfirm::Install { expected, .. }) = self.confirm.as_ref()
-            && self
-                .instance(&expected.id)
-                .is_none_or(|inst| inst.config != **expected || !can_install(inst))
-        {
-            self.confirm = None;
-        }
+        self.dismiss_stale_install();
 
         let next_selected = self.selected_instance();
         let selected_offer_stale = match (prev_selected.as_ref(), next_selected) {
@@ -392,6 +385,16 @@ impl LeverSettingsState {
         }
     }
 
+    fn dismiss_stale_install(&mut self) {
+        if let Some(PendingConfirm::Install { expected, .. }) = self.confirm.as_ref()
+            && self
+                .instance(&expected.id)
+                .is_none_or(|inst| inst.config != **expected || !can_install(inst))
+        {
+            self.confirm = None;
+        }
+    }
+
     fn upsert_status(&mut self, updated: HarnessInstanceStatus, reset_draft: bool) {
         self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
         let is_selected = self.selected_id.as_deref() == Some(updated.config.id.as_str());
@@ -405,6 +408,7 @@ impl LeverSettingsState {
             self.draft = Some(InstanceDraft::from_config(&updated.config));
             self.draft_base = Some(updated.config);
         }
+        self.dismiss_stale_install();
     }
 
     pub(crate) fn toggle_instance_enabled(&mut self, id: &str, enabled: bool, backend: &dyn LeverBackend) -> bool {

@@ -570,7 +570,7 @@ impl LeverBackend for FakeBackend {
             .snapshot
             .instances
             .iter_mut()
-            .filter(|i| install::missing_recipe(i) == Some(recipe))
+            .filter(|i| can_install(i) && i.config.kind.install_recipe() == Some(recipe))
         {
             slot.installed = true;
         }
@@ -829,7 +829,14 @@ fn antigravity_install_respects_existing_programs_and_custom_paths() {
         agy.config.program = path.into();
         assert!(can_install(&agy));
     }
-    for path in ["/opt/bin/agy", "~/bin/agy", "./agy", "custom-agy"] {
+    for path in [
+        "/opt/bin/agy",
+        "~/bin/agy",
+        "./agy",
+        "custom-agy",
+        "~/.local/bin/agy/",
+        "~/.local/bin/agy/.",
+    ] {
         agy.config.program = path.into();
         assert!(!can_install(&agy));
     }
@@ -931,6 +938,80 @@ fn an_install_requires_the_recipe_that_supplied_the_download_address() {
     state.apply_install_details(id, Ok(details));
     assert!(state.confirm.is_none());
     assert!(state.refusal_error.as_deref().unwrap().contains("recipe"));
+}
+
+#[test]
+fn installing_updates_the_unedited_program_in_a_dirty_draft() {
+    let (backend, mut state) = missing_antigravity();
+    let id = ANTIGRAVITY_INSTANCE_ID;
+    let recipe = state.request_install(id).unwrap();
+    state.apply_install_details(id, backend.vendor_app(&recipe));
+    assert!(state.execute_confirm(&backend));
+    state.draft.as_mut().unwrap().name = "Personal".into();
+    assert!(run_install(&mut state, &backend));
+    assert!(state.draft_is_dirty());
+    let draft = state.draft.as_ref().unwrap();
+    assert_eq!(draft.name, "Personal");
+    assert_eq!(draft.program, "~/.local/bin/agy");
+    assert_eq!(state.draft_base.as_ref().unwrap().program, draft.program);
+    state.draft.as_mut().unwrap().name = "Antigravity".into();
+    assert!(!state.draft_is_dirty());
+    assert_eq!(
+        state.draft.as_ref().unwrap().program,
+        state.instance(id).unwrap().config.program
+    );
+}
+
+#[test]
+fn installing_preserves_an_unsaved_program_edit() {
+    let (backend, mut state) = missing_antigravity();
+    let id = ANTIGRAVITY_INSTANCE_ID;
+    let recipe = state.request_install(id).unwrap();
+    state.apply_install_details(id, backend.vendor_app(&recipe));
+    assert!(state.execute_confirm(&backend));
+    state.draft.as_mut().unwrap().program = "/opt/tools/agy".into();
+    assert!(run_install(&mut state, &backend));
+    assert_eq!(state.draft.as_ref().unwrap().program, "/opt/tools/agy");
+    assert_eq!(state.draft_base.as_ref().unwrap().program, "~/.local/bin/agy");
+    assert!(state.draft_is_dirty());
+    assert!(state.save_draft(&backend));
+    assert_eq!(state.instance(id).unwrap().config.program, "/opt/tools/agy");
+}
+
+#[test]
+fn saving_a_different_program_dismisses_the_pending_install_immediately() {
+    let (backend, mut state) = missing_antigravity();
+    let id = ANTIGRAVITY_INSTANCE_ID;
+    let recipe = state.request_install(id).unwrap();
+    state.apply_install_details(id, backend.vendor_app(&recipe));
+    assert!(state.confirm.is_some());
+    state.draft.as_mut().unwrap().program = "/opt/tools/agy".into();
+    assert!(state.save_draft(&backend));
+    assert!(state.confirm.is_none());
+    assert!(!state.execute_confirm(&backend));
+    assert!(
+        !state
+            .notice
+            .as_deref()
+            .unwrap_or_default()
+            .contains("already installed")
+    );
+    assert!(backend.inner.lock().unwrap().installs.is_empty());
+}
+
+#[test]
+fn a_failed_recipe_lookup_is_not_reported_against_a_replacement_instance() {
+    let (backend, mut state) = missing_antigravity();
+    let id = ANTIGRAVITY_INSTANCE_ID;
+    let _ = state.request_install(id).unwrap();
+    let mut replacement = backend.instances().unwrap();
+    let slot = replacement.instances.iter_mut().find(|i| i.config.id == id).unwrap();
+    *slot = missing_builtin(HarnessKind::Codex, id);
+    state.apply_snapshot(replacement);
+    state.apply_install_details(id, Err(BackendError::Transport("Missing Antigravity recipe".into())));
+    assert!(!state.install_lookup_pending());
+    assert!(state.refusal_error.is_none());
+    assert!(state.confirm.is_none());
 }
 
 #[test]

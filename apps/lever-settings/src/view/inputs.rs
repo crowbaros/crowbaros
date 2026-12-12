@@ -111,7 +111,6 @@ impl LeverSettingsView {
         if let Some(d) = self.state.draft.as_ref() {
             let name = d.name.clone();
             let accent = d.accent.clone();
-            let program = d.program.clone();
             let config_dir = d.config_dir.clone();
             let args = format_args(&d.args);
             self.name_input.update(cx, |i, cx| {
@@ -124,11 +123,7 @@ impl LeverSettingsView {
                     i.set_text(accent, cx);
                 }
             });
-            self.program_input.update(cx, |i, cx| {
-                if i.text() != program {
-                    i.set_text(program, cx);
-                }
-            });
+            self.sync_program_input(cx);
             self.config_dir_input.update(cx, |i, cx| {
                 if i.text() != config_dir {
                     i.set_text(config_dir, cx);
@@ -137,6 +132,16 @@ impl LeverSettingsView {
             self.args_input.update(cx, |i, cx| {
                 if i.text() != args {
                     i.set_text(args, cx);
+                }
+            });
+        }
+    }
+
+    pub(super) fn sync_program_input(&self, cx: &mut Context<Self>) {
+        if let Some(draft) = self.state.draft.as_ref() {
+            self.program_input.update(cx, |input, cx| {
+                if input.text() != draft.program {
+                    input.set_text(draft.program.clone(), cx);
                 }
             });
         }
