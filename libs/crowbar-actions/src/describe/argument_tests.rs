@@ -9,6 +9,7 @@ use crate::snapshots::{SnapshotLabelArgs, SnapshotsListArgs};
 use crate::software::{
     SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareSearchArgs, SoftwareShowArgs, SoftwareUpdateArgs,
 };
+use crate::theme::ThemeValidateArgs;
 use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsRemoveArgs, VendorAppsShowArgs,
     VendorAppsUpdateArgs,
@@ -70,6 +71,7 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::VendorAppsRemove => args_type::<VendorAppsRemoveArgs>(),
         ActionId::VendorAppsUpdate => args_type::<VendorAppsUpdateArgs>(),
         ActionId::DiagnosticsCore => args_type::<CoreNameArgs>(),
+        ActionId::ThemeValidate => args_type::<ThemeValidateArgs>(),
     }
 }
 

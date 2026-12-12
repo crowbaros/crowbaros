@@ -29,6 +29,11 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20                            [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::ThemeValidate => format!(
+            "Usage: crowbar theme validate <path> [--parent <path>] [--json]\n\
+             \x20      crowbar theme validate --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::AppsList => format!(
             "Usage: crowbar apps list [--json] [--input <json|->]\n\n{}\n",
             desc.description

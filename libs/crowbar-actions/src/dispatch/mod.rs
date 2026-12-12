@@ -26,6 +26,7 @@ use crate::snapshots::{self, SnapshotLabelArgs, SnapshotsListArgs};
 use crate::software::{
     self, SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareSearchArgs, SoftwareShowArgs, SoftwareUpdateArgs,
 };
+use crate::theme::{self, ThemeValidateArgs};
 use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsPort, VendorAppsRemoveArgs,
     VendorAppsShowArgs, VendorAppsUpdateArgs,
@@ -136,6 +137,12 @@ pub fn run_json_streaming_in(
                 map.insert("warnings".to_string(), serde_json::json!(warnings));
             }
             value
+        }
+        ActionId::ThemeValidate => {
+            let parsed: ThemeValidateArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme validate: {e}")))?;
+            let result = theme::validate(&parsed)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::AppsList => {
             let _: AppsListArgs = serde_json::from_value(args)
