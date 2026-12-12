@@ -211,6 +211,10 @@ impl HarnessKind {
         }
     }
 
+    pub const fn can_share_signin_across_folders(self) -> bool {
+        matches!(self, Self::Antigravity)
+    }
+
     pub const fn offers_signin(self) -> bool {
         self.tracks_signin() || matches!(self, Self::Antigravity)
     }

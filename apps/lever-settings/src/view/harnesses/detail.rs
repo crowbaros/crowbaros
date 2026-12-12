@@ -383,7 +383,7 @@ pub(super) fn render_instance_detail(
         .child(hairline(palette))
         .child(flat_input_row(
             "Config folder",
-            "Leave blank for the harness's default folder.",
+            crate::state::config_folder_hint(inst.config.kind),
             view.config_dir_input.clone(),
             palette,
         ))

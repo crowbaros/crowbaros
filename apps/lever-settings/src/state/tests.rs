@@ -1073,6 +1073,10 @@ fn antigravity_offers_terminal_sign_in_without_claiming_an_account() {
     assert_eq!(wizard.program, "agy");
     assert_eq!(wizard.args, ["acp"]);
     assert_eq!(wizard.config_dir, "~/.config/crowbaros/harnesses/work");
+    assert_eq!(
+        config_folder_hint(wizard.kind),
+        "Separate folders can still share a sign-in."
+    );
     assert!(state.finish_add_wizard(&backend));
     let added = state.instance("work").unwrap();
     assert_eq!(added.state, InstanceState::Ready);
