@@ -57,6 +57,7 @@ impl Service {
         if !self
             .thread_harness(input.thread_id)
             .is_some_and(|h| h.can_steer(session_id))
+            || self.catalog.is_thread_control(input.thread_id, input.text)
             || self.turns.has_waiting_subagent_request(input.thread_id)
         {
             return self.queue_message(peer_id, is_person, input, log);
@@ -771,5 +772,34 @@ impl Service {
                 .into_iter()
                 .collect(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::catalog::CatalogState;
+    use crate::harness::HarnessCommand;
+    use crowbar_protocol::lever::CommandKind;
+
+    #[test]
+    fn controls_wait_for_their_own_turn_and_skills_can_still_steer() {
+        let mut catalog = CatalogState::default();
+        let commands = [
+            ("plan", CommandKind::Planning),
+            ("compact", CommandKind::Compact),
+            ("check", CommandKind::Skill),
+            ("explain", CommandKind::Slash),
+        ]
+        .map(|(name, kind)| HarnessCommand {
+            kind,
+            name: name.into(),
+            ..Default::default()
+        });
+        catalog.note_thread_commands("first", commands.to_vec());
+        assert!(catalog.is_thread_control("first", "/plan on"));
+        assert!(catalog.is_thread_control("first", "/compact"));
+        assert!(!catalog.is_thread_control("first", "/explain"));
+        assert!(!catalog.is_thread_control("first", "$check"));
+        assert!(!catalog.is_thread_control("second", "/plan on"));
     }
 }

@@ -516,6 +516,19 @@ impl CatalogState {
         })
     }
 
+    pub(super) fn is_thread_control(&self, thread: &str, text: &str) -> bool {
+        use crowbar_protocol::lever::CommandKind;
+
+        let Some(name) = text.split_whitespace().next().and_then(|word| word.strip_prefix('/')) else {
+            return false;
+        };
+        self.thread_commands.get(thread).is_some_and(|commands| {
+            commands
+                .iter()
+                .any(|cmd| !matches!(cmd.kind, CommandKind::Slash | CommandKind::Skill) && cmd.name == name)
+        })
+    }
+
     /// Keeps the commands a thread's session reports, and gives them back
     /// when they are not the ones it held.
     pub(super) fn note_thread_commands(
