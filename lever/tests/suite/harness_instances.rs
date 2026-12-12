@@ -1518,6 +1518,59 @@ exec "$STUB" --script "$SCRIPT" --log "$LOG"
 }
 
 #[test]
+fn antigravity_names_the_instance_to_sign_in_to_when_opening_a_session() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({ "new_session_error": { "code": -32000, "message": "Authentication required" } }),
+    );
+    let mut lever = start_antigravity_stub(&dir, &script);
+    let mut peer = handshake(&lever.person);
+    let expected = "Authentication required. Sign in with `crowbar-agent login --harness work`, then try again.";
+    for request in [
+        json!({ "op": "models", "instance": "work", "refresh": true }),
+        json!({ "op": "efforts", "instance": "work", "model": "example" }),
+    ] {
+        let reply = ask_lever(&mut peer, request);
+        assert_eq!(reply["code"], "harness-error", "{reply}");
+        assert_eq!(reply["message"], expected, "{reply}");
+    }
+    let sent = ask_lever(&mut peer, json!({ "op": "send", "instance": "work", "text": "hello" }));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut peer, thread, 1);
+    let end = events.last().unwrap();
+    assert_eq!(end["event"], "failed", "{end}");
+    assert_eq!(end["message"], expected, "{end}");
+    assert!(stub_prompts(&dir.0.join("stub.log")).is_empty());
+    let status = ask_lever(&mut peer, json!({ "op": "instances" }));
+    let work = find_instance(&status, "work");
+    assert_eq!(work["state"], "ready");
+    assert!(work["signed_in_as"].is_null());
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn antigravity_preserves_other_session_and_startup_errors() {
+    for (stage, code, message) in [
+        ("new_session_error", -32000, "No sessions today"),
+        ("new_session_error", -32603, "Authentication required"),
+        ("initialize_error", -32000, "Authentication required"),
+    ] {
+        let dir = TempDir::new();
+        let script = write_script(&dir.0, &json!({ (stage): { "code": code, "message": message } }));
+        let mut lever = start_antigravity_stub(&dir, &script);
+        let mut peer = handshake(&lever.person);
+        let reply = ask_lever(&mut peer, json!({ "op": "models", "instance": "work" }));
+        assert_eq!(reply["code"], "harness-error", "{reply}");
+        assert_eq!(reply["message"], message, "{reply}");
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
 fn antigravity_uses_its_profile_and_translates_modes_in_both_directions() {
     let dir = TempDir::new();
     let script = write_script(

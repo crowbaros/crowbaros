@@ -4,6 +4,7 @@ use crate::harness::{
     HarnessConfig, HarnessKindSpec, HarnessLaunchOptions, canonicalize_best_effort, instance_home_dir,
 };
 use crate::keyring::Keyring;
+use agent_client_protocol_schema::v1::{Error as AcpError, ErrorCode};
 use crowbar_protocol::lever::{
     ANTIGRAVITY_INHERITED_ENV, ANTIGRAVITY_INSTANCE_ID, DEFAULT_ANTIGRAVITY_PROGRAM, HarnessInstanceConfig,
     HarnessKind, expand_tilde_from,
@@ -67,6 +68,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
 
 #[derive(Default)]
 pub(crate) struct AntigravityDialect {
+    instance_id: Option<String>,
     store_key: Option<String>,
 }
 
@@ -91,11 +93,24 @@ impl AcpDialect for AntigravityDialect {
             .windows(2)
             .find(|pair| pair[0] == "--gemini-dir")
             .map_or_else(|| home.join(".gemini"), |pair| std::path::PathBuf::from(&pair[1]));
+        self.instance_id = Some(config.id.clone());
         self.store_key = Some(store_key(&config.id, &folder));
     }
 
     fn session_store_key(&self) -> Option<&str> {
         self.store_key.as_deref()
+    }
+
+    fn new_session_error_message(&self, error: AcpError) -> String {
+        if error.code == ErrorCode::AuthRequired
+            && error.message == "Authentication required"
+            && let Some(id) = self.instance_id.as_deref()
+        {
+            return format!(
+                "Authentication required. Sign in with `crowbar-agent login --harness {id}`, then try again."
+            );
+        }
+        error.message
     }
 
     fn requires_mode_confirmation(&self) -> bool {

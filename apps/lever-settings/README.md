@@ -63,8 +63,10 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   **Program path** to `~/.local/bin/agy`. A successful install selects
   `~/.local/bin/agy` for that instance and switches it on. Choose **Sign in**
   to open the CLI's login in a terminal. **Installed** reports that Lever found
-  the CLI. The CLI checks sign-in when you request Models. The **Config
-  folder** hint warns that separate folders can share a sign-in. Check the
+  the CLI. Choose **Refresh** under Models to check access. If the CLI
+  asks for authentication, sign in to this instance and refresh again.
+  You can [retry a failed message in the same thread](../../docs/development/antigravity-sign-in-2026-12-12.md).
+  The **Config folder** hint warns that separate folders can share a sign-in. Check the
   account in Antigravity before sending work to another instance. See the
   [install checks](../../docs/development/antigravity-install-2026-12-12.md)
   and [signed-in checks](../../docs/development/antigravity-authenticated-2026-12-12.md).

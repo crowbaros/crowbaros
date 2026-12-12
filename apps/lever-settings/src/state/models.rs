@@ -11,6 +11,30 @@ pub(crate) struct ResolvedModel {
 }
 
 impl LeverSettingsState {
+    pub(crate) fn empty_models_hint(&self, inst: &HarnessInstanceStatus) -> &'static str {
+        let kind = inst.config.kind;
+        if !self.connected
+            || !inst.config.enabled
+            || !inst.installed
+            || !matches!(
+                inst.state,
+                InstanceState::Ready | InstanceState::NotSignedIn | InstanceState::SignedIn
+            )
+        {
+            "No Models listed yet."
+        } else if kind.supports_free_hosted_models() && !inst.config.free_hosted_models {
+            if inst.state == InstanceState::SignedIn {
+                "No Models listed yet. Switch free hosted Models on or add a Model."
+            } else {
+                "No Models listed yet. Sign in, switch free hosted Models on, or add a Model."
+            }
+        } else if kind.offers_signin() && inst.state != InstanceState::SignedIn {
+            "No Models listed yet. Sign in if needed, then choose Refresh."
+        } else {
+            "No Models listed yet. Choose Refresh or add a Model."
+        }
+    }
+
     pub(crate) fn apply_offer(&mut self, mut offer: Offer) {
         if let Some(id) = offer.instance.clone() {
             // Event::Models omits hidden models; keep previously known ones so they stay unhideable.

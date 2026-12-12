@@ -137,7 +137,7 @@ pub(super) fn render_models_section(
                 .py(px(8.0))
                 .text_size(px(TEXT_SUPPORTING))
                 .text_color(rgb(palette.muted))
-                .child("No Models listed yet. Sign in, switch free hosted Models on, or add a Model."),
+                .child(state.empty_models_hint(inst)),
         );
     }
 
