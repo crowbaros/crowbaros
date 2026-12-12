@@ -1,0 +1,95 @@
+{
+  "schema_version": 2,
+  "id": "graphite",
+  "name": "Graphite",
+  "version": "1.0.0",
+  "author": "CrowbarOS contributors",
+  "license": "MIT",
+  "credits": "Original Graphite palettes and procedural studies. See individual artwork terms.",
+  "default_variant": "dark",
+  "defaults": {
+    "wallpapers": ["lightwell", "quarry", "lathe", "fold", "index"]
+  },
+  "variants": {
+    "dark": {
+      "appearance": "dark",
+      "default_wallpaper": "lightwell",
+      "colors": {
+        "canvas": "#101113",
+        "surface": "#1a1c1e",
+        "surface_elevated": "#242629",
+        "text": "#fcfcfa",
+        "muted": "#b5b9bd",
+        "line": "#707477",
+        "accent": "#d8d7d2",
+        "on_accent": "#18191a",
+        "focus": "#bfdcf1",
+        "danger": "#eea49a",
+        "warning": "#e2c187",
+        "success": "#9dcead",
+        "ansi": [
+          "#808488", "#d78b82", "#88b697", "#c7a76f",
+          "#8faecf", "#b99dc1", "#83baba", "#cececa",
+          "#a0a4a8", "#f3b4a9", "#b3dcbb", "#eed39c",
+          "#b4d4f4", "#dcc0e3", "#a7dcda", "#fcfcfa"
+        ]
+      }
+    },
+    "daylight": {
+      "appearance": "light",
+      "default_wallpaper": "quarry",
+      "colors": {
+        "canvas": "#e5e5e2",
+        "surface": "#f2f2ef",
+        "surface_elevated": "#fdfdfb",
+        "text": "#141619",
+        "muted": "#505458",
+        "line": "#7e8183",
+        "accent": "#333537",
+        "on_accent": "#fdfdfb",
+        "focus": "#19354b",
+        "danger": "#913c36",
+        "warning": "#795414",
+        "success": "#326247",
+        "ansi": [
+          "#131518", "#832e2b", "#24553a", "#6c490d",
+          "#294d73", "#67406e", "#205557", "#46484b",
+          "#35383b", "#a3443b", "#346e4c", "#825e1b",
+          "#426695", "#805080", "#286d71", "#5e6164"
+        ]
+      }
+    }
+  },
+  "wallpapers": {
+    "lightwell": {
+      "file": "lightwell.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Lightwell · Cast concrete and a flight of stairs"
+    },
+    "quarry": {
+      "file": "quarry.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Quarry · Morning mist over a flooded cut"
+    },
+    "lathe": {
+      "file": "lathe.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Lathe · Specular light across turned steel"
+    },
+    "fold": {
+      "file": "fold.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Fold · A single seam in sheet metal"
+    },
+    "index": {
+      "file": "index.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Index · Ice inlay on a machined dial"
+    }
+  }
+}
