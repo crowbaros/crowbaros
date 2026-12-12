@@ -222,7 +222,7 @@ Appearance and About reuse these controls in the sidebar; the active destination
 
 Fulcrum draws the same 30px titlebar over floating, snapped and maximized windows, including the popped-out Agent’s surface. Fullscreen hides the bar. A 16px app icon sits at the left. The right end holds Minimize, Maximize, Tile and Close. Tile becomes Restore when the window is snapped or maximized. The controls are 20px squares, spaced 8px apart, with 10px at each end of the bar. The icons have no button fill until hover. Close hovers red. On exceptionally narrow windows the rightmost controls take priority.
 
-Drag the bar to move the window or double-click to toggle maximize. The resize cursor follows the edges and corners of a floating window and the divider between snapped windows. A drag on that divider adjusts both tiles. If the visible apps’ size limits leave no room for movement, the divider keeps enough space for both titlebars where possible. A tile moved to another workspace joins the split there. The dock restores minimized windows.
+Drag the bar to move the window or double-click to toggle maximize. The resize cursor follows the edges and corners of a floating window and the divider between snapped windows. A drag on that divider adjusts both tiles. If the visible apps’ size limits conflict, the divider keeps enough space for both titlebars where possible. A tile moved to another workspace joins the split there. The dock restores minimized windows.
 
 App toolbars keep their commands and navigation beneath the bar. On a desktop that requests client decorations, `crowbar_ui::titlebar` supplies a fallback with keyboard-accessible controls.
 

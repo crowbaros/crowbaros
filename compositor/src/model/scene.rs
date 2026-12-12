@@ -38,6 +38,23 @@ pub enum Element {
     Ask { rect: Rect, serial: u64 },
 }
 
+impl Element {
+    pub(crate) fn visible_rect(&self) -> Rect {
+        match self {
+            Element::Surface {
+                rect, clip: Some(clip), ..
+            } => rect.intersection(clip),
+            Element::Surface { rect, .. }
+            | Element::Solid { rect, .. }
+            | Element::Cursor { rect, .. }
+            | Element::Icon { rect, .. }
+            | Element::AgentPointer { rect, .. }
+            | Element::Scrim { rect, .. }
+            | Element::Ask { rect, .. } => *rect,
+        }
+    }
+}
+
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scene {

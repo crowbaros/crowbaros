@@ -62,9 +62,11 @@ impl State {
             .iter()
             .filter(|output| {
                 self.scene(output.number).is_some_and(|scene| {
-                    scene.elements.iter().any(
-                        |element| matches!(element, Element::Surface { surface, .. } if inhibiting.contains(surface)),
-                    )
+                    let bounds = crate::geometry::Rect::new(0, 0, scene.size.0, scene.size.1);
+                    scene.elements.iter().any(|element| {
+                        matches!(element, Element::Surface { surface, .. } if inhibiting.contains(surface))
+                            && element.visible_rect().overlaps(&bounds)
+                    })
                 })
             })
             .map(|output| output.number)

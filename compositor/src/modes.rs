@@ -46,7 +46,7 @@ impl State {
                 high = high.min(area.width - min);
             }
         }
-        if high <= low {
+        if high < low {
             (low, high) = (minimum, area.width - minimum);
         }
         let split = (start - area.x + dx).clamp(low, high);

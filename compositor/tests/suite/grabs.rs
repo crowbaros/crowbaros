@@ -549,6 +549,40 @@ fn drag_split(compositor: &Compositor, from: i32, to: i32) {
 }
 
 #[test]
+fn the_only_split_that_fits_both_tiles_is_respected() {
+    let compositor = Compositor::start();
+    let (mut left, a) = window(&compositor);
+    compositor.click(200, 33);
+    left.request(
+        a.toplevel,
+        xdg_toplevel::Request::SetMinSize {
+            width: 700,
+            height: 200,
+        },
+    )
+    .unwrap();
+    left.roundtrip().unwrap();
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    let (mut right, b) = window(&compositor);
+    compositor.click(100, 100);
+    compositor.chord(&[KEY_SUPER, 106]);
+    right
+        .request(
+            b.toplevel,
+            xdg_toplevel::Request::SetMinSize {
+                width: 572,
+                height: 200,
+            },
+        )
+        .unwrap();
+    right.roundtrip().unwrap();
+    right.redraw(&b, (1, 1), COLOUR).unwrap();
+    drag_split(&compositor, 640, 800);
+    assert_eq!(last_configure(&mut left, &a).0, 700);
+    assert_eq!(last_configure(&mut right, &b).0, 572);
+}
+
+#[test]
 fn the_split_moves_when_native_minimums_conflict_and_ignores_minimized_constraints() {
     let compositor = Compositor::start();
     let (mut left, a) = window(&compositor);

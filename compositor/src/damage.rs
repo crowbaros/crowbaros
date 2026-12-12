@@ -85,18 +85,6 @@ fn commits_of(state: &State, element: &Element) -> u64 {
     }
 }
 
-fn rect_of(element: &Element) -> Rect {
-    match element {
-        Element::Surface { rect, .. }
-        | Element::Solid { rect, .. }
-        | Element::Cursor { rect, .. }
-        | Element::Icon { rect, .. }
-        | Element::AgentPointer { rect, .. }
-        | Element::Scrim { rect, .. }
-        | Element::Ask { rect, .. } => *rect,
-    }
-}
-
 /// What a surface's commits damaged, in its own coordinates, with its size
 /// in them: None for all of it.
 type Damaged = Option<(Vec<Rect>, (i32, i32))>;
@@ -143,15 +131,20 @@ fn changed(old: &[Drawn], new: &[Drawn], since: Since<'_>) -> Vec<Rect> {
         if let (Element::Surface { surface, rect, .. }, Some((_, commits))) = (&drawn.0, before)
             && let Some((rects, size)) = since(*surface, *commits)
         {
-            damage.extend(rects.iter().map(|damaged| onto(damaged, size, rect)));
+            let visible = drawn.0.visible_rect();
+            damage.extend(
+                rects
+                    .iter()
+                    .map(|damaged| onto(damaged, size, rect).intersection(&visible)),
+            );
             continue;
         }
-        damage.push(rect_of(&drawn.0));
+        damage.push(drawn.0.visible_rect());
     }
     for drawn in old.iter().filter(|drawn| !new.contains(drawn)) {
         // One that is where it was was dealt with above.
         if !new.iter().any(|(element, _)| *element == drawn.0) {
-            damage.push(rect_of(&drawn.0));
+            damage.push(drawn.0.visible_rect());
         }
     }
     // What is on both but in another place in the order, committed or not.
@@ -161,8 +154,8 @@ fn changed(old: &[Drawn], new: &[Drawn], since: Since<'_>) -> Vec<Rect> {
     let kept_new = new.iter().filter(|element| old.contains(element));
     for (before, after) in kept_old.zip(kept_new) {
         if before != after {
-            damage.push(rect_of(before));
-            damage.push(rect_of(after));
+            damage.push(before.visible_rect());
+            damage.push(after.visible_rect());
         }
     }
     damage
@@ -214,6 +207,24 @@ mod tests {
     /// Commits that do not say what they damaged.
     fn whole_surfaces(_: u64, _: u64) -> Damaged {
         None
+    }
+
+    #[test]
+    fn a_tile_limits_whole_surface_and_partial_damage() {
+        let tile = Rect::new(20, 20, 150, 150);
+        let element = Element::Surface {
+            surface: 1,
+            rect: Rect::new(20, 20, 200, 200),
+            clip: Some(tile),
+        };
+        let old = [(element, 1)];
+        let new = [(element, 2)];
+        assert_eq!(simplify(changed(&old, &new, &whole_surfaces), OUTPUT), [tile]);
+        let since = |_: u64, _: u64| Some((vec![Rect::new(140, 10, 40, 20)], (200, 200)));
+        assert_eq!(
+            simplify(changed(&old, &new, &since), OUTPUT),
+            [Rect::new(160, 30, 10, 20)]
+        );
     }
 
     #[test]
