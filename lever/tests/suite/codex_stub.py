@@ -158,6 +158,14 @@ for line in sys.stdin:
                   "sandbox": sandbox}
         if (home / "extra-root").exists():
             result["runtimeWorkspaceRoots"].append("/elsewhere")
+        if (home / "extra-network").exists():
+            result["sandbox"]["networkAccess"] = True
+        if (home / "writable").exists():
+            result["sandbox"] = {"type": "workspaceWrite"}
+        if (home / "other-folder").exists():
+            result["thread"]["cwd"] = "/elsewhere"
+        if (home / "other-reviewer").exists():
+            result["approvalsReviewer"] = "auto_review"
     elif method == "turn/start":
         assert params["cwd"] == cwd and params["runtimeWorkspaceRoots"] == [cwd]
         policy = params["sandboxPolicy"]["type"]
