@@ -12324,6 +12324,127 @@ fn a_message_with_a_capture_lifts_a_stops_hold_once_it_goes_and_not_when_its_cap
     drop(fulcrum);
 }
 
+fn set_wait_between_turns(
+    svc: &mut Service,
+    handle: &FakeHarnessHandle,
+    log: &mut Log,
+    project: &std::path::Path,
+    arguments: serde_json::Value,
+) -> String {
+    let sent = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "watch", "cwd": project, "mode": "full-access" }),
+        log,
+    );
+    let tid = sent.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(svc, handle, log, &tid, "watch", "full-access");
+    let (auth, session) = mcp_credentials(handle, &tid);
+    let call = json!({
+        "op": "mcp-call",
+        "auth": auth,
+        "session": session,
+        "tool": "set_wait",
+        "arguments": arguments
+    });
+    let reply = svc.handle_request(2, false, true, &call, log).reply.unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    finish_turn(svc, handle, log, &tid, 1);
+    svc.on_wake(log);
+    assert_ne!(svc.poll_timeout_ms(), 0);
+    tid
+}
+
+#[test]
+fn an_event_read_after_checking_later_waits_keeps_lever_awake_for_one_more_pass() {
+    let dir = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let tid = set_wait_between_turns(
+        &mut svc,
+        &handle,
+        &mut log,
+        &project,
+        json!({ "on": "file_changed", "path": "result", "repeat": true }),
+    );
+    std::fs::write(project.join("result"), "ready").unwrap();
+    svc.frames_on_wait_fds_ready();
+    assert_eq!(svc.poll_timeout_ms(), 0);
+    let woke = svc.on_wake(&mut log);
+    let messages: Vec<_> = woke
+        .broadcasts
+        .iter()
+        .filter(|b| b.message["event"] == "message" && b.message["origin"] == "wait")
+        .collect();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].message["thread"], tid);
+    assert_ne!(svc.poll_timeout_ms(), 0);
+    svc.shutdown(&mut log).unwrap();
+}
+
+fn notify(svc: &mut Service, log: &mut Log, app: &str) {
+    let reply = svc
+        .handle_request(1, false, false, &json!({ "op": "notified", "app": app }), log)
+        .reply
+        .unwrap();
+    assert_eq!(reply["reply"], "ok", "{reply}");
+}
+
+#[test]
+fn a_nonmatching_or_held_notification_allows_sleep_after_one_pass() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let tid = set_wait_between_turns(
+        &mut svc,
+        &handle,
+        &mut log,
+        &dir.0,
+        json!({ "on": "notification_arrived", "app": "Editor" }),
+    );
+    let dropped = |svc: &mut Service, log: &mut Log, app: &str| {
+        notify(svc, log, app);
+        assert_eq!(svc.poll_timeout_ms(), 0);
+        let woke = svc.on_wake(log);
+        assert!(!woke.broadcasts.iter().any(|b| b.message["event"] == "message"));
+        assert_ne!(svc.poll_timeout_ms(), 0);
+    };
+    dropped(&mut svc, &mut log, "Mail");
+    let stop = svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), &mut log);
+    assert_eq!(stop.reply.unwrap()["reply"], "ok");
+    assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+    dropped(&mut svc, &mut log, "Editor");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn lever_can_sleep_with_a_second_notification_while_it_retries_saving_the_first() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+    set_wait_between_turns(
+        &mut svc,
+        &handle,
+        &mut log,
+        &dir.0,
+        json!({ "on": "notification_arrived" }),
+    );
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    db.execute_batch("CREATE TRIGGER deny_wait BEFORE UPDATE ON waits BEGIN SELECT RAISE(ABORT, 'disk full'); END;")
+        .unwrap();
+    notify(&mut svc, &mut log, "Editor");
+    let woke = svc.on_wake(&mut log);
+    assert!(!woke.broadcasts.iter().any(|b| b.message["event"] == "message"));
+    notify(&mut svc, &mut log, "Mail");
+    assert!((1..=5000).contains(&svc.poll_timeout_ms()));
+    db.execute_batch("DROP TRIGGER deny_wait").unwrap();
+    let woke = svc.on_wake(&mut log);
+    let message = woke.broadcasts.iter().find(|b| b.message["origin"] == "wait").unwrap();
+    assert!(message.message["text"].as_str().unwrap().contains("Editor"));
+    assert_ne!(svc.poll_timeout_ms(), 0);
+    svc.shutdown(&mut log).unwrap();
+}
+
 #[test]
 fn a_wait_left_on_an_archived_thread_ends_and_starts_nothing() {
     let dir = TempDir::new();

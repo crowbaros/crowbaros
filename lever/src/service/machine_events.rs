@@ -101,12 +101,12 @@ pub(super) struct MachineEvents {
     report: Option<ReportWatcher>,
     report_tried: Option<Instant>,
     last_report: Option<BTreeMap<String, ServiceState>>,
-    pub(super) services: VecDeque<Sequenced>,
-    pub(super) notifications: VecDeque<Sequenced>,
+    services: VecDeque<Sequenced>,
+    notifications: VecDeque<Sequenced>,
     heard_notification: bool,
     files: Option<ProjectFiles>,
     scopes: HashMap<String, FileScope>,
-    pub(super) file_events: HashMap<String, VecDeque<Sequenced>>,
+    file_events: HashMap<String, VecDeque<Sequenced>>,
     /// Scopes Lever stopped watching because their folder went, for the
     /// waits that hold them to watch again.
     pub(super) lost_scopes: HashSet<String>,
@@ -128,6 +128,21 @@ impl MachineEvents {
             .map(ReportWatcher::raw_fd)
             .chain(self.files.iter().map(ProjectFiles::raw_fd))
             .collect()
+    }
+
+    pub(super) fn has_service_event_after(&self, seq: u64) -> bool {
+        self.services.back().is_some_and(|event| event.seq > seq)
+    }
+
+    pub(super) fn has_notification_after(&self, seq: u64) -> bool {
+        self.notifications.back().is_some_and(|event| event.seq > seq)
+    }
+
+    pub(super) fn has_file_event_after(&self, thread_id: &str, seq: u64) -> bool {
+        self.file_events
+            .get(thread_id)
+            .and_then(VecDeque::back)
+            .is_some_and(|event| event.seq > seq)
     }
 
     /// The events `thread_id` may hear after `seq`, oldest first.
