@@ -830,6 +830,9 @@ class Desktop(BuildFixture):
         self.assertEqual(config['character']['success_symbol'], '[❯](bold cyan)')
         script = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('"$DESKTOP/starship.toml" "$config/starship.toml"', script)
+        for key in ('modified', 'conflicted', 'up_to_date'):
+            self.assertTrue(config['git_status'][key].isascii())
+        self.assertIn('"$DESKTOP/starship.LICENSE" "$R/usr/share/licenses/crowbaros/starship.LICENSE"', script)
         self.assertIn('cat "$DESKTOP/starship.bash" >> "$R/home/$PERSON/.bashrc"', script)
         hook = (desktop / 'starship.bash').read_text()
         probe = 'starship() { echo "echo initialized"; }\n' + hook

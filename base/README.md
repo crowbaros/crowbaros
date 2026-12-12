@@ -585,6 +585,10 @@ Settings saves the motion preference and says it has no effect here.
 Interactive Bash sessions use Starship in any terminal. The prompt shows the
 current directory, Git branch and status, and a cyan `❯` that turns into `✗`
 after a failed command. Edit `~/.config/starship.toml` to customize it.
+The [Omarchy prompt](https://github.com/basecamp/omarchy/blob/master/config/starship.toml)
+uses [the MIT license](desktop/starship.LICENSE). CrowbarOS uses `!` for
+modified files, `=` for conflicts and `ok` for an up-to-date branch so the
+status works without a Nerd Font.
 The person's `~/.bashrc` keeps Void's prompt as a fallback if Starship is removed.
 
 Foot remains the default terminal. Install the community Ghostty AppImage
