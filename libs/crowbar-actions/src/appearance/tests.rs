@@ -743,6 +743,19 @@ fn apply_theme_leaves_studio_mode_and_reduced_motion_as_they_are() {
 }
 
 #[test]
+fn a_failed_wallpaper_write_cannot_activate_the_staged_theme() {
+    let fx = Fixture::new("failed-wallpaper");
+    save_own_themes(&fx);
+    apply_theme(&fx.paths, "plain", None).unwrap();
+    let saved = fs::read(fx.paths.appearance_path()).unwrap();
+    let active = fs::read(fx.paths.theme_store().current_theme_path()).unwrap();
+    fs::create_dir(fx.paths.custom_wallpaper_path()).unwrap();
+    assert!(apply_theme(&fx.paths, "fixture", Some("second.png")).is_err());
+    assert_eq!(fs::read(fx.paths.appearance_path()).unwrap(), saved);
+    assert_eq!(fs::read(fx.paths.theme_store().current_theme_path()).unwrap(), active);
+}
+
+#[test]
 fn apply_theme_refuses_a_path_or_a_stranger_and_writes_nothing() {
     let fx = Fixture::new("apply-refuses");
     save_own_themes(&fx);

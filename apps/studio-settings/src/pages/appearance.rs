@@ -957,6 +957,59 @@ mod tests {
     }
 
     #[test]
+    fn a_motion_draft_merges_a_theme_selected_elsewhere_and_adopts_the_saved_values() {
+        let fx = TempAppearance::new("merge-motion");
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.toggle_reduced_motion());
+        let pending = state.begin_save().unwrap();
+        appearance::set(&fx.paths, &AppearanceSetArgs { theme: Some(Theme::Light), ..Default::default() }).unwrap();
+        assert!(state.finish_save(pending.run()));
+        assert_eq!(state.draft.theme, Theme::Light);
+        assert!(!state.draft.reduced_motion);
+        assert_eq!(state.saved, Some(state.draft.clone()));
+        assert!(!state.dirty());
+        assert!(!state.active_palette().is_dark);
+        assert_eq!(appearance::load_preferences(&fx.paths).unwrap(), state.saved);
+    }
+
+    #[test]
+    fn a_dark_theme_switch_conflicts_with_a_theme_draft_and_keeps_the_preview() {
+        let fx = TempAppearance::new("dark-conflict");
+        let store = fx.paths.theme_store();
+        store.apply_theme("nord", Some("signal-feather.png"), None).unwrap();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.select_theme(Theme::Light));
+        let pending = state.begin_save().unwrap();
+        store.apply_theme("tokyo-night", Some("signal-feather.png"), None).unwrap();
+        assert!(!state.finish_save(pending.run()));
+        assert!(state.previewing && state.has_unsaved_edits());
+        assert_eq!(state.draft.theme, Theme::Light);
+        assert!(state.error.as_deref().unwrap().contains("theme"));
+        assert!(!state.active_palette().is_dark);
+        assert_eq!(store.load_active().theme_id, "tokyo-night");
+        reload(&mut state);
+        assert_eq!(state.live_theme.id, "tokyo-night");
+        assert!(!state.has_unsaved_edits());
+    }
+
+    #[test]
+    fn a_personal_picture_replaced_during_a_wallpaper_edit_survives_the_conflict() {
+        let fx = TempAppearance::new("picture-conflict");
+        let path = fx.paths.custom_wallpaper_path();
+        let picture = |v| crowbar_theme::wallpaper::Origin::Personal.encode(1, 1, [v; 16], &[v; 4]).unwrap();
+        fs::write(&path, picture(1)).unwrap();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.select_wallpaper(Wallpaper::Nightwatch));
+        fs::write(&path, picture(2)).unwrap();
+        let pending = state.begin_save().unwrap();
+        assert!(!state.finish_save(pending.run()));
+        assert_eq!(fs::read(path).unwrap(), picture(2));
+        assert!(state.error.as_deref().unwrap().contains("wallpaper"));
+        assert_eq!(state.draft.wallpaper, Wallpaper::Nightwatch);
+        assert!(state.has_unsaved_edits());
+    }
+
+    #[test]
     fn explicitly_selecting_dark_replaces_a_different_dark_theme() {
         let fx = TempAppearance::new("select-dark");
         let store = fx.paths.theme_store();
